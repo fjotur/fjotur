@@ -4,9 +4,15 @@ import { mockBatches } from "./mockBatches";
 import type { Batch, BatchPiece, Plan, PlanDraft, Catalog, CatalogReport, Endpoint, NewBatch, NoPool, Pool, PoolGone, PoolRecord, ReplyExtra, Status, Usage, UsageReport, YieldRules, Reading } from "./host";
 
 export class ApiError extends Error {
-  constructor(public code: string, message: string, public data: Record<string, unknown> = {}) {
+  constructor(public code: string, message: string, public data: Record<string, unknown> = {}, public status?: number) {
     super(message);
   }
+}
+
+// Worth asking again: the host was not reached, or it failed. A 4xx is the host's answer (this machine keeps no record,
+// takes no batches...), and asking again only delays the page drawing what it already knows.
+export function worthRetrying(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.code === "unreachable" || (error.status ?? 500) >= 500;
 }
 
 export interface ChatArgs {
@@ -86,7 +92,7 @@ export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl
       throw new ApiError("unreachable", (e as Error).message);
     }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new ApiError(data.code || `http_${response.status}`, data.error || response.statusText, data);
+    if (!response.ok) throw new ApiError(data.code || `http_${response.status}`, data.error || response.statusText, data, response.status);
     return data as T;
   }
 

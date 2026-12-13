@@ -1,6 +1,6 @@
 // The host client reads each way a member's host can be without the pool, and what a change made off the driver says.
 import { describe, expect, test } from "vitest";
-import { ApiError, hostApi, streamChat } from "./api";
+import { ApiError, hostApi, streamChat, worthRetrying } from "./api";
 
 function answering(status: number, body: unknown): typeof fetch {
   return (async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })) as typeof fetch;
@@ -187,5 +187,17 @@ describe("running out", () => {
     const fetchImpl = (async () => new Response(stream, { status: 200 })) as unknown as typeof fetch;
     const got = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => 1 });
     expect(got.extra.cutShort).toBe(true);
+  });
+});
+
+describe("asking again", () => {
+  test("a host's 4xx answer is taken as it is; not reaching it, or its failing, is asked again", async () => {
+    const api = hostApi({ token: "t", fetchImpl: answering(403, { code: "not_allowed", error: "batches are taken on the driver" }) });
+    const refused = await api.batches().catch((e) => e);
+    expect(refused).toBeInstanceOf(ApiError);
+    expect(refused.status).toBe(403);
+    expect(worthRetrying(refused)).toBe(false);
+    expect(worthRetrying(new ApiError("unreachable", "connection refused"))).toBe(true);
+    expect(worthRetrying(new ApiError("failed", "boom", {}, 500))).toBe(true);
   });
 });

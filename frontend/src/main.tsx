@@ -3,7 +3,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { hostApi, mockApi, type Api } from "./api";
+import { hostApi, mockApi, worthRetrying, type Api } from "./api";
 import { ApiProvider } from "./data";
 import { memoryChats, storageChats } from "./chats";
 import { ChatProvider } from "./chatState";
@@ -21,7 +21,7 @@ async function start() {
   const lang = pickLanguage(localStorage.getItem("fjotur.lang"), navigator.language);
   await startI18n(lang);
   document.documentElement.lang = lang;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: (count, error) => count < 1 && worthRetrying(error), refetchOnWindowFocus: true } } });
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <QueryClientProvider client={client}>

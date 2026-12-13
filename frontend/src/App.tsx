@@ -23,6 +23,8 @@ const SCREENS = { overview: Overview, models: Models, chat: Chat, api: ApiAccess
 type ScreenId = keyof typeof SCREENS;
 const NAV: [ScreenId, string][] = [["overview", "navOverview"], ["work", "navWork"], ["models", "navModels"], ["chat", "navChat"], ["record", "navRecord"], ["api", "navApi"], ["device", "navDevice"]];
 
+const WAIT_MS = 1500;
+
 function currentScreen(): ScreenId {
   const id = location.hash.replace(/^#\/?/, "").split("?")[0];
   return (id in SCREENS ? id : "overview") as ScreenId;
@@ -31,13 +33,21 @@ function currentScreen(): ScreenId {
 export function App() {
   const { t, i18n } = useTranslation();
   const [screen, setScreen] = useState<ScreenId>(currentScreen());
-  const { error, status } = usePoolView();
+  const { error, status, loading: statusLoading } = usePoolView();
   const { notice, setNotice } = useNotice();
-  const { usage } = useUsage();
+  const { usage, loading: usageLoading } = useUsage();
   // A host that keeps no record has no record screen; one that keeps it elsewhere, or cannot read it, says so there.
-  const { record, error: recordError } = useRecord();
+  const { record, error: recordError, loading: recordLoading } = useRecord();
   // A host that takes no batches has no work screen.
-  const { batches } = useBatches();
+  const { batches, loading: batchesLoading } = useBatches();
+  // The page is drawn once what decides its frame is known (which screens there are, whether to ask about usage), so a
+  // reload does not draw a half page and then redraw it; a host slower than WAIT_MS gets the page as it stands.
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setWaited(true), WAIT_MS);
+    return () => clearTimeout(id);
+  }, []);
+  const settled = !statusLoading && !usageLoading && !recordLoading && !batchesLoading;
   const hasRecord = record !== null || (recordError instanceof ApiError && !["unreachable", "not_allowed"].includes(recordError.code));
   // A restart is over once a host started after it was asked writes its status (the old one writes until it stops).
   useEffect(() => {
@@ -55,6 +65,7 @@ export function App() {
   };
   const Screen = SCREENS[screen];
   const unreachable = error instanceof ApiError && error.code === "unreachable";
+  if (!settled && !waited) return null;
   return (
     <>
       <header className="top">

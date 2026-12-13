@@ -60,7 +60,8 @@ export function usePoolView() {
   return {
     status: status.data ?? null,
     error: status.error || pool.error || catalog.error,
-    loading: status.isLoading,
+    // Until all three have answered once, what the screens draw from them is not known yet.
+    loading: status.isLoading || pool.isLoading || catalog.isLoading,
     machines: list,
     // A machine as the person named it: everything else keeps using its own name.
     labelOf: (name: string) => list.find((m) => m.name === name)?.label ?? name,
@@ -117,7 +118,7 @@ export function useRecord() {
 export function useBatches() {
   const api = useApi();
   const q = useQuery({ queryKey: ["batches"], queryFn: () => api.batches(), refetchInterval: POLL_MS });
-  return { batches: q.data ?? null, error: q.error };
+  return { batches: q.data ?? null, error: q.error, loading: q.isLoading };
 }
 
 export function useBatch(id: string) {
