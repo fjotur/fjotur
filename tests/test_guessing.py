@@ -176,6 +176,65 @@ def test_how_often_a_layers_guesses_held_is_kept_for_the_next_text_of_the_model(
     assert FromItsLayer(costs, most=2, known=known).wanted(8) == 2 and len(known) == 4
 
 
+def a_pass(layer, at, guesses=(7, 8, 9, 6)):
+    """One pass as the engine has it: the layer is asked for as many guesses as wanted, and gives them."""
+    asked = layer.wanted(8)
+    layer.given(list(guesses[:asked]), at if asked else None)
+    return asked
+
+
+def test_a_layers_guess_no_longer_asked_is_tried_every_so_often_and_asked_again_once_it_holds():
+    dear = Costs()  # a device where each position more takes half a pass of one: a guess must hold 6 times in 10 to be worth asking
+    for positions in range(1, 18):
+        timed(dear, positions, 1.0 + 0.5 * (positions - 1))
+    layer = FromItsLayer(dear, most=4)
+    soon, late = FromItsLayer.SOON, FromItsLayer.LATE
+    assert [a_pass(layer, 30) for _ in range(soon)] == [0] * soon  # held half the time for all that is known: none asked
+    assert a_pass(layer, 30) == 1  # so many passes without one: one is asked, to be tried
+    assert layer.offer(8, 30) == ([7], FromItsLayer.TRIED)  # and read, for all it is expected to bring (a token and a half for a pass and a half)
+    assert layer.offer(0, 30) == ([], 1.0)  # (not where the pass may read none)
+    layer.offer(8, 30)
+    layer.held(1, 0)  # it did not hold: the next is waited for twice as long
+    assert [a_pass(layer, 31) for _ in range(2 * soon)] == [0] * (2 * soon) and a_pass(layer, 31) == 1
+    layer.offer(8, 31)
+    layer.held(1, 0)
+    waits = []
+    for _ in range(4):  # nor is one that was not read (the text's guesses were): twice as long each time, to the longest
+        waits.append(0)
+        while a_pass(layer, 32) == 0:
+            waits[-1] += 1
+    assert waits == [4 * soon, late, late, late]
+    layer.offer(8, 32)
+    layer.held(1, 1)  # one held: not yet often enough to be asked for what it brings, and tried again as soon as at first
+    assert [a_pass(layer, 33) for _ in range(soon)] == [0] * soon and a_pass(layer, 33) == 1
+    layer.offer(8, 33)
+    layer.held(1, 1)  # and now it holds often enough: asked with every pass
+    # The guess after those worth asking is tried likewise, by a wait of its own: the second, never put to the test yet.
+    assert a_pass(layer, 35) == 2
+    assert layer.offer(8, 35) == ([7, 8], FromItsLayer.TRIED)
+    layer.held(2, 1)  # the first held, the one tried did not: it is waited for twice as long
+    assert [a_pass(layer, 36) for _ in range(2 * soon)] == [1] * (2 * soon) and a_pass(layer, 36) == 2
+    assert layer.offer(1, 36) == ([7], pytest.approx((1 + layer._holds[0]) / 1.5))  # (no room to read the one tried: what is worth reading, as ever)
+    layer.offer(8, 36)
+    layer.held(2, 2)  # it held: as soon as at first again
+    assert [a_pass(layer, 37) for _ in range(soon)] == [1] * soon and a_pass(layer, 37) == 2
+    # A pass that did not give the guess asked to be tried (the layer had lost the text, or was not sure) leaves it to the next.
+    assert [a_pass(layer, 38) for _ in range(2 * soon)] == [1] * (2 * soon)
+    assert layer.wanted(8) == 2
+    layer.given([7], 38)
+    assert layer.wanted(8) == 2 and layer.offer(8, 38) == ([7], pytest.approx((1 + layer._holds[0]) / 1.5))
+    assert layer.wanted(1) == 1 and layer.wanted(0) == 0  # (no more than the pass after may read)
+    # The first guess stops holding while the second has long been waited for in vain: the first is tried after its own wait.
+    for _ in range(3):
+        while a_pass(layer, 39) != 2:
+            pass
+    assert layer._wait[1] == late
+    for _ in range(12):
+        layer.offer(1, 39)
+        layer.held(1, 0)
+    assert [a_pass(layer, 40) for _ in range(soon)] == [0] * soon and a_pass(layer, 40) == 1
+
+
 def test_a_pass_is_held_against_the_pass_of_one_position_of_its_time_and_what_was_timed_long_ago_is_forgotten():
     costs = Costs()
     costs.took(1, 1.0)

@@ -570,6 +570,31 @@ def test_writing_alone_the_engine_reads_its_layers_guesses_and_writes_what_a_tok
     assert list(looked_up.generate(WHOLE, "g", prompt, 30, sampling)) == truth and looked_up.guessed["of_the_layer"] == 0
 
 
+def test_a_layer_whose_guesses_missed_for_a_stretch_is_tried_again_and_read_again_once_they_hold(kept, monkeypatch):
+    """A stretch of the text the layer guesses wrong, and after it one it guesses right: asked for nothing more
+    after a few misses, it is asked for one guess every so many passes all the same, and once one of those holds
+    its guesses are read with every pass again. What is written is what a token at a time writes."""
+    engine, _ = kept
+    plain = untimed(engine())
+    plain.load(WHOLE)
+    prompt = its_tokens(18, 4)
+    truth = its_own(plain, prompt, 44, Sampling())
+    stretch = range(len(prompt) + 2, len(prompt) + 16)
+    asked = told(monkeypatch, [*prompt, *truth], wrong=lambda at: at in stretch)
+    one = untimed(engine())
+    one.load(WHOLE)
+    assert list(one.generate(WHOLE, "g", prompt, 44, Sampling())) == truth
+    within = [at for at, _ in asked if at in stretch]
+    after_it = [at for at, _ in asked if at > stretch[-1]]
+    # In the stretch: asked until three had missed, then once after FromItsLayer.SOON passes; not with every pass.
+    assert 3 <= len(within) <= 6, within
+    # After it the first guess tried holds, and from then on every pass is asked and its guess read: about a token
+    # in two is written without a pass of its own.
+    assert len(after_it) >= 8 and one.guessed["of_the_layer_held"] >= 8, (after_it, one.guessed)
+    assert one.guessed["passes"] == 43 - one.guessed["held"] <= 35
+    assert one.tokens_read(WHOLE, "g") == len(prompt) + 43
+
+
 def test_writing_ends_at_a_token_that_stops_it_and_the_job_is_followed_on(kept, after, monkeypatch):
     """A guess that is a token to stop at is not read, nor any after it: the writing ends with that token as the
     model's own choice, unread, and the job stands where a token at a time leaves it. Read on, by ``run`` or

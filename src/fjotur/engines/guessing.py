@@ -188,9 +188,21 @@ class FromItsLayer:
     last position, each further one by the layer's own guess before it. ``known``: how often they have held in
     other texts of the same model (a list this one's guesses are counted into as well, so whoever keeps it has it
     for the next text). A text starts from that where it is better than even, so that a short one need not find
-    out again how many are worth asking; and no worse than even, since in this text they may hold."""
+    out again how many are worth asking; and no worse than even, since in this text they may hold.
+
+    A guess that is not asked is not put to the test, so once a few have missed nothing would show that they
+    hold again further on in the text (a real model's do: of twelve texts three were given up on halfway, and
+    over the whole of them the first guess held four times in five in two, two in three in the third, where
+    two in five would have paid). So one guess more than seems worth asking is asked
+    all the same, and read, once the guess so far on has not been put to the test for ``SOON`` passes; for twice
+    as many after each time it was asked so (to ``LATE``), so that guesses which never hold come to cost next
+    to nothing; and for ``SOON`` again once it held. The wait is kept by how far on the guess is, as how often
+    it holds is: a second guess that never holds does not put off trying the first."""
 
     EVEN = 0.5  # how often a guess is taken to hold before any was put to the test
+    SOON = 8  # passes a guess is not put to the test before it is asked to be tried, at first
+    LATE = 64  # and at most: the wait doubles each time it is asked so, until it holds
+    TRIED = 1.0 + 2.0 ** -20  # what guesses read to try the last of them are said to bring, at the least
 
     def __init__(self, costs: Costs, most: int = 16, known: list[float] | None = None) -> None:
         if most < 1:
@@ -202,36 +214,64 @@ class FromItsLayer:
         self._holds = [max(often, self.EVEN) for often in self._known[:most]]
         self._given: list[int] = []
         self._after: int | None = None
+        # by how far on a guess is: the passes to wait before it is tried, and the passes since it was last put to the test
+        self._wait, self._since = [self.SOON] * most, [0] * most
+        # The guess being tried, by how many guesses it is the last of (0: none): as the last pass was asked, as the
+        # guesses given last have it, and as the guesses offered last to be read have it.
+        self._asked_more, self._given_more, self._read_more = 0, 0, 0
 
-    def _best(self, many: int, each: float) -> tuple[int, float]:
-        """How many guesses, of up to ``many``, bring the most tokens for a pass's time where each costs ``each``
-        passes of one position besides the longer pass; and how many tokens for the time of a pass of one that is."""
-        best, worth, expected, all_held = 0, 1.0, 1.0, 1.0
+    def _brings(self, many: int, each: float) -> list[float]:
+        """For one guess, two, up to ``many``: how many tokens a pass that reads them is expected to write in the
+        time of a pass of one position, where each costs ``each`` passes of one besides the longer pass."""
+        rates, expected, all_held = [], 1.0, 1.0
         for k in range(1, many + 1):
             all_held *= self._holds[k - 1]
             expected += all_held
-            rate = expected / (self._costs.against_one(1 + k) + k * each)
+            rates.append(expected / (self._costs.against_one(1 + k) + k * each))
+        return rates
+
+    def _best(self, many: int, each: float) -> tuple[int, float]:
+        """How many guesses, of up to ``many``, bring the most tokens for a pass's time; and how many tokens for
+        the time of a pass of one that is."""
+        best, worth = 0, 1.0
+        for k, rate in enumerate(self._brings(many, each), 1):
             if rate > worth:
                 best, worth = k, rate
         return best, worth
 
     def wanted(self, room: int) -> int:
         """How many guesses a pass is to ask the layer for, where the pass after it may read ``room`` at most: as
-        many as are expected to bring more than they and the longer pass cost. None may be."""
-        return self._best(max(min(room, self._most), 0), self._costs.a_draft())[0]
+        many as are expected to bring more than they and the longer pass cost, and one more where it is time to
+        try one (and there is room). None may be."""
+        many = max(min(room, self._most), 0)
+        best = self._best(many, self._costs.a_draft())[0]
+        self._asked_more = best + 1 if best < many and self._since[best] >= self._wait[best] else 0
+        return self._asked_more or best
 
     def given(self, guesses: Sequence[int], after: int | None) -> None:
         """What a pass gave: guesses of the tokens that follow a text of ``after`` positions (None: it gave none)."""
         self._given, self._after = list(guesses), after
+        self._given_more = self._asked_more if 0 < self._asked_more <= len(self._given) else 0
+        self._since = [passes + 1 for passes in self._since]
+        if self._given_more:  # the guess to try is there: it is waited for twice as long next time, unless it holds
+            tried = self._given_more - 1
+            self._since[tried], self._wait[tried] = 0, min(2 * self._wait[tried], self.LATE)
 
     def offer(self, room: int, at: int) -> tuple[list[int], float]:
         """The guesses to read after a text of ``at`` positions, and how many tokens the pass that reads them is
         expected to write in the time of a pass of one position. None unless the last pass's guesses follow just
-        that text. (What they cost is spent: only the longer pass counts now.)"""
+        that text. (What they cost is spent: only the longer pass counts now.) A guess asked to be tried is among
+        them whatever it is expected to bring, and they are said to bring just more than a pass of one: read,
+        unless something else brings more."""
+        self._read_more = 0
         if self._after != at:
             return [], 1.0
         found = self._given[:max(min(room, self._most), 0)]
         best, worth = self._best(len(found), 0.0)
+        if 0 < self._given_more <= len(found):
+            self._read_more = self._given_more
+            if best < self._given_more:
+                best, worth = self._given_more, max(self._brings(self._given_more, 0.0)[-1], self.TRIED)
         return found[:best], worth
 
     def held(self, guessed: int, held: int) -> None:
@@ -239,3 +279,7 @@ class FromItsLayer:
         for at in range(min(held + 1, guessed, self._most)):  # those put to the test: the ones that held and the first that did not
             for often in (self._holds, self._known):
                 often[at] = min(max(0.7 * often[at] + 0.3 * (at < held), 0.05), 0.95)
+            self._since[at] = 0
+        if 0 < self._read_more <= held:  # the guess tried held: it is tried as soon as at first again
+            self._wait[self._read_more - 1] = self.SOON
+        self._read_more = 0
