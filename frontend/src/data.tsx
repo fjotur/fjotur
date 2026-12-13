@@ -15,18 +15,29 @@ export interface Notice {
   since?: number; // for a restart: when it was asked, in the host's seconds
 }
 const NoticeContext = createContext<{ notice: Notice | null; setNotice: (n: Notice | null) => void }>({ notice: null, setNotice: () => {} });
+// Names the host has just confirmed, kept beside the reports until the pool's copy says them too (view.withGivenNames).
+const NamesContext = createContext<{ given: Record<string, view.GivenName>; give: (machine: string, name: string | null) => void }>({ given: {}, give: () => {} });
 
 export function ApiProvider({ api, children }: { api: Api; children: ReactNode }) {
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [given, setGiven] = useState<Record<string, view.GivenName>>({});
+  const give = (machine: string, name: string | null) => setGiven((was) => ({ ...was, [machine]: { name, at: Date.now() / 1000 } }));
   return (
     <ApiContext.Provider value={api}>
-      <NoticeContext.Provider value={{ notice, setNotice }}>{children}</NoticeContext.Provider>
+      <NoticeContext.Provider value={{ notice, setNotice }}>
+        <NamesContext.Provider value={{ given, give }}>{children}</NamesContext.Provider>
+      </NoticeContext.Provider>
     </ApiContext.Provider>
   );
 }
 
 export function useNotice() {
   return useContext(NoticeContext);
+}
+
+// Say that the host has confirmed a machine's name, so every screen shows it before the pool's copy catches up.
+export function useGiveName() {
+  return useContext(NamesContext).give;
 }
 
 export function useApi(): Api {
@@ -41,9 +52,10 @@ export function usePoolView() {
   const status = useQuery({ queryKey: ["status"], queryFn: () => api.status(), refetchInterval: POLL_MS });
   const pool = useQuery({ queryKey: ["pool"], queryFn: () => api.pool(), refetchInterval: POLL_MS });
   const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => api.catalog(), staleTime: Infinity });
+  const { given } = useContext(NamesContext);
   const now = Date.now() / 1000;
   const realPool = pool.data && !isNoPool(pool.data) ? pool.data : null;
-  const list = view.machines(status.data ?? null, realPool, now);
+  const list = view.withGivenNames(view.machines(status.data ?? null, realPool, now), given, now);
   const modelList = view.models(catalog.data ?? null, list, realPool);
   return {
     status: status.data ?? null,

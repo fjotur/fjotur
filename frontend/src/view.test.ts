@@ -365,4 +365,13 @@ describe("hardware and given names", () => {
     expect(list[0].units[0].hardware).toBe("M4");
     expect(list[1].units[0].hardware).toBe("RTX 4090");
   });
+
+  it("shows a name just confirmed before the pool's copy has it, and the pool's again after a while", () => {
+    const pool = { driver: "mini", machines: { mbp: { display_name: "舊名字", reported_at: 100 }, pc: { reported_at: 100 } } } as unknown as Pool;
+    const list = view.machines(null, pool, 100);
+    const given = { mbp: { name: "書房的筆電", at: 100 }, pc: { name: null, at: 100 } };
+    expect(view.withGivenNames(list, given, 110).map((m) => m.label)).toEqual(["書房的筆電", "pc"]);
+    expect(view.withGivenNames(list, { mbp: { name: null, at: 100 } }, 110).map((m) => m.label)).toEqual(["mbp", "pc"]);
+    expect(view.withGivenNames(list, given, 100 + view.GIVEN_NAME_HOLD_S + 1).map((m) => m.label)).toEqual(["舊名字", "pc"]);
+  });
 });

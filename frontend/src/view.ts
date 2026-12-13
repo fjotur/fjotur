@@ -281,6 +281,22 @@ export function machines(status: Status | null, pool: Pool | null, now: number):
   }));
 }
 
+// A name the host has just confirmed for a machine (null: its own name again), with when, in seconds. On a member the
+// pool's copy reaches this host some twenty seconds after the driver has the name, so the page shows the confirmed
+// name meanwhile; past GIVEN_NAME_HOLD_S the pool's word stands again, so a name given elsewhere is not hidden for long.
+export interface GivenName {
+  name: string | null;
+  at: number;
+}
+export const GIVEN_NAME_HOLD_S = 45;
+
+export function withGivenNames(list: MachineView[], given: Record<string, GivenName>, now: number): MachineView[] {
+  return list.map((m) => {
+    const g = given[m.name];
+    return g && now - g.at <= GIVEN_NAME_HOLD_S ? { ...m, label: g.name || m.name } : m;
+  });
+}
+
 function isRunning(placed: PlacedModel | undefined): boolean {
   return Boolean(placed && !placed.why_not && (placed.devices || []).length);
 }

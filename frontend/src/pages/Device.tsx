@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useApi, useAct, usePoolView, useUsage } from "../data";
+import { useApi, useAct, useGiveName, usePoolView, useUsage } from "../data";
 import type { MemoryShort, ShortOfMemory, YieldRules } from "../host";
 import * as view from "../view";
 
@@ -30,10 +30,20 @@ export function Device() {
   };
   // A name to show this machine by: its own name stays underneath, for the pool and the record.
   const [naming, setNaming] = useState<string | null>(null);
+  const [savingName, setSavingName] = useState(false);
+  const giveName = useGiveName();
   const label = status ? labelOf(status.machine) : "";
   const saveName = async () => {
-    if (!status || naming === null) return;
-    if (naming.trim() === label || (await act(() => api.rename(status.machine, naming.trim()))) !== null) setNaming(null);
+    if (!status || naming === null || savingName) return;
+    if (naming.trim() === label) return setNaming(null);
+    setSavingName(true);
+    const kept = await act(() => api.rename(status.machine, naming.trim()));
+    setSavingName(false);
+    // The name as the host kept it (it may tidy what was typed), shown at once: the pool's copy says it a little later.
+    if (kept !== null) {
+      giveName(kept.machine, kept.display_name);
+      setNaming(null);
+    }
   };
   const toggle = (key: keyof YieldRules) => (e: React.ChangeEvent<HTMLInputElement>) => act(() => api.setYield({ [key]: e.target.checked }));
   const memory = rules.memory ?? null;
@@ -64,9 +74,9 @@ export function Device() {
             </span>
           ) : (
             <form className="row" onSubmit={(e) => { e.preventDefault(); void saveName(); }}>
-              <input className="field" autoFocus maxLength={40} value={naming} aria-label={t("rename")}
+              <input className="field" autoFocus maxLength={40} value={naming} aria-label={t("rename")} readOnly={savingName}
                 onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} />
-              <button className="primary" type="submit">{t("renameSave")}</button>
+              <button className="primary" type="submit" disabled={savingName}>{t("renameSave")}</button>
             </form>
           )}
           <span className="muted small">{stateText}</span>
