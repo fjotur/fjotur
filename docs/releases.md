@@ -38,6 +38,7 @@ The version number is written in one place only, `pyproject.toml`; `fjotur versi
    is on the owner's Mac, and the private key of the spare, `fjotur-release-spare`, is not kept on the same machine. Later they will be replaced with hardware keys (FIDO2; ssh-keygen needs Homebrew's
    `openssh`, since the one built into the Mac doesn't support it): the new public key is added to `TRUSTED` and that version is signed with the current key, so only machines that installed that version recognize the new key; the old public key
    is removed one version after that.
+7. **Installed on clean machines**: publishing starts `install-check` (`.github/workflows/install-check.yml`), on a Mac and a Windows PC of GitHub's that have never had Fjotur: the README's install line, a pool of the smallest model (the Mac makes it on the page, the PC with `fjotur pool create`), one question through the entry, and `fjotur uninstall --purge --yes`. About 10 minutes; a failure is mailed to the owner. It can also be run by hand on any release (Actions → install-check → Run workflow, with the tag). What it can't see: a browser window opening, a machine stepping aside for its owner, an NVIDIA card.
 
 brunna's consumers who install with `brunna service add` take the latest tag that has been released for three days; this project's own sessions don't look at tags and follow main's HEAD.
 

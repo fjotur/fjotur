@@ -1,0 +1,188 @@
+# A published release installed as its README says, on a Mac and a Windows PC that have never had Fjotur (GitHub's
+# own machines, new for every run): the installer checks the signed manifest, keeps Fjotur running and its page
+# answers; the machine then makes a pool of the smallest model (the Mac on that page, the PC with `fjotur pool create`),
+# answers a question through the OpenAI-compatible entry, and `fjotur uninstall --purge --yes` leaves neither the command nor its settings behind.
+#
+# What it cannot see: a browser window opening (these machines have no one at the screen), a machine stepping aside
+# for its owner, and an NVIDIA card (GitHub's Windows machines have none).
+name: install-check
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release to install (v1.6.0, …); empty: the latest"
+        required: false
+
+permissions: {}
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  MODEL: Qwen/Qwen2.5-0.5B-Instruct  # the catalog's smallest: about 1 GB, fits beside the runner's own programs
+
+jobs:
+  mac:
+    if: github.repository == 'fjotur/fjotur'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # GitHub's Macs are named with 62 characters, and a unit's name (the machine's and ".cpu") longer than the
+      # meeting point takes is turned away in 1.6.0; a name of the length people give their Macs.
+      - name: A name of the usual length
+        run: |
+          sudo scutil --set ComputerName ci-mac
+          sudo scutil --set LocalHostName ci-mac
+          sudo scutil --set HostName ci-mac.local
+      - name: Install, as the README says
+        timeout-minutes: 20
+        run: |
+          if [ -n "$TAG" ]; then url="https://github.com/fjotur/fjotur/releases/download/$TAG/install.sh"
+          else url="https://github.com/fjotur/fjotur/releases/latest/download/install.sh"; fi
+          curl -LsSf "$url" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The command is there, of this release
+        run: |
+          fjotur version
+          [ -z "$TAG" ] || fjotur version | grep -F "${TAG#v}"
+      - name: Its page answers
+        run: |
+          curl -fsS -o /dev/null http://127.0.0.1:47315/
+          cat > "$RUNNER_TEMP/page.py" <<'EOF'
+          import json, os, re, time, urllib.error, urllib.request
+
+          PAGE = "http://127.0.0.1:47315"
+
+          def call(path, body=None, method=None):
+              token = re.search(rb'name="fjotur-token" content="([^"]*)"', urllib.request.urlopen(PAGE + "/").read()).group(1).decode()
+              request = urllib.request.Request(PAGE + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                               headers={"X-Fjotur-Token": token, "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as answer:
+                      return answer.status, json.loads(answer.read() or b"{}")
+              except urllib.error.HTTPError as e:
+                  return e.code, json.loads(e.read() or b"{}")
+
+          status, setup = call("/api/setup")
+          print("before:", json.dumps({k: setup.get(k) for k in ("stage", "machine", "memory", "network")}))
+          print(call("/api/pool/create", {"model": os.environ["MODEL"], "keep_free_gib": 0.5, "lend_at_most_gib": 1.5}, "POST"))
+          said = None
+          while True:
+              time.sleep(5)
+              try:
+                  status, setup = call("/api/setup")
+              except (OSError, AttributeError) as e:  # the host starting again as the pool's driver
+                  setup = {"stage": f"(no page: {e})"}
+              now = json.dumps({"stage": setup.get("stage"), "creating": setup.get("creating")})
+              if now != said:
+                  print(time.strftime("%H:%M:%S"), now, flush=True)
+                  said = now
+              if setup.get("stage") == "ready":
+                  break
+              if (setup.get("creating") or {}).get("error"):
+                  raise SystemExit("making the pool stopped")
+          EOF
+      # As its owner would on the page the installer opened: the model, and how much memory to keep for themself
+      # (GitHub's Macs have 7 GB, less than this machine's default keeps beside a model).
+      - name: Make a pool of the smallest model, on its page
+        timeout-minutes: 20
+        run: python3 -I "$RUNNER_TEMP/page.py"
+      - name: Ask it something
+        timeout-minutes: 10
+        run: |
+          fjotur endpoint
+          key_file="$(fjotur endpoint | sed -n 's/^key: in \(.*\); send it as.*/\1/p')"
+          key="$(cat "$key_file")"
+          body="{\"model\": \"$MODEL\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}], \"temperature\": 0.8, \"seed\": 7}"
+          for i in $(seq 60); do
+            if curl -fsS http://127.0.0.1:47312/v1/chat/completions -H "Authorization: Bearer $key" \
+                 -H "Content-Type: application/json" -d "$body" -o answer.json; then break; fi
+            sleep 5
+          done
+          cat answer.json; echo
+          python3 -c 'import json; t = json.load(open("answer.json"))["choices"][0]["message"]["content"]; assert t.strip(), "an empty answer"; print("answered:", t[:200])'
+      - name: How it stood
+        if: failure()
+        run: |
+          fjotur status || true
+          cd "$HOME/Library/Application Support/fjotur" || exit 0
+          ls -la
+          for f in host.toml status.json pool.json; do echo "== $f"; cat "$f" || true; echo; done
+          echo "== host.log"; tail -n 300 host.log || true
+      - name: Take it off the machine
+        run: |
+          fjotur uninstall --purge --yes
+          hash -r
+          if command -v fjotur; then echo "the fjotur command is still there"; exit 1; fi
+          if [ -e "$HOME/Library/Application Support/fjotur" ]; then ls -la "$HOME/Library/Application Support/fjotur"; echo "its settings are still there"; exit 1; fi
+
+  windows:
+    if: github.repository == 'fjotur/fjotur'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Install, as the README says
+        timeout-minutes: 20
+        run: |
+          if ($env:TAG) { $url = "https://github.com/fjotur/fjotur/releases/download/$env:TAG/install.ps1" }
+          else { $url = "https://github.com/fjotur/fjotur/releases/latest/download/install.ps1" }
+          powershell -ExecutionPolicy ByPass -c "irm $url | iex"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: The command is there, of this release
+        run: |
+          $v = fjotur version
+          $v
+          if ($env:TAG -and -not ($v -match [regex]::Escape($env:TAG.TrimStart('v')))) { throw "not $env:TAG" }
+      - name: Its page answers
+        run: Invoke-WebRequest -UseBasicParsing http://127.0.0.1:47315/ | Out-Null
+      - name: Make a pool of the smallest model
+        timeout-minutes: 30
+        run: |
+          fjotur pool create --model $env:MODEL --yes
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Ask it something
+        timeout-minutes: 10
+        run: |
+          $said = fjotur endpoint
+          $said
+          $keyFile = ($said | Select-String '^key: in (.*); send it as').Matches[0].Groups[1].Value
+          $key = (Get-Content -Raw $keyFile).Trim()
+          $body = @{ model = $env:MODEL; messages = @(@{ role = "user"; content = "Hello" }); temperature = 0.8; seed = 7 } | ConvertTo-Json -Depth 4
+          $answer = $null
+          foreach ($i in 1..60) {
+            try {
+              $answer = Invoke-RestMethod -Method Post http://127.0.0.1:47312/v1/chat/completions `
+                -Headers @{ Authorization = "Bearer $key" } -ContentType "application/json" -Body $body
+              break
+            } catch { Start-Sleep 5 }
+          }
+          $answer | ConvertTo-Json -Depth 6
+          $text = $answer.choices[0].message.content
+          if (-not $text -or -not $text.Trim()) { throw "no answer" }
+          "answered: $text"
+      - name: How it stood
+        if: failure()
+        run: |
+          fjotur status
+          Set-Location "$env:APPDATA\fjotur"
+          Get-ChildItem
+          foreach ($f in "host.toml", "status.json", "pool.json") { "== $f"; Get-Content $f -ErrorAction SilentlyContinue }
+          "== host.log"; Get-Content host.log -Tail 300 -ErrorAction SilentlyContinue
+      - name: Take it off the machine
+        # Windows keeps a running program's own files: the fjotur command doing this, and the Python it runs on, are
+        # left until it has ended, and it says so. Anything else left is a program of Fjotur's still running.
+        run: |
+          $said = fjotur uninstall --purge --yes 2>&1 | ForEach-Object { "$_" }
+          $said
+          $other = $said | Where-Object { $_ -like "left *" -and $_ -notmatch "(Scripts\\+python\.exe|bin\\+fjotur\.exe)'; remove it once this has ended$" }
+          if ($other) { throw "left behind by a program still running: $other" }
+          Start-Sleep 5
+          if (Test-Path "$env:APPDATA\fjotur") { Get-ChildItem -Recurse "$env:APPDATA\fjotur"; throw "its settings are still there" }
