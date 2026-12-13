@@ -397,3 +397,39 @@ def test_a_name_given_reaches_the_members_pool_at_once_not_at_the_fronts_next_sa
         assert point.pool_summary["machines"]["mini"] == {"role": "owner"}  # what the front said is left as it said it
     finally:
         point.close()
+
+
+def test_a_unit_restarted_on_its_own_machine_takes_its_name_back_at_once(pool):
+    import time
+
+    from fake_engine import FakeEngine
+
+    from fjotur.agent import DeviceAgent
+    from fjotur.transport import AgentServer
+
+    folder, point = pool
+    mbp, _ = members.take_invite(members.invite(folder, "mbp", address(point)))
+    pc, _ = members.take_invite(members.invite(folder, "pc", address(point)))
+
+    def unit(credential, name, memory):
+        return AgentServer(DeviceAgent(name, FakeEngine(), memory), credential.secret.encode(), allowed_weights={"m"}, join=point.address,
+                           machine=credential.machine, identity=credential.identity())
+
+    first = unit(mbp, "mbp.cpu", 100)
+    servers = [first]
+    try:
+        assert point.came("mbp.cpu", 5)
+        first.close()  # its host started it again at once (what it offers changed)
+        again = unit(mbp, "mbp.cpu", 200)
+        servers.append(again)
+        began = time.monotonic()
+        while point.id_of("mbp.cpu") != again.instance and time.monotonic() - began < 5:
+            time.sleep(0.02)
+        assert point.id_of("mbp.cpu") == again.instance and not again.join_failures
+        assert time.monotonic() - began < 2.0  # not held for the one before for its last seconds
+        other = unit(pc, "pc.cpu", 300)  # another machine's name is not this one's to take, nor this one's that
+        servers.append(other)
+        assert point.came("pc.cpu", 5) and point.id_of("mbp.cpu") == again.instance
+    finally:
+        for server in servers:
+            server.close()
