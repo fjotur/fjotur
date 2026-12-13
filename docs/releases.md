@@ -1,77 +1,79 @@
-# 版本與發布
+[中文](releases.zh-TW.md)
 
-Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看的是同一個版號。
+# Versions and releases
 
-## 版號:`v主.次.修`
+Fjotur is a brunna service project, and also the open-source package `fjotur`. Both look at the same version number.
 
-- **主版號 = brunna 服務的介面版本**(`brunna-service.yaml` 的 `interface`)。拿掉或改變現有的工具、指令、參數、回傳欄位的意思,
-  才升主版號,`interface` 也一起升;舊的呼叫方要改程式。
-- **次版號**:加新的工具、指令、可選參數、回傳欄位,舊的呼叫方照常能用。
-- **修版號**:只修錯,外面看得到的行為不變(或回到文件寫的樣子)。
+## Version number: `vMAJOR.MINOR.PATCH`
 
-版號只寫在 `pyproject.toml` 一處;`fjotur version` 與 MCP 的 `serverInfo.version` 都讀它。
+- **Major = the interface version of the brunna service** (`interface` in `brunna-service.yaml`). Only removing or changing the meaning of an existing tool, command, parameter or return field
+  raises the major version, and `interface` is raised with it; old callers have to change their code.
+- **Minor**: adds new tools, commands, optional parameters or return fields; old callers keep working as before.
+- **Patch**: only fixes bugs; behavior seen from outside doesn't change (or goes back to what the documentation says).
 
-## 怎麼發
+The version number is written in one place only, `pyproject.toml`; `fjotur version` and MCP's `serverInfo.version` both read it.
 
-1. 要發的東西都已經合併進 main、推上去,而且 main 部署過、跑得動(brunna 上開著的 session 直接跑 main 的 HEAD)。
-2. 在一個分支上把 `pyproject.toml` 的版號改成新的,`uv lock`,在下面「各版」加一段,合併進 main。
-3. 在那個提交上打 tag `v<版號>`(附註 tag,說明寫這一版的重點),推 tag。
-4. **發出去的 tag 不移動、不刪除。** 發錯了就發下一個修版號。
-5. 在公開的 repo(`fjotur/fjotur`)推 tag 後,`.github/workflows/release.yml` 自己做 GitHub release:`uv build` 出 wheel,
-   `install/release.py` 寫出兩份安裝腳本(`FJOTUR_SOURCE` 釘到這一版的 wheel 在 release 上的網址,`FJOTUR_RELEASE` 是這個 tag,
-   `FJOTUR_CHECKER` 是驗章與安裝的程式),以及三份套件清單 `pylock.none.toml`、`pylock.cu126.toml`、`pylock.cu132.toml`(沒有顯示卡、
-   各種 CUDA 各一份，每個檔的網址與 sha256,從 `uv.lock` 用 install.sh 釘的那一版 uv 匯出;uv 版本不對就不寫),一起掛成**草稿**的 release。
-   草稿沒有人裝得到。
-   README、安裝說明與下載頁的指令都指向 `https://github.com/fjotur/fjotur/releases/latest/download/install.sh`
-   (Windows 是 `install.ps1`),所以裝到的永遠是最新的 release。release 的說明就是 tag 的說明,要寫給使用者看。
-   tag 必須等於 `pyproject.toml` 的版號,不一樣就不發。私有的 repo 推 tag 不會觸發它。不經 PyPI:那裡的 `fjotur`
-   只佔名字(0.0.1),沒發布過的安裝腳本預設裝的是那個名字,所以要裝真的版本,一定要用 release 上的安裝腳本。
-6. **主人自己對過再簽、再發**:在主人的 Mac 上跑 `python3 install/sign_release.py v<版號> --key <簽章金鑰的檔>`。它下載草稿的
-   檔案，從 tag 那個 commit 的乾淨匯出自己再建一次(wheel、原始碼包、兩份安裝腳本在哪裡建都一模一樣;hatchling 釘了版本),
-   有一個位元組不同就停下來、不簽。都一樣才寫出清單 `manifest.json`(每個檔的大小與 sha256、版號、發布與到期時間),
-   請主人輸入金鑰的密碼簽名，用安裝程式那份程式驗過簽章，才把清單與簽章掛上去、把草稿發出去。要 git、登入過的 gh、ssh-keygen,
-   以及 install.sh 釘的那一版 uv 排在 PATH 最前面(版本不對，重建時就不寫套件清單)。tag 只在公開的 repo 上:公開 repo 還不是這個
-   資料夾的 origin 時，加 `--repository <公開 repo 的 clone>`,不然 gh 會到私有的 repo 找草稿，也找不到 tag。清單的簽章 90 天後到期;到期前再跑一次同樣的指令(同一版、重簽)就延長。
-   **簽章金鑰**(`release_manifest.TRUSTED`,2026-12-13 起):兩把有密碼保護的 ed25519 軟體金鑰，簽發布用的 `fjotur-release`
-   在主人的 Mac 上，備用的 `fjotur-release-spare` 私鑰不放在同一台機器。之後換成硬體金鑰(FIDO2,ssh-keygen 要 Homebrew 的
-   `openssh`,Mac 內建的不支援):新的公鑰加進 `TRUSTED`,由現在的金鑰簽那一版，裝過那一版的機器才認得新金鑰;舊的公鑰
-   再隔一版拿掉。
+## How to release
 
-brunna 的使用方用 `brunna service add` 安裝時,會採用發布滿三天的最新 tag;這個專案自己的 session 不看 tag,跟 main 的 HEAD。
+1. Everything to be released is already merged into main and pushed, and main has been deployed and runs (sessions open on brunna run main's HEAD directly).
+2. On a branch, change the version in `pyproject.toml` to the new one, run `uv lock`, add a section under "Versions" below, and merge into main.
+3. On that commit, make the tag `v<version>` (an annotated tag, whose message states the main points of this version), and push the tag.
+4. **A released tag is never moved or deleted.** If a release went wrong, release the next patch version.
+5. After the tag is pushed to the public repo (`fjotur/fjotur`), `.github/workflows/release.yml` makes the GitHub release itself: `uv build` builds the wheel,
+   `install/release.py` writes the two install scripts (`FJOTUR_SOURCE` pinned to the URL of this version's wheel on the release, `FJOTUR_RELEASE` being this tag,
+   `FJOTUR_CHECKER` being the program that checks the signature and installs), and three package lists, `pylock.none.toml`, `pylock.cu126.toml` and `pylock.cu132.toml` (one with no graphics card,
+   one per CUDA version, each with every file's URL and sha256, exported from `uv.lock` with the uv version install.sh pins; with the wrong uv version they aren't written), all attached to a **draft** release.
+   No one can install a draft.
+   The commands in the README, the install instructions and the download page all point to `https://github.com/fjotur/fjotur/releases/latest/download/install.sh`
+   (`install.ps1` on Windows), so what gets installed is always the latest release. The release notes are the tag's message, and must be written for users.
+   The tag must equal the version in `pyproject.toml`; if they differ, nothing is released. Pushing a tag to the private repo doesn't trigger it. PyPI is not used: `fjotur` there
+   only holds the name (0.0.1), and install scripts that haven't been released install that name by default, so to install the real version, the install script from the release must be used.
+6. **The owner checks it, then signs and releases**: on the owner's Mac run `python3 install/sign_release.py v<version> --key <signing key file>`. It downloads the draft's
+   files, builds them again itself from a clean export of the tag's commit (the wheel, the source archive and the two install scripts are byte-for-byte the same wherever they are built; hatchling's version is pinned),
+   and if a single byte differs it stops and doesn't sign. Only when all match does it write the list `manifest.json` (each file's size and sha256, the version, the release and expiry times),
+   ask the owner for the key's password to sign it, check the signature with the installer's own code, and only then attach the list and signature and publish the draft. It needs git, a logged-in gh, ssh-keygen,
+   and the uv version install.sh pins first in PATH (with the wrong version, the rebuild doesn't write the package lists). The tag is only on the public repo: while the public repo isn't yet this
+   folder's origin, add `--repository <clone of the public repo>`, or gh will look for the draft in the private repo and won't find the tag either. The list's signature expires after 90 days; running the same command again before then (same version, signing again) extends it.
+   **Signing keys** (`release_manifest.TRUSTED`, since 2026-12-13): two password-protected ed25519 software keys; `fjotur-release`, which signs releases,
+   is on the owner's Mac, and the private key of the spare, `fjotur-release-spare`, is not kept on the same machine. Later they will be replaced with hardware keys (FIDO2; ssh-keygen needs Homebrew's
+   `openssh`, since the one built into the Mac doesn't support it): the new public key is added to `TRUSTED` and that version is signed with the current key, so only machines that installed that version recognize the new key; the old public key
+   is removed one version after that.
 
-## 只有主人能做的發布設定(GitHub,第一次公開之前)
+brunna's consumers who install with `brunna service add` take the latest tag that has been released for three days; this project's own sessions don't look at tags and follow main's HEAD.
 
-release 的工作在 GitHub 上要等主人按核准才跑(`environment: release`),Actions 用 commit 雜湊釘住。下面三件是 repo 的設定，不在程式碼裡，
-要在 GitHub 上設(網頁，或用有 repo admin 權限的 gh API;v1.5.0 時是後者)。核准擋得住誤推的 tag,擋不住拿著主人 gh 登入的人
-(他一樣能用 API 核准);只有主人能做的是簽章(上面 6)。三件設定:
+## Release settings only the owner can make (GitHub, before the first public release)
 
-1. **release 環境要人核准**:repo 的 Settings → Environments → New environment,名字填 `release`。勾 Required reviewers,把自己加進去;
-   Deployment branches and tags 選 Selected,加一條 tag 規則 `v*`。之後推 tag 時，工作會停在「等核准」,主人在 Actions 頁按 Approve
-   才會發。
-2. **保護 `v*` tag**:Settings → Rules → Rulesets → New tag ruleset,目標填 `v*`,勾 Restrict updates 和 Restrict deletions。發出去的
-   tag 就不能被移動或刪掉(上面第 4 點，現在由 GitHub 擋)。
-3. **保護 main**:同一頁再建一個 branch ruleset,目標選預設分支，勾 Restrict deletions 和 Block force pushes。
+On GitHub the release job runs only after the owner approves it (`environment: release`), and Actions are pinned by commit hash. The three items below are repo settings, not in the code,
+and must be set on GitHub (in the web page, or with the gh API with repo admin rights; for v1.5.0 it was the latter). Approval stops a tag pushed by mistake, but not someone holding the owner's gh login
+(they can approve through the API just the same); what only the owner can do is signing (6 above). The three settings:
 
-做完之後推一個測試用的 tag,確認工作會停在等核准;確認完把那個 tag 留著不發(拒絕核准即可)。
+1. **The release environment needs approval**: in the repo's Settings → Environments → New environment, enter the name `release`. Check Required reviewers and add yourself;
+   under Deployment branches and tags choose Selected, and add a tag rule `v*`. After that, when a tag is pushed, the job stops at "waiting for approval", and is released only when the owner presses Approve
+   on the Actions page.
+2. **Protect `v*` tags**: Settings → Rules → Rulesets → New tag ruleset, enter `v*` as the target, check Restrict updates and Restrict deletions. A released
+   tag then can't be moved or deleted (point 4 above, now enforced by GitHub).
+3. **Protect main**: on the same page, create a branch ruleset, choose the default branch as the target, and check Restrict deletions and Block force pushes.
 
-## 各版
+Once done, push a test tag and confirm the job stops waiting for approval; after confirming, leave that tag unreleased (just reject the approval).
 
-公開之前的版本(v1.0.0 到 v1.4.0)只在維護者自己的機器上用過，這裡從第一個公開的版本開始寫。
+## Versions
 
-### v1.6.0(2026-12-13)
+The versions before going public (v1.0.0 to v1.4.0) were used only on the maintainer's own machines, so this starts from the first public version.
 
-只升次版號:加了指令與選項(`fjotur uninstall --purge`、`fjotur connect codex`、`/v1/responses`、網頁建池子的
-`/api/setup`),沒有拿掉或改變現有的,`interface` 還是 1。給使用者看的變化:
+### v1.6.0 (2026-12-13)
 
-- 安裝程式最後讓 Fjotur 一直開著，並在瀏覽器打開本機網頁;還沒有池子的機器，在網頁上選模型、留多少記憶體給自己，就能建池子。其他機器還是用 `fjotur join` 加入。
-- `fjotur uninstall --purge` 把 Fjotur 整個拿掉，先列出每一項與大小再問。
-- OpenAI 的 Responses 格式(`/v1/responses`)與 `fjotur connect codex`;OpenCode 在小的上下文視窗也能用。
-- 修正:建池子時埠被別的程式佔住會說明;主機沒在跑時建池子會把它裝上;讓出時的狀態不再像出錯;盤點失敗或不完整時主機不再停掉;改名立刻出現在每台的頁面。
+Only the minor version is raised: commands and options were added (`fjotur uninstall --purge`, `fjotur connect codex`, `/v1/responses`, the web page's pool creation
+`/api/setup`), nothing existing was removed or changed, and `interface` is still 1. Changes users see:
 
-### v1.5.0(第一個公開的版本,2026-12-13)
+- At the end the installer keeps Fjotur running and opens the local web page in the browser; on a machine with no pool yet, you can create a pool on the web page by picking a model and how much memory to keep for yourself. Other machines still join with `fjotur join`.
+- `fjotur uninstall --purge` removes Fjotur entirely, listing each item and its size before asking.
+- OpenAI's Responses format (`/v1/responses`) and `fjotur connect codex`; OpenCode also works with small context windows.
+- Fixes: when creating a pool and the port is taken by another program, it explains; creating a pool while the host isn't running installs it; the state while stepping aside no longer looks like an error; the host no longer stops when taking stock fails or is incomplete; a rename shows up at once on every machine's page.
 
-第一個公開的版本接在 v1.4.0 後面，只升次版號:brunna 服務的介面沒變(`interface` 還是 1)。拿掉舊名的環境變數、
-設定資料夾與服務名稱也不算改介面，因為那些只是維護者自己三台機器搬家用的，公開版的使用者從來沒裝過。
+### v1.5.0 (the first public version, 2026-12-13)
 
-這一版能做的事寫在 README 的「Status」,發的時候 tag 的說明(也就是 GitHub release 的說明)用英文照那一段寫給使用者看，
-再附上 Windows 與 Mac 從安裝到第一個回答各要多久(`docs/launch.md` 有量到的時間)。
+The first public version follows v1.4.0 and raises only the minor version: the brunna service's interface didn't change (`interface` is still 1). Removing the old environment variable names,
+settings folders and service names doesn't count as changing the interface either, because those were only for moving the maintainer's own three machines, and users of the public version never installed them.
+
+What this version can do is written in the README's "Status"; when it was released, the tag's message (that is, the GitHub release notes) was written in English for users from that section,
+with the time each of Windows and Mac takes from install to first answer attached (`docs/launch.md` has the measured times).

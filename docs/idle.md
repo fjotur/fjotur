@@ -1,51 +1,53 @@
-# 閒置與冷啟動
+[中文](idle.zh-TW.md)
 
-最後更新:2026-12-02。狀態:設計,正在做。
+# Idle and cold start
 
-## 一句話
+Last updated: 2026-12-02. Status: design, being built.
 
-**沒有人用的時候,借出的機器上只留很小的常駐程式,模型不留在記憶體或顯示卡裡;有請求才載入,網頁與 API 看得到載入到哪裡。** 機器是主人借出來的,所以借出時的基本開銷要壓到最低:閒置時一台機器的記憶體回到常駐程式的底(目標一台 100 MiB 以內、顯示卡回到桌面本來的用量),處理器低於單核的 0.1%。
+## In one sentence
 
-## 現況(2026-12-02 量的)
+**When no one is using it, a lent machine keeps only a very small resident program, and the model doesn't stay in memory or on the graphics card; it loads only when a request comes, and the web page and API show how far loading has got.** The machine is lent by its owner, so the base cost of lending must be kept as low as possible: when idle, a machine's memory goes back to the resident program's floor (the target is within 100 MiB per machine, with the graphics card back to the desktop's own usage), and the processor below 0.1% of one core.
 
-| 項目 | 量到 |
+## Where things stand (measured 2026-12-02)
+
+| Item | Measured |
 | --- | --- |
-| Mac 成員閒置(主機+一個單位) | 1.5% 單核;單位持有整份 1.5B,footprint 2.2 GB(ps 的 RSS 只顯示 22 MiB,macOS 上要看 footprint) |
-| PC 顯示卡閒置 | 12 GB 裡用掉 4.2 GB,使用率 0% |
-| 驅動(mini,不借算力) | 約 160 MiB、3% 單核(主機、會合點、前台、命令工作) |
-| 處理器載入(mini,檔案在快取裡) | 1.5B 1.9 s、14B 14.6 s;真正冷的(不在快取)還沒量 |
-| 處理器 unload 之後 | 2234 MB → 1064 MB,關掉整個引擎也還是 1064 MB:約 1 GB 沒還(還在查) |
+| Mac member idle (host + one unit) | 1.5% of one core; the unit holds the whole 1.5B, footprint 2.2 GB (ps's RSS shows only 22 MiB; on macOS look at footprint) |
+| PC graphics card idle | 4.2 GB used of 12 GB, 0% utilization |
+| Driver (mini, lends no compute) | About 160 MiB, 3% of one core (host, meeting point, front, command jobs) |
+| Processor loading (mini, files in the cache) | 1.5B 1.9 s, 14B 14.6 s; truly cold (not in the cache) not measured yet |
+| Processor after unload | 2234 MB → 1064 MB, and still 1064 MB with the whole engine closed: about 1 GB not given back (still being looked into) |
 
-處理器開銷的大頭是每秒開外部程式問輸入與電池,已改成在行程裡問 IOKit(v1.3 之後)。這份說的是記憶體與顯示卡。
+Most of the processor overhead was starting an outside program every second to ask about input and battery; this was changed to asking IOKit inside the process (after v1.3). This document is about memory and the graphics card.
 
-## 狀態
+## States
 
-每個模型在池子裡有一個狀態:
+Each model in the pool has a state:
 
-| 狀態 | 意思 |
+| State | Meaning |
 | --- | --- |
-| `cold` | 版面排好了(哪台算哪幾層),但沒有載入 |
-| `warming` | 正在載入;每台回報第幾層/共幾層,前台估剩幾秒 |
-| `warm` | 載入好了,接請求 |
-| `cooling` | 沒有工作,過了 `idle_after` 就放掉、回到 `cold` |
+| `cold` | The layout is set (which machine computes which layers), but not loaded |
+| `warming` | Loading; each machine reports layer n of m, and the front estimates the seconds left |
+| `warm` | Loaded, taking requests |
+| `cooling` | No work; after `idle_after` it is let go and goes back to `cold` |
 
-## 怎麼做
+## How
 
-1. **閒置放掉。** 只有呼叫者的請求算工作(HTTP 入口、本機網頁與 MCP 的問題、批次工作);前台的健康檢查、抽查、量測不算,不然池子永遠不會冷。沒有工作超過 `idle_after` 秒,前台給版面上每台空的 slots,單位照現有的規則 unload。`idle_after` 主人可以設(`[pool] idle_minutes`,預設 5 分鐘;0 = 做完就放)。
-2. **用到才載入。** 請求進來時模型是 `cold`,前台先把版面的 slots 給各台(各台同時載入),狀態 `warming`,好了才把請求排進去。請求在等的時候不算失敗:HTTP 串流先送 SSE 註解行(`: warming 63%`)保持連線;`/api/asks` 與 MCP 的狀態是 `warming`。
-3. **冷的時候重排版面不載入。** 有裝置來去而重排時,只更新版面與佇列,不給 slots;下一個請求才載入新的版面。
-4. **量測不因重開而重做。** 前台現在只要單位換了行程就丟掉它的量測、重量一次,而量測要載入模型;主機讓路時會停掉再重開單位,所以主人每次走開回來都會載入一次。改成單位在連線時多說一個 `build`(硬體、引擎、套件版本的雜湊),`build` 一樣就沿用量測;接續同一份工作仍然要同一個行程(`instance`),這個不變。舊版單位沒說 `build`,照舊。
-5. **真的還記憶體。** 處理器的 unload 要真的還(現在留約 1 GB);顯示卡上 PyTorch 的 CUDA context 與快取可能要 `empty_cache`,甚至只有行程結束才還。還在查與量。做不到的那種裝置,閒置時由主機把整個工人行程停掉,要用時再開(冷啟動多加行程啟動的時間)。
+1. **Let go when idle.** Only callers' requests count as work (the HTTP entry point, questions from the local web page and MCP, batch jobs); the front's health checks, spot checks and measuring don't count, or the pool would never go cold. When there has been no work for more than `idle_after` seconds, the front gives every machine in the layout empty slots, and the units unload by the existing rules. The owner can set `idle_after` (`[pool] idle_minutes`, default 5 minutes; 0 = let go as soon as done).
+2. **Load only when used.** When a request comes in and the model is `cold`, the front first gives each machine its slots from the layout (all machines load at the same time), the state is `warming`, and the request is placed only once ready. A request waiting doesn't count as failed: HTTP streaming first sends SSE comment lines (`: warming 63%`) to keep the connection; the state in `/api/asks` and MCP is `warming`.
+3. **Relayout while cold without loading.** When devices come and go and the layout is redone, only the layout and the queue are updated, and no slots are given; the next request loads the new layout.
+4. **Measurements aren't redone because of a restart.** Today the front throws away a unit's measurements and measures again whenever the unit changes process, and measuring needs the model loaded; the host stops and restarts units when stepping aside, so every time the owner walks away and comes back, the model loads once. Change: when connecting, a unit also states a `build` (a hash of hardware, engine and package versions), and when the `build` is the same, the measurements are reused; continuing the same job still needs the same process (`instance`), which doesn't change. Older units don't state `build`, and work as before.
+5. **Really give memory back.** Unloading on the processor must really give it back (today about 1 GB stays); on the graphics card, PyTorch's CUDA context and cache may need `empty_cache`, or may only be given back when the process ends. Still being looked into and measured. For devices where this can't be done, the host stops the whole worker process when idle and starts it again when needed (cold start adds the time to start the process).
 
-## 進度
+## Progress
 
-- 引擎載入時每放好一塊回呼一次(`load(ref, progress)`,以位元組算)。
-- 單位記下正在載入的進度;多一個可選的請求 `loading` 問它(載入中照樣回答)。舊版單位不認得這個請求時,進度顯示「不知道」,不影響載入本身;不升線路版號(版號不同會直接拒絕連線)。
-- 前台在 `warming` 時每半秒問各台,剩下的秒數用這次到目前的速度估,最慢的那台決定。
+- When loading, the engine calls back once for each block put in place (`load(ref, progress)`, counted in bytes).
+- The unit records the progress of the load under way; one more optional request, `loading`, asks it (it still answers while loading). When an older unit doesn't recognize this request, the progress shows "unknown", without affecting the load itself; the wire version is not raised (a different version refuses the connection outright).
+- While `warming`, the front asks every machine every half second, estimates the seconds left from the speed so far this time, and the slowest machine decides.
 
-## 介面(給網頁與 agent)
+## Interface (for the web page and agents)
 
-`pool.json` 的 `models.<模型>` 多一個 `warmth`:
+`pool.json`'s `models.<model>` gets one more field, `warmth`:
 
 ```json
 {"state": "warming", "since": 1764650000.0, "idle_after_s": 300,
@@ -53,24 +55,24 @@
  "eta_s": 4.2}
 ```
 
-- `state`:`cold`、`warming`、`warm`、`cooling`。
-- `devices.<裝置>.done/total`:已在記憶體的位元組/全部;`null` 是那台不回報進度(舊版)。
-- `eta_s`:估的剩餘秒數;估不出來是 `null`。
-- `cooling` 時多 `cold_at`:預計幾點放掉。
+- `state`: `cold`, `warming`, `warm`, `cooling`.
+- `devices.<device>.done/total`: bytes already in memory / all; `null` means that machine doesn't report progress (older version).
+- `eta_s`: the estimated seconds left; `null` when it can't be estimated.
+- When `cooling`, there is also `cold_at`: the expected time it will be let go.
 
-`/api/asks/<id>` 與 MCP 的 `job_status` 多 `state: "warming"` 與同樣的 `warmth`。問題的回答 `metrics` 多 `load_ms`(這題等載入的時間),`first_token_ms` 從模型就緒算起:機器圖鑑的報告才不會把載入時間當成讀提示慢。
+`/api/asks/<id>` and MCP's `job_status` get `state: "warming"` and the same `warmth`. A question's answer `metrics` gets `load_ms` (the time this question waited for loading), and `first_token_ms` counts from when the model is ready: so the machine catalog's report doesn't take loading time for slow prompt reading.
 
-## 各部分在哪裡
+## Where each part lives
 
-| 部分 | 在哪裡 |
+| Part | Where |
 | --- | --- |
-| 狀態、閒置放掉、用到才載入、版面重排不載入、量測沿用 | 前台 |
-| `build`、進度請求、停工人行程(若需要) | 單位與主機 |
-| unload 真的還記憶體、載入的進度回呼 | 引擎 |
-| 每台的狀態、整個模型的進度、聊天時「準備中」 | 網頁,照上面的介面 |
+| States, letting go when idle, loading only when used, relayout without loading, reusing measurements | Front |
+| `build`, the progress request, stopping the worker process (if needed) | Unit and host |
+| Unload really giving memory back, the load progress callback | Engine |
+| Each machine's state, the whole model's progress, "getting ready" while chatting | Web page, by the interface above |
 
-## 驗收
+## Acceptance
 
-- 閒置 `idle_after` 之後:每台的工人行程 footprint 回到 100 MiB 以內;顯示卡回到桌面本來的用量;處理器低於單核 0.1%。三台都量,附當時負載。
-- 冷啟動:檔案不在系統快取裡時,1.5B 與 14B 從請求到第一個字的時間,處理器與顯示卡分開量。
-- 主人走開又回來(單位重開)不會載入模型。
+- After `idle_after` idle: each machine's worker process footprint back within 100 MiB; the graphics card back to the desktop's own usage; the processor below 0.1% of one core. Measured on all three machines, with the load at the time.
+- Cold start: with the files not in the system cache, the time from request to first token for 1.5B and 14B, measured separately for the processor and the graphics card.
+- The owner walking away and coming back (the unit restarting) doesn't load the model.

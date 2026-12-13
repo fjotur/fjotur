@@ -1,353 +1,450 @@
-# Fjotur 這個 app:使用者看到什麼,裡面怎麼分
+[中文](app.zh-TW.md)
 
-最後更新:2026-11-30。狀態:【提議】,依維護者 2026-11-30 定的方向寫(「Fjotur 是一個 app,全部的細節封裝在裡面,
-使用者只對應這個 app 的介面」;「裝了之後 Fjotur 自己調配底層機制常駐」;「已經自己裝了 Fjotur 的機器後來裝了 brunna,偵測到就強烈建議交給
-brunna」;「驅動一直不在,整個池子就不能用」不行);初稿經三個不同家族的模型分頭審過,照審查改了一次(每條問題與查證在文末)。還沒定條文。
+# The Fjotur app: what users see, and how it is divided inside
 
-這份回答:**一個使用者裝了 Fjotur 之後,看到的是哪些指令與畫面、誰看得到什麼;app 裡面有哪些部分、怎麼溝通;brunna 這種平台
-怎麼接進來。** 計算本身怎麼切(運算子、運算元、槽位)見 [structure.md](structure.md);主機代理的內部見 [host.md](host.md)。
+Last updated: 2026-11-30. Status: [proposed], written along the direction the maintainer set on 2026-11-30 ("Fjotur is one app, all the details are
+wrapped inside it, and users deal only with this app's interface"; "once installed, Fjotur arranges the underlying mechanisms to stay running by itself";
+"a machine that already installed Fjotur on its own and later installs brunna: when this is detected, strongly recommend handing it to brunna";
+"if the driver stays away, the whole pool can't be used" is not acceptable). The first draft was reviewed separately by models from three different
+families and revised once after the review (each issue and its check is at the end). No wording is settled yet.
 
-## 原則
+This document answers: **after a user installs Fjotur, which commands and screens they see, and who sees what; which parts the app has inside and how they
+talk; how a platform like brunna plugs in.** How the computation itself is cut (operators, operands, slots) is in [structure.md](structure.md); the inside
+of the host agent is in [host.md](host.md).
 
-**Fjotur 是一個 app。使用者裝它、只用它的介面;常駐、連線、在哪裡跑、用哪個引擎、模型從哪裡來,全部封在裡面。** 作業系統用什麼讓它
-常駐(launchd、工作排程器、systemd)、機器之間怎麼連(tailnet、之後自己的會合點)、指令在哪裡跑(原生、WSL 裡),都是 app 自己挑。
+## Principle
 
-封不住的要誠實說:例如在有自己的公開會合點之前,機器之間要能互相連到(同一個 tailnet 或同一個區網),`fjotur pool create` 會檢查並說缺什麼。
+**Fjotur is one app. Users install it and use only its interface; staying running, connections, where things run, which engine is used and where the
+models come from are all wrapped inside it.** What the operating system uses to keep it running (launchd, Task Scheduler, systemd), how machines connect
+to each other (a tailnet, later our own meeting point) and where commands run (natively, inside WSL) are all chosen by the app itself.
 
-## 一台機器上的樣子
+What can't be wrapped is said honestly: for example, until we have our own public meeting point, machines must be able to reach each other (the same
+tailnet or the same LAN), and `fjotur pool create` checks this and says what is missing.
 
-每台機器裝的是同一個 app,常駐的只有一個行程:**主機**(現在叫主機代理,`host`)。它照設定開這台機器上需要的其他行程,看著它們、當掉重開、
-主人在用時讓路,並且**掌握這台的總預算**:這台借出多少,誰正在用多少(見「資源」)。
+## What it looks like on one machine
+
+Every machine installs the same app, and only one process stays running: the **host** (now called the host agent, `host`). Following its settings, it
+starts the other processes this machine needs, watches them, restarts them when they crash, steps aside while the owner is using the machine, and
+**holds this machine's total budget**: how much this machine lends, and who is using how much right now (see "Resources").
 
 ```
-任何一台機器
-  Fjotur 主機(常駐;這台借出的總預算在它手上)
-   ├─ 運算單位         這台借出的東西:LLM 的單位(處理器、顯示卡)、程式單位(別人的程式)
-   └─(這台是驅動的話)
-       ├─ 會合點        運算單位與協調服務的登記與牽線
-       ├─ 前台          LLM 推論的協調:放置、派工、執行協調;HTTP 入口
-       └─ 工作服務      command 工作的協調:收件、排隊、交給程式單位
+Any machine
+  Fjotur host (stays running; holds the total budget this machine lends)
+   ├─ Compute units    what this machine lends: LLM units (processor, graphics card), program units (other people's programs)
+   └─ (if this machine is the driver)
+       ├─ Meeting point    registration and introductions for compute units and coordination services
+       ├─ Front            coordination of LLM inference: placement, dispatch, execution coordination; HTTP entry point
+       └─ Job service      coordination of command jobs: intake, queueing, handing to program units
 ```
 
-三件事分開:
+Three things are kept apart:
 
-- **池子**:一群機器,有自己的身分(一把池子的金鑰)。
-- **池子的主人**:建立池子、發邀請、移除機器的人。權限綁在池子的金鑰上。
-- **驅動**:開會合點、前台、工作服務的那一台。是**部署的位置**,不是權限。哪幾台可以當驅動、依什麼順序,由池子的主人決定;什麼時候換,
-  是自動的(見下一節)。
+- **The pool**: a group of machines with its own identity (one pool key).
+- **The pool's owner**: the person who creates the pool, sends invites and removes machines. The authority is tied to the pool key.
+- **The driver**: the machine that runs the meeting point, the front and the job service. It is **a place of deployment**, not an authority. Which
+  machines may be the driver, and in what order, is decided by the pool's owner; when to switch is automatic (see the next section).
 
-### 驅動不在的時候
+### When the driver is away
 
-> **2026-12-01:這一段被 [standby.md](standby.md)(第二版)取代**:憑證改成每台自己的金鑰對、被連到改成通用的介面、不需要驅動的租約。下面留著當紀錄。
+> **2026-12-01: this section is replaced by [standby.md](standby.md) (second version)**: credentials became a key pair per machine, being reached became a general interface, and no driver lease is needed. What follows is kept as a record.
 
-這個專案的出發點是「多一台就快一點,走一台也不會壞」:任何一台走了池子都還在,驅動也不例外。驅動做三件事,搬起來難易不同:
+This project starts from "one more machine makes it a bit faster, one machine leaving breaks nothing": whichever machine leaves, the pool is still there,
+and the driver is no exception. The driver does three things, and they differ in how hard they are to move:
 
-| 驅動上的 | 留著什麼狀態 | 換到別台 |
+| On the driver | What state it keeps | Moving to another machine |
 | --- | --- | --- |
-| 會合點 | 只有現在誰連著 | 容易:在別台開,大家改連過去 |
-| 前台 | 幾乎沒有;開的時候會重新量裝置、重新排模型 | 容易 |
-| 工作服務 | 排隊中的工作、紀錄、輸出 | 難:這些資料要跟著過去,或等原本的驅動回來 |
+| Meeting point | Only who is connected now | Easy: start it on another machine, everyone reconnects there |
+| Front | Almost none; when it starts it measures the devices again and places the models again | Easy |
+| Job service | Queued jobs, records, outputs | Hard: this data has to go along, or wait for the original driver to come back |
 
-所以(這一段寫好後另外分頭審過一次,照審查改了;見文末「候補驅動這一段的審查」):
+So (after this section was written it was reviewed separately once more and revised after that review; see "Review of the standby driver section" at
+the end):
 
-1. **池子的主人列幾台候補驅動,有順序**(例如 mini 第一、PC 第二),用池子的金鑰簽:名單有版本、會到期,寫的是**每台候補的憑證**,
-   不是位址字串(連線只認那張憑證;位址是各台平常連上時學到、同步的,tailnet 名稱與區網位址都記)。
-2. **自動接手要多數同意,不是只看自己連不上。** 一台候補自己網路斷了,也會「連不上驅動」;所以只有在**池子裡多數的機器**(連它自己)都連不上驅動
-   一段時間,而且各自簽了這份報告時,名單上下一台才接手。反過來,驅動要一直聽得到多數的機器才繼續派工(租約);聽不到多數,它就停止收件與派工,
-   不等別人來把它換掉。所以 mini 好好的、只有 PC 的 tailnet 斷了,MacBook 還連得到 mini,不會換;兩台的池子沒有多數,不自動換,只有手動。
-3. **任期**:接手帶著多數簽名的新號碼。派工、取消、交回結果都帶任期與驅動的身分,收到的一方拒絕舊任期的。原本的驅動回來時先當一般的機器,
-   向大家問現在的任期,不照自己磁碟上的舊號碼恢復派工。常關機的候補醒來也一樣,先問最新的。
-4. **撤銷與名單要是最新的才能接手**:接手前確認自己有最新版本的名單與撤銷清單(被移出的機器、換過的 HTTP 金鑰);拿不到最新的就不接。
-5. **知道會回來的,不靠逾時**:部署、`fjotur upgrade`、重開機前,驅動先告訴大家「短暫重啟」,大家等它,不換;驅動要正常關機或主人下了 `fjotur pool move`,
-   它先停止收件、等在途的做完,直接交給下一台,不讓大家白等。
-6. **接手的時候,呼叫的人看到什麼**:
-   - 進行中的 LLM 串流會中斷並回報錯誤,不會把新的一台重寫的字接在舊的後面;候補準備好之後,新的請求照常。
-   - 每台機器都開一個只聽 127.0.0.1 的本機入口,轉給現在的驅動(或下面的單機模式);`fjotur endpoint` 預設給這個,呼叫的人不用跟著換位址。
-   - 工作服務第一版不搬:候補上的工作服務只「守門」,拒收新的工作(說原本的驅動離線、請稍後),問舊工作就回「保留在原本的驅動上,請不要重送」,
-     不開一個空白的工作服務讓人以為工作不見了而重送。之後讓驅動把佇列複製給**下一順位**的候補(而且可以關掉;這台因此看得到工作內容,跟
-     「機器的主人看得到」是同一個風險,寫明),候補才能連工作一起接。
-7. **回到第一順位**:第一順位(mini)穩定回來一段時間後,用跟 `fjotur pool move` 一樣的方式(停收件、等在途的、交過去)把驅動搬回去,不讓驅動
-   一直留在晚上會關機的 PC 上。
-8. **代班的驅動**:PC 代班時,主機請作業系統不要讓它睡眠,`fjotur status` 明白寫「目前代班驅動,關機會中斷池子」;主人在大量使用、而名單上有別的候補
-   在線時,主動交出去。
-9. **退化成單機只做最少的**:哪個驅動都連不上的機器,只為自己的主人開一個只聽 127.0.0.1 的 LLM 入口,標明「離線模式」;不開工作服務、不接
-   別人的程式、不用池子的金鑰。這台完全沒有網路時馬上進入;有網路但連不上驅動時,先保留現有的模型重連幾十秒(在家換個房間 Wi-Fi 重連不要害它
-   卸載重載),期間主人真的送了請求才提早進入。
+1. **The pool's owner lists several standby drivers, in order** (for example mini first, PC second), signed with the pool key: the list has a version and
+   expires, and it holds **each standby's credential**, not address strings (a connection accepts only that credential; addresses are learned and synced
+   as each machine normally connects, and both the tailnet name and the LAN address are kept).
+2. **Automatic takeover needs a majority to agree, not just "I can't reach it".** A standby whose own network is down also "can't reach the driver"; so
+   the next one on the list takes over only when **a majority of the machines in the pool** (itself included) have been unable to reach the driver for a
+   while, and each has signed that report. The other way round, the driver goes on dispatching only while it keeps hearing a majority of the machines (a
+   lease); when it can't hear a majority, it stops taking and dispatching work, without waiting for someone to replace it. So if mini is fine and only
+   the PC's tailnet is down, the MacBook can still reach mini, and nothing switches; a two-machine pool has no majority, so there is no automatic switch,
+   only a manual one.
+3. **Term**: a takeover carries a new number signed by the majority. Dispatching, cancelling and handing back results all carry the term and the driver's
+   identity, and the receiving side rejects an old term. When the original driver comes back, it first acts as an ordinary machine and asks everyone for
+   the current term; it doesn't resume dispatching from the old number on its own disk. A standby that is often powered off does the same when it wakes:
+   it asks for the latest first.
+4. **The list and revocations must be current before taking over**: before taking over, a machine confirms it has the latest version of the list and of
+   the revocation list (machines that were removed, HTTP keys that were replaced); if it can't get the latest, it doesn't take over.
+5. **When the driver is known to come back, don't rely on a timeout**: before a deployment, `fjotur upgrade` or a reboot, the driver first tells everyone
+   "brief restart", and everyone waits for it without switching; when the driver shuts down normally or the owner runs `fjotur pool move`, it first stops
+   taking work, waits for what is in flight to finish, and hands over directly to the next machine, so nobody waits in vain.
+6. **What callers see during a takeover**:
+   - An LLM stream in progress is cut off and reports an error; text rewritten by the new machine is not appended to the old text. Once the standby is
+     ready, new requests work as usual.
+   - Every machine runs a local entry point that listens only on 127.0.0.1 and forwards to the current driver (or to the single-machine mode below);
+     `fjotur endpoint` gives this one by default, so callers don't have to follow the address around.
+   - The job service doesn't move in the first version: the job service on a standby only "guards the door". It refuses new jobs (saying the original
+     driver is offline, please try later), and when asked about an old job it answers "kept on the original driver, please don't resubmit". It doesn't
+     start an empty job service that makes people think their jobs are lost and resubmit them. Later the driver copies the queue to the **next** standby
+     in order (and this can be turned off; that machine can then see the job contents, which is the same risk as "the machine's owner can see it", and
+     this is written down), so that the standby can take over along with the jobs.
+7. **Back to the first in order**: once the first in order (mini) has been back and stable for a while, the driver is moved back to it the same way as
+   `fjotur pool move` (stop taking work, wait for what is in flight, hand over), so the driver doesn't stay on the PC, which is powered off at night.
+8. **A stand-in driver**: while the PC stands in, the host asks the operating system not to let it sleep, and `fjotur status` says plainly "currently the
+   stand-in driver; shutting down will interrupt the pool"; when the owner is using it heavily and another standby on the list is online, it hands over
+   on its own.
+9. **Falling back to a single machine does the minimum**: a machine that can't reach any driver opens, only for its own owner, an LLM entry point that
+   listens only on 127.0.0.1, marked "offline mode"; it doesn't start the job service, doesn't take other people's programs, and doesn't use the pool
+   key. When the machine has no network at all, it enters this mode right away; when it has a network but can't reach the driver, it first keeps the
+   current models and reconnects for a few tens of seconds (moving to another room at home and reconnecting to Wi-Fi shouldn't make it unload and reload),
+   and enters early only if the owner actually sends a request in that time.
 
-不做沒有領導者的共識(例如 Raft):家用的幾台池子,上面「多數同意的租約」就夠,剩下的情況(網路斷成剛好平手的兩半)停在單機模式,不推兩個驅動。
+No leaderless consensus (such as Raft): for a pool of a few machines at home, the "lease agreed by a majority" above is enough, and the remaining case
+(the network splitting into two exactly equal halves) stays in single-machine mode rather than producing two drivers.
 
-### 它們怎麼溝通
+### How they talk
 
-| 誰 | 跟誰 | 怎麼 | 走哪條路 |
+| Who | With whom | How | Which path |
 | --- | --- | --- | --- |
-| 各台的運算單位 | 會合點 | 往外連,用這台的憑證(見「身分」)說自己是誰、什麼角色、哪個版本 | 經 tailnet 或區網到驅動 |
-| 前台、工作服務 | 會合點 | 也往外連,用協調服務的憑證;說「接我到 `pc.card`」,會合點把兩邊接起來 | 同機(驅動上) |
-| 同一台的兩個運算單位 | 彼此 | 直接連,只聽 127.0.0.1(現在就是) | 同機 |
-| 兩台的運算單位 | 彼此 | 經會合點轉送(現在);之後能直連就直連 | 經驅動 |
-| 呼叫的人 | 前台、工作服務 | app 的入口:HTTP(LLM 請求,帶金鑰)、`fjotur jobs` 與 MCP(工作)。**不經會合點**,各自驗證呼叫的人 | 見「入口」 |
-| 主機 | 它開的行程 | 父子行程:標準輸入一關就停 | 同機 |
+| Each machine's compute units | Meeting point | Connect outward, using this machine's credential (see "Identity") to say who they are, which role, which version | Over the tailnet or LAN to the driver |
+| Front, job service | Meeting point | Also connect outward, using the coordination service's credential; they say "connect me to `pc.card`", and the meeting point joins the two sides | Same machine (on the driver) |
+| Two compute units on the same machine | Each other | Connect directly, listening only on 127.0.0.1 (already the case) | Same machine |
+| Compute units on two machines | Each other | Relayed through the meeting point (now); later directly when they can | Through the driver |
+| Callers | Front, job service | The app's entry points: HTTP (LLM requests, with a key), `fjotur jobs` and MCP (jobs). **Not through the meeting point**; each verifies its callers | See "Entry points" |
+| Host | The processes it starts | Parent and child processes: they stop as soon as standard input closes | Same machine |
 
-**會合點只做登記與牽線**:知道誰在、什麼角色、哪台機器、哪個版本,把要找某個名字的一方接過去。它不算、不決定、不看內容。前台與工作服務
-互不認識。池子對運算單位只有一個入口(一個埠),之後的新運算種類、手機、陌生人的裝置都從這裡進來;這是 host.md「長遠的形狀」裡「會合點從
-前台拆出來,像 BT 的 tracker」的第一步。
+**The meeting point only does registration and introductions**: it knows who is there, which role, which machine and which version, and connects a side
+looking for a name to it. It doesn't compute, doesn't decide and doesn't look at contents. The front and the job service don't know each other. The pool
+has only one entry point for compute units (one port), and new kinds of computation, phones and strangers' devices all come in through it later; this is
+the first step of "the meeting point split out of the front, like a BT tracker" in host.md's "Long-term shape".
 
-**轉送的代價要量**:兩台之間的交接現在都經會合點轉送,大的工作輸入也會走這條。轉送要限量(大檔與每個字的往返不搶同一條),並量它對
-每個字延遲的影響;前台要知道某一對是直連還是轉送(現在就有「誰跟誰直接交接」這件事)。
+**The cost of relaying must be measured**: handovers between two machines are now all relayed through the meeting point, and large job inputs take this
+path too. Relaying must be limited (large files and the round trip of each token don't compete for the same line), and its effect on the latency of each
+token measured; the front must know whether a given pair is direct or relayed (it already tracks "who hands over directly to whom").
 
-**版本**:運算單位與協調服務說 hello 時帶 app 的版本與連線格式的版本;不相容的由會合點拒絕並說原因,雙方的 `fjotur status` 都看得到
-「版本過舊:這台 X,池子要 Y,請 `fjotur upgrade`」。
+**Versions**: when compute units and coordination services say hello, they carry the app's version and the version of the connection format; the meeting
+point rejects incompatible ones and says why, and both sides' `fjotur status` shows "version too old: this machine X, the pool needs Y, please
+`fjotur upgrade`".
 
-**現在跟這張圖不同的地方**:會合點在前台的行程裡;工作服務不連會合點(它只跑在 mini 上;PC 的程式單位因此還連不進來);名字是運算單位自己報的、
-所有機器共用一把密鑰。
+**Where things differ from this picture now**: the meeting point is inside the front's process; the job service doesn't connect to the meeting point (it
+runs only on mini, so the PC's program units can't connect in yet); names are reported by the compute units themselves, and all machines share one
+secret key.
 
-## 使用者的指令
+## Users' commands
 
-一個指令 `fjotur`。內部用的入口(運算單位、前台、工作服務各自的程式)也在 app 裡,不列在說明裡,由主機開。
+One command, `fjotur`. The internal entry points (the programs of the compute units, the front and the job service) are also in the app, aren't listed in
+the help, and are started by the host.
 
-**池子的主人**(第一台機器):
+**The pool's owner** (the first machine):
 
-| 指令 | 做什麼 |
+| Command | What it does |
 | --- | --- |
-| `fjotur pool create` | 建立池子:產生池子的金鑰、讓這台當驅動、讓這台的主機常駐;檢查別台連不連得到這台(tailnet、區網),缺什麼就說 |
-| `fjotur invite` | 產生一張邀請:會合點在哪、一次性的加入碼、過期時間 |
-| `fjotur pool remove <機器>` | 撤銷一台的憑證,它就連不進來 |
-| `fjotur pool drivers <機器>…` | 設定候補驅動的名單與順序 |
-| `fjotur pool move <機器>` | 讓名單上的某一台現在就接手當驅動 |
+| `fjotur pool create` | Creates the pool: generates the pool key, makes this machine the driver, makes this machine's host stay running; checks whether other machines can reach this one (tailnet, LAN) and says what is missing |
+| `fjotur invite` | Generates an invite: where the meeting point is, a one-time join code, an expiry time |
+| `fjotur pool remove <machine>` | Revokes a machine's credential, so it can't connect in |
+| `fjotur pool drivers <machine>…` | Sets the list and order of standby drivers |
+| `fjotur pool move <machine>` | Makes a machine on the list take over as driver right now |
 
-**機器的主人**(每一台):
+**The machine's owner** (every machine):
 
-| 指令 | 做什麼 |
+| Command | What it does |
 | --- | --- |
-| `fjotur join` | 加入:先問邀請碼(貼上，不放在指令列，免得同一台的別的程式從行程清單看到),把它存在設定旁(只有自己讀得到),由主機啟動時拿去換這台自己的憑證，換到之後才改設定(在 macOS 上主機在 Fjotur.app 裡跑，所以只會問一次 Fjotur 能不能找區域網路上的裝置，終端機不碰區網);`join` 等主機說換成了沒，換不到就說原因;`--no-install` 時沒有主機，由 `join` 自己換;盤點這台,列出打算借出的,主人確認;**順便讓主機常駐**(不必另打 `install`)。結束時說清楚限制,例如「Windows 上要登入才會上線」 |
-| `fjotur upgrade` | 升級：抓最新 release 的清單，驗主人的簽章、比手上新、沒過期，每個要裝的檔都對清單的 sha256,裝在舊的旁邊(舊的留一份可以退回),常駐的 host 移過去。只有安裝腳本裝的才能自己升級;從 checkout 或 uv tool 裝的會叫你重跑安裝腳本 |
-| `fjotur lend` | 看與改這台借出什麼、多少、怎麼讓路 |
-| `fjotur pause` / `fjotur resume` | 停止借出 / 恢復(這台是驅動時,會合點與協調服務照開,只是這台的運算單位不接工作) |
-| `fjotur status` | 這台的畫面(見下) |
-| `fjotur logs [單位]` | 這台的主機與各行程最近的日誌 |
-| `fjotur leave [--purge]` | 退出池子:通知會合點註銷這台、移除常駐;`--purge` 連模型、環境與工作的快取、設定、憑證一起刪 |
-| `fjotur upgrade` / `fjotur version` | 更新 app 並重開常駐的主機 / 看版本 |
-| `fjotur install --manager <做法>` | 換讓它常駐的做法(例如交給 brunna,見「常駐」);平常不用打 |
+| `fjotur join` | Joins: first asks for the invite code (pasted in, not put on the command line, so other programs on the same machine can't see it in the process list), saves it next to the settings (readable only by the owner), and the host, when it starts, exchanges it for this machine's own credential, and only after getting it changes the settings (on macOS the host runs inside Fjotur.app, so it asks only once whether Fjotur may find devices on the local network, and the terminal doesn't touch the LAN); `join` waits for the host to say whether the exchange worked, and if it didn't, says why; with `--no-install` there is no host, so `join` exchanges it itself; takes stock of this machine, lists what it plans to lend, and the owner confirms; **also makes the host stay running** (no separate `install` needed). At the end it states the limits clearly, for example "on Windows it comes online only after you log in" |
+| `fjotur upgrade` | Upgrades: fetches the manifest of the latest release, verifies the owner's signature, that it is newer than what is installed and that it hasn't expired, checks every file to be installed against the manifest's sha256, installs next to the old one (the old one is kept so it can be rolled back), and moves the running host over. Only an install from the install script can upgrade itself; one installed from a checkout or with uv tool tells you to rerun the install script |
+| `fjotur lend` | Shows and changes what this machine lends, how much, and how it steps aside |
+| `fjotur pause` / `fjotur resume` | Stops lending / resumes (when this machine is the driver, the meeting point and the coordination services keep running; only this machine's compute units take no work) |
+| `fjotur status` | This machine's screen (see below) |
+| `fjotur logs [unit]` | Recent logs of this machine's host and each process |
+| `fjotur leave [--purge]` | Leaves the pool: tells the meeting point to deregister this machine, removes the running service; `--purge` also deletes the models, the caches of environments and jobs, the settings and the credential |
+| `fjotur upgrade` / `fjotur version` | Updates the app and restarts the running host / shows the version |
+| `fjotur install --manager <way>` | Changes how it is kept running (for example handing it to brunna, see "Staying running"); not normally needed |
 
-**呼叫的人**:
+**Callers**:
 
-| 指令 | 做什麼 |
+| Command | What it does |
 | --- | --- |
-| `fjotur endpoint` | LLM 的 HTTP 入口在哪、可以用哪些模型、金鑰怎麼拿(`fjotur endpoint --new-key` 換一把) |
-| `fjotur connect <工具>` | 讓寫程式的工具(`claude-code`、`opencode`、`codex`)把池子的模型當成自己的:向入口問模型的上下文有多長,算出能要多長的回答(上下文的八分之一,至少 4096,但不超過上下文的一半),印出要設的東西。Claude Code 的上下文少於 8192 時，它自己就會說提示太長、停下對話，這時 `--check` 會失敗，要把前台的 `--context` 調大。上下文不到約 22800 時(Claude Code 開始壓縮的地方，離上下文的四分之一不到),它自己的壓縮會每輪都跑，所以會把它關掉(`DISABLE_AUTO_COMPACT=1`),回答上限也縮成上下文的八分之一(至少 1024);對話長到上下文減去回答上限、再減約 3000 時就結束，要另開一段(`/clear`);`--write` 寫進那個工具自己的設定檔(先在旁邊留一份原檔、只合併自己的部分、檔案只有主人能讀),`--check` 照那個工具的送法送一題與一次工具呼叫;服務幾個模型時用 `--model` 選。上下文在 40960 以下時,OpenCode 自己的提示(約 11000)放不下，所以另外寫一個叫 `fjotur` 的 agent 當預設：短提示，只留讀、改、執行檔案的工具(約 3400),回答上限同樣是八分之一(至少 1024);上下文變大後再寫一次，會把這個 agent 拿掉。OpenCode 1.19.6 在 8192 上跑過四輪，都對。Codex 寫的是獨立的 profile 檔 `fjotur.config.toml`(用 `codex --profile fjotur` 啟動，不動它自己的 config.toml),小窗口時同樣換成短提示、關掉子代理與其他額外功能;Codex 0.177.4 在 8192 上跑過四輪，都對 |
-| `fjotur jobs submit|status|result|cancel` | 交工作、看狀態、拿結果、取消;同樣四個動作也是 MCP 工具 |
+| `fjotur endpoint` | Where the LLM HTTP entry point is, which models can be used, how to get a key (`fjotur endpoint --new-key` replaces it) |
+| `fjotur connect <tool>` | Makes coding tools (`claude-code`, `opencode`, `codex`) use the pool's models as their own: asks the entry point how long the model's context is, works out how long an answer can be asked for (an eighth of the context, at least 4096, but no more than half the context), and prints what to set. When Claude Code's context is below 8192, it says by itself that the prompt is too long and stops the conversation; then `--check` fails, and the front's `--context` must be raised. When the context is below about 22800 (where Claude Code starts compacting, less than a quarter of the context away), its own compaction would run every turn, so it is turned off (`DISABLE_AUTO_COMPACT=1`), and the answer limit also shrinks to an eighth of the context (at least 1024); when the conversation grows to the context minus the answer limit minus about 3000, it ends, and a new one must be started (`/clear`); `--write` writes into that tool's own settings file (first keeping a copy of the original next to it, merging only its own part, with the file readable only by the owner), `--check` sends one question and one tool call the way that tool sends them; when several models are served, `--model` picks one. When the context is 40960 or less, OpenCode's own prompt (about 11000) doesn't fit, so a separate agent called `fjotur` is written as the default: a short prompt, keeping only the tools that read, edit and run files (about 3400), with the answer limit likewise an eighth (at least 1024); writing again after the context grows removes this agent. OpenCode 1.19.6 ran four turns at 8192, all correct. For Codex a separate profile file `fjotur.config.toml` is written (started with `codex --profile fjotur`, leaving its own config.toml alone), and with a small window it likewise switches to a short prompt and turns off sub-agents and other extra features; Codex 0.177.4 ran four turns at 8192, all correct |
+| `fjotur jobs submit|status|result|cancel` | Submits a job, shows its status, gets the result, cancels; the same four actions are also MCP tools |
 
-### 兩個畫面
+### Two screens
 
-先做成指令的輸出,之後可以是只在本機打得開的網頁(只聽 127.0.0.1)。
+First made as command output; later it can be a web page that opens only on this machine (listening only on 127.0.0.1).
 
-- **這台的畫面(`fjotur status`)**:問這台的主機**現在**的狀態(不是讀日誌);驅動離線也看得到。內容:
-  - 在哪個池子、是不是驅動、連不連得上會合點(連不上就說「連不上驅動,最後連上是 X 分鐘前」);版本合不合;
-  - 每個運算單位:借出多少、在算、空著、準備中(下載或轉換模型 X%,磁碟剩多少)、讓路中、暫停、停擺(與最後一段錯誤、建議怎麼做);
-  - 現在在跑哪份工作(名字與呼叫的人)、跑了多久、用了多少;
-  - 偵測到 brunna 在管這台、而 Fjotur 還沒交給它時,建議交接(見「常駐」)。
-- **池子的畫面(`fjotur pool`)**:分別問會合點(誰在、能不能用)與工作服務、前台(排隊與進行中);拿不到的標「失聯」或「最後已知」,不拿舊的當現在的。
-  看得到多細,依「誰看得到什麼」。
+- **This machine's screen (`fjotur status`)**: asks this machine's host for its **current** state (it doesn't read the logs); it can be seen even when the
+  driver is offline. Contents:
+  - Which pool, whether it is the driver, whether it can reach the meeting point (if not, it says "can't reach the driver, last reached X minutes ago");
+    whether the version matches;
+  - Each compute unit: how much it lends, computing, idle, preparing (downloading or converting a model X%, how much disk is left), stepping aside,
+    paused, stalled (with the last error and a suggestion of what to do);
+  - Which job is running now (its name and caller), how long it has run, how much it has used;
+  - When it detects that brunna manages this machine and Fjotur hasn't been handed to it yet, it recommends the handover (see "Staying running").
+- **The pool's screen (`fjotur pool`)**: asks the meeting point (who is there, whether they can be used), and the job service and the front (queues and
+  work in progress) separately; what it can't get is marked "lost contact" or "last known", and old data isn't taken as current. How much detail can be
+  seen follows "Who sees what".
 
-日誌只用在「最近的事」與 `fjotur logs`,不拿來拼現在的狀態:日誌最後一行是「主人在用」,不代表現在還在讓路。
+Logs are used only for "recent events" and `fjotur logs`, not to piece together the current state: the last line of a log being "owner is using it"
+doesn't mean it is still stepping aside now.
 
-## 模型
+## Models
 
-模型(權重、整數引擎的模型檔)是 app 管的,不是使用者手動搬:池子的主人說池子服務哪些模型,各台的主機照它借出的單位自己下載(能從原處就從原處,
-否則從驅動照雜湊拿)、續傳、驗雜湊、放在 app 的快取;狀態裡看得到進度與磁碟。`fjotur leave --purge` 清掉。現在這些都是手動的(MacBook 上 1.5B
-的模型檔是 2026-11-30 用 rsync 手動傳的)。
+Models (weights, the model files of the whole-number engine) are managed by the app, not moved by hand by users: the pool's owner says which models the
+pool serves, and each machine's host downloads them by itself according to the units it lends (from the original source when possible, otherwise from
+the driver by hash), resumes downloads, verifies hashes, and keeps them in the app's cache; the status shows progress and disk. `fjotur leave --purge`
+clears them. Right now all of this is manual (the 1.5B model file on the MacBook was copied by hand with rsync on 2026-11-30).
 
-## 資源:主機掌握這台的總預算
+## Resources: the host holds this machine's total budget
 
-前台與工作服務可以各自排隊,但**不能各自承諾同一份資源**:前台在 PC 上載入模型的同時,工作服務送來一份吃滿記憶體的工作,兩邊都沒錯,
-加起來超過主人借出的量。所以:
+The front and the job service can each keep their own queue, but **they can't each promise the same resource**: while the front loads a model on the PC,
+the job service sends a job that fills the memory; neither side is wrong, but together they exceed what the owner lends. So:
 
-- 這台借出的總預算在主機手上;長駐的(LLM 的單位載入的模型)開的時候扣,一份一份來的(程式工作)開跑前向主機預留,主機答應才開。
-- 第一版照現在的做法:設定裡先把預算切給各種運算(`[[unit]]` 與 `[commands]`),主機只確保加起來不超過;要動態挪(LLM 讓出記憶體給大的
-  程式工作)之後再做(structure.md 的第 5 步)。
+- The total budget this machine lends is in the host's hands; long-lived things (models loaded by LLM units) are deducted when they start, and things
+  that come one at a time (program jobs) reserve with the host before they start, and start only when the host agrees.
+- The first version follows the current approach: the settings first divide the budget among the kinds of computation (`[[unit]]` and `[commands]`), and
+  the host only makes sure the total isn't exceeded; moving it dynamically (an LLM giving up memory for a large program job) comes later (step 5 of
+  structure.md).
 
-## 讓路
+## Stepping aside
 
-現在只看鍵盤滑鼠 60 秒內有沒有動、離開 10 分鐘才開回,一動就停掉。
+Right now it only looks at whether the keyboard or mouse moved in the last 60 seconds, comes back only after 10 minutes away, and stops as soon as there
+is any movement.
 
-**驅動也讓路,只讓運算、不讓協調**(維護者 2026-11-30:「driver 可以繼續安排工作,但有人在用也許就不要跑 heavy computation」)。驅動上的
-會合點、前台、工作服務的排程一直跑,池子不因主人坐到驅動前面就停;驅動自己借出去算的部分跟別台一樣讓路。命令工作的那一份在 `[yield]`
-裡叫 `commands`(有 `[commands]` 時,空的 `[yield]` 就包含它):主人在用時,主機在工作資料夾寫一個 `held` 檔(內容是原因),工作服務照常
-把工作交給別台的程式單位,只是不在這台開始新的,這台正在跑的停下、記成讓路(不算次數,之後重排),`held` 拿掉就照常。驅動上的模型單位
-(現在沒有)本來就是 `[[unit]]`,照一般的單位讓路。驅動上的「主人在用」跟別台一樣看鍵盤滑鼠;在驅動上跑的 agent 不算(它們不動鍵盤滑鼠),
-mini 被它們佔滿的情況要另外看負載。
+**The driver also steps aside, but only for computation, not for coordination** (maintainer, 2026-11-30: "the driver can keep scheduling work, but if
+someone is using it, maybe it shouldn't run heavy computation"). The meeting point, the front and the job service's scheduling on the driver keep running,
+and the pool doesn't stop because the owner sits down at the driver; the part the driver itself lends out for computation steps aside like on any other
+machine. The share for command jobs is called `commands` in `[yield]` (when there is `[commands]`, an empty `[yield]` includes it): while the owner is
+using the machine, the host writes a `held` file in the jobs folder (its content is the reason), and the job service still hands jobs to other machines'
+program units, only it doesn't start new ones on this machine; the ones running on this machine stop and are recorded as stepped aside (not counted as an
+attempt, rescheduled later), and once `held` is removed things go back to normal. Model units on the driver (there are none now) are `[[unit]]` anyway and
+step aside like ordinary units. "The owner is using it" on the driver looks at the keyboard and mouse like on other machines; agents running on the
+driver don't count (they don't move the keyboard or mouse), and the case where they fill up mini must be watched separately through the load.
 
-兩個不夠的地方要補:
+Two gaps must be filled:
 
-- **看不出來的「在用」**:用手把玩遊戲、全螢幕看影片、視訊會議,鍵盤滑鼠不動;要加上手把的輸入、全螢幕或別的程式在用顯示卡。各平台讀得到的
-  不一樣,要先查。
-- **停的方式依運算**:LLM 的單位馬上停(前台改派到別台,幾秒的事);程式工作先降低優先權,超過寬限期才停(跑了三小時的工作不因主人路過
-  碰一下滑鼠就白費)。`fjotur lend` 可以設寬限期與敏感度。
+- **"In use" that can't be seen**: playing a game with a controller, watching a full-screen video, a video call; the keyboard and mouse don't move. Add
+  controller input, full screen, or another program using the graphics card. What can be read differs across platforms, so check first.
+- **How to stop depends on the computation**: an LLM unit stops right away (the front dispatches to another machine instead, a matter of seconds); a
+  program job first lowers its priority, and stops only after a grace period (a job that has run for three hours isn't wasted because the owner walked by
+  and touched the mouse). `fjotur lend` can set the grace period and the sensitivity.
 
-## 身分與入口
+## Identity and entry points
 
-> **2026-12-01:憑證的部分被 [standby.md](standby.md) 第一節取代**(2026-11-30 實作成了對稱的預先共用密鑰,第二版改回由池子的金鑰簽發)。
+> **2026-12-01: the credential part is replaced by the first section of [standby.md](standby.md)** (on 2026-11-30 it was implemented as a symmetric pre-shared key; the second version went back to issuing them with the pool key).
 
-**這一段排在讓別台機器跑別人的程式之前。** 現在所有機器共用一把密鑰,名字是自己報的(會合點對名字照單全收,transport.py 寫明):拿到密鑰的
-就能自稱 `pc.card` 或前台。只有自己的機器時這是已知的風險;要讓 PC 跑研究專案的程式、或有第二個人加入,就先要:
+**This section comes before letting other machines run other people's programs.** Right now all machines share one secret key, and names are
+self-reported (the meeting point takes names at face value, as transport.py states): whoever has the key can claim to be `pc.card` or the front. With only
+our own machines this is a known risk; before letting the PC run a research project's programs, or letting a second person join, we first need:
 
-- **每台一份憑證**:`fjotur join` 時用一次性的加入碼換到,由池子的金鑰簽發;可以撤銷、會過期。
-- **角色綁在憑證上**:運算單位、前台、工作服務各是一種;會合點只接已登記的,不讓運算單位自稱前台。
-- **入口各自驗證呼叫的人**:HTTP 入口用金鑰;`fjotur jobs` 與 MCP 的呼叫者由「誰在呼叫」那個轉接說(見「brunna」),**認不出來就是「認不出來」**,
-  不退回成 `owner`;工作服務只收認得出、在白名單裡的呼叫者的 `command`。
-- **程式單位只接已授權的工作服務派的工作**,主機再照本機借出的政策決定接不接。
-- 同一台的直連埠只聽 127.0.0.1(現在就是);對外只有會合點那一個埠。
+- **One credential per machine**: obtained at `fjotur join` in exchange for a one-time join code, issued with the pool key; it can be revoked and it
+  expires.
+- **Roles tied to credentials**: compute units, the front and the job service are each one kind; the meeting point accepts only registered ones and
+  doesn't let a compute unit claim to be the front.
+- **Each entry point verifies its callers**: the HTTP entry point uses a key; for `fjotur jobs` and MCP the caller is stated by the "who is calling"
+  adapter (see "brunna"), and **unrecognized means "unrecognized"**, without falling back to `owner`; the job service accepts `command` only from callers
+  it recognizes and that are on the allowlist.
+- **Program units take work only from an authorized job service**, and the host then decides whether to accept it according to this machine's lending
+  policy.
+- Direct ports on the same machine listen only on 127.0.0.1 (already the case); the only outward port is the meeting point's.
 
-## 誰看得到什麼
+## Who sees what
 
-三種角色:**機器的主人**、**池子的主人**、**呼叫的人**。依池子走到哪個階段(個人 → 小團隊 → 陌生人):
+Three roles: **the machine's owner**, **the pool's owner** and **the caller**. By the stage the pool has reached (personal → small team → strangers):
 
-| 階段 | 池子的主人看到 | 其他成員看到 |
+| Stage | The pool's owner sees | Other members see |
 | --- | --- | --- |
-| 個人(機器都是自己的) | 全部 | (沒有其他成員) |
-| 小團隊(彼此信任) | 每台的暱稱、單位、借出多少、量到的速度、能不能用 | 同左 |
-| 陌生人 | 排程需要的,但分成粗的級距(見下) | 只有總量(池子有多少算力、排隊多長) |
+| Personal (all machines are one's own) | Everything | (no other members) |
+| Small team (trusting each other) | Each machine's nickname, units, how much it lends, measured speed, whether it can be used | Same as left |
+| Strangers | What scheduling needs, but in coarse bands (see below) | Only totals (how much compute the pool has, how long the queue is) |
 
-畫面依**看的人的憑證**裁切,不依客戶端自稱的階段。
+Screens are cut down according to **the viewer's credential**, not according to the stage the client claims.
 
-**驅動排程需要的**:每個運算單位的平台、引擎、借出的記憶體與核心、量到的速度、現在能不能用。陌生人的階段,這些組合起來就能認出是哪台機器,
-所以只用粗的級距、位址不進池子的畫面。
+**What the driver's scheduling needs**: each compute unit's platform, engine, lent memory and cores, measured speed, and whether it can be used now. At
+the strangers stage, these combined can identify which machine it is, so only coarse bands are used, and addresses don't go into the pool's screen.
 
-**不出這台機器的**(任何階段):為什麼不能用(現在的日誌會寫「主人 14 秒前動過鍵盤」,這等於讓別人知道誰什麼時候在電腦前;驅動只需要
-「不能用」,陌生人階段連這個的時間也要粗);機器的網路名稱(常含人名)、本機路徑、區網位址;主人沒有借出的東西。
+**What doesn't leave this machine** (at any stage): why it can't be used (the current logs write "the owner touched the keyboard 14 seconds ago", which
+lets others know who is at the computer when; the driver only needs "can't be used", and at the strangers stage even the timing of that must be coarse);
+the machine's network name (often containing a person's name), local paths, LAN addresses; things the owner hasn't lent.
 
-**呼叫的人的資料,誠實說做得到什麼**:
+**Callers' data, said honestly, what can be done**:
 
-- 一份工作在哪台算,那台的主人**看得到**它的資料;驅動**看得到**經過它的東西(LLM 的請求文字經過前台)。畫面上不顯示,擋不住行程、磁碟或側錄。
-- 工作契約的 `requires`(只放在這些機器上)是驅動在執行;呼叫的人沒有辦法自己核對工作真的只落在那裡。
-- 所以:個人與小團隊的池子,這是寫清楚的已知風險,小團隊預設就是「機器的主人看得到在他機器上算的內容」;陌生人的池子,**不想讓別人看的
-  工作不要交**,在有真正的保密運算之前,app 不宣稱做得到。這對應三種信任:結果、過程、隱私。
+- Wherever a job is computed, that machine's owner **can see** its data; the driver **can see** what passes through it (the text of LLM requests passes
+  through the front). Not showing it on screens doesn't stop processes, disks or capture.
+- The job contract's `requires` (place only on these machines) is enforced by the driver; callers have no way to check for themselves that the job really
+  landed only there.
+- So: for personal and small-team pools, this is a known risk that is written down, and for small teams the default is "the machine's owner can see what
+  is computed on their machine"; for a pool of strangers, **don't submit work you don't want others to see**; until there is real confidential
+  computing, the app doesn't claim it can do this. This corresponds to three kinds of trust: results, process, privacy.
 
-## 常駐:app 自己挑
+## Staying running: the app chooses
 
-`fjotur join` 與 `fjotur pool create` 依作業系統挑讓主機常駐的做法,每種一個實作(現在的 `host/service.py` 就是這個介面):
+`fjotur join` and `fjotur pool create` choose how to keep the host running according to the operating system, one implementation per way (the current
+`host/service.py` is this interface):
 
-| 系統 | 做法 | 狀態 |
+| System | How | Status |
 | --- | --- | --- |
-| macOS | 使用者自己的 launchd agent | 做了 |
-| Windows | 工作排程器,登入時啟動,以主人身分、不用管理員權限 | 做了(要登入才會上線) |
-| Linux | systemd 的使用者服務(開機不登入也要跑的話,要開 lingering) | 沒做 |
-| 由 brunna 管的機器 | 交給 brunna | 沒做;mini 上現在是手動登記 |
+| macOS | The user's own launchd agent | Done |
+| Windows | Task Scheduler, starts at login, as the owner, without administrator rights | Done (comes online only after login) |
+| Linux | A systemd user service (to run at boot without logging in, lingering must be turned on) | Not done |
+| Machines managed by brunna | Handed to brunna | Not done; on mini it is registered by hand for now |
 
-每種做法只管四件事:登記、查詢、啟停、移除。換版本、開到 tailnet 的埠、程式放在哪是部署的事,另外處理。一台機器只交給一個管理者:安裝前看
-**已經登記的**(不只看有沒有行程在跑,行程可能剛好停了);主機自己啟動時再用一把「只有一個主機」的鎖保底;移除只移除自己登記的。
+Each way handles only four things: register, query, start and stop, remove. Changing versions, opening ports to the tailnet and where the program lives
+are deployment matters, handled separately. A machine is handed to only one manager: before installing, look at **what is already registered** (not only
+whether a process is running; the process may just happen to be stopped); when the host itself starts, a "only one host" lock backs this up; removing
+removes only what it registered itself.
 
-**先自己裝了 Fjotur,後來才裝 brunna 的機器**(維護者 2026-11-30:偵測到就強烈建議交給 brunna;Fjotur 與 brunna 是同一個生態系,裝 brunna 本來
-就是要它管這些):
+**Machines that installed Fjotur on their own first and brunna later** (maintainer, 2026-11-30: when detected, strongly recommend handing it to brunna;
+Fjotur and brunna are the same ecosystem, and installing brunna means wanting it to manage these things):
 
-- Fjotur 每次啟動與 `fjotur status` 都看這台是不是有 brunna 在管;有的話**明白地建議**把 Fjotur 交給它,並說交過去之後會多得到什麼(重開、日誌、備份、
-  tailnet 的埠)。不靜默切換:交接做到一半壞掉,比不交還糟。
-- 交接是一個指令(`fjotur install --manager brunna`),照順序做:向 brunna 宣告 Fjotur 要的東西(常駐的服務、要開到 tailnet 的埠、要不要用顯示卡、
-  資料放哪),**只宣告清單上的,多的不要**;確認 brunna 給得了,**給不了的先講清楚**(例如 brunna 的沙箱裡用不到顯示卡),主人同意才往下;
-  等 brunna 那份起來、確認在服務,才移除 Fjotur 自己那份。任何一步失敗就回到原來的樣子;不會有兩份同時在跑或一份都沒有的時候。
-- 反過來也一樣:brunna 移除時,同一個指令把 Fjotur 交回作業系統自己的做法。
-- brunna 那邊也可以先看出來:它裝好時發現這台已經有自己常駐的 Fjotur,提議接手(這是 brunna 的功能,要寫信請它做)。
+- Every time Fjotur starts, and in `fjotur status`, it checks whether brunna manages this machine; if so, it **clearly recommends** handing Fjotur to it,
+  and says what it gains after the handover (restarts, logs, backups, tailnet ports). It doesn't switch silently: a handover that breaks halfway is worse
+  than no handover.
+- The handover is one command (`fjotur install --manager brunna`), done in order: declare to brunna what Fjotur needs (the running service, the ports to
+  open to the tailnet, whether it uses the graphics card, where data lives), **declaring only what is on the list, nothing more**; confirm brunna can
+  provide it, and **say clearly first what it can't** (for example, the graphics card can't be used inside brunna's sandbox), going on only when the owner
+  agrees; wait until brunna's copy is up and confirmed serving before removing Fjotur's own copy. If any step fails, it goes back to how it was; there is
+  never a moment with two copies running or none.
+- The other way round too: when brunna is removed, the same command hands Fjotur back to the operating system's own way.
+- brunna can also notice first: when it is installed and finds that this machine already has its own running Fjotur, it offers to take it over (this is a
+  brunna feature; we have to write to ask it to do this).
 
-## brunna 怎麼接進來
+## How brunna plugs in
 
-brunna 是維護者機器上跑專案與 agent 的平台。在 Fjotur 的圖像裡,**brunna 不進核心,只在邊上接兩個地方,各是一個轉接**:
+brunna is the platform that runs projects and agents on the maintainer's machines. In Fjotur's picture, **brunna doesn't enter the core; it plugs in at
+only two places on the edge, each an adapter**:
 
-1. **底下:多一種常駐的做法**(上一節)。現在 mini 上手寫的那套(`bin/deploy.sh`、另一份 runtime 複本、登記裡的 `services:`)是這個實作
-   的手動版,之後收進 app。
-2. **上面:呼叫的人經 brunna 進來。** brunna 的專案(例如一個研究專案)經 brunna 呼叫 Fjotur 的工作介面(`brunna-service.yaml`,CLI 與 MCP)。
-   - **誰在呼叫**:介面是「這次的呼叫者是誰,或認不出來」;brunna 是一個實作(讀它給的名字),直接在終端機呼叫是另一個。
-   - **做完通知**:介面是「通知呼叫的人」;實作有 brunna 的信、不通知,之後可以有 webhook。通知在結果存好之後才寄;寄不出去只重寄通知,
-     不重跑工作。
-   - **當本機的模型**:brunna 的模型呼叫可以把 Fjotur 的 HTTP 入口當成本機的提供者。這不用轉接:HTTP 入口本來就是對外的介面。
+1. **Below: one more way of staying running** (previous section). The set written by hand on mini now (`bin/deploy.sh`, another copy of the runtime,
+   `services:` in the registry) is the manual version of this implementation, to be folded into the app later.
+2. **Above: callers come in through brunna.** brunna's projects (for example a research project) call Fjotur's job interface through brunna
+   (`brunna-service.yaml`, CLI and MCP).
+   - **Who is calling**: the interface is "who the caller is this time, or unrecognized"; brunna is one implementation (reading the name it gives), and
+     calling directly from a terminal is another.
+   - **Notify when done**: the interface is "notify the caller"; implementations are brunna's letters and no notification, and later there can be a
+     webhook. The notification is sent only after the result is saved; if it can't be sent, only the notification is resent, the job isn't rerun.
+   - **As a local model**: brunna's model calls can use Fjotur's HTTP entry point as a local provider. This needs no adapter: the HTTP entry point is the
+     outward interface anyway.
 
-### 現在的程式哪裡不對
+### What is wrong in the current code
 
-brunna 寫死在核心裡,要改成在進入點接上的轉接:`job/here.py` 的工具裡直接叫 `brunna send`;(呼叫者已改成轉接:`job/callers.py`,brunna 的入口讀 `BRUNNA_CALLER`、讀不到就拒收,手動在本機打的是這台的主人;2026-11-30)`bin/deploy.sh` 與 mini 的 runtime 照 brunna 的安排寫。
+brunna is hard-coded in the core, and must become an adapter plugged in at the entry point: the tools in `job/here.py` call `brunna send` directly;
+(the caller has already become an adapter: `job/callers.py`, brunna's entry reads `BRUNNA_CALLER` and refuses when it can't read it, and what is typed by
+hand on this machine is this machine's owner; 2026-11-30) `bin/deploy.sh` and mini's runtime are written along brunna's arrangement.
 
-另外,研究專案的第一份工作被記成 `owner`,原因是變數名稱:brunna 給的是 `BRUNNA_CALLER`,我們讀的是 brunna 早上一封信裡寫錯的 `BRUNNA_SERVICE_CALLER`,讀不到就退回成 `owner`(brunna 2026-11-30 回信說明並更正)。已改。沒開沙盒的專案,這個名字是平台照「從哪個資料夾呼叫」判斷的,不是密碼學上的保證。
+Also, the research project's first job was recorded as `owner` because of a variable name: brunna gives `BRUNNA_CALLER`, while we read
+`BRUNNA_SERVICE_CALLER`, which was written wrongly in a letter from brunna that morning, and when it couldn't be read it fell back to `owner` (brunna
+explained and corrected this in a reply on 2026-11-30). Fixed. For projects without a sandbox, this name is decided by the platform from "which folder
+the call comes from", not a cryptographic guarantee.
 
-## 分幾步
+## Steps
 
-每一步做完都能用,常駐的前台照常服務。**使用者的主線先走通**(建池、加入、借出、看狀態),內部的重構跟在後面。
+Each step is usable when done, and the running front keeps serving. **The users' main path goes through first** (create a pool, join, lend, see the
+status), and the internal refactoring follows.
 
-1. **一個指令與兩個畫面。**(2026-11-30 做了:`fjotur status`、`pool`、`logs`、`endpoint`、`lend`、`pause`、`resume`、`jobs`、`install`、`uninstall`、`version`;主機每一輪把現在的狀態寫進設定旁的 `status.json`,驅動的前台把池子寫進 `pool.json`,`fjotur` 讀它們、太舊的就說是「最後已知」;設定的位置是 `--settings`、`FJOTUR_SETTINGS`、`fjotur install` 記下的、或這個系統慣用的資料夾。`fjotur pool` 先只在驅動上有;`join`、`invite` 這些在第 2 步。) `pyproject.toml` 加 `Fjotur`(與 `fjotur`);`status` 問本機主機現在的狀態(主機多一個只在本機的查詢介面)、
-   `pool`、`logs`、`endpoint`、`pause`、`resume`、`lend`、`jobs` 先包住現有的。哪些欄位可以離開這台,這一步就定(上面那張表)。
-2. **建池與加入,連同身分。** `pool create`、`invite`、`join`(連常駐)、`leave`、`pool remove`;每台一份憑證、角色綁在憑證上、呼叫者認不出來
-   就是認不出來。這一步之後,讓 PC 跑別人的程式、或有第二個人加入,才不是靠共用密鑰。
-   **2026-11-30 做了,共用密鑰也關了**:MacBook 與 PC 用 `fjotur join` 換到自己的憑證之後,只剩手機還用共用密鑰;維護者決定關掉
-   (驅動的設定 `[pool] accept_shared_secret = false`)。之後只有拿自己憑證的機器進得來;手機要等它的程式也能 `join`、拿自己的憑證。
-3. **會合點拆出來,先拆介面再拆行程**(這一步之後才做得到候補驅動:會合點與前台要能在別台開)。**2026-11-30 做了前半**:會合點可以是自己的程式(`python -m fjotur.meet`),前台以協調者的身分(`c:front`,金鑰由主機每次啟動時產生)連過去,問誰在、哪台機器,要裝置時請會合點牽線;設定 `[pool] meeting_point = "its own"` 才這樣開,拿掉就回到前台內的會合點。mini 上換過去了:三台的單位都經它連回、前台照常排模型;每個字的時間沒有可量的差別(1.5B 在 PC 的卡上,換之前 10.60 毫秒、之後 10.57,mini 當時負載約 10)。**同一天也做了後半**:工作服務以 `c:jobs` 連到會合點,程式單位(`[[unit]]` 的 `engine = "program"`)用自己機器的憑證在會合點等,工作服務經會合點牽線找到它們;PC 的程式單位在 WSL 裡,第一份 `linux-x86_64` 的工作從 mini 交、在 PC 上跑完、輸出交回(見 [job-contract.md](job-contract.md))。 前台先改成經一個明確的介面用行程內的會合點(誰在、哪台機器、誰跟誰直連、離線與重連);介面穩了,再把
-   會合點做成獨立的行程,用另一個測試埠跟現有的運算單位對過,再排空舊的連線、切過去,保留退回的路。確定常駐的前台照常回答之後,才讓 PC 的
-   程式單位從會合點進來。
-4. **候補驅動與退化成單機。** 名單、任期、接手;連不上驅動的機器自己服務主人;`command` 的佇列先等,之後複製給候補。
-5. **brunna 的轉接。** 通知、呼叫者、常駐各一個介面,brunna 是其中一個實作;核心不再提到 brunna;交接給 brunna 的那個指令。
-6. **模型由 app 管;版本與 `upgrade`。**
-7. **讓路補上手把、全螢幕與寬限期;陌生人階段的粗級距;本機的網頁。**
+1. **One command and two screens.** (Done on 2026-11-30: `fjotur status`, `pool`, `logs`, `endpoint`, `lend`, `pause`, `resume`, `jobs`, `install`,
+   `uninstall`, `version`; every round the host writes the current state into `status.json` next to the settings, the driver's front writes the pool into
+   `pool.json`, and `fjotur` reads them, calling ones that are too old "last known"; the settings' location is `--settings`, `FJOTUR_SETTINGS`, what
+   `fjotur install` recorded, or this system's usual folder. `fjotur pool` is only on the driver at first; `join`, `invite` and the like are in step 2.)
+   `pyproject.toml` adds `Fjotur` (and `fjotur`); `status` asks the local host for its current state (the host gets a query interface only on this
+   machine),
+   `pool`, `logs`, `endpoint`, `pause`, `resume`, `lend` and `jobs` first wrap what exists. Which fields may leave this machine is settled in this step
+   (the table above).
+2. **Creating a pool and joining, together with identity.** `pool create`, `invite`, `join` (with staying running), `leave`, `pool remove`; one
+   credential per machine, roles tied to credentials, unrecognized callers are unrecognized. Only after this step does letting the PC run other people's
+   programs, or letting a second person join, stop relying on a shared secret key.
+   **Done on 2026-11-30, and the shared secret key is turned off too**: after the MacBook and the PC got their own credentials with `fjotur join`, only
+   the phone still used the shared secret key; the maintainer decided to turn it off (the driver's setting `[pool] accept_shared_secret = false`). From
+   then on only machines with their own credentials can get in; the phone waits until its program can also `join` and get its own credential.
+3. **Splitting out the meeting point, interface first, then process** (only after this step are standby drivers possible: the meeting point and the front
+   must be able to start on another machine). **The first half was done on 2026-11-30**: the meeting point can be its own program
+   (`python -m fjotur.meet`), and the front connects to it as a coordinator (`c:front`, its key generated by the host at every start), asks who is there
+   and which machine, and asks the meeting point for an introduction when it wants a device; it starts this way only with the setting
+   `[pool] meeting_point = "its own"`, and removing it goes back to the meeting point inside the front. mini switched over: the units of all three machines
+   connect back through it, and the front places models as usual; there is no measurable difference in the time per token (1.5B on the PC's card, 10.60
+   milliseconds before the switch, 10.57 after, with mini's load at about 10 at the time). **The second half was also done the same day**: the job service
+   connects to the meeting point as `c:jobs`, program units (`[[unit]]` with `engine = "program"`) wait at the meeting point with their own machine's
+   credential, and the job service finds them through the meeting point's introductions; the PC's program unit is inside WSL, and the first
+   `linux-x86_64` job was submitted from mini, ran to completion on the PC, and its output was handed back (see [job-contract.md](job-contract.md)).
+   First the front changes to using the in-process meeting point through an explicit interface (who is there, which machine, who connects directly to
+   whom, going offline and reconnecting); once the interface is stable, the
+   meeting point is made a separate process, checked against the existing compute units on another test port, then the old connections are drained and
+   it is switched over, keeping a way back. Only after confirming the running front answers as usual are the PC's
+   program units let in through the meeting point.
+4. **Standby drivers and falling back to a single machine.** The list, terms, takeover; machines that can't reach the driver serve their owner
+   themselves; the `command` queue waits at first, and is later copied to the standby.
+5. **brunna's adapters.** Notification, caller and staying running are each an interface, with brunna as one implementation; the core no longer mentions
+   brunna; the command that hands over to brunna.
+6. **Models managed by the app; versions and `upgrade`.**
+7. **Stepping aside gets controllers, full screen and grace periods; coarse bands for the strangers stage; the local web page.**
 
-## 沒決定的(還沒定)
+## Not decided (not settled yet)
 
-- **候補驅動接手前要等多久**:我建議 3 分鐘(部署與重開會先通知,這個時間只管沒通知就不見的)。
-- ~~第一版先只做手動換驅動,還是做多數同意的自動接手~~:**2026-11-30 決定做多數同意的自動接手**,排在身分與撤銷做好之後(分幾步的第 2 步之後)。
-- **小團隊的池子,成員看得到彼此多少**:上面的表是提議。
-- **小團隊預設「機器的主人看得到在他機器上算的內容」**,app 的畫面要不要顯示內容:我建議畫面不顯示(只顯示名字與呼叫的人),但文件與加入時
-  明說「看得到」。
-- **指令的名字**:`fjotur`。
+- **How long a standby driver waits before taking over**: I suggest 3 minutes (deployments and restarts notify first; this time only covers
+  disappearing without notice).
+- ~~Whether the first version does only manual driver switching, or automatic takeover agreed by a majority~~: **decided on 2026-11-30 to do automatic
+  takeover agreed by a majority**, after identity and revocation are done (after step 2 of the steps).
+- **In a small-team pool, how much members see of each other**: the table above is a proposal.
+- **Small teams default to "the machine's owner can see what is computed on their machine"**; whether the app's screens show the contents: I suggest the
+  screens don't show them (only the name and the caller), but the documents and joining
+  say plainly "it can be seen".
+- **The command's name**: `fjotur`.
 
-## 審查
+## Review
 
-初稿分頭審了一次,互不知道彼此:甲 = 結構(OpenAI)、乙 = 一個有三台機器的人從頭走一遍(Google)、
-丙 = 安全與隱私的反方(xAI)。問題的聯集;「查證」寫的是有沒有拿程式或文件對過。
+The first draft was reviewed separately once, the reviewers not knowing about each other: A = structure (OpenAI), B = someone with three machines walking
+through it from the start (Google), C = the opposing side on security and privacy (xAI). The union of the issues; "Check" says whether it was checked
+against the code or documents.
 
-| 問題 | 誰提的 | 查證 | 處理 |
+| Issue | Raised by | Check | Handling |
 | --- | --- | --- | --- |
-| 共用密鑰、名字自己報,拿到密鑰就能冒充;身分排在第 5 步太晚 | 丙、甲 | transport.py 寫明名字照單全收:屬實 | 「身分與入口」,移到第 2 步 |
-| 呼叫者認不出來時退回 `owner` | 甲、丙 | `job/__main__.py` 讀不到就是 `owner`;研究專案的工作被記成 `owner`:屬實 | 認不出來就是認不出來 |
-| 只有加入,沒有建池與發邀請;撤銷、退出、移除常駐混在一起 | 甲、乙 | — | `pool create`、`invite`、`pool remove`、`leave` |
-| `join` 與 `install` 分兩步會留下半套的狀態 | 乙 | — | `join` 連常駐 |
-| 驅動、池主、池子混在一起;換驅動沒有流程 | 甲、乙、丙 | — | 三件事分開;維護者 2026-11-30 看了「驅動離線池子就暫停」說不行,改成候補驅動自動接手、連不上就退化成單機 |
-| 會合點當唯一入口混了「運算單位的入口」與「呼叫的人的入口」 | 甲 | — | 入口那一列,呼叫的人不經會合點 |
-| 跨機的資料全經會合點轉送會搶線 | 甲 | 現在跨機的交接經會合點轉送:屬實 | 轉送限量、要量、前台知道直連或轉送 |
-| 前台與工作服務各自承諾同一份資源 | 甲 | 現在是設定裡先切好:沒出事,但沒有主機核准 | 「資源」 |
-| 程式工作斷線後換台重做,可能寫兩次 | 甲 | — | structure.md 的「可重做的條件」已處理(結果未確認、只重跑允許重跑的),這裡不重複 |
-| `pause` 會不會把驅動上的會合點也停掉 | 甲 | — | 只停借出 |
-| `status` 拿日誌拼,會把歷史當現在 | 甲、乙 | 現在沒有本機查詢介面:屬實 | 問主機現在的狀態 |
-| 常駐轉接只看行程判斷有沒有管理者,會裝出兩份 | 甲 | 現在的 Launchd 看的是 `pgrep`:屬實 | 看已登記的,加單一主機的鎖 |
-| 會合點應先拆介面再拆行程,要有退回的路 | 甲 | — | 第 3 步 |
-| 模型沒人管、沒進度,加入後像當機 | 乙 | MacBook 的模型是手動 rsync:屬實 | 「模型」 |
-| 拿不到 LLM 入口的位址與金鑰 | 乙 | — | `fjotur endpoint` |
-| 讓路偵測不到遊戲手把、全螢幕;一動就停會毀掉長工作 | 乙 | 現在只看鍵盤滑鼠:屬實 | 「讓路」 |
-| 驅動離線時畫面報錯、分不清誰壞了 | 乙 | — | `status` 說「連不上驅動,最後連上是…」 |
-| 沒有版本檢查與更新 | 乙 | hello 沒有版本:屬實 | 版本、`fjotur upgrade` |
-| 退出留下快取與幽靈機器 | 乙 | — | `fjotur leave --purge`、`pool remove` |
-| 沒有日誌與診斷 | 乙 | — | `fjotur logs`、狀態裡的最後錯誤 |
-| 步驟順序讓使用者的主線斷在中間 | 乙 | — | 改順序:建池與加入排第 2 |
-| 「只放在這些機器」呼叫的人核對不了;驅動看得到經過的東西 | 丙 | — | 誠實寫做得到什麼 |
-| 排程需要的事實組合起來就是指紋;位址會漏 | 丙 | — | 陌生人階段粗級距、位址不進畫面 |
-| 畫面不顯示不等於內容沒離開 | 丙 | — | 小團隊預設「看得到」並寫明 |
-| 權限表沒有執行者:畫面與入口怎麼認人 | 丙 | — | 依憑證裁切、入口各自驗證 |
-| 同機直連的埠會被區網上的人繞過 | 丙 | 只聽 127.0.0.1(transport.py 的 `local_port`):**不成立** | 寫明現在就只聽本機 |
-| 交接給 brunna 時宣告太多 | 丙 | — | 只宣告清單上的 |
+| Shared secret key, self-reported names: whoever has the key can impersonate; identity at step 5 is too late | C, A | transport.py states that names are taken at face value: true | "Identity and entry points", moved to step 2 |
+| Unrecognized callers fall back to `owner` | A, C | `job/__main__.py` uses `owner` when it can't read one; the research project's job was recorded as `owner`: true | Unrecognized is unrecognized |
+| Only joining, no pool creation or invites; revoking, leaving and removing the running service are mixed together | A, B | — | `pool create`, `invite`, `pool remove`, `leave` |
+| `join` and `install` as two steps leave a half-done state | B | — | `join` includes staying running |
+| Driver, pool owner and pool mixed together; no procedure for switching drivers | A, B, C | — | Three things kept apart; the maintainer, seeing "the pool pauses when the driver is offline" on 2026-11-30, said no; changed to standby drivers taking over automatically, falling back to a single machine when unreachable |
+| The meeting point as the only entry point mixes "the compute units' entry point" with "the callers' entry point" | A | — | The entry points row: callers don't go through the meeting point |
+| Relaying all cross-machine data through the meeting point competes for the line | A | Cross-machine handovers are now relayed through the meeting point: true | Relaying limited, measured, the front knows direct or relayed |
+| The front and the job service each promise the same resource | A | Now divided in the settings beforehand: nothing went wrong, but there is no approval by the host | "Resources" |
+| A program job moved to another machine after a disconnect may write twice | A | — | Already handled by "Conditions for redoing" in structure.md (result not confirmed, only rerun what may be rerun); not repeated here |
+| Does `pause` also stop the meeting point on the driver | A | — | Only stops lending |
+| `status` pieced together from logs takes history as the present | A, B | There is no local query interface now: true | Ask the host for its current state |
+| The staying-running adapter decides whether there is a manager only from processes, and may install two copies | A | The current Launchd looks at `pgrep`: true | Look at what is registered, plus a single-host lock |
+| The meeting point should split the interface before the process, with a way back | A | — | Step 3 |
+| Models unmanaged with no progress; after joining it looks frozen | B | The MacBook's model was copied by hand with rsync: true | "Models" |
+| No way to get the LLM entry point's address and key | B | — | `fjotur endpoint` |
+| Stepping aside can't detect game controllers or full screen; stopping at any movement ruins long jobs | B | It only looks at the keyboard and mouse now: true | "Stepping aside" |
+| When the driver is offline the screen shows errors, and you can't tell who is broken | B | — | `status` says "can't reach the driver, last reached…" |
+| No version check or updates | B | hello has no version: true | Versions, `fjotur upgrade` |
+| Leaving leaves caches and ghost machines | B | — | `fjotur leave --purge`, `pool remove` |
+| No logs or diagnostics | B | — | `fjotur logs`, the last error in the status |
+| The order of steps breaks the users' main path in the middle | B | — | Reordered: creating a pool and joining is step 2 |
+| Callers can't check "only on these machines"; the driver can see what passes through it | C | — | Say honestly what can be done |
+| The facts scheduling needs, combined, are a fingerprint; addresses leak | C | — | Coarse bands at the strangers stage, addresses not on screens |
+| Not showing on screen doesn't mean the contents didn't leave | C | — | Small teams default to "can see", and this is written down |
+| The permission table has no enforcer: how screens and entry points recognize people | C | — | Cut by credential, each entry point verifies |
+| Same-machine direct ports could be bypassed by people on the LAN | C | Listens only on 127.0.0.1 (`local_port` in transport.py): **doesn't hold** | Write down that it already listens only locally |
+| Declaring too much when handing over to brunna | C | — | Declare only what is on the list |
 
-### 候補驅動這一段的審查
+### Review of the standby driver section
 
-「驅動不在的時候」第一稿另外分頭審了一次:甲 = 分散系統的正確性(OpenAI)、乙 = 家裡的機器實際會怎麼走(Google)、
-丙 = 反方與安全(xAI)。**分歧**:甲與丙各自都說「只看自己連不上幾分鐘就接手」保證不了只有一個驅動;丙主張第一版只做手動
-`fjotur pool move`,自動接手等身分與撤銷做好之後再說;乙沒有反對自動接手,但列了家裡實際會出事的情況。這一版保留自動接手,但改成要多數同意、
-驅動自己也要聽得到多數才繼續;2026-11-30 決定照這樣做(不先只做手動)。
+The first draft of "When the driver is away" was reviewed separately once more: A = correctness of distributed systems (OpenAI), B = how the machines at
+home would actually behave (Google), C = the opposing side and security (xAI). **Disagreement**: A and C each said that "take over after failing to
+reach it oneself for a few minutes" can't guarantee a single driver; C argued that the first version should do only manual
+`fjotur pool move`, leaving automatic takeover until identity and revocation are done; B didn't object to automatic takeover, but listed the cases that
+would actually go wrong at home. This version keeps automatic takeover, but changes it to need a majority to agree, and the driver itself must hear a
+majority to continue; on 2026-11-30 it was decided to do it this way (not doing only manual first).
 
-| 問題 | 誰提的 | 處理 |
+| Issue | Raised by | Handling |
 | --- | --- | --- |
-| 逾時不是租約,會同時有兩個驅動;候補自己斷網也會誤判 | 甲、乙、丙 | 多數同意才接手;驅動聽不到多數就停 |
-| 任期誰能發、舊指令擋不住;常關機的候補拿出過期的號碼 | 甲、乙、丙 | 任期帶多數簽名;每個指令帶任期;回來先問最新的 |
-| 名單與撤銷是舊的;被移出的機器還能接手;位址沒綁憑證 | 甲、丙、乙 | 名單有版本與到期、寫憑證;接手前要有最新的撤銷 |
-| 在途的 `command` 失聯不等於沒做;「不會丟」要看資料在哪 | 甲 | structure.md 的「可重做的條件」;工作服務第一版只守門 |
-| 接手時呼叫的人查不到工作、以為沒交到而重送 | 乙 | 候補的工作服務只守門,說「請不要重送」 |
-| 呼叫的人連的是舊驅動的位址;串流中斷 | 乙、甲 | 每台的本機入口轉給現在的驅動;串流照實中斷 |
-| 部署與正常關機也要等逾時 | 乙 | 先通知、直接交接 |
-| 驅動一直留在 PC 上 | 乙 | 第一順位回來就搬回去 |
-| PC 代班時睡眠、主人打電動 | 乙 | 不睡眠、寫明、主動交出 |
-| MacBook 的 Wi-Fi 瞬斷會害它卸載重載 | 乙 | 有網路時先等幾十秒 |
-| 退化成單機會讓不該跑的跑起來 | 丙 | 只開本機的 LLM 入口,不開工作服務、不接別人的程式 |
-| 複製佇列等於候補看得到工作內容 | 丙 | 只給下一順位、可關、寫明 |
-| 自動接手的好處小於它帶來的故障 | 丙 | 部分接受:要多數同意;先手動或先自動,還沒定 |
-| 手動換沒有交接點 | 甲 | 停收件、等在途、交過去 |
-
+| A timeout isn't a lease, and there will be two drivers at once; a standby whose own network is down also misjudges | A, B, C | Take over only with majority agreement; the driver stops when it can't hear a majority |
+| Who can issue terms; old commands aren't blocked; a standby that is often off brings out an expired number | A, B, C | Terms carry majority signatures; every command carries the term; ask for the latest when coming back |
+| The list and revocations are old; a removed machine can still take over; addresses aren't tied to credentials | A, C, B | The list has a version and expiry and holds credentials; the latest revocations are needed before taking over |
+| A `command` in flight losing contact doesn't mean it wasn't done; "not lost" depends on where the data is | A | "Conditions for redoing" in structure.md; the job service only guards the door in the first version |
+| During a takeover callers can't find their jobs, think they weren't submitted and resubmit | B | The standby's job service only guards the door, saying "please don't resubmit" |
+| Callers connect to the old driver's address; streams are cut off | B, A | Each machine's local entry point forwards to the current driver; streams are cut off as they are |
+| Deployments and normal shutdowns also wait for a timeout | B | Notify first, hand over directly |
+| The driver stays on the PC | B | Move it back when the first in order returns |
+| The PC sleeps while standing in, the owner plays games | B | No sleep, written down, hands over on its own |
+| A brief Wi-Fi drop on the MacBook makes it unload and reload | B | Wait a few tens of seconds when there is a network |
+| Falling back to a single machine lets things run that shouldn't | C | Only the local LLM entry point, no job service, no other people's programs |
+| Copying the queue means the standby sees job contents | C | Only to the next in order, can be turned off, written down |
+| The benefit of automatic takeover is smaller than the failures it brings | C | Partly accepted: needs majority agreement; whether manual or automatic first is not settled yet |
+| Manual switching has no handover point | A | Stop taking work, wait for what is in flight, hand over |

@@ -1,3 +1,5 @@
+[中文](SECURITY.zh-TW.md)
+
 # Security
 
 ## Reporting a problem

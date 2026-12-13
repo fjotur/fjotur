@@ -1,3 +1,5 @@
+[中文](CONTRIBUTING.zh-TW.md)
+
 # Contributing
 
 Contributions are welcome under the project's license, the Apache License 2.0 (see `LICENSE`). Your contribution is
@@ -20,3 +22,5 @@ certificate's point (d) says; a GitHub no-reply address is fine.
 - Code you did not write yourself comes in only under a license compatible with Apache 2.0, with its notice kept, and
   is named in the pull request.
 - No credentials, personal data or paths of your own machine in code, tests or commit messages.
+- The documents in `docs/` come in two languages: English in `name.md`, Traditional Chinese in `name.zh-TW.md`, with the
+  same sections in the same order. A change to one goes into the other in the same commit. A new document comes in both.

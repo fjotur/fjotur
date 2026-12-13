@@ -2,7 +2,7 @@ import pathlib
 
 from fjotur.job.spec import format_text
 
-DOC = pathlib.Path(__file__).resolve().parents[1] / "docs" / "job-contract.md"
+DOC = pathlib.Path(__file__).resolve().parents[1] / "docs" / "job-contract.zh-TW.md"  # the format callers are given is the Chinese text
 
 
 def test_the_format_a_caller_is_given_is_the_contract_as_documented():

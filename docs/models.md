@@ -1,111 +1,113 @@
-# 模型由 app 管:下載、鎖版本、續傳、驗雜湊
+[中文](models.zh-TW.md)
 
-app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 Mac 與 Windows 照說明加入池子、選一個模型名,
-不用手動搬檔、不用手動換算整數模型檔,就答得出一題。
+# Models managed by the app: downloading, pinning versions, resuming, checking hashes
 
-## 每個角色要的檔
+Step 6 of app.md's "In how many steps". The goal is the personal edition's pass mark: a fresh Mac and Windows machine join the pool by following the instructions, pick a model name,
+and answer a question, without moving files by hand and without converting whole-number model files by hand.
 
-| 角色 | 要的檔 |
+## The files each role needs
+
+| Role | Files needed |
 | --- | --- |
-| 前台(驅動上) | 原模型的設定與分詞檔(`config.json`、`tokenizer*.json`、`vocab.json`、`merges.txt`…),不要權重 |
-| 整數引擎的單位(現在每台都是) | 整數模型檔(`<repo 的 / 換成 -->.npz`),不要原模型 |
-| mlx、torch 的單位(量測、對照用) | 原模型的權重(還是由引擎自己照名字向 Hugging Face 抓,沒有鎖版本;個人版每台都用整數引擎,先不管) |
+| Front (on the driver) | The original model's config and tokenizer files (`config.json`, `tokenizer*.json`, `vocab.json`, `merges.txt`…), no weights |
+| Whole-number engine units (every machine today) | The whole-number model file (`<repo with / replaced by -->.npz`), not the original model |
+| mlx and torch units (for measuring and comparison) | The original model's weights (still fetched by the engine itself from Hugging Face by name, with no pinned version; in the personal edition every machine uses the whole-number engine, so this is left alone for now) |
 
-## 鎖版本:清單隨 app 一起發
+## Pinning versions: the list ships with the app
 
-`src/fjotur/models/catalog.json` 是清單:每個模型一筆,鍵是現在各處用的名字(Hugging Face 的 repo 名,
-例如 `Qwen/Qwen2.5-1.5B-Instruct`),內容是:
+`src/fjotur/models/catalog.json` is the list: one entry per model, keyed by the name used everywhere today (the Hugging Face repo name,
+for example `Qwen/Qwen2.5-1.5B-Instruct`), holding:
 
-- `original`:repo、`revision`(一個 commit,不是分支名)、每個檔的大小與 sha256;
-- `whole`:整數模型檔的大小與 sha256,與它從哪裡下載(見「整數模型檔從哪裡來」);
-- `layers`、整數模型檔的大小:網頁用來算「池子合起來放得下哪些模型」。
-- `context`(可以沒有):用這個模型新建的池子(`fjotur pool create`),一個請求最多佔幾個位置(提示、思考、回答加起來),
-  寫進驅動設定檔最上面的 `context`;沒寫就用前台預設的 2,048。Qwen4 預設會先思考很久,所以寫 8,192(組合表也是在這個長度量的)。
-  它是池子的設定,不是模型本身,所以不算進指紋;重新 pin 時會留著。
-- `guessing`(可以沒有):模型自己用來猜後面幾個字的那一層,整數版,放在整數模型檔旁邊(`<模型檔名>.guessing.npz`,
-  整數引擎就在那裡找)。寫法跟 `whole` 一樣:路徑、大小、sha256,可以加 `repo` 與 `revision` 說從哪裡下載。
+- `original`: the repo, `revision` (a commit, not a branch name), and each file's size and sha256;
+- `whole`: the whole-number model file's size and sha256, and where it is downloaded from (see "Where the whole-number model files come from");
+- `layers`, and the size of the whole-number model file: used by the web page to work out "which models the pool can hold together".
+- `context` (optional): for pools newly created with this model (`fjotur pool create`), the most positions one request may take (prompt, thinking and answer together),
+  written as the `context` at the top of the driver's settings file; when not written, the front's default of 2,048 is used. Qwen4 thinks for a long time first by default, so it is written as 8,192 (the combination table was also measured at this length).
+  It is a setting of the pool, not of the model itself, so it isn't counted in the fingerprint; it is kept when pinning again.
+- `guessing` (optional): the layer the model itself uses to guess the next few tokens, in its whole-number version, kept next to the whole-number model file (`<model file name>.guessing.npz`,
+  where the whole-number engine looks for it). Written the same way as `whole`: path, size, sha256, optionally with `repo` and `revision` saying where it is downloaded from.
 
-執行時沒有任何一台去解析「最新版」:清單裡寫的就是唯一的版本。清單由 `python -m fjotur.models.pin` 產生
-(問 Hugging Face 的 API 拿大小與 LFS 的 sha256;不是 LFS 的小檔,下載一次自己算)。換版本 = 改清單、發新版 app。
-同一個池子的機器 app 版本要相同(協定已經在擋),所以清單也相同;池子還是會把它服務的模型連同清單裡的雜湊一起說出來,
-對不上的那台會說「這台的清單跟池子不一樣」,不會拿錯的檔去算。
+At run time no machine resolves "the latest version": what the list says is the only version. The list is produced by `python -m fjotur.models.pin`
+(which asks the Hugging Face API for the size and the LFS sha256; small files that aren't in LFS are downloaded once and hashed locally). Changing the version = changing the list and releasing a new version of the app.
+Machines in the same pool must have the same app version (the protocol already enforces this), so the list is the same too; the pool still states the models it serves together with the hashes from the list,
+and a machine that doesn't match says "this machine's list differs from the pool's", never computing with the wrong file.
 
-## 下載
+## Downloading
 
-- **來源是介面**:`Source.read(path, offset)` 給一串位元組。第一個實作是 Hugging Face(`/resolve/<revision>/<path>`,
-  用 HTTP Range 從中斷的地方接);之後可以加「從池子裡已經有這個檔的機器拿」。一個檔可以有幾個來源,依序試。
-- **續傳**:寫到 `<檔名>.partial`;重新開始時先把已有的部分讀過一次算雜湊,再從尾巴接著要。
-- **驗雜湊**:整個檔的 sha256 對上清單才改名成正式的檔(同一個資料夾裡改名,不會出現半個檔)。對不上就刪掉
-  `.partial`、換下一個來源;每個來源都對不上就說出來,主機重開之前不再試(14 GB 的檔不會一直重抓)。驗過的檔旁邊留一個記號(大小與 sha256),下次啟動不用重算幾 GB。
-- **磁碟**:開始前先看剩下的空間夠不夠(還要下載的量加 2 GiB),不夠就說差多少,不開始。
-- **只抓公開的模型**:不帶任何金鑰;要登入才能下載的模型現在不支援,會照實說。
-- 下載的位置是 app 的快取(macOS `~/Library/Caches/fjotur/models`、Windows `%LOCALAPPDATA%\fjotur\models`、
-  Linux `XDG_CACHE_HOME`)。`fjotur leave --purge` 清掉它還沒做。
+- **The source is an interface**: `Source.read(path, offset)` gives a stream of bytes. The first implementation is Hugging Face (`/resolve/<revision>/<path>`,
+  resuming from where it broke off with HTTP Range); later "get it from a machine in the pool that already has this file" can be added. A file can have several sources, tried in order.
+- **Resuming**: writes to `<file name>.partial`; on restart, it first reads the part already there once to compute the hash, then asks for the rest from the end.
+- **Checking hashes**: only when the whole file's sha256 matches the list is it renamed to the real file (a rename within the same folder, so half a file never appears). When it doesn't match, the
+  `.partial` is deleted and the next source is tried; when no source matches, it says so and doesn't try again until the host restarts (a 14 GB file isn't fetched over and over). Next to a checked file a marker is left (size and sha256), so the next start doesn't have to recompute several GB.
+- **Disk**: before starting it checks whether the space left is enough (the amount still to download plus 2 GiB); if not, it says how much is missing and doesn't start.
+- **Only public models are fetched**: no key is sent; models that need a login to download are not supported now, and it says so plainly.
+- The download location is the app's cache (macOS `~/Library/Caches/fjotur/models`, Windows `%LOCALAPPDATA%\fjotur\models`,
+  Linux `XDG_CACHE_HOME`). `fjotur leave --purge` clearing it is not done yet.
 
-## 猜字層的檔
+## The guessing layer's file
 
-模型帶了猜字層時,主機先下載這一層,再下載整數模型檔:這一層只在載入模型時讀,先到的話,單位第一次載入就用得到。
-單位能不能開始服務這個模型,只看整數模型檔;猜字層下載失敗或根本沒有來源,模型照樣服務,只是沒有草稿,
-所以 `status.json` 裡它記在整數模型檔那一筆底下的 `guessing`,不算成模型的一個角色,網頁也不會因為它把模型標成失敗。
-猜字層下載完之前單位已經載入的話,要等單位下次重新載入才用得到。
+When the model comes with a guessing layer, the host downloads this layer first, then the whole-number model file: this layer is read only when the model loads, so if it arrives first, the unit can use it on its first load.
+Whether a unit can start serving the model depends only on the whole-number model file; if the guessing layer fails to download or has no source at all, the model is served anyway, just without drafts,
+so in `status.json` it is recorded as `guessing` under the whole-number model file's entry, not counted as one of the model's roles, and the web page won't mark the model as failed because of it.
+If the unit has already loaded before the guessing layer finishes downloading, it can use it only after the unit next reloads.
 
-猜字層不算進清單的指紋:它猜的字都要模型自己驗過才留下來,所以有沒有這一層、用的是哪一份,寫出來的字都一樣,
-清單多釘一個猜字層的機器跟沒釘的機器在池子裡還是對得上。但這一層是跟著某一個整數模型檔算出來的,配錯的話引擎只警告、
-不載入,所以清單換了整數模型檔,猜字層也要跟著重新釘。釘的方法是 `python -m fjotur.models.pin` 加
-`--guessing <檔> [--guessing-path <在 repo 裡的檔名> --guessing-repo <repo> --guessing-revision <commit>]`,而且要跟 `--whole` 一起給;
-清單裡手寫的 `chat_format` 重新釘的時候會留著。
+The guessing layer is not counted in the list's fingerprint: every token it guesses must be verified by the model itself before it is kept, so with or without this layer, and whichever copy is used, the text written is the same,
+and a machine whose list pins one more guessing layer still matches a machine without it in the pool. But this layer is computed from one particular whole-number model file, and when mismatched the engine only warns and
+doesn't load it, so when the list changes the whole-number model file, the guessing layer must be pinned again too. It is pinned with `python -m fjotur.models.pin` plus
+`--guessing <file> [--guessing-path <file name in the repo> --guessing-repo <repo> --guessing-revision <commit>]`, which must be given together with `--whole`;
+a `chat_format` written by hand in the list is kept when pinning again.
 
-## 優先放在已經有檔案的裝置上
+## Preferring devices that already have the files
 
-一個單位只說它**已經驗過**的模型(`--weights` 只列這些)。下載中的模型不出現在前台的眼裡,所以前台排模型時
-自然只用已經有檔的裝置;下載完,主機重開那個單位,前台看到它帶著新模型回來,照現在的規則把它排進去。
-不用前台另外估「下載要多久」。代價:單位每多一個下載好的模型就重開一次,前台會短暫少一台、重排(之後可以讓單位不重開就多說一個模型)。
+A unit states only the models it has **already checked** (`--weights` lists only those). A model being downloaded doesn't appear to the front, so when the front places models,
+it naturally uses only devices that have the files; once the download finishes, the host restarts that unit, the front sees it come back with the new model, and places it by today's rules.
+The front doesn't need to estimate separately "how long the download will take". The cost: the unit restarts once for each model it finishes downloading, and the front briefly has one machine fewer and places again (later the unit could be made to state one more model without restarting).
 
-## 池子服務哪些模型、各台怎麼知道
+## Which models the pool serves, and how each machine knows
 
-池子的主人決定池子服務哪些模型(驅動的設定 `[front] model` 與 `also`,之後網頁的「下載」按鈕也是改這裡)。
-前台開起來時把它們連同清單裡的雜湊告訴會合點;每台的主機用自己的憑證問會合點「池子服務哪些模型」,
-照自己借出的單位要什麼就下載什麼。
+The pool's owner decides which models the pool serves (the driver's settings `[front] model` and `also`; the web page's "Download" button will later change these too).
+When the front starts, it tells the meeting point these, together with the hashes from the list; each machine's host asks the meeting point, with its own certificate, "which models does the pool serve",
+and downloads whatever the units it lends need.
 
-## 整數模型檔從哪裡來
+## Where the whole-number model files come from
 
-換算要原模型與很多記憶體(量過:0.5B 21 秒、最多 13 GB;1.5B 85 秒、22 GB),16 GB 的 Mac 換算不了 1.5B,
-所以不能要每個使用者自己換算。同一台機器重做兩次雜湊相同;換算程式改版,檔也會變,所以檔跟著清單釘住。
+Converting needs the original model and a lot of memory (measured: 0.5B 21 seconds, at most 13 GB; 1.5B 85 seconds, 22 GB); a 16 GB Mac can't convert 1.5B,
+so every user can't be asked to convert for themselves. Converting twice on the same machine gives the same hash; when the converter changes, the file changes too, so the file is pinned along with the list.
 
-**已定(2026-12-02)**:換算好的檔放在 Hugging Face 的 `fjotur` 組織,一個模型一個 repo
-(`fjotur/Qwen2.5-<大小>-Instruct-integer`,裡面是整數模型檔、說明與原模型的授權檔),跟原模型一樣下載。
-清單的 `whole` 記 `repo` 與 `revision`(一個 commit),檔還是以路徑、大小與 sha256 認;從哪裡下載不算進清單的指紋,
-所以替檔加上來源,不會讓還沒更新的機器跟池子對不上。上傳用 `fjotur` 組織的 token,執行時下載不用任何 token。
+**Settled (2026-12-02)**: converted files are kept in the `fjotur` organization on Hugging Face, one repo per model
+(`fjotur/Qwen2.5-<size>-Instruct-integer`, holding the whole-number model file, a description, and the original model's license file), and downloaded the same way as the original model.
+The list's `whole` records `repo` and `revision` (a commit), and the file is still recognized by path, size and sha256; where it is downloaded from isn't counted in the list's fingerprint,
+so adding a source to a file doesn't make machines that haven't updated stop matching the pool. Uploading uses the `fjotur` organization's token; downloading at run time needs no token.
 
-放一個新的整數模型檔:`uv run --group torch python -m fjotur.models.upload <原模型> --revision <commit> --whole <檔>`
-(`HF_TOKEN_PATH` 指到 token 檔)。它先讀原模型在那個 commit 宣告的授權,不是 Apache 2.0 就不上傳(Qwen2.5 的 3B 與 72B 就不是);
-再開私有 repo,一個 commit 放 model card、原模型的 LICENSE 與檔,最後拿 Hugging Face 算的 sha256 對檔的。印出的 repo 與 commit
-交給 `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`。repo 改成公開是另外一步。
+To publish a new whole-number model file: `uv run --group torch python -m fjotur.models.upload <original model> --revision <commit> --whole <file>`
+(with `HF_TOKEN_PATH` pointing to the token file). It first reads the license the original model declares at that commit, and doesn't upload if it isn't Apache 2.0 (Qwen2.5's 3B and 72B aren't);
+it then opens a private repo, puts the model card, the original model's LICENSE and the file in one commit, and finally checks the sha256 Hugging Face computed against the file's. The repo and commit it prints
+are passed to `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`. Making the repo public is a separate step.
 
-整數檔若不是從原模型自己的權重轉的,而是從別人量化好的檔(GGUF)轉的,加 `--made-of <那個 repo> --made-of-revision <commit> --made-of-file <檔名>`:
-model card 會寫出那個檔、它的 commit 與 Hugging Face 回報的 sha256(向那個 repo 查,不是照參數寫),並說明哪些權重是原樣拿來、哪些是參考實作轉的;
-那個 repo 的授權也要是 Apache 2.0。這時 `--revision` 是原模型的設定檔與 LICENSE 所在的 commit。Qwen4-35B-A3B 的 3 位元檔就是這樣放的(2026-12-07,
-來源是 bartowski/Qwen4-35B-A3B-GGUF 的 Q3_K_M)。
+If the whole-number file was converted not from the original model's own weights but from a file someone else quantized (GGUF), add `--made-of <that repo> --made-of-revision <commit> --made-of-file <file name>`:
+the model card then states that file, its commit and the sha256 Hugging Face reports (asked of that repo, not written from the arguments), and explains which weights were taken as they are and which were converted by the reference implementation;
+that repo's license must also be Apache 2.0. In this case `--revision` is the commit holding the original model's config files and LICENSE. Qwen4-35B-A3B's 3-bit file was published this way (2026-12-07,
+from bartowski/Qwen4-35B-A3B-GGUF's Q3_K_M).
 
-位置表加長不用重新換算:位置數只影響轉角表(`cos`、`sin`),把原檔這兩個表換成較長的、其餘陣列原樣留著,算出來的數字不變,只有檔案雜湊會變。
-0.5B 與 1.5B 的 8,192 個位置的檔是這樣做的(2026-12-07;原本 2,048)。
+Lengthening the position table needs no reconversion: the number of positions only affects the rotation tables (`cos`, `sin`); replacing these two tables in the original file with longer ones and leaving the other arrays as they are gives the same numbers, and only the file hash changes.
+The 8,192-position files of 0.5B and 1.5B were made this way (2026-12-07; originally 2,048).
 
-**1.5B 在 2,048 個位置之後,整數沒有離浮點更遠**(2026-12-07 14:10,mini,負載 1.1 到 1.7)。位置表加長之前這一段從來沒有量過,所以補量:
-整數檔與它的浮點原模型(Hugging Face 上的 32 位元浮點,用處理器算)各讀同樣的兩段 8,000 個 token 的長文(一段中文筆記、一段英文程式,各包成一則使用者訊息),每 512 個一段,逐個位置比。
+**Past 2,048 positions, 1.5B's whole-number version doesn't drift further from floating point** (2026-12-07 14:10, mini, load 1.1 to 1.7). This range had never been measured before the position table was lengthened, so it was measured:
+the whole-number file and its floating point original model (32-bit floating point from Hugging Face, computed on the processor) each read the same two long texts of 8,000 tokens (one Chinese note, one piece of English code, each wrapped as a user message), in chunks of 512, compared position by position.
 
-| 位置 | 最好的字相同 | 浮點前五名有幾個在整數的前五名 | 分布的距離(平均 / 中位數,nats) |
+| Positions | Same top token | How many of floating point's top five are in whole-number's top five | Distance between distributions (mean / median, nats) |
 |---|---|---|---|
-| 0 到 1,023 | 92.3%(1,891 / 2,048) | 4.59 | 0.019 / 0.011 |
-| 1,024 到 2,047 | 93.7% | 4.61 | 0.015 / 0.008 |
-| 2,048 到 4,095 | 92.8%(3,801 / 4,096) | 4.63 | 0.014 / 0.009 |
-| 4,096 到 6,143 | 93.3% | 4.64 | 0.012 / 0.008 |
-| 6,144 到 7,999 | 94.8%(3,519 / 3,712) | 4.64 | 0.011 / 0.005 |
+| 0 to 1,023 | 92.3% (1,891 / 2,048) | 4.59 | 0.019 / 0.011 |
+| 1,024 to 2,047 | 93.7% | 4.61 | 0.015 / 0.008 |
+| 2,048 to 4,095 | 92.8% (3,801 / 4,096) | 4.63 | 0.014 / 0.009 |
+| 4,096 to 6,143 | 93.3% | 4.64 | 0.012 / 0.008 |
+| 6,144 to 7,999 | 94.8% (3,519 / 3,712) | 4.64 | 0.011 / 0.005 |
 
-前兩列是原本就在服務的範圍,當對照。後三列跟它們在同一個水準,距離還略小。限制:只有兩段文字;量的是「讀一段給定的文字時兩邊算得多像」,不是各自寫出來的回答好不好;位置都在使用者訊息裡,不是模型自己的回答;0.5B 沒有量。
+The first two rows are the range already being served, as the baseline. The last three are at the same level, with the distance even slightly smaller. Limits: only two texts; what was measured is "how alike the two compute when reading a given text", not how good the answers each writes are; the positions were all in user messages, not in the model's own answer; 0.5B was not measured.
 
-另一個做法(還沒做):池子裡記憶體夠的那台換算,其他台從它那裡拿(需要「從池子拿」的來源)。
+Another way (not done yet): the machine in the pool with enough memory converts, and the others get it from that machine (which needs a "get it from the pool" source).
 
-## 狀態
+## Status
 
-主機每一輪把下載的狀態寫進 `status.json` 的 `models`(每個模型:`state` 是 `ready`、`downloading`、`waiting`、
-`failed`、`unknown`(清單裡沒有);`done_bytes`、`total_bytes`、`error`、`disk_free_bytes`)。
+On each round the host writes the download status into `status.json`'s `models` (for each model: `state` is `ready`, `downloading`, `waiting`,
+`failed`, or `unknown` (not in the list); `done_bytes`, `total_bytes`, `error`, `disk_free_bytes`).

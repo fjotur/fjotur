@@ -1,286 +1,287 @@
-# 程式的結構:三樣被切開的東西,推廣到所有運算
+[中文](structure.zh-TW.md)
 
-最後更新:2026-11-30(第二版,經盲審後改寫)。狀態:【提議】,還沒定。看過之前不動程式。
+# The structure of the program: three things cut apart, extended to all computation
 
-第一版(同一天,git 歷史裡)把 `command` 做成跟 LLM 推論並排的另一塊,維護者看了說方向不對:這個專案從一開始就說要切開三樣東西,
-`command` 應該是那三樣東西「很大一塊、沒切開」的特例,不是另一種工作。這一版照這個方向寫,寫完經三個不同家族的模型分頭審過,
-照審查改了一次;反方最強的論點、每一條問題與查證列在文末。
+Last updated: 2026-11-30 (second version, rewritten after a blind review). Status: [proposed], not settled. No code changes until it has been read.
 
-這份回答:**[architecture.md](architecture.md) 與 [unit-contract.md](unit-contract.md) 裡為 LLM 定的三個名詞,要怎麼推廣成任何運算都適用;
-研究專案的工作在裡面是什麼;程式要分幾步改。**
+The first version (same day, in the git history) made `command` a separate block beside LLM inference. The maintainer read it and said the direction was wrong: from the start this project said it would cut three things apart,
+and `command` should be the special case of those three things where they are "one big block, not cut apart", not another kind of work. This version is written in that direction. Once written, it was reviewed separately by models from three different families,
+and changed once after the review; the opposing side's strongest arguments, every issue and how it was checked are listed at the end.
 
-## 三個名詞,加上把它們綁在一起的工作塊
+This document answers: **how the three nouns defined for LLMs in [architecture.md](architecture.md) and [unit-contract.md](unit-contract.md) extend to any computation;
+what the research project's work is within them; and in how many steps the code changes.**
 
-| 原本的說法 | 推廣後 | 是什麼 | LLM 推論 | 研究專案的評分 |
+## Three nouns, plus the work chunk that binds them together
+
+| What it was called | Extended | What it is | LLM inference | The research project's scoring |
 | --- | --- | --- | --- | --- |
-| 模型塊 | **運算子塊** | 怎麼算:一段運算過程 | 整個模型、連續的幾層、負責猜的小模型 | cell-eval2 的環境(`pyproject.toml` 與 `uv.lock` 建出來的) |
-| (工作塊的輸入與輸出) | **運算元塊** | 算什麼:要算的資料,與算出來的資料 | 提示、已寫的字、層與層之間的中間結果、讀完提示的狀態 | 預測與參考的 h5ad、切分設定、程式碼的 tar;算出來的分數 |
-| 槽位 | **槽位** | 在哪裡算:一台裝置上的一份記憶體加算力 | 同左 | 同左 |
+| Model chunk | **Operator chunk** | How to compute: a computation process | A whole model, a run of consecutive layers, the small model that guesses | cell-eval2's environment (built from `pyproject.toml` and `uv.lock`) |
+| (The work chunk's inputs and outputs) | **Operand chunk** | What to compute: the data to be computed, and the data computed | The prompt, the words already written, intermediate results between layers, the state after reading the prompt | The predicted and reference h5ad files, the split settings, the code tar; the computed scores |
+| Slot | **Slot** | Where to compute: a share of memory plus compute on one device | Same | Same |
 
-三個名詞是**可以各自放到不同地方的三樣東西**。把它們綁在一起的是**工作塊**,它仍然是契約裡最重要的那一個:**一個運算子塊、幾個
-運算元塊、參數、輸出的約定**,不綁槽位。實際在哪個槽位做,是那一次**嘗試**的事;同一個工作塊在兩台各做一次,是同一個工作塊的
-兩次嘗試(只採用一份),跟呼叫的人交兩份工作不同。每次啟動都有自己的嘗試編號,同一個槽位重試也不撞號(單位契約原本用工作塊加
-槽位指認一次嘗試,在同一個槽位重試時會撞,要改)。
+The three nouns are **three things that can each be put in a different place**. What binds them together is the **work chunk**, which is still the most important one in the contract: **one operator chunk, a few
+operand chunks, parameters, and an agreement on the output**, not bound to a slot. Which slot it actually runs in is a matter for that **attempt**; the same work chunk run once each on two machines is two
+attempts of the same work chunk (only one is taken), which is different from the caller handing in two jobs. Every start has its own attempt number, so retrying on the same slot doesn't collide either (the unit contract used to identify an attempt by
+work chunk plus slot, which collides when retrying on the same slot; this has to change).
 
-用詞:「運算元」是被算的資料(operand),「運算子」是運算本身(operator)。槽位不只是顯示卡的記憶體:Mac 的共用記憶體、PC 的系統記憶體
-與顯示卡記憶體、處理器的核心,都是槽位的資源。
+Terms: an "operand" is the data being computed, an "operator" is the computation itself. A slot is not only a graphics card's memory: a Mac's shared memory, a PC's system memory
+and graphics card memory, and the processor's cores are all resources of a slot.
 
-## 一條共通的規則:搬便宜的那個,到貴的那個所在的地方
+## One common rule: move the cheap one to where the expensive one is
 
-LLM 與程式看起來相反,其實是同一條規則的兩頭:
+LLMs and programs look opposite, but they are the two ends of the same rule:
 
-| | 運算子塊 | 運算元塊 | 所以 |
+| | Operator chunk | Operand chunk | So |
 | --- | --- | --- | --- |
-| LLM 推論 | 貴:權重載入要秒到分鐘,之後一直佔著記憶體 | 便宜:一個字、一段中間結果 | 運算子塊先放好(放置),運算元塊送過去(派工) |
-| 研究專案 | 還好:環境建一次幾分鐘,留在磁碟 | 貴:數百 MB 到 10 GB 的檔案,35 GB 的記憶體 | 運算元塊在哪,就優先在那裡準備運算子塊、在那裡做 |
+| LLM inference | Expensive: loading weights takes seconds to minutes, then it holds memory all along | Cheap: one word, one intermediate result | Put the operator chunk in place first (placement), send operand chunks to it (dispatch) |
+| Research project | Moderate: building the environment once takes a few minutes, and it stays on disk | Expensive: files of hundreds of MB to 10 GB, 35 GB of memory | Wherever the operand chunks are, prefer to prepare the operator chunk there and run there |
 
-**架構是共用的(三個名詞、七個元件、這條規則),做決定的算法每一種運算子塊各一個**:LLM 照層算每個字多久,程式算搬檔要多久、預留
-得到嗎、環境在不在。這就是「會有多種做法的地方」的做法:一個介面,每種一個實作,不是把兩種算法塞進同一個函式。
+**The architecture is shared (the three nouns, the seven components, this rule); the algorithm that makes decisions is one per kind of operator chunk**: the LLM one works out how long each word takes by layer, the program one works out how long moving files takes, whether
+a reservation can be had, and whether the environment is there. This is how "a place where there will be several ways of doing it" is done: one interface, one implementation for each way, not two algorithms stuffed into one function.
 
-## 每個名詞要分清楚的
+## What each noun has to keep clear
 
-### 運算子塊
+### Operator chunk
 
-| 要說清楚的 | LLM 的模型塊(現在就有) | 程式(新的) |
+| What has to be clear | The LLM's model chunk (exists now) | Programs (new) |
 | --- | --- | --- |
-| 是誰 | 權重、哪一部分、量化、計算精度、版本 | 環境(`pyproject.toml`、`uv.lock` 的雜湊、建給哪個平台)。**程式碼不算在內**:每次實驗都會改幾行,它是一個輕的運算元塊(tar),不是要重建環境的理由 |
-| 切不切得開 | 照層 | 系統切不開;之後程式可以自己說明怎麼切(見「之後」) |
-| 放好之後在哪 | 槽位的記憶體裡,一直佔著 | 磁碟上的環境快取,好幾個槽位可以共用;跑的時候才佔記憶體 |
-| 第一次遇到誰來準備 | 放置下「載入」 | 放置看到排隊中有用這個環境的工作,下「準備」;準備好了裝置回報 |
-| 兩台算的能不能互相代用 | 容差測試 | 同一個問題,但**宣告不是證明**:`deterministic: across-devices` 是呼叫的人說的,通過比對之前不跨裝置代用。而且浮點的結果跨平台幾乎不會逐位元相同,比雜湊不夠,要呼叫的人給比對的方法 |
-| 訓練出來的東西 | 套用更新是唯一一份可寫的那邊,對指定的版本提交一次,不隨嘗試重做 | 訓練出來的權重檔是**運算元**;要拿來當運算子塊,另外綁上「哪個程式、什麼格式、哪個環境載入它」,成為一個新的運算子塊,不是同一個東西換身分 |
+| Who it is | Weights, which part, quantization, compute precision, version | The environment (`pyproject.toml`, the hash of `uv.lock`, which platform it is built for). **The code is not included**: every experiment changes a few lines, so it is a light operand chunk (a tar), not a reason to rebuild the environment |
+| Whether it can be cut | By layer | The system can't cut it; later the program can say itself how to cut it (see "Later") |
+| Where it is once in place | In the slot's memory, held all along | The environment cache on disk, which several slots can share; it only takes memory while running |
+| Who prepares it the first time it is met | Placement issues "load" | Placement sees work in the queue that uses this environment and issues "prepare"; the device reports when it is ready |
+| Whether results from two machines can stand in for each other | Tolerance test | The same question, but **a declaration is not proof**: `deterministic: across-devices` is what the caller says, and until a comparison passes, results don't stand in for each other across devices. Also, floating point results are almost never bit-identical across platforms, so comparing hashes is not enough; the caller has to give the comparison method |
+| What training produces | Applying updates happens on the one writable side, committed once against the given version, not redone with each attempt | A trained weights file is an **operand**; to use it as an operator chunk, it is bound to "which program, what format, which environment loads it", becoming a new operator chunk, not the same thing changing identity |
 
-### 運算元塊
+### Operand chunk
 
-- **不可變的與會變的分開**:輸入檔、上一份工作的輸出是不可變的,以內容的雜湊指認;LLM 在槽位上留下的狀態(讀完提示的狀態)是會變的,
-  綁著工作、運算子塊的版本、位置與有效期。程式這一版只處理不可變的。
-- **檔案倉庫獨立於交接**:不可變的運算元塊放進照雜湊存的倉庫,記著每一份在哪幾台、被哪些工作釘住(還在跑的、`from` 還會用到的)、
-  每台的磁碟配額,超過時照最久沒用的先清。同一台上同一個雜湊同時只下載一次。這跟 LLM 的交接(中間結果在請求結束就作廢)不同,
-  不硬塞進單位契約的 `valid_until`。
-- **用路徑給的輸入在收件時就存進倉庫**(現在是開始跑時才複製,中間可能隔幾小時)。
-- **輸出三種**:小的直接帶回(16 MB 以內);呼叫的人要的大檔,**搬回收件的 mini、驗過雜湊才算做完**;中間產物留在產出的那台給下一份用,
-  產出的是借來的機器時另外存一份回 mini。
+- **The immutable and the changing are kept apart**: input files and the outputs of an earlier job are immutable, identified by the hash of their content; the state an LLM leaves on a slot (the state after reading the prompt) changes,
+  and is bound to the job, the operator chunk's version, its location and an expiry. For programs, this version only handles the immutable.
+- **The file store is separate from handoff**: immutable operand chunks go into a store kept by hash, which records which machines hold each one, which jobs pin it (those still running, those a `from` will still use),
+  and each machine's disk quota, clearing the least recently used first when it is over. On one machine the same hash is downloaded only once at a time. This differs from the LLM handoff (intermediate results are void when the request ends),
+  and is not forced into the unit contract's `valid_until`.
+- **Inputs given as paths go into the store when the job is received** (now they are copied when it starts running, which may be hours later).
+- **Three kinds of output**: small ones come back directly (up to 16 MB); large files the caller wants are **moved back to the mini that received the job, and only count as done once their hash is checked**; intermediate products stay on the machine that made them for the next job to use,
+  and when that machine is a borrowed one, a copy is also stored back on the mini.
 
-### 槽位
+### Slot
 
-- **放置劃分的槽位與每次嘗試的預留分開**:放置決定長駐的東西(LLM 的模型塊佔著哪塊記憶體);一份程式工作的 35 GB 是**那一次嘗試**的預留,
-  有時限,做完就還。兩本帳都在主機代理上,照**實體的資源**扣:Mac 的處理器與顯示晶片共用同一份記憶體(一個池);PC 是系統記憶體、
-  顯示卡記憶體各一個池;核心數也是一個池(`threads: 8` 是剛好 8 個,同時塞五份就是 40 條搶 20 個核心)。
-- **預留是動作,不是決定**:派工只說「這份可以去哪幾台、要多少」;執行協調向那台的主機代理一次預留整組資源,答應了才啟動,不答應就帶著
-  新的狀況重派;主機代理確認行程停了才還。這守住 architecture.md 的「決定與動作分開」,也讓兩份 35 GB 的工作不會因為讀到同一份
-  「還剩 40」而被派到同一台。
-- **隔開不只指算力,也指能碰到什麼**:LLM 的引擎是我們寫的;別人的程式碰得到整台機器,要另外關起來(見「可重做的條件」)。
-- **借來的槽位會被收回**:主人回來讓路,跟裝置斷線分開算;但讓路也要有上限(收回幾次、總共等多久、趕不趕得上 `deadline`),不然沒有
-  存檔點的兩小時訓練會在一台常被用的 PC 上一直從頭來。長的、切不開的工作優先放常駐的機器。
+- **The slots placement divides up are kept apart from each attempt's reservation**: placement decides what stays resident (which memory an LLM's model chunk holds); a program job's 35 GB is **that attempt's** reservation,
+  with a time limit, returned when done. Both ledgers live on the host agent and are deducted by **physical resource**: a Mac's processor and graphics chip share the same memory (one pool); a PC has system memory and
+  graphics card memory as one pool each; the core count is also a pool (`threads: 8` is exactly 8, and five of them at once is 40 threads fighting over 20 cores).
+- **A reservation is an action, not a decision**: dispatch only says "this job can go to these machines and needs this much"; coordination asks that machine's host agent to reserve the whole set of resources at once, starts only if it agrees, and if it doesn't,
+  dispatches again with the new situation; the host agent returns it only after confirming the process has stopped. This keeps architecture.md's "decisions and actions apart", and also keeps two 35 GB jobs from being sent to the same machine because both read the same
+  "40 left".
+- **Isolation is not only about compute, but also about what can be reached**: the LLM engine is ours; someone else's program can reach the whole machine and has to be shut in separately (see "Conditions for redoing").
+- **Borrowed slots get taken back**: the owner coming back and the machine stepping aside is counted separately from a device disconnecting; but stepping aside also needs a limit (how many times it is taken back, how long in total it waits, whether it still makes the `deadline`), or else a
+  two-hour training run with no checkpoint will start over and over on a PC that is often in use. Long jobs that can't be cut go to machines that are always on first.
 
-## 七個元件,用三個名詞說
+## The seven components, in terms of the three nouns
 
-| 元件 | 用三個名詞說 | LLM(現在) | 程式(要加的) |
+| Component | In terms of the three nouns | LLM (now) | Programs (to add) |
 | --- | --- | --- | --- |
-| 入口 | 收工作;**保留呼叫的人宣告的工作與依賴**(`after`、`from`),只在一份工作之內切成工作塊 | HTTP 入口 | 工作契約的交件(現在的 `job/`) |
-| 裝置代理 | 照指派表準備運算子塊,在槽位上做工作塊的嘗試 | `agent.py` 加各引擎 | 同一套代理的程式碼、**另一個行程**(現在每個單位本來就是一個行程),指令再關在沙箱裡 |
-| 量測 | 運算子塊在槽位上多快、搬運元塊多久 | 每層多久、連線延遲 | 分開記冷啟動(建環境)、搬檔、執行;沒跑過的沒有數字,可以用同一個程式家族的紀錄估 |
-| 放置 | 運算子塊準備在哪 | 一個模型排成一條線 | 環境建在哪幾台(看排隊中的工作與它們的輸入在哪) |
-| 派工 | 每個工作塊交給哪個準備好的槽位 | 主線與助手 | 環境在、輸入在附近、資源可能預留得到的那台;看得見整組工作的依賴,先把共用的大輸入搬到要用的那台 |
-| 執行協調 | 預留、送出、搬運元塊、取消、裝置走了重做;**只採用一份結果** | 每個字的往返 | 照雜湊搬檔;必要的輸出拿得到、驗過雜湊,才採用並放行下游 |
-| 對帳 | 讀所有嘗試,比成本、查等價;不決定哪份生效 | 每個請求、每台裝置 | 程式的紀錄(引擎身分、雜湊、日誌)就是結算 |
+| Entrance | Receives work; **keeps the work and dependencies the caller declared** (`after`, `from`), and cuts into work chunks only within one job | The HTTP entrance | Handing in under the job contract (now `job/`) |
+| Device agent | Prepares operator chunks according to the assignment table, and runs attempts of work chunks on slots | `agent.py` plus each engine | The same agent code, **in another process** (each unit is already its own process now), with the commands shut in a sandbox |
+| Measurement | How fast an operator chunk is on a slot, how long moving operand chunks takes | Time per layer, connection latency | Records cold start (building the environment), moving files and running separately; nothing that hasn't run has a number, and it can be estimated from records of the same family of programs |
+| Placement | Where operator chunks are prepared | One model laid out in a line | Which machines environments are built on (looking at the work in the queue and where its inputs are) |
+| Dispatch | Which prepared slot each work chunk goes to | Main line and helpers | The machine where the environment is, the inputs are near, and the resources can probably be reserved; it sees the dependencies of the whole set of work, and moves large shared inputs to the machine that needs them first |
+| Coordination | Reserves, sends, moves operand chunks, cancels, redoes when a device leaves; **takes only one result** | The round trip for each word | Moves files by hash; takes a result and releases what is downstream only once the required outputs are in hand and their hashes checked |
+| Reconciliation | Reads all attempts, compares cost, checks equivalence; doesn't decide which one counts | Each request, each device | The program's records (engine identity, hashes, logs) are the settlement |
 
-**兩本帳,一個檢視**:互動的 LLM 請求每個字都要記、不能等鎖;程式工作的狀態要撐過主機代理重開、要數讓路與失敗。兩條路各自一本帳,
-上面一個只讀的檢視給對帳與呼叫的人看;互動的路不碰程式那本帳的鎖。初稿說「同一本帳」,改掉。
+**Two ledgers, one view**: an interactive LLM request records every word and can't wait on a lock; a program job's state has to survive the host agent restarting, and has to count steps aside and failures. Each path has its own ledger,
+with one read-only view over them for reconciliation and for the caller; the interactive path never touches the program ledger's lock. The first draft said "the same ledger"; that was changed.
 
-**保證**:「不比最快單機慢」對程式工作先不承諾。單機的基準要算到呼叫的人拿到輸出為止,包含冷啟動與搬檔;量到夠多之前,跨機器的派法只拿
-來分擔,不拿來宣稱比較快。跟互動的 LLM 同機跑之前,先量它有沒有被拖慢。
+**Guarantee**: "no slower than the fastest single machine" is not promised for program jobs for now. The single-machine baseline has to count until the caller has the output, including cold start and moving files; until enough has been measured, spreading across machines is only
+used to share the load, not to claim it is faster. Before running on the same machine as the interactive LLM, first measure whether it slows it down.
 
-## 抽象與策略:共用服務,每種運算一套做法
+## Abstraction and strategy: shared services, one way of doing it per kind of computation
 
-這一節第一稿(git 歷史裡)寫成「七個元件共用,每個元件裡隨種類不同的部分換成策略」。三位審查者分頭看完都找到同一件事:
-**策略只換得了「選哪個」,換不了「怎麼做」**。LLM 的派工決定(主線、助手先做一份、小模型猜幾個字)要由懂它的執行協調照著做;
-程式的「必要輸出搬回 mini、驗過雜湊才採用」也是。把這些留在一個宣稱「不認得種類」的共用元件裡,它不是開始依種類分支,就是變成兩邊
-欄位的聯集。所以改成下面這樣:**共用的是幾個以三個名詞為對象的服務;每種運算是一套外掛,裡面有它自己的放置、派工、執行**。
-策略模式仍在,只是策略的單位是「一種運算的整套做法」,LLM 原本的合作形式是那一套裡面的第二層策略。
+The first draft of this section (in the git history) said "the seven components are shared, and the parts inside each component that differ by kind are swapped out as strategies". The three reviewers each found the same thing on their own:
+**a strategy can only swap "which one to choose", not "how to do it"**. An LLM dispatch decision (main line, a helper does a copy first, the small model guesses a few words) has to be carried out by a coordination that understands it;
+so does the program's "move the required outputs back to the mini, take the result only once the hash is checked". Left inside a shared component that claims "not to know the kinds", these either make it start branching by kind, or turn it into the union of
+both sides' fields. So it is changed to the following: **what is shared is a few services whose subjects are the three nouns; each kind of computation is a plug-in, holding its own placement, dispatch and execution**.
+The strategy pattern is still there, only the unit of strategy is "the whole way of doing one kind of computation", and the LLM's existing forms of cooperation are a second layer of strategy inside that one.
 
-### 共用的:三個名詞各一個服務,加上工作圖與採用
+### Shared: one service for each of the three nouns, plus the work graph and adoption
 
-| 服務 | 管什麼 | 為什麼共用 |
+| Service | What it manages | Why it is shared |
 | --- | --- | --- |
-| **工作圖**(入口) | 呼叫的人交的工作:`key`、`group`、`after`、`from`,以及「某份工作的某個輸出」這種**還沒算出來的運算元**;每份工作的狀態、讓路與失敗的次數、`deadline` | 依賴與狀態是呼叫的人看得到的,跟怎麼算無關。**不在收件時切塊**:怎麼切是派工當下依指派表決定的(LLM)或呼叫的人自己切好的(程式) |
-| **倉庫**(運算元) | 不可變的運算元(檔案、程式碼的 tar):在哪幾台、釘住、配額與清理、同一個雜湊只下載一次;`ensure(內容, 地點)` 回來的是**驗過雜湊的那一份** | 兩種運算都會有檔案;倉庫的端點是機器,不是槽位(收件與交回都在 mini 的倉庫,不在某個槽位) |
-| **資源仲裁**(槽位) | 每台機器**一份**實體資源的帳:各個池(Mac 的共用記憶體;PC 的系統記憶體、顯示卡記憶體;核心;磁碟)減去長駐的、減去進行中的預留;預留拿到一張租約,租約綁著那一次嘗試的行程樹,行程停了才還;**互動的工作優先**,先保留它要的餘裕 | 兩種運算搶的是同一台機器;各自看各自的帳,就會看到同一份「還剩 40 GB」 |
-| **準備好了沒**(運算子) | 每台機器上每個運算子塊的狀態:沒準備、準備中、好了、失敗(與原因);由裝置回報 | 派工只能派給「好了」的;放置下了「準備」不等於已經好了 |
-| **等價的證據** | 兩份運算子塊(在哪種引擎、哪個平台上)能不能互相代用:**沒比過、通過、不通過**,與比的方法 | 宣告不是證明;比對本身是一個動作(由執行那一側去跑),派工只讀結果 |
-| **採用** | 一個工作塊只採用一份:嘗試完成 → 必要的輸出搬回並驗過 → 標記採用 → 取消其他份、解開上游的釘住 → 最後才對外通知(寄信) | 「只交付一份結果」與「通知只做一次」是契約的規則,不隨種類改 |
+| **Work graph** (entrance) | The work the caller hands in: `key`, `group`, `after`, `from`, and **operands not yet computed** such as "a certain output of a certain job"; each job's state, its number of steps aside and failures, `deadline` | Dependencies and state are visible to the caller and have nothing to do with how the computing is done. **It doesn't cut into chunks on receipt**: how to cut is decided by dispatch at that moment from the assignment table (LLM), or cut by the caller already (programs) |
+| **Store** (operands) | Immutable operands (files, the code tar): which machines hold them, pinning, quotas and clearing, the same hash downloaded only once; `ensure(content, place)` returns **the copy whose hash was checked** | Both kinds of computation will have files; the store's endpoints are machines, not slots (receiving and returning both happen in the mini's store, not in some slot) |
+| **Resource arbiter** (slots) | **One** ledger of physical resources per machine: each pool (a Mac's shared memory; a PC's system memory, graphics card memory; cores; disk) minus what is resident, minus reservations in progress; a reservation gets a lease, the lease is bound to that attempt's process tree and is returned only once the processes have stopped; **interactive work comes first**, and the headroom it needs is kept for it first | Both kinds of computation compete for the same machine; if each looks at its own ledger, they will both see the same "40 GB left" |
+| **Ready or not** (operators) | The state of each operator chunk on each machine: not prepared, preparing, ready, failed (and why); reported by the device | Dispatch can only send to one that is "ready"; placement issuing "prepare" doesn't mean it is ready yet |
+| **Evidence of equivalence** | Whether two operator chunks (on which engine, which platform) can stand in for each other: **not compared, passed, failed**, and the comparison method | A declaration is not proof; the comparison itself is an action (run by the executing side), dispatch only reads the result |
+| **Adoption** | A work chunk takes only one result: attempt done → required outputs moved back and checked → marked as taken → other copies cancelled, upstream pins released → only then notify outside (send the email) | "Deliver only one result" and "notify only once" are rules of the contract and don't change by kind |
 
-這些服務只認得三個名詞(運算子塊、運算元塊、槽位)與工作、嘗試,不認得 LLM 或程式。
+These services know only the three nouns (operator chunk, operand chunk, slot) and jobs and attempts, not LLMs or programs.
 
-### 每種運算一套:外掛
+### One per kind of computation: plug-ins
 
 ```python
-class Computation(Protocol):         # 一種運算的整套做法;進入點依運算子塊的種類接上
+class Computation(Protocol):         # the whole way of doing one kind of computation; connected at the entry point by the operator chunk's kind
     kind: str                        # "model" | "environment"
-    def identity(self, given) -> OperatorRef: ...        # 從交件認出運算子塊
-    def placement(self) -> Placement: ...                # 運算子塊準備在哪:回「目標」與「到達它要做的事」
-    def dispatch(self) -> Dispatch: ...                  # 哪份工作、怎麼做、在哪:回這一種自己的**有型別的計畫**
-    def execution(self) -> Execution: ...                # 照計畫做:向資源仲裁預留、向倉庫要輸入、叫裝置、收尾
-    def records(self) -> Records: ...                    # 這一種自己的帳(互動的 LLM 每個字一筆,不能等程式那本帳的鎖)
+    def identity(self, given) -> OperatorRef: ...        # recognizes the operator chunk from what was handed in
+    def placement(self) -> Placement: ...                # where the operator chunk is prepared: returns "the target" and "what to do to reach it"
+    def dispatch(self) -> Dispatch: ...                  # which job, how, and where: returns this kind's own **typed plan**
+    def execution(self) -> Execution: ...                # carries out the plan: reserves from the resource arbiter, asks the store for inputs, calls the device, finishes up
+    def records(self) -> Records: ...                    # this kind's own ledger (an interactive LLM writes one entry per word and can't wait on the program ledger's lock)
 ```
 
-- **計畫是這一種自己的型別**:LLM 的是現在的 `StartMain(guesses, give_up_below, pass_ms)`、`StartCopy`、`StartOnHelper`;程式的是
-  「在這台、用這個環境、這些輸入、這個預留」與「先把這個輸入搬過去」(搬檔時不預留算力,只扣磁碟)。不收斂成共用的 `Start`。
-- **看什麼也是這一種自己組的**:LLM 的派工要主線的空位、助手慢幾倍、猜的成本表;程式的派工要環境在哪、輸入在哪、整組依賴、
-  預留夠不夠。各自從共用服務讀,不經過一個認得所有種類的 `view_for`。
-- **成本**由這一種自己的派工去攤:十份評分共用一個 8 GB 的檔案,搬一次就夠,不是每份各算一次。
-- **LLM 的執行就是現在的 `coordinate.py` 與 `jobs.py`**:逐字往返、助手先寫完才採用、猜與檢查。程式的執行是新寫的。
+- **The plan is this kind's own type**: the LLM's are the current `StartMain(guesses, give_up_below, pass_ms)`, `StartCopy`, `StartOnHelper`; the program's are
+  "on this machine, with this environment, these inputs, this reservation" and "move this input over first" (moving files reserves no compute, only disk). They are not merged into a shared `Start`.
+- **What it looks at is also put together by this kind itself**: LLM dispatch needs the main line's free places, how many times slower the helpers are, the table of guessing costs; program dispatch needs where the environment is, where the inputs are, the whole set of dependencies,
+  and whether the reservation is enough. Each reads from the shared services, not through a `view_for` that knows every kind.
+- **Cost** is spread by this kind's own dispatch: ten scoring jobs sharing one 8 GB file need to move it only once, not count it once each.
+- **LLM execution is the current `coordinate.py` and `jobs.py`**: the round trip for each word, a helper's copy taken only once it has finished, guessing and checking. Program execution is newly written.
 
-| 外掛 | LLM(模型塊) | 程式(環境) |
+| Plug-in | LLM (model chunk) | Programs (environment) |
 | --- | --- | --- |
-| 身分 | 權重、哪一部分、量化、精度、版本 | `python`、`pyproject` 與 `uv.lock` 的雜湊(**不含平台**;建給哪個平台是那台磁碟上的快取的事) |
-| 放置 | `place.py`:一個模型排成一條線,回指派表與要載入、卸下的 | 環境建在排隊中的工作的輸入所在的機器;環境快取的引用數記在主機代理的磁碟帳,卸下槽位不刪別人還在用的環境 |
-| 派工 | `HelpTheWaiting`、`GuessAheadForBatch`(第二層策略) | 環境好了、輸入在附近、預留得到;看整組依賴,先搬共用的大輸入 |
-| 執行 | `coordinate.py`、`jobs.py` | 行程樹的起停、倉庫、採用的順序 |
-| 帳 | 每個請求、每個字 | 每份工作、每次嘗試、引擎身分 |
+| Identity | Weights, which part, quantization, precision, version | `python`, the hashes of `pyproject` and `uv.lock` (**no platform**; which platform it is built for is a matter for the cache on that machine's disk) |
+| Placement | `place.py`: one model laid out in a line, returning the assignment table and what to load and unload | Environments are built on the machines where the inputs of the queued work are; the environment cache's reference count is kept in the host agent's disk ledger, so unloading a slot doesn't delete an environment others still use |
+| Dispatch | `HelpTheWaiting`, `GuessAheadForBatch` (second layer of strategy) | The environment is ready, the inputs are near, the reservation can be had; it looks at the whole set of dependencies and moves large shared inputs first |
+| Execution | `coordinate.py`, `jobs.py` | Starting and stopping the process tree, the store, the order of adoption |
+| Ledger | Each request, each word | Each job, each attempt, engine identity |
 
-### 裝置那一側:LLM 的引擎不動,程式另一個介面
+### The device side: the LLM engine stays as it is, programs get another interface
 
-審查指出:把 LLM 的引擎改成「開始、拿結果、取消」會弄丟現在的性質:`generate` 是呼叫的一方要一個字才算一個字,取消就是不再要;
-`place(lanes)`、`bytes_together`、`drop`、`job_bytes` 也沒有地方放。所以:
+The review pointed out: changing the LLM engine to "start, get result, cancel" would lose a current property: in `generate` the calling side asks for one word and only then is one word computed, and cancelling is just not asking any more;
+there would also be no place for `place(lanes)`, `bytes_together`, `drop` and `job_bytes`. So:
 
-- **LLM 的引擎維持現在的 `Engine`**,只拆一處:本機的「倒退」跟跨機的「匯出與匯入狀態」分成兩個能力(能倒退不等於能把狀態交給別台)。
-  `Trainer` 照舊。
-- **程式的引擎是另一個介面**:用已經放好的本機輸入、輸出資料夾與執行規格啟動一棵行程樹;等它結束;停掉整棵樹、停了才回來;回報用了多少。
-  它只「準備」環境;程式碼與資料一律經倉庫,不算準備的一部分。
-- **兩種裝置共用的只在裝置代理的邊界**:一次嘗試的開始與它的租約、有型別的結束(完成、取消、失敗)、取消要確認停了、回報用了多少。
+- **The LLM engine stays the current `Engine`**, split in one place only: the local "step back" and the cross-machine "export and import state" become two capabilities (being able to step back doesn't mean being able to hand the state to another machine).
+  `Trainer` stays as it is.
+- **The program engine is another interface**: starts a process tree with local inputs already in place, an output folder and a run spec; waits for it to end; stops the whole tree and returns only once it has stopped; reports how much it used.
+  It only "prepares" the environment; code and data always go through the store and are not part of preparing.
+- **What the two kinds of device share is only at the device agent's boundary**: the start of an attempt and its lease, a typed end (done, cancelled, failed), cancelling that confirms it has stopped, reporting how much it used.
 
-### 共用服務不改,加一種運算就是加一個外掛
+### The shared services don't change; adding a kind of computation means adding a plug-in
 
-加一種新的運算(例如串流的、或另一種引擎):加一個 `Computation`(身分、放置、派工、執行、帳)與它的裝置介面;工作圖、倉庫、資源仲裁、
-準備好了沒、等價的證據、採用,這六個服務不改。跟第一稿不同的地方:第一稿承諾的是「七個元件不改」,那做不到,因為元件裡的演算法
-(逐字往返、驗雜湊才放行)本來就隨種類不同。
+Adding a new kind of computation (for example a streaming one, or another kind of engine): add a `Computation` (identity, placement, dispatch, execution, ledger) and its device interface; the work graph, store, resource arbiter,
+ready or not, evidence of equivalence and adoption, these six services don't change. The difference from the first draft: the first draft promised "the seven components don't change", which can't be done, because the algorithms inside the components
+(the round trip for each word, releasing only once the hash is checked) already differ by kind.
 
-### 現在的程式裡已經是這個形狀的
+### What in the current code already has this shape
 
-| 已經有的 | 在這個設計裡是 |
+| What already exists | What it is in this design |
 | --- | --- |
-| `dispatch.py` 的 `Dispatch`(`HelpTheWaiting`、`GuessAheadForBatch`)與它的動作型別 | LLM 外掛的派工,與它有型別的計畫 |
-| `place.py`、`coordinate.py`、`jobs.py` | LLM 外掛的放置與執行 |
-| `engine.py` 的 `Engine`(MLX、PyTorch、整數引擎)、`Trainer` | LLM 的裝置介面 |
-| `host/` 的 `Prober`、`IdleClock`、`ServiceManager` | 主機代理在各作業系統的做法(資源仲裁的實體帳從這裡來) |
-| `job/` | 程式外掛的雛形:帳、執行、各作業系統的 `Tools`;它的收件與狀態會分出去成為工作圖,檔案的部分成為倉庫 |
+| The `Dispatch` in `dispatch.py` (`HelpTheWaiting`, `GuessAheadForBatch`) and its action types | The LLM plug-in's dispatch, and its typed plans |
+| `place.py`, `coordinate.py`, `jobs.py` | The LLM plug-in's placement and execution |
+| `Engine` in `engine.py` (MLX, PyTorch, the whole-number engine), `Trainer` | The LLM's device interface |
+| `Prober`, `IdleClock`, `ServiceManager` in `host/` | How the host agent does it on each operating system (the resource arbiter's physical ledger comes from here) |
+| `job/` | The early form of the program plug-in: ledger, execution, the `Tools` for each operating system; its receiving and state will be split out to become the work graph, and its file part will become the store |
 
-## 可重做的條件
+## Conditions for redoing
 
-單位契約說「工作塊沒有副作用」是「做兩份丟一份」「換一台重做」的前提。對程式要拆成三件分開規定:
+The unit contract says "a work chunk has no side effects" is the premise of "do two copies, throw one away" and "redo on another machine". For programs this has to be split into three separately defined things:
 
-- **能不能重跑**:只讀已經固定的輸入(倉庫裡的雜湊),寫每次嘗試自己的輸出資料夾。
-- **能不能同時做兩份**:要先能重跑,而且兩份不共用可寫的東西(快取、暫存)。
-- **哪一份被採用**:由執行協調決定一次;通知這類對外的動作(寄信給呼叫的人)在採用之後才做,而且只做一次。
+- **Whether it can be rerun**: it reads only inputs already fixed (hashes in the store), and writes to each attempt's own output folder.
+- **Whether two copies can run at once**: it first has to be rerunnable, and the two copies must not share anything writable (caches, temporary files).
+- **Which copy is taken**: decided once by coordination; outward actions such as notifying (emailing the caller) are done only after a copy is taken, and only once.
 
-只寫自己的資料夾不等於沒有副作用(指令還是可能連外);沒有副作用也不等於結果可重現(`deterministic: no` 的訓練每次權重不同)。
-所以程式工作在**沙箱與照雜湊的倉庫都做到之前,不同時做兩份、不抽查**,只在失敗時重跑、記下每一次嘗試。
+Writing only to its own folder doesn't mean it has no side effects (the commands may still connect outside); having no side effects doesn't mean the result is reproducible either (training with `deterministic: no` gives different weights every time).
+So until **both the sandbox and the hash-based store are done**, program jobs are **not run as two copies at once and not spot-checked**; they are only rerun on failure, with every attempt recorded.
 
-## 這次不涵蓋的
+## Not covered this time
 
-- **串流**(沒有盡頭的輸入)、**互動中途等外部回應的工作**:沒有「整份收完再驗雜湊」的時刻,需要分段序號、送太快時怎麼停、從哪裡接著送。
-  程式這一版只收有限的輸入、做完才交付。
-- **程式的中途接手**:LLM 可以匯出狀態到另一台接著寫;程式不行,只能從頭重跑(或之後由程式提供存檔點)。
+- **Streaming** (input with no end) and **work that waits for an outside response midway during interaction**: there is no moment of "receive the whole thing, then check the hash"; they need numbered segments, how to pause when sending too fast, and where to resume sending.
+  This version of programs only takes finite inputs and delivers only when done.
+- **Taking over a program midway**: an LLM can export its state to another machine and keep writing there; a program can't, it can only be rerun from the start (or later, from a checkpoint the program provides).
 
-## 分幾步
+## In how many steps
 
-每一步做完都能用,測試都過,常駐的前台照常服務。審查的共識是**先給研究專案看得到的東西,再收斂名詞**;架構先在文件定下,程式在
-真的有第二個實作時才跟著改名,不做一次大搬家。
+Every step works when it is done, the tests all pass, and the always-on front keeps serving as usual. The review's consensus was **first give the research project something it can see, then settle the nouns**; the architecture is fixed in the documents first, and the code
+is renamed to follow only when there really is a second implementation, with no single big move.
 
-1. **契約改名詞,並跟研究專案確認。** 單位契約、工作契約照上面改(運算子塊的兩種、運算元塊與倉庫、槽位與預留、嘗試編號、可重做的
-   三個條件)。寄信跟研究專案確認:`group` 的新舊規則(見「沒決定的」)、`requires.engine` 只是名字、`vram_gib`、輸出的三種、
-   比對浮點結果的方法。只改文件。
-2. **PC 上的程式槽位,端到端。** 在 PC 的主機代理開一個程式的單位(獨立行程,用跟 LLM 一樣的連線連到 mini);主機代理的預留帳;照雜湊
-   的倉庫與搬運;輸出的三種;嘗試編號與「只採用一份」。先用研究專案真正的 `uv.lock` 在 PC 上試建環境與抓不抓得到顯示卡。
-   這一步的程式就照三個名詞寫,但不改 LLM 那邊已經在跑的程式。
-3. **派工與放置照規則挑機器。** 環境準備在哪、輸入在哪、預留得到嗎、讓路的上限。之後研究專案的分塊才同時在 mini 與 PC 上跑,
-   要顯示卡的只放 PC。
-4. **兩邊收斂。** 這時程式與 LLM 都是真的實作,才把共用的服務抽出來(上面「抽象與策略」那六個),LLM 的現有程式包成第一個外掛:`ChunkRef` 成為運算子塊的一種、引擎拆出「倒退」與「匯出匯入」、`jobs.py`
-   與 `job/` 改名、mini 上現在的單機執行者換成同一套。
-5. **之後**:程式自己說明運算元怎麼切與怎麼合併(要有合併的規則:例如中位數不能由各塊的中位數合起來);同一台機器上 LLM 讓出記憶體給大的
-   程式工作;套件照名詞分資料夾。
+1. **Change the nouns in the contracts, and confirm with the research project.** Change the unit contract and the job contract as above (the two kinds of operator chunk, operand chunks and the store, slots and reservations, attempt numbers, the three
+   conditions for redoing). Write to the research project to confirm: the old and new rules for `group` (see "Not decided"), that `requires.engine` is only a name, `vram_gib`, the three kinds of output,
+   and the method for comparing floating point results. Documents only.
+2. **A program slot on the PC, end to end.** Open a program unit on the PC's host agent (its own process, connecting to the mini over the same connection as the LLM); the host agent's reservation ledger; the hash-based
+   store and moving; the three kinds of output; attempt numbers and "take only one". First try building the environment on the PC with the research project's real `uv.lock` and see whether it can reach the graphics card.
+   The code in this step is written in terms of the three nouns, but doesn't change the LLM code already running.
+3. **Dispatch and placement pick machines by the rule.** Where the environment is prepared, where the inputs are, whether the reservation can be had, the limit on stepping aside. Only after this do the research project's chunks run on the mini and the PC at the same time,
+   with those needing a graphics card going only to the PC.
+4. **Bring the two sides together.** By then both programs and LLMs are real implementations, and only then are the shared services pulled out (the six in "Abstraction and strategy" above), with the LLM's existing code wrapped as the first plug-in: `ChunkRef` becomes one kind of operator chunk, the engine splits out "step back" and "export and import", `jobs.py`
+   and `job/` are renamed, and the current single-machine runner on the mini is replaced by the same system.
+5. **Later**: the program says itself how operands are cut and merged (there has to be a merge rule: for example a median can't be put together from the medians of each chunk); on the same machine the LLM steps aside its memory for large
+   program jobs; packages are put in folders by noun.
 
-## 沒決定的(還沒定)
+## Not decided (not settled yet)
 
-- **兩邊要收斂到什麼程度**(見下一節反方的論點)。2026-11-30 說要「抽象化加上策略」。審查後的版本:六個共用服務(工作圖、倉庫、
-  資源仲裁、準備好了沒、等價的證據、採用),每種運算一套外掛(身分、放置、派工、執行、帳)。要看的是這條線劃得對不對。
-- **沙箱是不是開程式槽位的硬條件。** 審查意見相反:一位說 Windows 上要同時關住指令又讓它用顯示卡、建虛擬環境很難,硬規定的話 PC
-  開不出槽位,建議對維護者自己的專案先只做「整棵行程樹停得掉、暫存與設定導到工作資料夾」;另兩位說沒有沙箱就不該重做、抽查,
-  也不該把別人的程式放到裝著維護者遊戲與檔案的 PC。我的建議:對白名單裡的專案先不硬規定沙箱,但不同時做兩份、不抽查;陌生人的工作
-  一定要沙箱。
-- **`group` 怎麼放寬。** 現在鎖平台與處理器,同一組的分塊不可能同時在 mini 與 PC 上跑。審查一致說:不能因為工作寫了 `across-devices`
-  就自己放寬,要由研究專案明確選一個新規則(例如「允許這幾個平台、每塊記下跑在哪」)。
-- **PC 上用原生 Windows 還是 WSL2。** 一位審查者說生物資訊與 CUDA 的套件在原生 Windows 上常缺預編譯的版本,WSL2(Linux)能避開大多數;
-  代價是平台變成 linux,而且在 PC 上要另裝。沒查證,第 2 步試過再說。
-- **35 GB 的 GEARS**:mini 現在沒有 LLM 的單位,`[commands]` 借 40 GB,放得下;PC 上 LLM 的單位佔著,動態挪之前 PC 不收這種大小的。
+- **How far the two sides should be brought together** (see the opposing arguments in the next section). On 2026-11-30 it was said to be "abstraction plus strategy". The version after review: six shared services (work graph, store,
+  resource arbiter, ready or not, evidence of equivalence, adoption), and one plug-in per kind of computation (identity, placement, dispatch, execution, ledger). What needs looking at is whether this line is drawn in the right place.
+- **Whether a sandbox is a hard condition for opening a program slot.** The reviews disagreed: one said that on Windows it is hard to shut commands in while letting them use the graphics card and build virtual environments, and if it were required the PC
+  could not open a slot, so it suggested that for the maintainer's own projects only "the whole process tree can be stopped, temporary files and settings are pointed at the job folder" be done first; the other two said that without a sandbox there should be no redoing or spot checks,
+  and someone else's program should not be put on a PC holding the maintainer's games and files. My suggestion: for projects on the allow list, don't require a sandbox for now, but don't run two copies at once and don't spot-check; work from strangers
+  always needs a sandbox.
+- **How to loosen `group`.** It now locks platform and processor, so chunks of the same group can never run on the mini and the PC at the same time. The reviews agreed: it can't loosen itself because a job wrote `across-devices`;
+  the research project has to choose a new rule explicitly (for example "allow these platforms, and record where each chunk ran").
+- **Native Windows or WSL2 on the PC.** One reviewer said bioinformatics and CUDA packages often lack prebuilt versions on native Windows, and WSL2 (Linux) avoids most of that;
+  the cost is that the platform becomes linux, and it has to be installed separately on the PC. Not checked; decide after trying it in step 2.
+- **GEARS at 35 GB**: the mini has no LLM unit now and `[commands]` lends 40 GB, so it fits; on the PC an LLM unit holds memory, so until memory can be moved around on the fly the PC takes no job of this size.
 
-## 反方最強的論點
+## The opposing side's strongest arguments
 
-一位審查者(角度:反方)認為這次推廣切錯了,主張程式與 LLM 維持兩套決策、兩套身分、兩本帳,只共用主機代理上的資源數字。他的理由:
+One reviewer (angle: opposing side) thinks this extension cuts in the wrong place, and argues that programs and LLMs should keep two sets of decisions, two sets of identity and two ledgers, sharing only the resource numbers on the host agent. Their reasons:
 
-- 兩邊的成本結構相反(LLM 貴在運算子,程式貴在運算元),所以 LLM 的放置程式(照層排一條線)做不了程式要的決定;
-- 身分、等價、「載入」在兩邊意思不同,共用介面會變成兩邊欄位的聯集,大半對另一邊沒有意義;
-- 模擬器只能驗證 LLM 的決策,程式的決策依賴磁碟位置、建環境會不會失敗,放不進模擬器;
-- 把程式併進跟 LLM 同一個裝置代理,是隔離的退步。
+- The two sides' cost structures are opposite (LLMs are expensive in the operator, programs in the operand), so the LLM placement code (laying layers out in a line) can't make the decisions programs need;
+- Identity, equivalence and "loading" mean different things on the two sides, and a shared interface would become the union of both sides' fields, most of it meaningless to the other side;
+- The simulator can only verify LLM decisions; program decisions depend on disk locations and whether building an environment fails, and can't be put into the simulator;
+- Merging programs into the same device agent as the LLM is a step back for isolation.
 
-這份設計接受了其中幾點:做決定的算法各一個實作、帳兩本、程式在自己的行程、訓練出來的東西另外綁成新的運算子塊。沒有接受的是「概念也分開」:
-三個名詞與七個元件對程式仍然說得通(放置是環境準備在哪、派工是每份去哪、交接是搬檔),而成本結構相反剛好是同一條規則的兩頭。要不要
-接受到這個程度,是維護者的決定。
+This design accepted several of these: one implementation each for the decision algorithm, two ledgers, programs in their own process, and what training produces bound separately into a new operator chunk. What it didn't accept is "separate the concepts too":
+the three nouns and the seven components still make sense for programs (placement is where the environment is prepared, dispatch is where each job goes, handoff is moving files), and the opposite cost structures are exactly the two ends of the same rule. Whether to
+accept it this far is the maintainer's decision.
 
-## 審查
+## Review
 
-三位審查者分頭、互不知道彼此;角度與家族:甲 = 抽象對不對(OpenAI)、乙 = 實際工作負載(Google)、丙 = 反方(xAI)。下面是問題的聯集;
-「查證」寫的是有沒有拿程式或文件對過。
+Three reviewers worked separately, unaware of each other; angles and families: A = is the abstraction right (OpenAI), B = real workloads (Google), C = opposing side (xAI). Below is the union of the issues;
+"Checked" says whether it was compared against the code or documents.
 
-| 問題 | 誰提的 | 查證 | 處理 |
+| Issue | Raised by | Checked | Handled |
 | --- | --- | --- | --- |
-| 三個名詞取代不了工作塊;嘗試要有自己的編號 | 甲 | 單位契約用工作塊加槽位指認一次嘗試,同槽位重試會撞:屬實 | 「三個名詞,加上工作塊」 |
-| 兩邊成本結構相反,共用的放置做不了程式的決定 | 丙 | 對照 place.py:只會照層排一條線,屬實 | 共通規則 + 算法各一個實作 |
-| 身分、等價、載入兩邊意思不同,共用介面會變聯集 | 丙、甲 | — | 介面照能力拆 |
-| 程式併進同一個裝置代理是隔離的退步 | 丙 | 現在每個單位本來就是一個行程 | 程式在自己的行程 |
-| `group` 鎖平台;`across-devices` 是宣告不是證明;浮點結果不會逐位元相同 | 甲、乙、丙 | `_same_group` 鎖平台與處理器;契約寫明 cell-eval 跨裝置相同「還沒驗證」:屬實 | 問研究專案;比對要呼叫的人給方法 |
-| 預留要在執行協調,派工只產生候選;照實體資源池扣 | 甲、丙、乙 | architecture.md「決定與動作分開」:屬實 | 「槽位」 |
-| 核心數沒有預留 | 乙 | 現在只檢查 `threads` 不超過借出的,同時一份所以沒事 | 核心數一個池 |
-| 環境快取不是槽位裡的東西;第一次遇到誰準備 | 甲 | — | 運算子塊表 |
-| 程式碼雜湊綁進運算子塊,每次實驗都要重建、沒有速度紀錄 | 乙 | 現在環境只看 pyproject 與 lock,程式碼是輸入:我們沒這個問題,但第二版的表寫錯了 | 程式碼是運算元 |
-| 檔案倉庫要獨立於交接,有釘住、副本、配額、清理 | 丙、乙 | 單位契約的 `valid_until` 是請求結束就作廢:屬實 | 「運算元塊」 |
-| 大於 16 MB 的輸出在 PC 做完交不回 | 乙 | 屬實(第一次審查也提過) | 輸出三種 |
-| 共用的大輸入要看整組攤提,同時下載要只拉一次 | 乙 | — | 派工看整組依賴;同雜湊只下載一次 |
-| 沒有副作用 ≠ 可重現;通知要在採用之後 | 甲、丙 | 現在做完就寄信,沒有重做所以還沒出事 | 「可重做的條件」 |
-| 訓練輸出不會自動變成運算子塊 | 甲、丙 | — | 另外綁成新的運算子塊 |
-| 串流、互動、有狀態的接手不只是把運算元切小 | 甲 | 單位契約的「交付點」與「預期位置」:屬實 | 「這次不涵蓋的」 |
-| 入口與派工都被寫成負責切塊;呼叫的人的工作與依賴要保留 | 甲 | 工作契約:N 份評分加一份合併,各有 `key`:屬實 | 入口那一列 |
-| 步驟順序:前幾步對研究專案沒有價值 | 乙、丙 | — | 改順序 |
-| 沙箱在 Windows 上很難,硬規定會讓 PC 開不出槽位 | 乙 | 沒查 | 「沒決定的」 |
-| 同一份 `uv.lock` 在 Windows 上裝不到 CUDA 版;考慮 WSL2 | 乙 | 沒查 | 第 2 步先試 |
-| Windows:行程樹、PATH、cp950、路徑長度、顯示卡記憶體不夠時改借系統記憶體而不報錯、spawn 讓記憶體變多 | 乙 | 沒查 | 第 2 步 |
-| 讓路沒有上限,沒有存檔點的訓練會一直重來 | 乙 | 現在 PC 不跑程式,還沒有 | 讓路的上限 |
-| 一本帳會把批次的規則焊進互動的路 | 丙、乙 | — | 兩本帳,一個檢視 |
-| 程式工作承諾不比單機慢,要算到拿到輸出為止 | 甲 | — | 「保證」 |
-| 模擬器放不進程式的決策 | 丙 | 模擬器只模擬 LLM 的切法:屬實 | 模擬器繼續只驗證 LLM |
-| 「每一步都能用」跟「先確認四件事」矛盾 | 丙 | 第二版第 3 步在確認前就改執行路徑:屬實 | 改順序 |
+| The three nouns can't replace the work chunk; an attempt needs its own number | A | The unit contract identifies an attempt by work chunk plus slot, so retries on the same slot collide: true | "Three nouns, plus the work chunk" |
+| The two sides' cost structures are opposite, a shared placement can't make program decisions | C | Compared with place.py: it only lays layers out in a line, true | Common rule + one implementation of the algorithm each |
+| Identity, equivalence and loading mean different things on the two sides, a shared interface would become a union | C, A | — | Split the interface by capability |
+| Merging programs into the same device agent is a step back for isolation | C | Each unit is already its own process now | Programs in their own process |
+| `group` locks the platform; `across-devices` is a declaration, not proof; floating point results won't be bit-identical | A, B, C | `_same_group` locks platform and processor; the contract says cell-eval being the same across devices is "not yet verified": true | Ask the research project; the caller gives the comparison method |
+| Reservations belong in coordination, dispatch only produces candidates; deduct by physical resource pool | A, C, B | architecture.md "decisions and actions apart": true | "Slot" |
+| Core count has no reservation | B | Now it only checks that `threads` doesn't exceed what is lent; one at a time, so no problem | Core count is a pool |
+| The environment cache isn't something inside a slot; who prepares it the first time it is met | A | — | Operator chunk table |
+| The code hash bound into the operator chunk means every experiment rebuilds, with no speed records | B | Now the environment only looks at pyproject and lock, and the code is an input: we don't have this problem, but the second version's table had it wrong | Code is an operand |
+| The file store has to be separate from handoff, with pinning, copies, quotas and clearing | C, B | The unit contract's `valid_until` is void when the request ends: true | "Operand chunk" |
+| Outputs over 16 MB can't be returned when done on the PC | B | True (the first review also raised it) | Three kinds of output |
+| Large shared inputs have to be spread over the whole set, and simultaneous downloads should pull only once | B | — | Dispatch looks at the whole set of dependencies; the same hash downloaded only once |
+| No side effects ≠ reproducible; notifying has to come after adoption | A, C | Now it sends the email when done; there is no redoing, so nothing has gone wrong yet | "Conditions for redoing" |
+| Training outputs don't automatically become operator chunks | A, C | — | Bound separately into a new operator chunk |
+| Streaming, interaction and stateful takeover are not just cutting operands smaller | A | The unit contract's "delivery point" and "expected location": true | "Not covered this time" |
+| Both the entrance and dispatch were written as responsible for cutting; the caller's work and dependencies have to be kept | A | Job contract: N scoring jobs plus one merge, each with a `key`: true | The entrance row |
+| Order of steps: the first few steps have no value for the research project | B, C | — | Order changed |
+| A sandbox is hard on Windows; requiring it would keep the PC from opening a slot | B | Not checked | "Not decided" |
+| The same `uv.lock` can't install the CUDA version on Windows; consider WSL2 | B | Not checked | Try in step 2 first |
+| Windows: process trees, PATH, cp950, path length, falling back to system memory without an error when graphics card memory runs out, spawn using more memory | B | Not checked | Step 2 |
+| Stepping aside has no limit, training with no checkpoint keeps starting over | B | The PC runs no programs now, so not yet | Limit on stepping aside |
+| One ledger would weld batch rules into the interactive path | C, B | — | Two ledgers, one view |
+| Program jobs promised no slower than a single machine, counted until the output is in hand | A | — | "Guarantee" |
+| The simulator can't hold program decisions | C | The simulator only simulates the LLM's way of cutting: true | The simulator goes on verifying only LLMs |
+| "Every step works" contradicts "first confirm four things" | C | The second version's step 3 changed the execution path before confirming: true | Order changed |
 
-### 「抽象與策略」這一節的審查
+### Review of the "Abstraction and strategy" section
 
-第一稿另外分頭審了一次(甲 = 介面設計,OpenAI;乙 = 拿一個 LLM 互動請求與一組 cell-eval2 分塊走一遍,Google;
-丙 = 反方,xAI)。
+The first draft was reviewed separately once more (A = interface design, OpenAI; B = walking an interactive LLM request and a set of cell-eval2 chunks through it, Google;
+C = opposing side, xAI).
 
-| 問題 | 誰提的 | 查證 | 處理 |
+| Issue | Raised by | Checked | Handled |
 | --- | --- | --- | --- |
-| 派工的動作收成 `Start、Wait、CannotMeet`,丟了主線、助手先做一份、猜幾個字;執行協調沒有策略,「怎麼做」留在宣稱不改的元件裡 | 甲、乙、丙 | `dispatch.py` 的 `StartMain` 帶 `guesses`、`give_up_below`、`pass_ms`,另有 `StartCopy`、`StartOnHelper`:屬實 | 每種運算一套外掛,計畫有型別,執行屬於外掛 |
-| 收件時 `cut` 切太早;依賴(`after`、`from`)不見了;沒有「還沒算出來的輸出」這種運算元 | 甲、乙、丙 | 工作契約:合併的工作用 `from` 指分塊的輸出:屬實 | 工作圖 |
-| 各種類各自派工,沒人決定跨種類搶同一台;互動的保證沒地方寫 | 甲、乙、丙 | — | 資源仲裁:一份實體帳、互動優先 |
-| `Handoff.move` 是策略在做搬運;端點不是槽位;多份副本、借來的機器存一份回 mini 都表達不了 | 甲、乙、丙 | — | 倉庫的 `ensure`;狀態的交接留在 LLM 引擎的能力 |
-| 把引擎改成「開始、拿結果、取消」會失去逐字要一個算一個的性質;`place(lanes)`、`bytes_together`、`drop` 沒地方放 | 甲、乙、丙 | `engine.py` 有這幾個:屬實 | LLM 的引擎不動;程式另一個介面 |
-| 倒退跟匯出匯入綁在一起;`Prepares` 把載入權重、建環境、下載程式碼混成一個 | 甲、乙、丙 | — | 拆開;程式碼經倉庫 |
-| `interchangeable` 回真假,沒有「沒比過」;比對是動作不是決定 | 甲、乙、丙 | — | 等價的證據,三態 |
-| 佔著的與要預留的,算不出共用權重時的差額與該扣哪個池;互動請求每次都去拿預留的鎖 | 甲、乙 | `bytes_together` 就是為了共用權重不重複算:屬實 | 放置回目標與差額;長駐的槽位內的請求不另外預留 |
-| 每份工作各算成本,攤不了共用的大檔;LLM 的派工要的是結構化的數字 | 乙 | `HelpTheWaiting` 要相對速度,`GuessCosts` 要每趟的成本:屬實 | 成本由各外掛的派工自己攤 |
-| `Environment` 含平台,跟工作塊不綁槽位矛盾 | 乙 | — | 身分不含平台 |
-| 搬大檔時先預留了算力,空轉十分鐘 | 乙 | — | 「先搬過去」的計畫不預留算力 |
-| 沒有「準備中、失敗」的狀態;嘗試沒帶讓路與失敗的次數;採用與通知的順序 | 乙 | — | 「準備好了沒」與「採用」兩個服務;工作圖記次數 |
-| `view_for` 讓共用元件得懂每一種 | 丙 | — | 各外掛自己組 |
-| `params: dict` 沒有型別,預留與啟動各讀各的鍵 | 丙 | — | 資源與輸出的約定用明確的型別(實作時) |
-| 這層策略是過早的包裝;等兩邊都有真實的呼叫點再抽 | 丙 | — | 部分接受:步驟照舊,先做 PC 的程式外掛,第 4 步才抽共用服務 |
-
+| Dispatch actions were reduced to `Start, Wait, CannotMeet`, losing the main line, a helper doing a copy first, guessing a few words; coordination has no strategy, and "how to do it" stays in components claimed not to change | A, B, C | `StartMain` in `dispatch.py` carries `guesses`, `give_up_below`, `pass_ms`, and there are also `StartCopy` and `StartOnHelper`: true | One plug-in per kind of computation, typed plans, execution belongs to the plug-in |
+| `cut` on receipt cuts too early; the dependencies (`after`, `from`) disappear; there is no operand of the kind "an output not computed yet" | A, B, C | Job contract: the merge job uses `from` to point at the chunks' outputs: true | Work graph |
+| Each kind dispatches on its own, and no one decides when kinds compete for the same machine; the interactive guarantee has nowhere to be written | A, B, C | — | Resource arbiter: one physical ledger, interactive first |
+| `Handoff.move` is a strategy doing the moving; the endpoints are not slots; several copies, and storing a copy back on the mini from a borrowed machine, can't be expressed | A, B, C | — | The store's `ensure`; handing over state stays a capability of the LLM engine |
+| Changing the engine to "start, get result, cancel" loses the property of computing one word per word asked; `place(lanes)`, `bytes_together`, `drop` have nowhere to go | A, B, C | `engine.py` has these: true | The LLM engine stays as it is; programs get another interface |
+| Stepping back is tied to exporting and importing; `Prepares` mixes loading weights, building environments and downloading code into one | A, B, C | — | Split apart; code goes through the store |
+| `interchangeable` returns true or false, with no "not compared"; comparing is an action, not a decision | A, B, C | — | Evidence of equivalence, three states |
+| What is held and what is to be reserved: the difference when shared weights are involved can't be worked out, nor which pool to deduct; an interactive request takes the reservation lock every time | A, B | `bytes_together` exists precisely so that shared weights are not counted twice: true | Placement returns the target and the difference; requests within a resident slot reserve nothing extra |
+| Each job's cost is counted separately, so a large shared file can't be spread; LLM dispatch needs structured numbers | B | `HelpTheWaiting` needs relative speed, `GuessCosts` needs each trip's cost: true | Cost is spread by each plug-in's own dispatch |
+| `Environment` includes the platform, contradicting work chunks not being bound to slots | B | — | Identity has no platform |
+| Compute was reserved before moving a large file, idling for ten minutes | B | — | A "move it over first" plan reserves no compute |
+| There is no "preparing, failed" state; attempts don't carry the number of steps aside and failures; the order of adoption and notifying | B | — | Two services, "ready or not" and "adoption"; the work graph keeps the counts |
+| `view_for` makes the shared component understand every kind | C | — | Each plug-in puts it together itself |
+| `params: dict` has no types, and reserving and starting each read their own keys | C | — | Resources and the output agreement use explicit types (at implementation) |
+| This layer of strategy is premature wrapping; abstract once both sides have real call sites | C | — | Partly accepted: steps stay as they were, the PC's program plug-in comes first, and the shared services are pulled out only in step 4 |

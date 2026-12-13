@@ -1,150 +1,152 @@
-# 主機代理(host)
+[中文](host.zh-TW.md)
 
-最後更新:2026-11-29。狀態:【已定】名字與角色劃分(維護者 2026-11-29:「用 host」);其餘是【提議】,還沒有實作。
+# Host agent (host)
 
-這份文件回答:一台機器要怎麼加入算力池、由誰一直開著、誰知道這台機器有什麼、誰決定借出多少。
+Last updated: 2026-11-29. Status: [Settled] the name and the split of roles (maintainer, 2026-11-29: "use host"); the rest is [Proposed] and not implemented yet.
 
-## 為什麼要有它
+This document answers: how a machine joins the compute pool, who keeps it running, who knows what this machine has, and who decides how much it lends.
 
-到今天為止,一台機器要出力,是有人手動開一個或幾個 `python -m fjotur.serve`,告訴它用哪個引擎、哪張卡、多少記憶體。
-PC 上就開了兩個:`pc`(顯示卡)與 `pc-cpu`(處理器)。這有四個問題:
+## Why it is needed
 
-- **沒有人認得這台機器有什麼**:引擎、運算裝置、記憶體都要啟動的人自己填。
-- **同一台機器上的幾個裝置彼此不知道對方**:兩個都以為自己有那麼多記憶體可用,其實共用同一條;處理器那個的執行緒跟顯示卡那個搶核心;
-  前台也不知道它們之間交接不用過網路。
-- **沒有人一直開著它**:終端機一關就停。
-- **沒有人代表機器的主人**:借多少、主人在用時要不要讓路,沒有地方設定。
+Until today, for a machine to contribute, someone starts one or more `python -m fjotur.serve` by hand and tells each which engine, which card and how much memory to use.
+The PC runs two: `pc` (the graphics card) and `pc-cpu` (the processor). This has four problems:
 
-## 角色
+- **Nobody recognizes what the machine has**: the engine, the compute device and the memory all have to be filled in by whoever starts it.
+- **The devices on one machine don't know about each other**: both think they have that much memory, while in fact they share the same memory; the processor one's threads fight the graphics card one for cores;
+  and the front doesn't know that handing off between them needs no network.
+- **Nobody keeps it running**: close the terminal and it stops.
+- **Nobody speaks for the machine's owner**: there is no place to set how much to lend, or whether to step aside while the owner is using it.
 
-| 程式 | 一個池子有幾個 | 誰開它 | 做什麼 |
+## Roles
+
+| Program | How many per pool | Who starts it | What it does |
 | --- | --- | --- | --- |
-| Fjotur 的主機(主機代理) | 每台機器一個 | 作業系統或 brunna,開機就開(見「常駐」) | 盤點這台機器、照主人的設定決定借出多少、開關底下的工作行程;被指定的那一台也開前台 |
-| `front`(前台) | 一個 | 被指定的那台機器的主機代理 | 不變:會合點、量測、放置、排隊、對外入口 |
-| 工作行程(現在的 `serve`) | 每個算力單位一個 | 主機代理 | 不變:持有模型、計算 |
-| `command` 工作的行程 | 每份工作一個 | 主機代理 | 在工作自己的環境裡跑指令,做完就收([job-contract.md](job-contract.md)) |
+| Fjotur's host (host agent) | One per machine | The operating system or brunna, at boot (see "Staying on") | Takes stock of this machine, decides how much to lend by the owner's settings, starts and stops the worker processes under it; the designated machine also starts the front |
+| `front` (front) | One | The host agent of the designated machine | Unchanged: meeting point, measuring, placement, queueing, outside entry point |
+| Worker process (today's `serve`) | One per compute unit | The host agent | Unchanged: holds the model, computes |
+| Process of a `command` job | One per job | The host agent | Runs the command in the job's own environment, cleans up when done ([job-contract.md](job-contract.md)) |
 
-使用者只要裝、只要讓它一直開著的是主機代理。工作行程與前台都由它開,使用者不再手動啟動 `serve`。
-架構文件裡的「裝置代理」(`agent.py` 的 `DeviceAgent`)留在工作行程裡,名字與職責不變。
+The host agent is the only thing a user installs and keeps running. It starts the worker processes and the front, and the user no longer starts `serve` by hand.
+The "device agent" in the architecture document (`DeviceAgent` in `agent.py`) stays in the worker process, with the same name and duties.
 
-一台機器上的樣子:
+What it looks like on one machine:
 
 ```
-Fjotur host            唯一常駐、唯一要裝成開機啟動的
-  ├─ front                     只有被指定的那一台
-  ├─ 工作行程 pc.card           顯示卡
-  ├─ 工作行程 pc.cpu            處理器
-  └─ command 工作的行程         各自的環境,做完就收
+Fjotur host            the only resident program, the only one installed to start at boot
+  ├─ front                     only on the designated machine
+  ├─ worker process pc.card    graphics card
+  ├─ worker process pc.cpu     processor
+  └─ command job processes     each in its own environment, cleaned up when done
 ```
 
-工作行程用行程、不用執行緒:顯示卡那個出錯不能拖垮處理器那個;不同引擎要不同的環境(MLX、CUDA 版的 torch、呼叫的人自己的
-`uv.lock`);要讓路給主人時,停掉或重開一個行程是乾淨的。
+Worker processes are processes, not threads: an error in the graphics card one must not bring down the processor one; different engines need different environments (MLX, the CUDA build of torch, the caller's own
+`uv.lock`); and when stepping aside for the owner, stopping or restarting a process is clean.
 
-## 主機代理做什麼
+## What the host agent does
 
-### 盤點
+### Taking stock
 
-開起來先看這台機器有什麼,寫成一份盤點:
+When it starts, it first looks at what this machine has and writes it down as an inventory:
 
-- 作業系統與架構、處理器型號、核心數、處理器有哪些指令(例如 AVX-VNNI、i8mm,決定整數引擎多快)、記憶體大小、磁碟空間。
-- 每張顯示卡:型號、顯示記憶體、驅動與 CUDA 版本;Apple 晶片的 Metal。
-- **哪些引擎能用,不能用的為什麼**:Apple 晶片才有 MLX;NVIDIA 卡要 CUDA 版的 torch;處理器上的整數引擎要有 C 編譯器
-  (macOS 要 Xcode 的命令列工具,Windows 用 ziglang 那個套件)。不能用的明說原因,不靜默略過。
+- Operating system and architecture, processor model, number of cores, which instructions the processor has (for example AVX-VNNI, i8mm, which decide how fast the whole-number engine is), memory size, disk space.
+- Each graphics card: model, video memory, driver and CUDA version; Metal on Apple silicon.
+- **Which engines can be used, and why the others can't**: only Apple silicon has MLX; NVIDIA cards need the CUDA build of torch; the whole-number engine on the processor needs a C compiler
+  (on macOS the Xcode command line tools, on Windows the ziglang package). For those that can't be used, the reason is stated, never skipped silently.
 
-**引擎知道的事問引擎,不另寫偵測**:整數引擎的 `engines/whole/here.py`(`processor(build)`:編譯器、指令集、乘積做法與不能用的原因;`cards(memory)`:每張卡的型號、記憶體、廠商的 8 位元乘法與單步核心能不能用)。`cards(memory=True)` 會把卡打開、佔著幾百 MiB 到行程結束,所以常駐的主機代理要從短命的子行程問。機器本身的事(處理器型號、核心數、記憶體、驅動)才由盤點這邊每個平台各問一次。
+**What the engine knows is asked of the engine, not detected separately**: the whole-number engine's `engines/whole/here.py` (`processor(build)`: compiler, instruction set, how products are computed and why it can't be used; `cards(memory)`: each card's model, memory, and whether the vendor's 8-bit multiply and single-step kernels can be used). `cards(memory=True)` opens the card and holds a few hundred MiB until the process ends, so the resident host agent asks it from a short-lived child process. Only facts about the machine itself (processor model, number of cores, memory, drivers) are asked by the inventory, once per platform.
 
-各平台問硬體的方式完全不同(macOS 的 `sysctl`、`ioreg`,Windows 的系統查詢與 `nvidia-smi`,Linux 的 `/proc`),以後還有手機,
-所以盤點是**一個共同的介面,每個平台一個實作**。
+Each platform asks about hardware in a completely different way (`sysctl` and `ioreg` on macOS, system queries and `nvidia-smi` on Windows, `/proc` on Linux), and phones will come later,
+so the inventory is **one common interface, with one implementation per platform**.
 
-### 決定借出多少
+### Deciding how much to lend
 
-主人的設定(見「設定」)說借什麼、借多少;主機代理照這個把盤點切成幾個**算力單位**(例如 `pc.card`、`pc.cpu`),每個單位
-帶上限(記憶體、核心數、執行緒數、能不能跑 `command`)。
+The owner's settings (see "Joining and settings") say what to lend and how much; by them the host agent cuts the inventory into a few **compute units** (for example `pc.card`, `pc.cpu`), each
+with limits (memory, cores, threads, whether it may run `command`).
 
-裝置的邊界兩種都要支援(架構文件【已定】):
+Both kinds of device boundary must be supported ([Settled] in the architecture document):
 
-- **擁有**:這台機器整台給池子用。
-- **借用**:主人在用時池子讓路。主機代理負責看出「主人在用」,然後讓排隊中的工作等著、執行中的照工作的規則做完或停下重做,
-  並告訴前台這個單位暫時不在。
+- **Owned**: the whole machine is given to the pool.
+- **Borrowed**: the pool steps aside while the owner is using it. The host agent is responsible for seeing that "the owner is using it", then letting queued work wait and running work finish or stop and redo by the job's rules,
+  and telling the front that this unit is away for now.
 
-### 管底下的工作行程
+### Managing the worker processes under it
 
-- 依算力單位開工作行程(就是現在的 `serve`,帶上主機代理替它選好的引擎、運算裝置、記憶體上限);當掉就重開,重開太多次就停下並說原因。
-- 整台機器的預算由它一起算:所有工作行程與 `command` 行程的記憶體與核心加起來不超過借出的量。
-- 收 `command` 工作:照工作契約建環境(同一份 `uv.lock` 只建一次)、下載輸入並比對雜湊、在一份工作一個的子資料夾裡跑、收日誌與輸出、清掉。
-- 機器上的快取:模型檔、下載的輸入、池子裡要留給下一份工作的輸出,都在主機代理的資料夾裡,依雜湊存。
+- Starts a worker process per compute unit (that is today's `serve`, with the engine, compute device and memory limit the host agent chose for it); restarts it when it crashes, and when it restarts too many times, stops and says why.
+- It keeps the budget of the whole machine: the memory and cores of all worker processes and `command` processes together don't exceed the amount lent.
+- Takes `command` jobs: builds the environment by the job contract (the same `uv.lock` is built only once), downloads the inputs and checks their hashes, runs in a subfolder of its own per job, collects logs and outputs, cleans up.
+- Caches on the machine: model files, downloaded inputs, and outputs the pool keeps for the next job are all in the host agent's folder, stored by hash.
 
-### 告訴前台這些單位屬於同一台機器
+### Telling the front these units belong to the same machine
 
-每個工作行程連到前台時,多帶一個**機器的名字**(問候裡的 `machine`,見 [wire.md](wire.md))。單位的名字是「機器.單位」(例如 `pc.card`);名字只能用字母、
-數字、點、減號、底線,所以用點、不用斜線。前台收到時印出 `CAME pc.card (machine pc)`。
+When each worker process connects to the front, it also brings a **machine name** (`machine` in the greeting, see [wire.md](wire.md)). A unit's name is "machine.unit" (for example `pc.card`); names may only use letters,
+digits, dots, hyphens and underscores, so it is a dot, not a slash. When the front receives it, it prints `CAME pc.card (machine pc)`.
 
-**同一台機器上的單位直接交接。** 工作行程是「主動連出去」的;只靠這條路,兩個單位之間的交接要經過前台的會合點(PC 上 `pc.card` 交給
-`pc.cpu`,是 PC → mini → PC)。所以主機代理在開兩個以上的工作行程時(設定的 `direct`,預設開),替每個單位挑一個本機的埠:
+**Units on the same machine hand off directly.** Worker processes "connect outward"; with only that path, a handoff between two units goes through the front's meeting point (on the PC, `pc.card` handing to
+`pc.cpu` goes PC → mini → PC). So when the host agent starts two or more worker processes (the `direct` setting, on by default), it picks a local port for each unit:
 
-- 每個工作行程除了連出去,也在那個埠上只聽本機(`serve --local-port`;一樣要密鑰,能做的事一樣受限)。
-- 每個工作行程被告知同機其他單位的埠(`--peer pc.cpu=127.0.0.1:<埠>`),交接給它們就直接連,不經會合點。
-- 問候裡帶 `direct`:直接交接的對象(見 [wire.md](wire.md))。兩邊都把對方列在 `direct` 裡,前台就把這一對的交接算成本機的成本
-  (`front.LOCAL`:來回 0.2 毫秒、10 Gb/s,是**給定的**,沒有量);其餘照舊算「兩邊各自到前台的來回相加」。
-- 埠在主機代理活著的期間不變,所以重開的工作行程還在別人以為的地方。挑埠與工作行程開起來之間,別的程式有可能先佔走那個埠:那個工作行程
-  就開不起來,照「看管」的規則重開並說原因。
+- Besides connecting outward, each worker process also listens on that port, to the local machine only (`serve --local-port`; it also needs the secret, and what it can do is just as limited).
+- Each worker process is told the ports of the other units on the same machine (`--peer pc.cpu=127.0.0.1:<port>`), and hands off to them by connecting directly, not through the meeting point.
+- The greeting carries `direct`: the units it hands off to directly (see [wire.md](wire.md)). When both sides list each other in `direct`, the front counts handoffs between this pair at the local cost
+  (`front.LOCAL`: 0.2 ms round trip, 10 Gb/s, which is **given**, not measured); the rest are counted as before, as "each side's round trip to the front, added together".
+- The ports don't change while the host agent is alive, so a restarted worker process is still where the others think it is. Between picking a port and the worker process starting, another program may take that port first: that worker process
+  then fails to start, and is restarted by the "Managing" rules, with the reason stated.
 
-PC 上實跑過(2026-11-29):
+Run for real on the PC (2026-11-29):
 
-- **1.5B,強迫切開**(卡借 1.4 GiB、處理器借 3.0 GiB):PC 空著時兩種方式各跑兩輪,前台四次都排成「處理器 12 層、卡 16 層」,寫出的字都相同。
-  64 個字(含讀提示)的秒數:直接交接 3.03、2.65、2.60、2.36 與 3.07、2.67、2.61、2.74;經會合點 3.53、3.23、3.04、2.90 與 3.09、2.93、
-  2.68、2.50。**量不出差別**:經會合點每個字多繞一趟 PC → mini → PC,有線網路上只有零點幾毫秒,64 個字加起來比每次之間的起伏還小。
-  直接交接的用處在前台離工作行程很遠的時候(例如前台在別處、隔著家用網路),這裡沒有量。
-- 先前一次維護者正在用 PC 時,兩種方式排成了不同的放法(2.2 秒對 6.1 秒),那筆不採用。
-- **14B**(卡借 10 GiB、處理器借 12 GiB,直接交接):PC 空著時排成「處理器 18 層、卡 30 層」,64 個字 17.0 與 15.9 秒(約每個字 250 毫秒,跟先前手動切開
-  的 240–300 一致)。更早一次同樣的設定在第一個請求就斷線(前台讀處理器那段超過傳輸層的 30 秒上限 `DEFAULT_TIMEOUT`);那次 PC 可能正被使用,
-  也可能是第一次載入,原因沒有確定。
+- **1.5B, forced to split** (card lends 1.4 GiB, processor lends 3.0 GiB): with the PC idle, each way ran twice; all four times the front placed "processor 12 layers, card 16 layers", and the text written was the same.
+  Seconds for 64 tokens (including reading the prompt): direct handoff 3.03, 2.65, 2.60, 2.36 and 3.07, 2.67, 2.61, 2.74; through the meeting point 3.53, 3.23, 3.04, 2.90 and 3.09, 2.93,
+  2.68, 2.50. **No difference could be measured**: through the meeting point each token makes an extra trip PC → mini → PC, which on the wired network is a few tenths of a millisecond; over 64 tokens that adds up to less than the variation between runs.
+  Direct handoff is useful when the front is far from the worker processes (for example the front is elsewhere, across a home network), which was not measured here.
+- An earlier run, while the maintainer was using the PC, placed the two ways differently (2.2 seconds against 6.1 seconds); that record is not used.
+- **14B** (card lends 10 GiB, processor lends 12 GiB, direct handoff): with the PC idle it placed "processor 18 layers, card 30 layers", 64 tokens in 17.0 and 15.9 seconds (about 250 ms per token, in line with the 240–300 of the earlier
+  manual split). An even earlier run with the same settings disconnected on the first request (the front reading the processor's part exceeded the transport layer's 30-second limit `DEFAULT_TIMEOUT`); the PC may have been in use then,
+  or it may have been the first load; the cause was not determined.
 
-還沒做的:單位契約的「互相拖慢」(處理器那個的執行緒跟顯示卡那個搶核心)依機器填,沒有量。
+Not done yet: the unit contract's "slowing each other down" (the processor one's threads fighting the graphics card one for cores) is filled in per machine and has not been measured.
 
-### 開前台
+### Starting the front
 
-被指定當協調者的那台機器,它的主機代理也開前台,把自己的工作行程接到這個前台。哪一台當前台寫在設定裡;換一台當前台,就是改設定、
-重開那兩台的主機代理。
+On the machine designated as coordinator, the host agent also starts the front and connects its own worker processes to it. Which machine is the front is written in the settings; moving the front to another machine means changing the settings and
+restarting the host agents of those two machines.
 
-## 常駐
+## Staying on
 
-讓主機代理一直開著(開機就開、當掉重開)是作業系統的事,每種作業系統的做法不同,所以**也是一個共同的介面,每個管理者一個實作**:
+Keeping the host agent running (starting at boot, restarting after a crash) is the operating system's job, and each operating system does it differently, so **this too is one common interface, with one implementation per manager**:
 
-| 在哪裡 | 誰讓它一直開著 |
+| Where | Who keeps it running |
 | --- | --- |
-| 維護者的 mini | brunna(登記裡的 `services:`、`keepalive: true`,跑 Fjotur 的主機) |
-| 維護者的 PC | Windows 的工作排程器 |
-| 維護者的 MacBook | launchd(使用者自己的 LaunchAgent,label 是 `fjotur.host`) |
-| 新的使用者 | `fjotur install-service`,依作業系統挑實作 |
+| The maintainer's mini | brunna (`services:` and `keepalive: true` in its registry entry, running Fjotur's host) |
+| The maintainer's PC | Windows Task Scheduler |
+| The maintainer's MacBook | launchd (the user's own LaunchAgent, with label `fjotur.host`) |
+| A new user | `fjotur install-service`, which picks the implementation by operating system |
 
-一台機器只能交給一個管理者;已經由 brunna 管的,`install-service` 會看出來並拒絕,不會兩邊搶著開。macOS 上是這樣看的:brunna 寫的 launchd 工作叫 `local.<專案>.<服務>`,我們的叫 `fjotur.host`,兩邊的 plist 不會互相蓋掉;安裝前先找這台有沒有已經在跑的主機代理(`fjotur.host run`),有就拒絕。主機代理自己不知道是誰開它的。
+A machine can be given to only one manager; when brunna already manages it, `install-service` sees that and refuses, so the two never fight over starting it. On macOS it sees it like this: the launchd jobs brunna writes are named `local.<project>.<service>`, ours is named `fjotur.host`, so the two plists never overwrite each other; before installing, it looks for a host agent already running on this machine (`fjotur.host run`), and refuses if there is one. The host agent itself doesn't know who started it.
 
-## 加入與設定
+## Joining and settings
 
-新的使用者的樣子:
+What it looks like for a new user:
 
-1. 裝 Fjotur。
-2. `fjotur join <邀請>`:邀請裡有前台的位址與加入用的密鑰。
-3. 主機代理盤點,列出「找到這些、打算借出這些、這些不能用及原因」,主人確認或修改。
-4. `fjotur install-service`,之後開機就上線;前台量測完就排得進工作。
+1. Install Fjotur.
+2. `fjotur join <invite>`: the invite holds the front's address and the secret for joining.
+3. The host agent takes stock and lists "found these, plan to lend these, these can't be used and why"; the owner confirms or changes it.
+4. `fjotur install-service`; from then on it comes online at boot, and once the front has measured it, work can be placed on it.
 
-設定檔放在各作業系統慣用的設定資料夾,內容是:前台在哪、這台叫什麼、借出哪些單位與上限、擁有還是借用、能不能跑 `command`、
-這台是不是開前台。**密鑰不寫進設定檔**:跟現在一樣從環境變數拿,或設定檔只寫密鑰檔的路徑(檔案權限 600)。
+The settings file is kept in each operating system's usual settings folder. It holds: where the front is, what this machine is called, which units it lends and their limits, owned or borrowed, whether it may run `command`,
+and whether this machine starts the front. **The secret is not written into the settings file**: as today it comes from an environment variable, or the settings file holds only the path of the secret file (file permissions 600).
 
-主人用的指令(草案):`fjotur status`(盤點、單位、正在做什麼)、`fjotur pause` / `resume`
-(暫時全部讓路)、`fjotur host lend`(改借出的量)。
+Commands for the owner (draft): `fjotur status` (inventory, units, what is being done), `fjotur pause` / `resume`
+(step aside entirely for now), `fjotur host lend` (change the amount lent).
 
-## 怎麼用(第二步做到的)
+## How to use it (what step two delivered)
 
-設定檔(TOML,放在那台機器上,不進版本控制;裡面沒有密鑰):
+The settings file (TOML, kept on that machine, not under version control; it holds no secrets):
 
 ```toml
-machine = "pc"                      # 這台的名字;單位的名字是「pc.card」這樣
-join = "127.0.0.1:47311"            # 前台的會合點
-weights = ["Qwen/Qwen2.5-1.5B-Instruct"]   # 各單位允許載入的模型(單位裡也可以自己列)
-whole_models = "../whole-models"    # 整數引擎的模型檔資料夾
-# context = 8192                    # 一個請求最多佔幾個位置(提示加回答);前台與這台每個單位都用這個數字,池子裡每台要寫一樣的
+machine = "pc"                      # this machine's name; unit names look like "pc.card"
+join = "127.0.0.1:47311"            # the front's meeting point
+weights = ["Qwen/Qwen2.5-1.5B-Instruct"]   # models the units may load (a unit can also list its own)
+whole_models = "../whole-models"    # folder of the whole-number engine's model files
+# context = 8192                    # the most positions one request may take (prompt plus answer); the front and every unit on this machine use this number, and every machine in the pool must write the same one
 
 [[unit]]
 name = "card"
@@ -157,81 +159,81 @@ name = "cpu"
 engine = "whole"
 threads = "8,16"
 memory_gib = 16
-# one_token_a_pass = true          # 整數引擎:一趟只寫一個字、不從上文猜(量裝置速度時用;寫出的字一樣)
+# one_token_a_pass = true          # whole-number engine: write one token per pass, without guessing from the text so far (used when measuring device speed; the text written is the same)
 ```
 
-- `python -m fjotur.host plan --settings host.toml [--build]`:盤點這台機器,印出每個單位會怎麼開 `serve`,以及開不了的單位與原因
-  (那個引擎這台不能用、記憶體加起來超過整台、超過卡的容量、名字不合規則、整數引擎沒給模型資料夾)。設定裡沒寫單位時,它依盤點**提議**幾個
-  (卡全部減 1 GiB;處理器借整台記憶體的四分之一;Apple 晶片沒有整數引擎時用 MLX),但只印不跑:借多少是主人的事。
-- `FJOTUR_SECRET=… python -m fjotur.host run --settings host.toml`:照計畫開工作行程,輸出前面加上單位名轉印;工作行程結束就
-  等一下重開(1、2、4… 秒,最多 60 秒),十分鐘內結束超過五次就停手並說原因;主機代理的標準輸入一關,先關每個工作行程的輸入、等它們停,
-  停不下的才結束掉。
-- 盤點在一個短命的子行程裡做(問卡會打開卡)。
-- `context`(2026-12-04 起):主機把同一個數字給前台(`--context`)和這台每個單位(`serve --context`)。前台照它替每個位子規劃記憶體、
-  拒絕更長的提示;整數引擎照它決定每份工作的記憶有多長。兩邊不一樣時，前台比較大會讓長提示在單位上讀到一半失敗，單位比較大會讓
-  每份工作佔的記憶比放置算的多。所以只寫一次，不能再寫進 `[front]` 的 `args`(主機會拒絕這種設定)。沒寫時什麼都不給，兩邊都用
-  自己的預設 2048。池子裡別台機器的單位由那台自己的設定開，所以每台要寫一樣的數字。
-  2026-12-04 起前台把這個數字寫進排版的每一列(`room`),整數引擎照它開每份工作的記憶;模型檔的位置表比它短時，那個模型的每份工作都會
-  被拒(訊息是「a job on its lane may fill N positions, and this model's file has M」),不會悄悄取小的。現在大部分的整數模型檔是
-  2,048 格(27B 與 35B-A3B 是 8,192 格),所以要把 `context` 調到 2,048 以上，得先把池子裡會用到的模型檔的位置表換長
-  (`reference/integer_spec.py` 可以直接換，不必重新匯出)。前台在排版時還不會先對這兩個數字(之後要讓裝置回報模型檔的位置數)。
+- `python -m fjotur.host plan --settings host.toml [--build]`: takes stock of this machine and prints how each unit would start `serve`, plus the units that can't start and why
+  (that engine can't be used on this machine, the memory adds up to more than the whole machine, more than the card's capacity, the name breaks the rules, no model folder given for the whole-number engine). When the settings list no units, it **proposes** a few from the inventory
+  (the whole card minus 1 GiB; the processor lends a quarter of the machine's memory; MLX on Apple silicon when there is no whole-number engine), but only prints them and doesn't run them: how much to lend is the owner's call.
+- `FJOTUR_SECRET=… python -m fjotur.host run --settings host.toml`: starts the worker processes by the plan and reprints their output with the unit name in front; when a worker process ends, it
+  waits a little and restarts it (1, 2, 4… seconds, at most 60 seconds), and when one ends more than five times in ten minutes it gives up and says why; when the host agent's standard input closes, it first closes each worker process's input and waits for them to stop,
+  and ends only those that won't stop.
+- Taking stock is done in a short-lived child process (asking about the card opens the card).
+- `context` (since 2026-12-04): the host gives the same number to the front (`--context`) and to every unit on this machine (`serve --context`). The front uses it to plan the memory of each seat and to
+  refuse longer prompts; the whole-number engine uses it to decide how long each job's memory is. When the two differ, a larger front makes long prompts fail halfway through reading on the unit, and a larger unit makes
+  each job take more memory than placement counted. So it is written only once, and may not also be written into `[front]`'s `args` (the host refuses such settings). When it isn't written, nothing is given, and both sides use
+  their own default of 2048. Units of other machines in the pool are started by those machines' own settings, so every machine must write the same number.
+  Since 2026-12-04 the front writes this number into every row of the layout (`room`), and the whole-number engine opens each job's memory by it; when a model file's position table is shorter than that, every job for that model is
+  refused (the message is "a job on its lane may fill N positions, and this model's file has M"), never silently taking the smaller one. Today most whole-number model files have
+  2,048 positions (27B and 35B-A3B have 8,192), so to raise `context` above 2,048, the position tables of the model files the pool will use must first be made longer
+  (`reference/integer_spec.py` can swap them directly, with no need to export again). The front doesn't yet check these two numbers against each other when laying out (devices will later report their model files' number of positions).
 
-## 在 mini 上常駐(brunna)
+## Staying on on the mini (brunna)
 
-- 常駐的程式跑在一份獨立的複本(`~/services/fjotur/`),不在開發用的資料夾;`bin/deploy.sh` 把它快轉到 GitHub 上的 main、
-  `uv sync`、跑主機代理的測試、重開服務、等前台回答。所以要部署的程式先合併、推上去。機器上的位置寫在開發資料夾的 `deploy.env`(不進版控)。
-- 那份複本的資料夾裡放主機代理的設定檔(`host.toml`)與 `secrets/`(兩個檔,權限 600:裝置之間共用的密鑰、HTTP 入口的金鑰),都不進版控。
-- brunna 的登記:`runtime: {deploy: bin/deploy.sh}`;`services:` 一筆跑 `.venv/bin/python -m fjotur.host run --forever --settings host.toml`,
-  `keepalive: true`,日誌寫在那份複本的資料夾;`secrets:` 兩筆。標準輸入是 `/dev/null`,停的時候收到 SIGTERM,20 秒後被強制結束。
-- 2026-11-29 起 mini 上真的常駐了(由 brunna 的 launchd 工作開，只開前台、服務 1.5B、`--anyone`,不借 mini 的算力)。第一次登記後平台約 30 分鐘
-  才載入;之後換版本跑 `bin/deploy.sh`(第一次換到 40f6a6e 時重開、前台在健康檢查內回答)。前台的預設:慢的助手要排得夠長才開副本
-  (`--copy-patience 2`)、排得夠長的批次請求可以整份交給助手(`--give-batch 1.5`);要關掉就在設定的 `args` 加 `--copy-patience 0`、`--give-batch 0`。
-  主線(與照曲線開位子的幫手)一次寫幾份,由前台在裝置加入時量的曲線讀出:`--token-budget-ms 50`(預設)取每份每字不超過 50 毫秒的
-  最多份數,這是推論服務的通行做法(見 reports/LLM 服務合批與延遲取捨.md;2026-12-02 定)。設成 0 回到舊規則:每份保有單獨速度的 65%。
-  舊規則在 PC 卡上永遠讀出 1 份,因為卡單獨寫一份走自己的核心(9.5 毫秒),兩份以上每份都在 18 毫秒以上;照 50 毫秒的預算是 64 份
-  (36 毫秒),實際再受記憶體限制。
-  聊天優先(2026-12-02):等待中的聊天排在批次前面;主線位子全滿、又有聊天在等時,最晚開始的一份批次寫完手上這個字就讓出位子,
-  帶著已寫的字回到佇列,之後接著寫(整數引擎逐位元相同,內容不變;它沒有保留記憶,要重讀一次提示與已寫的字)。這是 vLLM 的優先序
-  排程與 Valve 的做法;讓路只在前台會接續工作時打開(`--carry-wait` 大於 0,預設 60 秒)。
-  前台加 `--helper-seats-by-curve` 時(預設關閉,見下),一台助手自己量過「同時寫幾份」的曲線,它一次接的份數照自己的曲線讀,跟主線用同一個標準(每份保有自己單獨速度的 65%),記憶體放不下就取
-  量過的較小份數;沒有曲線就一次一份。交出規則比的「慢幾倍」是兩邊都坐滿時每份的速度。模擬(`fjotur_sim.experiments hedging_give_seats`,
-  幫手照 PC 處理器的曲線、主線照 mini 的曲線):幫手開 4 到 8 份,比一份時批次與互動工作的平均時間都短,互動工作在任何負載下都沒有比主線
-  單獨做更晚完成;晚完成的批次工作最多約 1%。批次請求要帶 `"kind": "batch"`;MCP 的 `start_job` 與 `ask_model` 的 ask 也可以給 `kind`。
-  預設關閉的原因(2026-12-02 在池子上):PC 的處理器當助手一次接 16 份批次時,同一台機器上的卡與處理器兩個單位都來不及回答會合點的
-  在場詢問(每次 2 秒、問兩次),兩台同時被當成離開;從它們接走的工作接到新的排版時,新主線是一台還在寫舊工作的助手,位子不夠而失敗;
-  兩台帶著舊工作回來後排版被拒,池子沒有自己恢復。三件後來都修了(會合點把最近 10 秒內還送出資料的裝置算在場;
-  裝置說「沒有空位」時接續的工作像等空間一樣等待再試;裝置回來時先放掉這個模型裡沒人認領的工作,排不起來時每 15 秒再試),
-  但事發時 mini 也正被別的量測吃滿,原因沒有在隔離的情況下重現;在真機的安靜時段量過之前仍不預設打開。
-- **別台機器怎麼連到它**(2026-11-30 決定):經 tailnet。brunna 用 `tailscale serve` 只把會合點(TCP 47311)開到 tailnet,不對家裡區網開埠、
-  不用 Funnel;PC 要先裝 Tailscale 加入。實測(mini 到 MacBook,Wi-Fi,tailnet 直連):每趟比區網直連多約 0.5–0.9 毫秒,遠小於 Wi-Fi 自己的
-  抖動;頻寬與有線的 PC 沒量。密鑰先維持共用一把,第七步做加入流程時改成主人簽發的各台一把。
-  **2026-11-30 實測通了**:brunna 開好(`tailscale serve --tcp 47311`,純 TCP 轉送,只到 tailnet);PC 加入 tailnet 後,PC 的主機代理不經 ssh 通道、直接連 tailnet 上的 mini,加入常駐的前台,兩個單位都來了(machine pc)、答得出、關掉也乾淨。PC 的主機代理本身還不是常駐的(第七步)。
-- **長遠的形狀**(從個人走到群眾):幾乎所有裝置都在路由器後面、只能往外連,所以會合點要成為人人連得到的角色,前台也往外連它(會合點從前台拆出來,
-  像 BT 的 tracker);會合點只牽線與轉送、端對端加密;能直連就直連,不行才轉送;身分從共用密鑰,到主人簽的邀請,到群眾時的公開金鑰加信譽;
-  連線走 443 或 WebSocket(手機網路、瀏覽器)。tailnet 是這個形狀的現成版本,適合個人與小團隊;群眾不能要陌生人加入誰的 tailnet,到時連線那一層
-  換成自己的會合點(連線做成共同介面,每種連法一個實作)。人人連得到的會合點,也就是變現計畫裡託管的協調端。
+- The resident program runs from a separate copy (`~/services/fjotur/`), not from the development folder; `bin/deploy.sh` fast-forwards it to main on GitHub,
+  runs `uv sync`, runs the host agent's tests, restarts the service and waits for the front to answer. So code to be deployed is merged and pushed first. The locations on the machine are written in the development folder's `deploy.env` (not under version control).
+- That copy's folder holds the host agent's settings file (`host.toml`) and `secrets/` (two files, permissions 600: the secret shared between devices, and the key for the HTTP entry point), neither under version control.
+- brunna's registry entry: `runtime: {deploy: bin/deploy.sh}`; one `services:` entry runs `.venv/bin/python -m fjotur.host run --forever --settings host.toml`,
+  `keepalive: true`, with logs written in that copy's folder; two `secrets:` entries. Standard input is `/dev/null`; when stopped it receives SIGTERM, and is forced to end after 20 seconds.
+- Since 2026-11-29 it really runs resident on the mini (started by brunna's launchd job; it starts only the front, serves 1.5B, `--anyone`, and doesn't lend the mini's compute). After the first registration the platform took about 30 minutes
+  to load it; after that, a new version is deployed by running `bin/deploy.sh` (the first switch, to 40f6a6e, restarted it and the front answered within the health check). The front's defaults: a slow helper opens a copy only when the queue is long enough
+  (`--copy-patience 2`), and a batch request that has queued long enough may be given whole to a helper (`--give-batch 1.5`); to turn them off, add `--copy-patience 0` and `--give-batch 0` to the settings' `args`.
+  How many requests the main line (and a helper that opens seats by its curve) writes at once is read from the curve the front measures when the device joins: `--token-budget-ms 50` (the default) takes the
+  largest number of requests at which each spends at most 50 ms per token, which is the common practice of inference services (see reports/LLM 服務合批與延遲取捨.md; settled 2026-12-02). Setting it to 0 goes back to the old rule: each request keeps 65% of its solo speed.
+  The old rule always read 1 request on the PC's card, because the card writing one request alone uses its own kernel (9.5 ms), and with two or more each takes over 18 ms; with the 50 ms budget it is 64 requests
+  (36 ms), then limited by memory in practice.
+  Chat first (2026-12-02): waiting chats are queued ahead of batches; when the main line's seats are all full and a chat is waiting, the batch request that started last steps aside once it finishes the token at hand,
+  goes back to the queue with the tokens written so far, and continues later (the whole-number engine is bit-for-bit identical, so the content doesn't change; it keeps no memory, so it reads the prompt and the written tokens again). This is vLLM's priority
+  scheduling and Valve's approach; stepping aside is turned on only when the front will continue work (`--carry-wait` greater than 0, default 60 seconds).
+  When the front is given `--helper-seats-by-curve` (off by default, see below), a helper that has measured its own "how many requests at once" curve takes as many requests at once as its own curve reads, by the same standard as the main line (each request keeps 65% of its solo speed), and when memory can't hold them, takes
+  the smaller measured number; with no curve, one request at a time. The "how many times slower" that the handoff rule compares is the per-request speed when both sides are full. Simulation (`fjotur_sim.experiments hedging_give_seats`,
+  helper by the curve of the PC's processor, main line by the mini's curve): with the helper opening 4 to 8 requests, the mean times of both batch and interactive work are shorter than with one, and interactive work at any load never finishes later than the main line
+  alone would; late batch work is at most about 1%. Batch requests must carry `"kind": "batch"`; MCP's `start_job` and `ask_model`'s ask can also give `kind`.
+  Why it is off by default (2026-12-02, on the pool): when the PC's processor as helper took 16 batch requests at once, the card and processor units on that same machine were both too slow to answer the meeting point's
+  presence check (2 seconds each, asked twice), and both were taken as gone at the same time; when the work taken from them got a new layout, the new main line was a helper still writing the old work, which had too few seats and failed;
+  after both came back with the old work, the layout was refused, and the pool did not recover on its own. All three were fixed later (the meeting point counts a device that sent data in the last 10 seconds as present;
+  when a device says "no free seat", the continued work waits and retries as it does when waiting for room; when a device comes back, it first lets go of the work in this model no one claims, and when the layout can't be built, it retries every 15 seconds),
+  but at the time the mini was also fully busy with other measurements, and the cause was not reproduced in isolation; it stays off by default until it has been measured on the real machines in a quiet period.
+- **How other machines reach it** (decided 2026-11-30): through the tailnet. brunna uses `tailscale serve` to open only the meeting point (TCP 47311) to the tailnet; it opens no port to the home LAN
+  and doesn't use Funnel; the PC must first install Tailscale and join. Measured (mini to MacBook, Wi-Fi, direct tailnet connection): each trip takes about 0.5–0.9 ms more than a direct LAN connection, far less than Wi-Fi's own
+  jitter; bandwidth and the wired PC were not measured. For now the secret stays one shared key; in step seven, when the joining flow is built, it becomes one per machine, issued by the owner.
+  **Measured working on 2026-11-30**: brunna set it up (`tailscale serve --tcp 47311`, plain TCP forwarding, to the tailnet only); after the PC joined the tailnet, the PC's host agent connected directly to the mini on the tailnet, without an ssh tunnel, and joined the resident front; both units came (machine pc), answered, and shut down cleanly. The PC's host agent itself is not resident yet (step seven).
+- **The long-term shape** (going from personal to crowds): almost every device is behind a router and can only connect outward, so the meeting point has to become something everyone can reach, and the front connects out to it as well (the meeting point split out of the front,
+  like BitTorrent's tracker); the meeting point only introduces and relays, with end-to-end encryption; connect directly where possible, relay only where not; identity goes from a shared secret, to invites signed by the owner, to public keys plus reputation for crowds;
+  connections go over 443 or WebSocket (mobile networks, browsers). The tailnet is a ready-made version of this shape, suited to individuals and small teams; crowds can't be asked to have strangers join someone's tailnet, so then the connection layer
+  is replaced by our own meeting point (connections made a common interface, one implementation per way of connecting). A meeting point everyone can reach is also the hosted coordinator in the monetization plan.
 
-## 跟 brunna 的關係
+## Relation to brunna
 
-- mini 上由 brunna 讓主機代理一直開著;mini 的主機代理開前台。
-- 給其他專案用的工具(交工作、查進度)只跟前台說話,跟主機代理無關([job-contract.md](job-contract.md))。
-- 主機代理與前台都不知道 brunna 存在;brunna 只是「常駐」的其中一個實作。
+- On the mini, brunna keeps the host agent running; the mini's host agent starts the front.
+- The tools for other projects (submitting work, checking progress) talk only to the front and have nothing to do with the host agent ([job-contract.md](job-contract.md)).
+- Neither the host agent nor the front knows brunna exists; brunna is only one implementation of "staying on".
 
-## 怎麼一步一步做
+## How to build it step by step
 
-每一步做完都能用,舊的手動啟動一直可以用:
+Each step is usable once done, and the old manual start keeps working throughout:
 
-1. **盤點**:先做 macOS 與 Windows 的實作,印出來跟現在手動填的對得上。**2026-11-29 做了**:`python -m fjotur.host.inventory [--build]`(`src/fjotur/host/inventory.py`),mini 與 PC 上印出來的對得上;PC 上整數引擎的處理器那一項目前會報「編譯器不肯說」,是 `here.py` 在 Windows 上的一個錯(已回報給寫它的 session)。
-2. **主機代理開工作行程**:依盤點與設定開現在的 `serve`(不改 `serve`),當掉重開;PC 上一個主機代理取代兩個手動的 `serve`。**2026-11-29 做了**:`python -m fjotur.host plan|run --settings <檔>`(`host/plan.py`、`host/supervise.py`);PC 上一個主機代理開 `pc.card` 與 `pc.cpu`、前台收了兩個並回答;砍掉 `pc.cpu` 後 1 秒重開、前台重新安排;關掉主機代理的輸入,兩個工作行程都停、PC 上沒有留行程。
-3. **機器的名字**:工作行程帶上它,前台與放置用它。**2026-11-29 做了前半**:名字從主機代理經 `serve --machine` 與問候的 `machine` 到會合點(`MeetingPoint.machine_of`),前台印出;PC 上實跑過。**後半也做了**:同機的單位在本機直接交接,前台把這樣的一對算成本機的成本(見「告訴前台這些單位屬於同一台機器」);互相拖慢還沒量。
-4. **開前台**:mini 的主機代理開前台;brunna 的 `services:` 改成跑主機代理。**2026-11-29 做了**(維護者決定前台改成常駐,推翻 11-26 的「先不常駐」):設定檔可以有 `[front]`,主機代理就先開前台、這台的單位連到它;只有前台、沒有單位也可以;密鑰從設定檔寫的檔案路徑讀(`secret_file`、`key_file`);`--forever` 不看標準輸入,收到 SIGTERM／SIGINT 才停(收尾 12 秒內);`bin/deploy.sh` 部署到常駐用的複本。mini 上用 SIGTERM 停過:前台跟著停、PC 上沒有留下行程。
-5. **讓路**:借用模式下看出主人在用,工作讓路。**2026-11-30 做了**:設定的 `[yield]` 列出要讓路的單位;主人 60 秒內動過鍵盤或滑鼠就停掉它們(還出卡的記憶體,前台看到它們離開、改放到別台),離開 `away_minutes`(預設 10 分鐘)才開回;有 `pause` 檔時一律停(`host pause` / `host resume`),而且停的是這台機器借出的全部,不只 `[yield]` 列的:主人按暫停就是要把機器拿回去,所以程式單位與指令工作也一起停(2026-12-03 起;之前暫停只停 `[yield]` 列的,PC 暫停時 pc.programs 還留在名單上)。自己看出來的讓路(鍵盤滑鼠、全螢幕、用電池)還是只停 `[yield]` 列的。問「多久沒動」各平台一個實作:Windows 用 GetLastInputInfo、macOS 用 HID 的閒置時間。PC 上真的發生過:維護者一動,兩個單位就停了。
-6. **`command` 工作**:建環境、輸入快取、工作資料夾、日誌與輸出。**2026-11-30 做了第一版**:設定有 `[commands]`(`threads`、`memory_gib`、`callers`、`folder`)的機器,主機代理多開一個 `python -m fjotur.job work`,一次跑一份;交件、狀態、紀錄、取消是 `python -m fjotur.job submit|status|result|cancel`(別的專案經 `brunna service run fjotur -- …`)。只在 mini 上,做到哪裡、沒做什麼見 [job-contract.md](job-contract.md) 文末。
-7. **`install-service` 與 `join`**:launchd、Windows 工作排程器、systemd 三個實作,加上邀請。**2026-11-30 做了 Windows 那個**:`host install-service --settings <檔>` 把「這個 Python、這份程式、`run --forever`」交給工作排程器(主人登入時啟動、以主人身分、不用管理員權限、不同時跑兩份;另一個觸發從安裝時起每 5 分鐘一次,所以主機代理被結束後最多 5 分鐘回來——工作排程器自己的「失敗時重新啟動」只管啟動失敗)。PC 上常駐的程式放在一份獨立的資料夾(跟開發用的分開),設定檔只在 PC 上。**同一天做了 launchd**:macOS 上 `install-service` 寫 `~/Library/LaunchAgents/fjotur.host.plist`(登入時啟動、結束就再開、最快 30 秒一次),用 `launchctl bootstrap gui/<uid>` 交給 launchd,不用管理員權限;`uninstall-service` 先 bootout 再刪 plist。它當成一般工作跑(`ProcessType` 是 `Standard`):launchd 的背景工作只在效率核心上、優先權最低,MacBook(M1 Pro)上同一段矩陣乘法 0.19 秒對 3.28 秒,慢 17 倍;主人優先靠讓路，不靠優先權。MacBook 上實測:裝好就跑,維護者在用時一開始就讓路(`HOLDING mbp.cpu: the owner is using this machine (input 15 s ago)`);把主機代理強制結束,launchd 立刻開回來;維護者離開十分鐘後 mbp.cpu 加入 mini 上常駐的前台(`CAME mbp.cpu (machine mbp)`,當 pc.card 的幫手),池子答得出。模型檔經 Wi-Fi 傳時斷了五次,換成能續傳的 rsync 才傳完。systemd 與 `join` 還沒做。
+1. **Taking stock**: first the macOS and Windows implementations, printing what matches what is filled in by hand today. **Done 2026-11-29**: `python -m fjotur.host.inventory [--build]` (`src/fjotur/host/inventory.py`); what it prints on the mini and the PC matches; on the PC the whole-number engine's processor entry currently reports "the compiler won't say", which is a bug in `here.py` on Windows (reported to the session that wrote it).
+2. **The host agent starts worker processes**: starts today's `serve` from the inventory and the settings (without changing `serve`), restarting on crash; on the PC one host agent replaces the two manual `serve`. **Done 2026-11-29**: `python -m fjotur.host plan|run --settings <file>` (`host/plan.py`, `host/supervise.py`); on the PC one host agent started `pc.card` and `pc.cpu`, the front took both and answered; after `pc.cpu` was killed it restarted within 1 second and the front placed again; when the host agent's input was closed, both worker processes stopped and no process was left on the PC.
+3. **The machine name**: worker processes bring it, and the front and placement use it. **The first half done 2026-11-29**: the name goes from the host agent through `serve --machine` and the greeting's `machine` to the meeting point (`MeetingPoint.machine_of`), and the front prints it; run for real on the PC. **The second half is done too**: units on the same machine hand off directly on the local machine, and the front counts such a pair at the local cost (see "Telling the front these units belong to the same machine"); slowing each other down has not been measured yet.
+4. **Starting the front**: the mini's host agent starts the front; brunna's `services:` is changed to run the host agent. **Done 2026-11-29** (the maintainer decided to make the front resident, overturning 11-26's "not resident for now"): the settings file can have `[front]`, and the host agent then starts the front first and this machine's units connect to it; a front with no units is fine too; secrets are read from file paths written in the settings file (`secret_file`, `key_file`); `--forever` doesn't watch standard input and stops only on SIGTERM / SIGINT (wrapping up within 12 seconds); `bin/deploy.sh` deploys to the resident copy. On the mini it was stopped with SIGTERM: the front stopped with it, and no process was left on the PC.
+5. **Stepping aside**: in borrowed mode, see that the owner is using the machine, and have the work step aside. **Done 2026-11-30**: the settings' `[yield]` lists the units that step aside; when the owner has touched the keyboard or mouse in the last 60 seconds they are stopped (giving back the card's memory; the front sees them leave and places on other machines instead), and they start again only after the owner has been away for `away_minutes` (default 10 minutes); when there is a `pause` file they always stop (`host pause` / `host resume`), and what stops is everything this machine lends, not only what `[yield]` lists: when the owner presses pause, it is to take the machine back, so program units and command jobs stop too (since 2026-12-03; before that, pause stopped only what `[yield]` listed, and while the PC was paused pc.programs was still on the list). Stepping aside the host sees by itself (keyboard and mouse, full screen, on battery) still stops only what `[yield]` lists. Asking "how long since the last input" has one implementation per platform: GetLastInputInfo on Windows, HID idle time on macOS. It really happened on the PC: the maintainer moved, and both units stopped.
+6. **`command` jobs**: building the environment, the input cache, job folders, logs and outputs. **First version done 2026-11-30**: on a machine whose settings have `[commands]` (`threads`, `memory_gib`, `callers`, `folder`), the host agent also starts a `python -m fjotur.job work`, which runs one job at a time; submitting, status, records and cancelling are `python -m fjotur.job submit|status|result|cancel` (other projects go through `brunna service run fjotur -- …`). Only on the mini; what is done and what isn't is at the end of [job-contract.md](job-contract.md).
+7. **`install-service` and `join`**: three implementations, launchd, Windows Task Scheduler and systemd, plus invites. **The Windows one done 2026-11-30**: `host install-service --settings <file>` hands "this Python, this code, `run --forever`" to Task Scheduler (starts when the owner logs in, as the owner, without administrator rights, never two copies at once; another trigger fires every 5 minutes from installation, so after the host agent is ended it comes back within 5 minutes at most; Task Scheduler's own "restart on failure" only covers failures to start). The resident program on the PC is kept in a separate folder (apart from the development one), and the settings file is only on the PC. **launchd done the same day**: on macOS `install-service` writes `~/Library/LaunchAgents/fjotur.host.plist` (starts at login, starts again when it ends, at most once every 30 seconds) and hands it to launchd with `launchctl bootstrap gui/<uid>`, without administrator rights; `uninstall-service` first does bootout, then deletes the plist. It runs as an ordinary job (`ProcessType` is `Standard`): launchd's background jobs run only on the efficiency cores, at the lowest priority, and on the MacBook (M1 Pro) the same matrix multiplication took 0.19 seconds against 3.28 seconds, 17 times slower; the owner comes first by stepping aside, not by priority. Measured on the MacBook: it ran once installed, and since the maintainer was using it, it stepped aside from the start (`HOLDING mbp.cpu: the owner is using this machine (input 15 s ago)`); when the host agent was force-ended, launchd started it again at once; ten minutes after the maintainer left, mbp.cpu joined the resident front on the mini (`CAME mbp.cpu (machine mbp)`, as pc.card's helper), and the pool answered. Sending the model file over Wi-Fi broke five times, and only finished after switching to rsync, which can resume. systemd and `join` are not done yet.
 
-## 還沒定的
+## Not settled yet
 
-- **怎麼看出主人在用**:滑鼠鍵盤多久沒動、顯示晶片被別人用、還是只靠主人手動 `pause`。各平台能讀到的不一樣,要先查。
-- **哪台當前台**:現在是設定裡寫死;要不要讓幾台主機代理自己選一台,等真的有需要再說。
-- **邀請怎麼做才安全**:密鑰怎麼交給新機器、過期與撤銷。
-- **手機**:手機不會裝 Python 版的主機代理(會是 App 或瀏覽器),所以盤點與加入的流程要定在連線格式上,不能綁死在 Python 程式。
+- **How to see that the owner is using the machine**: how long the mouse and keyboard have been idle, the graphics chip being used by someone else, or only the owner's manual `pause`. What can be read differs by platform, and has to be looked into first.
+- **Which machine is the front**: for now it is fixed in the settings; whether to let several host agents pick one among themselves waits until it is really needed.
+- **How to make invites safe**: how the secret is handed to a new machine, expiry and revocation.
+- **Phones**: phones won't install the Python host agent (it will be an app or a browser), so the inventory and joining flow must be defined on the wire format, not tied to the Python program.

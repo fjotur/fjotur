@@ -1,276 +1,278 @@
-# 讓裝置加入、讓人能用
+[中文](joining.zh-TW.md)
 
-這一頁寫的是「怎麼把東西跑起來」。以後一台機器只要開一個主機代理(Fjotur 的主機),由它開下面這些程式,設計在 [host.md](host.md)(還沒實作);下面寫的是現在手動的做法。要用別的語言自己寫一台裝置,連線的格式在 [wire.md](wire.md)。
+# Letting devices join, letting people use them
 
-## 有哪些程式
+This page is about "how to get things running". Later a machine only needs to start one host agent (Fjotur's host), which starts the programs below; the design is in [host.md](host.md) (not implemented yet). What follows is how it is done by hand now. To write a device yourself in another language, the connection format is in [wire.md](wire.md).
 
-| 程式 | 做什麼 | 在哪裡跑 |
+## Which programs there are
+
+| Program | What it does | Where it runs |
 | --- | --- | --- |
-| `python -m fjotur.front` | 前台:開會合點等裝置來、量測、放置、開排隊、收 HTTP 請求 | 一台機器(協調的那台) |
-| `python -m fjotur.serve` | 裝置行程:持有模型、做計算 | 每一台要出力的機器 |
+| `python -m fjotur.front` | The front: opens the meeting point and waits for devices, measures, places, runs the queue, takes HTTP requests | One machine (the one that coordinates) |
+| `python -m fjotur.serve` | The device process: holds the model, does the computing | Every machine that contributes |
 
-兩種程式都從環境變數拿密鑰,沒有預設值,沒給就不啟動:
+Both programs take their secrets from environment variables, with no defaults; without them they don't start:
 
-- `FJOTUR_SECRET`:裝置與前台之間共用的密鑰。
-- `FJOTUR_KEY`:呼叫 HTTP 入口的人要帶的金鑰(只有前台需要)。
+- `FJOTUR_SECRET`: the secret shared between the devices and the front.
+- `FJOTUR_KEY`: the key a caller of the HTTP entrance has to bring (only the front needs it).
 
-## 前台
+## The front
 
 ```bash
 FJOTUR_SECRET=… FJOTUR_KEY=… uv run --group mlx python -m fjotur.front --model mlx-community/Qwen2.5-1.5B-Instruct-4bit --layers 28 --device mini --device laptop --meet-port 47301 --http-port 47302
 ```
 
-- 印出 `MEETING <埠>` 之後裝置可以來;每來一台印 `CAME <名字>`;全部到齊、放置完成後印 `PLACED …` 與 `READY <埠>`。
-- 預設兩個埠都只聽本機位址。
-- HTTP 入口要加密:加 `--http-cert <憑證檔> --http-key <私鑰檔>`,之後就是 HTTPS(印出 `ENTRY is HTTPS`)。要讓入口聽本機以外的位址(`--http-bind`、`--allow-non-loopback`)時一定要給憑證,沒給就不啟動:沒加密的話金鑰與內容會以明文經過網路。
-- 來到會合點的裝置,彼此之間透過會合點交接工作,所以任何一台都放不下的模型可以切在它們之間。加 `--whole-only` 就只會把模型整個放在一台上(其他的當助手),放不下就拒絕。
-- 前台自己不持有模型,但它要有那個模型的分詞器才能把文字轉成字的編號。
+- After it prints `MEETING <port>`, devices can come; each time one comes it prints `CAME <name>`; once all are there and placement is done it prints `PLACED …` and `READY <port>`.
+- By default both ports listen only on the local address.
+- To encrypt the HTTP entrance, add `--http-cert <certificate file> --http-key <private key file>`; it is then HTTPS (it prints `ENTRY is HTTPS`). To let the entrance listen on an address other than the local one (`--http-bind`, `--allow-non-loopback`), a certificate is required, and without one it doesn't start: unencrypted, the key and the content would cross the network in plain text.
+- Devices that come to the meeting point hand work to each other through the meeting point, so a model that fits on none of them can be cut between them. With `--whole-only` it only puts the model whole on one machine (the others as helpers), and refuses if it doesn't fit.
+- The front holds no model itself, but it needs that model's tokenizer to turn text into token numbers.
 
-前台每隔幾秒(`--look-every`)看一次點名的裝置在不在。有裝置離開或回來,就在還在的那幾台上重新安排模型,並印出 `LEFT`、`CAME`、`PLACED`;全部走光或剩下的放不下時印 `CANNOT SERVE`,這時請求會被拒絕,直到裝置回來。裝置離開時正在它上面做的請求會失敗,之後的請求用新的安排。
+Every few seconds (`--look-every`) the front checks whether the named devices are there. When a device leaves or comes back, it rearranges the model over the ones still there and prints `LEFT`, `CAME`, `PLACED`; when all are gone or the rest can't hold it, it prints `CANNOT SERVE`, and requests are refused until devices come back. Requests being done on a device when it leaves fail; later requests use the new arrangement.
 
-家裡同一個區網、不用 Tailscale(2026-12-03 起;2026-12-09 起是預設):`fjotur pool create` 與 `fjotur setup` 不加參數就是區網,要用 Tailscale 時加 `--network tailnet`。之前建的池子照設定檔裡寫的,設定檔沒寫的算 tailnet。會合點就聽這台機器的每個位址,但不是本地網段(私有位址、鏈路本地位址)來的連線,在讀任何東西之前就關掉;邀請碼裡放的是主控在區網上的名字(Mac 是「系統設定 → 一般 → 共享」裡的本機主機名稱加 `.local`),其他機器每次連線都由系統把名字解析成現在的位址,路由器換了位址也照樣找得到。目前 Mac 當主控、Windows 當成員實測過;Mac 當成員還不行(macOS 的區域網路權限擋住使用者層的程式連出去,要改成以 daemon 方式執行,還在驗),Windows 當主控還沒試。細節與實驗在 [home-network.md](home-network.md)。
+On the same home network, without Tailscale (since 2026-12-03; the default since 2026-12-09): `fjotur pool create` and `fjotur setup` with no options use the local network; to use Tailscale add `--network tailnet`. Pools created earlier follow what their settings file says, and one whose settings file says nothing counts as tailnet. The meeting point listens on every address of this machine, but connections not from the local network segment (private addresses, link-local addresses) are closed before anything is read; the invite holds the driver's name on the local network (on a Mac, the local hostname under "System Settings → General → Sharing" plus `.local`), and the other machines have the system resolve the name to the current address on every connection, so it is still found when the router changes the address. So far a Mac as driver with Windows as a member has been tested; a Mac as a member doesn't work yet (macOS's local network permission blocks user-level programs from connecting out, so it has to run as a daemon instead, which is still being checked), and Windows as driver hasn't been tried. Details and experiments are in [home-network.md](home-network.md).
 
-裝置變慢(2026-12-03 起):裝置只在加入時量一次,之後如果同一台機器上有別的程式在跑(例如共用的 Mac mini 在訓練),它會一邊服務一邊變慢,整條線就跟著慢。主人自己在用電腦不算這種情況,那會讓路(見 [host.md](host.md))。前台會盯著主線寫每個字花多久,只看主線上只有一個請求的時段,因為同時寫好幾個本來就會比較慢。拿來比的基準是這個安排預測的速度,如果一開始實際寫得比預測快,就改用實際速度;一開始就比預測慢,不會被當成正常。提示越長,每個字要回看的位置越多,本來就寫得比較慢,所以每一段會照它的字寫在第幾個位置分組:1,024 以前一組,之後每加倍一組,每一段只跟同一組比。第一組的基準照上面說的;後面幾組的基準是那一組第一次看到的速度,因為預測是用短的探測量出來的。每 60 秒算一段,字太少或擠在幾秒內的段不算,有算的段連續兩段都慢到 1.5 倍以上,才算線變慢。
+A device slowing down (since 2026-12-03): a device is measured only once, when it joins. After that, if another program runs on the same machine (for example the shared Mac mini training), it gets slower while serving, and the whole line slows with it. The owner using their own computer is not this case; that makes it step aside (see [host.md](host.md)). The front watches how long the main line takes to write each word, looking only at the periods when the main line has one request, because writing several at once is slower anyway. The baseline it compares against is the speed this arrangement predicted; if it actually writes faster than predicted at first, the actual speed is used instead; if it is slower than predicted from the start, that is not taken as normal. The longer the prompt, the more positions each word has to look back over, so it writes slower anyway; so each stretch is grouped by the position its words are written at: up to 1,024 is one group, then one group for each doubling, and each stretch is compared only with its own group. The first group's baseline is as described above; the later groups' baseline is the speed first seen in that group, because the prediction was measured with short probes. A stretch is counted every 60 seconds; stretches with too few words, or with the words crowded into a few seconds, don't count, and only when two counted stretches in a row are 1.5 times slower or more does the line count as slowed down.
 
-找是哪一台變慢:模型整份在一台上就是那一台。切在幾台之間時,比的是每台自己算一趟的時間,用裝置自己的時鐘量、量完才交棒,所以不含網路。把這個時間跟它在同一組第一次被看到時的時間比,變長最多、而且至少 1.3 倍的就是它。比的是它實際做過的,不是量測預測它該花多少:預測可能一開始就對某一台差很多,那台會一直看起來最慢,真正變慢的反而被放過(2026-12-04 量 27B 時,顯示卡的預測快了三倍,Mac mini 被別的程式佔滿,前台卻判卡變慢)。如果每一台都跟以前一樣快,慢掉的是裝置之間的路,換安排也沒用,前台會印 `SLOWER LINE …`、不動安排。找到是哪一台時,先看那段時間它是不是也在做我們自己的別的事(另一個模型的請求、量測之類),這些事佔超過一成時間的話,慢是我們自己造成的,機器並沒有變慢,前台只印一行說明,不算在它頭上。否則前台印 `SLOWER <裝置>: …`,接下來 10 分鐘排安排時把那台當成慢那麼多倍,再由放置決定要不要搬;搬了就印 `PLACED …`,沒有更快的排法就印 `laid out as before`。主線上還有請求在寫的時候不會馬上搬,會印 `laid out again once no job is being written`,等手上的請求寫完、沒有請求在寫時才重排,因為正在寫的請求底下的層不能被換掉。量到的數字本身不改,也不寫進 `--capabilities-file`。時間到了印 `FORGIVEN <裝置>`,照原本量到的再排一次;如果原諒後一小時內又變慢,下次就算兩倍久,最多 80 分鐘,免得機器一熱就搬走、冷了搬回來、又熱了再搬。為了一台變慢搬過模型之後,10 分鐘內不會再為變慢搬第二次。幾個模型共用裝置時,一台變慢對每個模型都算數。`fjotur pool` 讀的狀態檔裡有 `slower`,列出現在被當成比較慢的裝置。
+Finding which machine slowed down: if the model is whole on one machine, it is that one. When it is cut over several, what is compared is each machine's own time for one pass, measured on the device's own clock and before handing on, so it doesn't include the network. That time is compared with its time when first seen in the same group, and the one that has grown the most, and by at least 1.3 times, is it. What is compared is what it actually did, not what measurement predicted it should take: a prediction may be far off for one machine from the start, so that machine would always look slowest, and the one really slowing down would be let off (when measuring 27B on 2026-12-04, the graphics card's prediction was three times too fast, the Mac mini was fully taken by another program, and the front judged the card to have slowed down). If every machine is as fast as before, what slowed down is the path between devices, and rearranging won't help, so the front prints `SLOWER LINE …` and leaves the arrangement alone. Once it has found which machine, it first checks whether that machine was also doing other work of ours during that time (another model's requests, measuring and so on); if that work took more than a tenth of the time, the slowness is our own doing, the machine hasn't slowed down, and the front only prints a line saying so, without counting it against the machine. Otherwise the front prints `SLOWER <device>: …`, and for the next 10 minutes arranges as though that machine were that many times slower, letting placement decide whether to move; if it moves it prints `PLACED …`, and if there is no faster arrangement it prints `laid out as before`. While the main line still has requests being written it doesn't move at once, but prints `laid out again once no job is being written`, and rearranges only after the requests in hand are written and none is being written, because the layers under a request being written can't be swapped out. The measured numbers themselves are not changed, nor written into `--capabilities-file`. When the time is up it prints `FORGIVEN <device>` and arranges again by what was originally measured; if it slows down again within an hour of being forgiven, the next time counts twice as long, up to 80 minutes, so that the model isn't moved away as soon as the machine gets hot, moved back when it cools, then moved again when it heats up. After moving a model because one machine slowed down, it won't move a second time for slowing down within 10 minutes. When several models share devices, one machine slowing down counts for every model. The state file `fjotur pool` reads has `slower`, listing the devices currently treated as slower.
 
-還沒做的:主線同時寫好幾個請求時不看;切開的線上同時跑好幾個工作時,不看各台自己的時間;負責猜的小模型那台不另外看。模型整份在一台上時,分不出是那台變慢還是它到前台的網路變慢,兩種都會算在那台頭上。同一台機器上的另一個裝置(例如 PC 的處理器當助手、顯示卡當主線)在忙,看起來也像那台變慢,因為那是另一個行程的紀錄,這裡看不到。一段要有 16 個字才算數,所以正常時一個字就要將近 2 秒的模型,變慢兩倍也看不出來。主線一直有請求在寫的話,就一直等不到重排。原諒只看時間,不會先量一次確認真的恢復了;長時間的訓練會讓模型搬走、搬回各一次,之後隔得越來越久。
+Not done yet: it doesn't look when the main line writes several requests at once; on a cut line running several jobs at once, it doesn't look at each machine's own time; the machine with the small model that guesses is not watched separately. When the model is whole on one machine, it can't tell whether that machine slowed down or its network to the front did; both are counted against that machine. When another device on the same machine (for example the PC's processor as a helper with the graphics card as main line) is busy, it also looks like that machine slowed down, because that is another process's record, not visible here. A stretch needs 16 words to count, so a model that normally takes nearly 2 seconds per word wouldn't show even a twofold slowdown. If the main line always has requests being written, the rearrangement waits forever. Forgiving goes by time only, without measuring once first to confirm it really recovered; a long training run makes the model move away and back once each, with longer and longer gaps after that.
 
-讓小模型先猜:前台加 `--guesser <小模型的權重> --guesser-layers <層數>`,裝置的 `--weights` 也要列出那個小模型(沒列的裝置照常服務,只是不負責猜)。
-請求要帶 `"kind": "batch"` 才會用猜的。前台會印小模型放在哪一台、用哪種方式;放上去卻沒在用的時候也會說。
+Letting a small model guess first: add `--guesser <small model's weights> --guesser-layers <number of layers>` to the front, and the devices' `--weights` also have to list that small model (devices that don't list it serve as usual, they just don't guess).
+A request has to carry `"kind": "batch"` for guessing to be used. The front prints which machine the small model is on and in which way; it also says when it was put on but isn't being used.
 
-收沒點名的裝置:前台加 `--anyone`(可以不給任何 `--device`;給了的仍然會先等到)。帶著密鑰來的裝置都會被量、被排進安排;沒有裝置時請求會被明確拒絕。
-**這等於讓任何持有密鑰的人改變所有人的安排**,密鑰只給信任的裝置。一個名字同一時間只屬於一個裝置行程:第二個報同名的會被擋掉,
-前台印 `TURNED AWAY …`,那台裝置印 `CANNOT JOIN: …`;名字 `front` 不能用,名字只能是字母、數字、點、減號、底線。
+Taking devices that weren't named: add `--anyone` to the front (no `--device` needs to be given; those given are still waited for first). Devices that come with the secret are all measured and put into the arrangement; with no devices, requests are clearly refused.
+**This lets anyone holding the secret change everyone's arrangement**, so give the secret only to trusted devices. A name belongs to only one device process at a time: a second one reporting the same name is turned away,
+the front prints `TURNED AWAY …` and that device prints `CANNOT JOIN: …`; the name `front` can't be used, and names may only contain letters, digits, dots, hyphens and underscores.
 
-回答到一半時負責寫的裝置走了:前台立刻巡視、重排,把已經寫出的部分在新的安排上重讀一遍接著寫(溫度 0 時文字通常與沒事發生時相同;例外是接手點之後有兩個字分數完全相同的位置,那裡可能選到另一個),請求通常會答完,中間停頓一下(實測 1 到 2 秒,在接手的裝置已經載好模型的情況下;要等裝置回來的話就是等它回來的時間)。接不了的情況:連斷三次、超過等待時間沒有安排、或接手的裝置跟原來的算得不一樣;那時照原樣失敗並說原因。發問的一方收到的是錯誤，不是寫完的回答：整段回答回 503,錯誤代號 `interrupted`,`interrupted` 寫原因與哪幾台被主人收回,`written` 是已經寫出的部分;串流則以一個帶同樣內容的錯誤事件結束，不送 `[DONE]`。以前這時回 200、`finish_reason` 寫 `length`,用戶端會把半段回答當成寫到上限的完整回答;OpenAI 的用戶端遇到 503 會自己重試。主機的提問(`ask_model`)照舊收下已寫出的部分，`finish_reason` 是 `interrupted`。接手過的請求前台會印 `CARRIED …`。`--carry-wait` 是最多等幾秒,0 是關掉。
+When the device writing an answer leaves partway through: the front checks at once, rearranges, rereads the part already written on the new arrangement and carries on writing (at temperature 0 the text is usually the same as if nothing had happened; the exception is a position after the takeover point where two words have exactly the same score, where it may pick the other one), and the request is usually answered in full, with a pause in between (measured at 1 to 2 seconds when the device taking over already had the model loaded; if it has to wait for a device to come back, it is the time until it comes back). When it can't carry on: three disconnects in a row, no arrangement within the waiting time, or the device taking over computes differently from the original; then it fails as before and says why. The asking side gets an error, not a finished answer: a whole answer returns 503 with error code `interrupted`, `interrupted` gives the reason and which machines their owners took back, and `written` is the part already written; a stream ends with an error event carrying the same content, without sending `[DONE]`. Previously this returned 200 with `finish_reason` set to `length`, and clients took the half answer for a complete answer that reached the limit; OpenAI's clients retry on their own when they get 503. The host's asking (`ask_model`) still takes the part already written, with `finish_reason` set to `interrupted`. For a request that was carried on, the front prints `CARRIED …`. `--carry-wait` is how many seconds to wait at most; 0 turns it off.
 
-同時服務幾個模型:前台加 `--also <權重>:<層數>`(可重複),裝置的 `--weights` 要列出它願意載入的每個模型。模型照順序拿空間,後面的拿前面剩下的;請求用 `"model"` 指定要哪一個。兩個模型落在同一台裝置時會互相拖慢(實測小的慢到三分之一以下)。
+Serving several models at once: add `--also <weights>:<number of layers>` to the front (can be repeated), and the devices' `--weights` have to list every model they are willing to load. Models take space in order, the later ones taking what the earlier ones left; a request names which one it wants with `"model"`. Two models landing on the same device slow each other down (measured: the small one slowed to under a third).
 
-抽查回答:前台加 `--check-share 0.1`(0 到 1,預設不查)。被抽到的回答在交出去之後由助手重讀一遍;兩台選的字不一樣時前台印 `CHECKED …`,並定期印累計(`CHECKS … so far`)。這只說兩台不一樣,不說誰錯,前台也不會因此把裝置踢掉。沒有助手時查不了,前台會說。
+Spot-checking answers: add `--check-share 0.1` to the front (0 to 1, no checking by default). An answer that is picked is reread by a helper after it has been handed over; when the two machines pick different words the front prints `CHECKED …`, and prints the running total from time to time (`CHECKS … so far`). This only says the two machines differ, not which is wrong, and the front doesn't kick a device out because of it. Without a helper it can't check, and the front says so.
 
-助手的副本:排隊中的請求,助手會先寫一份副本,主線輪到它之前寫完就用。慢的助手隊伍短時寫不完,所以前台預設(`--copy-patience 2`)讓比主線慢 s 倍的助手只替前面排了 s / 2 − 1 個以上的請求開副本(慢八倍的要排三個,慢不到兩倍的照舊);設 0 是不管多慢都開。這個預設對每一台助手都生效,插著電的桌機也一樣:這個專案量過的機器裡,PC 的處理器寫字比 Mac mini 慢五到六倍,當 Mac mini 的助手時現在要前面排了兩個才開副本;PC 的顯示卡慢不到兩倍,不受影響。前台定期印 `COPIES of …`:開了幾份、用上幾份、丟掉幾份。取捨與依據在 [measuring_on_a_phone.md](measuring_on_a_phone.md) 第五節最後。
+Helpers' copies: for requests in the queue, a helper writes a copy first, and if it finishes before the main line gets to the request, the copy is used. A slow helper can't finish when the queue is short, so by default (`--copy-patience 2`) the front lets a helper s times slower than the main line start copies only for requests with at least s / 2 − 1 queued ahead of them (one eight times slower needs three queued; one less than twice as slow works as before); 0 means copies are started however slow. This default applies to every helper, a plugged-in desktop included: among the machines this project has measured, the PC's processor writes five to six times slower than the Mac mini, so as the Mac mini's helper it now needs two queued ahead before starting a copy; the PC's graphics card is less than twice as slow and is not affected. The front prints `COPIES of …` from time to time: how many were started, used and thrown away. The trade-offs and the basis for them are at the end of section five of [measuring_on_a_phone.md](measuring_on_a_phone.md).
 
-批次請求交給助手:標成 batch 的請求,在排得夠長、預期交給助手不會比等主線更晚時,直接由助手寫、主線不寫它(`--give-batch 1.5`,預設;0 是不交)。跟主線一樣快的助手等於第二條主線;慢 s 倍的要前面排了 1.5 s − 2 個。互動請求不會被交出去。前台定期印 `GIVEN to helpers …`,每次排版面也會寫出每台助手的兩個門檻。助手來去而主線沒變時,原來的佇列繼續用,進行中的請求不受影響。
+Giving batch requests to helpers: a request marked batch, when the queue is long enough that giving it to a helper is not expected to finish later than waiting for the main line, is written by a helper directly and not by the main line (`--give-batch 1.5`, the default; 0 means none are given). A helper as fast as the main line is a second main line; one s times slower needs 1.5 s − 2 queued ahead. Interactive requests are never given away. The front prints `GIVEN to helpers …` from time to time, and every time it lays things out it also writes each helper's two thresholds. When helpers come and go but the main line stays the same, the existing queue keeps being used, and requests in progress are not affected.
 
-放不下主模型的裝置也可以只負責猜:它的 `--weights` 只列小模型就行。前台照收,只把小模型放上去,並印 `holds the guesser only`;主模型與小模型都不肯載的裝置才會被拒絕。
+A device that can't hold the main model can still only guess: its `--weights` need only list the small model. The front takes it, puts only the small model on it and prints `holds the guesser only`; only a device that will load neither the main model nor the small model is refused.
 
-還不會的:替一般(非 batch)請求猜;記住用猜的寫出來的對話。
+Not done yet: guessing for ordinary (non-batch) requests; remembering conversations written with guessing.
 
-要留意的:裝置之間搬資料的速度前台沒有量,預設當成 1 Gb/s(`--link-gbps`);在一個無線網路上量到的是 0.12。睡著的筆電看起來還連著,交接給它要等滿 30 秒才會回報。
+Things to watch: the front doesn't measure how fast data moves between devices and assumes 1 Gb/s by default (`--link-gbps`); on one wireless network it measured 0.12. A sleeping laptop looks connected, and handing over to it takes a full 30 seconds to report back.
 
-## 裝置(主動連出來,不用開埠)
+## Devices (connect out themselves, no port to open)
 
 ```bash
-FJOTUR_SECRET=… uv run --group mlx python -m fjotur.serve --name laptop --join 前台的主機:47301 --weights mlx-community/Qwen2.5-1.5B-Instruct-4bit --memory-gib 8 --stay-warm 2
+FJOTUR_SECRET=… uv run --group mlx python -m fjotur.serve --name laptop --join <front host>:47301 --weights mlx-community/Qwen2.5-1.5B-Instruct-4bit --memory-gib 8 --stay-warm 2
 ```
 
-- `--name` 要跟前台 `--device` 給的名字一樣。
-- 裝置報的名字照單全收,而且來到同一個會合點的裝置可以互相交接工作:持有密鑰的就是被信任的。不要把密鑰給不信任的裝置。
-- `--weights` 是這台裝置允許載入的權重,可以重複給好幾個;前台只能叫它載入這裡列出的。
-- `--memory-gib` 是給這個系統用的記憶體上限。
-- `--stay-warm` 讓晶片在工作期間不閒下來(MLX 引擎;代價是電)。
-- 用別的引擎:`--engine torch --device cpu|mps|cuda --dtype float32|float16|bfloat16`。
-- 終端機開著就是在服務,關掉就停。兩個程式都是標準輸入一結束就停,停的時候會印 `STOPPING: standard input has ended`;放到背景跑時要讓標準輸入開著(例如前面接 `tail -f /dev/null |`)。
+- `--name` has to match the name given in the front's `--device`.
+- The name a device reports is taken as it is, and devices that come to the same meeting point can hand work to each other: whoever holds the secret is trusted. Don't give the secret to devices you don't trust.
+- `--weights` are the weights this device is allowed to load, and can be given several times; the front can only tell it to load the ones listed here.
+- `--memory-gib` is the limit on memory given to this system.
+- `--stay-warm` keeps the chip from going idle during work (MLX engine; the cost is power).
+- To use another engine: `--engine torch --device cpu|mps|cuda --dtype float32|float16|bfloat16`.
+- While the terminal is open it is serving, and closing it stops it. Both programs stop when standard input ends, printing `STOPPING: standard input has ended`; when running in the background, keep standard input open (for example by putting `tail -f /dev/null |` in front).
 
-## 問問題
+## Asking a question
 
 ```bash
 curl -s http://127.0.0.1:47302/v1/chat/completions -H "Authorization: Bearer $FJOTUR_KEY" -H "Content-Type: application/json" -d '{"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit", "messages": [{"role": "user", "content": "Name the capital of France."}], "temperature": 0, "max_tokens": 32}'
 ```
 
-格式是 OpenAI 相容的 chat completions 的子集;`"stream": true` 會逐字回。
+The format is a subset of OpenAI-compatible chat completions; `"stream": true` answers word by word.
 
-## 已經跑過與還沒跑過的
+## What has been run and what hasn't
 
-- **跑過**(2026-11-26):前台在 mini,兩台裝置各自連進來(mini 自己一個行程、一台 MacBook Pro 經反向的 SSH 通道),模型整個放 mini、另一台當助手,用上面的 `curl` 一次回完與串流都有回答,沒帶金鑰回 401。
-- **跑過**(2026-11-26 深夜):裝置離開與回來。前台在 mini,一台裝置在 mini、一台在 MacBook Pro(各自連到會合點),1.5B。兩台都放得下時模型放 mini、MacBook 當助手;停掉 MacBook 的裝置,幾秒後印 `LEFT laptop`、重新安排成沒有助手,問題照答;它回來印 `CAME laptop`、助手加回去;再停掉 mini 的裝置,模型改放到 MacBook,問題照答。另一次讓 mini 放不下(0.7 GiB):MacBook 走了就印 `CANNOT SERVE`,請求得到明確的錯誤訊息,回來後恢復。當時沒試的「回答到一半時裝置離開」後來做了(見下)。
-- **跑過**(2026-11-27):`--guesser`。14B 配 1.5B,整個放 mini 時快約 35% 到 40%,切在兩台之間時快約 19%,文字相同;
-- **跑過**(2026-11-27):`--anyone`。前台先起來、沒有裝置;mini 的裝置來了被收;回答到一半 MacBook 加入,文字不變;同名與保留名的裝置被擋;MacBook 的裝置重啟後被當成新裝置重量。
-- **跑過**(2026-11-27):回答到一半停掉負責寫的裝置。另一台接著寫完,溫度 0 時文字與沒事發生時完全相同,停頓約 1.7 秒;
-- **跑過**(2026-11-27):`--also`。1.5B 與 14B 同時服務,兩個同時問時文字與單獨問相同;兩個都寫到一半停掉 mini 的裝置,都接上寫完。
-- **跑過**(2026-11-27):`--check-share 1`。兩台都對時 16 個回答全部一致;負責寫的裝置每 20 個字改 1 個時 16 個全部被標成不一致。
-- **跑過**(2026-11-28):Windows 加上 NVIDIA 顯示卡。前台在 mini,一台 Windows 11 的 PC(RTX 4070 Ti 12 GB,PyTorch 2.15 的 CUDA 版)經 SSH 通道連到會合點,`--engine torch --device cuda --dtype bfloat16`,0.5B 的 24 層整個放在它上面,問題都答了。細節在下面「Windows 與 NVIDIA 顯示卡」一節。
-- **跑過**(2026-11-30 晚上):**模型切在 mini 與 PC 之間**。14B(整數模型檔 14.8 GB,約 13.8 GiB)、前台與會合點在 mini(另開的測試埠,
-  不動常駐的池子)、mini 一台處理器的裝置(上限 11 GiB)、PC 一台顯示卡的裝置(上限 8 GiB;卡本身 12 GB,本來就放不下 14B),PC 經 SSH
-  反向通道連到會合點。放置切成「前 24 層在 mini、後 24 層在 PC 的卡」,兩邊實際用 6.89 與 6.97 GiB;問「法國首都」答 Paris、問天空為什麼
-  是藍的答對。只證明做得到,沒有量速度(mini 當時在跑研究專案的訓練)。兩個坑:裝置上限太緊時前台的量測(預設量得深)先把裝置
-  撐爆,要給 `--probe 4`;上限 9 + 7 GiB 雖然加起來大於模型,算上工作要的記憶體仍然放不下,11 + 8 才行。
-- **跑過**(2026-12-07 凌晨):整數引擎答到一半殺掉正在寫的單元,由另一種裝置接手(NVIDIA 卡、Arm、x86 互換)。4B 七次、Qwen4 兩次,讀到的字都跟不打擾時逐片相同,照種子抽的也是;4B 等 2 到 11 秒,Qwen4 要現載層所以等一分鐘上下。沒有別台接得下時答案停在半路,60 秒後收到 `interrupted`(`finish_reason` 仍是 `length`)。
-- **沒跑過**:三台一起(mini、MacBook、PC);PC 與 Mac 之間交接(不同引擎,要兩邊都過容差);不經 SSH 通道、直接跨機器連到會合點(前台要聽本機以外的位址,加 `--meet-bind` 與 `--allow-non-loopback`)。
-- 讓別的機器連到會合點有三條路:(一)繼續用 SSH 反向通道,會合點只聽本機;(二)會合點直接聽區域網路的位址,區網上的機器就能連(仍然要持有密鑰;macOS 的防火牆可能會問一次);(三)要加入的機器裝 Tailscale,會合點只聽本機,由平台那邊把那個埠轉給 tailnet(那一步要維護者在平台那邊手動開)。長期建議第三條,不用在區網開埠。常駐跑要宣告成平台的服務。
-- Windows 上預期要注意的(都還沒驗證):Python 要 3.13 以上(加密連線需要);環境變數的設法不同(PowerShell 是 `$env:FJOTUR_SECRET = "…"`);MLX 不能用,要走 PyTorch 引擎,權重要用沒有量化的版本。
+- **Run** (2026-11-26): front on the mini, two devices each connecting in (one process on the mini itself, one MacBook Pro through a reverse SSH tunnel), the model whole on the mini and the other as helper; the `curl` above got answers both all at once and streamed, and without the key it returned 401.
+- **Run** (late night 2026-11-26): devices leaving and coming back. Front on the mini, one device on the mini and one on a MacBook Pro (each connected to the meeting point), 1.5B. With both able to hold it, the model went on the mini with the MacBook as helper; stopping the MacBook's device, a few seconds later it printed `LEFT laptop`, rearranged with no helper, and questions were still answered; when it came back it printed `CAME laptop` and the helper was added back; then stopping the mini's device, the model moved to the MacBook and questions were still answered. Another time the mini couldn't hold it (0.7 GiB): when the MacBook left it printed `CANNOT SERVE`, requests got a clear error message, and it recovered when the MacBook came back. "A device leaving partway through an answer", not tried then, was done later (see below).
+- **Run** (2026-11-27): `--guesser`. 14B with 1.5B: about 35% to 40% faster with everything on the mini, about 19% faster cut between two machines, with the same text;
+- **Run** (2026-11-27): `--anyone`. The front came up first, with no devices; the mini's device came and was taken; the MacBook joined partway through an answer, with the text unchanged; devices with a duplicate name or a reserved name were turned away; the MacBook's device, after restarting, was treated as a new device and measured again.
+- **Run** (2026-11-27): stopping the writing device partway through an answer. The other machine wrote the rest, and at temperature 0 the text was exactly the same as if nothing had happened, with a pause of about 1.7 seconds;
+- **Run** (2026-11-27): `--also`. 1.5B and 14B served at the same time; asked at the same time, the texts were the same as asking each alone; stopping the mini's device while both were half written, both were carried on and finished.
+- **Run** (2026-11-27): `--check-share 1`. With both machines correct, all 16 answers agreed; with the writing device changing 1 in every 20 words, all 16 were marked as disagreeing.
+- **Run** (2026-11-28): Windows with an NVIDIA graphics card. Front on the mini, a Windows 11 PC (RTX 4070 Ti 12 GB, the CUDA build of PyTorch 2.15) connected to the meeting point through an SSH tunnel, `--engine torch --device cuda --dtype bfloat16`, all 24 layers of 0.5B on it, and questions were all answered. Details in the "Windows and NVIDIA graphics cards" section below.
+- **Run** (evening 2026-11-30): **the model cut between the mini and the PC**. 14B (whole-number model file 14.8 GB, about 13.8 GiB), front and meeting point on the mini (a separate test port,
+  leaving the always-on pool alone), one processor device on the mini (limit 11 GiB), one graphics card device on the PC (limit 8 GiB; the card itself is 12 GB and couldn't hold 14B anyway), the PC connected to the meeting point through a reverse
+  SSH tunnel. Placement cut it into "first 24 layers on the mini, last 24 layers on the PC's card", actually using 6.89 and 6.97 GiB; asked "capital of France" it answered Paris, and asked why the sky is
+  blue it answered correctly. This only shows it can be done; speed was not measured (the mini was running the research project's training then). Two pitfalls: with device limits too tight, the front's measurement (which measures deep by default) blew past the device's limit first,
+  so `--probe 4` has to be given; limits of 9 + 7 GiB add up to more than the model, but counting the memory the work needs it still didn't fit, and 11 + 8 did.
+- **Run** (early morning 2026-12-07): with the whole-number engine, killing the unit that was writing partway through an answer, and another kind of device taking over (NVIDIA card, Arm, x86 swapping in for one another). Seven times with 4B and twice with Qwen4, the words read were identical piece by piece to undisturbed runs, sampling by seed included; 4B waited 2 to 11 seconds, and Qwen4 waited around a minute because it had to load layers on the spot. When no other machine could take it, the answer stopped halfway, and `interrupted` came after 60 seconds (`finish_reason` still `length`).
+- **Not run**: all three machines together (mini, MacBook, PC); handing over between the PC and a Mac (different engines; both sides have to pass the tolerance test); connecting to the meeting point directly across machines without an SSH tunnel (the front has to listen on a non-local address, with `--meet-bind` and `--allow-non-loopback`).
+- There are three ways to let other machines connect to the meeting point: (1) keep using a reverse SSH tunnel, with the meeting point listening only locally; (2) the meeting point listens directly on the local network address, so machines on the local network can connect (they still need the secret; macOS's firewall may ask once); (3) the joining machines install Tailscale, the meeting point listens only locally, and the platform side forwards that port to the tailnet (that step has to be opened by hand on the platform side by the maintainer). In the long run the third is recommended, with no port opened on the local network. Running it always-on has to be declared as a platform service.
+- What to expect to watch for on Windows (none of it checked yet): Python must be 3.13 or later (needed for encrypted connections); environment variables are set differently (in PowerShell it is `$env:FJOTUR_SECRET = "…"`); MLX can't be used, so it goes through the PyTorch engine, and the weights have to be an unquantized version.
 
-**一次服務幾個(2026-12-01)**:前台不給 `--seats` 時,工作預設共用主線的計算(同一趟算好幾個)。每台裝置來的時候,前台請它自己量:同時
-1、2、4、8……個工作,一直加倍到合計每秒字數沒有再多 2%、或有工作因為記憶體不夠被拒、或到 256 為止;量到的曲線記下來,主線整個在
-這台時,照「每個工作至少保有單獨時六成五的速度」選座位數(放不下就往下一個)。量不了的(整個模型放不下這台、引擎不能共用一趟)照舊一次
-一個,`CAME` 那一行下面會說原因,裝置照收。從 2026-11-26 第一版起,前台都沒量這條曲線,常駐的池子一直是一次一個工作。
-2026-12-09 起，座位照每字的預算讀(`--token-budget-ms`,預設 50)時，前台把預算一起交給裝置：從 4 份起，量到第一個每份每字超過預算的份數就停(那一份照樣記下，說明預算到哪裡為止),因為從 4 份起多放工作不會讓每份變快，更多份也排不上座位。1、2、4 份一定量，因為卡單獨寫一份走自己的核心，可能比 4 份共用一趟還慢。PC 處理器上的 Qwen4 單獨就要約 100 毫秒一個字，原本量到 32 份要約 5 分鐘，現在只量 1、2、4 份。舊版的裝置不認得這個預算，照舊量到不再多為止，結果一樣、只是比較久。
+**Serving several at once (2026-12-01)**: when the front isn't given `--seats`, jobs by default share the main line's computing (several computed in one pass). When each device comes, the front asks it to measure itself: at once
+1, 2, 4, 8… jobs, doubling until the total words per second grows by no more than 2%, or a job is refused for lack of memory, or 256 is reached; the measured curve is recorded, and when the whole main line is on
+this machine, the number of seats is chosen by "each job keeps at least 65% of its speed alone" (if that doesn't fit, the next one down). Where it can't be measured (the whole model doesn't fit on this machine, the engine can't share a pass), it goes one at a time
+as before, the line under `CAME` says why, and the device is still taken. From the first version on 2026-11-26 until then, the front never measured this curve, and the always-on pool always ran one job at a time.
+Since 2026-12-09, when seats are read from a per-word budget (`--token-budget-ms`, default 50), the front hands the budget to the device along with it: from 4 jobs on, measuring stops at the first count where each job takes longer per word than the budget (that count is still recorded, showing where the budget ends), because from 4 jobs on, adding more doesn't make each one faster, and more jobs couldn't be given seats either. 1, 2 and 4 jobs are always measured, because a card writing one job alone goes through its own kernels and may be slower than 4 sharing a pass. Qwen4 on the PC's processor takes about 100 milliseconds per word alone; measuring up to 32 jobs used to take about 5 minutes, and now only 1, 2 and 4 jobs are measured. Devices of an older version don't know this budget and measure until it stops growing as before, with the same result, only taking longer.
 
-## 整數引擎的裝置(2026-11-28)
+## Whole-number engine devices (2026-11-28)
 
-裝置程式多一種引擎,每台處理器算出來逐位元相同:
+The device program has one more engine, which computes bit-identically on every processor:
 
     FJOTUR_SECRET=... python -m fjotur.serve --name mini --engine whole \
-        --whole-models <放整數模型檔的資料夾> --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<會合點的埠>
+        --whole-models <folder of whole-number model files> --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<meeting point port>
 
-- 模型還是用原模型的名字;檔案是 `<資料夾>/Qwen--Qwen2.5-0.5B-Instruct.npz`(由 `reference/integer_spec.py` 匯出)。
-- 溫度 0 取分數最高的字;溫度大於 0 時照溫度與種子抽(沒給種子的請求,前台替它給一個,並在回答的 `seed` 說用了哪個),同一個種子在每台裝置上抽出同樣的字。top_k、top_p 與 presence/frequency penalty 也照抽(2026-12-06 起)。
-- 兩台拿同一個檔的裝置會被當成可互換(可以互相抽查、頂替、切在同一條線上);與浮點引擎的裝置不會。
-- 跑過:mini 一台;mini 與 MacBook 各一台、每個回答互相抽查(8 個全部一致)。
+- The model still goes by the original model's name; the file is `<folder>/Qwen--Qwen2.5-0.5B-Instruct.npz` (exported by `reference/integer_spec.py`).
+- At temperature 0 it takes the word with the highest score; at temperature above 0 it samples by temperature and seed (for a request with no seed, the front gives it one and says which in the answer's `seed`), and the same seed samples the same words on every device. top_k, top_p and presence/frequency penalty are also applied when sampling (since 2026-12-06).
+- Two devices with the same file are treated as interchangeable (they can spot-check each other, stand in for each other, and be cut on the same line); with floating point engine devices they are not.
+- Run: one on the mini; one each on the mini and the MacBook, every answer spot-checked by the other (all 8 agreed).
 
-有 NVIDIA 顯示卡的裝置加 `--device cuda`,由顯示卡算同一套整數(不需要 C 編譯器,需要 PyTorch):
+A device with an NVIDIA graphics card adds `--device cuda`, and the graphics card computes the same whole numbers (no C compiler needed; PyTorch is needed):
 
     python -m fjotur.serve --name pc --engine whole --device cuda \
-        --whole-models <資料夾> --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<會合點的埠>
+        --whole-models <folder> --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<meeting point port>
 
-- 它和處理器算的裝置報同一個雜湊,被當成可互換:互相抽查、交接、切在同一條線上都可以。
-- 模型檔的和取 8 位元的值(`reference/integer_spec.py --run N` 匯出的);更早那種取 16 位元值的檔,每一種核心都不再算。權重預設照原樣放(每個 1 個位元組:0.5B 約 0.6 GiB,1.5B 約 2.1 GiB),這也是最快的放法:乘法用的是顯示卡廠商程式庫裡的 8 位元乘法。`--card-weights both` 與 `floats` 只在叫不到那個乘法的環境才有用。引擎報的用量只算權重,工作時另外要 1 到 3 GiB(錄下來重播用的),`--memory-gib` 要留這個餘裕。
-- 讀很快(長文比處理器快),寫字大致與處理器相當(0.5B 每個字約 7 毫秒,1.5B 約 14)。第一次開一個模型時會先在卡上把快的步驟逐一對過(幾秒),不同就不開。
-- 跑過:mini、MacBook(處理器)與 PC(顯示卡)三台一起,處理器那台寫、另一台重讀,8 個全部一致;PC 單獨寫的文字與別台相同;0.5B 與 1.5B 到 2000 字的文章在卡上與處理器上雜湊相同。1.5B 也經前台跑過(mini 寫、PC 重讀,8 個一致)。「PC 的顯示卡寫、別的裝置重讀」後來用 PC 自己的處理器當另一個裝置跑到了(最後一節)。
+- It reports the same hash as devices computing on the processor and is treated as interchangeable: spot-checking each other, handing over, and being cut on the same line all work.
+- The model file's sums take 8-bit values (exported by `reference/integer_spec.py --run N`); the earlier kind of file with 16-bit values is no longer computed by any kind of kernel. By default the weights are kept as they are (1 byte each: 0.5B about 0.6 GiB, 1.5B about 2.1 GiB), which is also the fastest way: the multiplications use the 8-bit multiplication in the graphics card vendor's library. `--card-weights both` and `floats` are only useful where that multiplication can't be called. The usage the engine reports counts only the weights; working needs another 1 to 3 GiB (for recording and replaying), so `--memory-gib` has to leave that headroom.
+- Reading is fast (faster than the processor for long text), writing words is about the same as the processor (about 7 milliseconds per word for 0.5B, about 14 for 1.5B). The first time a model is opened, it first checks the fast steps one by one on the card (a few seconds), and doesn't open it if they differ.
+- Run: the mini, the MacBook (processor) and the PC (graphics card) together, with a processor machine writing and another rereading, all 8 agreed; text written by the PC alone was the same as on the other machines; for 0.5B and 1.5B, essays up to 2000 words had the same hash on the card and on the processor. 1.5B was also run through the front (mini writing, PC rereading, 8 agreed). "The PC's graphics card writes, another device rereads" was later reached with the PC's own processor as the other device (last section).
 
-## Windows 與 NVIDIA 顯示卡(2026-11-28)
+## Windows and NVIDIA graphics cards (2026-11-28)
 
-**怎麼連**。PC 用有線接在同一台交換器上(兩邊都是 2.5 Gb)。前台與會合點在 mini,只聽本機;mini 用 SSH 連到 PC,把 PC 本機的一個埠轉回 mini 的會合點(`ssh -R`),PC 上的裝置程式 `--join 127.0.0.1:<埠>`。PC 的防火牆只需要放行 mini 到埠 22。
+**How it connects**. The PC is wired to the same switch (both sides 2.5 Gb). The front and meeting point are on the mini, listening only locally; the mini connects to the PC with SSH and forwards a local port on the PC back to the mini's meeting point (`ssh -R`), and the device program on the PC uses `--join 127.0.0.1:<port>`. The PC's firewall only needs to let the mini through to port 22.
 
-**為什麼走 SSH 而不直接連**。mini 上由背景服務啟動的 Python 連不到區域網路(macOS 的區域網路隱私權;`ssh`、`scp` 這些系統工具不受限),而且這樣順便有加密與驗證。量到的代價:
+**Why SSH rather than connecting directly**. Python started by a background service on the mini can't reach the local network (macOS's local network privacy; system tools such as `ssh` and `scp` are not restricted), and this way encryption and authentication come along too. The measured cost:
 
-| | 直連 | 走 SSH |
+| | Direct | Over SSH |
 |---|---|---|
-| 大量資料 | 每秒 283 MiB(線路上限) | 每秒 150 到 197 MiB |
-| 64 位元組來回一趟 | 沒法從 mini 的 Python 量 | 0.25 到 0.30 毫秒 |
-| 600 KB 來回一趟 | — | 4.6 到 4.8 毫秒 |
+| Bulk data | 283 MiB per second (the line's limit) | 150 to 197 MiB per second |
+| One round trip of 64 bytes | Can't be measured from Python on the mini | 0.25 to 0.30 milliseconds |
+| One round trip of 600 KB | — | 4.6 to 4.8 milliseconds |
 
-跨機器傳的是每個字幾 KB、交接時幾百 KB,走 SSH 幾乎沒差;只有搬整份權重會慢,所以讓 PC 自己從 hub 下載。
+What crosses machines is a few KB per word and a few hundred KB when handing over, so SSH makes almost no difference; only moving whole weights would be slow, so the PC downloads them from the hub itself.
 
-**Windows 上才會出的三個問題**(都修了):
+**Three problems that only show up on Windows** (all fixed):
 
-- 讀文字檔沒指定編碼:那台的預設是 cp950,讀到 UTF-8 的文件就錯。
-- 切斷一台卡住的裝置時,等它回答的執行緒沒被喚醒。Windows 上 `shutdown` 只通知對方,在這一頭讀的執行緒要等對方回應;`close` 才會立刻喚醒。mac 上兩者都會喚醒(但加密連線上 shutdown 後馬上 close 曾量到反而不醒)。所以「怎麼喚醒」依系統選一種,在載入時決定。
-- 對已經被對方斷掉的連線送出請求,Windows 上當場就失敗,mac 上通常要到讀回答時才發現。兩種都轉成傳輸層自己的錯誤。
+- Text files were read without specifying an encoding: that machine's default is cp950, and reading a UTF-8 document failed.
+- When cutting off a stuck device, the thread waiting for its answer wasn't woken. On Windows `shutdown` only notifies the other side, and the thread reading at this end waits for the other side to respond; only `close` wakes it at once. On a Mac both wake it (but on an encrypted connection, close right after shutdown was once measured not to wake it). So "how to wake it" is chosen per system, decided at load time.
+- Sending a request on a connection the other side has already cut fails right away on Windows, while on a Mac it is usually only found when reading the answer. Both are turned into the transport layer's own error.
 
-**PC 上的速度**(0.5B 與 1.5B,bfloat16;顯示卡當時沒人用)
+**Speed on the PC** (0.5B and 1.5B, bfloat16; nobody was using the graphics card at the time)
 
-| | PC | mini 的 MLX(對照) |
+| | PC | MLX on the mini (for comparison) |
 |---|---|---|
-| 讀 300 個字,0.5B | 21 到 25 毫秒 | 55 毫秒 |
-| 寫字,0.5B | 每秒 193 到 198 個字(原來 51 到 52) | 每個字約 2.8 毫秒(4 位元的權重) |
-| 寫字,1.5B | 每秒 89 到 94 個字(原來 42 到 43) | — |
-| 經整個系統寫字,0.5B | 每個字約 5.8 毫秒(原來約 25) | — |
+| Reading 300 words, 0.5B | 21 to 25 milliseconds | 55 milliseconds |
+| Writing words, 0.5B | 193 to 198 words per second (previously 51 to 52) | About 2.8 milliseconds per word (4-bit weights) |
+| Writing words, 1.5B | 89 to 94 words per second (previously 42 to 43) | — |
+| Writing words through the whole system, 0.5B | About 5.8 milliseconds per word (previously about 25) | — |
 
-**寫字原來為什麼慢、怎麼改的**。從 Python 發動顯示卡上的一個小運算要 6 到 20 微秒,而引擎寫一個字要發動約 1200 個;13 到 20 毫秒幾乎全是發動的開銷,三種數字精度時間都一樣。改法是文獻上已知的那一種:把「一個位置」的步驟寫成所有東西大小固定(每層記住的鍵與值有固定的房間,注意力看整個房間、用遮罩標出哪些位置算數),在顯示卡上錄一次,之後整個重播。沒有顯示卡重播這條路的裝置照寫的算,算的是同一個步驟。
+**Why writing words used to be slow, and how it was changed**. Launching one small operation on the graphics card from Python takes 6 to 20 microseconds, and the engine launches about 1200 of them to write one word; the 13 to 20 milliseconds were almost all launch overhead, and the time was the same for all three number precisions. The fix is the one known in the literature: write the steps for "one position" with everything at a fixed size (each layer's remembered keys and values have a fixed room, and attention looks at the whole room, with a mask marking which positions count), record it once on the graphics card, and replay the whole thing afterwards. Devices without the graphics card replay path compute it as written, computing the same step.
 
-- 每一種塊(整個模型、前半、後半)一個位置都走這個步驟,所以「從中間切開,數字不變」仍然成立。
-- 注意力看的房間大小只由「讀了多少」決定(256 的倍數),所以倒回過、或交接來的工作,算出來與沒倒回過的完全相同。
-- 每 256 個字要重錄一次。錄製前會先回收一次記憶體、錄製期間暫停回收,加了這個之後重錄那一下約 55 到 86 毫秒,0.5B 寫字量到每秒 187 個字(加之前 193 到 198;只量一次)。
+- Every kind of chunk (the whole model, the first half, the second half) goes through this step for one position, so "cut in the middle, the numbers don't change" still holds.
+- The size of the room attention looks at is decided only by "how much has been read" (a multiple of 256), so a job that was rewound, or handed over, computes exactly the same as one that wasn't rewound.
+- It has to be re-recorded every 256 words. Memory is reclaimed once before recording, and reclaiming is paused during recording; with this added, that re-recording takes about 55 to 86 milliseconds, and 0.5B was measured writing 187 words per second (193 to 198 before this was added; measured only once).
 
-**數字會變**。這個步驟與「一次好幾個位置」那條路算的東西在數學上相同,但加總的順序不同,所以最後幾位不一樣。同一台 PC 新舊相比:
+**The numbers change**. This step and the "several positions at once" path compute the same thing mathematically, but add up in a different order, so the last few digits differ. Comparing new and old on the same PC:
 
 | | float32 | bfloat16 |
 |---|---|---|
-| 分數差(餵同樣的字) | 最多 0.0003 | 中位數 0.23 到 0.25,最多 0.5 到 1.1 |
-| 自由寫 400 個字 | 兩段提示都完全相同 | 假造的提示相同;真的問句 0.5B 在第 6 個字、1.5B 在第 125 個字分岔 |
+| Score difference (fed the same words) | At most 0.0003 | Median 0.23 to 0.25, at most 0.5 to 1.1 |
+| Writing 400 words freely | Exactly the same for both prompts | The same for the made-up prompt; for the real question, 0.5B diverges at the 6th word and 1.5B at the 125th |
 
-分岔都發生在第一名與第二名的分數在 bfloat16 裡平手或只差一格的地方。bfloat16 本身離 float32 的差距是中位數 0.55、最多 1.0,新舊兩版離 float32 一樣遠。2026-11-28 的決定是接受:浮點引擎在不同機器之間本來就不保證最後幾位相同;需要每台完全相同的場合,靠的是整數的那條線;它在同一天稍後接進了算力池(上一節「整數引擎的裝置」),PC 的顯示卡也能算了。
+The divergences all happen where the first and second scores tie in bfloat16 or differ by only one step. bfloat16 itself is off from float32 by a median of 0.55 and at most 1.0, and the new and old versions are equally far from float32. The decision on 2026-11-28 was to accept it: floating point engines never promised the same last digits across machines anyway; where every machine has to be exactly the same, that rests on the whole-number line, which was connected to the compute pool later the same day (the previous section, "Whole-number engine devices"), and the PC's graphics card can compute it too.
 
-**沒做的**
+**Not done**
 
-- PC 上的容差測試(要另裝對照用的套件)。
-- 1.5B 每個字 9.7 毫秒,其中把 3 GB 權重讀一遍估計就佔約 6 毫秒(沒有量)。
-- 整數的 C 引擎先前在 PC 上不能用;之後接上了(下一節)。
+- Tolerance tests on the PC (they need the reference packages installed separately).
+- 1.5B at 9.7 milliseconds per word, of which reading the 3 GB of weights once is estimated to take about 6 milliseconds (not measured).
+- The whole-number C engine couldn't be used on the PC before; it was connected later (next section).
 
-## Windows 的處理器也算整數;一台機器當兩個裝置(2026-11-28)
+## The Windows processor computes whole numbers too; one machine as two devices (2026-11-28)
 
-- Windows 上要先在那個 Python 環境裝 `ziglang`(它帶 C 編譯器;不用管理員權限)。第一次啟動會編一次,之後用編好的。
-- 處理器的裝置就是不給 `--device`:
+- On Windows, first install `ziglang` in that Python environment (it brings a C compiler; no administrator rights needed). The first start compiles once, and later starts use what was compiled.
+- A processor device is simply one without `--device`:
 
-      python -m fjotur.serve --name pc-cpu --engine whole --whole-models <資料夾> --threads 8,16 \
-          --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<會合點的埠>
+      python -m fjotur.serve --name pc-cpu --engine whole --whole-models <folder> --threads 8,16 \
+          --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<meeting point port>
 
-- `--threads` 是「一個位置用幾條、多個位置用幾條」,不給就是 6 與 8(那是照 Mac mini 定的,別的機器不一定合適)。給 `--threads measured`,裝置在第一次拿到完整的模型時自己量一次,花幾秒;量的是機器當下的樣子,啟動時機器正忙會量到偏少的數目。細節在 [cores.md](cores.md)「x86 的單一個字」。
-- 同一台機器可以同時開一個顯示卡的裝置與一個處理器的裝置(名字不同),兩個拿同一個檔就會被當成可互換:互相重讀、交接、把模型切在兩個之間都可以。
-- 跑過:PC 顯示卡寫、PC 處理器重讀(8 個一致);mini 加 PC 兩個裝置(8 個一致);模型切成處理器 1 層、顯示卡 23 層(文字相同)。
-- 寫字的速度受記憶體限制(PC 的處理器比它的顯示卡慢一倍以上),它適合當第二個裝置或放卡上放不下的層。
+- `--threads` is "how many for one position, how many for several positions"; without it they are 6 and 8 (set for the Mac mini, not necessarily right for other machines). With `--threads measured`, the device measures once itself the first time it gets the whole model, taking a few seconds; it measures the machine as it is at that moment, so if the machine is busy at startup it will measure too few. Details in [cores.md](cores.md), "A single word on x86".
+- One machine can run a graphics card device and a processor device at the same time (with different names), and two with the same file are treated as interchangeable: rereading each other, handing over, and cutting the model between the two all work.
+- Run: PC graphics card writing, PC processor rereading (8 agreed); the mini plus the PC's two devices (8 agreed); the model cut into 1 layer on the processor and 23 layers on the graphics card (same text).
+- Writing speed is limited by memory (the PC's processor is more than twice as slow as its graphics card), so it suits being a second device or holding layers that don't fit on the card.
 
-### 啟動快一點:先把模型排好(2026-11-30,選用)
+### Starting faster: lay out the model first (2026-11-30, optional)
 
-處理器的整數裝置每次啟動都要把模型排進記憶體(14B 約 15 秒)。可以先排好寫成檔,之後啟動直接對映(14B 約 3 秒,記憶體高峰少 2 GiB 多):
+A processor whole-number device lays the model out in memory every time it starts (about 15 seconds for 14B). It can be laid out once and written to a file, and later starts map it directly (about 3 seconds for 14B, with a memory peak more than 2 GiB lower):
 
-    python -m fjotur.engines.whole.image <資料夾>/<模型>.npz
+    python -m fjotur.engines.whole.image <folder>/<model>.npz
 
-- 每台機器各自跑一次,檔案寫在 `.npz` 旁邊(同名,`.img`),跟模型在記憶體裡一樣大。`.npz` 要留著。
-- 之後照常啟動裝置,不用加任何選項。`.npz` 換過、程式更新後排法變了、或檔案壞了,裝置會說明原因並照舊從 `.npz` 載入;再跑一次上面的指令就好(Windows 上要先停掉正在用那個檔的裝置,不然指令會失敗並這樣說)。
-- `.img` 是從 `.npz` 算出來的,不用備份。
-- 細節與量到的數字在 [cores.md](cores.md)「模型檔直接對映」。
+- Run it once on each machine; the file is written beside the `.npz` (same name, `.img`), as large as the model in memory. Keep the `.npz`.
+- After that start the device as usual, with no extra options. If the `.npz` was replaced, the layout changed after a program update, or the file is broken, the device says why and loads from the `.npz` as before; just run the command above again (on Windows, first stop the device using that file, or the command fails and says so).
+- The `.img` is computed from the `.npz` and needs no backup.
+- Details and measured numbers in [cores.md](cores.md), "Mapping the model file directly".
 
-## 比顯示卡大的模型(2026-11-28)
+## Models larger than the graphics card (2026-11-28)
 
-- 模型放不進顯示卡時,同一台機器開顯示卡與處理器兩個裝置,前台會把層分給兩邊。顯示卡裝置的 `--memory-gib` 要給得比卡的容量小(留錄製重播與工作記憶的空間;12 GB 的卡給 7.5 跑過)。在 Windows 上驅動程式會把超出卡的部分悄悄放到系統記憶體、不報放不下;卡核心因此在放每一塊之前先問卡自己還剩多少,不夠就拒絕。額度仍然要給對,前台才知道該怎麼分。
-- 前台要加 `--probe 2`(預設會在每台裝置上量整個模型,放不下整個的裝置會被拒收)。
-- 大模型的整數檔用 `reference/integer_spec_large.py` 匯出(一層一層做,不用把原模型整個讀進記憶體)。
-- 跑過:Qwen2.5-14B(13.8 GiB)在 PC 上,處理器 26 層、顯示卡 22 層,約每秒 3.5 個字;加上 mini 後前台改成 mini 26 層、PC 顯示卡 22 層,PC 的處理器重讀驗證,約每秒 7 個字,回答全部一致。
+- When the model doesn't fit in the graphics card, run a graphics card device and a processor device on the same machine, and the front splits the layers between the two. The graphics card device's `--memory-gib` has to be smaller than the card's capacity (leaving room for recording, replaying and working memory; 7.5 has been run on a 12 GB card). On Windows the driver quietly puts what doesn't fit on the card into system memory, without reporting that it doesn't fit; so the card kernel asks the card itself how much it has left before putting each piece on, and refuses if it isn't enough. The allowance still has to be right for the front to know how to split.
+- The front needs `--probe 2` (by default it measures the whole model on every device, and a device that can't hold all of it is refused).
+- Whole-number files for large models are exported with `reference/integer_spec_large.py` (layer by layer, without reading the whole original model into memory).
+- Run: Qwen2.5-14B (13.8 GiB) on the PC, 26 layers on the processor and 22 on the graphics card, about 3.5 words per second; with the mini added the front changed it to 26 layers on the mini and 22 on the PC's graphics card, with the PC's processor rereading to verify, about 7 words per second, and all answers agreed.
 
-## 同時服務幾個請求(2026-11-29)
+## Serving several requests at once (2026-11-29)
 
-- 前台加 `--seats N --share-passes`:主線同時服務 N 個工作,在引擎做得到的地方共用一趟。整數引擎在顯示卡與處理器上都做得到(處理器是 2026-11-30 加的,一趟最多 16 個工作),而且每個工作拿到的字與單獨算的完全相同,所以照樣可以開 `--check-share`。浮點引擎共用一趟時分數會隨同一趟有誰而略有不同,重讀抽查靠的是容差,不是完全相同。`--share-passes` 要跟 `--seats` 一起給。
-- 跑過:0.5B,PC 顯示卡寫、PC 處理器重讀,`--seats 8`:8 個問題同時問每秒 312 個字(一個一個問 114),答案相同,重讀全部一致。
-- 顯示卡同時算幾個工作時,一趟的大小是錄好的幾種之一(`card.TOGETHER`)。原本只有 4 與 16:五到八個工作是填到 16 個位子跑的,一趟跟 16 個一樣久。2026-11-30 多錄一種 8(每個模型多佔約 0.1 GiB):只看引擎本身、不經前台,同時 8 個工作 1.5B 從每秒 259 個字變 398 個(一趟 30.9 → 20.1 毫秒),0.5B 從 586 變 769(13.6 → 10.4);6 個工作同樣受惠,12 與 16 個不變,每個工作寫出的字仍與單獨寫時相同。上面那行 `--seats 8` 經前台的數字是改之前量的,沒有重量。
-- 2026-12-01 起一趟最多 256 個工作(七種大小),工作的記憶隨讀的量長大,卡放不下的工作會用字拒絕;數字與限制在 [cores.md](cores.md)「顯示卡:很多工作共用一趟」。
-- 處理器核心共用一趟,經前台量到的(1.5B,Mac mini 的處理器當主線,機器當時很忙):一次問 1 個每秒 88 個字;同時 8 個各算各的合計 92;同時 8 個共用一趟 317;同時 16 個 514。回答文字都相同。細節在 [cores.md](cores.md)「處理器核心:幾個工作共用一趟」。
+- Add `--seats N --share-passes` to the front: the main line serves N jobs at once, sharing a pass where the engine can. The whole-number engine can on both graphics cards and processors (the processor was added on 2026-11-30, with up to 16 jobs per pass), and every job gets exactly the same words as computed alone, so `--check-share` can still be turned on. When a floating point engine shares a pass, the scores differ slightly depending on who else is in the pass, so rereading checks rely on tolerance, not on being exactly the same. `--share-passes` has to be given together with `--seats`.
+- Run: 0.5B, PC graphics card writing, PC processor rereading, `--seats 8`: 8 questions asked at once gave 312 words per second (114 asked one at a time), with the same answers, and all rereads agreed.
+- When the graphics card computes several jobs at once, the size of a pass is one of a few recorded sizes (`card.TOGETHER`). Originally there were only 4 and 16: five to eight jobs ran filled up to 16 places, and a pass took as long as 16. On 2026-11-30 one more size, 8, was recorded (taking about 0.1 GiB more per model): looking at the engine alone, not through the front, 8 jobs at once went from 259 to 398 words per second for 1.5B (a pass from 30.9 → 20.1 milliseconds), and from 586 to 769 for 0.5B (13.6 → 10.4); 6 jobs benefit the same way, 12 and 16 are unchanged, and every job still writes the same words as alone. The `--seats 8` line above, through the front, was measured before this change and hasn't been measured again.
+- Since 2026-12-01 a pass holds up to 256 jobs (seven sizes), a job's memory grows with how much it reads, and a job the card can't hold is refused with a message; numbers and limits in [cores.md](cores.md), "Graphics card: many jobs sharing a pass".
+- Processor cores sharing a pass, measured through the front (1.5B, the Mac mini's processor as main line, the machine very busy at the time): 1 asked at a time, 88 words per second; 8 at once each computed separately, 92 in total; 8 at once sharing a pass, 317; 16 at once, 514. The answer texts were all the same. Details in [cores.md](cores.md), "Processor cores: several jobs sharing a pass".
 
-## 手機:不用 Python 的裝置(2026-11-29)
+## Phones: a device without Python (2026-11-29)
 
-手機上沒有 Python,所以裝置這一邊另外寫了一份:`phone/device/`,Swift 寫的,照 [wire.md](wire.md) 講話,計算呼叫整數引擎處理器核心的同一份 C(`engines/whole/forward.c`),模型是預先排好的檔(`engines/whole/image.py`)。同一份原始碼編成兩樣東西:Mac 上的命令列程式(拿來對照與測試),以及手機 app 裡的「Join」模式(`phone/app/`)。兩樣都跑過:先在 Mac 上對著 Python 的裝置與真的前台,再在一支手機上。
+A phone has no Python, so the device side was written again separately: `phone/device/`, written in Swift, speaking according to [wire.md](wire.md), with the computing calling the same C as the whole-number engine's processor kernel (`engines/whole/forward.c`), and the model a file laid out in advance (`engines/whole/image.py`). The same source code is built into two things: a command-line program on the Mac (for comparison and testing), and the "Join" mode in the phone app (`phone/app/`). Both have been run: first on the Mac against the Python device and the real front, then on a phone.
 
-| 檔 | 做什麼 |
+| File | What it does |
 |---|---|
-| `Wire.swift` | 訊框與值的讀寫,讀進來的先檢查再相信 |
-| `Engine.swift` | 引擎:哪些模型塊載入了、每個工作記住什麼、一次通過、搬狀態(對應 `engines/whole/engine.py`) |
-| `Device.swift` | 裝置:指派表、位子、結算、自己量速度(對應 `agent.py` 與 `measure.time_layers`) |
-| `Answers.swift` | 每一種請求怎麼回答、哪一種拒絕 |
-| `Link.swift` | 連線:TLS 預先共享金鑰(Apple 的 Network.framework,不帶函式庫)、在會合點保持三條等著的連線、裝置之間經會合點交接 |
-| `main.swift` | Mac 上的命令列程式 |
+| `Wire.swift` | Reading and writing frames and values; what is read in is checked before it is trusted |
+| `Engine.swift` | The engine: which model chunks are loaded, what each job remembers, one pass, moving state (corresponds to `engines/whole/engine.py`) |
+| `Device.swift` | The device: the assignment table, places, settlement, measuring its own speed (corresponds to `agent.py` and `measure.time_layers`) |
+| `Answers.swift` | How each kind of request is answered, which kinds are refused |
+| `Link.swift` | The connection: TLS with a pre-shared key (Apple's Network.framework, no library bundled), keeping three waiting connections at the meeting point, handing over between devices through the meeting point |
+| `main.swift` | The command-line program on the Mac |
 
-**它報的 `numerics` 跟 Python 的整數裝置一樣。** 第二個字串是「模型的整數檔裡有什麼」的雜湊(`engines/whole/holds.py`,引擎與排檔的程式共用);排好的檔在檔頭帶著它(檔案格式因此升到第 2 版,舊檔會被拒絕並說原因),手機照著報。所以前台把手機當成「算出來一樣」的裝置:可以頂替、當助手、被重讀檢查、把模型切在它與別台之間。也因此它**必須**會這些事,不能只會寫字;下面都驗過。
+**The `numerics` it reports are the same as the Python whole-number device's.** The second string is a hash of "what is in the model's whole-number file" (`engines/whole/holds.py`, shared by the engine and the layout program); the laid-out file carries it in its header (so the file format went up to version 2, and old files are refused with the reason), and the phone reports it from there. So the front treats the phone as a device that "computes the same": it can stand in, be a helper, be checked by rereading, and have the model cut between it and other machines. That is also why it **must** be able to do these things, not just write words; all of the below has been checked.
 
-它會的:`table`、`assign`(含共用通過的列:處理器核心本來就是一個一個算,結果相同)、`size_of`(含只裝幾層)、`numerics`、`live`、`time_layers`、`generate`(含帶 `at`)、`run`(讀字或讀隱藏狀態、`rewind`、`last`、`at`、`with_scores`、`then`)、`rewind`、`tokens_read`、`export_state`、`import_state`、`give_state`、`stop`、`drop`、`idle`、`cancel`、`settled_since`。不會的:`time_concurrency`(回 `NotImplementedError`;前台現在不送)、抽樣在 2026-12-01 之前的版本(回 `NotOffered`;現在的原始碼照溫度與種子抽字,跟 Python 的整數裝置逐字相同,但手機上的 App 要在 Xcode 重建才有)、訓練(回 `AgentError`,字句跟 Python 的整數裝置相同)。
+What it can do: `table`, `assign` (including shared-pass rows: processor kernels compute one at a time anyway, with the same result), `size_of` (including holding only a few layers), `numerics`, `live`, `time_layers`, `generate` (including with `at`), `run` (reading words or reading hidden states, `rewind`, `last`, `at`, `with_scores`, `then`), `rewind`, `tokens_read`, `export_state`, `import_state`, `give_state`, `stop`, `drop`, `idle`, `cancel`, `settled_since`. What it can't: `time_concurrency` (returns `NotImplementedError`; the front doesn't send it now), sampling in versions before 2026-12-01 (returns `NotOffered`; the current source samples words by temperature and seed, word for word the same as the Python whole-number device, but the app on the phone needs rebuilding in Xcode to have it), training (returns `AgentError`, with the same wording as the Python whole-number device).
 
-**在 Mac 上驗到的**(Swift 的裝置當成一般程式跑,接在真的會合點上)
+**Checked on the Mac** (the Swift device run as an ordinary program, connected to the real meeting point)
 
-- 對照:同一串請求分別送給 Python 的整數裝置與 Swift 的裝置,四十多種請求(正常的與該被拒絕的)回答全部相同:寫出的字、分數的位元組、記住的狀態的位元組、拒絕的種類與字句、結算紀錄。0.5B 上兩邊報的 `numerics` 相同,`time_layers` 回的「一層每個字記住幾個位元組」(512)與「一個字的隱藏狀態幾個位元組」(3,584)相同。這個對照用測試的小模型寫成了測試(`tests/test_phone_device.py`,列進整數引擎那一層測試;沒有 Swift 編譯器的機器跳過)。
-- 模型切在兩台之間:前半在 Python、後半在 Swift,反過來,以及兩半都在 Swift 上(它經會合點交給自己),選出的字與分數都跟整個模型算的相同。
-- 搬狀態:Python 讀到一半的工作交給 Swift 接著寫,反過來也是,寫出的字與不搬時相同;兩邊記住的東西逐位元組相同。
-- 寫到一半發問的一方掛斷:停下、讓出位子、記得已經寫的。正在寫的時候問它 `table` 與 `live`,馬上回答(會合點只等 2 秒)。
-- **真的前台**(0.5B,問三個問題,溫度 0):
-  - 只有 Swift 的裝置:答案的文字與只有 Python 裝置時相同。
-  - 兩台一起、每個回答由另一台重讀(`--check-share 1`):主線在 Python 那台,Swift 那台當助手,三個檢查都一致。
-  - 往前猜:主線 1.5B 在 Python 那台,Swift 那台只持有 0.5B(前台自己把它排成「只猜」:`phone holds the guesser only`)。有猜與沒猜的答案文字相同;它收到 45 個 `generate` 與 6 個 `stop`。
-- 前台實際對它送了什麼(三次執行裡在裝置端記下的):剛來時 `assign`(清空)、`time_layers`、`size_of` 四次(只有字表、只有分數、兩者一起、只有全部的層:都是「模型的一部分」)、`numerics`、`table` 十二次;之後每幾秒 `table` 與 `live`。服務時:單獨服務是 `generate`、`drop`、`idle`;當助手被重讀是 `run`、`drop`;當猜測者是 `generate`、`stop`、`idle`、`drop`。
+- Comparison: the same series of requests sent to both the Python whole-number device and the Swift device, more than forty kinds of request (normal ones and ones that should be refused), and all the answers were the same: the words written, the bytes of the scores, the bytes of the remembered state, the kind and wording of refusals, the settlement records. On 0.5B both report the same `numerics`, and what `time_layers` returns for "how many bytes one layer remembers per word" (512) and "how many bytes one word's hidden state is" (3,584) is the same. This comparison was written as a test using the tests' small model (`tests/test_phone_device.py`, listed in the whole-number engine's layer of tests; skipped on machines without a Swift compiler).
+- The model cut between two machines: first half in Python and second half in Swift, the reverse, and both halves in Swift (it hands to itself through the meeting point); the words chosen and the scores were all the same as the whole model computing.
+- Moving state: a job half read by Python handed to Swift to carry on writing, and the reverse, wrote the same words as without moving; what the two sides remember was identical byte for byte.
+- The asking side hanging up partway through writing: it stops, gives up its place, and remembers what was already written. Asking it `table` and `live` while it is writing gets an answer at once (the meeting point waits only 2 seconds).
+- **The real front** (0.5B, three questions, temperature 0):
+  - Only the Swift device: the answer texts were the same as with only the Python device.
+  - Both together, every answer reread by the other (`--check-share 1`): the main line on the Python machine, the Swift one as helper, all three checks agreed.
+  - Guessing ahead: main line 1.5B on the Python machine, the Swift one holding only 0.5B (the front itself arranged it as "guessing only": `phone holds the guesser only`). The answer texts with and without guessing were the same; it received 45 `generate` and 6 `stop`.
+- What the front actually sent it (recorded on the device side over three runs): on arrival, `assign` (clearing), `time_layers`, `size_of` four times (vocabulary only, scores only, both together, all the layers only: each "a part of the model"), `numerics`, `table` twelve times; after that `table` and `live` every few seconds. While serving: serving alone is `generate`, `drop`, `idle`; as a helper being reread it is `run`, `drop`; as the guesser it is `generate`, `stop`, `idle`, `drop`.
 
-**在手機上驗到的**(2026-11-29;一支 6 核心、3,684 MiB 記憶體的手機,接著充電,經 Wi‑Fi;0.5B)
+**Checked on a phone** (2026-11-29; a phone with 6 cores and 3,684 MiB of memory, plugged in to charge, over Wi‑Fi; 0.5B)
 
-會合點為這次測試綁在這台 Mac 自己的區域網路位址上(`--meet-bind` 加 `--allow-non-loopback`;機器的主人同意只為這次開),用一把只為這次產生的密鑰,測完就關了。先從另一台機器確認那個埠連得到,再讓手機來。手機原樣寫下的紀錄在 `results/phone/joined-0.5B-three-roles.txt`(位址已拿掉)。
+For this test the meeting point was bound to this Mac's own local network address (`--meet-bind` plus `--allow-non-loopback`; the machine's owner agreed to open it for this once only), with a secret made only for this test, and it was closed after the test. First it was confirmed from another machine that the port could be reached, then the phone was let in. The record the phone wrote, as it was, is in `results/phone/joined-0.5B-three-roles.txt` (addresses removed).
 
-- **握手與權限**:Network.framework 的預先共享金鑰握手在 iOS 上成功。手機的紀錄裡第一次嘗試(第 4.6 秒)回「Network is down」,第 7.7 秒來了;前台印 `CAME phone (machine phone)`。第一次失敗推測是「區域網路」的詢問還沒被允許,手機的畫面我看不到,沒有確認。
-- **當助手、被用來重讀**(主線在 Mac 上的 Python 整數裝置,`--check-share 1`):三個回答都由手機重讀,前台記 `agree 3`。手機上三次重讀各花 794、169、170 毫秒。
-- **單獨服務**(把 Mac 上那台停掉,前台自己改排到手機上):四個問題的答案與只有 Python 裝置服務時逐字相同。從發問的人那邊量(含 HTTP 與 Wi‑Fi 的來回),120 個字的回答花 2.3 與 2.8 秒,每秒 52 與 43 個字;手機自己記的是寫 120 個字 2,304 與 2,773 毫秒。這是各一次的數字:手機是涼的、6 個執行緒、app 是從 Xcode 按 Run 啟動的(掛著除錯),只能當成「大約多快」,不是量測。
-- **往前猜**(換一個前台:主線 1.5B 在 Mac 上,手機只持有 0.5B):前台重啟時手機被拒絕連線、自己一直試,前台回來就重新加入,被排成只猜的那一台。標成 batch 的三個問題,答案與不猜時逐字相同(字是主線寫的,這說明的是猜沒有改變答案)。手機在這一段收到 31 個 `generate`,其中 3 個寫到一半被主線叫停。猜有沒有讓主線變快沒有量(這台 Mac 當時有別的工作)。
-- 裝置量自己(`time_layers`)在手機上第一次花 1.08 秒,之後 0.2 秒。
+- **Handshake and permissions**: Network.framework's pre-shared key handshake works on iOS. In the phone's record the first attempt (at 4.6 seconds) returned "Network is down", and it came at 7.7 seconds; the front printed `CAME phone (machine phone)`. The first failure is presumably the "local network" prompt not yet allowed; I couldn't see the phone's screen, so this wasn't confirmed.
+- **As a helper, used for rereading** (main line on the Python whole-number device on the Mac, `--check-share 1`): all three answers were reread by the phone, and the front recorded `agree 3`. The three rereads on the phone took 794, 169 and 170 milliseconds.
+- **Serving alone** (stopping the one on the Mac, the front rearranged onto the phone by itself): the answers to four questions were word for word the same as when only the Python device served. Measured from the asker's side (including the HTTP and Wi‑Fi round trips), 120-word answers took 2.3 and 2.8 seconds, 52 and 43 words per second; the phone's own record was 2,304 and 2,773 milliseconds to write 120 words. These are one-off numbers: the phone was cool, 6 threads, the app started with Run in Xcode (with the debugger attached), so they only tell "roughly how fast", not a measurement.
+- **Guessing ahead** (another front: main line 1.5B on the Mac, the phone holding only 0.5B): while the front restarted, the phone's connection was refused and it kept trying by itself, rejoined when the front came back, and was arranged as the machine that only guesses. For three questions marked batch, the answers were word for word the same as without guessing (the words were written by the main line, so this shows guessing didn't change the answers). In this stretch the phone received 31 `generate`, 3 of which were stopped by the main line partway through. Whether guessing made the main line faster was not measured (this Mac had other work at the time).
+- The device measuring itself (`time_layers`) took 1.08 seconds the first time on the phone, and 0.2 seconds after that.
 
-還沒做的:連續跑久了(發燙後)在池子裡的表現;app 離開畫面再回來;手機走行動網路(現在的做法只在同一個區域網路裡)。**手機之後經 tailnet 來,會合點不對區域網路開**(2026-11-30 機器的主人決定,取代前一天「平常只聽本機,要讓手機加入時才在那一次對區網開、用一次性的密鑰」的做法)。前台現在常駐在這台 Mac 上([host.md](host.md)),會合點仍然只聽本機;別台機器與手機都經 tailnet 連進來(平台用 `tailscale serve` 只把會合點那個埠開到 tailnet,不開到網際網路),所以手機的 `join.json` 裡 `host` 填 tailnet 上這台 Mac 的名字、`port` 填會合點的埠。密鑰先維持所有裝置共用一把;等做加入流程時才改成主人簽發、每台各自的一把,到時 [wire.md](wire.md) 第 2 節的握手與手機端要跟著改。**這條路還沒有在手機上跑過**:上面量到的都是經區域網路;握手穿過 tailnet 的轉送、以及手機要先連上 tailnet 才連得到,都還沒驗。
+Not done yet: how it behaves in the pool after running a long time (once hot); the app leaving the screen and coming back; the phone on mobile data (the current way only works within one local network). **From now on the phone comes in over the tailnet, and the meeting point is not opened to the local network** (decided by the machine's owner on 2026-11-30, replacing the previous day's approach of "normally listening only locally, opening to the local network only for that one time when a phone needs to join, with a one-time secret"). The front now runs always-on on this Mac ([host.md](host.md)), and the meeting point still listens only locally; other machines and phones all come in over the tailnet (the platform uses `tailscale serve` to open only the meeting point's port to the tailnet, not to the internet), so in the phone's `join.json`, `host` holds this Mac's name on the tailnet and `port` the meeting point's port. For now all devices keep sharing one secret; only when the joining flow is built will it change to one per device, issued by the owner, and then the handshake in section 2 of [wire.md](wire.md) and the phone side have to change with it. **This path hasn't been run on a phone yet**: everything measured above went over the local network; the handshake passing through tailnet forwarding, and the phone having to join the tailnet before it can connect, are not checked yet.
 
-**怎麼跑**
+**How to run it**
 
-Mac 上(密鑰從環境變數來,沒有預設值):
+On the Mac (the secret comes from an environment variable, with no default):
 
     cc -O3 -mcpu=native -c -o forward.o src/fjotur/engines/whole/forward.c
     swiftc -O -swift-version 5 -import-objc-header phone/device/Whole.h phone/device/*.swift forward.o -o device
-    FJOTUR_SECRET=... ./device --join 主機:埠 --name 名字 --weights 模型名 --image 排好的檔 [--threads 2,6] [--memory-gb 3] [--machine 機器名]
+    FJOTUR_SECRET=... ./device --join host:port --name name --weights model-name --image laid-out-file [--threads 2,6] [--memory-gb 3] [--machine machine-name]
 
-手機上:模型檔照舊放 `Documents/model.img`(要用現在的格式重排:2026-12-04 起是第 9 版,核心的模型記錄多了一個欄位;之前 2026-11-30 的第 5 版多了專家混合的欄位,第 4 版起權重只排一份,檔案約是先前的一半:0.5B 0.59 GiB、1.5B 1.66 GiB;舊版的檔會被拒絕並說明原因。電腦上的主機發現版本不同會自己重排,手機上的檔是人拷過去的,沒有人替它重排:app 用新的程式重編之後,要在電腦上用 `python -m fjotur.engines.whole.image` 重排一份再拷進去)。會合點在哪裡與密鑰不在 app 裡、也不在 `Documents`(那裡放模型與報告,整個資料夾會被清掉重放),而是用線複製進 app 的 `Library/fjotur/`(不進手機的備份):`join.json`(`host`、`port`、`name`、`weights`,可加 `threads`、`memory_gb`、`machine`)與 `secret`(一行)。然後按「Join」,或用 `join` 這個啟動參數啟動。它加入期間螢幕保持亮著,每一步(要連到哪裡、來了沒有、被拒絕的原因、每個請求花多久與結果)寫在 `Documents/joined.txt`,可以用線讀回來。離開畫面系統就會暫停它,前台會把它當成走了。
+On the phone: the model file goes in `Documents/model.img` as before (it has to be laid out again in the current format: since 2026-12-04 it is version 9, with one more field in the kernel's model record; before that, version 5 on 2026-11-30 added the mixture-of-experts fields, and from version 4 on the weights are laid out only once, making the file about half its earlier size: 0.5B 0.59 GiB, 1.5B 1.66 GiB; files of old versions are refused with the reason. The host on a computer lays it out again by itself when it finds the version differs, but the file on the phone was copied there by a person and nobody lays it out again for it: after the app is rebuilt with new code, lay out a copy on a computer with `python -m fjotur.engines.whole.image` and copy it in). Where the meeting point is and the secret are not in the app, nor in `Documents` (which holds the model and reports, and the whole folder gets cleared and replaced), but are copied over a cable into the app's `Library/fjotur/` (not included in the phone's backup): `join.json` (`host`, `port`, `name`, `weights`, optionally `threads`, `memory_gb`, `machine`) and `secret` (one line). Then press "Join", or start it with the launch argument `join`. While it has joined the screen stays on, and each step (where it is connecting to, whether it got there, the reason for a refusal, how long each request took and its result) is written to `Documents/joined.txt`, which can be read back over a cable. When it leaves the screen the system pauses it, and the front treats it as gone.
 
-**做的時候發現的**
+**Found while doing it**
 
-- 裝置量自己(`time_layers`)固定讀編號 1000 起的字,詞彙少於 1016 個的模型量不了(Python 與 Swift 都一樣拒絕)。只有測試的小模型會遇到。
-- [wire.md](wire.md) 說 `generate` 的 `sampling` 可以不給,Python 的裝置當時卻要求一定要給(前台一律有給,所以沒出過事)。對照時發現的;Python 那邊同一天改成照文件了。
-- 手機報的「每一塊模型多少位元組」是從排好的檔裡各塊的位置算的,與 Python 那邊的數字差約千分之一(分數那一塊)到萬分之三(整個模型);整個檔是對應進記憶體的,沒用到的部分不佔實體記憶體。
+- The device measuring itself (`time_layers`) always reads words numbered from 1000, so models with a vocabulary of fewer than 1016 words can't be measured (both Python and Swift refuse the same way). Only the tests' small model runs into this.
+- [wire.md](wire.md) says `sampling` in `generate` may be left out, but the Python device required it at the time (the front always gives it, so nothing went wrong). This was found in the comparison; the Python side was changed to follow the document the same day.
+- The "bytes per model chunk" the phone reports are worked out from each chunk's position in the laid-out file, and differ from the Python side's numbers by about one in a thousand (the scores chunk) to three in ten thousand (the whole model); the whole file is mapped into memory, and parts not used take no physical memory.

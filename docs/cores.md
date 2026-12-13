@@ -1,183 +1,185 @@
-# 整數引擎的核心:每種裝置提供什麼,怎麼驗逐位元相同,量到多快
+[中文](cores.zh-TW.md)
 
-最後更新:2026-12-03。狀態:這一頁記的是已經在程式裡的東西:結論、契約、每種裝置逐位元相同的證據、抽字、現在的速度與量法。各節裡的「還沒做的」「範圍」與最後的「還不知道的」,記的是還沒做、還沒量的;「出處」是文獻的來源。結論與契約之後,各節照做的日期排,節名帶日期。
+# The whole-number engine's cores: what each device provides, how bit-identity is checked, how fast they measured
 
-問題是:整數引擎現在有處理器與顯示卡兩個核心,各自優化、各自維護,之後還有手機與別的顯示晶片。能不能收成一個核心?
+Last updated: 2026-12-03. Status: this page records what is already in the code: the conclusion, the contract, the evidence that each device is bit-identical, sampling, and the current speeds and how they were measured. The "not done yet" and "scope" parts of each section, and the final "Still unknown", record what has not been done or measured yet; "Sources" lists where the literature came from. After the conclusion and the contract, sections are ordered by the date the work was done, and each section name carries its date.
 
-## 結論
+The question: the whole-number engine now has two cores, one for the processor and one for the graphics card, each optimized and maintained on its own, and later there will be phones and other graphics chips. Can they be folded into one core?
 
-- **做不到完全一個核心,但該各寫的東西比現在少得多。** 每種晶片必須各寫的只有一樣:「8 位元乘 8 位元、加起來」這個精確的和。它沒有進位捨入,怎麼加都是同一個數,所以各寫也不會算出不一樣的結果。
-- **真正不該各寫的是會進位捨入的那些小步驟**(正規化、窄化、移位與夾範圍、轉位置、注意力的分數與混合、啟動函數)。它們現在存在四個地方:規格、C 核心、顯示卡核心分開的步驟、顯示卡核心併起來的步驟。文獻裡別人出事都出在這一段。
-- **每個核心的大部分篇幅不是重複**,是那種裝置特有的效能機關(處理器:多種乘積做法與執行緒;顯示卡:錄製重播與併排)。我先前說「整套一層怎麼算寫了兩遍、只有乘積必須各寫」說得太滿:重複的是那約 320 行(C)與約 250 行(顯示卡)的小步驟,不是整個核心。
+## Conclusion
 
-## 契約:一種裝置要自己提供什麼
+- **A single core is not possible, but far less needs to be written per device than now.** The only thing each kind of chip must write itself is the exact sum of "8-bit times 8-bit, added up". It involves no rounding, so however it is added it is the same number, and writing it separately cannot give a different result.
+- **What really should not be written separately are the small steps that round** (normalization, narrowing, shift and clamp, rotating positions, attention scores and mixing, activation functions). They now live in four places: the spec, the C core, the graphics card core's separate steps, and the graphics card core's fused steps. In the literature, this is where other people's bugs came from.
+- **Most of each core is not duplication**: it is that device's own performance machinery (processor: several product methods and threads; graphics card: record and replay, and fusing). I said earlier that "the whole way a layer is computed was written twice, and only the product has to be written per device", which went too far: what is duplicated is those roughly 320 lines (C) and roughly 250 lines (graphics card) of small steps, not the whole core.
 
-**要提供的只有一樣:精確的和。** 給定權重(8 位元,列 × 欄)與若干個位置的值(8 位元),算出每一列對每一個位置的「相乘再加起來」。
+## The contract: what a device must provide itself
 
-- 每一段(規格的 `values.run`,最多 1,024 欄)的和不超過 2^24,用 32 位元裝得下;怎麼分組、先加哪個都是同一個數。
-- 不含任何進位捨入:乘回刻度、加偏移、移位、夾範圍都不屬於它。
-- 可以依裝置決定權重怎麼排、一次算幾個位置、用幾個執行緒、用哪條指令或哪個程式庫。
+**It provides only one thing: the exact sum.** Given weights (8-bit, rows × columns) and the values at some number of positions (8-bit), compute, for each row and each position, "multiply and add up".
 
-**不准自己寫的:任何會進位捨入的步驟。** 正規化、窄化、移位與夾範圍、轉位置、注意力的分數與混合、啟動函數,都以規格(`reference/integer_spec.py` 的 `Reference`)為準。其中「移位時半數往上」、「超過上限就截掉」、乘積的結尾,以及正規化、注意力權重、窄化刻度裡每一列只算一次的規則,現在只寫在一個檔(`engines/whole/rounding.h`),處理器核心直接引用它,顯示卡併起來的核心嵌入同一段文字;還沒收進去的列在「第二步做了什麼」。
+- The sum of each run (the spec's `values.run`, at most 1,024 columns) does not exceed 2^24 and fits in 32 bits; however it is grouped and whichever is added first, it is the same number.
+- It contains no rounding at all: scaling back, adding the offset, shifting and clamping are not part of it.
+- The device may decide how the weights are laid out, how many positions are computed at once, how many threads are used, and which instruction or library is used.
 
-**怎麼被檢查。**
+**What it may not write itself: any step that rounds.** Normalization, narrowing, shift and clamp, rotating positions, attention scores and mixing, activation functions all follow the spec (`Reference` in `reference/integer_spec.py`). Among them, "round halves up when shifting", "cut at the limit when over it", the end of the product, and the once-per-row rules in normalization, attention weights and the narrowing scale are now written in one file only (`engines/whole/rounding.h`); the processor core includes it directly, and the graphics card's fused core embeds the same text. What has not been brought in yet is listed in "What the second step did".
 
-- 對規格逐位元比對,不是「夠接近」:測試把每一步的數字與規格比;顯示卡開模型前在卡上把每一種步驟與乘積(層的、分數的各一次)對過,不同就不開這個模型。
-- 同一個模型在每一種核心上要給出同樣的雜湊(現在的三個真模型都有記錄值)。
-- 退路要看得見:某個形狀或某台裝置走不了快的路時,結果不變、變慢,並且說出來。
+**How it is checked.**
 
-**現有的實作(都在這個契約裡)。**
+- Bit-by-bit against the spec, not "close enough": the tests compare every step's numbers with the spec; before opening a model, the graphics card checks every kind of step and product (once for the layer's, once for the scores') on the card, and does not open the model if they differ.
+- The same model must give the same hashes on every kind of core (the three real models now all have recorded values).
+- Fallbacks must be visible: when some shape or some device cannot take the fast path, the result stays the same, it gets slower, and it says so.
 
-| 裝置 | 精確的和怎麼算 |
+**Existing implementations (all within this contract).**
+
+| Device | How the exact sum is computed |
 |---|---|
-| 任何處理器 | 樸素的 C(沒有向量指令時) |
-| Arm 處理器 | 一次 16 個 8 位元乘積的指令;有矩陣單元的(M4)8 個位置以上用矩陣單元,照區塊存的權重 24 個位置以上也走矩陣單元 |
-| x86 處理器 | 一次 32 個位元組的指令 |
-| NVIDIA 顯示卡 | 1 個位置用自己的小核心;更多用廠商程式庫的 8 位元乘法,由外面交給核心(`Card(products=…)`) |
+| Any processor | Plain C (when there are no vector instructions) |
+| Arm processor | An instruction doing 16 8-bit products at once; with a matrix unit (M4), 8 positions and up use the matrix unit, and weights stored in blocks also go to the matrix unit from 24 positions up |
+| x86 processor | An instruction working on 32 bytes at once |
+| NVIDIA graphics card | 1 position uses its own small kernel; more use the vendor library's 8-bit multiplication, handed to the core from outside (`Card(products=…)`) |
 
-**問一台機器「這裡能做什麼」。** `engines/whole/here.py` 回答純資料(可以直接存成 JSON),不載入模型:
+**Asking a machine "what can be done here".** `engines/whole/here.py` answers in plain data (it can be saved straight to JSON), without loading a model:
 
-- `processor()`:會用哪個編譯器、編譯器說這顆處理器有哪些指令(核心就是照這份答案編的,所以不會跟核心實際做的不一樣)、有哪些乘積做法可用。沒有說要編譯(`build=True`)就不編譯,那時「哪些做法可用」「矩陣單元的向量多長」會回答「要編過才知道」。
-- `cards()`:PyTorch 看得到哪些顯示卡、各自的名稱與記憶體、叫不叫得到廠商的 8 位元乘法、做不做得出併起來的核心。問記憶體會讓這個行程把卡打開(佔卡上幾百 MiB 直到行程結束),所以可以關掉。
-- 每一個「不能」都帶一句原因。
-- 它不回答機器本身是什麼(處理器型號、幾顆核心、多少記憶體、驅動程式版本):那不是引擎知道的事。幾個執行緒合適要載入模型實際量(`forward.threads_measured`)。
-- `cards()` 與 `processor()` 都在 PC 上跑過(2026-11-29,真的顯示卡與 Windows):顯示卡的名稱、能力、記憶體、叫得到廠商的 8 位元乘法、做得出併起來的核心,都與預期一致。
+- `processor()`: which compiler it will use, which instructions the compiler says this processor has (the core is compiled from exactly this answer, so it cannot differ from what the core actually does), and which product methods are available. Without being told to compile (`build=True`) it does not compile, and then "which methods are available" and "how long the matrix unit's vectors are" are answered with "known only after compiling".
+- `cards()`: which graphics cards PyTorch can see, each one's name and memory, whether the vendor's 8-bit multiplication can be called, and whether the fused core can be built. Asking about memory makes this process open the card (taking a few hundred MiB on the card until the process ends), so it can be turned off.
+- Every "cannot" comes with a one-sentence reason.
+- It does not answer what the machine itself is (processor model, how many cores, how much memory, driver version): that is not something the engine knows. How many threads suit it is measured with a model actually loaded (`forward.threads_measured`).
+- Both `cards()` and `processor()` have been run on the PC (2026-11-29, a real graphics card and Windows): the card's name, capabilities and memory, being able to call the vendor's 8-bit multiplication, and being able to build the fused core all matched expectations.
 
-模型的格式只有一種:和取 8 位元的值。最早那種「和直接取 16 位元值」的格式已退役,規格與每個核心在開模型時都會拒絕並說明。
+There is only one model format: sums take 8-bit values. The earliest format, "sums take 16-bit values directly", is retired; the spec and every core refuse it when opening a model and say why.
 
-## 第一步做了什麼(2026-11-29)
+## What the first step did (2026-11-29)
 
-- **在三台處理器上各量了每種乘積做法**(讀 300 字,毫秒,依一次讀幾個位置;各台用它平常的執行緒數):
+- **Each product method was measured on three processors** (reading 300 tokens, milliseconds, by how many positions are read at once; each machine with its usual number of threads):
 
-| 裝置 | 做法 | 1 | 4 | 16 | 64 | 300 |
+| Device | Method | 1 | 4 | 16 | 64 | 300 |
 |---|---|---|---|---|---|---|
-| MacBook(M1 Pro,6 個執行緒,0.5B,負載 4–5) | 程式自己的和 | 1415 | 488 | 324 | 281 | 277 |
-| | 每次 16 列 | 1580 | 546 | 262 | 189 | 168 |
-| | 系統浮點程式庫 | 1816 | 566 | 410 | 516 | 278 |
-| PC(i7,8 個執行緒,1.5B) | 程式自己的和 | 10690 | 3910 | 3015 | 2758 | 2902 |
-| | 每次 16 列 | 10725 | 2854 | 1071 | 853 | 746 |
+| MacBook (M1 Pro, 6 threads, 0.5B, load 4–5) | The program's own sum | 1415 | 488 | 324 | 281 | 277 |
+| | 16 rows at a time | 1580 | 546 | 262 | 189 | 168 |
+| | System floating point library | 1816 | 566 | 410 | 516 | 278 |
+| PC (i7, 8 threads, 1.5B) | The program's own sum | 10690 | 3910 | 3015 | 2758 | 2902 |
+| | 16 rows at a time | 10725 | 2854 | 1071 | 853 | 746 |
 
-  mini(M4 Pro,8 個執行緒,1.5B,讀 300 字一次讀完):矩陣單元 223、每次 16 列 303、系統浮點 480、程式自己的和 596。
-- **刪掉三種做法**:經系統浮點程式庫的一種(在各台平常用的執行緒數下沒有一段是最快的,又要多佔四倍權重的記憶體),以及 16 位元值專用的兩種。留下三種:程式自己的和(1 個位置)、每次 16 列、矩陣單元。
-- **退役 16 位元值的格式**:規格、處理器核心、顯示卡核心在開模型時都拒絕沒有 `values.run` 的檔,訊息相同,發生在任何東西被排進記憶體或交給 C 之前。
-- 處理器核心的 C 從 1,713 行變成 1,447 行,Python 那一半從 607 變成 575;不再連結系統的浮點程式庫。
-- 三個真模型的雜湊不變(見下面的驗證)。
+  mini (M4 Pro, 8 threads, 1.5B, reading 300 tokens in one go): matrix unit 223, 16 rows at a time 303, system floating point 480, the program's own sum 596.
+- **Three methods were removed**: the one through the system floating point library (at each machine's usual thread count it was not the fastest anywhere, and it takes four times the weight memory), and the two made only for 16-bit values. Three remain: the program's own sum (1 position), 16 rows at a time, and the matrix unit.
+- **The 16-bit value format was retired**: the spec, the processor core and the graphics card core all refuse a file without `values.run` when opening a model, with the same message, before anything is laid out in memory or handed to C.
+- The processor core's C went from 1,713 lines to 1,447, and the Python half from 607 to 575; it no longer links the system's floating point library.
+- The three real models' hashes did not change (see the verification below).
 
-**驗證。**
+**Verification.**
 
-- 測試:mini 308 個過(只有它編得出矩陣單元那條路)、MacBook 308 個過、PC 791 個過(含顯示卡的各種核心)。測試數比之前少,是因為拿掉了 16 位元值那個格式的各項測試;原本只把它當「隨便一個模型」用的測試改指到 8 位元的格式,另外加了「每種核心與規格都拒絕舊格式」。
-- 雜湊:0.5B 與 1.5B 在 mini 處理器、PC 處理器、PC 顯示卡上與之前記錄的相同;14B(PC,前 24 層在卡上;以及只用處理器)相同。MacBook 與 PC 上「對照機器用」的四個雜湊改前改後相同,兩台之間也相同。
-- 時間(同樣的設定,改前 → 改後):PC 處理器 0.5B 一個字 15.2 → 13.8–14.9 毫秒、讀 300 字 190–197 → 178–181;1.5B 45–46 → 41–42、568 → 527–545。MacBook 0.5B 讀 300 字 168 → 165。14B 只用處理器 395 → 393–397。mini 在跑別的訓練,沒有量時間。
-- 一次不準的數字:第一次重跑 14B 時量到 343–367 毫秒一個字,比先前的 242–299 高;再跑一次是 242–301。當成那一刻機器上有別的東西,沒有查到是什麼。
+- Tests: 308 passed on the mini (the only one that can compile the matrix unit path), 308 on the MacBook, 791 on the PC (including the graphics card's various cores). There are fewer tests than before because the tests of the 16-bit value format were removed; tests that used it only as "some model" were pointed at the 8-bit format, and "every core and the spec refuse the old format" was added.
+- Hashes: 0.5B and 1.5B are the same as previously recorded on the mini's processor, the PC's processor and the PC's graphics card; 14B (PC, first 24 layers on the card; and processor only) is the same. The four "for comparing machines" hashes on the MacBook and the PC are the same before and after the change, and the same between the two machines.
+- Time (same settings, before → after): PC processor 0.5B one token 15.2 → 13.8–14.9 milliseconds, reading 300 tokens 190–197 → 178–181; 1.5B 45–46 → 41–42, 568 → 527–545. MacBook 0.5B reading 300 tokens 168 → 165. 14B processor only 395 → 393–397. The mini was running other training, so no times were measured there.
+- One inaccurate number: the first rerun of 14B measured 343–367 milliseconds per token, higher than the earlier 242–299; running again gave 242–301. Taken as something else on the machine at that moment; what it was was not found.
 
-**要知道的。**
+**To know.**
 
-- 那條「沒有一段最快」的結論是在各台平常用的執行緒數下成立的。MacBook 只給 1 個執行緒時,系統浮點程式庫在 64 個位置以上是最快的(473 對 807 毫秒)——因為它自己會用不只一個執行緒。
-- MacBook 只量了 0.5B,而且當時有別的東西在用(負載 4–5)。
-- MacBook 上 4 個位置時「程式自己的和」比「每次 16 列」快(488 對 546),但現在 2 個位置起就換成後者。這是門檻該按裝置量的問題,沒有動。
-- 幾個早期的試驗腳本(`integer_engine.py`(未公開的實驗腳本) 的 16 位元模式等)不再能對 16 位元值的模型檔跑;沒有逐一修。
+- The conclusion "not the fastest anywhere" holds at each machine's usual thread count. When the MacBook is given only 1 thread, the system floating point library is the fastest from 64 positions up (473 vs 807 milliseconds), because it uses more than one thread itself.
+- The MacBook was measured only on 0.5B, and something else was using it at the time (load 4–5).
+- On the MacBook at 4 positions, "the program's own sum" is faster than "16 rows at a time" (488 vs 546), but now the latter takes over from 2 positions. This is a question of the threshold needing to be measured per device; it was not touched.
+- A few early trial scripts (the 16-bit mode of `integer_engine.py` (an unpublished experiment script), etc.) can no longer run against 16-bit value model files; they were not fixed one by one.
 
-## 第二步做了什麼(2026-11-29)
+## What the second step did (2026-11-29)
 
-**做法。** 會進位捨入的規則寫成純量函式,放在 `engines/whole/rounding.h`,用 C 與顯示卡編譯器都吃的寫法:
+**How.** The rules that round are written as scalar functions in `engines/whole/rounding.h`, in a form that both C and the graphics card compiler accept:
 
-- `shift`:除以 2 的次方,取最近的整數,半數往上;次方可以是負的(那時不丟任何東西)。
-- `clamp`:超過上限就截在上限,正負都一樣。
-- `summed`:乘積的和接下來變成什麼——加上偏移、移位、截在上限。
+- `shift`: divide by a power of 2, take the nearest whole number, halves up; the power may be negative (then nothing is dropped).
+- `clamp`: when over the limit, cut at the limit, the same for positive and negative.
+- `summed`: what the sum of products becomes next: add the offset, shift, cut at the limit.
 
-處理器核心 `#include` 這個檔(原本自己的 `shift`、`clamp` 拿掉了,約二十處呼叫現在走的都是它)。顯示卡併起來的核心是一個個獨立的函式,不能引用別的檔,所以把同一段文字原封不動嵌進核心裡(包成核心內的一組函式),六個用到這兩條規則的核心(`summed`、`normed`、`turned`、`scored`、`under`、`mixed`)原本各抄一份的式子都換成呼叫它。這一筆收進來的只有這兩條規則;每一列只算一次的那幾條是接著收的(見下面)。有一個測試(在哪台機器都會跑)確認:C 核心沒有自己的這兩個函式,每個該用的核心都帶著這段文字、而且沒有留下自己的那一行。
+The processor core does `#include` on this file (its own `shift` and `clamp` were removed, and about twenty call sites now all go through it). The graphics card's fused cores are separate functions each and cannot include other files, so the same text is embedded into the core unchanged (wrapped as a set of functions inside the core), and the six cores that use these two rules (`summed`, `normed`, `turned`, `scored`, `under`, `mixed`), which each had their own copy of the formula, now call it. Only these two rules were brought in by this change; the once-per-row rules were brought in next (see below). A test (run on every machine) checks that the C core has no functions of its own for these two, and that every core that should use them carries this text and has no line of its own left.
 
-**先做一個、再做其餘。** 先只換 `summed` 一個:PC 上核心編得過、開模型前與分開步驟的比對通過、雜湊與速度不變,才換另外五個。
+**One first, then the rest.** Only `summed` was swapped first: on the PC the core compiled, the pre-open check against the separate steps passed, and the hashes and speed did not change; only then were the other five swapped.
 
-**驗證。**
+**Verification.**
 
-- 雜湊:0.5B 與 1.5B 在 mini 處理器、PC 處理器、PC 顯示卡上不變;14B(PC,前 24 層在卡上)不變;1.5B 長短不一的八篇不變;併批時每個工作寫出的字仍與單獨寫的相同。
-- 測試:PC 792 個過(含顯示卡各種核心)、MacBook 309、mini 309。
-- 速度不變:PC 顯示卡 0.5B 6.9 毫秒一個字、讀 300 字 38–41;1.5B 13.5 與 90–91;併批 16 個工作 552 字/秒。PC 處理器 0.5B 13.7–15.0 毫秒、1.5B 41–42(改前 13.8–14.9、41–42)。MacBook 讀 300 字 162 毫秒(改前 165)。mini 沒有量時間。
+- Hashes: 0.5B and 1.5B unchanged on the mini's processor, the PC's processor and the PC's graphics card; 14B (PC, first 24 layers on the card) unchanged; 1.5B's eight texts of varying length unchanged; when batched, the tokens each job writes are still the same as when written alone.
+- Tests: 792 passed on the PC (including the graphics card's various cores), 309 on the MacBook, 309 on the mini.
+- Speed unchanged: PC graphics card 0.5B 6.9 milliseconds per token, reading 300 tokens 38–41; 1.5B 13.5 and 90–91; batching 16 jobs 552 tokens/second. PC processor 0.5B 13.7–15.0 milliseconds, 1.5B 41–42 (before the change 13.8–14.9, 41–42). MacBook reading 300 tokens 162 milliseconds (before the change 165). No times were measured on the mini.
 
-**這樣之後。**
+**After this.**
 
-- 合併閘門(沒有顯示卡)現在測得到顯示卡用的這幾行算術的文字,因為它們就是處理器核心在跑的那幾行。它測不到「顯示卡的編譯器把這段文字編成什麼」:那一半仍然靠開模型前在卡上的比對,以及 PC 上手動跑的測試。
-- 嵌入的做法用的是 PyTorch 底線開頭的介面,只在 PC 上那一版試過。
-- 顯示卡「分開的步驟」那一份(用 PyTorch 的運算寫的)刻意沒有動:它是併起來的核心開模型前比對的對象,要保持獨立。規格也是獨立的另一份。
+- The merge gate (no graphics card) can now test the text of these few lines of arithmetic used by the graphics card, because they are the very lines the processor core runs. It cannot test "what the graphics card's compiler compiles this text into": that half still relies on the check on the card before opening a model, and on tests run by hand on the PC.
+- The embedding uses a PyTorch interface whose name starts with an underscore, and has been tried only on the version on the PC.
+- The graphics card's "separate steps" copy (written with PyTorch operations) was deliberately left alone: it is what the fused core is checked against before opening a model, and must stay independent. The spec is another independent copy too.
 
-**接著收的:每一列只算一次的規則**(同一天稍後;只動處理器核心)
+**Brought in next: the once-per-row rules** (later the same day; only the processor core was touched)
 
-- 正規化:整列要先縮幾位才放得進 14 位元、平方和要挪幾位才用到 22 位元、以及 2^22 除以它的根(12 位元)。
-- 注意力:總和超過 12 位元幾位、2^23 除以縮過的總和、以及每個鍵佔多少。
-- 窄化:一段值的刻度(讓最大的值落在 127 以內的最小整數;每一段算一次)。
-- 這幾條每一列(或每個頭、每一段)只算一次,所以改成呼叫共用的函式不影響速度,沒有量時間;處理器核心的測試與 0.5B、1.5B 在 mini 上的雜湊不變,MacBook 上的測試與對照雜湊也不變。x86 這一半當時沒有在 PC 上跑(只在 mini 上用 PC 同一個編譯器、以 Windows 為目標編過);後來在 PC 上跑了,見下一點之後。
-- **顯示卡隨後也換了**(同一天,PC 的卡空出來之後):`squared`、`normed`、`step`、`weighed` 四個核心改叫這幾條,顯示卡現在嵌入整個共用檔。中間那段時間顯示卡只嵌入檔案的前一段、十二個核心的文字與前一筆逐字相同(用程式比對過),所以處理器那一筆可以先合併而不必碰卡。
-- 顯示卡換了之後在 PC 上:核心編得過、開模型前的比對通過;0.5B、1.5B、14B 的雜湊不變,1.5B 長短不一的八篇不變,併批時每個工作寫出的字仍與單獨寫的相同;792 個測試過。速度不變(0.5B 6.9 毫秒一個字、讀 300 字 38–40;1.5B 13.5 與 90–94;併批 16 個工作 553 字/秒)。
-- PC 的處理器也在這一次第一次實際跑了上一筆的 C 修改:雜湊不變,0.5B 14.8–14.9 毫秒一個字、1.5B 41.8–41.9(與改前相同)。
+- Normalization: how many bits a whole row must first be shrunk by to fit in 14 bits, how many bits the sum of squares must be moved to use 22 bits, and 2^22 divided by its root (12 bits).
+- Attention: how many bits the total exceeds 12 bits by, 2^23 divided by the shrunk total, and how much each key takes.
+- Narrowing: the scale of a run of values (the smallest whole number that brings the largest value within 127; computed once per run).
+- These are computed only once per row (or per head, or per run), so changing them to call the shared functions does not affect speed, and no times were measured; the processor core's tests and the 0.5B and 1.5B hashes on the mini did not change, and neither did the tests and comparison hashes on the MacBook. The x86 half was not run on the PC at the time (only compiled on the mini with the same compiler as the PC, targeting Windows); it was later run on the PC, see after the next point.
+- **The graphics card was then switched too** (the same day, after the PC's card was free): the four cores `squared`, `normed`, `step` and `weighed` now call these rules, and the graphics card now embeds the whole shared file. In between, the graphics card embedded only the first part of the file, and the text of its twelve cores was word for word the same as in the previous change (compared by a program), so the processor change could be merged first without touching the card.
+- After the graphics card was switched, on the PC: the core compiled and the pre-open check passed; the 0.5B, 1.5B and 14B hashes did not change, 1.5B's eight texts of varying length did not change, and when batched the tokens each job writes are still the same as when written alone; 792 tests passed. Speed unchanged (0.5B 6.9 milliseconds per token, reading 300 tokens 38–40; 1.5B 13.5 and 90–94; batching 16 jobs 553 tokens/second).
+- The PC's processor also actually ran the previous change's C for the first time this time: hashes unchanged, 0.5B 14.8–14.9 milliseconds per token, 1.5B 41.8–41.9 (the same as before the change).
 
-**之後做掉的**(2026-11-30,PC 的顯示卡):顯示卡的 `narrow` 核心原本自己又算了一次刻度,改成用共用的那一條(`step_of`)。0.5B 與 1.5B 在顯示卡上的雜湊不變;新舊兩版在同樣條件下輪流跑,速度沒有差別(0.5B 一個字 6.91–6.94 對 6.93–6.94 毫秒,1.5B 13.59–13.65 對 13.58–13.61;當時顯示卡有桌面程式佔著兩成多);PC 上兩個測試檔 792 個通過。現在每一個算「一列或一段的刻度」的核心都用共用的文字,測試不再有具名的例外。
+**Done later** (2026-11-30, the PC's graphics card): the graphics card's `narrow` core used to compute the scale again by itself; it now uses the shared rule (`step_of`). The 0.5B and 1.5B hashes on the graphics card did not change; the old and new versions were run in turn under the same conditions and speed did not differ (0.5B one token 6.91–6.94 vs 6.93–6.94 milliseconds, 1.5B 13.59–13.65 vs 13.58–13.61; at the time a desktop program was taking over a fifth of the graphics card); on the PC, 792 tests in two test files passed. Now every core that computes "the scale of a row or a run" uses the shared text, and the test no longer has named exceptions.
 
-**還沒做的。**
+**Not done yet.**
 
-| 項目 | 現在的狀況 | 需要什麼 |
+| Item | Where it stands now | What it needs |
 |---|---|---|
-| 窄化裡每個值的除法 | C 用浮點倒數再修正(x86 上全靠它快),顯示卡用整數除法,兩邊是同一條規則的兩種寫法 | 要選一種;會動到處理器的速度,要在 PC 與 MacBook 量 |
-| 處理器裡用向量指令寫的幾段:正規化每個數字的三步、每次 16 列的結尾、啟動函數的截斷 | 同一條規則為了速度的另一種寫法 | 改成共用的純量會慢多少,要在 MacBook 量 |
-| 矩陣單元那一種的結尾(加偏移、移位) | 同上,寫在乘積的做法裡 | 只有 mini 編得出這條路,要等 mini 空了量 |
+| The per-value division in narrowing | C uses a floating point reciprocal and then corrects it (on x86 its speed depends on that), the graphics card uses whole-number division; the two are two ways of writing the same rule | Pick one; it affects the processor's speed and must be measured on the PC and the MacBook |
+| The parts of the processor written with vector instructions: the three steps of normalization per number, the end of 16 rows at a time, the cut in the activation function | Another way of writing the same rule, for speed | How much slower the shared scalar version would be must be measured on the MacBook |
+| The end of the matrix unit method (adding the offset, shifting) | Same as above, written inside the product method | Only the mini can compile this path; measure it when the mini is free |
 
-所以「一種裝置只提供精確的和」這條契約,處理器核心裡還有幾處沒有完全符合(上表後兩列):它們用向量指令做了加偏移、移位或截斷。它們都有對規格逐位元的測試。
+So the contract "a device provides only the exact sum" is still not fully met in a few places in the processor core (the last two rows of the table): they add the offset, shift or cut with vector instructions. They all have bit-by-bit tests against the spec.
 
-## 量到的
+## Measured
 
-**一個字的時間花在哪**(1.5B,28 層)
+**Where the time for one token goes** (1.5B, 28 layers)
 
-| 裝置 | 寫一個字 | 其中乘積 | 讀 300 字 | 其中乘積 |
+| Device | Writing one token | Of which products | Reading 300 tokens | Of which products |
 |---|---|---|---|---|
-| mini 處理器(8 個執行緒,負載 2–4) | 7.7 毫秒 | 90% | 223 毫秒 | 76%(注意力 13%、其餘 11%) |
-| PC 顯示卡 | 13.5 毫秒 | 約 25%(用單獨量的乘積時間乘層數算的,不是分項計時) | 90 毫秒 | 沒有分項 |
-| PC 處理器(8 與 16 個執行緒) | 45–46 毫秒 | 沒有分項 | 568 毫秒 | 沒有分項 |
+| mini processor (8 threads, load 2–4) | 7.7 milliseconds | 90% | 223 milliseconds | 76% (attention 13%, the rest 11%) |
+| PC graphics card | 13.5 milliseconds | about 25% (computed from the separately measured product time times the number of layers, not timed per part) | 90 milliseconds | not broken down |
+| PC processor (8 and 16 threads) | 45–46 milliseconds | not broken down | 568 milliseconds | not broken down |
 
-處理器上小步驟只佔一成左右,所以它們寫得樸素一點、共用一份,代價很小。顯示卡正好相反:大約四分之三的時間花在啟動很多小步驟上(0.5B 在 11-28 數過,併起來之後每個位置仍約 2,650 個;1.5B 沒有另外數)。PC 上同樣的浮點乘積,小步驟分開做 35.8 毫秒一個字,併起來 24.5;0.5B 是 16.9 與 9.2。顯示卡上小步驟怎麼併,比乘積多快更要緊。
+On the processor the small steps take only about a tenth, so writing them a little plainer and sharing one copy costs very little. The graphics card is the opposite: about three quarters of the time goes into launching many small steps (counted for 0.5B on 11-28: even after fusing, about 2,650 per position; 1.5B was not counted separately). On the PC, with the same floating point products, the small steps done separately take 35.8 milliseconds per token and fused 24.5; for 0.5B, 16.9 and 9.2. On the graphics card, how the small steps are fused matters more than how fast the products are.
 
-## Mac 的顯示晶片:驗了什麼(2026-11-30)
+## The Mac's graphics chip: what was checked (2026-11-30)
 
-在一台 Mac mini 上跑過:
+Run on a Mac mini:
 
-- **現有的顯示卡核心不改一行就算對了。** `Card("mps")`(PyTorch 在 Metal 上,一步一步算)跑 0.5B:分數、寫出的字、它們的分數、記住的狀態,四個雜湊與其他裝置相同。
+- **The existing graphics card core computes correctly without changing a line.** `Card("mps")` (PyTorch on Metal, computing step by step) ran 0.5B: the four hashes of the scores, the tokens written, their scores and the state kept are the same as on the other devices.
 
-## 處理器核心:幾個工作共用一趟(2026-11-30)
+## Processor core: several jobs share one pass (2026-11-30)
 
-顯示卡核心本來就能讓同時在寫的幾個工作共用一趟,處理器核心每個工作各算各的。現在處理器核心也做得到(`forward.c` 的 `step_together`,Python 這邊是 `Whole.together`;引擎與前台不用改,`--seats N --share-passes` 本來就會問核心「一趟放得下幾個」)。
+The graphics card core could already let several jobs being written at the same time share one pass, while the processor core computed each job on its own. Now the processor core can do it too (`step_together` in `forward.c`, `Whole.together` on the Python side; the engine and the front need no change, since `--seats N --share-passes` already asks the core "how many fit in one pass").
 
-- **怎麼做的**:一趟裡原本是「同一個工作的連續幾個位置」。改成每個位置可以屬於不同的工作:乘積(一趟九成的時間)本來就不分是誰的,照舊一起算;只有兩個步驟要知道是誰的,寫下這個位置的鍵與值、回頭看前文,它們改成各看各的記憶、各用各的位置。一趟最多 16 個工作,各工作的記憶可以不一樣大。
-- **每個工作拿到的與單獨算的逐位元相同**:寫出的字、每一個分數、記住的鍵與值。測試在三種模型格式、這台機器有的每一種乘積做法、一條與多條執行緒下各跑 30 輪,每輪換一批工作共用,2 個到 16 個每一種個數都跑過兩次。任一個工作沒位子了、字不是字、同一個工作出現兩次、超過 16 個,整趟不算,誰的記憶都沒動。同一組測試在 PC 的 x86 處理器上也過了(那裡 2 個位置起就走「16 列對 4 個位置」;加了下面的第二種做法之後又跑了一次,連同那個做法自己的測試)。把這段程式故意改壞六種,測試每一種都過不了(其中「不檢查位子」那種寫出界,整個測試行程當掉)。
-- **C 的入口是平的**(模型、幾個工作的記憶、各一個字),不用 Python 的裝置(手機)之後可以直接叫;Swift 那邊還沒接。
+- **How it was done**: a pass used to be "several consecutive positions of the same job". Now each position may belong to a different job: the products (nine tenths of a pass's time) never cared whose they were and are still computed together; only two steps need to know whose a position is, writing this position's keys and values and looking back at the earlier text, and they now each look at their own memory and use their own positions. A pass holds at most 16 jobs, and each job's memory may be a different size.
+- **What each job gets is bit-identical to computing it alone**: the tokens written, every score, the keys and values kept. The tests run 30 rounds each under three model formats, every product method this machine has, and one and several threads, changing the batch of jobs sharing each round, and every count from 2 to 16 was run twice. If any job has no room left, a token is not a token, the same job appears twice, or there are more than 16, the whole pass does not count and nobody's memory is touched. The same set of tests also passed on the PC's x86 processor (there, from 2 positions it goes "16 rows against 4 positions"; after the second method below was added it was run again, together with that method's own tests). The code was deliberately broken in six ways, and the tests failed for each one (in the "does not check room" one it wrote out of bounds and the whole test process crashed).
+- **The C entry point is flat** (model, the memories of several jobs, one token each), so devices that do not use Python (phones) can call it directly later; the Swift side is not connected yet.
 
-**量到的**(1.5B,這台 Mac mini,執行緒 6 與 8;當時另一個訓練佔著 8 顆核心,負載 30 到 48,數字偏慢,拿來比做法)
+**Measured** (1.5B, this Mac mini, 6 and 8 threads; at the time another training run was taking 8 cores, load 30 to 48, so the numbers are on the slow side and are for comparing methods)
 
-只看核心,每個工作都先讀過一千個字(`processor_jobs_together.py`(未公開的實驗腳本)):
+The core alone, each job having read a thousand tokens first (`processor_jobs_together.py` (an unpublished experiment script)):
 
-| 幾個工作 | 共用一趟 | 合計每秒幾個字 | 各算各的,合計每秒 |
+| Jobs | Sharing one pass | Total tokens per second | Each on its own, total per second |
 |---|---|---|---|
-| 1 | 13.0 毫秒 | 77 | 77 |
-| 2 | 16.3 毫秒 | 123 | 80 |
-| 4 | 16.9 毫秒 | 237 | 78 |
-| 8 | 19.8 毫秒 | 404 | 79 |
-| 12 | 26.2 毫秒 | 457 | 73 |
-| 16 | 29.0 毫秒 | 551 | 74 |
+| 1 | 13.0 milliseconds | 77 | 77 |
+| 2 | 16.3 milliseconds | 123 | 80 |
+| 4 | 16.9 milliseconds | 237 | 78 |
+| 8 | 19.8 milliseconds | 404 | 79 |
+| 12 | 26.2 milliseconds | 457 | 73 |
+| 16 | 29.0 milliseconds | 551 | 74 |
 
-經前台(一台處理器裝置當主線,短問題,每題最多 120 個字,不間斷地問 75 秒;一次問 1 個那一列是 60 秒):
+Through the front (one processor device as the main line, short questions, at most 120 tokens per question, asking without pause for 75 seconds; the one-at-a-time row is 60 seconds):
 
-| 做法 | 合計每秒幾個字 | 每個回答自己的速度(中位數) |
+| Method | Total tokens per second | Each answer's own speed (median) |
 |---|---|---|
-| 一次問 1 個 | 88 | 89 |
-| 同時 8 個,`--seats 8`,各算各的 | 92 | 11.5 |
-| 同時 8 個,`--seats 8 --share-passes` | 317 | 40 |
-| 同時 16 個,`--seats 16 --share-passes` | 514 | 32.5 |
-| 同時 8 個,共用,加上下面「位置較少時的第二種做法」之後 | 353 | 44 |
-| 同時 6 個,`--seats 6 --share-passes`,同上 | 340 | 57 |
+| One question at a time | 88 | 89 |
+| 8 at once, `--seats 8`, each on its own | 92 | 11.5 |
+| 8 at once, `--seats 8 --share-passes` | 317 | 40 |
+| 16 at once, `--seats 16 --share-passes` | 514 | 32.5 |
+| 8 at once, shared, after adding the "second method for fewer positions" below | 353 | 44 |
+| 6 at once, `--seats 6 --share-passes`, same as above | 340 | 57 |
 
-每一種做法下 16 個問題的回答文字都相同,沒有失敗的請求。前四列是加第二種做法之前量的。
+Under every method the answer text of the 16 questions was the same, and no request failed. The first four rows were measured before the second method was added.
 
-**3、5、6、7 個工作原本比 4 個和 8 個慢,原因與改法**:這台機器「位置多」的乘積走矩陣運算單元,門檻是 8 個位置;不到 8 個走「位置少」的做法,那個做法一次算四個位置(或兩個),零頭要另外算。所以 7 個工作一趟要 32 毫秒,8 個只要 20 毫秒,多一個工作反而快。同一次量測裡把門檻降到 2,三種做法各跑一趟(毫秒):
+**Why 3, 5, 6 and 7 jobs used to be slower than 4 and 8, and the fix**: on this machine the products for "many positions" go to the matrix unit, with a threshold of 8 positions; below 8 they take the "few positions" method, which computes four positions (or two) at a time, and the remainder has to be computed separately. So a pass of 7 jobs takes 32 milliseconds and 8 takes only 20: one more job is actually faster. In the same measurement, with the threshold lowered to 2, each of the three methods ran one pass (milliseconds):
 
-| 幾個工作 | 位置少的做法 | 矩陣運算單元 | 16 列對 4 個位置 |
+| Jobs | Few-positions method | Matrix unit | 16 rows against 4 positions |
 |---|---|---|---|
 | 2 | 16.4 | 16.4 | 13.6 |
 | 3 | 21.0 | 17.9 | 14.1 |
@@ -188,11 +190,11 @@
 | 8 | 23.8 | 20.2 | 17.9 |
 | 16 | 47.7 | 30.0 | 31.8 |
 
-改法(當天做了):一個模型除了「位置多時走哪一種」之外,可以再帶一種「位置比那少時走哪一種」(`forward.below_of` 自己找:門檻比較低、適合這個模型、而且吃同一份排好的權重,所以不多佔記憶體)。在這台機器上就是 2 到 7 個位置走「16 列對 4 個位置」,8 個以上照舊走矩陣運算單元。寫成一個檔的模型(給沒有 Python 的裝置)也帶這個設定,檔案格式因此升到第 3 版:先前寫的檔要重寫。改完再量(負載 35 到 37):
+The fix (done the same day): besides "which method for many positions", a model can also carry "which method for fewer positions than that" (`forward.below_of` finds it itself: a lower threshold, suited to this model, and using the same laid-out weights, so it takes no extra memory). On this machine, that means 2 to 7 positions go "16 rows against 4 positions" and 8 and up still go to the matrix unit. A model written as one file (for devices without Python) carries this setting too, so the file format went up to version 3: files written earlier must be rewritten. Measured again after the change (load 35 to 37):
 
-| 幾個工作 | 改之前 | 改之後 | 合計每秒幾個字 |
+| Jobs | Before | After | Total tokens per second |
 |---|---|---|---|
-| 2 | 16.3 毫秒 | 13.5 毫秒 | 148 |
+| 2 | 16.3 milliseconds | 13.5 milliseconds | 148 |
 | 3 | 21.7 | 14.1 | 214 |
 | 4 | 16.9 | 15.2 | 264 |
 | 5 | 21.6 | 17.2 | 290 |
@@ -201,27 +203,27 @@
 | 8 | 19.8 | 19.8 | 405 |
 | 16 | 29.0 | 29.9 | 535 |
 
-- 這是在機器很忙時量的。3、5、6、7 個的結論不靠安靜:同一個負載下改前改後差三成到快一半,而 1、8、16 個(沒有改到的)兩次量到的一樣。(安靜後量了,見「處理器核心:回頭看按頭分,矩陣運算單元的門檻與收尾」:2 個與 4 個成立,8 這個門檻改成 9。)當時要等機器安靜再量的是:2 個與 4 個(只差一成到一成七)、以及 8 這個門檻該不該動(上表 8 個工作時「16 列對 4 個位置」17.9、矩陣運算單元 20.2,忙的時候兩者受影響的程度不同,安靜時不一定如此)。
-- 這個設定不只管共用一趟:這台機器上每個模型、每一次 2 到 7 個位置的呼叫都改走它,例如核對小模型猜的幾個字。量過的只有 1.5B 與 0.5B 的共用一趟(0.5B:8 個工作一趟 8.8 毫秒、合計每秒 910 個字,16 個 1196,各算各的約 185);14B 上 2 到 7 個位置的呼叫沒有量。
-- 其他機器(MacBook、PC 的處理器)的設定本來就從 2 個位置起走「16 列對 4 個位置」,照理沒有這個零頭;這是從設定推的,沒有在那些機器上量。手機的裝置程式還沒有接共用一趟。
+- This was measured while the machine was very busy. The conclusion for 3, 5, 6 and 7 does not depend on quiet: under the same load, before and after differ by 30% to nearly half, while 1, 8 and 16 (not affected by the change) measured the same both times. (Measured after it was quiet, see "Processor core: looking back split by head, the matrix unit's threshold and end": 2 and 4 hold, and the threshold of 8 was changed to 9.) What had to wait for a quiet machine at the time: 2 and 4 (only 10% to 17% apart), and whether the threshold of 8 should move (at 8 jobs in the table above, "16 rows against 4 positions" 17.9 and the matrix unit 20.2; when busy the two are affected to different degrees, which may not hold when quiet).
+- This setting does not only govern sharing a pass: on this machine every model and every call of 2 to 7 positions now goes this way, for example checking the few tokens a small model guessed. Only 1.5B and 0.5B sharing one pass were measured (0.5B: 8 jobs one pass 8.8 milliseconds, 910 tokens per second total, 16 jobs 1196, each on its own about 185); calls of 2 to 7 positions on 14B were not measured.
+- The settings on other machines (the MacBook's and the PC's processors) already go "16 rows against 4 positions" from 2 positions, so in principle they have no such remainder; this is inferred from the settings, not measured on those machines. The phone's device program has not connected sharing a pass yet.
 
-**沒有量、沒有跑的**:別台機器上共用一趟快多少(只在這台的矩陣運算單元上量過);0.5B 與 14B;一趟 16 個以上。
+**Not measured, not run**: how much faster sharing a pass is on other machines (measured only on this machine's matrix unit); 0.5B and 14B; more than 16 in one pass.
 
-## 處理器核心:回頭看按頭分,矩陣運算單元的門檻與收尾(2026-11-30)
+## Processor core: looking back split by head, the matrix unit's threshold and end (2026-11-30)
 
-量的條件:Mac mini(M4 Pro),另一個專案的訓練結束後,負載 5 到 10,不是完全閒置;新舊兩版用 `pass_times.py`(未公開的實驗腳本)交替跑。
+Measurement conditions: Mac mini (M4 Pro), after another project's training finished, load 5 to 10, not fully idle; old and new versions run alternately with `pass_times.py` (an unpublished experiment script).
 
-**這一輪改了什麼**(數字相同,新舊兩版交替跑)
+**What this round changed** (same numbers; old and new versions run alternately)
 
-| 改動 | 效果 |
+| Change | Effect |
 |---|---|
-| 位置數不超過執行緒數的一半時,回頭看按「頭」分給執行緒(原本按位置,所以一個字只用一條) | 一個字:1.5B 前面 1000 字 13.5 → 9.8 毫秒,150 字 9.2 → 8.5;0.5B 1000 字 5.8 → 4.1。2 個工作 0.78 到 0.96 倍,4 個 0.90 到 1.00 倍。5 個以上照舊按位置分(按頭分會慢 2% 到 8%:後面的縮窄落到單執行緒) |
-| 矩陣運算單元從 9 個位置起才接手(原本 8) | 8 個工作:1.5B 16.1 → 12.9 毫秒,0.5B 7.0 → 5.9 |
-| 矩陣運算單元每段的收尾移到單元外面做 | 16 個工作 1.5B 23.1 → 20.9(0.90 倍)、一次讀 300 個字 0.97 倍;0.5B 沒有受惠,六次讀數有五次慢 1% 到 5% |
+| When the number of positions is at most half the number of threads, looking back is split among threads by "head" (it used to be by position, so one token used only one thread) | One token: 1.5B with 1000 tokens before it 13.5 → 9.8 milliseconds, 150 tokens 9.2 → 8.5; 0.5B 1000 tokens 5.8 → 4.1. 2 jobs 0.78 to 0.96 times, 4 jobs 0.90 to 1.00 times. 5 and up are still split by position (splitting by head would be 2% to 8% slower: the narrowing after it falls to a single thread) |
+| The matrix unit takes over only from 9 positions (it used to be 8) | 8 jobs: 1.5B 16.1 → 12.9 milliseconds, 0.5B 7.0 → 5.9 |
+| The end of each run on the matrix unit is moved outside the unit | 16 jobs 1.5B 23.1 → 20.9 (0.90 times), reading 300 tokens at once 0.97 times; 0.5B did not benefit, five of six readings were 1% to 5% slower |
 
-門檻是安靜時量的(兩個模型,每種個數兩三次):
+The threshold was measured when quiet (two models, two or three times per count):
 
-| 幾個工作 | 位置少的做法 | 16 列對 4 個位置 | 矩陣運算單元 |
+| Jobs | Few-positions method | 16 rows against 4 positions | Matrix unit |
 |---|---|---|---|
 | 2 | 11.9 | **9.7** | 12.9 |
 | 4 | 12.4 | **11.3** | 15.1 |
@@ -231,1424 +233,1424 @@
 | 13 | | 22.5 | **19.3** |
 | 16 | 38.4 | 23.0 | **21.0** |
 
-(1.5B,毫秒一趟。)「16 列對 4 個位置」每 4 個位置讀一遍權重,所以 9 個與 13 個各跳一階;矩陣運算單元 16 個以內只讀一遍,但方塊空著也是一樣的時間。先前在機器很忙時選的「2 到 7 個走 16 列對 4 個位置」安靜時成立;8 這個門檻改成 9。
+(1.5B, milliseconds per pass.) "16 rows against 4 positions" reads the weights once per 4 positions, so 9 and 13 each jump a step; the matrix unit reads them only once up to 16, but empty blocks take the same time. The earlier choice made while the machine was very busy, "2 to 7 go 16 rows against 4 positions", holds when quiet; the threshold of 8 was changed to 9.
 
-這一輪的加速只在這台 Mac mini 上量過;PC 的 x86 處理器只確認數字相同(處理器的測試 158 個通過),MacBook 沒有跑。
+This round's speedup was measured only on this Mac mini; on the PC's x86 processor only the numbers were confirmed the same (158 processor tests passed), and the MacBook was not run.
 
-匯出的整數模型最多 2048 個位置(位置表只匯出這麼多),更長的上下文目前跑不到;這是匯出的設定,不是模型的限制。前端的 `--context`(預設 2048)要跟它一致:入口照這個數字,把一個請求的提示詞跟回答加起來算,提示詞就已經塞滿的直接拒絕,回答寫不下的在上文用完的地方截斷。
+An exported whole-number model has at most 2048 positions (the position table is exported only that far), so longer contexts cannot be run for now; this is an export setting, not a limit of the model. The front's `--context` (default 2048) must match it: the entry point uses this number, counting a request's prompt and answer together, rejects a prompt that already fills it, and cuts an answer that does not fit where the context runs out.
 
-## 顯示卡的單一個字:一個位置的乘積改用手寫的核心(2026-11-30)
+## Graphics card single token: one-position products use a hand-written kernel (2026-11-30)
 
-顯示卡上 1.5B 一個字原本 13.4 毫秒(PC 的 RTX 4070 Ti,12 GB;常駐程式暫停著)。
+On the graphics card, one 1.5B token used to take 13.4 milliseconds (the PC's RTX 4070 Ti, 12 GB; the resident program paused).
 
-**一個位置的乘積改用手寫的核心**(同一天)
+**One-position products use a hand-written kernel** (the same day)
 
-- 做法比原本設想的簡單:不用換排法。一起工作的 32 條執行緒合算**同一列**,每一步讀那一列連在一起的 128 個位元組,最後把 32 個部分和加起來,由其中一條做收尾(加偏移、移位、夾範圍;用的是每個核心共用的那份進位規則)。探針量到這樣讀是每秒 466 GB,等於上限,卡上不必多放一份權重。
-- 它一步取代原本的四步(每 16 個位元組的和、加總、乘回每段的比例、收尾)。程式在 `engines/whole/card_own.py`;手寫的核心可以錄進一趟裡播放。這版 PyTorch 編不出來的環境(或沒有編譯工具)會自動走原本的路,並說一聲。
-- 開模型時卡自己的比對(新的一步對原本分開的幾步,在邊界值上)通過;0.5B 與 1.5B 的雜湊全部與記錄相同。
+- The method is simpler than first planned: the layout does not need to change. The 32 threads working together compute **the same row**, each step reading 128 contiguous bytes of that row, and at the end the 32 partial sums are added up and one of them does the end (adding the offset, shifting, clamping; using the rounding rules shared by every core). A probe measured this kind of read at 466 GB per second, which is the limit, so no second copy of the weights is needed on the card.
+- In one step it replaces the original four (the sum per 16 bytes, adding up, scaling back by each run's ratio, the end). The code is in `engines/whole/card_own.py`; the hand-written kernel can be recorded into a pass and replayed. Where this version of PyTorch cannot compile it (or there are no compiler tools), it automatically takes the original path and says so.
+- The card's own check when opening a model (the new step against the original separate steps, on boundary values) passes; the 0.5B and 1.5B hashes all match the records.
 
-| | 之前 | 現在 |
+| | Before | Now |
 |---|---|---|
-| 1.5B 一個字 | 13.32 毫秒 | 10.37 毫秒(0.78 倍) |
-| 0.5B 一個字 | 6.85 毫秒 | 5.51 毫秒(0.81 倍) |
-| 1.5B 其中各層 | 11.5 | 9.2 |
-| 1.5B 其中對字表算分數 | 1.49 | 0.73 |
-| 一個字在卡上的步驟數(1.5B) | 3758 | 2970 |
+| 1.5B one token | 13.32 milliseconds | 10.37 milliseconds (0.78 times) |
+| 0.5B one token | 6.85 milliseconds | 5.51 milliseconds (0.81 times) |
+| 1.5B of which layers | 11.5 | 9.2 |
+| 1.5B of which scoring against the vocabulary | 1.49 | 0.73 |
+| Steps on the card for one token (1.5B) | 3758 | 2970 |
 
-(前兩列是同一個行程裡有這個核心與沒有的兩個模型交替跑、各取 30 次裡最快的,選出的字相同;後三列是同一支腳本前後兩次跑的。)
+(The first two rows are two models, with and without this kernel, run alternately in the same process, each taking the fastest of 30, choosing the same tokens; the last three rows are two runs of the same script, before and after.)
 
-- 故意把核心改壞三種(少加偏移、32 個部分和只加一半、忘了乘回每段的比例),卡在開模型時自己的比對三種都擋下,模型不會被開起來。
-- PC 上整數引擎的完整測試 980 個通過,有這個核心與沒有的兩條路都跑;另有一個測試確認卡上預設真的用到它(編不出來時會警告,不會悄悄走慢的路)。
+- The kernel was deliberately broken in three ways (missing the offset, adding only half of the 32 partial sums, forgetting to scale back by each run's ratio), and the card's own check when opening a model caught all three; the model is not opened.
+- On the PC the whole-number engine's full test suite of 980 tests passed, running both the path with this kernel and the one without; another test confirms the card really uses it by default (when it cannot be compiled it warns, and does not quietly take the slow path).
 
-**要換的不只是寫法**
+**What has to change is not only the way it is written**
 
-- 現在卡的核心是 PyTorch 的運算加上幾段嵌進去的小核心;要做到上面的數字,得用手寫的 CUDA 核心(這版 PyTorch 可以直接編:`torch.cuda._compile_kernel`,是底線開頭的私有介面)。
-- 原本以為權重要換一種排法(卡上得放兩份);實際做的時候找到不用換的讀法,見上。
-- 那台沒有裝整套 CUDA,編譯時要給一個環境變數 `CUDA_HOME`(指到任何資料夾都行,核心沒有用到標頭檔)。
-- 只在這一張卡上量過。
+- The card's core is now PyTorch operations plus a few embedded small kernels; to reach the numbers above takes hand-written CUDA kernels (this version of PyTorch can compile them directly: `torch.cuda._compile_kernel`, a private interface whose name starts with an underscore).
+- It was first thought that the weights needed a different layout (the card would have to hold two copies); while doing it, a way of reading that needs no change was found, see above.
+- That machine does not have the full CUDA installed, so compiling needs an environment variable `CUDA_HOME` (pointing to any folder works; the kernel uses no header files).
+- Measured only on this one card.
 
-## 權重只排一份(2026-11-30)
+## Weights laid out only once (2026-11-30)
 
-處理器的核心原本把每個權重存兩份:一份照原樣(一列接一列),只算一個位置時讀;一份排成「每 4 欄、16 列並排」,兩個以上位置時讀。現在只留並排的那一份,一個位置也讀它。
+The processor core used to keep every weight twice: one copy as is (row after row), read when computing only one position; one laid out as "every 4 columns, 16 rows side by side", read for two positions or more. Now only the side-by-side copy is kept, and one position reads it too.
 
-| | 之前 | 現在 |
+| | Before | Now |
 |---|---|---|
-| 0.5B 在處理器上佔的記憶體 | 1.05 GiB | 0.59 GiB |
+| 0.5B memory on the processor | 1.05 GiB | 0.59 GiB |
 | 1.5B | 3.10 GiB | 1.66 GiB |
 | 14B | 26.80 GiB | 13.77 GiB |
-| 給手機的模型檔,0.5B | 1.05 GiB | 0.59 GiB |
-| 給手機的模型檔,1.5B | 3.10 GiB | 1.66 GiB |
+| Model file for phones, 0.5B | 1.05 GiB | 0.59 GiB |
+| Model file for phones, 1.5B | 3.10 GiB | 1.66 GiB |
 
-(0.5B、1.5B、14B 都是引擎實際載入時報的;模型檔是實際排出來量的。)
+(0.5B, 1.5B and 14B are what the engine reports when it actually loads them; the model files were actually laid out and measured.)
 
-**算出來的數字沒有變。** 用合併的那一版,在 Mac mini 與 PC 的 x86 處理器上各跑一次 0.5B 與 1.5B 的對照(讀 300 個字後的分數、接著寫 48 個字與它們的分數、匯出的記憶、100 個位置的分數),每一個雜湊都與先前記下的對照表相同。這也涵蓋了今天稍早對核心的幾項改動,它們先前只用小的測試模型對過。引擎實際載入時報的大小:0.5B 607 MiB、1.5B 1703 MiB,兩台相同。
+**The computed numbers did not change.** With the merged version, the 0.5B and 1.5B comparison was run once each on the Mac mini and on the PC's x86 processor (the scores after reading 300 tokens, then writing 48 tokens and their scores, the exported memory, the scores of 100 positions), and every hash matched the previously recorded comparison table. This also covers several changes made to the core earlier today, which had previously been checked only with small test models. The sizes the engine reports when actually loading: 0.5B 607 MiB, 1.5B 1703 MiB, the same on both machines.
 
-**14B 實際載入驗過**(Mac mini 的處理器,合併後的版本,執行緒 6 與 8,當時負載 8 到 15):
+**14B was checked with a real load** (the Mac mini's processor, the merged version, 6 and 8 threads, load 8 to 15 at the time):
 
-| | 2026-11-29 記的 | 現在 |
+| | Recorded 2026-11-29 | Now |
 |---|---|---|
-| 讀 300 個字後的分數、接著寫 12 個字的分數(雜湊) | `7c61b59e6668` / `ace42b415120` | 相同 |
-| 引擎佔的記憶體 | 26.81 GiB | 13.77 GiB |
-| 整個行程最多佔到 | 沒記(當時系統把它壓掉一部分,留在記憶體裡的在 8 到 23 GiB 之間跳) | 16.3 GiB |
-| 載入 | 38 秒 | 26 秒 |
-| 寫一個字,最快 / 中位 / 最慢 | 99 到 101 / 121 到 173 / 858 到 2073 毫秒 | 77 到 81 / 88 到 94 / 153 到 157 毫秒 |
-| 讀 300 個字 | 4.1 到 4.4 秒 | 2.2 到 2.4 秒 |
+| Scores after reading 300 tokens, then the scores of writing 12 tokens (hashes) | `7c61b59e6668` / `ace42b415120` | Same |
+| Memory taken by the engine | 26.81 GiB | 13.77 GiB |
+| The whole process at most | Not recorded (the system squeezed part of it out at the time; what stayed in memory jumped between 8 and 23 GiB) | 16.3 GiB |
+| Loading | 38 seconds | 26 seconds |
+| Writing one token, fastest / median / slowest | 99 to 101 / 121 to 173 / 858 to 2073 milliseconds | 77 to 81 / 88 to 94 / 153 to 157 milliseconds |
+| Reading 300 tokens | 4.1 to 4.4 seconds | 2.2 to 2.4 seconds |
 
-時間那幾列不是同一天、同一個負載下量的,而且中間隔了這兩天對核心的所有改動,不能全算在這一項上;雜湊與記憶體那兩列是這一項的。行程最多佔到的比引擎報的多 2.5 GiB,是載入時一層一層從檔案讀進來再排好的暫時用量,加上 Python 自己。
+The time rows were not measured on the same day or under the same load, and all of these two days' changes to the core came in between, so they cannot all be credited to this item; the hash and memory rows belong to this item. The process at most takes 2.5 GiB more than the engine reports: temporary use while loading, reading layer by layer from the file and laying it out, plus Python itself.
 
-**速度沒有賠,反而略快。** 新舊兩版交替跑(新版 ÷ 舊版的時間):
+**Speed did not suffer; it is slightly faster.** Old and new versions run alternately (new ÷ old time):
 
-| 情況 | Mac mini,1.5B | Mac mini,0.5B | PC 的 x86,1.5B | PC 的 x86,0.5B |
+| Case | Mac mini, 1.5B | Mac mini, 0.5B | PC x86, 1.5B | PC x86, 0.5B |
 |---|---|---|---|---|
-| 一個字,前面 200 個字 | 0.96 | 0.93 | 0.99 | 0.97 |
-| 一個字,前面 1000 個字 | 0.93 | 0.96 | | |
-| 2 個工作 | 0.98 | 0.94 | 0.98 | 1.00 |
-| 3 個工作 | 0.98 | 0.92 | 0.97 | 0.98 |
-| 8 個工作 | 1.02 | 0.97 | 1.00 | 1.00 |
-| 16 個工作 | 1.00 | 0.99 | 0.99 | 1.01 |
-| 一次讀 32 個字 | 1.00 | 0.97 | 1.00 | 0.94 |
+| One token, 200 tokens before it | 0.96 | 0.93 | 0.99 | 0.97 |
+| One token, 1000 tokens before it | 0.93 | 0.96 | | |
+| 2 jobs | 0.98 | 0.94 | 0.98 | 1.00 |
+| 3 jobs | 0.98 | 0.92 | 0.97 | 0.98 |
+| 8 jobs | 1.02 | 0.97 | 1.00 | 1.00 |
+| 16 jobs | 1.00 | 0.99 | 0.99 | 1.01 |
+| Reading 32 tokens at once | 1.00 | 0.97 | 1.00 | 0.94 |
 
-(Mac mini 上 3、8、16 個工作與讀 32 個字那幾列是補上最後一項修正之前量的;一個字與 2 個工作是之後量的。當時負載 14 到 18。)
+(On the Mac mini, the rows for 3, 8 and 16 jobs and for reading 32 tokens were measured before the last fix was added; one token and 2 jobs were measured after. Load 14 to 18 at the time.)
 
-**過程是先量才敢拿掉的,中間量到過變慢。** 讀並排那份的算法原本是給多個位置寫的,直接拿來算一個位置,Mac mini 上慢 3% 到 7%。逐項找出四個原因,都是「一個位置時該怎麼做」原本只寫在舊的那條路上:
+**It was measured before daring to remove it, and it measured slower along the way.** The method that reads the side-by-side copy was originally written for several positions; used directly for one position, it was 3% to 7% slower on the Mac mini. Four causes were found one by one, all of them "what to do for one position" being written only in the old path:
 
-- 它固定一次算 4 個位置,不足就重複最後一個。改成有幾個算幾個(1 到 4 各自一個迴圈),這也讓 2、3、5、6、7 個位置不再多算。
-- 它用的是「多個位置」的執行緒數。改成一個位置用一個位置的數目。
-- 同一組數值要算兩個乘積時(k 與 v、gate 與 up),它分兩次交給執行緒,而且小的那兩個各自被判成不值得交。改成兩個乘積一次交出去。
-- 一個位置時,舊的做法讓每條執行緒各拿一整段連續的列(分成小份時一個字會慢五分之一,這是舊程式裡的註解)。並排的那條路沒有照做;補上之後就從慢 5% 變成快 4% 到 7%。
+- It always computed 4 positions at a time, repeating the last one when short. It now computes as many as there are (one loop each for 1 to 4), which also stops 2, 3, 5, 6 and 7 positions from computing extra.
+- It used the thread count for "several positions". It now uses the count for one position when there is one position.
+- When the same values feed two products (k and v, gate and up), it handed them to the threads in two goes, and the two small ones were each judged not worth handing over. Now the two products are handed over at once.
+- For one position, the old method gave each thread one whole contiguous range of rows (split into small pieces, one token is a fifth slower; this is a comment in the old code). The side-by-side path did not do this; once added, it went from 5% slower to 4% to 7% faster.
 
-PC 的 x86 上從一開始就是並排的比較快(0.93 到 0.96 倍):那台原本一列一列的寫法比較差。
+On the PC's x86, side by side was faster from the start (0.93 to 0.96 times): that machine's original row-by-row code was worse.
 
-**例外與代價**
+**Exceptions and costs**
 
-- 分數跟字表共用同一張表的模型,那張表仍然留原樣的一份(查字要用),不多佔。現在的三個模型分數有自己的表,不是這種。
-- 放不進並排排法的權重(欄數不是 4 的倍數;現在的模型沒有)、以及沒有「一次算幾個 8 位元乘積」那種指令的處理器,照舊只有原樣的一份,不受影響。
-- 模型檔格式升到第 4 版,先前排好的檔要重排(舊檔會被拒絕並說明原因)。
-- 顯示卡的核心本來就只存一份,沒有變。
-- 沒有驗:MacBook;真的手機(手機的裝置程式在 Mac 上編譯跑的測試有過);14B 在 PC 的處理器上(只在 Mac mini 上載入過)。
+- For models whose scores share one table with the vocabulary, that table still keeps its as-is copy (needed for looking up tokens), taking no extra. The three current models have their own table for scores and are not of this kind.
+- Weights that do not fit the side-by-side layout (the number of columns is not a multiple of 4; no current model has these), and processors without an instruction that does "several 8-bit products at once", still have only the as-is copy and are unaffected.
+- The model file format went up to version 4, so files laid out earlier must be laid out again (old files are refused with the reason).
+- The graphics card core already kept only one copy; it did not change.
+- Not checked: the MacBook; a real phone (the phone's device program, compiled and tested on the Mac, passed); 14B on the PC's processor (loaded only on the Mac mini).
 
-## 模型檔直接對映:啟動不用再排一次(2026-11-30)
+## Model files mapped directly: no laying out again at startup (2026-11-30)
 
-處理器的核心原本每次啟動都做同一件事:從模型的整數檔(`.npz`)把每一層讀出來,排成核心要的樣子放進記憶體。排好的樣子其實可以寫成一個檔(手機的裝置本來就是讀這種檔)。現在有 Python 的裝置也可以:模型的 `.npz` 旁邊如果有排好的檔(同名,副檔名 `.img`),核心就把它對映進記憶體直接算,不載入也不重排。
+The processor core used to do the same thing at every startup: read each layer out of the model's whole-number file (`.npz`) and lay it out in memory the way the core wants. The laid-out form can in fact be written as a file (the phone's device already reads such files). Now devices with Python can do it too: if there is a laid-out file next to the model's `.npz` (same name, extension `.img`), the core maps it into memory and computes from it directly, neither loading nor laying out again.
 
-這一項是通用的:做法只用到「把檔案對映進記憶體」與「循序讀檔」,每種作業系統都有;在 Apple 的處理器(macOS)與 x86(Windows)上都驗過,沒有針對哪一台調的數字。
+This item is general: the method uses only "map a file into memory" and "read a file sequentially", which every operating system has; it was checked on Apple's processors (macOS) and on x86 (Windows), with no numbers tuned for any one machine.
 
-**算出來的數字沒有變。** 對映與載入各跑一次同一套對照(讀 300 個字後的分數、接著寫 48 個字與它們的分數、匯出的記憶、100 個位置的分數),雜湊都與先前記下的對照表相同:Mac mini 上 0.5B、1.5B、14B,PC 的 Windows 上 0.5B、1.5B。14B 沒有在 PC 的處理器上跑。PC 上另外跑了模型檔相關的 182 個測試,都過。
+**The computed numbers did not change.** Mapping and loading each ran the same comparison once (the scores after reading 300 tokens, then writing 48 tokens and their scores, the exported memory, the scores of 100 positions), and the hashes all matched the previously recorded comparison table: 0.5B, 1.5B and 14B on the Mac mini, and 0.5B and 1.5B on the PC's Windows. 14B was not run on the PC's processor. On the PC, 182 tests related to model files were also run, and all passed.
 
-**量到的**(同一份程式,只差對映或載入;Mac mini 當時負載 3 到 6,有別的工作在跑;PC 的常駐裝置暫停):
+**Measured** (the same code, differing only in mapping or loading; the Mac mini at load 3 to 6 with other work running; the PC's resident device paused):
 
-| | 載入(原本) | 對映 |
+| | Loading (before) | Mapping |
 |---|---|---|
-| Mac mini,0.5B:裝置把模型放進記憶體 | 0.54 秒 | 0.05 秒 |
-| Mac mini,1.5B | 1.60 秒 | 0.14 秒 |
-| Mac mini,14B,檔案在系統快取裡 | 14.88 秒 | 2.55 秒 |
-| Mac mini,14B,檔案不在快取裡(重開機後的情況) | 沒量 | 3.54 秒 |
-| PC,0.5B | 0.91 秒 | 0.25 秒 |
-| PC,1.5B | 2.62 秒 | 0.61 秒 |
-| 回答「這個模型檔裡是什麼」(`numerics`),14B | 6.71 秒 | 0.00 秒 |
-| 同上,1.5B(Mac mini / PC) | 0.81 / 2.74 秒 | 0.00 秒 |
-| 整個行程最多佔到,14B(Mac mini) | 17.11 GiB | 14.80 GiB |
-| 同上,1.5B(Mac mini / PC) | 2.84 / 2.14 GiB | 2.25 / 1.99 GiB |
-| 同上,0.5B(Mac mini / PC) | 1.38 / 0.89 GiB | 1.10 / 0.89 GiB |
-| 寫一個字(中位),14B / 1.5B / 0.5B,Mac mini | 67 / 7.9 / 3.0 毫秒 | 65 / 7.9 / 3.0 毫秒 |
-| 寫一個字(中位),1.5B / 0.5B,PC | 42 / 15 毫秒 | 43 / 14 毫秒 |
+| Mac mini, 0.5B: the device putting the model into memory | 0.54 seconds | 0.05 seconds |
+| Mac mini, 1.5B | 1.60 seconds | 0.14 seconds |
+| Mac mini, 14B, file in the system cache | 14.88 seconds | 2.55 seconds |
+| Mac mini, 14B, file not in the cache (the case after a restart) | Not measured | 3.54 seconds |
+| PC, 0.5B | 0.91 seconds | 0.25 seconds |
+| PC, 1.5B | 2.62 seconds | 0.61 seconds |
+| Answering "what is in this model file" (`numerics`), 14B | 6.71 seconds | 0.00 seconds |
+| Same, 1.5B (Mac mini / PC) | 0.81 / 2.74 seconds | 0.00 seconds |
+| The whole process at most, 14B (Mac mini) | 17.11 GiB | 14.80 GiB |
+| Same, 1.5B (Mac mini / PC) | 2.84 / 2.14 GiB | 2.25 / 1.99 GiB |
+| Same, 0.5B (Mac mini / PC) | 1.38 / 0.89 GiB | 1.10 / 0.89 GiB |
+| Writing one token (median), 14B / 1.5B / 0.5B, Mac mini | 67 / 7.9 / 3.0 milliseconds | 65 / 7.9 / 3.0 milliseconds |
+| Writing one token (median), 1.5B / 0.5B, PC | 42 / 15 milliseconds | 43 / 14 milliseconds |
 
-- 載入那一欄的檔案都在系統快取裡(沒有量載入的冷啟動;它要讀一樣多的磁碟,再加排版)。PC 上沒有量冷啟動。
-- 排好的檔跟引擎佔的記憶體一樣大(0.5B 0.59 GiB、1.5B 1.66 GiB、14B 13.77 GiB),磁碟要多放這一份。排一次的時間:Mac mini 1.0 / 2.9 / 24 秒,PC 3.0 / 9.1 秒(0.5B / 1.5B)。
-- 寫一個字的時間兩邊一樣(差距在量測的起伏內):對映之後,核心讀的是同樣排法的同樣數字。
+- In the loading column the files were all in the system cache (a cold start for loading was not measured; it has to read as much from disk, plus laying out). No cold start was measured on the PC.
+- The laid-out file is as large as the memory the engine takes (0.5B 0.59 GiB, 1.5B 1.66 GiB, 14B 13.77 GiB), and the disk has to hold this extra copy. Time to lay out once: Mac mini 1.0 / 2.9 / 24 seconds, PC 3.0 / 9.1 seconds (0.5B / 1.5B).
+- The time to write one token is the same both ways (the difference is within measurement noise): after mapping, the core reads the same numbers in the same layout.
 
-**怎麼用。** 排好的檔不會自己出現,要有人明確跑一次(每台機器各自跑;排的時候整個模型要進記憶體一次):
+**How to use it.** The laid-out file does not appear by itself; someone has to run it once explicitly (on each machine separately; while laying out, the whole model must be in memory once):
 
-    python -m fjotur.engines.whole.image <模型>.npz ...
+    python -m fjotur.engines.whole.image <model>.npz ...
 
-沒有 `.img` 的機器行為完全不變。排完會照裝置的方式打開一次;排出來的檔用不上時,指令會說並以失敗結束。裝置正在用舊檔時重排:macOS 上新檔換上去,正在跑的裝置繼續用它手上的舊檔,下次打開才用新的;Windows 不讓人換掉正被對映的檔,指令會失敗並說「先停掉裝置」,舊檔原封不動(兩邊都有測試,Windows 的在 PC 上跑過)。
+Machines without a `.img` behave exactly as before. After laying out, it opens the file once the way the device does; if the file it laid out cannot be used, the command says so and exits with failure. Laying out again while a device is using the old file: on macOS the new file is swapped in, and a running device keeps using the old file it has, using the new one the next time it opens; Windows does not allow a file being mapped to be replaced, so the command fails and says "stop the device first", leaving the old file untouched (both have tests; the Windows one was run on the PC).
 
-**不合用的檔不會被拿來算。** 核心打開模型時會比對,下面任何一種都會說明原因(一個 `UserWarning`),然後照舊從 `.npz` 載入:
+**A file that does not fit is not used for computing.** When the core opens a model it compares, and any of the following gives the reason (a `UserWarning`) and then loads from `.npz` as before:
 
-- 不是排好的模型檔、版本不同、是為別種處理器或別的組建排的(C 那邊拒絕);
-- 比 `.npz` 舊(`.npz` 重寫過);
-- 跟這台機器現在會排出來的不一樣(每種算法從幾個位置開始用、層數與寬度、每一段的縮放、權重排幾份);這是把 `.npz` 打開、不載入任何一層,拿兩邊的記錄逐項比;
-- 沒寫明它是從哪份數字排的。
+- it is not a laid-out model file, the version differs, or it was laid out for another kind of processor or another build (refused on the C side);
+- it is older than the `.npz` (the `.npz` was rewritten);
+- it differs from what this machine would lay out now (from how many positions each method starts, the number of layers and widths, each run's scale, how many copies of the weights are laid out); this is done by opening the `.npz` without loading any layer and comparing the two records item by item;
+- it does not say which numbers it was laid out from.
 
-**擋不住的一種,以及它怎麼被看見。** 從「形狀與縮放都相同、內容不同」的另一份數字排出來的檔,光看檔案分不出來。所以裝置報的 `numerics` 是它實際在算的那個檔自己記的雜湊:旁邊放了別份數字排的檔,它報的就是那一份的雜湊,前台拿裝置互相比對時會看到不一致。另外,如果引擎在那個檔出現之前已經把 `.npz` 整個讀過算出雜湊,之後打開時兩個雜湊不同就不用那個檔。兩種情況都有測試。
+**The one kind it cannot block, and how it is seen.** A file laid out from another set of numbers with "the same shapes and scales but different contents" cannot be told apart by looking at the file alone. So the `numerics` the device reports is the hash recorded in the file it is actually computing from: if a file laid out from other numbers is placed beside it, it reports that one's hash, and the front sees the mismatch when comparing devices with each other. Also, if the engine had already read the whole `.npz` and computed its hash before that file appeared, then when opening, if the two hashes differ, the file is not used. Both cases have tests.
 
-被問 `numerics` 時模型還沒打開的話,引擎會先打開它(只讀記錄,13 到 80 毫秒),有排好的檔就用檔裡記的,不會把 `.npz` 讀一遍;前台通常在叫裝置載入之前就先問這個,所以這一步決定啟動時省不省得到那幾秒(有測試:排好的模型被問時,讀 `.npz` 算雜湊的函式一次都沒被呼叫)。
+If the model is not open yet when `numerics` is asked, the engine opens it first (reading only the records, 13 to 80 milliseconds), and if there is a laid-out file it uses what is recorded in the file, without reading the `.npz` once; the front usually asks this before telling the device to load, so this step decides whether those few seconds are saved at startup (there is a test: when a laid-out model is asked, the function that reads the `.npz` to compute the hash is never called).
 
-**記憶體的性質不同,要知道。** 對映進來的頁沒有鎖在記憶體裡。記憶體不夠時,系統會把它們收回去,下一趟算到時再從檔案讀回來:這樣的機器會變慢,不會算錯,也不會動用置換空間(載入的做法在同樣情況下是進置換空間,或行程被停掉)。`held` 報的是「這幾塊全在記憶體裡時佔多少」。放掉一塊時會告訴系統那些頁暫時不用(Windows 上沒有做這一步,頁留在系統快取裡等系統自己收)。同一個檔被幾個行程對映時,系統只留一份;這一點是作業系統的行為,沒有另外量。
+**The memory behaves differently, and that should be known.** Mapped pages are not locked in memory. When memory runs short, the system takes them back, and the next pass that reaches them reads them back from the file: such a machine gets slower, but does not compute wrong and does not use swap (the loading method in the same situation goes into swap, or the process is killed). `held` reports "how much these pieces take when all of them are in memory". When a piece is let go, the system is told those pages are not needed for now (this step is not done on Windows; the pages stay in the system cache until the system reclaims them itself). When the same file is mapped by several processes, the system keeps only one copy; this is operating system behavior and was not measured separately.
 
-**把一塊讀進記憶體的方式是量出來的。** 一開始是「每一頁碰一下」,檔案在快取裡時很快(14B 1.9 秒),不在時 14B 要 14.65 秒,跟載入一樣慢。用 [reference/map_cold.c](../reference/map_cold.c) 量一個不在快取裡的 1.66 GiB 的檔(Mac mini 內建的 SSD):
+**The way a piece is read into memory was measured.** At first it was "touch every page", which is fast when the file is in the cache (14B 1.9 seconds), but when it is not, 14B takes 14.65 seconds, as slow as loading. Measured with [reference/map_cold.c](../reference/map_cold.c) on a 1.66 GiB file not in the cache (the Mac mini's built-in SSD):
 
-| 讀進來的方式 | GiB/秒 |
+| How it is read in | GiB/second |
 |---|---|
-| 每一頁碰一下,1 條執行緒 | 1.0 |
-| 同上,4 / 8 / 16 條 | 1.9 / 2.1 / 2.2 |
-| 先告訴系統整段都會用到,再碰 | 2.4 |
-| 先當一般檔案大塊(8 MiB)讀過一遍,再碰,1 條 | 4.2 |
-| 同上,4 / 8 / 16 條 | 4.7 / 4.3 / 4.6 |
+| Touch every page, 1 thread | 1.0 |
+| Same, 4 / 8 / 16 threads | 1.9 / 2.1 / 2.2 |
+| First tell the system the whole range will be used, then touch | 2.4 |
+| First read it once as an ordinary file in big blocks (8 MiB), then touch, 1 thread | 4.2 |
+| Same, 4 / 8 / 16 threads | 4.7 / 4.3 / 4.6 |
 
-所以現在是先大塊讀過一遍(一條執行緒就夠,磁碟才是上限),再每頁碰一下。代價是檔案已經在快取裡時多抄一遍(14B 從 1.9 秒變 2.55 秒,1.5B 從 0.05 秒變 0.14 秒)。這個比較只在一台機器的一種磁碟上量過;「循序讀檔比一頁一頁要快」是各系統共通的設計,但倍數會隨磁碟不同。
+So now it is read once in big blocks first (one thread is enough; the disk is the limit), then every page is touched. The cost is an extra copy when the file is already in the cache (14B from 1.9 seconds to 2.55 seconds, 1.5B from 0.05 seconds to 0.14 seconds). This comparison was measured on only one kind of disk in one machine; "reading a file sequentially is faster than page by page" is a design shared by all systems, but the ratio varies with the disk.
 
-**程式上的變動。**
+**Changes in the code.**
 
-- `forward.c`:檔案對映多了 Windows 的呼叫(原本只有 POSIX,Windows 上整段不編);`image_hold`(把一塊讀進記憶體)、`image_let_go`、`image_use_pool`(用核心的執行緒,不然執行緒數被開檔時的數字限住,自己量執行緒的功能會失效)。
-- `forward.py`:原本的 `Whole` 分成兩半。`Passes` 是「透過 C 的記錄讀模型」(一趟、共用一趟、工作的記憶);`Whole` 是從數字排進記憶體;新的 `Mapped` 是對映排好的檔。`Processor.open(arrays, beside=檔案)` 決定用哪一個;`Processor(laid=None)` 永遠載入。
-- `image.py`:`lay`(排一個模型並寫在 `.npz` 旁邊,先寫到別的檔名再改名)與上面那個指令。
-- `engine.py`:把模型檔的位置交給核心;`numerics` 用對映的模型自己記的雜湊;關閉時把對映的檔還回去。顯示卡的核心收到檔案位置但不用它。
+- `forward.c`: file mapping gains the Windows calls (there was only POSIX, and on Windows the whole part was not compiled); `image_hold` (read a piece into memory), `image_let_go`, `image_use_pool` (use the core's threads; otherwise the thread count is held to the number at file open, and measuring threads itself would stop working).
+- `forward.py`: the original `Whole` is split in two. `Passes` is "reading the model through C's records" (a pass, sharing a pass, a job's memory); `Whole` lays out from the numbers into memory; the new `Mapped` maps a laid-out file. `Processor.open(arrays, beside=file)` decides which to use; `Processor(laid=None)` always loads.
+- `image.py`: `lay` (lay out a model and write it next to the `.npz`, writing to another file name first and then renaming) and the command above.
+- `engine.py`: hands the model file's location to the core; `numerics` uses the hash the mapped model records itself; on close, the mapped file is given back. The graphics card core receives the file location but does not use it.
 
-**還沒做的。**
+**Not done yet.**
 
-- 只有排好的檔、沒有 `.npz` 的裝置(省一半磁碟):現在 `.npz` 還是必須在,比對與退回都靠它。
-- 顯示卡的核心沒有對應的做法(它載入的時間主要在把權重送上卡與錄製)。
-- MacBook 沒有跑。Linux 沒有機器可以跑(用的是與 macOS 相同的 POSIX 呼叫)。
-- 路徑不是 ASCII 也可以(有測試,Windows 上也跑過)。檔名固定是 `.npz` 旁邊的 `.img`;同一個資料夾給兩種處理器共用時,後排的會蓋掉先排的(另一台會發現不合用而退回載入)。
+- Devices with only the laid-out file and no `.npz` (saving half the disk): for now the `.npz` must still be there, since comparing and falling back both rely on it.
+- The graphics card core has no counterpart (its loading time is mainly in sending the weights to the card and recording).
+- The MacBook was not run. There is no Linux machine to run on (it uses the same POSIX calls as macOS).
+- Paths that are not ASCII also work (there are tests, run on Windows too). The file name is always `.img` next to the `.npz`; when one folder is shared by two kinds of processor, the later layout overwrites the earlier one (the other machine will find it does not fit and fall back to loading).
 
-## x86 的單一個字:執行緒數讓裝置自己量(2026-11-30)
+## x86 single token: the device measures its own thread count (2026-11-30)
 
-量的是一台 PC(12 代 Intel 桌機處理器,8 大核 4 小核,DDR4-3200 雙通道)。
+Measured on a PC (12th-generation Intel desktop processor, 8 performance cores and 4 efficiency cores, dual-channel DDR4-3200).
 
-那台算 8 位元乘積用的是處理器的 VNNI 指令(有就用,沒有就用兩道指令的寫法),這一點本來就做了。
+That machine computes 8-bit products with the processor's VNNI instructions (used when present; otherwise a two-instruction form), which was already done.
 
-**量單一個字的時候看到的一件事:執行緒數是照 Mac mini 定的。** 裝置啟動時預設「一個位置 6 條、多個位置 8 條」。在那台 PC 上,多個位置用到 16 到 20 條才是最快的:
+**Something seen while measuring a single token: the thread counts were set for the Mac mini.** At startup the device defaults to "6 for one position, 8 for several positions". On that PC, several positions are fastest at 16 to 20 threads:
 
-| 情況(1.5B,PC) | 固定 6 與 8 | 8 與 16 | 自己量 |
+| Case (1.5B, PC) | Fixed 6 and 8 | 8 and 16 | Measured by itself |
 |---|---|---|---|
-| 一個工作一個字 | 43.5 毫秒 | 0.98 倍 | 0.97 |
-| 一次讀 32 個字 | 105.4 | 0.71 | 0.71 |
-| 4 個工作 | 43.9 | 0.97 | 0.98 |
-| 8 個工作 | 52.1 | 0.88 | 0.89 |
-| 16 個工作 | 71.2 | 0.77 | 0.78 |
+| One job, one token | 43.5 milliseconds | 0.98 times | 0.97 |
+| Reading 32 tokens at once | 105.4 | 0.71 | 0.71 |
+| 4 jobs | 43.9 | 0.97 | 0.98 |
+| 8 jobs | 52.1 | 0.88 | 0.89 |
+| 16 jobs | 71.2 | 0.77 | 0.78 |
 
-(0.5B 在那台:讀 32 個字 0.90、8 個工作 0.90、16 個 0.87、一個字 1.02、4 個工作 1.04。一次讀 300 個字,固定給 8 與 20 是 6 與 8 的 0.65 倍;那是下面的修正之前量的。)
+(0.5B on that machine: reading 32 tokens 0.90, 8 jobs 0.90, 16 jobs 0.87, one token 1.02, 4 jobs 1.04. Reading 300 tokens at once, fixed 8 and 20 is 0.65 times 6 and 8; that was measured before the fix below.)
 
-改了兩件事:
+Two things were changed:
 
-- **裝置自己量執行緒數。** 專案裡本來就有在機器上量這兩個數的程式(`forward.threads_measured`),只是裝置啟動時沒有用。現在可以用 `serve --threads measured` 打開:處理器的核心在第一次拿到一個完整的模型時量一次(Mac mini 1 到 2 秒,PC 2.5 到 8 秒),之後每個模型都用量到的數目。只拿到模型的一部分的裝置量不了,用 6 與 8。PC 上量出來是一個位置 4 到 10 條、多個位置 12 到 20 條,跟人手調好的 8 與 16 差不多;Mac mini 上四次量到 10 與 10 兩次、6 與 8 一次、8 與 10 一次,比 6 與 8 快 2% 到 8%。**預設值沒有改,還是 6 與 8**:啟動時機器正忙會量到偏少的數目,而且量的時候引擎不能做別的事。14B 量一次是 17.5 秒(Mac mini,當時負載約 20,量到 4 與 8;那時 4 個工作各寫一個字 75 毫秒,跟一個工作寫一個字的 80 毫秒一樣)。
-- **一趟的小步驟跟這一趟的乘積用同樣的執行緒。** 多個位置的執行緒數一變大就露出一個毛病:只算一個位置的那一趟,回頭看前文卻交給「多個位置」的那一大批執行緒,為了一點工作去叫醒它們。PC 上 0.5B 一個字因此慢 24%;在 Mac mini 上把多位置設成 14 條可以重現(慢 1.5 到 2 倍)。改成只算一個位置的那一趟,所有步驟都用一個位置的執行緒數之後,PC 上回到 1.02,Mac mini 上 1.03。
+- **The device measures its own thread counts.** The project already had code that measures these two numbers on the machine (`forward.threads_measured`); the device just did not use it at startup. Now it can be turned on with `serve --threads measured`: the processor core measures once the first time it gets a whole model (Mac mini 1 to 2 seconds, PC 2.5 to 8 seconds), and every model after that uses the measured counts. A device that gets only part of a model cannot measure and uses 6 and 8. On the PC it measures 4 to 10 for one position and 12 to 20 for several, close to the hand-tuned 8 and 16; on the Mac mini four measurements gave 10 and 10 twice, 6 and 8 once, 8 and 10 once, 2% to 8% faster than 6 and 8. **The default did not change; it is still 6 and 8**: if the machine is busy at startup it measures too few, and the engine cannot do anything else while measuring. Measuring 14B once takes 17.5 seconds (Mac mini, load about 20 at the time, measuring 4 and 8; at that time 4 jobs each writing one token took 75 milliseconds, the same as one job writing one token at 80 milliseconds).
+- **A pass's small steps use the same threads as that pass's products.** As soon as the thread count for several positions grew, a flaw showed up: a pass computing only one position handed looking back at the earlier text to the big batch of threads for "several positions", waking them for a little work. On the PC, one 0.5B token was 24% slower because of it; on the Mac mini it could be reproduced by setting several positions to 14 threads (1.5 to 2 times slower). After changing it so that in a pass computing only one position every step uses the one-position thread count, it went back to 1.02 on the PC and 1.03 on the Mac mini.
 
-沒有驗、要知道的:量的結果是「機器當下的樣子」,啟動時機器正忙就會量到偏少的數目,而且之後不會重量。量出來的數目每次不完全一樣(Mac mini 上出現過 6 與 8、8 與 10、10 與 10)。MacBook 與手機沒有跑;手機的 Swift 裝置程式不走這條路,執行緒數仍是設定給的。
+Not checked, and to know: the measurement is "the machine as it is at that moment"; if the machine is busy at startup it measures too few, and it does not measure again afterwards. The counts measured are not exactly the same each time (on the Mac mini, 6 and 8, 8 and 10, and 10 and 10 have appeared). The MacBook and phones were not run; the phone's Swift device program does not take this path, and its thread counts are still given by settings.
 
-## 一趟的結構:小步驟也交給執行緒(2026-11-30)
+## The structure of a pass: small steps are handed to threads too (2026-11-30)
 
-幾個工作共用一趟時,乘積以外的小步驟(正規化、縮窄、轉位置、啟動函數、加回主幹)與最後「找每個位置分數最高的字」都只用一條執行緒。原因不在機器,在程式自己的判斷:
+When several jobs share a pass, the small steps other than products (normalization, narrowing, rotating positions, the activation function, adding back to the trunk) and the final "find the highest-scoring token for each position" used only one thread. The reason was not the machine but the program's own judgment:
 
-- 每個小步驟交出去之前會先估「值不值得」。那個估計把小步驟的工作量低估了約十倍,所以 4 到 16 個位置的步驟被判成不值得。實際上交出去一次只要 1 到 2 微秒(兩台機器都量了),一個位置的一個步驟要 1 到 10 微秒。
-- 找最高分那一掃沒有估計,就是寫成一個迴圈:每個位置掃 15 萬個分數,16 個工作要 1.3 毫秒。
-- 「回頭看前文」的估計也低了約四倍,小模型在上下文不到 200 個字時因此只用一條執行緒。
+- Before handing a small step over, it first estimates "is it worth it". That estimate underrated the small steps' work by about ten times, so steps of 4 to 16 positions were judged not worth it. In fact handing over once takes only 1 to 2 microseconds (measured on both machines), and one step of one position takes 1 to 10 microseconds.
+- The scan for the highest score had no estimate; it was simply written as one loop: each position scans 150,000 scores, and 16 jobs take 1.3 milliseconds.
+- The estimate for "looking back at the earlier text" was also about four times too low, so small models used only one thread when the context was under 200 tokens.
 
-**改法,沒有新的數字。** 兩個以上位置的小步驟一律交給執行緒,不再估計;找最高分那一掃按位置分;回頭看的估計從 2 改成 8(一個鍵對一個數約等於幾個權重的和);這是這次改動裡唯一的數字,只在 Mac mini 上量過:0.5B 在上下文 60 到 200 個字時快 4% 到 7%、20 個字時慢 1%,1.5B 沒有差別。先分開量過:只改小步驟的估計就拿到全部的收益,而把乘積的門檻一起降低反而有害(0.5B 讀 32 個字慢 21%),所以乘積的門檻沒有動。從「估計乘 4」到「一律交出去」結果都一樣,兩台機器都是,所以沒有做「讓裝置自己量門檻」(想過,沒有第二種情況需要它)。兩台都是用 8 條執行緒量的;MacBook 與只有兩三顆大核的手機沒有量。
+**The fix, with no new numbers.** Small steps of two or more positions are always handed to threads, with no estimate; the scan for the highest score is split by position; the estimate for looking back went from 2 to 8 (one key against one number is roughly the sum of a few weights); this is the only number in this change, and it was measured only on the Mac mini: 0.5B is 4% to 7% faster at a context of 60 to 200 tokens and 1% slower at 20 tokens, and 1.5B shows no difference. Measured separately first: changing only the small steps' estimate gets the whole gain, while lowering the products' threshold along with it actually hurts (0.5B reading 32 tokens 21% slower), so the products' threshold was not touched. From "estimate times 4" to "always hand over" the results were all the same, on both machines, so "let the device measure the threshold itself" was not done (it was considered; there is no second case that needs it). Both machines were measured with 8 threads; the MacBook and phones with only two or three performance cores were not measured.
 
-**新舊兩版交替跑**(每個工作先讀 200 個字;倍數是新版 ÷ 舊版的時間)
+**Old and new versions run alternately** (each job first reads 200 tokens; the ratio is new ÷ old time)
 
-| 幾個工作共用一趟 | Mac mini,1.5B | Mac mini,0.5B | PC 的 x86,1.5B | PC 的 x86,0.5B |
+| Jobs sharing a pass | Mac mini, 1.5B | Mac mini, 0.5B | PC x86, 1.5B | PC x86, 0.5B |
 |---|---|---|---|---|
 | 2 | 0.95 | 0.92 | 0.98 | 0.97 |
 | 4 | 0.87 | 0.82 | 0.92 | 0.90 |
 | 8 | 0.89 | 0.83 | 0.96 | 0.88 |
 | 16 | 0.83 | 0.76 | 0.90 | 0.86 |
-| 一個工作一個字 | 1.00 | 0.91 | 1.02 | 1.00 |
-| 一個工作讀 32 個字 | 1.01 | 1.00 | 1.04 | 1.04 |
+| One job, one token | 1.00 | 0.91 | 1.02 | 1.00 |
+| One job reading 32 tokens | 1.01 | 1.00 | 1.04 | 1.04 |
 
-- 這張表是合併的那一版量的,兩台同時跑。Mac mini 安靜(負載約 6)。PC 的常駐程式暫停著,但那台有別的程式開著,同一個情況前後兩次量到過 42.7 與 52.8 毫秒;表裡每格是同一輪裡新舊交替三次各取最快。
-- PC 上「讀 32 個字」兩個模型都是 1.04。那個情況的步驟原本就交給執行緒,這次的判斷沒有變;新版每一輪都排在舊版後面跑。我沒有查出原因,照實列出。
-- 0.5B 在 Mac mini 上一個字快 9%,來自回頭看的估計改對(上下文 200 個字原本被判成不值得交出去)。PC 上同一格沒有變快。
-- 單一串流寫字(1.5B,Mac mini,九個問題):不猜的 0.97 倍,猜的 0.95 倍。猜的那條路受惠,因為它一趟要對好幾個位置找最高分。
-- 中途有一版把單一個字弄慢了 5%:找最高分搬成函式後,迴圈裡每次都透過指標問「要不要把分數交出去」,編譯器沒辦法像原本那樣處理。改成每個位置只問一次。這是靠新舊交替跑才看出來的。
+- This table was measured with the merged version, both machines running at the same time. The Mac mini was quiet (load about 6). The PC's resident program was paused, but that machine had other programs open, and the same case measured 42.7 and 52.8 milliseconds on two occasions; each cell in the table is the fastest of three alternating old/new runs in the same round.
+- On the PC, "reading 32 tokens" is 1.04 for both models. In that case the steps were already handed to threads, and this change's judgment did not change; in every round the new version ran after the old one. I did not find the cause; it is listed as it is.
+- 0.5B on the Mac mini is 9% faster per token, from correcting the estimate for looking back (a context of 200 tokens used to be judged not worth handing over). The same cell on the PC did not get faster.
+- Single-stream writing (1.5B, Mac mini, nine questions): without guessing 0.97 times, with guessing 0.95 times. The guessing path benefits because a pass has to find the highest score for several positions.
+- Midway, one version made a single token 5% slower: after the highest-score scan was moved into a function, the loop asked through a pointer every time "should the scores be handed out", and the compiler could not handle it as before. It was changed to ask only once per position. This was seen only by running old and new alternately.
 
-**上一輪的「按頭分的分界」重量過。** 它原本的理由是「後面的縮窄落到單執行緒」,這次改動後那個理由沒有了,所以要重量:2 到 4 個工作按頭分仍然比較好(前面 1000 個字時 0.78 到 0.93 倍),5、6 個一樣,8 個按頭分會慢 3% 到 11%。分界維持「不超過執行緒數的一半」。只在 Mac mini 上量。
+**The previous round's "boundary for splitting by head" was measured again.** Its original reason was "the narrowing after it falls to a single thread"; after this change that reason is gone, so it had to be measured again: 2 to 4 jobs are still better split by head (0.78 to 0.93 times with 1000 tokens before), 5 and 6 the same, and at 8 splitting by head is 3% to 11% slower. The boundary stays at "at most half the thread count". Measured only on the Mac mini.
 
-**順帶補的測試。** 兩個字分數相同時取編號小的那個:這條規則原本沒有任何測試擋著(把它改反,所有測試照過)。現在每種核心都測,含共用一趟;PC 的真顯示卡上也跑過(顯示卡與處理器選的一樣)。
+**A test added along the way.** When two tokens have the same score, the one with the smaller number is taken: this rule had no test guarding it (reversing it, every test still passed). Now every kind of core tests it, including sharing a pass; it was also run on the PC's real graphics card (the graphics card and the processor choose the same).
 
-## 讀一遍權重換更多字:從上文猜(2026-11-30)
+## More tokens for one read of the weights: guessing from the text (2026-11-30)
 
-單一個字已經貼著記憶體的牆,要更快就得讓讀一遍權重換到不只一個字。這一項不看機器、不看模型:它是演算法層面的,而且寫出的字與原本完全相同。
+A single token is already up against the memory wall; to go faster, one read of the weights has to yield more than one token. This item looks at neither the machine nor the model: it is at the level of the algorithm, and the tokens written are exactly the same as before.
 
-**做法。** 一個工作自己寫字時(沒有跟別人共用一趟),把最後幾個字拿去上文(提示加上已經寫的)找它上次出現的地方,那裡後面接的字就是猜測。這些猜測跟最後一個字一起讀進同一趟;一趟會說出每個位置之後模型寫什麼,所以猜對的字不用自己的一趟,猜錯的倒回去當作沒讀過。不需要另一個模型。程式在 `engines/guessing.py`(與哪種引擎無關),整數引擎的 `generate` 預設打開(`WholeEngine(…, guesses=None)` 關掉;裝置啟動時加 `--one-token-a-pass` 也是關掉,量裝置速度時用)。
+**How.** When a job writes on its own (not sharing a pass with others), it takes the last few tokens and looks in the text (the prompt plus what has been written) for where they last appeared; the tokens that followed there are the guess. These guesses are read into the same pass together with the last token; a pass tells what the model writes after each position, so correctly guessed tokens need no pass of their own, and wrong ones are rolled back as if never read. No other model is needed. The code is in `engines/guessing.py` (independent of the kind of engine), and the whole-number engine's `generate` turns it on by default (`WholeEngine(…, guesses=None)` turns it off; adding `--one-token-a-pass` at device startup also turns it off, used when measuring device speed).
 
-**兩個規則,都不是寫死的數字。**
+**Two rules, neither a hard-coded number.**
 
-- 一次猜幾個是賺來的:上一趟全猜中就加倍(最多 16),否則是猜中的個數加一。猜不中的文字每趟最多多讀一個位置。
-- 多讀幾個位置划不划算,由裝置自己量:引擎記下每種長度的一趟花多久(只算計算本身,不算等別的工作;同一種長度量過三次才採信,取最近九次裡偏低的中位數),只有「預期多寫出的字」大於「這一趟變長的成本」才猜。猜中率照「比對到幾個字」分開學。
+- How many to guess at once is earned: if the whole of the last pass was guessed right it doubles (at most 16), otherwise it is the number guessed right plus one. Text that cannot be guessed reads at most one extra position per pass.
+- Whether reading a few more positions pays off is measured by the device itself: the engine records how long a pass of each length takes (only the computation itself, not waiting for other jobs; a length is trusted only after three measurements, taking the lower median of the last nine), and guesses only when "the tokens expected to be written in addition" outweigh "the cost of this pass getting longer". The hit rate is learned separately by "how many tokens matched".
 
-**對外看起來跟一個字一趟一樣。** 一趟寫出好幾個字時,引擎其實已經多讀了幾個位置。引擎自己記著每個工作多讀了幾個:別人來問它讀到哪、匯出它的狀態、倒帶、丟掉它,都先把多讀的倒回去;呼叫的人中途不聽了也一樣。所以交接、接手、抽查這些原本的做法都不用改。
+**From outside it looks the same as one token per pass.** When a pass writes several tokens, the engine has in fact already read a few more positions. The engine keeps track of how many extra positions each job has read: when someone asks it how far it has read, exports its state, rewinds it or drops it, the extra ones are rolled back first; the same if the caller stops listening midway. So the existing ways of handing over, taking over and spot checks need no change.
 
-**與機器無關的數字:一趟寫出幾個字**(讓模型自己寫回答再重放,`reference/guess_from_text.py`;重放用的規則比最後做進引擎的簡單一點:比對最長 3 個字、不算成本)
+**A number independent of the machine: tokens written per pass** (letting the model write its own answers and replaying them, `reference/guess_from_text.py`; the replay uses rules a little simpler than those finally put in the engine: matching at most 3 tokens, not counting cost)
 
-| 回答的種類 | 1.5B | 0.5B |
+| Kind of answer | 1.5B | 0.5B |
 |---|---|---|
-| 短問答(4 題) | 1.2 | 1.2 |
-| 摘要一段文字 | 3.3 | 8.3 |
-| 改幾個錯字後整段交回 | 2.6 | 3.8 |
-| 改一個變數名後整段程式交回 | 1.9 | 1.7 |
-| 翻譯 | 1.03 | 1.04 |
+| Short Q&A (4 questions) | 1.2 | 1.2 |
+| Summarizing a passage | 3.3 | 8.3 |
+| Fixing a few typos and handing the whole passage back | 2.6 | 3.8 |
+| Renaming one variable and handing the whole program back | 1.9 | 1.7 |
+| Translation | 1.03 | 1.04 |
 
-**經引擎實測**(開與不開交替跑,寫出的字每次都相同;`guess_in_engine.py`(未公開的實驗腳本))
+**Measured through the engine** (on and off run alternately; the tokens written were the same every time; `guess_in_engine.py` (an unpublished experiment script))
 
-| 回答的種類 | PC 的 x86 處理器,0.5B | PC 的 x86 處理器,1.5B | Mac mini,0.5B | Mac mini,1.5B | PC 的顯示卡,0.5B | PC 的顯示卡,1.5B |
+| Kind of answer | PC x86 processor, 0.5B | PC x86 processor, 1.5B | Mac mini, 0.5B | Mac mini, 1.5B | PC graphics card, 0.5B | PC graphics card, 1.5B |
 |---|---|---|---|---|---|---|
-| 短問答 | 1.14 倍 | 1.16 | 1.06 | 1.08 | 0.99 | 1.01 |
-| 摘要 | 4.28 | 2.82 | 2.91 | 2.41 | 3.23 | 2.11 |
-| 挑出句子 | 5.73 | 1.38 | 4.14 | 2.10 | 4.88 | 1.06 |
-| 改程式 | 1.54 | 1.83 | 1.13 | 1.23 | 1.23 | 1.68 |
-| 改錯字 | 3.14 | 2.62 | 3.29 | 1.93 | 2.40 | 1.77 |
-| 翻譯 | 1.00 | 1.02 | 0.96 | 0.94 | 0.98 | 0.99 |
-| 合計 | 1.50 | 1.38 | 1.32 | 1.25 | 1.31 | 1.20 |
+| Short Q&A | 1.14 times | 1.16 | 1.06 | 1.08 | 0.99 | 1.01 |
+| Summary | 4.28 | 2.82 | 2.91 | 2.41 | 3.23 | 2.11 |
+| Picking out sentences | 5.73 | 1.38 | 4.14 | 2.10 | 4.88 | 1.06 |
+| Changing a program | 1.54 | 1.83 | 1.13 | 1.23 | 1.23 | 1.68 |
+| Fixing typos | 3.14 | 2.62 | 3.29 | 1.93 | 2.40 | 1.77 |
+| Translation | 1.00 | 1.02 | 0.96 | 0.94 | 0.98 | 0.99 |
+| Total | 1.50 | 1.38 | 1.32 | 1.25 | 1.31 | 1.20 |
 
-- PC 是安靜時量的(常駐程式暫停)。Mac mini 當時被別的專案佔著(負載 35 到 55),計時不穩;翻譯類慢 4% 到 6% 是在這種情況下量到的,安靜的 PC 上持平。同一個引擎上兩個工作同時各自寫字時也一樣(合計 1.32 倍,翻譯 0.96)。
-- **一般問答只有 1.0 到 1.16 倍。** 合計的 1.2 到 1.5 倍來自會照抄提示的任務(摘要、改錯字、改程式、挑句子);9 個問題是我自己寫的,真實使用裡這幾類各佔多少,決定實際的倍數。
-- 顯示卡那兩欄是「一個位置的乘積改用手寫核心」之前量的。那之後一個位置變便宜、多個位置沒有變,所以卡上猜的好處會比表上少一點;沒有重量。
-- **顯示卡一開始量到沒有變快**,因為卡的核心每遇到一種新的長度要先錄製,那幾趟特別慢,引擎量到之後就不猜了。把「採信」的規則改成不被那幾趟帶歪(量過三次才信、取偏低的中位數)之後,卡上也受惠。這一條是照著卡的表現改的,但規則本身不提卡:任何「第一趟比較慢」的裝置都適用。
+- The PC was measured when quiet (resident program paused). The Mac mini was taken by another project at the time (load 35 to 55), and timing was unsteady; translation being 4% to 6% slower was measured under those conditions, while on the quiet PC it was flat. The same holds when two jobs write each on their own at the same time on one engine (1.32 times in total, translation 0.96).
+- **Ordinary Q&A is only 1.0 to 1.16 times.** The total of 1.2 to 1.5 times comes from tasks that copy the prompt (summaries, fixing typos, changing a program, picking sentences); the 9 questions were written by me, and how much each of these kinds makes up in real use decides the actual ratio.
+- The two graphics card columns were measured before "one-position products use a hand-written kernel". After that, one position got cheaper and several positions did not change, so the benefit of guessing on the card will be a little less than in the table; not measured again.
+- **On the graphics card it first measured no speedup**, because the card's core has to record each new length the first time it meets it, those few passes are especially slow, and once the engine measured them it stopped guessing. After the "trust" rule was changed so those passes cannot skew it (trust only after three measurements, take the lower median), the card benefits too. This rule was changed because of how the card behaved, but the rule itself does not mention the card: it applies to any device whose "first pass is slower".
 
-**沒有做、沒有驗的**
+**Not done, not checked**
 
-- MacBook 沒跑。手機還不會受惠:手機的裝置程式是 Swift 寫的,有自己的寫字迴圈,還沒有這個功能。
-- 14B 沒跑;Qwen2.5 以外的模型家族沒跑。
-- 幾個工作共用一趟時不猜:那裡會跟前台「小模型先猜、大模型驗」重疊,要先跟負責前台的人講好。
-- 只查上文裡重複的片段。
-- (2026-12-08)有保留矩陣的層的模型(Qwen3.5 之後)原本不猜,處理器核心上現在會了,見「處理器核心:有保留矩陣的層也能往前猜」。
+- The MacBook was not run. Phones do not benefit yet: the phone's device program is written in Swift, has its own writing loop, and does not have this feature yet.
+- 14B was not run; model families other than Qwen2.5 were not run.
+- No guessing when several jobs share a pass: there it would overlap with the front's "small model guesses first, big model checks", which has to be agreed with whoever is in charge of the front first.
+- It only looks for repeated pieces in the text.
+- (2026-12-08) Models with layers that keep a matrix (Qwen3.5 onward) used to not guess; the processor core now does, see "Processor core: layers that keep a matrix can guess ahead too".
 
-## 顯示卡:很多工作共用一趟(2026-12-01)
+## Graphics card: many jobs share one pass (2026-12-01)
 
-同一張 RTX 4070 Ti、1.5B,整數引擎併批最好是 16 個工作每秒 558 個字,超過 16 個反而掉到 280 上下。這一節是找原因、改掉能改的、量到哪裡。全部在那張卡上量(常駐程式暫停,卡上沒有別的工作;每個工作先讀完自己的前文,再各寫 64 個字,取兩輪裡快的)。腳本:`whole_card_throughput.py`(未公開的實驗腳本)、`whole_card_shared.py`(未公開的實驗腳本)。
+On the same RTX 4070 Ti with 1.5B, the whole-number engine's batching was best at 16 jobs with 558 tokens per second, and above 16 it actually dropped to around 280. This section finds the causes, changes what can be changed, and records how far it got. All measured on that card (resident program paused, no other work on the card; each job first reads its own earlier text, then writes 64 tokens each, taking the faster of two rounds). Scripts: `whole_card_throughput.py` (an unpublished experiment script), `whole_card_shared.py` (an unpublished experiment script).
 
-**原因(改之前量的)**
+**Causes (measured before the change)**
 
-- **只有 16 個位子、1 GiB。** 共用一趟的工作要並排坐在卡上同一塊記憶裡(錄好的一趟把張量的位址寫死了,所以每個工作記得的東西要搬進那一塊)。每個工作一開始就拿「能讀的上限」那麼大的記憶(2048 個位置是 59 MB),1 GiB 只坐得下 17 個,程式又寫死最多 16 個。32 個工作就是每一趟都把一半的人換下來、另一半搬上去:一趟從 30 毫秒變 58。
-- **向後看(注意力)照「人數 × 看多遠」算。** 舊的做法把每個工作記得的東西抄一份、轉成寬的數,再做很多個小矩陣乘積:每個工作、每個位置、每層約 90 奈秒。8 位元的乘積本身是廠商的程式庫在做,快得多(256 個位置、一層七個乘積合計 0.44 毫秒)。
-- **一趟有固定成本約 20 毫秒**(約 2,800 個小步驟),跟人數無關。
+- **Only 16 seats, 1 GiB.** Jobs sharing a pass have to sit side by side in the same block of memory on the card (a recorded pass has the tensors' addresses written in, so what each job remembers has to be moved into that block). Each job takes memory as large as "the most it can read" from the start (59 MB for 2048 positions), 1 GiB seats only 17, and the program hard-coded at most 16. With 32 jobs, every pass swaps half of them out and moves the other half in: a pass goes from 30 milliseconds to 58.
+- **Looking back (attention) is computed as "number of jobs × how far back".** The old method copied what each job remembers, converted it to wide numbers, and then did many small matrix products: about 90 nanoseconds per job, per position, per layer. The 8-bit products themselves are done by the vendor's library and are much faster (256 positions, seven products in one layer, 0.44 milliseconds in total).
+- **A pass has a fixed cost of about 20 milliseconds** (about 2,800 small steps), regardless of the number of jobs.
 
-**改了什麼**
+**What changed**
 
-- **記憶隨著讀的量長大。** 一個工作先拿 64 個位置的記憶,讀超過就加倍,到它能讀的上限為止。大部分工作只讀上限的一小部分。
-- **位子照需要做,一趟最多 256 個工作**(`card.TOGETHER` 是 4 到 256 七種大小),看多遠分六級(64 到 2048)。
-- **向後看改成一個自己寫的核心,就地讀。** 它直接讀每個工作記得的東西(16 位元,原樣),只讀到那個工作讀過的地方為止,分數、每個位置算幾分之幾、加權的和都在核心裡照規格的捨入做完。開模型時卡會拿它跟原本分開的步驟在邊界值上比,不一樣就不開。這版 PyTorch 編不出核心的環境照舊走原本的路。
-- **坐下的工作只存一份。** 工作搬進位子之後,自己那份就放掉;離開位子(要長大、單獨算、被讀出去)才重新做一份搬出來。卡上放不下新舊兩份時,要搬的東西先放到機器的記憶體再搬回來(一次幾秒,見下)。
-- **哪些工作共用一趟由核心決定。** 會就地讀的核心可以讓長短不一的工作同一趟(短的不用陪長的看那麼遠);條件是每個工作都要有跟最長的一樣大的記憶,卡上放得下才這樣做,否則照記憶大小分趟。
-- **「卡上還剩多少」改成老實的算法。** 原本是「驅動程式說的 free 加上 PyTorch 留著沒用的」。這張卡的驅動程式在卡滿了之後會借系統的記憶體而不報錯,從那時起它說的 free 不會歸零,所以這個數永遠不會顯示不夠;實際上一借就慢幾十倍。現在是「卡自己的總量減掉別的程式用的、再減掉我們用的」,PyTorch 留著沒用的快取快把卡佔滿時就還回去。放不下的工作會**用字拒絕**(例如「the card has no memory of its own left for a job to remember 1024 positions」),其他工作照常。
-- 做不出來的一趟會記下當時卡上剩多少,沒有比那更多就不再試(試一次要付好幾趟的時間,還會把錄好的都丟掉)。
+- **Memory grows with how much is read.** A job first takes memory for 64 positions, doubling when it reads past that, up to the most it can read. Most jobs read only a small part of the limit.
+- **Seats are made as needed, at most 256 jobs per pass** (`card.TOGETHER` is seven sizes from 4 to 256), and how far back is split into six levels (64 to 2048).
+- **Looking back is now a kernel of our own that reads in place.** It reads what each job remembers directly (16-bit, as is), only as far as that job has read, and the scores, the fraction each position gets and the weighted sum are all done inside the kernel with the spec's rounding. When opening a model the card compares it with the original separate steps on boundary values, and does not open if they differ. Where this version of PyTorch cannot compile the kernel, it takes the original path as before.
+- **A seated job is stored only once.** After a job moves into a seat, its own copy is let go; when it leaves the seat (to grow, to be computed alone, to be read out) a new copy is made and moved out. When the card cannot hold both old and new copies, what is being moved is first put in the machine's memory and moved back (a few seconds each time, see below).
+- **The core decides which jobs share a pass.** A kernel that reads in place lets jobs of different lengths share a pass (the short ones do not have to look as far back as the long ones); the condition is that every job has memory as large as the longest one's, which is done only when the card can hold it, otherwise passes are split by memory size.
+- **"How much is left on the card" is now computed honestly.** It used to be "the free the driver reports plus what PyTorch keeps unused". This card's driver borrows system memory without an error once the card is full, and from then on the free it reports never reaches zero, so this number would never show a shortage; in reality, once it borrows it is tens of times slower. Now it is "the card's own total minus what other programs use, minus what we use", and when the cache PyTorch keeps unused is about to fill the card, it is given back. A job that does not fit is **refused in words** (for example "the card has no memory of its own left for a job to remember 1024 positions"), and the other jobs go on as usual.
+- A pass that could not be made records how much was left on the card at the time, and is not tried again until there is more than that (trying once costs several passes' time and throws away everything recorded).
 
-**逐位元相同怎麼驗的**
+**How bit-identity was checked**
 
-- `whole_card_shared.py`(未公開的實驗腳本),1.5B:36 個工作,前文 5 到 1500 個字不等,各寫 24 個字,共 900 個位置。每個位置把全部 151,936 個字的分數做雜湊,三邊比:共用一趟(36 個同一趟)、同一張卡上各自單獨算、處理器核心。**三邊全部相同。** 分趟(照記憶大小,3、6、9 個一趟,中間有 15 次工作長大換位子)也驗過,一樣全部相同。
-- 0.5B(頭的寬度與共用記憶的方式跟 1.5B 不同)同樣 36 個工作、900 個位置,三邊全部相同。
-- 單一工作 1.5B 的六個雜湊與紀錄相同。兩個測試檔在卡上完整跑過(見下面「測試」)。
+- `whole_card_shared.py` (an unpublished experiment script), 1.5B: 36 jobs with 5 to 1500 tokens of earlier text, each writing 24 tokens, 900 positions in all. At each position the scores of all 151,936 tokens are hashed and compared three ways: sharing a pass (all 36 in the same pass), each computed alone on the same card, and the processor core. **All three are the same everywhere.** Split passes (by memory size, 3, 6 and 9 per pass, with 15 times in between where a job grew and changed seats) were checked too, and were likewise all the same.
+- 0.5B (whose head width and way of sharing memory differ from 1.5B), likewise 36 jobs and 900 positions, all three the same everywhere.
+- The six hashes of a single 1.5B job match the records. The two test files were run in full on the card (see "Tests" below).
 
-**量到的**(每秒字數,所有工作合計;括號是當時卡的瓦數)
+**Measured** (tokens per second, all jobs together; in brackets the card's wattage at the time)
 
-| 同時幾個工作 | 1 | 16 | 32 | 64 | 128 | 256 |
+| Jobs at once | 1 | 16 | 32 | 64 | 128 | 256 |
 |---|---|---|---|---|---|---|
-| 改之前(短前文;那次每個工作寫 128 個字) | 94(61) | 558(129) | 269(110) | 277(118) | — | — |
-| 短前文(7 個字) | 102(48) | 762(84) | 1,576(83) | 2,306(94) | 2,709(113) | 2,705(125) |
-| 前文 500 個字 | — | 640 | 1,115 | 1,478 | 555 ※ | 拒絕 |
-| 前文 1500 個字 | — | 491 | 775 | 633 ※ | 拒絕 | — |
-| 長短混合(7 到 1500 輪流) | — | 588 | 346 ※※ | 拒絕 | — | — |
+| Before the change (short earlier text; that time each job wrote 128 tokens) | 94 (61) | 558 (129) | 269 (110) | 277 (118) | — | — |
+| Short earlier text (7 tokens) | 102 (48) | 762 (84) | 1,576 (83) | 2,306 (94) | 2,709 (113) | 2,705 (125) |
+| Earlier text 500 tokens | — | 640 | 1,115 | 1,478 | 555 ※ | Refused |
+| Earlier text 1500 tokens | — | 491 | 775 | 633 ※ | Refused | — |
+| Mixed lengths (7 to 1500 in turn) | — | 588 | 346 ※※ | Refused | — | — |
 
-- ※ 這兩格是記憶體用過半的情況:工作要坐下(以及 500 個字的工作寫到第 12 個字、一起換到大一級的記憶)時,卡上放不下新舊兩份,得經過機器的記憶體搬,一次約三到五秒。每個工作只寫 64 個字,這幾秒就佔了大半。量這一輪時卡上別的程式佔了 1.3 到 1.7 GiB;兩小時前只佔 0.5 GiB 時這兩格不用這樣搬,量到的是 1,723 與 986。也就是說穩定寫的時候是那個速度,坐下與換級時要另外付幾秒:同一輪把 500 個字 × 128 個工作改成每個寫 256 個字,合計是每秒 1,146 個字(一樣搬了 5 次)。
-- 表裡有數字的格子是同一輪用最後的程式量的(長短混合 64 與 128 是其後一輪);256 × 500 與 128 × 1500 兩格「拒絕」是前一個提交量的(之後只改了快取歸還與分趟的條件)。
-- 「拒絕」是用字拒絕個別的工作:256 個各 500 個字要 7 GiB 的記憶,加上模型 2.3 GiB 與別的程式佔的,這張 12 GB 的卡放不下。改之前與改到一半時,這種情況是整個卡住不動。
-- ※※ 長短混合:16 個工作同一趟,588(照記憶大小分趟時是 131)。64 個工作要同一趟的話每個都得拿最長那個的記憶(59 MB,合計 3.8 GiB,坐下時還要兩倍),量這一輪時卡上放不下,退回照大小分成五趟,346;卡比較空的時候(別的程式只佔 0.5 GiB)64 個同一趟量到過 1,345。128 個工作在第二輪被用字拒絕。**長短混合、工作又多,是這個結構最弱的地方**,見下一節。
+- ※ These two cells are where more than half the memory is used: when jobs sit down (and when the 500-token jobs reach their 12th token and all move up to the next memory level together), the card cannot hold both old and new copies, so they have to be moved through the machine's memory, about three to five seconds each time. Each job writes only 64 tokens, so these seconds take most of the time. During this round, other programs on the card took 1.3 to 1.7 GiB; two hours earlier, when they took only 0.5 GiB, these two cells did not need such moves and measured 1,723 and 986. In other words, that is the speed while writing steadily, and sitting down and changing level cost a few extra seconds: in the same round, changing 500 tokens × 128 jobs to write 256 tokens each gives 1,146 tokens per second in total (likewise with 5 moves).
+- The cells with numbers in the table were measured in the same round with the final code (mixed lengths at 64 and 128 in a later round); the two "Refused" cells for 256 × 500 and 128 × 1500 were measured at the previous commit (after which only returning the cache and the conditions for splitting passes changed).
+- "Refused" means individual jobs are refused in words: 256 jobs of 500 tokens each need 7 GiB of memory, which with the model's 2.3 GiB and what other programs take does not fit on this 12 GB card. Before the change and halfway through it, this case got stuck entirely.
+- ※※ Mixed lengths: 16 jobs in one pass, 588 (131 when split by memory size). For 64 jobs to share a pass, each must take the longest one's memory (59 MB, 3.8 GiB in total, and twice that when sitting down); during this round the card could not hold it and fell back to five passes split by size, 346; when the card was emptier (other programs taking only 0.5 GiB), 64 in one pass measured 1,345. 128 jobs were refused in words in the second round. **Mixed lengths with many jobs is this structure's weakest point**, see the next section.
 
-**一個工作佔多少、放得下幾個**(1.5B;每個位置每層 2 個記憶頭 × 128 個數 × 鍵與值 × 2 位元組 × 28 層 = 28,672 位元組)
+**How much one job takes, how many fit** (1.5B; per position per layer, 2 memory heads × 128 numbers × keys and values × 2 bytes × 28 layers = 28,672 bytes)
 
-| 讀到多少個位置 | 64 | 128 | 256 | 512 | 1024 | 2048 |
+| Positions read | 64 | 128 | 256 | 512 | 1024 | 2048 |
 |---|---|---|---|---|---|---|
-| 一個工作的記憶 | 1.9 MB | 3.7 MB | 7.4 MB | 14.7 MB | 29.4 MB | 58.7 MB |
+| One job's memory | 1.9 MB | 3.7 MB | 7.4 MB | 14.7 MB | 29.4 MB | 58.7 MB |
 
-卡的 12 GB 扣掉模型 2.3 GiB、別的程式(量的時候 0.5 到 1.7 GiB)、錄好的趟(讀前文與共用的趟合計 1 到 3 GiB,不夠時會讓出來),剩下給工作的大約 6 到 8 GiB;而且坐下時最好有兩倍的空間,不然要經過機器的記憶體。實測放得下又不用那樣搬的:500 個字以下 64 個工作,1500 個字 32 個工作。
+The card's 12 GB, minus the model's 2.3 GiB, other programs (0.5 to 1.7 GiB while measuring) and recorded passes (passes for reading earlier text and shared passes, 1 to 3 GiB in total, given up when short), leaves about 6 to 8 GiB for jobs; and sitting down is best with twice the room, or it has to go through the machine's memory. Measured to fit without such moves: 64 jobs at 500 tokens or less, 32 jobs at 1500 tokens.
 
-**測試**
+**Tests**
 
-- mini 上(沒有卡,卡的核心用 PyTorch 在處理器上算):單元測試 1,366 個、整數引擎那一層 527 個都通過。新加的測試涵蓋:40 個工作同一趟、位子比人少時輪流、記憶長大前後算出來的不變、坐下只存一份、位子做不出來時恢復原狀、長短不一同一趟與照大小分、已錄的趟只算選字的記憶體、做不出來的趟不再試、錄好的趟讓位、卡的 free 的算法(用一個假的驅動程式,包含借出之後)。故意改壞七種座位的做法,測試都抓得到。
-- 卡上(RTX 4070 Ti):整數規格與整數引擎兩個測試檔完整跑過,1,248 個通過(38 個跳過,是那台沒有的東西)。第一次在卡上跑時有 20 個失敗,是我新加的方法跟錄製圖核心裡既有的屬性撞名;卡的那個子類別只有在真的卡上才跑得到,mini 上測不到這種錯。
+- On the mini (no card; the card's core computed by PyTorch on the processor): 1,366 unit tests and 527 at the whole-number engine level all pass. The new tests cover: 40 jobs in one pass, taking turns when there are fewer seats than jobs, the results unchanged before and after memory grows, a seated job stored only once, restoring the original state when seats cannot be made, different lengths in one pass and split by size, recorded passes counting only the token-choosing memory, passes that could not be made not being tried again, recorded passes stepping aside, and how the card's free is computed (with a fake driver, including after it lends). Seven deliberately broken versions of the seating were all caught by the tests.
+- On the card (RTX 4070 Ti): the two test files for the whole-number spec and the whole-number engine were run in full, 1,248 passed (38 skipped, for things that machine does not have). The first time on the card, 20 failed, because a method I added clashed in name with an existing attribute in the recorded-graph core; the card's subclass can only be reached on a real card, so the mini cannot catch this kind of error.
 
-## 顯示卡:記憶就地讀寫,乘積的收尾合成一步(2026-12-01,同一天稍後)
+## Graphics card: memory read and written in place, the products' end merged into one step (2026-12-01, later the same day)
 
-上一節留下的毛病(坐下要兩倍空間、一起換級、長短混合要每個工作都拿最大的記憶)都來自「一趟只認一塊張量,所以共用一趟的工作要搬進同一塊位子」。這一節把它拿掉,另外合併了乘積後面的收尾。量的條件同上一節(同一張卡、1.5B、每個工作寫 64 個字;卡上別的程式佔 1.3 到 1.5 GiB)。
+The problems left by the previous section (sitting down needs twice the room, changing level together, mixed lengths needing every job to take the largest memory) all come from "a pass knows only one block of tensors, so jobs sharing a pass have to move into the same block of seats". This section removes that, and also merges the end after the products. Measurement conditions as in the previous section (the same card, 1.5B, each job writing 64 tokens; other programs on the card taking 1.3 to 1.5 GiB).
 
-**做了什麼**
+**What was done**
 
-- **一趟被告知每個工作的記憶在哪(位址),就地讀寫。** 每個工作記得的東西留在它自己的張量裡;一趟拿到一張位址表(每層、鍵與值、每個記憶頭各一個位址)。位址是交給核心的資料,不是錄製時寫死的指標,所以同一份錄製可以用在任何工作上。向後看的核心照位址讀;新增一個核心照位址把這一趟的鍵與值寫進去。只是把一趟填滿的位置寫到一塊沒人讀的記憶。
-  - 沒有位子、沒有搬進搬出:長短不一的工作一律同一趟,不用把誰的記憶加大;一趟最多 256 個,只看卡放不放得下每個工作自己的記憶。
-  - 讀前文的趟也就地讀寫,錄製不再照記憶大小各錄一份。
-  - 這條路只在有自己寫的核心時走(這版 PyTorch 編得出來的卡)。編不出來的環境照舊:工作坐進位子、一趟把記得的東西抄出來、照記憶大小分趟。
-- **乘積的收尾合成一個核心。** 程式庫給的是每一段的 32 位元的和;原本要轉成 64 位元、乘上每段的比例、對段加總、再做捨入,四個步驟搬的都是 64 位元的大張量。現在一個核心直接吃 32 位元的和做完。256 個工作時每個乘積的收尾從約 190 微秒降到 21 微秒,一趟的步驟數 6,730 → 5,548。
-- **「這台現在沒空間」是自己的一種拒絕**(`NoRoom`):卡上沒有記憶體給某個工作時丟它,前台可以據此換一條線或等空間;工作讀到自己上限仍是一般的拒絕。
+- **A pass is told where each job's memory is (its address) and reads and writes in place.** What each job remembers stays in its own tensor; a pass gets a table of addresses (one address per layer, per keys and values, per memory head). The addresses are data handed to the kernel, not pointers written in at recording time, so the same recording can be used for any job. The looking-back kernel reads by address; a new kernel writes this pass's keys and values by address. Positions that only fill up the pass are written to a block of memory nobody reads.
+  - No seats, no moving in and out: jobs of different lengths always share one pass, with nobody's memory enlarged; a pass holds at most 256, depending only on whether the card can hold each job's own memory.
+  - Passes that read earlier text also read and write in place, and recording no longer records one copy per memory size.
+  - This path is taken only when there are our own kernels (cards where this version of PyTorch can compile them). Where they cannot be compiled, as before: jobs sit in seats, a pass copies out what is remembered, and passes are split by memory size.
+- **The products' end is merged into one kernel.** The library gives a 32-bit sum per run; it used to be converted to 64 bits, multiplied by each run's ratio, summed over runs and then rounded, four steps all moving large 64-bit tensors. Now one kernel takes the 32-bit sums directly and finishes. At 256 jobs, each product's end went from about 190 microseconds to 21, and a pass's step count from 6,730 → 5,548.
+- **"This machine has no room right now" is its own kind of refusal** (`NoRoom`): it is thrown when there is no memory on the card for some job, and the front can use it to switch to another line or wait for room; a job reaching its own limit is still an ordinary refusal.
 
-**量到的**(每秒字數合計)
+**Measured** (tokens per second in total)
 
-| 同時幾個工作 | 1 | 16 | 32 | 64 | 128 | 256 |
+| Jobs at once | 1 | 16 | 32 | 64 | 128 | 256 |
 |---|---|---|---|---|---|---|
-| 上一節(合併時) 短前文 | 102 | 762 | 1,576 | 2,306 | 2,709 | 2,705 |
-| 現在 短前文 | 103 | 861 | 1,919 | 2,808 | 3,819 | 4,103 |
-| 上一節 前文 500 個字 | — | 640 | 1,115 | 1,478 | 555 | 拒絕 |
-| 現在 前文 500 個字 | — | 704 | 1,281 | 1,635 | 1,918 | 第 232 個工作被拒絕 |
-| 上一節 前文 1500 個字 | — | 491 | 775 | 633 | 拒絕 | — |
-| 現在 前文 1500 個字 | — | 533 | 815 | 993 | 邊緣:見下 | — |
-| 上一節 長短混合 | — | 588 | — | 346 | 拒絕 | — |
-| 現在 長短混合 | — | 653 | — | 1,553 | 1,915 | — |
+| Previous section (when merged) short earlier text | 102 | 762 | 1,576 | 2,306 | 2,709 | 2,705 |
+| Now short earlier text | 103 | 861 | 1,919 | 2,808 | 3,819 | 4,103 |
+| Previous section earlier text 500 tokens | — | 640 | 1,115 | 1,478 | 555 | Refused |
+| Now earlier text 500 tokens | — | 704 | 1,281 | 1,635 | 1,918 | Job 232 refused |
+| Previous section earlier text 1500 tokens | — | 491 | 775 | 633 | Refused | — |
+| Now earlier text 1500 tokens | — | 533 | 815 | 993 | At the edge: see below | — |
+| Previous section mixed lengths | — | 588 | — | 346 | Refused | — |
+| Now mixed lengths | — | 653 | — | 1,553 | 1,915 | — |
 
-- 不用搬位子之後,記憶體用過半也不再掉:500 個字 × 128 個工作 1,918(上一節 555),1500 個字 × 64 個 993(上一節 633)。
-- 500 個字 × 256 個工作:前 231 個放得下,第 232 個在寫到一半、記憶要長到 1024 個位置時被用字拒絕(`NoRoom`)。那大約是這張卡當時的上限:231 × 29.4 MB = 6.6 GiB,加上模型 2.3 GiB、別的程式 1.4 GiB、錄好的趟約 1 GiB。**量測腳本遇到第一個被拒絕的工作就停,所以拒絕之後其餘 231 個還能不能照常共用一趟,沒有看到**:它們接下來那一趟要錄一份新的,而工作的記憶可以長到卡上只剩 256 MB,有可能做不出來而退成對半拆或各自單獨。這是下一步第一件要驗的事。
-- 1500 個字 × 128 個工作(7.5 GiB 的記憶)剛好在邊緣:量測的第一輪 128 個都放得下,第二輪的第 123 個工作讀前文時被用字拒絕(我猜是第一輪錄好的趟還佔著空間,沒有驗證)。一樣只看到第一個拒絕為止。
-- 長短混合現在是同一趟:64 個工作 1,553(上一節照大小分五趟,346),128 個 1,915(上一節被拒絕;它們其實只要約 3.6 GiB,卡最多用到 6.27 GiB)。
-- 卡上同時佔用的記憶體也少了:短前文 256 個工作最多 3.93 GiB(上一節 5.12)。
+- With no seats to move, using more than half the memory no longer drops: 500 tokens × 128 jobs 1,918 (previous section 555), 1500 tokens × 64 jobs 993 (previous section 633).
+- 500 tokens × 256 jobs: the first 231 fit, and the 232nd was refused in words (`NoRoom`) halfway through writing, when its memory had to grow to 1024 positions. That is roughly this card's limit at the time: 231 × 29.4 MB = 6.6 GiB, plus the model's 2.3 GiB, other programs' 1.4 GiB and recorded passes of about 1 GiB. **The measuring script stops at the first refused job, so whether the other 231 can still share a pass as usual after the refusal was not seen**: their next pass needs a new recording, and the jobs' memory can grow until only 256 MB is left on the card, so it may fail and fall back to splitting in half or running each alone. This is the first thing to check next.
+- 1500 tokens × 128 jobs (7.5 GiB of memory) is right at the edge: in the first round of measuring all 128 fit, and in the second round the 123rd job was refused in words while reading earlier text (I guess the passes recorded in the first round were still taking room; not verified). Likewise only seen up to the first refusal.
+- Mixed lengths are now one pass: 64 jobs 1,553 (previous section five passes split by size, 346), 128 jobs 1,915 (refused in the previous section; they actually need only about 3.6 GiB, and the card used at most 6.27 GiB).
+- The memory taken on the card at the same time also went down: short earlier text with 256 jobs at most 3.93 GiB (previous section 5.12).
 
-**逐位元相同**
+**Bit-identical**
 
-- `whole_card_shared.py`(未公開的實驗腳本):1.5B 與 0.5B,各 36 個長短不一的工作同一趟、900 個位置,共用 = 同卡單獨 = 處理器核心,全部相同。這條路上「共用 = 同卡單獨」兩邊走的是同一組核心,不算獨立的證據;算數的是跟處理器比。
-- 14B 的前 24 層放在卡上(一段模型,不出分數),讀 32 個位置再一個一個讀 8 個:輸出的雜湊跟改之前相同。
-- 開模型時卡自己多比一項:照位址寫的核心,對直接寫(兩塊大小不同、分開放的記憶,每個記憶頭的第一格、最後一格、中間一格,含上下限的數)。照位址寫錯了不會有任何錯誤訊息,所以不對就不開模型。
+- `whole_card_shared.py` (an unpublished experiment script): 1.5B and 0.5B, 36 jobs of different lengths each in one pass, 900 positions, shared = alone on the same card = processor core, all the same. On this path, the two sides of "shared = alone on the same card" go through the same set of kernels and do not count as independent evidence; what counts is the comparison with the processor.
+- 14B's first 24 layers on the card (a slice of the model, giving no scores), reading 32 positions and then 8 one at a time: the output hashes are the same as before the change.
+- When opening a model the card compares one more thing itself: the kernel that writes by address against writing directly (two separately placed blocks of memory of different sizes, the first, last and a middle slot of each memory head, including numbers at the limits). Writing to the wrong address gives no error message at all, so if it does not match the model is not opened.
 
-**沒有卡的機器上怎麼測到卡的核心**
+**How the card's kernels are tested on a machine without a card**
 
-卡的核心是一段 CUDA 的原文,以前只能在卡上跑,mini 上只測得到一份照著它重寫的 Python。現在 `tests/kernels_on_a_processor.py` 把**同一段原文**配上幾十行替身編給處理器:一塊執行緒就是那麼多條真的執行緒,核心裡的「等大家到齊」是真的等。(2026-12-04 起,有得選的系統上改成同一條系統執行緒上輪流跑,見這一段最後。)於是:
+The card's kernels are CUDA source text, which used to run only on the card; on the mini only a Python rewrite of them could be tested. Now `tests/kernels_on_a_processor.py` compiles **the same source text** for the processor with a few dozen lines of stand-ins: a block of threads is that many real threads, and "wait until everyone arrives" in the kernel really waits. (From 2026-12-04, on systems that allow the choice, they take turns on the same system thread instead; see the end of this part.) So:
 
-- 每個核心在 mini 上都對得到規格的話(一個位置的乘積、幾個位置的收尾、向後看、照位址寫)。
-- 這些核心可以當成注入的核心交給「處理器上的卡核心」,所以整個引擎的測試(工作互不影響、退回重讀、共用一趟、狀態搬到別台…)都多跑一遍「照位址讀寫」這條路。第一次跑就抓到一個錯(錯在替身自己:交給核心的張量是臨時複本,取完位址就被回收)。
-- 故意改壞的檢查:核心原文 12 種(包含少一次等待造成的搶寫)、位址表與位置的算法 8 種、照位址寫 2 種,最後都抓得到。其中兩種一開始沒抓到(多個記憶頭時位址排錯、記憶長大後還用舊位址),補了測試。
+- Every kernel can be checked against the spec on the mini (one-position products, the end for several positions, looking back, writing by address).
+- These kernels can be handed as injected kernels to "the card core on the processor", so the whole engine's tests (jobs not affecting each other, rolling back and re-reading, sharing a pass, moving state to another machine…) all run one more time on the "read and write by address" path. The first run caught an error (in the stand-in itself: the tensor handed to the kernel was a temporary copy, reclaimed right after its address was taken).
+- Deliberately broken checks: 12 in the kernel source (including a race from one missing wait), 8 in how the address table and positions are computed, 2 in writing by address, all caught in the end. Two were not caught at first (addresses in the wrong order with several memory heads, still using the old address after memory grew), and tests were added.
 
-**測試**:mini 上單元測試 1,601 個、整數引擎那一層 759 個通過(後者含「照位址讀寫」的兩種核心用處理器替身跑所有照核心參數化的測試,約六分半)。卡上:兩個測試檔完整跑過,1,252 個通過(38 個跳過)。處理器替身在 Windows 上很慢(每一塊執行緒都開真的執行緒),所以有卡的機器不跑替身版的那兩種核心,由真的卡跑同一條路;替身本身的四個核心測試在那台也過。
+**Tests**: on the mini, 1,601 unit tests and 759 at the whole-number engine level passed (the latter including all tests parametrized by kernel being run with the processor stand-ins for the two "read and write by address" kernels, about six and a half minutes). On the card: the two test files were run in full, 1,252 passed (38 skipped). The processor stand-ins are very slow on Windows (every block of threads opens real threads), so machines with a card do not run the stand-in versions of those two kernels, and the real card runs the same path; the stand-ins' own four kernel tests pass on that machine too.
 
-**替身改成輪流跑(2026-12-04)**
+**The stand-ins changed to take turns (2026-12-04)**
 
-- 起因:整數引擎那一層測試在忙碌的 mini 上跑到 2,027 秒,超過合併時 30 分鐘的上限。量單一測試,31 秒裡有 30 秒在替身裡:照區塊存的權重那個核心,一列是 32 條執行緒互相遞數字,256 列 × 3 個位置就是兩萬多條真的執行緒,每遞一次全部都要經過系統排程換手;機器越忙,換手越慢。
-- 改法:一個區塊的執行緒都在同一條系統執行緒上,每一條跑到要等的地方就把處理器交給下一條還沒結束的,輪回自己時其他每一條都已經跑到同一個等待點(或結束),這正是「等大家到齊」。換手不經過系統排程,量到一次 0.44 微秒,也不再受機器忙不忙影響。核心的原文與呼叫的方式都沒有動。
-- 輪流的順序是固定的,少一次等待的錯有可能剛好被順序蓋住(先寫的那條永遠排在前面),所以單數的區塊倒著開始。把核心裡 12 個等待各拿掉一個,測試每一個都會紅;先前照區塊存的權重那個核心的 13 處改壞也都還抓得到。
-- 真執行緒的做法留著(編譯時加 `-DREAL_THREADS`;Windows 沒有可切換的上下文,一律用它),有一個測試對兩種做法給的結果相同。
-- 順手縮的:照區塊存的權重那個核心的測試原本跟著模型的兩種分數表各跑一遍(它不碰分數),現在只跑一遍;每個乘積只試前 20 列(每一種列都超過兩次,而且最後一個區塊不滿,原本 256 列時每個區塊都是滿的,「不滿的區塊不能寫出界」反而沒測到)。這一組從合計 340 秒降到 1.2 秒。
-- 量到的(同一台 mini,負載 4 上下):保留矩陣那一層在卡核心上的一組 19 → 4 秒;猜下幾個字那一組 235 → 23 秒。Windows 上沒有重跑,那裡的路沒有改;從 mini 用 zig 交叉編譯 Windows 與 Linux 都編得過。
+- Why: the whole-number engine level tests ran for 2,027 seconds on a busy mini, over the 30-minute limit for merging. Measuring a single test, 30 of 31 seconds were in the stand-ins: in the kernel for weights stored in blocks, one row is 32 threads passing numbers to each other, so 256 rows × 3 positions is over twenty thousand real threads, and every pass of a number has all of them switch through the system scheduler; the busier the machine, the slower the switching.
+- The fix: the threads of one block all run on the same system thread, and each one, on reaching a point where it must wait, hands the processor to the next one that has not finished; by the time it comes back around, every other one has reached the same waiting point (or finished), which is exactly "wait until everyone arrives". Switching does not go through the system scheduler, measured at 0.44 microseconds each time, and is no longer affected by how busy the machine is. Neither the kernel source nor the way it is called changed.
+- The order of turns is fixed, so an error from one missing wait might happen to be hidden by the order (the one that writes first is always ahead), so odd-numbered blocks start in reverse. Removing each of the 12 waits in the kernels one at a time, the tests go red for every one; the 13 earlier breakages of the kernel for weights stored in blocks are all still caught.
+- The real-thread method is kept (compile with `-DREAL_THREADS`; Windows has no switchable contexts and always uses it), and one test checks that the two methods give the same results.
+- Trimmed along the way: the tests of the kernel for weights stored in blocks used to run once for each of the model's two kinds of score table (it does not touch scores), and now run once; each product tries only the first 20 rows (every kind of row more than twice, and the last block not full; with the original 256 rows every block was full, so "a block that is not full must not write out of bounds" was in fact not tested). This group went from 340 seconds in total to 1.2 seconds.
+- Measured (the same mini, load around 4): the group for the layer that keeps a matrix on the card core 19 → 4 seconds; the group for guessing the next few tokens 235 → 23 seconds. Not rerun on Windows, where the path did not change; cross-compiling from the mini with zig for Windows and Linux both succeed.
 
-## 顯示卡:卡滿的時候(2026-12-01,下午)
+## Graphics card: when the card is full (2026-12-01, afternoon)
 
-上一節留下的第一件事:給卡比它放得下還多的工作時,被拒絕的工作以外,其餘的要照常共用一趟。先前的量測遇到第一個拒絕就停,所以沒有人看過拒絕之後的事。這一節先量、再改。腳本:`whole_card_edge.py`(未公開的實驗腳本)(工作讀完前文後一輪一輪寫;被拒的留下不管,其餘繼續;寫到四分之一時再來幾個新工作;每一輪報幾個在寫、怎麼分趟、花多久)。條件同前(同一張卡、1.5B、卡上別的程式佔 1.3 到 1.5 GiB)。
+The first thing left by the previous section: when the card is given more jobs than it can hold, apart from the refused jobs, the rest must still share a pass as usual. The earlier measurement stopped at the first refusal, so nobody had seen what happens after a refusal. This section measures first, then changes. Script: `whole_card_edge.py` (an unpublished experiment script) (after jobs read their earlier text, they write round by round; refused ones are left alone and the rest continue; a few new jobs come at the quarter mark; each round reports how many are writing, how passes are split, and how long it takes). Conditions as before (the same card, 1.5B, other programs on the card taking 1.3 to 1.5 GiB).
 
-**先量到的:不留空間會怎樣**(用上一節合併的版本跑同一支腳本)
+**Measured first: what happens without keeping room** (running the same script on the version merged in the previous section)
 
-- 160 個工作各讀 1500 個字:130 個讀得完、30 個被拒。之後**每一輪都對半拆成兩趟**(65 + 65):工作的記憶把卡填到只剩 256 MB,130 個一起的那一趟做不出來。合計每秒 757 個字。
-- 256 個各 500 個字、300 個長短混合:被拒之後其餘照常一趟。這兩種情況卡還有餘裕。
-- 另外看到一個錯(見下):256 個工作寫到第 13 個字、記憶要一起長大時,一次拒絕了 170 個。
+- 160 jobs each reading 1500 tokens: 130 finish reading, 30 are refused. After that **every round is split in half into two passes** (65 + 65): the jobs' memory fills the card until only 256 MB is left, and the pass with all 130 together cannot be made. 757 tokens per second in total.
+- 256 jobs of 500 tokens each, and 300 of mixed lengths: after the refusals the rest go on in one pass as usual. In these two cases the card still has room to spare.
+- An error was also seen (see below): when 256 jobs reached their 13th token and their memory had to grow together, 170 were refused at once.
 
-**改了什麼**
+**What changed**
 
-- **工作的記憶要先留得下趟要用的空間。** 建立工作、或它的記憶要長大時,除了它自己要的,卡上還得留得下:一趟讀前文的(新來的工作要用)、這些工作一起的那一趟(照工作數取大小、照其中讀最多的取看多遠)、以及每次播放時選字要的。已經錄好的趟算在裡面。留不下,那個工作就是 `NoRoom`(連建立都不行時訊息是「the card has no memory of its own left for another job」)。只放一段模型的工作不共用也不出分數,只留它自己那一趟。
-- **「一趟要用多少」照卡上量到的重新估。**(這個估算式後來在別的模型上量到不準,改成以卡回報的為準:見「留的空間照卡自己說的」一節。) 量了每一份錄好的趟實際佔多少:各層那一趟 16/64/256 個位置是 24/48/134 MiB,算分數那一趟是 42/174/618 MiB,讀前文一次 256 個位置的是 134 到 162 MiB。估算式拆成兩個:各層 = 20 MiB + 60 × 前饋層寬 × 位置數;分數 = 20 MiB + 18 × 字表大小 × 要分數的位置數。這是「先用字拒絕」用的估算,只在這張卡、這個模型上對過。
-- **錄好的趟互相讓位時,從最久沒用的開始、夠了就停。** 原本錄好一份新的之後卡超線,是把其他的全丟;已錄好的趟要播放而空間不夠時,是直接失敗。
-- **一個錯:工作長大後,舊的那份記憶沒有馬上還給卡。** 我為了算位址表,把「張量與它們的位址」一起記著;工作換了新張量之後,舊的被這份記錄抓著,要到它下一趟才放掉。很多工作在同一輪一起長大時,每個都暫時佔兩份,卡就假性滿了。改成記憶一換就把記錄清掉。
-- **每個工作的記憶改成一整塊。** 原本每層的鍵與值各一個張量,28 層是 56 個小張量;現在一塊,各層拿它的切片。這只讓多長大的工作從 62 個變 77 個,幫助不大,但少了很多小塊的配置,留著。
+- **A job's memory must first leave room for the passes that will use it.** When a job is created, or its memory has to grow, besides what it needs itself the card must also have room left for: a pass for reading earlier text (used by newly arriving jobs), the pass of these jobs together (sized by the number of jobs, and how far back by the one that has read the most), and what choosing tokens needs on each replay. Passes already recorded are counted in. If the room is not there, that job gets `NoRoom` (when it cannot even be created, the message is "the card has no memory of its own left for another job"). A job holding only a slice of the model neither shares nor gives scores, and keeps room only for its own pass.
+- **"How much a pass uses" is estimated again from what was measured on the card.** (This formula was later measured to be off on other models and was replaced by what the card reports: see the section "The room kept follows what the card itself says".) How much each recorded pass actually takes was measured: the layers pass at 16/64/256 positions is 24/48/134 MiB, the scoring pass 42/174/618 MiB, and a pass reading 256 positions of earlier text at once 134 to 162 MiB. The formula was split in two: layers = 20 MiB + 60 × feed-forward width × positions; scores = 20 MiB + 18 × vocabulary size × positions needing scores. This is the estimate used for "refuse in words first", and it was checked only on this card with this model.
+- **When recorded passes step aside for each other, start from the least recently used and stop once there is enough.** It used to be that when the card went over the line after a new recording, all the others were thrown away; and when a recorded pass had to replay and there was not enough room, it simply failed.
+- **An error: after a job grew, its old memory was not given back to the card right away.** To compute the address table, I kept "the tensors and their addresses" together; after a job switched to new tensors, the old ones were held by this record and let go only at its next pass. When many jobs grew together in the same round, each temporarily took two copies, and the card was falsely full. It was changed so the record is cleared as soon as the memory changes.
+- **Each job's memory is now one whole block.** It used to be one tensor for the keys and one for the values per layer, 56 small tensors for 28 layers; now it is one block, and each layer takes its slice. This only took the jobs that could grow from 62 to 77, not much help, but it saves many small allocations, so it stays.
 
-**量到的**(同一支腳本;「之後」是最後一次拒絕過後的每秒字數合計)
+**Measured** (the same script; "after" is the total tokens per second after the last refusal)
 
-| 情況 | 不留空間(上一節的版本) | 現在 |
+| Case | Not keeping room (the previous section's version) | Now |
 |---|---|---|
-| 256 個 × 500 個字(第 13 個字要一起長大) | 86 個長得上去,170 個被拒(主要是「舊記憶沒釋放」那個錯,不是沒留空間);之後 94 個一趟,2,022 | 164 個長得上去,92 個被拒;之後 164 個一趟,2,067 |
-| 160 個 × 1500 個字 | 130 個讀完;之後每輪對半拆,757 | 125 個讀完;之後一趟,1,097 |
-| 300 個長短混合 | 之後 205 個一趟,2,197 | 之後 200 個一趟,2,213 |
+| 256 × 500 tokens (all growing together at the 13th token) | 86 grow, 170 refused (mainly the "old memory not freed" error, not the lack of kept room); after that 94 in one pass, 2,022 | 164 grow, 92 refused; after that 164 in one pass, 2,067 |
+| 160 × 1500 tokens | 130 finish reading; after that every round split in half, 757 | 125 finish reading; after that one pass, 1,097 |
+| 300 of mixed lengths | After that 205 in one pass, 2,197 | After that 200 in one pass, 2,213 |
 
-- 現在三種情況都是:沒有對半拆、沒有各自單獨、最後一次拒絕之後沒有再重錄任何一趟;中途來的工作,放得下就收(為它多錄一趟讀前文的),放不下就拒絕,都不影響其他工作。
-- 1.5B 與 0.5B 對處理器逐位元相同(各 36 個長短不一的工作),14B 那一段的雜湊不變。短前文 1/16/64/256 個工作 = 105/884/3,031/4,642,沒有變慢(這組是修掉「舊記憶沒釋放」之前那個提交量的;之後只改了那一處與狀態搬入的拒絕)。卡上兩個測試檔完整跑過,1,254 個通過。
-- 代價:留的空間偏保守。256 個工作時留約 2 GiB,照量到的錄製大小實際需要約 1.35 GiB;換算約少放二十幾個讀到 1024 個位置的工作(這是算出來的,沒有關掉留空間再量一次同一格)。
-- 被拒的工作仍佔著它已經記得的東西(256 × 500 那格的 92 個合計約 1.3 GiB):它的狀態還在,可以搬到別台;搬走或放棄之後要在這台把它忘掉,卡才空得出來。
-- 工作的狀態搬到一張放不下的卡,同樣是 `NoRoom`,而且這台不留它的任何東西。
+- Now all three cases have: no splitting in half, no running each alone, and no pass recorded again after the last refusal; jobs arriving midway are taken if they fit (recording one more pass for reading earlier text for them) and refused if not, without affecting the other jobs.
+- 1.5B and 0.5B are bit-identical to the processor (36 jobs of different lengths each), and the hash of the 14B slice did not change. Short earlier text with 1/16/64/256 jobs = 105/884/3,031/4,642, no slower (this set was measured at the commit before the "old memory not freed" fix; after it only that spot and the refusal when moving state in changed). The two test files were run in full on the card, 1,254 passed.
+- The cost: the room kept is on the conservative side. At 256 jobs it keeps about 2 GiB, while the measured recording sizes need about 1.35 GiB; converted, that is about twenty-some fewer jobs reading 1024 positions (this is computed; the same cell was not measured again with room-keeping turned off).
+- A refused job still holds what it has already remembered (the 92 in the 256 × 500 cell take about 1.3 GiB in total): its state is still there and can be moved to another machine; after it is moved away or given up, it has to be forgotten on this machine before the card frees up.
+- A job's state moved to a card that cannot hold it is likewise `NoRoom`, and this machine keeps nothing of it.
 
-## 抽字:每台抽到同一個字(2026-12-01,傍晚)
+## Sampling: every machine draws the same token (2026-12-01, early evening)
 
-到這裡為止,整數引擎只會取分數最高的字;請求帶溫度時它回「不提供」,前台改用最高分回答並說明。現在它會照溫度與種子抽字,而且**任何裝置、任何核心、不管一趟怎麼切,抽到的都是同一個字**:處理器、顯示卡、Swift 寫的手機裝置;一個字一個字寫、整段重讀、猜字再檢查、很多工作共用一趟,全部一樣。別的裝置因此可以重算一個有取樣的回答並逐字比對,工作換一台接著寫也不會換一條路。
+Up to here, the whole-number engine could only take the highest-scoring token; when a request carried a temperature it answered "not offered", and the front answered with the highest score instead and said so. Now it draws by temperature and seed, and **on any device, any core, however a pass is cut, it draws the same token**: the processor, the graphics card, the phone device written in Swift; writing token by token, rereading a whole passage, guessing and checking, many jobs sharing a pass, all the same. So another device can recompute an answer that was sampled and compare it token by token, and a job switching to another machine to keep writing does not take a different path.
 
-**怎麼抽**(規格在 `reference/integer_spec.py` 的「choosing a token by chance」,全部是整數):
+**How it draws** (the spec is "choosing a token by chance" in `reference/integer_spec.py`, all whole numbers):
 
-1. **抽的數只看種子與位置。** Philox4x32 十輪,鑰匙是種子,計數器是位置(分數所在的那個位置,從 0 數;跟浮點引擎的定義一樣),取前兩個字組成 64 位元。不含工作名,也不看同一趟還有誰:所以任何一個位置都可以單獨重抽。自己寫的版本對上作者公佈的三組答案。
-2. **溫度取到 1/1024**(半數進位),最低 1/1024,最高 1024。從 64 位元浮點數比較、乘二的冪、加半、去小數都是精確的,所以每台拿到同一個數就得到同一個整數。不是正的有限數就拒絕,不會悄悄當成 0。
-3. **一個字的權重**:它比最高分低多少、除以溫度,取到 1/4096(半數進位),查表得 exp(−x/4096),精確到 2⁻⁴⁰。表本身只用整數做(exp(−1/4096) 用級數的精確分數算到 200 位元,再連乘、每次丟掉 200 位元以後的),共 116,405 項;再往下的權重是 0,永遠抽不到。表的雜湊寫在測試裡,跟浮點的 exp 最多差半個單位。
-4. **抽**:照字的編號把權重累加;抽到的是第一個累加值超過「抽的數 × 總和 ÷ 2⁶⁴(去小數)」的字。沒有除以總和,沒有小數。
+1. **The number drawn depends only on the seed and the position.** Philox4x32 with ten rounds, the key is the seed and the counter is the position (the position where the scores are, counted from 0; the same definition as the floating point engine), taking the first two words to make 64 bits. It does not include the job name and does not look at who else is in the same pass: so any position can be redrawn on its own. Our own version matches the three sets of answers published by the authors.
+2. **The temperature is taken to 1/1024** (halves rounded up), at least 1/1024 and at most 1024. Comparing from a 64-bit floating point number, multiplying by powers of two, adding a half and dropping the fraction are all exact, so every machine given the same number gets the same whole number. Anything that is not a positive finite number is refused, not quietly treated as 0.
+3. **A token's weight**: how far below the highest score it is, divided by the temperature, taken to 1/4096 (halves rounded up), and looked up in a table giving exp(−x/4096), accurate to 2⁻⁴⁰. The table itself is built with whole numbers only (exp(−1/4096) computed to 200 bits from the exact fractions of the series, then multiplied repeatedly, dropping everything past 200 bits each time), 116,405 entries; weights below that are 0 and can never be drawn. The table's hash is written in the tests, and it differs from floating point exp by at most half a unit.
+4. **Draw**: add up the weights in token number order; the token drawn is the first whose running sum exceeds "the number drawn × the total ÷ 2⁶⁴ (dropping the fraction)". No division by the total, no fractions.
 
-第一版只有溫度與種子(契約的 `Sampling` 就這兩項)。只取前幾名、只取累積機率前幾成(top-k、top-p)還沒有:各家引擎套用的順序不一樣,要先定對照的是哪一家。
+The first version has only temperature and seed (the contract's `Sampling` has just these two). Keeping only the top few, or only the top share of cumulative probability (top-k, top-p), is not there yet: engines apply them in different orders, and which one to match has to be decided first.
 
-**寫了四份,互相對過。** 規格(Python 的大整數)、處理器核心用的(`engines/whole/chance.py`,numpy)、顯示卡用的(`card.Card.drawn`,在卡上用 64 位元整數累加)、手機裝置用的(`phone/device/Chance.swift`,表用四個 64 位元的字做 200 位元連乘,啟用時用雜湊對過規格的表,對不上就拒絕抽)。測試拿各種分數(幾個字同分、差距遠超過有權重的範圍、32 位元的兩端)、溫度從最低到最高、種子與位置的兩端去比,四份抽到同一個字;引擎層對每一種核心比「一個字一個字抽」「整段重讀」「猜字的路」「六個工作同一趟各用各的種子與溫度、其中兩個取最高分」,都等於規格從規格的分數抽的。真模型上(PC 的卡,0.5B 與 1.5B):12 個長短不一的工作(讀 5 到 505 個字)共用一趟,其中 8 個抽字,寫出來的跟處理器核心各自單獨寫的逐字相同。
+**Written four times, checked against each other.** The spec (Python's big integers), the one the processor core uses (`engines/whole/chance.py`, numpy), the one the graphics card uses (`card.Card.drawn`, adding up with 64-bit integers on the card), and the one the phone device uses (`phone/device/Chance.swift`, the table built with 200-bit repeated multiplication in four 64-bit words, checked against the spec's table by hash when enabled, refusing to draw if they do not match). The tests compare all sorts of scores (several tokens with the same score, gaps far beyond the weighted range, both ends of 32 bits), temperatures from lowest to highest, and both ends of seeds and positions, and the four draw the same token; at the engine level, for every kind of core, "drawing token by token", "rereading a whole passage", "the guessing path" and "six jobs in one pass each with its own seed and temperature, two of them taking the highest score" are compared, and all equal what the spec draws from the spec's scores. On real models (the PC's card, 0.5B and 1.5B): 12 jobs of different lengths (reading 5 to 505 tokens) sharing a pass, 8 of them sampling, wrote token for token the same as the processor core writing each on its own.
 
-**抽出來的機率離原模型多遠**(`sampling_distance.py`(未公開的實驗腳本);12 段文字共 427 個位置,每個位置精確算機率再比,不靠抽樣;數字是總變異距離,也就是任何一組字的機率最多差多少):
+**How far the drawn probabilities are from the original model** (`sampling_distance.py` (an unpublished experiment script); 12 texts with 427 positions in all, computing the probabilities exactly at each position and comparing, not relying on sampling; the numbers are total variation distance, that is, how much the probability of any set of tokens can differ at most):
 
 | | 0.5B | 1.5B |
 |---|---|---|
-| 抽字這一步自己的誤差(對同一組整數分數的浮點 softmax),溫度 0.3 / 0.7 / 1.0 / 1.5,平均 | 8e-5 / 1e-4 / 9e-9 / 2e-5 | 6e-5 / 8e-5 / 1e-8 / 2e-5 |
-| 同上,最大 | 4e-4 | 4e-4 |
-| 其中扣掉「溫度取到 1/1024」之後(對照的 softmax 用同一個取整後的溫度),最大 | 3e-5 | 3e-5 |
-| 離原模型(浮點)分數的 softmax,四個溫度的平均 | 0.08 到 0.13 | 0.09 到 0.15 |
-| 最高分的字跟原模型相同的位置 | 90.9% | 90.2% |
+| The sampling step's own error (against a floating point softmax of the same whole-number scores), temperature 0.3 / 0.7 / 1.0 / 1.5, mean | 8e-5 / 1e-4 / 9e-9 / 2e-5 | 6e-5 / 8e-5 / 1e-8 / 2e-5 |
+| Same, maximum | 4e-4 | 4e-4 |
+| Of which, after removing "temperature taken to 1/1024" (the reference softmax using the same rounded temperature), maximum | 3e-5 | 3e-5 |
+| From the softmax of the original model's (floating point) scores, mean over the four temperatures | 0.08 to 0.13 | 0.09 to 0.15 |
+| Positions where the highest-scoring token is the same as the original model's | 90.9% | 90.2% |
 
-所以抽字這一步幾乎不加誤差(萬分之四以內,主要來自溫度的格子);離原模型的那一成是模型整數化本身的差距,取最高分時就有(最後一列),不是抽字帶來的。
+So the sampling step adds almost no error (within four ten-thousandths, mainly from the temperature's grid); the tenth away from the original model is the gap from making the model whole-number itself, already there when taking the highest score (last row), not something sampling brings.
 
-**成本,以及為什麼抽字放在核心裡。** 第一版把抽字放在引擎上層:核心交出整列分數,引擎用 numpy 抽。規格對了,但在卡上很貴:一列是 151,936 個數(608 KB),每個字都要搬下卡,再在處理器上累加(一列約 1 毫秒,mini 與 PC 上量到的差不多)。而且同一趟裡只要一個工作要抽,整趟每個工作的分數都得搬。量到之後改成**由核心抽**:引擎把溫度與種子交給核心,處理器核心在機器的記憶體裡抽,顯示卡在卡上抽,一趟只有「每列的總和」與「抽到的字」兩個數來回。
+**The cost, and why sampling is in the core.** The first version put sampling at the engine's upper level: the core handed over the whole row of scores and the engine drew with numpy. The spec was right, but on the card it was expensive: a row is 151,936 numbers (608 KB), moved off the card for every token and then added up on the processor (about 1 millisecond per row, about the same measured on the mini and the PC). And as soon as one job in a pass wants to sample, the scores of every job in the whole pass have to be moved. After measuring, it was changed to **draw in the core**: the engine hands the temperature and seed to the core, the processor core draws in the machine's memory, the graphics card draws on the card, and only two numbers go back and forth per pass, "each row's total" and "the token drawn".
 
-PC 的顯示卡,每個工作先讀 7 個字,量 32 輪(每輪每個工作多一個字)的中位數,每秒幾個字(卡上別的程式佔 1.4 GiB):
+The PC's graphics card, each job first reading 7 tokens, the median of 32 rounds (each round one more token per job), tokens per second (other programs on the card taking 1.4 GiB):
 
-| 1.5B | 16 個工作 | 64 個 | 256 個 |
+| 1.5B | 16 jobs | 64 | 256 |
 |---|---|---|---|
-| 全部取最高分 | 942 | 3,643 | 6,085 |
-| 一個抽、其餘取最高分 | 916 | 3,506 | 5,986 |
-| 全部抽 | 897 | 3,081 | 4,847 |
-| (搬下卡再抽的第一版)一個抽 | 685 | 1,736 | 1,928 |
-| (搬下卡再抽的第一版)全部抽 | 441 | 587 | 669 |
+| All take the highest score | 942 | 3,643 | 6,085 |
+| One samples, the rest take the highest score | 916 | 3,506 | 5,986 |
+| All sample | 897 | 3,081 | 4,847 |
+| (First version, moving off the card to draw) one samples | 685 | 1,736 | 1,928 |
+| (First version, moving off the card to draw) all sample | 441 | 587 | 669 |
 
-| 0.5B | 16 個工作 | 64 個 | 256 個 |
+| 0.5B | 16 jobs | 64 | 256 |
 |---|---|---|---|
-| 全部取最高分 | 2,035 | 6,363 | 12,127 |
-| 一個抽、其餘取最高分 | 1,787 | 6,204 | 11,727 |
-| 全部抽 | 1,918 | 5,099 | 7,990 |
-| (第一版)全部抽 | 546 | 561 | 602 |
+| All take the highest score | 2,035 | 6,363 | 12,127 |
+| One samples, the rest take the highest score | 1,787 | 6,204 | 11,727 |
+| All sample | 1,918 | 5,099 | 7,990 |
+| (First version) all sample | 546 | 561 | 602 |
 
-- 在卡上抽 256 列約多 10 毫秒,兩個模型一樣(它只跟字彙大小與列數有關)。所以模型越小、一趟越快,抽字佔的比例越高:1.5B 全部抽是取最高分的八成,0.5B 是三分之二。
-- 這張表的「全部取最高分」比上面「很多工作共用一趟」那一節的數字高(256 個工作 6,085 對 4,642)。兩邊量法不同(那邊每個工作寫 64 個字、用池子的併發量測;這裡工作更短、只取每輪的中位數),我推測差在這裡,但沒有拆開量過。兩張表各自內部可以比,不要互相比。
-- 0.5B、16 個工作那一格「一個抽」(1,787)比「全部抽」(1,918)慢,是量測的波動(一輪只有 8 毫秒,差不到 1 毫秒),不是真的比較慢。
-- 留給選字的空間跟著改了:抽字一次做 16 列,所以大的一趟不用多留;21 個工作以下的一趟多留不到 20 MB。這個數是張量大小算出來的,不是量某張卡擬合的。
+- Drawing 256 rows on the card adds about 10 milliseconds, the same for both models (it depends only on vocabulary size and the number of rows). So the smaller the model and the faster a pass, the larger the share taken by sampling: for 1.5B, all sampling is 80% of taking the highest score; for 0.5B, two thirds.
+- This table's "all take the highest score" is higher than the numbers in the section "many jobs share one pass" above (256 jobs 6,085 vs 4,642). The two were measured differently (there each job writes 64 tokens, measured with the pool's concurrency; here jobs are shorter and only the median of each round is taken); I suspect the difference is there, but it was not measured separately. Each table can be compared within itself; do not compare the two with each other.
+- In the 0.5B, 16-job cell, "one samples" (1,787) is slower than "all sample" (1,918); this is measurement noise (a round is only 8 milliseconds, and the difference is under 1 millisecond), not really slower.
+- The room kept for choosing tokens changed along with it: sampling does 16 rows at a time, so a big pass needs no extra room; a pass of 21 jobs or fewer keeps less than 20 MB extra. This number is computed from tensor sizes, not fitted to measurements on some card.
 
-**範圍與還沒做的**
+**Scope and not done yet**
 
-- 成本只在一張卡、兩個模型、同時來同時走的短工作上量過;長上文、工作陸續來去時沒量。處理器核心上的成本只有「一列約 1 毫秒」這個數,沒有量整趟(處理器一趟 4 個工作約 40 毫秒,估計多一成;這是推算)。
-- 手機上那個 App 要在 Xcode 重建才有抽字(專案檔已加入新檔,但沒辦法在這裡建置驗證);Mac 上用同一份 Swift 原始碼建出來的裝置驗過了。
-- 浮點引擎(torch、MLX)各有自己的抽法,跟整數引擎抽到的字不同;「同一個種子每台同一個字」只在整數引擎之間成立。
-- 只取前幾名、累積機率(top-k、top-p)沒有。
+- The cost was measured only on one card, with two models, and with short jobs that come and go together; long text and jobs arriving and leaving over time were not measured. On the processor core the only cost figure is "about 1 millisecond per row"; a whole pass was not measured (a processor pass of 4 jobs is about 40 milliseconds, estimated at a tenth more; this is an estimate).
+- The app on the phone has to be rebuilt in Xcode to get sampling (the project file already includes the new file, but it cannot be built and verified here); the device built on the Mac from the same Swift source was checked.
+- The floating point engines (torch, MLX) each have their own way of drawing, and draw different tokens from the whole-number engine; "the same seed gives the same token on every machine" holds only among whole-number engines.
+- Keeping only the top few and cumulative probability (top-k, top-p) are not there.
 
-## 抽字:只取前幾名、累積機率、扣掉寫過的字(2026-12-06;規格、選字器、引擎、卡上選字都做了,真卡上對過也量過;手機還沒)
+## Sampling: keeping only the top few, cumulative probability, penalizing tokens already written (2026-12-06; spec, token chooser, engine and choosing on the card all done, checked and measured on a real card; phones not yet)
 
-**為什麼做。** 模型卡建議的取樣設定現在送不進入口:Qwen3.6-35B-A3B 開著思考建議 temperature 1.0、top_p 0.95、top_k 20、presence_penalty 1.5(關掉思考 0.7 / 0.80 / 20 / 1.5,寫程式 0.6 / 0.95 / 20 / 0;Qwen4-35B-A3B 開著思考的 presence 是 0)。入口的 top_p 只收 1、兩種 penalty 只收 0、沒有 top_k。要動的有兩邊:選字的規則、核心與工作的狀態在核心這一側;契約多帶的欄位、wire、入口在入口那一側。
+**Why.** The sampling settings recommended by the model card cannot get through the entry point now: Qwen3.6-35B-A3B with thinking on recommends temperature 1.0, top_p 0.95, top_k 20, presence_penalty 1.5 (thinking off 0.7 / 0.80 / 20 / 1.5, coding 0.6 / 0.95 / 20 / 0; Qwen4-35B-A3B with thinking on has presence 0). The entry point accepts only 1 for top_p and only 0 for the two penalties, and has no top_k. Two sides have to change: the token-choosing rules and the state of cores and jobs on the core side; the extra fields the contract carries, the wire and the entry point on the entry point side.
 
-**規則**(`reference/integer_spec.py`「choosing a token by chance」的 a 到 i;全部是整數,省略的欄位就是原本的行為)。位置 p 之後的那個字這樣選:
+**The rules** (a to i of "choosing a token by chance" in `reference/integer_spec.py`; all whole numbers, and leaving a field out means the original behavior). The token after position p is chosen like this:
 
-1. **數寫過的字。** 工作說從哪個位置起算(`counted_from`,入口設成提示的長度),c[t] 是位置 counted_from 到 p 之間讀到幾次 t。只算這次回答寫出的字:提示不算,提示裡前幾輪的回答也不算;思考寫的字、文法強制填的字都算。
-2. **扣分。** s'[t] = s[t] − presence × (c[t] > 0) − frequency × c[t]。兩個 penalty 取到 1/4096(分數的單位,半數進位),正負都可以,引擎收到 ±8。之後全部照 s',溫度 0 也是。
-3. **允許的字**(約束著寫)照原本的遮掉。
-4. **溫度 0**:剩下的字裡 s' 最高的,同分取編號小的;下面幾步不適用。
-5. **排名**:照 s' 由高到低,同分編號小的在前。
-6. **top_k**:留排名的前 k 個(不到 k 個就全留)。剛好 k 個,不會多。
-7. **權重**:照原本的表,最高分是排名第一的那個字。
-8. **top_p**(取到 1/65536,半數進位;只有 1.0 本身才是「全留」):從排名第一往下取最短的一段,權重加起來達到 ceil(top_p × 總和 ÷ 65536),總和是第 6 步留下的全部。剛好達到的那個字留,下一個不留。
-9. **抽**:留下的字照編號(不是照排名)把權重累加,抽的數跟原本同一個。
+1. **Count the tokens written.** The job says from which position to count (`counted_from`, which the entry point sets to the prompt's length), and c[t] is how many times t was read between position counted_from and p. Only tokens written by this answer count: the prompt does not, nor do answers from earlier turns in the prompt; tokens written while thinking and tokens filled in by a forced grammar do count.
+2. **Penalize.** s'[t] = s[t] − presence × (c[t] > 0) − frequency × c[t]. The two penalties are taken to 1/4096 (the unit of scores, halves rounded up), positive or negative, and the engine accepts ±8. Everything after this uses s', temperature 0 included.
+3. **Allowed tokens** (constrained writing) are masked as before.
+4. **Temperature 0**: among the remaining tokens, the one with the highest s', ties going to the smaller number; the steps below do not apply.
+5. **Ranking**: by s' from high to low, ties with the smaller number first.
+6. **top_k**: keep the first k in the ranking (keep all if there are fewer than k). Exactly k, never more.
+7. **Weights**: from the original table, with the highest score being the token ranked first.
+8. **top_p** (taken to 1/65536, halves rounded up; only 1.0 itself means "keep all"): from the first in the ranking downwards, take the shortest run whose weights add up to at least ceil(top_p × total ÷ 65536), where the total is everything kept by step 6. The token at which it is reached is kept, the next one is not.
+9. **Draw**: add up the weights of the kept tokens by token number (not by ranking); the number drawn is the same as before.
 
-也就是先溫度、再 top_k、再 top_p(在前 k 名調過溫度的權重裡算比例)。
+That is, temperature first, then top_k, then top_p (the share computed among the temperature-adjusted weights of the top k).
 
-**為什麼是這個順序。** 這些設定是對著 vLLM、SGLang、transformers 這一類伺服器公佈的,它們是這個順序;llama.cpp 預設把 top_k、top_p 放在溫度之前(溫度不是 1 時留下的字比較多),而且它的 penalty 連提示都算、只看最後 64 個字。溫度 1 時兩種順序相同;0.7 與 0.6 時不同,照前一類。兩處故意跟 vLLM 的浮點做法不同:同分時它把跟第 k 名同分的全留(浮點同分很少見),這裡 penalty 是整數、會造出同分,所以定成剛好 k 個、編號小的優先。
+**Why this order.** These settings were published for servers of the vLLM, SGLang and transformers kind, which use this order; llama.cpp by default puts top_k and top_p before the temperature (keeping more tokens when the temperature is not 1), and its penalties count the prompt too and look only at the last 64 tokens. At temperature 1 the two orders are the same; at 0.7 and 0.6 they differ, and the former kind is followed. Two places deliberately differ from vLLM's floating point method: on ties, it keeps everything tied with the k-th (floating point ties are rare), while here penalties are whole numbers and create ties, so it is set to exactly k, smaller numbers first.
 
-**給多個模型檢查過**(The Crucible:GPT-6.2 Astra、Gemini 4 Carbon、Grok 4.7,各自上網對原始碼,互相看不到;動手之前)。三個都同意順序與「只算這次寫的字」,也都指出下面幾件,已經改進規格:
+**Checked by several models** (The Crucible: GPT-6.2 Astra, Gemini 4 Carbon, Grok 4.7, each checking the source code online, without seeing each other; before starting). All three agreed on the order and on "only count the tokens written this time", and all pointed out the following, which have been put into the spec:
 
-- top_p × 總和會超過 64 位元(2¹⁶ × 約 2⁵⁸)。規格寫明等價的算法:floor(總和 ÷ 65536) × top_p + ceil((總和 mod 65536) × top_p ÷ 65536),全程在 64 位元內;測試對過兩種算法相同。扣完的分數會超過 32 位元(frequency × 次數到 2³³),一律用 64 位元。
-- 取哪些字照排名、抽的時候照編號,是兩個不同的順序;卡上排完要排回編號再累加,不然 top_p 設成 1 就會跟原本抽到不同的字。
-- 0.99999 這種很接近 1 的 top_p,半數進位會變成 65536(等於沒設)。改成只有 1.0 本身才是 65536,其餘最多 65535。
-- 每次從頭數寫過的字是回答長度的平方。工作的狀態照位置存一串(退回時截尾、fork 抄前段、搬走時帶著),另外留一份邊寫邊加的次數。
-- 明寫出來的「等於沒設」(top_p 1.0、penalty 0、top_k 不小於字彙)要走原本的快路,不要為它在卡上排序;很多用戶端會把預設值照樣送出來。
-- 卡上取前 k 名:`topk` 同分時回哪個不保證,改用「分數 × 2¹⁸ + (2¹⁸ − 1 − 編號)」這個不會同分的鍵(一個模型提的,另一個附議;實作時用)。
+- top_p × total can exceed 64 bits (2¹⁶ × about 2⁵⁸). The spec states an equivalent computation: floor(total ÷ 65536) × top_p + ceil((total mod 65536) × top_p ÷ 65536), staying within 64 bits throughout; a test checks the two computations agree. Penalized scores can exceed 32 bits (frequency × count up to 2³³), so 64 bits are used throughout.
+- Which tokens are kept follows the ranking, while drawing follows token numbers: two different orders; on the card, after sorting, it has to be put back in token number order before adding up, or top_p set to 1 would draw a different token than before.
+- A top_p very close to 1, like 0.99999, becomes 65536 (the same as not set) with halves rounded up. It was changed so that only 1.0 itself is 65536, and everything else is at most 65535.
+- Counting the tokens written from the start every time is quadratic in the answer's length. The job's state keeps a list by position (cut at the end on rollback, the front part copied on fork, carried along when moved), plus a running count kept up while writing.
+- An explicit "same as not set" (top_p 1.0, penalty 0, top_k no smaller than the vocabulary) has to take the original fast path, without sorting on the card for it; many clients send the default values as they are.
+- Taking the top k on the card: which one `topk` returns on ties is not guaranteed, so a key that never ties is used instead, "score × 2¹⁸ + (2¹⁸ − 1 − token number)" (proposed by one model, seconded by another; used in the implementation).
 
-只有一個模型提、我認為成立而照做或記下的:top_p 取到 1/65536 時,20 個同分的字、top_p 0.8 會留 17 個而不是 16 個(0.8 進位成 52429/65536,略大於 0.8;測試裡有這一例);presence 1.5 會讓文法強制填過的引號、逗號之後變得不容易再出現,思考裡提過的識別字到了回答也被扣,vLLM 一樣,所以照做不另設例外,但帶工具或要 JSON 時要不要送 presence 是前台的事。
+Raised by only one model, which I think holds and followed or noted: with top_p taken to 1/65536, 20 tokens with the same score and top_p 0.8 keep 17 rather than 16 (0.8 rounds up to 52429/65536, a little more than 0.8; this example is in the tests); presence 1.5 makes quotes and commas that a forced grammar has filled in less likely to appear again, and identifiers mentioned while thinking are penalized in the answer too; vLLM is the same, so it is followed with no special exception, but whether to send presence when there are tools or JSON is wanted is the front's business.
 
-哪些我自己對過原始碼、哪些沒有:vLLM 的 presence 與 frequency 只用輸出的字(`apply_penalties`:`logits -= frequency_penalties × output_bin_counts`、`presence_penalties × output_mask`,提示的遮罩只給 repetition 用)、它的 top_p 是在 top_k 遮過之後的 softmax 上算、達到比例的那個字留著(`apply_top_k_top_p_pytorch`),這幾句我請代理抓了原始檔逐行引出來。「先扣分、再溫度、再 top_k/top_p,溫度 0 先分出去」這個順序三個模型各自查的結論一致,但我自己沒抓到那個檔(路徑變了)。模型卡上 Qwen4 開著思考的 presence 是 0,是兩個模型查的,我沒有另外開。
+Which I checked against the source myself and which not: vLLM's presence and frequency use only output tokens (`apply_penalties`: `logits -= frequency_penalties × output_bin_counts`, `presence_penalties × output_mask`; the prompt mask is used only for repetition), its top_p is computed on the softmax after the top_k mask, and the token at which the share is reached is kept (`apply_top_k_top_p_pytorch`); for these I had an agent fetch the source files and quote them line by line. The order "penalize first, then temperature, then top_k/top_p, with temperature 0 branching off first" was found the same by each of the three models separately, but I did not get that file myself (its path changed). That Qwen4 with thinking on has presence 0 on the model card was looked up by two models; I did not open it separately.
 
-**入口那一側要定的**:top_p 送 0、top_k 送 0 或 −1 怎麼收(OpenAI 的格式允許 top_p 0;vLLM 把 top_k 0 與 −1 當成沒設);小數換成整數照規格的 `top_p_of`、`penalty_of`(都是 64 位元浮點數的精確運算);驗算紀錄要帶 counted_from 與確切的 token,不然帶 penalty 的回答沒辦法重抽;token 要不要不管有沒有 penalty 都跟著 hidden 傳(一個工作 fork 成帶 penalty 的工作時才有歷史)。
+**To be decided on the entry point side**: how to accept top_p 0 and top_k 0 or −1 (OpenAI's format allows top_p 0; vLLM treats top_k 0 and −1 as not set); turning the decimals into whole numbers follows the spec's `top_p_of` and `penalty_of` (both exact operations on 64-bit floating point numbers); the verification record has to carry counted_from and the exact tokens, or an answer with penalties cannot be redrawn; whether tokens travel with hidden regardless of penalties (history exists only when a job forks into a job with penalties).
 
-**引擎第一版怎麼做**(2026-12-06,整數引擎;選字在哪裡做後來改了,見下面「第二版」):
+**How the engine's first version did it** (2026-12-06, whole-number engine; where token choosing happens changed later, see "Second version" below):
 
-- **選字在引擎這一層做。** 帶這些欄位的那一趟,核心照舊算分數,把要選字的那幾列交回引擎,引擎用處理器的選字器(`engines/whole/chance.py`)選;跟約束著寫是同一條路,所以任何核心選到的都是同一個字。共用一趟的寫法裡,這種工作各走自己的一趟。等於沒設的(top_k 不小於字彙、top_p 是 65536、兩個 penalty 都是 0,以及溫度 0 時的 top_k 與 top_p)照原本的快路走,由核心自己選。
-- **寫過的字**(`chance.Written`)跟著工作:從 counted_from 起照位置存一串,另外邊寫邊加次數。每一趟用之前先截到「這一趟開始前讀到哪裡」,所以不管工作是怎麼被退回的(猜錯的字、rewind、呼叫的人中途不聽了)都對;一趟選好幾個位置時,每個位置用到它自己為止的次數。`JobState.written` 帶著它(counted_from 與那一串),狀態搬到別台、fork 都跟著。
-- **不是第一台的那一段**(只收 hidden)有 penalty 時,這一趟各位置的 token 跟著 hidden 一起來,只拿來數;沒帶就拒絕。只把 hidden 往下傳的那一段什麼都不用。
-- **拒絕的情形**:一個工作前面的字沒有從 counted_from 數起(那幾趟沒帶 penalty,或狀態搬來時沒帶那一串),中途才要 penalty,就拒絕,而且是在碰這個工作之前;從 counted_from 重讀一次就可以。一趟讀到一半記憶體不夠(NoRoom)時,已經讀的那幾個字沒有數進去,之後同樣會被拒絕到重讀為止。
-- **別的引擎**(浮點的 torch 與 MLX)只照溫度與種子抽;收到這些欄位就回「不提供」(`NotOffered`),不會當作沒有。整數引擎用屬性 `draws_narrowed` 說自己會。
-- **約束著寫的紀錄**(`Output.unmasked` 的三個數)在有 penalty 時是扣完之後的分數;`with_scores` 給的仍是模型原本的分數。
-- **測試**:每一種核心(處理器、卡的幾種走法、兩種專家混合的模型)乘上九種設定,一次一字(中間有允許的字)、整段重讀、`generate` 單獨與共用、退回再寫、狀態搬走、fork、切成兩段,選到的都是規格的字;猜字的路另外用「全猜對、全猜錯、每三個錯一個」各寫 30 個字對過。引擎這一層故意改壞八處,七處被抓到,剩下一處(drop 時不清那一串)不影響結果;選字器那一份改壞五處都抓到。
+- **Token choosing is done at the engine level.** For a pass carrying these fields, the core computes scores as before and hands the rows needing a choice back to the engine, which chooses with the processor's token chooser (`engines/whole/chance.py`); it is the same path as constrained writing, so every core chooses the same token. In the shared-pass way of writing, such jobs each take their own pass. Settings that amount to not set (top_k no smaller than the vocabulary, top_p 65536, both penalties 0, and top_k and top_p at temperature 0) take the original fast path, with the core choosing itself.
+- **Tokens written** (`chance.Written`) go with the job: a list by position from counted_from, plus a running count kept while writing. Before each pass uses it, it is cut back to "how far had been read before this pass began", so it is right however the job was rolled back (wrongly guessed tokens, rewind, the caller no longer listening midway); when a pass chooses at several positions, each position uses the counts up to itself. `JobState.written` carries it (counted_from and the list), and it follows when the state moves to another machine or forks.
+- **A slice that is not the first machine** (receiving only hidden): when there are penalties, the tokens for each position in this pass come along with hidden and are used only for counting; if they are not carried, it refuses. A slice that only passes hidden down needs nothing.
+- **When it refuses**: if a job's earlier tokens were not counted from counted_from (those passes carried no penalties, or the state was moved in without the list) and it wants penalties midway, it refuses, before touching the job; reading again from counted_from fixes it. If a pass runs out of memory halfway (NoRoom), the tokens already read are not counted, and it will likewise refuse until it is read again.
+- **Other engines** (the floating point torch and MLX) draw only by temperature and seed; receiving these fields they answer "not offered" (`NotOffered`), and do not treat them as absent. The whole-number engine says it can with the attribute `draws_narrowed`.
+- **The constrained-writing record** (the three numbers in `Output.unmasked`) holds the penalized scores when there are penalties; `with_scores` still gives the model's original scores.
+- **Tests**: every kind of core (the processor, the card's several paths, two mixture-of-experts models) times nine settings, one token at a time (with allowed tokens in between), rereading a whole passage, `generate` alone and shared, rolling back and writing again, moving state away, fork, cutting into two slices, all choose the spec's token; the guessing path is checked separately by writing 30 tokens each with "all guesses right, all wrong, one wrong in every three". Eight deliberate breakages at the engine level, seven caught; the remaining one (not clearing the list on drop) does not affect the result; five breakages in the token chooser all caught.
 
-**第一版在真卡上對過、量過**(PC 的顯示卡與 x86,2026-12-06 11:55 到 12:07,常駐單元暫停;`experiments/whole_card_sampling.py`):
+**The first version checked and measured on a real card** (the PC's graphics card and x86, 2026-12-06 11:55 to 12:07, resident unit paused; `experiments/whole_card_sampling.py`):
 
-- **選到的字相同。** 選字測試在 PC 上 313 個全過(真卡的五種走法都在裡面)。另外 1.5B 與 0.5B 各 40 個工作(提示 5 到 505 個字,16 個帶這些欄位,各寫 12 個字)在卡上共用著寫,跟處理器核心各自寫的逐字相同。
-- **慢多少。** 每個工作先讀 7 個字,量 32 輪的中位數(卡上別的程式佔 1.5 GiB):
+- **The tokens chosen are the same.** All 313 token-choosing tests passed on the PC (the real card's five paths all included). In addition, 1.5B and 0.5B with 40 jobs each (prompts of 5 to 505 tokens, 16 carrying these fields, each writing 12 tokens) wrote while sharing on the card, token for token the same as the processor core writing each on its own.
+- **How much slower.** Each job first reads 7 tokens, the median of 32 rounds (other programs on the card taking 1.5 GiB):
 
-  | 1.5B,每秒幾個字 | 16 個工作 | 64 個 | 256 個 |
+  | 1.5B, tokens per second | 16 jobs | 64 | 256 |
   |---|---|---|---|
-  | 全部取最高分 | 928 | 3,593 | 6,105 |
-  | 全部照溫度抽(核心在卡上抽) | 858 | 3,062 | 4,727 |
-  | 一個照官方建議抽、其餘取最高分 | 534 | 2,058 | 4,560 |
-  | 全部照官方建議抽 | 83 | 82 | 84 |
+  | All take the highest score | 928 | 3,593 | 6,105 |
+  | All sample by temperature (the core draws on the card) | 858 | 3,062 | 4,727 |
+  | One samples by the official recommendation, the rest take the highest score | 534 | 2,058 | 4,560 |
+  | All sample by the official recommendation | 83 | 82 | 84 |
 
-  | 0.5B,每秒幾個字 | 16 個工作 | 64 個 | 256 個 |
+  | 0.5B, tokens per second | 16 jobs | 64 | 256 |
   |---|---|---|---|
-  | 全部取最高分 | 2,002 | 6,532 | 11,945 |
-  | 全部照溫度抽 | 1,854 | 5,151 | 7,345 |
-  | 一個照官方建議抽、其餘取最高分 | 1,072 | 3,802 | 8,267 |
-  | 全部照官方建議抽 | 137 | 139 | 132 |
+  | All take the highest score | 2,002 | 6,532 | 11,945 |
+  | All sample by temperature | 1,854 | 5,151 | 7,345 |
+  | One samples by the official recommendation, the rest take the highest score | 1,072 | 3,802 | 8,267 |
+  | All sample by the official recommendation | 137 | 139 | 132 |
 
-  「照官方建議抽」是 temperature 1.0、top_k 20、top_p 0.95、presence_penalty 1.5。
-- **怎麼讀。** 一個這樣抽的工作,每個字要自己跑一趟再把一列分數交回引擎選,1.5B 一個字約 12 毫秒(一輪從 17.5 變成 30.0)、0.5B 約 7 毫秒。所以只有一兩個工作時幾乎沒差(自己一趟本來就要 10 毫秒上下,多的是搬分數與選字的一兩毫秒);但這種工作不併批,有幾個就是幾趟,全部都這樣抽時總速度被壓在每秒 83 個字(1.5B)、137 個字(0.5B),跟同時幾個工作無關。256 個工作時是照溫度抽的 1/56。
-- **所以**:家裡一次一兩個人用,第一版可以上線;要同時服務很多照模型卡呼叫的工作,得把選字搬回卡上並讓這種工作併批。做法:扣分在卡上對那一列做(每個工作只有寫過的那些字要扣),取前 k 名用不會同分的鍵(分數 × 2²⁰ + 編號的補數),剩下不到 k 個字的權重、比例與抽字在卡上或搬下來收尾都只有 k 個數。這是下一步。
+  "Sampling by the official recommendation" is temperature 1.0, top_k 20, top_p 0.95, presence_penalty 1.5.
+- **How to read it.** A job sampling this way runs a pass of its own for each token and then hands a row of scores back to the engine to choose, about 12 milliseconds per token for 1.5B (a round going from 17.5 to 30.0) and about 7 milliseconds for 0.5B. So with only one or two such jobs there is almost no difference (a pass of its own takes around 10 milliseconds anyway, and the extra is the millisecond or two of moving scores and choosing); but such jobs are not batched, so there are as many passes as there are jobs, and when all sample this way the total speed is held to 83 tokens per second (1.5B) and 137 (0.5B), regardless of how many jobs there are at once. At 256 jobs it is 1/56 of sampling by temperature.
+- **So**: for a home with one or two people at a time, the first version can go live; to serve many jobs calling with the model card's settings at once, token choosing has to move back onto the card and such jobs have to be batched. How: penalize on the card for that row (each job only has the tokens it has written to penalize), take the top k with a key that never ties (score × 2²⁰ + the complement of the token number), and then the weights, share and drawing for the at most k remaining tokens involve only k numbers, whether finished on the card or after moving them off. This is the next step.
 
-**第二版:選字交回核心,這種工作併批**(2026-12-06 中午;PC 真卡 12:23 到 12:35 重跑)。
+**Second version: token choosing handed back to the core, such jobs batched** (2026-12-06 midday; rerun on the PC's real card 12:23 to 12:35).
 
-- **核心被告知整個選法。** 引擎每一趟先算好「哪些字的分數要扣多少」(寫過的字,含這一趟正在讀的),連同溫度、種子、top_k、top_p 一起交給核心(`chance.narrowed`);共用一趟的寫法裡,這種工作跟別的工作併在同一趟。寫過的字改成先算、那一趟讀成功才記上,失敗的趟不留半套。
-- **卡上**(`Card.drawn`):扣分對這一批列一次做完;取前 k 名用不會同分的鍵(分數 × 2²⁰ + 編號的補數)做 `topk`,只把這 k 個數搬下來,權重、比例與照編號累加抽在處理器上對這 k 個數做;溫度 0 加 penalty 在卡上取第一個最高分;只有 penalty 的照原本卡上的抽法。處理器核心用同一個入口(`chance.one`)。
-- **仍把整列交給處理器的選字器的**:只給 top_p 沒給 top_k(要對整列排名);top_k 超過 1,024;有允許的字的位置。(同一趟要在好幾個位置選、又有 penalty 的情形,2026-12-06 下午也交給核心了:引擎算好每個位置各自要扣的,核心一個位置用一份;猜字與整段重讀因此不再把整列搬下來。這一小步只在 mini 上每種核心對過規格,沒有另外在真卡上重跑,走的是同一個 `Card.drawn`。)
-- **對過**:PC 上相關的測試 423 個全過(真卡五種走法都在);每種核心上十一種抽法的工作同時共用七趟,各自寫的都是規格的字,而且確實併在一趟;`Card.drawn` 直接對規格 222 列;1.5B 與 0.5B 各 40 個工作(16 個帶這些欄位)卡上共用著寫與處理器相同。故意改壞十處全部被抓到。
-- **速度**(同樣的量法;「照官方建議抽」的兩列是第一版與第二版):
+- **The core is told the whole way of choosing.** For each pass the engine first computes "which tokens' scores are penalized by how much" (tokens written, including those being read in this pass), and hands it to the core together with the temperature, seed, top_k and top_p (`chance.narrowed`); in the shared-pass way of writing, such jobs are batched in the same pass as other jobs. Tokens written are now computed first and recorded only when that pass reads successfully, so a failed pass leaves nothing half done.
+- **On the card** (`Card.drawn`): penalizing is done once for the batch of rows; the top k are taken with `topk` using a key that never ties (score × 2²⁰ + the complement of the token number), only those k numbers are moved off, and the weights, share and drawing by adding up in token number order are done on the processor over those k numbers; temperature 0 with penalties takes the first highest score on the card; penalties alone use the card's original way of drawing. The processor core uses the same entry point (`chance.one`).
+- **Still handing the whole row to the processor's token chooser**: top_p given without top_k (the whole row has to be ranked); top_k over 1,024; positions with allowed tokens. (The case where one pass chooses at several positions and has penalties was also handed to the core on the afternoon of 2026-12-06: the engine computes what each position should be penalized by, and the core uses one copy per position; guessing and rereading a whole passage therefore no longer move the whole row off. This small step was checked against the spec only on the mini, for every kind of core, and was not rerun separately on the real card; it goes through the same `Card.drawn`.)
+- **Checked**: all 423 related tests passed on the PC (the real card's five paths all included); on every kind of core, jobs with eleven ways of sampling shared seven passes at once, each writing the spec's tokens, and really batched in one pass; `Card.drawn` checked directly against the spec on 222 rows; 1.5B and 0.5B with 40 jobs each (16 carrying these fields) writing shared on the card match the processor. Ten deliberate breakages were all caught.
+- **Speed** (the same measurement; the two "by the official recommendation" rows are the first and second versions):
 
-  | 1.5B,每秒幾個字 | 16 個工作 | 64 個 | 256 個 |
+  | 1.5B, tokens per second | 16 jobs | 64 | 256 |
   |---|---|---|---|
-  | 全部取最高分 | 953 | 3,478 | 6,091 |
-  | 全部照溫度抽 | 906 | 3,202 | 4,929 |
-  | 全部照官方建議抽,第一版 | 83 | 82 | 84 |
-  | 全部照官方建議抽,第二版 | 746 | 2,525 | 3,365 |
-  | 一個照官方建議抽、其餘取最高分,第二版 | 860 | 3,459 | 5,943 |
+  | All take the highest score | 953 | 3,478 | 6,091 |
+  | All sample by temperature | 906 | 3,202 | 4,929 |
+  | All sample by the official recommendation, first version | 83 | 82 | 84 |
+  | All sample by the official recommendation, second version | 746 | 2,525 | 3,365 |
+  | One samples by the official recommendation, the rest take the highest score, second version | 860 | 3,459 | 5,943 |
 
-  | 0.5B,每秒幾個字 | 16 個工作 | 64 個 | 256 個 |
+  | 0.5B, tokens per second | 16 jobs | 64 | 256 |
   |---|---|---|---|
-  | 全部取最高分 | 2,047 | 6,730 | 12,156 |
-  | 全部照溫度抽 | 1,832 | 5,399 | 7,559 |
-  | 全部照官方建議抽,第一版 | 137 | 139 | 132 |
-  | 全部照官方建議抽,第二版 | 1,578 | 3,658 | 4,458 |
+  | All take the highest score | 2,047 | 6,730 | 12,156 |
+  | All sample by temperature | 1,832 | 5,399 | 7,559 |
+  | All sample by the official recommendation, first version | 137 | 139 | 132 |
+  | All sample by the official recommendation, second version | 1,578 | 3,658 | 4,458 |
 
-- **怎麼讀。** 全部照官方建議抽現在是照溫度抽的七到八成(1.5B:82%、79%、68%;0.5B 在 256 個工作時是 59%),不再跟工作數無關。比照溫度抽多的時間,256 個工作時一輪約 24 毫秒(1.5B 76 對 52),兩個模型差不多,所以不在卡上:是每個工作在處理器上對那 k 個數收尾的那一小段(一列約 0.1 毫秒,現在是一列一列做)。把這一段寫成一次處理一整批,是之後可以再拿回來的。
-- 沒有量的:35B 這種一次一個工作的模型上多多少(預期只有那一小段);只給 top_p、或 top_k 超過 1,024 時的速度(仍是第一版的路);猜字時帶 penalty 的速度。
+- **How to read it.** All sampling by the official recommendation is now 70% to 80% of sampling by temperature (1.5B: 82%, 79%, 68%; 0.5B at 256 jobs 59%), and no longer independent of the number of jobs. The extra time over sampling by temperature, about 24 milliseconds per round at 256 jobs (1.5B 76 vs 52), is about the same for both models, so it is not on the card: it is the small part where each job finishes over its k numbers on the processor (about 0.1 milliseconds per row, done row by row for now). Writing that part to handle a whole batch at once is something that can be won back later.
+- Not measured: how much more it costs on a model like 35B that runs one job at a time (expected to be only that small part); the speed when only top_p is given, or top_k is over 1,024 (still the first version's path); the speed of guessing with penalties.
 
-**還沒做的**:
-- 手機的 `Chance.swift` 還沒跟上;在那之前手機的裝置不宣告 `draws_narrowed`,前台不會把這種工作派給它。
-- 契約多帶的欄位、wire(含 `JobState.written`)、入口那一側,進行中。在 wire 帶 `JobState.written` 之前,帶 penalty 的工作換一台只能從 counted_from 重讀(同樣的取樣設定與 token)。
+**Not done yet**:
+- The phone's `Chance.swift` has not caught up; until then the phone's device does not declare `draws_narrowed`, and the front will not send such jobs to it.
+- The extra fields the contract carries, the wire (including `JobState.written`) and the entry point side are in progress. Until the wire carries `JobState.written`, a job with penalties moving to another machine can only reread from counted_from (with the same sampling settings and tokens).
 
-## 顯示卡:留的空間照卡自己說的,不靠一個模型上定的係數(2026-12-01,晚上)
+## Graphics card: the room kept follows what the card itself says, not a factor fixed on one model (2026-12-01, evening)
 
-「卡滿的時候」那一節留空間用的估算式(各層 = 20 MiB + 60 × 前饋層寬 × 位置數 …;分數 = 20 MiB + 18 × 字表大小 × 位置數),係數是在一張卡、1.5B 上對出來的。換一個模型還準不準,當時沒有量。這一節先量、再改。
+The formula the section "When the card is full" uses for keeping room (layers = 20 MiB + 60 × feed-forward width × positions …; scores = 20 MiB + 18 × vocabulary size × positions) has factors fitted on one card with 1.5B. Whether it still holds for another model was not measured at the time. This section measures first, then changes.
 
-**量到的**(`whole_card_room.py`(未公開的實驗腳本):把核心會保留的每一種趟都做一遍,印出錄下來之後佔多少、估算式說多少;同一張卡,卡上還有別的程式):
+**Measured** (`whole_card_room.py` (an unpublished experiment script): makes each kind of pass the core would keep once, and prints how much it takes once recorded and how much the formula says; the same card, with other programs on it):
 
-| 模型 | 各層的趟:實際佔的 ÷ 估算 | 分數的趟:實際佔的 ÷ 估算 |
+| Model | Layers pass: actual ÷ estimate | Scores pass: actual ÷ estimate |
 |---|---|---|
-| 0.5B(寬 896、前饋層寬 4864) | 0.74 到 1.21 | 0.54 到 0.97 |
-| 1.5B(寬 1536、前饋層寬 8960) | 0.81 到 1.21 | 0.54 到 0.97 |
-| 14B(寬 5120、前饋層寬 13824;只載 16 層) | **1.04 到 1.74** | 沒有量(放不下整個模型) |
+| 0.5B (width 896, feed-forward width 4864) | 0.74 to 1.21 | 0.54 to 0.97 |
+| 1.5B (width 1536, feed-forward width 8960) | 0.81 to 1.21 | 0.54 to 0.97 |
+| 14B (width 5120, feed-forward width 13824; only 16 layers loaded) | **1.04 to 1.74** | Not measured (the whole model does not fit) |
 
-- 在定係數的那個模型與它的小兄弟上,誤差兩成上下;換到寬得多的 14B,**一趟實際佔 396 MiB,估算說 227**。估算式裡有前饋層寬、沒有寬度,14B 的寬度相對大得多,就低估了。只在一個模型上對過的係數換了模型不準,這裡是實例。
-- 同一趟忘掉重做,佔的每次都一樣(三個模型各重做七到十二趟,完全相同)。所以量到一次就可以一直用。
-- 佔多少跟載幾層無關:1.5B 只載 14 層與載全部 28 層,每一趟佔的相同。
-- 做一趟的過程最多佔多少,核心在錄製當下自己量:137 列裡 135 列等於它錄完之後佔的;14B 有兩趟比較多(380 對 302、390 對 382 MiB)。我一開始用量測腳本從外面量,得到「做的時候最多是之後的 1.5 倍」,那個數包進了別的東西:腳本的數字比核心自己量的多 0 到 160 MiB,我推測多的主要是工作自己的記憶在同一次呼叫裡長大(1.5B 最多差 58 MiB,算出來是 58.7;14B 最多差 160,算出來約 128,不完全吻合),沒有逐項拆開驗。
-- 選字的空間(照張量大小算的那個式子,不是擬合的)每輪實際用到它的 0.7 到 0.85 倍:偏保守,沒有動。
+- On the model the factors were fitted on and its little brother, the error is around 20%; on the much wider 14B, **a pass actually takes 396 MiB while the formula says 227**. The formula has the feed-forward width but not the width, and 14B's width is relatively much larger, so it is underestimated. Factors checked on only one model are off on another model; this is an instance of it.
+- Forgetting the same pass and making it again takes the same every time (seven to twelve passes remade on each of the three models, exactly the same). So measuring once is enough to keep using it.
+- How much it takes does not depend on how many layers are loaded: 1.5B with only 14 layers loaded and with all 28 takes the same for every pass.
+- The most taken while making a pass is measured by the core itself at recording time: in 135 of 137 rows it equals what it takes once recorded; 14B has two passes that take more (380 vs 302, 390 vs 382 MiB). At first I measured from outside with the measuring script and got "while making it, at most 1.5 times what it is after"; that number included other things: the script's numbers are 0 to 160 MiB more than the core's own, and I suspect the extra is mainly the job's own memory growing within the same call (1.5B at most 58 MiB apart, computed as 58.7; 14B at most 160 apart, computed as about 128, not an exact match); not broken down and checked item by item.
+- The room for choosing tokens (the formula computed from tensor sizes, not fitted) is actually used at 0.7 to 0.85 times per round: on the conservative side; not touched.
 
-**改了什麼**
+**What changed**
 
-- **做過的趟,用卡說的。** 每保留一趟,就把卡回報的兩個數記在那一趟的名字下:它佔多少、做它時最多佔多少。趟被放掉之後還記得(重做會佔一樣多)。留空間時,需要的趟裡已經保留的不再留、做過但放掉的照它上次的數留。
-- **沒做過的趟,估算只往上修。** 用原本的估算式,再乘上「同一類的趟裡,實測超過估算最多的那一趟」超過的比例;實測比估算少的不會把別人往下拉(留太多只是少收一個工作,留太少是所有工作的那一趟做不出來)。最小的趟(估算不到底數的兩倍)不拿來修:它們佔的是任何趟都有的底數。
-- **名字只有一個來源。** 趟保留在什麼名字下,由同一組函式決定,留空間的程式也用它去查;不然查不到實測,還是那幾個係數在決定。
-- **共用趟做之前的檢查補上選字的空間**(原本只算了趟本身;沒出過事是因為接工作時留的空間有把選字算進去)。
-- 估算式還在,但只是起點:每一類的**頭一兩趟**在新模型上仍然照它估,靠留著不用的 256 MB 擋。
+- **For passes already made, use what the card says.** Each time a pass is kept, the two numbers the card reports are recorded under that pass's name: how much it takes, and the most it took while being made. They are remembered after the pass is let go (remaking it takes the same). When keeping room, needed passes that are already kept are not counted again, and ones made before but let go are counted by their last numbers.
+- **For passes not made yet, the estimate is only corrected upwards.** The original formula is used, multiplied by the ratio by which "the pass in the same class that exceeded its estimate the most" exceeded it; passes measured below their estimate do not pull the others down (keeping too much only means taking one job fewer, keeping too little means the pass for all jobs cannot be made). The smallest passes (estimated at under twice the base) are not used for correcting: what they take is the base every pass has.
+- **Names have only one source.** The name a pass is kept under is decided by one set of functions, and the room-keeping code uses them to look it up; otherwise it would not find the measurements, and those few factors would still be deciding.
+- **The check before making a shared pass now includes the room for choosing tokens** (it used to count only the pass itself; nothing went wrong because the room kept when accepting jobs did include choosing tokens).
+- The formula is still there, but only as a starting point: **the first one or two passes** of each class on a new model are still estimated by it, covered by the 256 MB kept unused.
 
-改完在卡上再量,照做的順序看「做之前估的」比「實際佔的」低多少:14B 第一趟(64 個位置)低 31 MiB,修過一次後第二種大小(256 個位置)還低 71 MiB(不修是 169),之後每一趟都不低了;0.5B 最多低 13 MiB、1.5B 最多低 11 MiB。都在留著不用的 256 MB 之內。
+Measured on the card again after the change, looking in the order they were made at how much "the estimate before making" was below "what it actually takes": 14B's first pass (64 positions) 31 MiB below, the second size (256 positions) after one correction still 71 MiB below (169 without correcting), and no pass after that was below; 0.5B at most 13 MiB below, 1.5B at most 11 MiB below. All within the 256 MB kept unused.
 
-**改完有沒有少收工作**,跟合併前的版本對了兩次。第一次卡上有別的行程(約 4 GiB),三格裡真正比到東西的只有一格:160 個 × 1500 個字,兩邊都收下 79 個,之後每秒 991 對 1,004 個字;256 個 × 500 個字到第 13 個字要一起長大時兩邊幾乎全部被拒(卡當時就是滿的),第三格兩邊都撞到下面說的事。第二次暫停了池子在這台的裝置,卡上沒有別的行程(只剩桌面的約 0.8 GiB),兩版交替跑(「之後」是最後一次拒絕過後的每秒字數合計):
+**Whether fewer jobs are taken after the change** was compared twice with the version before merging. The first time there was another process on the card (about 4 GiB), and only one of three cells really compared anything: 160 × 1500 tokens, both versions took 79, after that 991 vs 1,004 tokens per second; at 256 × 500 tokens, when all had to grow at the 13th token, both versions refused nearly all (the card was already full at the time), and in the third cell both ran into what is described below. The second time the pool's device on this machine was paused and there was no other process on the card (only the desktop's about 0.8 GiB), and the two versions were run alternately ("after" is the total tokens per second after the last refusal):
 
-| 情況 | 合併前的版本 | 這一版 |
+| Case | Version before merging | This version |
 |---|---|---|
-| 256 個 × 500 個字,中途來 8 個(上一節那張表的指令) | 之後 167 個一趟,2,072 | 168 個,2,073 |
-| 160 個 × 1500 個字,中途來 4 個(同上) | 125 個,1,100 | 125 個,1,122 |
-| 300 個長短混合,中途來 8 個(同上) | 200 個,2,216 | 200 個,2,299 |
-| 256 個 × 500 個字(各跑兩次) | 166、167 個;2,081、2,082 | 166、167 個;2,084、2,083 |
-| 160 個 × 1500 個字(各跑兩次) | 125、125 個;1,097、1,098 | 125、125 個;1,121、1,121 |
-| 300 個,前文 100、500、1500 個字輪流(各跑兩次) | 82、82 個;985、984 | 84、84 個;1,034、1,030 |
+| 256 × 500 tokens, 8 arriving midway (the command for the previous section's table) | After that 167 in one pass, 2,072 | 168, 2,073 |
+| 160 × 1500 tokens, 4 arriving midway (same) | 125, 1,100 | 125, 1,122 |
+| 300 of mixed lengths, 8 arriving midway (same) | 200, 2,216 | 200, 2,299 |
+| 256 × 500 tokens (each run twice) | 166, 167; 2,081, 2,082 | 166, 167; 2,084, 2,083 |
+| 160 × 1500 tokens (each run twice) | 125, 125; 1,097, 1,098 | 125, 125; 1,121, 1,121 |
+| 300, earlier text of 100, 500 and 1500 tokens in turn (each run twice) | 82, 82; 985, 984 | 84, 84; 1,034, 1,030 |
 
-- 上一節那張表的 164 / 125 / 200 個,現在兩版是 167、168 / 125 / 200:沒有少收。十八次都沒有對半拆、沒有各自單獨、計數的那些輪裡沒有重錄。
-- 「發現驅動程式少報」的那個數,這一版的九次在每一個印出來的時點(寫之前、每次有工作被拒的那一輪、結束時)都是 0:卡上沒有別人時不會誤判(誤判的代價是之後一直少收,所以這一項要是不為 0 就不能合併)。
-- 這一版每次多放掉 2 到 6 份保留的趟(合併前 0 到 1 份):留空間時把「保留著、但現在這批工作用不到的趟」算成可以讓出來的,後來就真的讓了。
-- 後兩種情況這一版快 2% 到 5%,重跑也一樣;原因沒有查。
+- The previous section's table had 164 / 125 / 200; now both versions have 167, 168 / 125 / 200: no fewer taken. In all eighteen runs there was no splitting in half, no running each alone, and no re-recording in the counted rounds.
+- The "found the driver under-reporting" number was 0 at every printed point in this version's nine runs (before writing, each round where a job was refused, at the end): with nobody else on the card it does not misjudge (the cost of misjudging is taking fewer from then on, so this could not be merged if it were not 0).
+- This version let go of 2 to 6 more kept passes each time (0 to 1 before merging): when keeping room, it counts "passes kept but not used by this batch of jobs" as able to step aside, and later they really did.
+- In the last two cases this version is 2% to 5% faster, the same on rerunning; the cause was not looked into.
 
-**共用一張卡時,驅動程式會少報別人佔的**(量的時候撞到的,原本的版本也有)
+**When sharing a card, the driver under-reports what others take** (ran into while measuring; the original version has it too)
 
-這次量測沒有暫停池子在這台的裝置,所以卡上多了一個行程(放著 1.5B,約 2 GiB)。卡滿的案例裡有一格卡住超過 12 分鐘沒有輸出;加上時限與逐步印數字之後(`--limit`、`--watch`),看到的是:
+This measurement did not pause the pool's device on this machine, so there was one more process on the card (holding 1.5B, about 2 GiB). In the card-full case, one cell was stuck for over 12 minutes with no output; after adding a time limit and step-by-step printing of numbers (`--limit`, `--watch`), this is what was seen:
 
-- 驅動程式回報的剩餘空間,只算了別人的 1.3 GiB;我佔多少它就少多少。等我佔到約 8.4 GiB,它**一次從「還有 2.8 GiB」變成「0」**;我還回去一塊,它又說有 2.8 GiB。用一支什麼都不算、只是一塊一塊拿再一塊一塊還的腳本(`card_free_as_told.py`(未公開的實驗腳本))可以完全重現。我推測是另一個行程的記憶被系統挪開了(它稍早被我擠過),驅動程式就不把它算進「已用」,直到沒地方放;挪開這件事本身我沒有驗證,量到的只有「少報」與「一次歸零」。
-- 核心原本只在驅動程式還說有空時更新「別人佔多少」,所以這個落差出現時不更新,照舊的帳繼續收工作,進到借來的系統記憶體,慢到像卡死。這正是先前「老實算剩多少」要防的事,只是從另一個方向進來。
-- **補上的規則**:驅動程式說沒有了、而帳上還有的時候,把「別人佔的」記到那個水位;之後它又說有空也不調回去;等它自己顯示到那個量(差 64 MB 以內就算),才恢復照它的話上下調。「恢復」這一段只在測試用的假驅動程式上跑過,卡上沒看過它發生。
-- 改完同一格:讀到第 201 個工作時發現落差,其餘 99 個立刻被拒(`NoRoom`),60 秒讀完、整個跑完。因為發現時已經多收了約 2.5 GiB 的工作,剩下的工作每輪要拆成兩趟(每秒 506 個字)。也就是從「卡死」變成「第一次碰到時變慢、之後不再多收」。
-- 經過前台的工作不會像腳本這樣一次塞幾百個:前台在這張卡上一次給 8 個位子,被拒的工作裝置會立刻放掉它的記憶(管前台的那一邊量過)。
+- The free space the driver reports counted only 1.3 GiB for the others; however much I took, it went down by that much. When I had taken about 8.4 GiB, it went **in one step from "2.8 GiB left" to "0"**; when I gave a block back, it said 2.8 GiB again. A script that computes nothing and only takes blocks one by one and gives them back one by one (`card_free_as_told.py` (an unpublished experiment script)) reproduces it completely. I suspect the other process's memory was moved aside by the system (I had squeezed it a little earlier), and the driver did not count it as "used" until there was no room left; I did not verify the moving aside itself, and what was measured is only "under-reporting" and "dropping to zero in one step".
+- The core used to update "how much others take" only while the driver still said there was room, so when this gap appeared it did not update, kept taking jobs on the old books, went into borrowed system memory, and slowed to the point of looking frozen. This is exactly what the earlier "compute what is left honestly" was meant to prevent, only coming in from another direction.
+- **The rule added**: when the driver says there is none left while the books still show some, "what others take" is recorded at that level; if it then says there is room again, it is not adjusted back; only when the driver itself shows that amount (within 64 MB counts) does it go back to following what the driver says, up or down. The "go back" part has only run with the fake driver in tests; it has not been seen happening on the card.
+- The same cell after the change: the gap was found while reading the 201st job, the remaining 99 were refused at once (`NoRoom`), reading finished in 60 seconds, and the whole run completed. Because about 2.5 GiB of jobs too many had already been taken when it was found, the remaining jobs had to be split into two passes each round (506 tokens per second). That is, it went from "frozen" to "slower the first time it is hit, and no more taken after that".
+- Jobs through the front are not crammed in by the hundreds like the script does: the front gives 8 seats at a time on this card, and the device lets go of a refused job's memory at once (measured by the side in charge of the front).
 
-**範圍與還沒做的**
+**Scope and not done yet**
 
-- 全部只在一張卡(12 GB,Windows)上量;三個模型,其中 14B 只有單一工作的趟。分數的趟與共用趟只在兩個模型上對過,字表大小沒有變過。Linux 上驅動程式會不會少報,沒試。
-- 少報這件事要撞到才知道,第一次仍會多收;對方離開之後,要等驅動程式顯示過那個量才會把空間放回來。
-- 分數的趟估算偏高(小的趟最多高出近一倍):不危險,但第一趟做出來之前會少收一點。
-- 這一節的程式定下來之後,卡上兩個測試檔完整跑過(1,291 個通過、38 個跳過、沒有失敗),1.5B 36 個長短不一的工作對處理器逐位元相同、一起算與各自算也相同。
-- 「對方離開後把空間放回來」那一段,卡上仍然沒看過:要有別的行程把卡擠到落差、再離開才會發生,上面的驗證是在卡上沒有別人時做的。它錯的方向是少收工作,不是算錯。
+- Everything was measured on only one card (12 GB, Windows); three models, of which 14B had only single-job passes. Scores passes and shared passes were checked on only two models, and the vocabulary size never changed. Whether the driver under-reports on Linux was not tried.
+- Under-reporting is only known once hit, so the first time it still takes too many; after the other process leaves, the room is given back only after the driver has shown that amount.
+- The estimate for scores passes is on the high side (small passes up to nearly double): not dangerous, but slightly fewer jobs are taken before the first pass is made.
+- After this section's code was settled, the two test files were run in full on the card (1,291 passed, 38 skipped, no failures), and 1.5B with 36 jobs of different lengths is bit-identical to the processor, and computing together equals computing each alone.
+- The "give the room back after the other process leaves" part has still not been seen on the card: it only happens when another process squeezes the card into the gap and then leaves, and the checks above were done with nobody else on the card. Its wrong direction is taking fewer jobs, not computing wrong.
 
-## 處理器核心:同一個 C 檔編給別種處理器(2026-12-02)
+## Processor core: the same C file compiled for other processors (2026-12-02)
 
-**這次在處理器核心做的**
+**What was done in the processor core this time**
 
-- `forward.c` 原樣交給 ziglang 帶的編譯器,編得過:64 位元 RISC-V(有無向量擴充)、32 位元 RISC-V、沒有 AVX2 的 x86-64、有 AVX2 的 x86-64、64 位元 Arm(有無點積指令)、32 位元 Arm。這是測試(`tests/test_integer_forward.py`,每個目標編一次;環境裡有 ziglang 套件才跑,沒有就跳過)。**只檢查編得過**,那些處理器一台都沒有實際跑過。
-- 修掉一個錯:有向量指令但沒有點積指令的 Arm(較舊的 64 位元 Arm)編不過,因為向量指令的標頭只在有點積時才引入。現在核心自己有一個名字(`NEON`:64 位元 Arm 的向量指令),跟點積(`DOT8`)分開。「有向量指令、沒有點積」的編法加進了測試的編法清單(`WITHOUT_BYTE_SUMS`),在 Apple 晶片上對規格逐位元相同。32 位元 Arm 走純 C 的路。
-- 沒有 C 程式庫的控制器仍然編不過(核心自己用了配置記憶體、執行緒、對映檔案、浮點開根號)。沒有動。
+- `forward.c`, as it is, handed to the compiler that comes with ziglang, compiles for: 64-bit RISC-V (with and without the vector extension), 32-bit RISC-V, x86-64 without AVX2, x86-64 with AVX2, 64-bit Arm (with and without dot product instructions), 32-bit Arm. This is a test (`tests/test_integer_forward.py`, compiling once per target; it runs only when the ziglang package is in the environment and is skipped otherwise). **It only checks that it compiles**; none of those processors has actually been run on.
+- An error fixed: Arm with vector instructions but without dot product instructions (older 64-bit Arm) did not compile, because the vector instruction header was only included when there was a dot product. Now the core has a name of its own for it (`NEON`: 64-bit Arm's vector instructions), separate from the dot product (`DOT8`). The "vector instructions without dot product" build was added to the tests' list of builds (`WITHOUT_BYTE_SUMS`) and is bit-identical to the spec on Apple chips. 32-bit Arm takes the plain C path.
+- Controllers without a C library still do not compile (the core itself uses memory allocation, threads, file mapping and floating point square root). Not touched.
 
-## 處理器核心:14B 整份工作一晚能做多少(2026-12-02)
+## Processor core: how much whole work 14B can do in one night (2026-12-02)
 
-要回答的是「一批短的工作(例如翻譯)放一個晚上,一台機器做得完多少」。`processor_jobs_together.py`(未公開的實驗腳本) 只量「每個工作再寫一個字」的那一趟;一份工作還要先讀提示,而且越寫回頭看得越長。`processor_jobs_whole.py`(未公開的實驗腳本) 把整份工作跑完:k 個工作各讀自己的提示,再一起寫,每一輪共用一趟。
+The question to answer is "put a batch of short jobs (translation, say) in for a night: how many can one machine finish". `processor_jobs_together.py` (an unpublished experiment script) measures only the pass where "each job writes one more token"; a whole job also has to read its prompt first, and the longer it writes, the further it looks back. `processor_jobs_whole.py` (an unpublished experiment script) runs whole jobs to the end: k jobs each read their own prompt, then write together, sharing one pass each round.
 
-**量到的**(Mac mini 的處理器,14B,執行緒 6 與 8;每個工作讀 200 個字、寫 200 個字;1、4、16 個照順序與反過來各跑一次,兩次的範圍;機器上當時沒有別的重工作,負載 3 到 4,加上這支程式自己之後約 10)
+**Measured** (the Mac mini's processor, 14B, 6 and 8 threads; each job reads 200 tokens and writes 200; 1, 4 and 16 each run once in order and once in reverse, giving the range of the two; no other heavy work on the machine at the time, load 3 to 4, about 10 with this program itself)
 
-| 同時幾個工作 | 寫的時候每秒幾個字(全部工作合計) | 把讀提示算進去 | 8 小時做完幾件 | 8 小時寫出幾個字 |
+| Jobs at once | Tokens per second while writing (all jobs together) | Counting reading the prompt | Jobs done in 8 hours | Tokens written in 8 hours |
 |---|---|---|---|---|
-| 1 | 14.5 到 14.8 | 13.4 到 13.6 | 約 1,950 | 約 39 萬 |
-| 4 | 52 到 54 | 40 到 41 | 約 5,800 | 約 117 萬 |
-| 16 | 114 到 117 | 68.5 到 69.5 | 約 9,900 | 約 199 萬 |
+| 1 | 14.5 to 14.8 | 13.4 to 13.6 | about 1,950 | about 390,000 |
+| 4 | 52 to 54 | 40 to 41 | about 5,800 | about 1.17 million |
+| 16 | 114 to 117 | 68.5 to 69.5 | about 9,900 | about 1.99 million |
 
-- 一趟的時間:1 個工作 67 到 69 毫秒,4 個 75 到 77,16 個 137 到 140。只量那一趟(每個工作已讀 200 個字,七次取最快)是 65、70、129 毫秒,也就是每秒 15、57、124 個字。
-- **讀提示每秒只有約 170 到 176 個字,而且不隨同時幾個工作變**:提示是一個工作一個工作讀的,別人在這段時間等。16 個工作時讀提示佔了四成的時間(18.6 秒對寫的 27.5 秒)。讀與寫每個位置的成本差不多(讀 5.8 毫秒一個字;16 個一起寫是 8.7),因為兩邊都是「讀一遍權重最多做 16 個位置」。
-- 所以這台機器跑 14B 的上限大約是每秒 120 到 180 個位置(讀與寫合計)。
-- **把幾個工作的提示併在一起讀,不會讓這個數字變高**(我一開始這樣說,沒有根據):讀一個 200 個字的提示本來就是一次 16 個位置,已經是滿的;併起來只對很短的提示有用。
-- 開模型後的第一趟要 2 到 6 秒(把檔案的頁面帶進來),量測腳本先跑一趟不計。上表的「讀」已經是之後的速度。
-- 這是核心自己的速度:提示是數字不是文字,沒有經過前台、佇列與網路,量了兩次。池子在這台機器上跑 14B 不會比這個快。機器有人在用時會更慢;連續跑 8 小時會不會因為發熱降速,沒有試(這台是桌機)。
-- 「字」是模型的字(token),不是一個中文字或一個英文單字;換算要拿實際的文件用模型的分字器數。
-- PC 與兩台合起來還沒量:PC 當時有人在用。
+- Time per pass: 1 job 67 to 69 milliseconds, 4 jobs 75 to 77, 16 jobs 137 to 140. Measuring only that pass (each job having read 200 tokens, fastest of seven) gives 65, 70 and 129 milliseconds, that is, 15, 57 and 124 tokens per second.
+- **Reading the prompt is only about 170 to 176 tokens per second, and does not change with how many jobs there are at once**: prompts are read one job at a time, and the others wait meanwhile. At 16 jobs, reading prompts took 40% of the time (18.6 seconds vs 27.5 for writing). Reading and writing cost about the same per position (reading 5.8 milliseconds a token; 16 writing together 8.7), because both are "one read of the weights does at most 16 positions".
+- So this machine's ceiling for running 14B is about 120 to 180 positions per second (reading and writing together).
+- **Reading several jobs' prompts together does not raise this number** (I said so at first, without grounds): reading a 200-token prompt is already 16 positions at a time, already full; combining only helps very short prompts.
+- The first pass after opening the model takes 2 to 6 seconds (bringing in the file's pages); the measuring script runs one pass first and does not count it. The "reading" in the table above is already the speed after that.
+- This is the core's own speed: the prompts are numbers, not text, and did not go through the front, the queue or the network; measured twice. The pool running 14B on this machine will not be faster than this. It is slower when someone is using the machine; whether it slows down from heat when running for 8 hours straight was not tried (this machine is a desktop).
+- A "token" is the model's token, not one Chinese character or one English word; converting needs counting real documents with the model's tokenizer.
+- The PC, and the two machines together, have not been measured yet: someone was using the PC at the time.
 
-**同一支腳本,另外兩個模型**(同一台機器,每份讀 200 寫 200 個字)
+**The same script, two other models** (the same machine, each reading 200 and writing 200 tokens)
 
-| 模型 | 同時幾份 | 一趟(毫秒) | 每秒幾個字(含讀提示) | 8 小時寫出幾個字 |
+| Model | Jobs at once | One pass (milliseconds) | Tokens per second (including reading the prompt) | Tokens written in 8 hours |
 |---|---|---|---|---|
-| 1.5B | 1 | 7.8 | 116 | 約 335 萬 |
-| 1.5B | 4 | 9.3 | 327 | 約 940 萬 |
-| 1.5B | 16 | 18.6 | 522 到 532 | 約 1,520 萬 |
-| 32B | 1 | 155 到 160 | 5.6 | 約 16 萬 |
-| 32B | 4 | 166 到 168 | 17.9 | 約 51 萬 |
-| 32B | 16 | 285 到 327 | 31.4 | 約 90 萬 |
+| 1.5B | 1 | 7.8 | 116 | about 3.35 million |
+| 1.5B | 4 | 9.3 | 327 | about 9.4 million |
+| 1.5B | 16 | 18.6 | 522 to 532 | about 15.2 million |
+| 32B | 1 | 155 to 160 | 5.6 | about 160,000 |
+| 32B | 4 | 166 to 168 | 17.9 | about 510,000 |
+| 32B | 16 | 285 to 327 | 31.4 | about 900,000 |
 
-- 1.5B 照順序與反過來各跑一次,負載 3.5 到 5;讀提示每秒約 1,320 到 1,430 個字。
-- 32B 只跑了一次(16、4、1 的順序),當時機器上別的工作比較多(負載 5 到 13);讀提示每秒 76 到 80 個字,載入 33 秒。它的寫與讀都比 14B 慢 2.1 到 2.2 倍,跟權重的大小成比例。
+- 1.5B was run once in order and once in reverse, load 3.5 to 5; reading prompts about 1,320 to 1,430 tokens per second.
+- 32B was run only once (in the order 16, 4, 1), with more other work on the machine at the time (load 5 to 13); reading prompts 76 to 80 tokens per second, loading 33 seconds. Both its writing and reading are 2.1 to 2.2 times slower than 14B, in proportion to the size of the weights.
 
-**另一台機器**(x86 處理器 8 與 16 條執行緒、12 GB 的 NVIDIA 卡;池子在這台的裝置暫停著;每份讀 200 寫 200 個字,順序與反序各一次)
+**Another machine** (x86 processor with 8 and 16 threads, a 12 GB NVIDIA card; the pool's device on this machine paused; each reading 200 and writing 200 tokens, once in order and once in reverse)
 
-| 模型,在哪裡算 | 同時幾份 | 一趟(毫秒) | 每秒幾個字(含讀提示) | 8 小時寫出幾個字 |
+| Model, where computed | Jobs at once | One pass (milliseconds) | Tokens per second (including reading the prompt) | Tokens written in 8 hours |
 |---|---|---|---|---|
-| 1.5B,顯示卡 | 1 | 10.2 | 66 到 76 | 約 190 到 220 萬 |
-| 1.5B,顯示卡 | 4 | 12.8 | 232 到 239 | 約 670 到 690 萬 |
-| 1.5B,顯示卡 | 16 | 19.0 到 19.2 | 573 到 611 | 約 1,650 到 1,760 萬 |
-| 1.5B,處理器 | 1 | 40.9 | 23.5 | 約 68 萬 |
-| 1.5B,處理器 | 4 | 41.6 | 82 | 約 237 萬 |
-| 1.5B,處理器 | 16 | 55.3 到 55.6 | 192 | 約 553 萬 |
+| 1.5B, graphics card | 1 | 10.2 | 66 to 76 | about 1.9 to 2.2 million |
+| 1.5B, graphics card | 4 | 12.8 | 232 to 239 | about 6.7 to 6.9 million |
+| 1.5B, graphics card | 16 | 19.0 to 19.2 | 573 to 611 | about 16.5 to 17.6 million |
+| 1.5B, processor | 1 | 40.9 | 23.5 | about 680,000 |
+| 1.5B, processor | 4 | 41.6 | 82 | about 2.37 million |
+| 1.5B, processor | 16 | 55.3 to 55.6 | 192 | about 5.53 million |
 
-- 顯示卡每一輪的第一趟要 330 到 450 毫秒(錄製),算在裡面;讀提示第一份較慢,之後每秒約 5,000 個字。
-- 14B 在這台的處理器(每份讀 200、只寫 40 個字,跑一次):一趟 1 份 357 毫秒、4 份 348、16 份 430,寫的時候每秒 2.8、11.5、37 個字;讀提示每秒只有 66 個字。照這些數推到讀 200 寫 200(沒有直接量):16 份約每秒 24 個字,8 小時約 69 萬。
-- 14B 整個放不進 12 GB 的卡,卡上只放前 24 層時不能幾份共用一趟,所以沒有「14B 在卡上」的這種曲線;整條線(卡加處理器)的批次速度要經過池子量。
+- On the graphics card the first pass of each round takes 330 to 450 milliseconds (recording), included; the first prompt read is slower, and after that about 5,000 tokens per second.
+- 14B on this machine's processor (each reading 200 and writing only 40 tokens, run once): one pass 357 milliseconds for 1 job, 348 for 4, 430 for 16, writing 2.8, 11.5 and 37 tokens per second; reading prompts only 66 tokens per second. Extrapolating these numbers to reading 200 and writing 200 (not measured directly): 16 jobs about 24 tokens per second, about 690,000 in 8 hours.
+- 14B does not fit whole on the 12 GB card, and with only the first 24 layers on the card several jobs cannot share a pass, so there is no "14B on the card" curve of this kind; the batch speed of the whole line (card plus processor) has to be measured through the pool.
 
-**Qwen2.5-32B 轉成整數模型**(2026-12-02)
+**Qwen2.5-32B turned into a whole-number model** (2026-12-02)
 
-- `reference/integer_spec_large.py --run 1024 --mix 64`,在這台機器上做了約 20 分鐘(當時別的工作也在跑);原始權重 61 GiB,整數檔 30.57 GiB,64 層、寬 5120、前饋層寬 27648。規格的摘要 `5da954b8a98d2161`。
-- 匯出時的檢查:一個短問題之後,原模型與整數模型最高分的字相同,前五名也相同。
-- 在這台機器的處理器上問了一題(一座橋怎麼撐住車的重量),寫出一段通順的英文解釋。沒有跟原模型逐字比,也沒有做任何品質評測。
-- 64 GiB 記憶體的機器放得下整個模型;12 GB 的顯示卡放不下。兩台合起來跑沒有試。
-- 還沒進模型清單:清單要的是放在外面的檔案的雜湊,整數檔還沒有放上去。
+- `reference/integer_spec_large.py --run 1024 --mix 64`, done on this machine in about 20 minutes (other work was running at the time too); the original weights are 61 GiB, the whole-number file 30.57 GiB, 64 layers, width 5120, feed-forward width 27648. The spec's digest is `5da954b8a98d2161`.
+- Checks at export: after a short question, the highest-scoring token of the original model and the whole-number model is the same, and so are the top five.
+- One question was asked on this machine's processor (how a bridge holds up the weight of cars), and it wrote a fluent explanation in English. It was not compared token by token with the original model, and no quality evaluation was done.
+- A machine with 64 GiB of memory can hold the whole model; a 12 GB graphics card cannot. Running it on the two machines together was not tried.
+- It is not in the model list yet: the list needs the hash of a file placed outside, and the whole-number file has not been put up yet.
 
-**32B 整數版離原模型多遠**(2026-12-02 傍晚;`reference/integer_quality_large.py`:原模型一層一層用 32 位元浮點算,任何時候只持有一層;整數版由池子的引擎在處理器上讀;與 1.5B、14B 同一批 300 題選擇題,另加 17 個短提示各往後 8 個位置的分數)
+**How far 32B's whole-number version is from the original model** (2026-12-02 early evening; `reference/integer_quality_large.py`: the original model computed layer by layer in 32-bit floating point, holding only one layer at any time; the whole-number version read by the pool's engine on the processor; the same 300 multiple-choice questions as 1.5B and 14B, plus the scores for 8 positions after each of 17 short prompts)
 
 | | 0.5B | 1.5B | 14B | 32B |
 |---|---|---|---|---|
-| 分數差(中位 / 最差,136 個位置) | 0.917 / 2.953 | 1.464 / 3.285 | 3.584 / 7.022 | 1.754 / 4.145 |
-| 兩個分布相距(中位 / 最差) | 0.0062 / 0.1430 | 沒記 | 0.0001 / 0.4900 | 0.0000 / 0.2088 |
-| 最佳字不同(136 個位置裡) | 3 | 沒記 | 3 | 3(放掉的領先最多 0.30) |
-| 選擇題答對:原模型 → 整數版 | 235 → 227(600 題) | 165 → 159 | 223 → 221 | 238 → 238(79.3%) |
-| 跟原模型選同一個字母 | 551 / 600 | 277 / 300 | 278 / 300 | 290 / 300 |
+| Score difference (median / worst, 136 positions) | 0.917 / 2.953 | 1.464 / 3.285 | 3.584 / 7.022 | 1.754 / 4.145 |
+| Distance between the two distributions (median / worst) | 0.0062 / 0.1430 | Not recorded | 0.0001 / 0.4900 | 0.0000 / 0.2088 |
+| Best token differs (out of 136 positions) | 3 | Not recorded | 3 | 3 (the lead given up at most 0.30) |
+| Multiple-choice correct: original → whole-number | 235 → 227 (600 questions) | 165 → 159 | 223 → 221 | 238 → 238 (79.3%) |
+| Choosing the same letter as the original model | 551 / 600 | 277 / 300 | 278 / 300 | 290 / 300 |
 
-- 32B 是四個裡離原模型最近的:答對的題數一樣,300 題裡 290 題選同一個字母,分數差只有 14B 的一半。300 題的雜訊約正負 5 個百分點,所以「答對率沒掉」本身分不出細微的差別;分得出來的是同字母的題數與分數差。
-- 題目只問選擇題的第一個字、沒有給範例,不能跟別人發表的成績比;沒有量長篇生成。
-- 花的時間(同一台機器的處理器,用低優先權跑):原模型 17 個提示寫 7 個字再讀一遍 742 秒、300 題 1,265 秒(大半是每一層把權重從磁碟讀進來);整數版 136 個位置 21 秒、300 題 481 秒(讀 39,786 個字,每秒約 83 個)。整數版載入後行程佔 30.3 GiB,這台 64 GiB 的機器當時可用的記憶體用到見底(靠系統收回檔案快取),池子的前台沒有受影響。
-- 整數檔的 sha256 是 `64d73f24e8c720c99efa8297ef741a4005acc8ceb1b8835cc3e61a2f0eb9f479`,量的就是這一個檔。
+- 32B is the closest of the four to its original model: the same number of correct answers, the same letter on 290 of 300 questions, and a score difference only half of 14B's. The noise on 300 questions is about plus or minus 5 percentage points, so "the accuracy did not drop" by itself cannot tell fine differences apart; what can tell them apart are the number of same-letter questions and the score difference.
+- The questions ask only for the first token of a multiple-choice answer, with no examples given, so they cannot be compared with others' published results; long generation was not measured.
+- Time taken (the processor of the same machine, run at low priority): the original model, 17 prompts writing 7 tokens and then reading again, 742 seconds, and 300 questions 1,265 seconds (mostly reading each layer's weights from disk); the whole-number version, 136 positions 21 seconds and 300 questions 481 seconds (reading 39,786 tokens, about 83 per second). After loading the whole-number version the process takes 30.3 GiB, and this 64 GiB machine's available memory ran down to the bottom at the time (relying on the system reclaiming the file cache); the pool's front was not affected.
+- The whole-number file's sha256 is `64d73f24e8c720c99efa8297ef741a4005acc8ceb1b8835cc3e61a2f0eb9f479`, and this is the very file measured.
 
-## 放掉模型之後,記憶體有沒有還給系統(2026-12-02)
+## After letting go of a model, is the memory given back to the system (2026-12-02)
 
-要做「閒置時不留模型、用到才載入」,先看放掉之後行程還佔多少。量的是 macOS 的 `footprint`(行程自己弄髒、系統收不回去的記憶體),Apple 處理器,1.5B。
+To "not keep a model when idle and load it only when used", first look at how much the process still takes after letting go. What was measured is macOS's `footprint` (memory the process itself has dirtied, which the system cannot take back), on an Apple processor, 1.5B.
 
-| 模型怎麼進記憶體 | 載入要多久 | 載入後 | 放掉後 | 再載入、再放掉 |
+| How the model gets into memory | Time to load | After loading | After letting go | Load again, let go again |
 |---|---|---|---|---|
-| 從數字的檔讀進來、在記憶體裡排好(模型資料夾裡只有 `.npz` 時) | 1.6 秒 | 2,232 MB | 1,062 MB | 2,236 → 1,066 MB |
-| 排好的檔直接對映(`.npz` 旁邊有 `python -m fjotur.engines.whole.image` 做的 `.img`) | 0.14 秒 | 40 MB | 40 MB | 一樣 |
+| Read from the numbers file and laid out in memory (when the model folder has only `.npz`) | 1.6 seconds | 2,232 MB | 1,062 MB | 2,236 → 1,066 MB |
+| Laid-out file mapped directly (a `.img` made by `python -m fjotur.engines.whole.image` next to the `.npz`) | 0.14 seconds | 40 MB | 40 MB | Same |
 
-- **留著的那 1 GB 不是引擎沒放。** 引擎自己算的佔用在放掉後是 0;留著的全是「大塊的 malloc」。把系統配置器的大塊快取關掉(環境變數 `MallocLargeCache=0`)再跑同一支腳本:載入後 1,721 MB(引擎自己算的是 1,703)、放掉後 24 MB。也就是系統的配置器把釋放的大塊留著備用,沒有還給系統;載入時多出來的 500 MB 也是它(讀檔時暫時用的陣列,用完釋放了但還留在行程裡)。請配置器把留著的還回去(`malloc_zone_pressure_relief`)沒有用,回報還了 0。
-- **對映的那條路沒有這件事**:權重是檔案的頁面,不經過 malloc;放掉就是不再對映。載入也快十倍。它佔的實體記憶體算在系統的檔案快取,系統缺記憶體時可以直接收走。
-- 所以要「放掉就真的還回去」,該讓每台機器的模型都有排好的檔,而不是去跟各家配置器周旋。代價是磁碟:排好的檔跟數字的檔一樣大(1.5B 多 1.66 GiB),做一次 2.7 秒(1.5B)。排好的檔跟著處理器與引擎的版本走,換了要重排;沒有或過期時引擎照舊從數字的檔讀,只是慢、而且有上面那 1 GB。
-- 只在 macOS 量。Linux 與 Windows 的配置器各有自己留多少的規則,沒有量;對映那條路在三種系統上都不經過它們。
+- **The 1 GB left over is not the engine failing to let go.** The engine's own count of what it takes is 0 after letting go; what is left is all "large mallocs". With the system allocator's large-block cache turned off (environment variable `MallocLargeCache=0`), running the same script: 1,721 MB after loading (the engine's own count is 1,703), 24 MB after letting go. That is, the system's allocator keeps freed large blocks for later use and does not give them back to the system; the extra 500 MB while loading is also it (arrays used temporarily while reading the file, freed after use but still kept in the process). Asking the allocator to give back what it keeps (`malloc_zone_pressure_relief`) did not help; it reported giving back 0.
+- **The mapping path does not have this**: the weights are the file's pages, not going through malloc; letting go just means no longer mapping. Loading is also ten times faster. The physical memory it takes counts toward the system's file cache, which the system can take away directly when short of memory.
+- So to make "let go" really give memory back, every machine's models should have laid-out files, rather than dealing with each system's allocator. The cost is disk: the laid-out file is as large as the numbers file (1.66 GiB more for 1.5B), taking 2.7 seconds to make once (1.5B). The laid-out file follows the processor and engine versions and must be laid out again when they change; when it is missing or out of date the engine reads from the numbers file as before, only slower and with the 1 GB above.
+- Measured only on macOS. The allocators on Linux and Windows each have their own rules on how much they keep, not measured; the mapping path does not go through them on any of the three systems.
 
-**對映的模型也有一塊會留著:每一趟的暫存。** 模型對映之後,行程佔的是一趟計算用的暫存(每趟開頭要、結尾還的十幾塊)。還給系統的配置器之後,它一樣留著:
+**A mapped model also has a piece that stays: each pass's scratch space.** After the model is mapped, what the process takes is the scratch space for a pass's computation (a dozen or so pieces requested at the start of each pass and returned at the end). After being given back to the system's allocator, it likewise stays:
 
-| 這個行程裡最大的一趟讀過幾個位置 | 1 | 16 | 300 | 1,200 | 2,000 |
+| Most positions read by one pass in this process | 1 | 16 | 300 | 1,200 | 2,000 |
 |---|---|---|---|---|---|
-| 之後行程佔多少(工作丟掉、模型放掉都不降) | 38 MB | 96 | 146 | 330 | 670 |
-| 配置器的大塊快取關掉時 | 24 | 24 | 24 | 24 | 25 |
+| What the process takes afterwards (not reduced by dropping jobs or letting go of the model) | 38 MB | 96 | 146 | 330 | 670 |
+| With the allocator's large-block cache turned off | 24 | 24 | 24 | 24 | 25 |
 
-- 關掉配置器的快取不是辦法:每一趟都要重新要一次記憶體,16 個工作共用的一趟慢 7%(22.2 → 23.8 毫秒)。
-- **改成核心自己管。** 256 KB 以上的暫存直接跟系統要(不經過配置器),趟與趟之間由核心留著再用;放掉模型的任何一塊、或核心關掉時,全部還給系統。大小一律取 2 的次方,長短不同的趟才共用得到;留著的最多 48 塊,滿了就讓最久沒用的那塊回系統。
-- **工作記得的東西也一樣**:一個工作的記憶(每層的鍵與值)原本是一般的陣列,工作結束後同樣被配置器留著(16 個讀到 1,800 個位置的工作是 830 MB)。大的改成直接跟系統要,工作一丟就還。
-- 改完的量測(1.5B,對映;提示長 60、250、900、1,800 個字,各跑 1、4、16 個工作,連跑四輪):第一輪跟系統要了 22 塊,之後三輪一塊都沒再要;暖著的時候行程佔 532 到 540 MB(其中留著的暫存 526 MB),放掉模型後 49 MB。改之前同一個流程:暖著 1.3 到 1.4 GB,放掉後 906 MB。
-- 速度:固定大小的趟,與改之前交替量三輪相同(1 個工作一趟 8.0 毫秒、16 個 19.3 到 19.6、讀每秒 1,340 到 1,445 個字);上面混合長度的四輪每輪 59 到 61 秒,沒有越跑越慢。
-- 只有每一趟開頭要的那十幾塊、乘積做法的工作區、工作的記憶改了;執行緒各自的小塊、回頭看的工作區還是經過配置器。
-- 在 Windows 與 Linux 上,暖著的單位現在會留著這些暫存(那兩個系統的配置器原本可能當下就還);那邊暖著時佔多少沒有量。
-- 手機的裝置程式:放掉模型的一塊時 C 那一邊會把暫存還掉,但工作的記憶是手機那邊自己配的,沒有改。
+- Turning off the allocator's cache is no solution: every pass has to request memory anew, and a pass shared by 16 jobs is 7% slower (22.2 → 23.8 milliseconds).
+- **Changed so the core manages it itself.** Scratch space of 256 KB or more is requested directly from the system (not through the allocator), and kept by the core between passes for reuse; when any piece of the model is let go, or the core is closed, all of it is given back to the system. Sizes are always rounded to a power of 2, so that passes of different lengths can share them; at most 48 pieces are kept, and when full, the least recently used piece goes back to the system.
+- **What jobs remember is the same**: a job's memory (each layer's keys and values) used to be ordinary arrays, and after the job ended it was likewise kept by the allocator (830 MB for 16 jobs that had read 1,800 positions). Large ones are now requested directly from the system and given back as soon as the job is dropped.
+- Measured after the change (1.5B, mapped; prompts of 60, 250, 900 and 1,800 tokens, each run with 1, 4 and 16 jobs, four rounds in a row): the first round requested 22 pieces from the system, and the next three rounds did not request a single one more; while warm the process takes 532 to 540 MB (of which kept scratch space 526 MB), and 49 MB after letting go of the model. The same flow before the change: 1.3 to 1.4 GB warm, 906 MB after letting go.
+- Speed: passes of fixed size, measured alternately with the version before the change for three rounds, the same (1 job one pass 8.0 milliseconds, 16 jobs 19.3 to 19.6, reading 1,340 to 1,445 tokens per second); the four rounds of mixed lengths above took 59 to 61 seconds each, with no slowing down over the runs.
+- Only the dozen or so pieces requested at the start of each pass, the product methods' work area and jobs' memory changed; each thread's small pieces and the looking-back work area still go through the allocator.
+- On Windows and Linux, a warm unit now keeps this scratch space (those two systems' allocators might have given it back right away); how much is taken while warm there was not measured.
+- The phone's device program: when a piece of the model is let go, the C side gives the scratch space back, but jobs' memory is allocated on the phone's side itself, and was not changed.
 
-**顯示卡**(12 GB 的卡,Windows;卡上原本有桌面佔的 1,529 MiB;`experiments/card_load_unload.py`)
+**Graphics card** (a 12 GB card, Windows; the desktop already took 1,529 MiB on the card; `experiments/card_load_unload.py`)
 
-| | 1.5B 整個 | 14B 的前 24 層 |
+| | 1.5B whole | 14B's first 24 layers |
 |---|---|---|
-| 載入(檔案在系統快取裡) | 第一次 3.9 到 4.3 秒(含開卡約 1 秒),之後 3.2 秒 | 12.6 到 13.1 秒(7.1 GiB,每秒約 560 MiB) |
-| 載入後卡的用量 | 4,048 到 4,528 MiB | 9,000 到 9,164 |
-| 放掉之後,改之前 | 4,048(PyTorch 還持有 2,270,實際只用 41) | 9,164 |
-| 再叫 PyTorch 還(`empty_cache`) | 1,836 | 1,928 |
-| 放掉之後,改之後 | 1,836 | 沒重量 |
+| Loading (files in the system cache) | First time 3.9 to 4.3 seconds (including about 1 second opening the card), after that 3.2 seconds | 12.6 to 13.1 seconds (7.1 GiB, about 560 MiB per second) |
+| Card usage after loading | 4,048 to 4,528 MiB | 9,000 to 9,164 |
+| After letting go, before the change | 4,048 (PyTorch still holds 2,270, actually using only 41) | 9,164 |
+| Then telling PyTorch to give it back (`empty_cache`) | 1,836 | 1,928 |
+| After letting go, after the change | 1,836 | Not measured again |
 
-- 原本放掉模型之後卡上一點都沒還:PyTorch 把釋放的記憶體留著備用。**改了**:模型最後一塊放掉時,卡核心自己叫它還。
-- 比原本多的 300 到 400 MiB 是這個行程開卡的固定開銷,行程不結束不會還。
-- **載入的 3.1 秒花在哪**(1.5B,`experiments/card_load_profile.py`):讀數字的檔約 1.4 秒(其中壓縮檔格式的檢查碼 0.6、讀檔 0.35),在主機上排成卡要的樣子約 0.9,轉型別 0.3,真正送上卡 0.34。也就是送上卡只佔一成。後來改掉了,見下一節。
+- Originally, after letting go of a model nothing at all was given back on the card: PyTorch keeps freed memory for later use. **Changed**: when the model's last piece is let go, the card core itself tells it to give it back.
+- The 300 to 400 MiB more than originally is this process's fixed overhead for opening the card, which is not given back until the process ends.
+- **Where the 3.1 seconds of loading go** (1.5B, `experiments/card_load_profile.py`): reading the numbers file about 1.4 seconds (of which the compressed file format's checksum 0.6, reading the file 0.35), laying it out on the host the way the card wants about 0.9, converting types 0.3, actually sending it to the card 0.34. That is, sending to the card takes only a tenth. This was changed later; see the next section.
 
-**載入的進度**:`WholeEngine.load(ref, progress=...)` 每放進一塊就回報「已經在記憶體裡的位元組、總共的位元組」。開檔在第一次回報之前;處理器核心第一次拿到完整模型時會自己量執行緒數(幾秒),在最後一次回報之後。
+**Loading progress**: `WholeEngine.load(ref, progress=...)` reports "bytes already in memory, total bytes" each time a piece is put in. Opening the file comes before the first report; the processor core measuring its own thread counts the first time it gets a whole model (a few seconds) comes after the last report.
 
-## 顯示卡的載入:權重從檔案對映、在卡上排(2026-12-02)
+## Graphics card loading: weights mapped from the file, laid out on the card (2026-12-02)
 
-上一節量到,模型上卡的時間九成花在主機:經過壓縮檔格式把每個陣列讀出來(複製一次、算一次檢查碼),再把位元組搬成卡要的排法。這兩件事都不必在主機上做。
+The previous section measured that nine tenths of the time to put a model on the card is spent on the host: reading each array out through the compressed file format (copying once, computing a checksum once), then moving the bytes into the layout the card wants. Neither of these needs to be done on the host.
 
-- **權重在檔案裡本來就是原樣的 8 位元**(數字的檔是沒有壓縮的 zip),所以不經過 zip,直接把每個陣列在檔案裡的那一段對映進來(`engines/whole/stored.py`)。檢查碼不再算:檔案進來的時候整個驗過了,每次載入再驗一次沒有用處。
-- **排版在卡上做。** 排成卡要的樣子只是搬位元組(切成一段一段、每列補到整塊),所以權重照檔案裡的樣子送上卡,由卡自己搬。搬的那一下,同一個乘積的權重在卡上有兩份;載入每一塊之前先看卡的空間夠不夠這樣放,不夠就退回在主機上一段一段排好再送,所以卡快滿時不會比原本多拒絕任何一塊。
-- 放上卡的張量(型別、形狀、每一個數字)與改之前相同,有測試對照;壓縮過的檔、或不是從檔案來的數字,照舊讀。
-- **不另外替卡做一份排好的檔。** 處理器需要排好的檔,是因為它的排法依處理器而不同、而且排一次要整個模型的記憶體;卡的排法只是搬位元組,卡自己搬只要零點幾秒。下表最後一列是「排好的檔」最多能到哪裡:把卡上的東西原樣寫成一個檔,對映後什麼都不做直接送。現在的做法離它 0.1 到 0.5 秒,換不回多一份檔的磁碟與過期檢查。
+- **In the file, the weights are already 8-bit as they are** (the numbers file is an uncompressed zip), so without going through zip, the part of the file holding each array is mapped in directly (`engines/whole/stored.py`). The checksum is no longer computed: the whole file was checked when it came in, and checking again at every load is of no use.
+- **The layout is done on the card.** Laying out the way the card wants is only moving bytes (cutting into runs, padding each row to a whole block), so the weights are sent to the card as they are in the file, and the card moves them itself. At the moment of moving, the card holds two copies of the weights of the same product; before loading each piece it checks whether the card has room for that, and if not, falls back to laying it out run by run on the host before sending, so when the card is nearly full it refuses no more pieces than before.
+- The tensors put on the card (type, shape, every number) are the same as before the change, checked by a test; compressed files, or numbers not coming from a file, are read as before.
+- **No separate laid-out file is made for the card.** The processor needs a laid-out file because its layout differs by processor and laying out once takes the whole model's memory; the card's layout is only moving bytes, which the card does itself in a few tenths of a second. The last row of the table below is how far a "laid-out file" could go at most: writing what is on the card as it is into a file, and after mapping sending it directly without doing anything. The current method is 0.1 to 0.5 seconds from it, not worth an extra file's disk space and staleness checks.
 
-載入的時間(12 GB 的卡,Windows;檔案已在系統快取裡;每格是同一個行程裡第二次載入,括號裡是第一次,多出來的是這個行程第一次編卡的小核心;`experiments/card_load_unload.py`,各跑兩輪):
+Loading time (a 12 GB card, Windows; files already in the system cache; each cell is the second load in the same process, with the first in brackets, the extra being this process compiling the card's small kernels for the first time; `experiments/card_load_unload.py`, two rounds each):
 
-| | 1.5B 整個(卡上 2,101 MiB) | 14B 的前 24 層(卡上 7,133 MiB) |
+| | 1.5B whole (2,101 MiB on the card) | 14B's first 24 layers (7,133 MiB on the card) |
 |---|---|---|
-| 改之前:經 zip 讀、在主機上排好再送 | 3.2 秒(3.9 到 4.3) | 12.6 到 13.1 秒 |
-| 只把排版搬到卡上,權重仍經 zip 讀(`--read-through`) | 1.72 到 1.79(2.35 到 2.43) | 6.2 到 6.4(7.0 到 7.6) |
-| **權重對映、卡上排(現在)** | **0.86 到 0.96**(1.72 到 1.75) | **3.14 到 3.15**(4.26 到 4.32) |
-| 卡上的東西原樣存成一個檔,對映後直接送(`--laid`) | 0.78 到 0.91 | 2.66 到 2.88 |
+| Before the change: read through zip, laid out on the host, then sent | 3.2 seconds (3.9 to 4.3) | 12.6 to 13.1 seconds |
+| Only the layout moved to the card, weights still read through zip (`--read-through`) | 1.72 to 1.79 (2.35 to 2.43) | 6.2 to 6.4 (7.0 to 7.6) |
+| **Weights mapped, laid out on the card (now)** | **0.86 to 0.96** (1.72 to 1.75) | **3.14 to 3.15** (4.26 to 4.32) |
+| What is on the card saved as it is into a file, sent directly after mapping (`--laid`) | 0.78 to 0.91 | 2.66 to 2.88 |
 
-- **剩下的時間幾乎都是「送」本身。** 把每一步分開計時(每步之後等卡做完):14B 的 3.57 秒裡,送上卡 2.3 到 2.5 秒,卡上排版約 0.6 到 0.8 秒;1.5B 的 0.90 到 0.99 秒裡,送 0.50 到 0.56 秒。送的速度大約每秒 3 GiB,是從一般的(沒有釘住的)記憶體送上卡的速度。
-- **載入時卡的記憶體沒有多佔。** 載入期間 PyTorch 持有的最高量就是載入完持有的量(1.5B 2,434 到 2,632 MiB,14B 7,264 到 7,290 MiB;引擎自己算的是 2,101 與 7,133),搬的時候多出來的那一份在下一塊之前就還了。只在權重放成位元組(卡上預設的放法)時量過;放成浮點或兩種都放時的暫時用量沒有量。
-- **Windows 上踩到的一件事**:對映一個檔案,會把「正開著這個檔的人」讀到哪裡移回開頭。第一版借用讀數字的那個人開著的檔來對映,結果他下一個陣列就讀錯位置(在 Apple 的系統上不會,所以只在卡的機器上的測試抓到)。現在每個陣列用自己另外開的檔對映,對映完立刻關掉;檔案如果已經不是當初看位置時的那一個,就不給,退回照舊讀。
-- 沒量的:檔案不在系統快取時(重開機後第一次),兩種做法都要再加上讀磁碟的時間;Linux;別的卡。
-- **經過池子的冷啟動**(部署之後量的;1.5B,主線在這張卡,一個 16 個字的問題):從送出到答完,原本約 5 秒(其中載入約 4.2 秒),現在 2.2 秒(載入 1.4 秒,幫手只有同一台的處理器)到 3.5 秒(載入 2.7 秒,那一次另外兩個處理器單位同時在載入)。比上表的 0.9 秒多,是因為請求要等這條線上每一台都載入完,而不只是卡。
+- **Almost all the time left is the "sending" itself.** Timing each step separately (waiting for the card to finish after each step): of 14B's 3.57 seconds, sending to the card is 2.3 to 2.5 seconds and laying out on the card about 0.6 to 0.8 seconds; of 1.5B's 0.90 to 0.99 seconds, sending is 0.50 to 0.56 seconds. Sending runs at about 3 GiB per second, the speed of sending from ordinary (not pinned) memory to the card.
+- **No extra card memory is taken while loading.** The most PyTorch holds during loading is exactly what it holds after loading (1.5B 2,434 to 2,632 MiB, 14B 7,264 to 7,290 MiB; the engine's own counts are 2,101 and 7,133), and the extra copy while moving is given back before the next piece. Measured only with weights stored as bytes (the card's default); temporary use when stored as floating point, or both, was not measured.
+- **Something stepped on on Windows**: mapping a file moves "whoever has this file open" back to the start of where they were reading. The first version borrowed the file opened by the one reading the numbers to do the mapping, and its next array was then read from the wrong place (not on Apple's systems, so only the tests on the card's machine caught it). Now each array is mapped with a file it opens separately, closed right after mapping; if the file is no longer the one whose positions were looked at, it gives nothing and falls back to reading as before.
+- Not measured: when the file is not in the system cache (the first time after a restart), both methods have to add the time to read the disk; Linux; other cards.
+- **Cold start through the pool** (measured after deployment; 1.5B, main line on this card, a 16-token question): from sending to finishing the answer, it used to be about 5 seconds (of which loading about 4.2 seconds), and is now 2.2 seconds (loading 1.4 seconds, the only helper being the processor of the same machine) to 3.5 seconds (loading 2.7 seconds; that time two other processor units were loading at the same time). It is more than the 0.9 seconds in the table above because a request waits for every machine on this line to finish loading, not just the card.
 
-## 矩陣單元每段的收尾(2026-12-02)
+## The end of each run on the matrix unit (2026-12-02)
 
-矩陣單元那條路的乘積,每一段做完要收尾:把方塊讀出來、乘回那一段的比例、加起來。
+On the matrix unit path, each run of a product has to be finished when it is done: read the blocks out, scale back by that run's ratio, add up.
 
-**改了三處**(數字不變:兩個真模型上新舊兩版的字與每個位置的分數逐位元相同,`experiments/pass_hashes.py`)
+**Three changes** (numbers unchanged: on two real models the old and new versions' tokens and every position's scores are bit-identical, `experiments/pass_hashes.py`)
 
-| 改動 | 做法 |
+| Change | How |
 |---|---|
-| 收尾晚一拍 | 每條執行緒留兩份讀出來的數字:單元做完這一段,收尾的是上一段;整件事的最後一段才當場收。只在一次只讀出一批 16 個位置時這樣做:位置更多時,一次讀出好幾批,只有最後一批是剛寫的,而它本來就最後才收 |
-| 不用收尾的表 | 原本每個乘積每次都配置三個陣列、把每一列的加數與移位量算一遍。改成收尾時直接從乘積的偏移與移位量算:處理器有一個指令就是規格裡的「移位、向下時四捨五入」 |
-| 排列數值重寫 | 單元要的排法是「每 4 欄、16 個位置並排」。原本一條執行緒負責一個位置,所以每一格 64 位元組有十六條執行緒輪流各寫 4 個位元組,互相搶同一塊記憶體;改成一條執行緒負責一段欄、整格自己寫完,四個位置乘四組欄一次用向量轉置 |
+| Finishing one beat later | Each thread keeps two sets of read-out numbers: while the unit does this run, the previous run is being finished; only the last run of the whole thing is finished on the spot. This is done only when a single batch of 16 positions is read out at a time: with more positions, several batches are read out at once, and only the last batch has just been written, and it is already finished last |
+| No table for finishing | Every product used to allocate three arrays every time and compute each row's addend and shift amount. Now finishing computes directly from the product's offset and shift amount: the processor has an instruction that is exactly the spec's "shift, rounding when going down" |
+| Rewriting how values are arranged | The layout the unit wants is "every 4 columns, 16 positions side by side". Originally one thread was responsible for one position, so in each 64-byte slot sixteen threads took turns writing 4 bytes each, fighting over the same piece of memory; now one thread is responsible for a range of columns and writes the whole slot itself, four positions times four groups of columns transposed at once with vectors |
 
-**整趟的時間**(新舊兩版交替跑,毫秒,九次取最快;執行緒 6 與 8;每個工作先讀 200 個字;機器不安靜,負載 3 到 11,其中大半是量測自己)
+**Time for a whole pass** (old and new versions run alternately, milliseconds, fastest of nine; 6 and 8 threads; each job first reads 200 tokens; machine not quiet, load 3 to 11, most of it the measurement itself)
 
-| 1.5B(三輪) | 原本 | 現在 |
+| 1.5B (three rounds) | Before | Now |
 |---|---|---|
-| 16 個工作各寫一個字 | 17.5 到 17.6 | 14.7 到 15.0 |
-| 9 個工作各寫一個字 | 15.3 到 15.4 | 13.1 到 13.4 |
-| 一次讀 16 個字 | 16.1 到 16.3 | 13.6 到 14.1 |
-| 一次讀 32 個字 | 28.6 到 29.4 | 24.1 到 25.9 |
-| 一次讀 300 個字 | 232 到 247 | 206 到 218 |
-| 1、2、4、8 個工作(不走矩陣單元) | 7.7 到 8.0、8.5 到 8.9、9.3 到 9.7、12.1 到 12.7 | 7.7 到 8.0、8.6 到 8.7、9.4 到 9.7、12.7 到 12.8 |
+| 16 jobs each writing one token | 17.5 to 17.6 | 14.7 to 15.0 |
+| 9 jobs each writing one token | 15.3 to 15.4 | 13.1 to 13.4 |
+| Reading 16 tokens at once | 16.1 to 16.3 | 13.6 to 14.1 |
+| Reading 32 tokens at once | 28.6 to 29.4 | 24.1 to 25.9 |
+| Reading 300 tokens at once | 232 to 247 | 206 to 218 |
+| 1, 2, 4, 8 jobs (not using the matrix unit) | 7.7 to 8.0, 8.5 to 8.9, 9.3 to 9.7, 12.1 to 12.7 | 7.7 to 8.0, 8.6 to 8.7, 9.4 to 9.7, 12.7 to 12.8 |
 
-| 14B(兩輪) | 原本 | 現在 |
+| 14B (two rounds) | Before | Now |
 |---|---|---|
-| 16 個工作各寫一個字 | 128.5 到 128.8 | 115.4 到 116.4 |
-| 一次讀 16 個字 | 123.5 到 125.5 | 108.4 到 109.9 |
-| 一次讀 300 個字 | 1,748 到 1,753 | 1,662 到 1,667 |
+| 16 jobs each writing one token | 128.5 to 128.8 | 115.4 to 116.4 |
+| Reading 16 tokens at once | 123.5 to 125.5 | 108.4 to 109.9 |
+| Reading 300 tokens at once | 1,748 to 1,753 | 1,662 to 1,667 |
 
-- 1.5B 的 16 個工作,一項一項加上去:17.5 → 16.6(收尾晚一拍)→ 15.8(不用表)→ 14.7(排列數值)。一次讀 300 個字只有第三項有用:位置多的時候本來就不必晚一拍,而排列數值的量跟位置數成正比。14B 只做第一項時是 124.0 到 124.4。
-- 這條路只在有這種矩陣單元的處理器上編(這裡是 M4);別種 Arm、x86 編到的程式沒有動。
-- 「14B 整份工作一晚能做多少」那張表是改之前的,沒有重跑。
+- 1.5B's 16 jobs, adding one item at a time: 17.5 → 16.6 (finishing one beat later) → 15.8 (no table) → 14.7 (arranging values). Reading 300 tokens at once only benefits from the third item: with many positions there was no need to be a beat later anyway, and the amount of arranging values is proportional to the number of positions. 14B with only the first item is 124.0 to 124.4.
+- This path is compiled only on processors with this kind of matrix unit (here, the M4); the code compiled for other Arm and x86 did not change.
+- The table in "Processor core: how much whole work 14B can do in one night" is from before the change and was not rerun.
 
-## 矩陣單元:照區塊存的權重一次讀很多位置(2026-12-04)
+## Matrix unit: weights stored in blocks read many positions at once (2026-12-04)
 
-- **起因**:27B 的 4 位元檔在處理器上讀 4,064 個字的提示要兩百多秒,8 位元檔只要六、七十秒。照區塊存的權重(GGUF 來的那四種)原本只有一列一列算的路,一次來多少位置都一樣。
-- **先量,沒有照搬 8 位元那條路。** 量的是 27B 的前 8 層、1,024 個位置、8 條執行緒(mini,負載 5 到 9)。4 位元檔 5.51 秒,其中乘積 5.16 秒;8 位元檔走矩陣單元 1.33 秒,乘積 0.89 秒。接著排除了三個猜測:
-  - 不是權重被重讀太多次。一次對所有列處理的位置數從 8 加到 16、32 以上,時間是 5.5、6.1、7.7 秒,加大反而慢。
-  - 不是解包慢。每個權重花的時間,要解包的 4 位元那一種(1.4 到 2.0 皮秒)與不用解包的 8 位元那一種(1.5 到 2.0)一樣。
-  - 也不能直接用現有的矩陣單元路線。把 8 位元檔的數值改成 32 欄一段再量(只看時間,數字已經不是模型的),乘積的秒數如下。32 欄一段時,矩陣單元那條路比一列一列還慢。
+- **Why**: 27B's 4-bit file took over two hundred seconds on the processor to read a 4,064-token prompt, while the 8-bit file took only sixty or seventy. Weights stored in blocks (the four kinds that come from GGUF) used to have only a row-by-row path, the same however many positions came at once.
+- **Measured first, rather than copying the 8-bit path.** What was measured is 27B's first 8 layers, 1,024 positions, 8 threads (mini, load 5 to 9). The 4-bit file 5.51 seconds, of which products 5.16 seconds; the 8-bit file through the matrix unit 1.33 seconds, products 0.89 seconds. Then three guesses were ruled out:
+  - It is not the weights being reread too many times. Raising the number of positions handled across all rows at once from 8 to 16, 32 and more gave 5.5, 6.1 and 7.7 seconds: bigger was slower.
+  - It is not unpacking being slow. The time per weight is the same for the 4-bit kind that needs unpacking (1.4 to 2.0 picoseconds) and the 8-bit kind that does not (1.5 to 2.0).
+  - Nor can the existing matrix unit path be used directly. The 8-bit file's values were changed to runs of 32 columns and measured again (looking only at time; the numbers are no longer the model's), with the products' seconds as follows. At runs of 32 columns, the matrix unit path is slower even than row by row.
 
-| 數值一段幾欄 | 矩陣單元 | 16 列對 4 個位置 | 一列一列 |
+| Columns per run of values | Matrix unit | 16 rows against 4 positions | Row by row |
 |---|---|---|---|
-| 1,024(8 位元檔原本的) | 0.89 | 1.87 | 4.29 |
+| 1,024 (the 8-bit file's original) | 0.89 | 1.87 | 4.29 |
 | 256 | 1.43 | 2.45 | 5.93 |
 | 64 | 3.52 | 3.93 | 5.39 |
 | 32 | 6.58 | 10.66 | 4.33 |
 
-- **慢在每一段都要收尾。** 照區塊存的權重每 32 欄(有一種是 16 欄)有自己的比例,數值也是每 32 欄一個比例,所以每一列、每個位置、每一段,都要把那一段的和乘兩次才能加起來。8 位元的檔每 1,024 欄才收一次。這是格式本身的代價,省不掉,只能做得便宜。原本的矩陣單元路線每收一次就把和寫回每個位置各自的地方(彼此隔很遠),段一短就全花在這上面。
-- **做法**(新的一條路,程式裡叫 `unit, in runs`):
-  - 一組 64 列的權重只解包、排成單元要的樣子一次,放在這條執行緒自己的記憶體裡(27B 的一組 0.3 到 1.1 MB),然後對這次呼叫的所有位置用。
-  - 位置一次 128 個(一次 16、32、64、128 個:4.35、3.28、3.26、3.08 秒)。每 256 欄進單元一次,把這些位置在這 256 欄裡每一段的方塊都讀出來;單元裡只有它自己的指令。
-  - 收尾在處理器自己的向量上:一段的和先乘那個位置那一段的比例(32 位元放得下),再乘每一列那一段的比例進 64 位元。有偏移的兩種格式,偏移那一項先在 32 位元裡把一個超級區塊加完,最後才乘一次。和留在 128 × 64 個數的小陣列裡,所有欄做完才加偏移、移位、寫出去。
-  - 收尾一次做 16 列,每四列有自己的和。第一版一次只做四列,每個和都得等前一個乘法做完,收尾佔了七成多的時間;改成 16 列之後整趟從 4.2 秒降到 3.3 秒。
-  - 四種格式共用同一段程式,差別只在一段幾欄、有沒有偏移。專家混合裡每個專家的乘積也走這條路(分到的位置夠多時)。
-- **量到的**(同上的 8 層、1,024 個位置,秒):
+- **The slowness is in finishing every run.** Weights stored in blocks have their own ratio every 32 columns (one kind every 16), and the values also have one ratio every 32 columns, so for every row, every position and every run, that run's sum has to be multiplied twice before it can be added up. The 8-bit file finishes only once every 1,024 columns. This is a cost of the format itself, which cannot be avoided, only made cheap. The original matrix unit path wrote the sum back to each position's own place every time it finished (far apart from each other), and once the runs were short, all the time went into that.
+- **How** (a new path, called `unit, in runs` in the code):
+  - A group of 64 rows of weights is unpacked and laid out the way the unit wants only once, kept in this thread's own memory (0.3 to 1.1 MB per group for 27B), and then used for all positions of this call.
+  - 128 positions at a time (16, 32, 64, 128 at a time: 4.35, 3.28, 3.26, 3.08 seconds). Every 256 columns go into the unit once, reading out the blocks of every run of these positions in these 256 columns; inside the unit there are only its own instructions.
+  - Finishing is done on the processor's own vectors: a run's sum is first multiplied by that position's ratio for that run (fits in 32 bits), then by each row's ratio for that run into 64 bits. For the two formats with an offset, the offset term is first added up over a whole super-block in 32 bits and multiplied only once at the end. The sums stay in a small array of 128 × 64 numbers, and only after all columns are done are the offset added, the shift done and the results written out.
+  - Finishing does 16 rows at a time, with a sum per four rows. The first version did only four rows at a time, and each sum had to wait for the previous multiplication to finish, so finishing took over 70% of the time; after changing to 16 rows a whole pass went from 4.2 seconds down to 3.3.
+  - The four formats share the same code, differing only in columns per run and whether there is an offset. Each expert's products in a mixture of experts also take this path (when it gets enough positions).
+- **Measured** (the same 8 layers and 1,024 positions as above, seconds):
 
-| | 原本(一列一列) | 現在 | 8 位元檔走矩陣單元 |
+| | Before (row by row) | Now | 8-bit file through the matrix unit |
 |---|---|---|---|
-| 整趟 | 5.51 | 3.08 | 1.33 |
-| 注意力的幾個乘積(8 位元一段 32 欄的那種) | 0.91 + 0.72 | 0.39 + 0.32 | 0.16 + 0.13 |
-| gate 與 up(4 位元) | 2.09 | 1.29 | 0.41 |
-| down(4 位元) | 1.44 | 0.68 | 0.21 |
+| Whole pass | 5.51 | 3.08 | 1.33 |
+| The attention products (8-bit, runs of 32 columns) | 0.91 + 0.72 | 0.39 + 0.32 | 0.16 + 0.13 |
+| gate and up (4-bit) | 2.09 | 1.29 | 0.41 |
+| down (4-bit) | 1.44 | 0.68 | 0.21 |
 
-  - 新路裡的時間(所有執行緒合計;一次 64 個位置時量的,整趟 3.26 秒):排權重 0.4 秒,單元 6.9 秒,收尾 14.2 秒。單元那一段跟 8 位元檔整個乘積差不多;剩下的就是收尾,它現在卡在處理器一個週期能做幾個乘法。
-  - 執行緒從 8 加到 10、12、14 條:3.08 → 2.81、2.69、2.62 秒。
-- **整個提示**(4,064 個字,64 層全在 mini 的處理器上,8 條執行緒,同一段時間先後量,負載 7 到 13):
+  - Time on the new path (all threads together; measured at 64 positions at a time, whole pass 3.26 seconds): laying out weights 0.4 seconds, the unit 6.9 seconds, finishing 14.2 seconds. The unit part is about the same as the 8-bit file's whole products; the rest is finishing, which is now limited by how many multiplications the processor can do per cycle.
+  - Threads from 8 up to 10, 12 and 14: 3.08 → 2.81, 2.69, 2.62 seconds.
+- **The whole prompt** (4,064 tokens, all 64 layers on the mini's processor, 8 threads, measured one after another in the same period, load 7 to 13):
 
-| | 讀完提示 | 一個位置 | 之後一次寫一個字 |
+| | Finishing reading the prompt | One position | Writing one token at a time afterwards |
 |---|---|---|---|
-| 27B 的 4 位元檔,原本 | 207.7 秒 | 51.1 毫秒 | 107 毫秒 |
-| 27B 的 4 位元檔,現在 | 119.2 秒 | 29.3 毫秒 | 108 毫秒 |
-| 27B 的 8 位元檔 | 61.6 秒 | 15.2 毫秒 | 144 毫秒 |
-| 35B-A3B(專家混合),原本 | 27.7 秒 | 6.8 毫秒 | 22 毫秒 |
-| 35B-A3B,現在 | 17.1 秒 | 4.2 毫秒 | 22 毫秒 |
+| 27B 4-bit file, before | 207.7 seconds | 51.1 milliseconds | 107 milliseconds |
+| 27B 4-bit file, now | 119.2 seconds | 29.3 milliseconds | 108 milliseconds |
+| 27B 8-bit file | 61.6 seconds | 15.2 milliseconds | 144 milliseconds |
+| 35B-A3B (mixture of experts), before | 27.7 seconds | 6.8 milliseconds | 22 milliseconds |
+| 35B-A3B, now | 17.1 seconds | 4.2 milliseconds | 22 milliseconds |
 
-  35B-A3B 那兩列是稍後量的(負載 4 到 7)。4 位元檔讀提示快了 1.7 倍,仍比 8 位元檔慢一倍:8 位元檔不必每 32 欄收一次。
-- **從幾個位置起用**:每次呼叫都要把每一組列的權重排一遍(27B 的 8 層約 70 毫秒),位置少的時候不划算。同樣 8 層,新路對一列一列的倍數:16 個位置 0.97,17 個 0.94,24 個 1.18,32 個 1.36,48 個 1.65,64 個 1.78,128 個 1.99(量的時候負載 12 到 14)。門檻設在 24 個位置;少於它的呼叫,包括一次寫一個字與幾個工作共用一趟,照舊。
-- **驗證**:小模型的每一步對參考實作逐位元相同(四種格式、兩種層、專家混合、門檻兩側);單獨一個乘積在各種形狀下對參考的算法相同(列數不滿 64 或 16、位置不滿 16 或 128、欄數不滿 256,比例與小數字都取到最大)。把新路故意改壞 24 處,21 處有測試變紅;另外 3 處裡兩處不影響結果(其中一處是多餘的判斷,已拿掉),一處是少了測試(沒有這種權重的模型不該被排到這條路),已補。三個真模型(27B、35B-A3B、4B)各讀 700 個位置,新路與一列一列的分數逐位元相同。
-- **範圍**:只有矩陣單元的向量是 512 位元的處理器編得出這條路(這裡是 M4)。x86 與沒有矩陣單元的 Arm 上算法沒有變(只有偏移那一項的和搬進一個函式,給兩條路共用),照區塊存的權重在那些機器上仍是一列一列算。機器盤點(`here.processor`)問這條路能不能用時,問的是照區塊存的權重配的 32 欄一段,不是一般模型的 1,024 欄。
-- **還能再做的**(沒做):偏移那一項也交給單元算(4 位元那兩種的收尾可以少四分之一的乘法);x86 與一般 Arm 上把「一組列只解包一次、和留在暫存器裡收尾」用它們自己的指令做一遍(估計 1.3 到 1.7 倍,沒量)。
+  The two 35B-A3B rows were measured a little later (load 4 to 7). The 4-bit file reads prompts 1.7 times faster, still twice as slow as the 8-bit file: the 8-bit file does not have to finish every 32 columns.
+- **From how many positions it is used**: every call has to lay out each group of rows' weights once (about 70 milliseconds for 27B's 8 layers), which does not pay off with few positions. On the same 8 layers, the new path against row by row: 16 positions 0.97, 17 0.94, 24 1.18, 32 1.36, 48 1.65, 64 1.78, 128 1.99 (load 12 to 14 while measuring). The threshold is set at 24 positions; calls below it, including writing one token at a time and several jobs sharing a pass, are as before.
+- **Verification**: every step of the small models is bit-identical to the reference implementation (four formats, two kinds of layer, mixture of experts, both sides of the threshold); a single product on its own under all sorts of shapes matches the reference computation (rows short of 64 or 16, positions short of 16 or 128, columns short of 256, ratios and small numbers all taken to their maximum). The new path was deliberately broken in 24 places, and 21 turned some test red; of the other 3, two do not affect the result (one of them a redundant check, now removed), and one was a missing test (a model without this kind of weight should not be put on this path), now added. Three real models (27B, 35B-A3B, 4B) each read 700 positions, and the new path's scores are bit-identical to row by row.
+- **Scope**: only processors whose matrix unit vectors are 512 bits can compile this path (here, the M4). On x86 and Arm without a matrix unit the computation did not change (only the sum of the offset term was moved into a function shared by the two paths), and weights stored in blocks are still computed row by row on those machines. When the machine survey (`here.processor`) asks whether this path can be used, it asks about the 32-column runs that go with weights stored in blocks, not the 1,024 columns of ordinary models.
+- **What else could be done** (not done): have the unit compute the offset term too (finishing the two 4-bit kinds could do a quarter fewer multiplications); on x86 and ordinary Arm, do "unpack a group of rows once, keep the sums in registers for finishing" with their own instructions (estimated 1.3 to 1.7 times, not measured).
 
-## 顯示卡:工作要記憶體時,錄好的趟讓位(2026-12-04)
+## Graphics card: when jobs need memory, recorded passes step aside (2026-12-04)
 
-- **看到的事**:27B 切兩台那次量測,卡的單位讀過幾次 4,000 個字的提示之後,卡上除了模型多佔約 3.5 GiB,接著來的工作連記 128 個位置都被拒絕(`NoRoom`),重起單位才好。多佔的是錄下來重播的趟(最多留 4 GiB)。
-- **原因**:錄好的趟只會讓位給「要算的那一趟」。工作的記憶要長大時、新工作進來時,這兩條路不夠就直接拒絕,頂多先收掉沒人坐的位子,沒有叫錄好的趟讓位。讀長提示留下的那些趟(回頭看幾千個位置的)新工作根本用不到,卻一直擋著。
-- **改成**:這兩條路共用一個判斷。卡不夠時先收沒人坐的位子;再讓「這些工作接下來用不到的趟」讓位,從最久沒用的開始,夠了就停;全部讓了也不夠才拒絕,而且那時一份都不丟(錄一份趟要花好幾趟的時間,不白丟)。工作接下來要用的趟不動:丟掉它們要再花一樣多的記憶體重錄,空不出地方。
-- **驗證**:用處理器上的替身(一張會數自己被佔多少的卡)。工作進來與工作長大兩條路,各做「差一個位元組、讓位後放得下」與「全部讓了也不夠」;寫出來的字與一張沒有限制的卡相同。把這段改壞 8 處,測試都變紅(其中一處原本沒有測試:新來的工作要算進共用一趟的工作數,補了)。
-- **真卡上**(12 GB 的卡,桌面佔 1.2 GiB;4 位元 27B 的前 20 層 6.3 GiB 放在卡上;不經池子,直接用核心):照量測那次的順序問,短提示三次、連續寫 200 個字三次、4,064 個字的提示三次,再來四個短提示,前面的工作都留著不放。
-  - 改之前:第三次長提示被拒(`to remember 4096 positions`),之後四個工作全被拒(`to remember 128 positions`、`for another job`,跟當時的訊息一樣);錄好的 11 份趟佔 2.35 GiB,一份都沒讓。
-  - 改之後:沒有工作被拒。第三次長提示時讓出 2 份(2.35 → 1.90 GiB),讀的時間不變(44 秒);之後的短提示第一個 2.4 秒(重錄了一份),其餘 1.1 秒。
-  - 前面的工作用完就放掉時,這個情境改之前也不會被拒(核心算還剩 0.75 到 0.82 GiB)。池子裡工作答完就會放掉,所以量測那次不是工作沒放:那次桌面佔 1.6 GiB(這次 1.2)、卡上放的是 6.85 GiB(這次 6.3),多的剛好就是這次還剩的量。這裡把工作留著,只是為了在這次的條件下湊到同樣的不足。
-  - 卡上的用量(改之後,所有工作都留著):只放模型時卡被佔 7.56 GiB;讀過第二次長提示後一度到 11.99(滿),核心自己算還剩 0.29 GiB;最後一輪 11.5 GiB、還剩 0.48 GiB。這個行程在 PyTorch 之外佔的(錄製用的)會長大:卡被佔的量減 PyTorch 持有的,從 1.24 GiB 變成 2.4 GiB,所以「卡自己還能放多少」那個回報從 10.40 GiB 降到 9.33 GiB。
-  - 引擎的整組測試在這台 PC 上(含真卡的各種核心)1,197 個過、33 個跳過,花了 32 分鐘:慢在 Windows 上代跑卡核心的替身還是真執行緒。
-- **放置那一邊**:裝置回報「卡自己還能放多少」時不扣錄好的趟,因為它們會讓位;趟計算時要用的空間目前只靠放置留的一成餘裕,夠不夠等真卡驗證時一起看。
+- **What was seen**: in the measurement with 27B split across two machines, after the card's unit had read a 4,000-token prompt a few times, the card held about 3.5 GiB more than the model, and the jobs that came next were refused even to remember 128 positions (`NoRoom`), until the unit was restarted. The extra was passes recorded for replay (up to 4 GiB kept).
+- **Cause**: recorded passes only stepped aside for "the pass about to be computed". When a job's memory had to grow or a new job came in, these two paths simply refused when short, at most first clearing seats nobody was in, without asking recorded passes to step aside. The passes left by reading long prompts (looking back thousands of positions) were of no use to new jobs, yet kept blocking.
+- **Changed to**: these two paths share one judgment. When the card is short, first clear seats nobody is in; then have "passes these jobs will not use next" step aside, starting from the least recently used and stopping once there is enough; refuse only if all of them stepping aside is still not enough, and in that case not a single one is thrown away (recording a pass costs several passes' time; it is not thrown away for nothing). Passes the jobs will use next are not touched: throwing them away would take as much memory again to re-record, freeing no room.
+- **Verification**: with the stand-in on the processor (a card that counts how much of it is taken). For both paths, a job coming in and a job growing, each does "one byte short, fits after stepping aside" and "not enough even if all step aside"; the tokens written are the same as on a card with no limit. This part was broken in 8 places, and the tests went red for all (one of them had no test before: a newly arriving job must be counted in the number of jobs sharing a pass; added).
+- **On a real card** (a 12 GB card, the desktop taking 1.2 GiB; 4-bit 27B's first 20 layers, 6.3 GiB, on the card; not through the pool, using the core directly): asking in the order of that measurement, a short prompt three times, writing 200 tokens in a row three times, a 4,064-token prompt three times, then four more short prompts, keeping all the earlier jobs without letting them go.
+  - Before the change: the third long prompt was refused (`to remember 4096 positions`), and after that all four jobs were refused (`to remember 128 positions`, `for another job`, the same as the messages that time); the 11 recorded passes took 2.35 GiB, and not one stepped aside.
+  - After the change: no job was refused. At the third long prompt 2 stepped aside (2.35 → 1.90 GiB), with no change in reading time (44 seconds); the first short prompt after that took 2.4 seconds (one pass re-recorded), the rest 1.1 seconds.
+  - When the earlier jobs are let go after use, this scenario was not refused before the change either (the core computed 0.75 to 0.82 GiB left). In the pool, jobs are let go once answered, so in that measurement it was not jobs not being let go: that time the desktop took 1.6 GiB (1.2 this time) and the card held 6.85 GiB (6.3 this time), and the extra is exactly what was left this time. Here the jobs were kept only to produce the same shortage under this time's conditions.
+  - Card usage (after the change, all jobs kept): with only the model, 7.56 GiB of the card taken; after reading the second long prompt it once reached 11.99 (full), with the core computing 0.29 GiB left; the last round 11.5 GiB with 0.48 GiB left. What this process takes outside PyTorch (for recording) grows: the card's taken amount minus what PyTorch holds went from 1.24 GiB to 2.4 GiB, so the reported "how much the card itself can still hold" went from 10.40 GiB down to 9.33 GiB.
+  - The engine's whole test suite on this PC (including the real card's various cores): 1,197 passed, 33 skipped, taking 32 minutes: slow because on Windows the stand-ins running the card kernels still use real threads.
+- **The placement side**: when the device reports "how much the card itself can still hold", it does not subtract the recorded passes, because they step aside; the room a pass needs while computing currently relies only on the 10% margin placement keeps, and whether that is enough will be looked at together with the real-card check.
 
-## 顯示卡:說自己能放多少(2026-12-04)
+## Graphics card: saying how much it can hold (2026-12-04)
 
-放置排版前會問每台裝置「權重加上工作的記憶最多能放多少」,卡的答案原本是「總量 − 別人用的 − 永遠不佔的 256 MiB」。兩個問題:沒有留算一趟要用的空間;而且這個數字用過之後會自己掉(同一張卡,剛起來說 10.40 GiB,讀過長提示後說 9.33),排版只在一開始讀一次,所以一開始就排過頭。
+Before laying out the placement, each device is asked "at most how much can weights plus jobs' memory take", and the card's answer used to be "total − what others use − 256 MiB never taken". Two problems: no room was kept for computing a pass; and this number drops by itself after use (the same card said 10.40 GiB right after starting and 9.33 after reading a long prompt), while the layout reads it only once at the start, so it lays out too much from the start.
 
-- **先量每一份錄好的趟佔多少**(12 GB 的卡;PyTorch 自己算的,與驅動說的):
+- **First, how much each recorded pass takes was measured** (a 12 GB card; PyTorch's own count, and what the driver says):
 
-| | 錄了幾份 | PyTorch 算的 | 驅動那邊另外多的 | 合計 |
+| | Passes recorded | PyTorch's count | Extra on the driver's side | Total |
 |---|---|---|---|---|
-| 27B 的 20 層,單一工作(短提示、寫 200 個字、4,064 個字的提示) | 11 | 2.35 GiB | 1.17 GiB | 3.52 GiB |
-| 1.5B 整個模型,單一工作(長提示 1,900 個字) | 11 | 0.82 | 0.21 | 1.03 |
-| 1.5B,64 個工作共用一趟 | 6 | 0.49 | 0.08 | 0.57 |
+| 27B's 20 layers, single job (short prompt, writing 200 tokens, a 4,064-token prompt) | 11 | 2.35 GiB | 1.17 GiB | 3.52 GiB |
+| 1.5B whole model, single job (long prompt of 1,900 tokens) | 11 | 0.82 | 0.21 | 1.03 |
+| 1.5B, 64 jobs sharing a pass | 6 | 0.49 | 0.08 | 0.57 |
 
-  - 讀 256 個位置的趟,27B 每份 0.35 到 0.44 GiB(回頭看越遠越大),1.5B 每份 0.13;讀 1 個位置的幾乎不佔。
-  - **每錄一份,驅動那邊還會多佔 16 到 57 MB**,PyTorch 的數字裡看不到(27B 有一份一次多了 0.77 GiB)。核心算錄製的上限時沒有算這一塊。
-  - 把錄製丟掉,PyTorch 那塊每份都還;驅動那邊的幾乎不還(27B 丟光後還留 0.51 GiB,1.5B 完全沒還),但之後再錄會重複用,不再長。
-  - 驅動報的「被佔多少」分不出是誰佔的(Windows 上問不到每個行程各佔多少),所以這一塊一直被算成「別人用的」。這就是回報的數字會自己掉下來的原因。
-- **現在的算法**:能放多少 = 總量 − 別人用的 − 256 MiB − 留給趟的。
-  - 「別人用的」以核心剛起來時量到的為準,之後看到別人真的多用了才往上調。錄一份趟的前後各看一次驅動的數字,中間多出來的算自己的;之後少掉的也先當成自己的(寧可把別人說多,不說少)。
-  - 「留給趟的」一開始就先講好:卡總量的十分之三(這張卡 3.6 GiB)。之後錄好的趟加上驅動那邊多佔的,合計超過這個量才往上調;量到比較少不往下調,因為比較長的提示可能還沒來。
-  - 引擎自己判斷「現在放不放得下」的那個算法沒有動。
-- **十分之三這個比例只在這一張卡、這兩個模型上量過**,27B 那 3.52 GiB 剛好在它下面。別的卡、別的模型可能不對,兩個方向不一樣:取得太大,只是少放;取得太小,第一次排版就會排過頭,因為排版在還沒有任何趟的時候做,之後數字往下調也不會觸發重排,要等引擎自己拒絕、或下一次因為別的原因重排才改得過來。27B 量到的只比這個量少 0.06 GiB,多一種長度的趟就會超過。
-- **真卡上驗收**:兩個模型各照短提示、寫 200 個字、長提示兩次、再短提示的順序用過,最後把錄製全丟,每個階段問一次。27B 的 20 層:6.95(什麼都還沒放)、6.91、6.91、6.91、6.92、6.92、6.90、6.90 GiB;1.5B:6.95,之後每個階段都是 6.91。改之前同樣的過程是從 10.40 掉到 9.33。27B 的趟最多合計 3.54 GiB,只比留的 3.60 少一點。
-- **結果**:這張卡現在一開始就說 6.9 GiB(桌面佔 1.2 GiB 時),放置再打九折是 6.2。平常的池子(1.5B,放置算的 5.6 GiB)照算是放得下的,但餘地從原本的 3.4 GiB 剩下 0.6:單位起來時「別人用的」如果超過 1.9 GiB 左右就放不下全部的層,而且這個數字要到單位重起才會重新量。這是用數字算的,還沒有拿放置的程式實際排過;27B 在卡上會排 19 層而不是 20 層(20 層加幾份長工作時卡只剩 0.29 GiB,本來就太緊)。
-- 改完之後引擎的整組測試只在 mini 上跑過(替身);真卡上只跑了上面的驗收,沒有重跑整組。
-- 還沒做的:錄製的上限把驅動那邊多佔的也算進去;工作與錄製都放掉之後,卡上還多留 0.18 GiB 的張量,沒查是什麼。
+  - A pass reading 256 positions takes 0.35 to 0.44 GiB each for 27B (larger the further it looks back), 0.13 each for 1.5B; passes reading 1 position take almost nothing.
+  - **Each recording also takes 16 to 57 MB more on the driver's side**, which is not visible in PyTorch's numbers (for 27B, one took 0.77 GiB more at once). The core's limit for recordings did not count this part.
+  - When recordings are thrown away, PyTorch's part is given back for each; the driver's side gives back almost nothing (27B still kept 0.51 GiB after all were thrown away, 1.5B gave back nothing at all), but later recordings reuse it, and it does not grow further.
+  - The driver's "how much is taken" cannot tell who took it (on Windows, how much each process takes cannot be asked), so this part was always counted as "what others use". This is why the reported number drops by itself.
+- **The computation now**: how much it can hold = total − what others use − 256 MiB − what is kept for passes.
+  - "What others use" is taken as measured when the core has just started, and adjusted upward only when others are seen to really use more. The driver's numbers are looked at before and after recording a pass, and the extra in between counts as our own; anything that drops later is also first taken as our own (better to say others use more than less).
+  - "What is kept for passes" is set from the start: three tenths of the card's total (3.6 GiB on this card). Later, it is adjusted upward only when the recorded passes plus the driver's extra together exceed this amount; measuring less does not adjust it down, because a longer prompt may not have come yet.
+  - The engine's own computation of "does it fit right now" did not change.
+- **The three-tenths ratio was measured only on this one card with these two models**, and 27B's 3.52 GiB falls just under it. Other cards and other models may be off, and the two directions differ: too large only means holding less; too small means the first layout already goes too far, because the layout is done before there are any passes, and adjusting the number down later does not trigger a new layout; it can only be corrected when the engine itself refuses, or at the next layout for some other reason. 27B measured only 0.06 GiB under this amount; one more length of pass would exceed it.
+- **Acceptance on a real card**: each of the two models was used in the order short prompt, writing 200 tokens, long prompt twice, short prompt again, and finally all recordings were thrown away, asking once at each stage. 27B's 20 layers: 6.95 (nothing put in yet), 6.91, 6.91, 6.91, 6.92, 6.92, 6.90, 6.90 GiB; 1.5B: 6.95, then 6.91 at every stage after. Before the change, the same process dropped from 10.40 to 9.33. 27B's passes took at most 3.54 GiB in total, just under the 3.60 kept.
+- **Result**: this card now says 6.9 GiB from the start (with the desktop taking 1.2 GiB), and after placement's 10% discount, 6.2. The usual pool (1.5B, 5.6 GiB as placement computes it) fits by this computation, but the margin went from 3.4 GiB to 0.6: if "what others use" is above about 1.9 GiB when the unit starts, not all layers fit, and this number is measured again only when the unit restarts. This was computed from numbers; the placement code has not actually laid it out yet; 27B would get 19 layers on the card instead of 20 (with 20 layers plus a few long jobs, the card had only 0.29 GiB left, which was too tight anyway).
+- After the change, the engine's whole test suite was run only on the mini (stand-ins); on the real card only the acceptance above was run, not the whole suite again.
+- Not done yet: counting the driver's extra in the recording limit; after jobs and recordings are all let go, the card still keeps 0.18 GiB of tensors more, and what they are was not looked into.
 
-## 一份工作能記多少位置,跟著排版來(2026-12-04)
+## How many positions a job can remember follows the layout (2026-12-04)
 
-- 原本整數引擎在單位啟動時就定好「一份工作最多讀幾個位置」(`--context`,預設 2,048),跟前台排版用的那個數字各設各的。27B 那次量測,前台照 8,192 排、單位照 2,048 收,4,000 個字的提示一進來就被拒絕。
-- 現在這個數字跟著排版的列來(放置把前台的 context 填在每一列上,`place(lanes, running, rooms)` 帶進引擎)。引擎建一份工作的記憶時,取它那一段所在的各列裡最大的;沒有任何一列說的時候才用自己啟動時的數字。已經開始的工作不變。
-- 列說的比模型檔的位置表還長時,工作不開始,並說出兩個數字與怎麼辦(重寫位置表較長的模型檔,或把池子的 context 調到檔案有的)。不悄悄取小的:那樣每台裝置各自在不同的位置失敗,看不出是誰的設定。
-- 兩個核心都不會因為這個數字大就先佔記憶體:處理器核心一次向系統要整塊、用到才算(Windows 會先算進承諾的記憶體);卡核心從小的開始、每次加倍。
+- The whole-number engine used to fix "at most how many positions one job reads" when the unit started (`--context`, default 2,048), set separately from the number the front uses for its layout. In the 27B measurement, the front laid out for 8,192 while the unit accepted 2,048, and a 4,000-token prompt was refused as soon as it came in.
+- Now this number comes from the layout's rows (placement fills in the front's context on every row, brought into the engine by `place(lanes, running, rooms)`). When the engine builds a job's memory, it takes the largest among the rows its slice is in; only when no row says anything does it use its own startup number. Jobs already started do not change.
+- When a row says more than the model file's position table, the job does not start, and it says both numbers and what to do (rewrite the model file with a longer position table, or set the pool's context to what the file has). It does not quietly take the smaller one: then each device would fail at a different position, and it would not be clear whose setting it was.
+- Neither core takes memory up front because this number is large: the processor core requests a whole block from the system at once, counted only when used (Windows counts it toward committed memory up front); the card core starts small and doubles each time.
 
-## 顯示卡:專家混合(2026-12-04)
+## Graphics card: mixture of experts (2026-12-04)
 
-- **原本**:顯示卡核心開到前饋是專家混合的模型就明講拒絕,這種模型(35B-A3B 那一類)只能放在處理器上。
-- **為什麼不能照處理器核心的做法**:處理器核心是「一個專家一次算完選它的那些位置」,每個專家分到幾個位置要看資料。卡上的一趟是照固定形狀錄下來重播的,形狀不能跟著資料變。所以卡上反過來:每個位置固定走「一個位置要走的那幾個專家」,每一個(位置、專家)對那個專家自己的列求和。一個位置的結果只跟它自己有關,整數怎麼加都一樣,所以兩種走法的數字相同。
-- **怎麼放**:一層全部專家的閘門疊成一個高的矩陣,當成一個乘積(放大一個、縮回一個),照檔案原樣放上卡(照區塊存的仍然打包著)。乘積多一個參數:每個位置用疊在一起的哪一個矩陣。有這個參數時,一個位置只對那個矩陣的列求和,列自己的偏移、移位也取那幾列的。8 位元的權重(浮點、位元組兩種放法)與四種區塊都走同一個參數,乘積本身不知道「專家」這回事。一層的專家必須同一個形狀、同一種存法(全部 8 位元,或全部同一種區塊);不是的話在放上卡時明講拒絕。目前看到的檔案都符合:GGUF 把一層的專家存成一個張量,所以一定同一種。
-- **選哪幾個**:路由器是一個普通的乘積。選的時候把每個專家的分數與編號併成一個數(編號小的較大),再取最大的幾個;這樣沒有兩個數相等,「同分取編號小的」就不靠任何函式庫取前幾名時的順序。選中的專家怎麼加權是一張表,照模型檔寫的編號取(只對選中的做 softmax,或對全部做再取選中的);檔案寫了表上沒有的編號,開檔時明講拒絕。
-- **共用專家**(每個位置都走的那一個)是一組普通的乘積,用自己的曲線與刻度,乘上自己那一列分數的 sigmoid。
-- **卡自己的核心**:照區塊存的權重那個核心(`runs_ended`)多了「每個位置從自己那個矩陣的列讀」;8 位元的位元組權重另有一個同樣讀法的核心(`product_of_each`)。沒有卡自己的核心時走函式庫的步驟:每個位置把自己那幾列收集起來、攤開成浮點再乘,數字相同,慢十倍(下面有數字),而且收集出來的那一份在錄好的趟裡會一直佔著。
-- **移位量**:專家混合自己的那幾個(路由器、專家的三個乘積、縮回要多留的 6 位元、共用專家自己的刻度)搬進 `shifts.py`,兩個核心都從那裡讀,處理器核心的載入程式不再自己加。
-- **驗證**:小模型四種(兩家的排法、有沒有共用專家、兩種加權、值分段或混合)在五種不需要卡的走法與四種真卡的走法上,每個位置的分數與參考實作逐位元相同;同分的專家選得一樣;兩種層加專家混合、GGUF 來的照區塊存的專家混合也一樣;單獨一個「每個位置用自己的矩陣」的乘積在每種區塊、每種放法、分批與不分批、有無上限下對參考實作。真的 35B-A3B 前 4 層,卡(RTX 4070 Ti)與 PC 處理器核心讀同樣 192 個字(呼叫大小 1、1、2、60、128),留下的串流逐位元相同。故意改壞 28 處(選專家的順序、加權的方式互換、每一個移位差一位、共用專家用錯曲線、截斷拿掉、位置拿到別人的列或別人的值、兩個核心各幾處…),測試每一處都會紅;一開始漏了 3 處(同分時靠函式庫取前幾名的順序、兩處截斷從來沒被碰到),補了「換一個同分時取後面的取法,結果不變」與「專家算出超過上限的數」兩個測試。
-- **量到的**(真的 35B-A3B,RTX 4070 Ti,錄好趟之後;卡單獨量,沒有經過池子。PC 的常駐池暫停著,卡上另有桌面佔的 1.2 GiB,PC 上沒有別的工作在跑;每個數字是三次裡的第二、三次,兩次相差不到 1%):
+- **Before**: when the graphics card core opened a model whose feed-forward is a mixture of experts, it refused outright, and such models (the 35B-A3B kind) could only be put on the processor.
+- **Why the processor core's method cannot be followed**: the processor core does "one expert computes all positions that chose it at once", and how many positions each expert gets depends on the data. A pass on the card is recorded with a fixed shape and replayed, and the shape cannot change with the data. So the card does it the other way round: each position always goes through "the few experts one position goes to", and each (position, expert) sums against that expert's own rows. A position's result depends only on itself, and whole numbers add up the same however they are added, so the two ways give the same numbers.
+- **How it is stored**: all the experts' gates in a layer are stacked into one tall matrix, treated as one product (one to expand, one to shrink back), and put on the card as they are in the file (those stored in blocks stay packed). The product gets one more parameter: which matrix in the stack each position uses. With this parameter, a position sums only against that matrix's rows, and the rows' own offsets and shifts are also taken from those rows. 8-bit weights (both storage forms, floating point and bytes) and the four kinds of blocks all use the same parameter, and the product itself knows nothing about "experts". The experts of a layer must have the same shape and the same storage (all 8-bit, or all the same kind of block); if not, it refuses outright when putting them on the card. All files seen so far comply: GGUF stores a layer's experts as one tensor, so they are always the same kind.
+- **Which ones to choose**: the router is an ordinary product. When choosing, each expert's score and number are combined into one number (the smaller number being larger), and then the largest few are taken; this way no two numbers are equal, and "ties go to the smaller number" does not depend on the order any library uses when taking the top few. How the chosen experts are weighted is a table, picked by the number written in the model file (softmax only over the chosen ones, or over all and then take the chosen); a file with a number not in the table is refused outright when opened.
+- **The shared expert** (the one every position goes through) is a set of ordinary products, with its own curve and scale, multiplied by the sigmoid of its own row of scores.
+- **The card's own kernels**: the kernel for weights stored in blocks (`runs_ended`) gained "each position reads the rows of its own matrix"; 8-bit byte weights have another kernel that reads the same way (`product_of_each`). Without the card's own kernels it takes the library steps: each position gathers its rows, unpacks them to floating point and multiplies, the same numbers, ten times slower (numbers below), and the gathered copy stays taken in the recorded pass.
+- **Shift amounts**: the mixture of experts' own ones (the router, the experts' three products, the 6 extra bits kept when shrinking back, the shared expert's own scale) were moved into `shifts.py`, both cores read them from there, and the processor core's loading code no longer adds them itself.
+- **Verification**: four kinds of small model (two makers' layouts, with or without a shared expert, two kinds of weighting, values in runs or mixed), on five paths that need no card and four paths on a real card, every position's scores are bit-identical to the reference implementation; tied experts are chosen the same; two kinds of layer plus mixture of experts, and GGUF-sourced mixture of experts stored in blocks, the same too; a single "each position uses its own matrix" product on its own matches the reference implementation under every kind of block, every storage form, batched and unbatched, with and without a limit. For the real 35B-A3B's first 4 layers, the card (RTX 4070 Ti) and the PC's processor core read the same 192 tokens (call sizes 1, 1, 2, 60, 128), and the resulting streams are bit-identical. 28 places were deliberately broken (the order of choosing experts, swapping the weighting methods, each shift off by one, the shared expert using the wrong curve, removing the cut, a position getting another's rows or another's values, several in each of the two cores…), and the tests go red for every one; at first 3 were missed (relying on the library's top-few order on ties, two cuts never reached), and two tests were added: "switch to a method that takes the later one on ties, and the result does not change" and "an expert computes a number over the limit".
+- **Measured** (the real 35B-A3B, RTX 4070 Ti, after the passes were recorded; the card measured alone, not through the pool. The PC's resident pool was paused, the desktop took another 1.2 GiB on the card, and no other work was running on the PC; each number is the second and third of three runs, which differ by less than 1%):
 
-| | 走函式庫步驟 | 卡自己的核心 |
+| | Library steps | The card's own kernels |
 |---|---|---|
-| 4 層,讀 256 個字 | 1.29 秒 | 0.13 秒 |
-| 4 層,寫一個字 | 9.4 毫秒 | 5.7 毫秒 |
-| 12 層(6.23 GiB),讀 122 個字 | | 0.29 秒 |
-| 12 層,讀 522 個字 | | 0.81 秒 |
-| 12 層,讀 4,022 個字 | | 6.7 秒(第一次 8.4 秒,含錄趟) |
-| 12 層,寫一個字 | | 15 到 20 毫秒 |
+| 4 layers, reading 256 tokens | 1.29 seconds | 0.13 seconds |
+| 4 layers, writing one token | 9.4 milliseconds | 5.7 milliseconds |
+| 12 layers (6.23 GiB), reading 122 tokens | | 0.29 seconds |
+| 12 layers, reading 522 tokens | | 0.81 seconds |
+| 12 layers, reading 4,022 tokens | | 6.7 seconds (8.4 seconds the first time, including recording passes) |
+| 12 layers, writing one token | | 15 to 20 milliseconds |
 
-  同樣這 12 層放在 PC 的處理器上:寫一個字 22.5 毫秒(量過),讀 4,022 個字約 21 秒(推算)。讀完長提示後卡用到 10.7 GiB(一共 12 GiB,留了 10 趟)。
-- **時間花在哪**(8 層、一趟 256 個位置、每一步都等它做完再計時,每層 41.8 毫秒):保留矩陣那種層自己的核心 13.8 毫秒,是最大的一項,跟專家混合無關(它在一份工作裡要照位置一個一個更新矩陣);專家的閘門與放大 7.2、縮回 5.2,合計三成;兩個按頭的正規化 3.1;其餘密集的乘積約 6.4;路由器 1.0,共用專家那一列 0.7。專家那幾步每個(位置、專家)都把那個專家的列重讀一次,量到的大約是卡讀記憶體速度的一倍半到兩倍,所以這種讀法已經差不多到頭。
-- **沒有做的**:選同一個專家的位置共用一次讀(要在固定形狀裡把(位置、專家)照專家排在一起,一塊執行緒讀一次權重算好幾個位置);密集模型也有同一個問題,而且更嚴重(27B 4 位元 20 層在同一張卡上讀 4,064 個字要 43 到 44 秒,每層 2.2 秒,正好是「每個位置把整層權重重讀一次」的速度)。寫一個字時每層約 1.3 毫秒,其中讀權重只佔很小一部分,多半是幾十個小步驟各自起動的時間,還沒有併。專家混合的趟比密集模型的佔記憶體,`_said` 的估計只把一個位置要走的專家數乘進去,沒有對這個模型校過。一層的專家存法不一致的檔案不收(沒看過這種檔)。經過池子、接上 mini 的整條路同一天傍晚量了,數字在 `docs/newer-models.md`「經過池子:PC 的卡、PC 的處理器與 mini」:4,022 個字 21 秒上下,寫字每秒 38.5 個。
+  The same 12 layers on the PC's processor: writing one token 22.5 milliseconds (measured), reading 4,022 tokens about 21 seconds (extrapolated). After reading the long prompt, the card used 10.7 GiB (12 GiB in all, 10 passes kept).
+- **Where the time goes** (8 layers, one pass of 256 positions, timing each step after waiting for it to finish, 41.8 milliseconds per layer): the kernel of the layers that keep a matrix, 13.8 milliseconds, is the largest item and has nothing to do with the mixture of experts (within one job it has to update the matrix position by position); the experts' gates and expansion 7.2 and shrinking back 5.2, together three tenths; the two per-head normalizations 3.1; the other dense products about 6.4; the router 1.0, the shared expert's row 0.7. In the expert steps each (position, expert) rereads that expert's rows, measured at about one and a half to two times the card's memory read speed, so this way of reading is about at its limit.
+- **Not done**: positions choosing the same expert sharing one read (within a fixed shape, arranging (position, expert) by expert, so a block of threads reads the weights once and computes several positions); dense models have the same problem, and worse (27B 4-bit, 20 layers on the same card, takes 43 to 44 seconds to read 4,064 tokens, 2.2 seconds per layer, exactly the speed of "each position rereads the whole layer's weights"). Writing one token takes about 1.3 milliseconds per layer, of which reading weights is only a small part; most is the launch time of dozens of small steps, not yet fused. Mixture of experts passes take more memory than dense models', and the `_said` estimate only multiplies in the number of experts one position goes to, not calibrated on this model. Files whose experts in a layer are stored inconsistently are not accepted (no such file has been seen). The whole path through the pool, joined with the mini, was measured the same evening, with the numbers in `docs/newer-models.md` under "Through the pool: the PC's card, the PC's processor and the mini": 4,022 tokens in about 21 seconds, writing 38.5 tokens per second.
 
-## 處理器核心:35B 讀長提示,mini 那一段拆開量(2026-12-04 晚上)
+## Processor core: 35B reading a long prompt, the mini's slice measured step by step (2026-12-04, evening)
 
-經過池子量到 35B 讀 4,022 個字要 21 秒(`docs/newer-models.md`)。當時三段各佔多少是拿別處的數字拼的;這裡把最大的那一段(mini 的處理器、29 層)單獨量了,並拆到每一步。
+Through the pool, 35B was measured to take 21 seconds to read 4,022 tokens (`docs/newer-models.md`). At the time, how much each of the three slices took was pieced together from numbers measured elsewhere; here the largest slice (the mini's processor, 29 layers) was measured on its own and broken down to every step.
 
-- **怎麼量**:Qwen3.6-35B-A3B 照區塊存的整數檔,前 29 層(22 層保留矩陣、7 層注意力,與池子裡 mini 拿到的層數相同),mini(M4 Pro)8 條執行緒,不經池子與引擎,只有核心;提示是池子量測用的那一種,4,022 個字;每種讀法各兩次。開始前負載 2.6(別的專案在這台上的工作當時沒有在跑),量的時候升到 4 到 8,是這 8 條執行緒自己。每一步的秒數是核心自己加總的(`spent`);這次多分出一格給「選到的專家」,原本它跟路由、共用專家算在一起。
+- **How it was measured**: Qwen3.6-35B-A3B's whole-number file stored in blocks, the first 29 layers (22 layers that keep a matrix, 7 attention layers, the same layers the mini gets in the pool), mini (M4 Pro) with 8 threads, not through the pool or the engine, just the core; the prompt is the kind used in the pool's measurement, 4,022 tokens; each way of reading twice. Load 2.6 before starting (another project's work on this machine was not running at the time), rising to 4 to 8 while measuring, which was these 8 threads themselves. The seconds for each step are summed by the core itself (`spent`); this time a separate cell was split off for "the chosen experts", which used to be counted together with routing and the shared expert.
 
-| 讀法 | 秒(兩次) | 每個位置每層 |
+| How it is read | Seconds (two runs) | Per position per layer |
 |---|---|---|
-| 一次讀完 | 12.07、11.91 | 103 微秒 |
-| 每段 2,048 個位置 | 12.34、12.21 | 105 |
-| 每段 1,024 | 12.65、12.60 | 108 |
-| 每段 512(前台現在的讀法) | 12.90、13.10 | 111 |
-| 每段 256 | 13.91、13.93 | 119 |
+| All at once | 12.07, 11.91 | 103 microseconds |
+| 2,048 positions per slice | 12.34, 12.21 | 105 |
+| 1,024 per slice | 12.65, 12.60 | 108 |
+| 512 per slice (how the front reads now) | 12.90, 13.10 | 111 |
+| 256 per slice | 13.91, 13.93 | 119 |
 
-- **所以 mini 那一段是 13 秒,不是拼出來的 12.4**。分段本身多花約 1 秒:每段 512 時各段是 1.42 到 1.84 秒,越後面越慢(注意力回頭看的前文在變長);段越小,每個專家在一段裡分到的位置越少,一次讀完時每個專家平均一百多個位置、有 4,344 個乘積走不上矩陣單元的快路(24 個位置以上才走),每段 512 時是 58,298 個。
-- **每段 512 時的 13 秒花在哪**(兩次的平均):
+- **So the mini's slice is 13 seconds, not the pieced-together 12.4.** Slicing itself costs about 1 extra second: at 512 per slice, each slice takes 1.42 to 1.84 seconds, slower the later it is (the earlier text attention looks back at grows); the smaller the slice, the fewer positions each expert gets in it: reading all at once, each expert gets over a hundred positions on average and 4,344 products cannot take the matrix unit's fast path (taken only from 24 positions), while at 512 per slice it is 58,298.
+- **Where the 13 seconds at 512 per slice go** (average of two runs):
 
-| 哪一步 | 秒 | 佔 |
+| Step | Seconds | Share |
 |---|---|---|
-| 選到的專家(每個位置 8 個) | 4.45 | 34% |
-| 回頭看:注意力那 7 層與保留矩陣那 22 層的矩陣步驟 | 3.8 | 29% |
-| 進出每一層的幾個大乘積(q、k、v、o 那一類) | 3.05 | 23% |
-| 正規化、曲線與其他小步驟 | 1.2 | 9% |
-| 路由與共用專家 | 0.43 | 3% |
+| The chosen experts (8 per position) | 4.45 | 34% |
+| Looking back: the matrix steps of the 7 attention layers and the 22 layers that keep a matrix | 3.8 | 29% |
+| The big products in and out of each layer (the q, k, v, o kind) | 3.05 | 23% |
+| Normalization, curves and other small steps | 1.2 | 9% |
+| Routing and the shared expert | 0.43 | 3% |
 
-  回頭看那 3.8 秒核心沒有再分;從各段時間每段多 0.07 秒推算,注意力的回頭看約 2.2 秒,保留矩陣的步驟約 1.6 秒(推算的,沒有分開量)。
-- **照乘加的次數算**:大乘積那一類每秒約 1.2 兆次乘加(8 條執行緒合計),專家那一類每秒 0.66 到 0.8 兆次。專家如果做到跟大乘積一樣快,省 1.2 到 2 秒。注意力的回頭看每秒約 0.2 兆次,它其實也是一個矩陣乘積(這一段的查詢對前文的鍵),現在是一個頭一個頭用一般的向量指令算;交給矩陣單元估計能省 1.5 秒上下,而且對每一層都是注意力的模型幫助更大。這兩項都是估的。
-- **結論**:mini 這一段沒有哪一步是壞掉的,最大的三項各佔三成上下,其中一項(大乘積)已經是這個核心最快的速度。把上面兩項都做了也只是 13 秒到 10 秒左右,到不了先前說的「要壓到 5 秒」。
-- **整條路會怎樣**:量到的只有 mini 這 13 秒。另外兩段是推算:卡的 10 層約 5.6 秒(從卡單獨 12 層的 6.7 秒照層數算;深夜重量確認分段讀也是每層 0.55 秒,見下),PC 處理器的 1 層約 1.75 秒(從 128 個位置的小量測推的),路上約 1 秒。照這些數字,每層讀的速度是 mini 0.45 秒、卡 0.56 秒、PC 的處理器約 1.75 秒:讀提示時卡每層不比 mini 的處理器快(它每個位置把權重重讀一次),x86 的處理器慢四倍(沒有一次讀很多位置的快路)。
-- **卡那一段同一天深夜重量了,因為發現下午量的時候 PC 並沒有真的空出來**:PC 的主機有一個「暫停」,借 PC 量測時用它把常駐的單位停掉。這個暫停從 2026-11-30 起其實沒有停住任何單位(主機照樣回報已暫停;這天 21:45 修好),所以這天下午與傍晚在 PC 上量的每一次,常駐的卡單位與處理器單位都還開著,卡上有一到兩 GiB 不是量測的。修好之後(主機的紀錄這次有 STOPPED)在卡上單獨重量 35B、4,022 個字:
+  The core did not split those 3.8 seconds of looking back further; extrapolating from each slice taking 0.07 seconds more, attention's looking back is about 2.2 seconds and the matrix-keeping steps about 1.6 seconds (extrapolated, not measured separately).
+- **Counting multiply-adds**: the big products run at about 1.2 trillion multiply-adds per second (8 threads together), the experts at 0.66 to 0.8 trillion per second. If the experts were as fast as the big products, 1.2 to 2 seconds would be saved. Attention's looking back runs at about 0.2 trillion per second; it is in fact also a matrix product (this slice's queries against the earlier text's keys), now computed head by head with ordinary vector instructions; handing it to the matrix unit is estimated to save around 1.5 seconds, and would help more on models where every layer is attention. Both of these are estimates.
+- **Conclusion**: no step in the mini's slice is broken; the three largest items each take around a third, and one of them (the big products) is already this core's fastest speed. Doing both items above would only take it from 13 seconds to about 10, not to the "down to 5 seconds" said earlier.
+- **What the whole path would do**: only the mini's 13 seconds was measured. The other two slices are extrapolated: the card's 10 layers about 5.6 seconds (scaled by layers from the card's 6.7 seconds for 12 layers alone; remeasured late at night, sliced reading is also 0.55 seconds per layer, see below), the PC processor's 1 layer about 1.75 seconds (extrapolated from a small 128-position measurement), and about 1 second on the way. By these numbers, the reading speed per layer is 0.45 seconds on the mini, 0.56 on the card and about 1.75 on the PC's processor: when reading prompts, the card is not faster per layer than the mini's processor (it rereads the weights for every position), and the x86 processor is four times slower (it has no fast path for reading many positions at once).
+- **The card's slice was remeasured late the same night, because it was found that the PC had not really been freed during the afternoon measurement**: the PC's host has a "pause", used to stop the resident units when borrowing the PC for measuring. Since 2026-11-30 this pause had in fact not stopped any unit (the host still reported paused; fixed at 21:45 that day), so every measurement on the PC that afternoon and early evening had the resident card unit and processor unit still running, with one to two GiB on the card not belonging to the measurement. After the fix (the host's record had STOPPED this time), 35B with 4,022 tokens was remeasured on the card alone:
 
-| 卡上放幾層 | 一次讀完 | 每段 512 個位置 | 讀完時卡用到(共 12 GiB) | 之後寫一個字 |
+| Layers on the card | All at once | 512 positions per slice | Card usage when done reading (12 GiB in all) | Writing one token afterwards |
 |---|---|---|---|---|
-| 12 | 6.67 秒 | 6.68 秒 | 9.6 GiB | 10.7 毫秒 |
+| 12 | 6.67 seconds | 6.68 seconds | 9.6 GiB | 10.7 milliseconds |
 | 14 | 7.73 | 7.74 | 10.7 | 12.3 |
 | 16 | 8.81 | 8.82 | 11.8 | 14.4 |
-| 18 | 放得上去(9.35 GiB),但沒有記憶留給 4,086 個位置的工作,核心拒絕 | | | |
+| 18 | Fits (9.35 GiB), but there is no memory left for a job of 4,086 positions, and the core refuses | | | |
 
-  所以:卡放得下 16 層(很滿),不是先前寫的 12 層;分段讀與一次讀完一樣快,每層 0.55 秒,跟放幾層無關;12 層的時間跟下午量到的完全一樣(6.68 秒),可見下午卡上的計時沒有被常駐的那份干擾,受影響的是「放得下幾層」。傍晚經過池子那次放置只排 10 層上卡,我先以為是常駐的那份佔著;同一晚回頭驗了,不是:卡是空的時候(暫停後才起卡的單位)放置還是只排 10 層。原因在卡核心自己回報「放得下多少」偏保守,它替錄好的趟與工作留的記憶沒有照專家混合的模型校準過;這要改,記在「還不知道的」。
-- **重疊著讀做了之後經過池子重量**(同一晚;重疊讀:各單位讀不同的段,一段交出去就接著讀下一段)。版面與傍晚相同(PC 處理器 1 層、mini 29 層、卡 10 層),PC 的常駐單位這次真的停著。量了兩次,第二次才是乾淨的:
+  So: the card holds 16 layers (very full), not the 12 written earlier; sliced reading is as fast as reading all at once, 0.55 seconds per layer, regardless of how many layers are on it; the time for 12 layers is exactly the same as measured in the afternoon (6.68 seconds), so the afternoon timing on the card was not disturbed by the resident copy; what was affected was "how many layers fit". In the early-evening run through the pool, placement put only 10 layers on the card, and I first thought the resident copy was taking the room; checked back the same night, it was not: with the card empty (a card unit started after the pause), placement still put only 10 layers. The cause is that the card core's own report of "how much it can hold" is conservative: the memory it keeps for recorded passes and jobs has not been calibrated for mixture of experts models; this needs to change, noted in "Still unknown".
+- **Remeasured through the pool after overlapped reading was done** (the same night; overlapped reading: each unit reads a different slice, and as soon as it hands one slice on it reads the next). The layout was the same as in the early evening (PC processor 1 layer, mini 29 layers, card 10 layers), and the PC's resident units really were stopped this time. Measured twice; only the second was clean:
 
-| 4,022 個字到第一個字 | 傍晚(不重疊) | 重疊,mini 上有別的專案的工作(23:08) | 重疊,mini 安靜(23:33) |
+| 4,022 tokens to the first token | Early evening (not overlapped) | Overlapped, another project's work on the mini (23:08) | Overlapped, mini quiet (23:33) |
 |---|---|---|---|
-| 第一輪 | 20.8 到 21.9 秒,p90 21.8 | 15.8 到 19.3 秒,p90 19.2 | 13.4 到 14.5 秒,p90 14.3 |
-| 第二輪 | 20.8 到 21.4 秒,p90 21.3 | 14.6 到 19.1 秒,p90 18.5 | 13.5 到 13.8 秒,p90 13.8 |
-| 連續寫字,平均每秒 | 38.5 個 | 23.5 個 | 38.0 個 |
-| mini 的負載 | 4 到 8 | 6.9 到 15.8 | 1.5 到 8.5 |
+| First round | 20.8 to 21.9 seconds, p90 21.8 | 15.8 to 19.3 seconds, p90 19.2 | 13.4 to 14.5 seconds, p90 14.3 |
+| Second round | 20.8 to 21.4 seconds, p90 21.3 | 14.6 to 19.1 seconds, p90 18.5 | 13.5 to 13.8 seconds, p90 13.8 |
+| Continuous writing, average per second | 38.5 tokens | 23.5 tokens | 38.0 tokens |
+| The mini's load | 4 to 8 | 6.9 to 15.8 | 1.5 to 8.5 |
 
-  第一次量的時候另一個專案在 mini 上的四個行程全程在跑(我寫信請它停,它的背景工作收不到信),mini 那一段被拖慢四成到一倍,數字只能說明重疊讀有作用。之後那個專案提供了一個停止檔(建檔它就暫停、刪檔就繼續),第二次量之前先建檔、看到它的行程停住才量,量完刪檔、看到它恢復。**乾淨的結果是 13.8 到 14.3 秒(p90),比不重疊少 7.5 秒**,跟「重疊之後由最慢的一段決定,而那是 mini 的 13 秒」算出來的一樣。連續寫字與短提示(22、122、272、522 個字的 p90 是 0.19、0.68、1.38、2.47 秒)都跟傍晚相同:一段就讀完的提示吃不到重疊。兩次共 132 份工作,前台沒有失敗。
-- **能講到哪裡**:重疊著讀之後,時間由最慢的一段決定;現在的版面(mini 29 層)量到是 14 秒。卡放到 16 層、mini 24 層時照每層速度算是 mini 的 10.8 秒左右(算的)。卡回報空間偏保守那一件之後改了(見「替趟留的記憶照模型算」):照新的數字放置排得下 13 層,那時 mini 是 26 或 27 層、約 12 秒,要等放置照讀提示平衡之後一起量。再往下要靠 PC 的處理器分走 mini 的層,而 x86 有了快路之後多快還沒量;mini 自己再調估計能再少兩三秒。所以「入門組合讀全新的 4,000 字提示到不了門檻表上的 6 秒」仍然是我的判斷,不是結論:量到的是 14 秒,量到的每層速度支持「卡放滿之後 9 到 11 秒」,6 秒以內沒有看到路。確定到得了 6 秒以內的是不必重讀的情況(同一段開頭已經讀過、只讀新加的字),那要「存下讀過的開頭」,還沒做。
-- **這次沒有改核心的算法**,只多了那一格計時。上面兩項(專家、注意力的回頭看)先不做:Qwen4 的注意力每個位置只看選出來的字,回頭看那一段到時候要重寫,現在先為 3.6 改一次不划算;專家那一項省得不多。
+  During the first measurement another project's four processes on the mini were running the whole time (I wrote asking it to stop; its background work does not receive letters), and the mini's slice was slowed by 40% to double, so the numbers only show that overlapped reading has an effect. Afterwards that project provided a stop file (create it and it pauses, delete it and it continues); before the second measurement the file was created and measuring began only after its processes were seen to stop, and after measuring the file was deleted and it was seen to resume. **The clean result is 13.8 to 14.3 seconds (p90), 7.5 seconds less than without overlapping**, the same as computed from "after overlapping, the slowest slice decides, and that is the mini's 13 seconds". Continuous writing and short prompts (p90 for 22, 122, 272 and 522 tokens: 0.19, 0.68, 1.38 and 2.47 seconds) are the same as in the early evening: prompts read in one slice do not benefit from overlapping. 132 jobs over the two runs, with no failures at the front.
+- **How far this goes**: after overlapped reading, the time is decided by the slowest slice; with the current layout (mini 29 layers) it measured 14 seconds. With 16 layers on the card and 24 on the mini, per-layer speeds give the mini about 10.8 seconds (computed). The card's conservative report of its room was changed afterwards (see "The memory kept for passes is computed per model"): with the new numbers placement can fit 13 layers, the mini then having 26 or 27 layers, about 12 seconds; this is to be measured together once placement balances by prompt reading. Beyond that, the PC's processor has to take layers from the mini, and how fast x86 is once it has a fast path has not been measured; tuning the mini itself is estimated to save another two or three seconds. So "the entry-level combination reading a brand-new 4,000-token prompt cannot reach the 6 seconds in the threshold table" is still my judgment, not a conclusion: what was measured is 14 seconds, the measured per-layer speeds support "9 to 11 seconds once the card is full", and no path within 6 seconds has been seen. What is sure to get within 6 seconds is the case that needs no rereading (the same opening already read, reading only the newly added tokens), which needs "keeping the opening already read", not done yet.
+- **The core's computation did not change this time**; only that one timing cell was added. The two items above (experts, attention's looking back) are not done for now: Qwen4's attention looks only at selected tokens for each position, so the looking-back part will be rewritten then, and changing it once for 3.6 now does not pay off; the experts item saves little.
 
-## 顯示卡:替趟留的記憶照模型算,不再一律三成(2026-12-05 凌晨)
+## Graphics card: the memory kept for passes is computed per model, no longer a flat three tenths (2026-12-05, small hours)
 
-- **問題**:35B(專家混合)在一張空的 12 GiB 卡上,放置照卡回報的空間只排 10 層,而卡單獨放得下 16 層。卡在還沒錄任何一趟之前,固定把卡的三成(3.6 GiB)說成是給趟的;這個三成是 12-01 拿一張卡、兩個密集模型定的(27B 的 20 層,趟佔到 3.5 GiB)。
-- **量了才知道哪裡不準**(卡單獨、35B 的 12 層、讀 4,022 個字再寫字,把每一趟「核心估的」與「實際佔的」印出來):核心對每一趟的估計本來就準,五趟各 256 個位置、回頭看 256 到 4,086 個字,估 242 到 301 MiB,實際 238 到 302 MiB(0.88 到 1.00 倍)。同一個估法拿去算 27B 是 2.52 GiB,12-01 在卡上量到 2.35。不準的只有那個「三成」:專家混合每個位置進出的數只有同大小密集模型的四分之一,它的趟一共只佔 1.2 GiB,加上驅動程式在 PyTorch 之外佔的 0.5,是 1.7 GiB,卻留了 3.6。
-- **改法**:模型在卡上開過之後,它自己說它的趟會到多少:讀到這個模型最長的長度時,每一種回頭長度各一趟、加上一個位置的那一趟,照核心的估法加起來(錄過的趟用實際的),再加一半(驅動程式在 PyTorch 之外佔的:27B 是 0.50 倍,35B 是 0.40 倍)。卡替趟留的就是這個數,最多不超過原本的三成;同一張卡開過幾個模型,取最大的;還沒開過模型時照舊三成;實際的趟超過說的,就照實際的。模型卸掉之後這個數還記著,因為放置是在裝置試過模型、又卸掉之後才排版面的(原本的寫法只在模型開著時才算,放置會拿不到)。趟佔多少跟卡上放幾層無關(一趟是一層一層過、用同一塊空間),所以不用知道版面就說得出來。
-- **真卡上驗的**(RTX 4070 Ti 12 GiB,常駐單位停著,卡上原本 1.2 GiB 是桌面與 CUDA 的):
+- **The problem**: for 35B (mixture of experts) on an empty 12 GiB card, placement put only 10 layers by the room the card reported, while the card alone can hold 16. Before any pass has been recorded, the card always reported three tenths of the card (3.6 GiB) as being for passes; this three tenths was set on 12-01 with one card and two dense models (27B's 20 layers, with passes taking 3.5 GiB).
+- **Only measuring showed what was off** (the card alone, 35B's 12 layers, reading 4,022 tokens and then writing, printing "the core's estimate" and "what it actually takes" for every pass): the core's estimate for each pass was already accurate: five passes of 256 positions each, looking back 256 to 4,086 tokens, estimated at 242 to 301 MiB, actually 238 to 302 MiB (0.88 to 1.00 times). The same estimate applied to 27B gives 2.52 GiB, while 2.35 was measured on the card on 12-01. Only the "three tenths" was off: a mixture of experts model moves only a quarter as many numbers in and out per position as a dense model of the same size, its passes take only 1.2 GiB in total, plus the 0.5 the driver takes outside PyTorch, 1.7 GiB, yet 3.6 was kept.
+- **The fix**: once a model has been opened on the card, it says itself how much its passes will reach: at the longest length this model reads, one pass for each looking-back length, plus the one-position pass, added up by the core's estimate (using the actual numbers for passes already recorded), plus a half (what the driver takes outside PyTorch: 0.50 times for 27B, 0.40 times for 35B). What the card keeps for passes is this number, at most the original three tenths; if several models have been opened on the same card, the largest is taken; before any model has been opened, it is three tenths as before; if the actual passes exceed what was said, the actual ones are used. This number is remembered after the model is unloaded, because placement lays out the layout after the device has tried the model and unloaded it (the original code computed it only while the model was open, so placement would not get it). How much passes take does not depend on how many layers are on the card (a pass goes layer by layer, using the same space), so it can be said without knowing the layout.
+- **Checked on a real card** (RTX 4070 Ti 12 GiB, resident units stopped, the card already having 1.2 GiB for the desktop and CUDA):
 
-| 什麼時候 | 卡說它放得下 | 替趟留的 |
+| When | The card says it can hold | Kept for passes |
 |---|---|---|
-| 還沒開過模型 | 6.95 GiB | 3.60(三成) |
-| 開了 35B(它說趟會到 2.05 GiB,照 8,192 個位置算) | 8.46 | 2.05 |
-| 模型卸掉之後 | 8.46 | 2.05 |
-| 放 14 層(7.27 GiB)、讀完 4,022 個字、寫 32 個字之後 | 8.45 | 2.05(實際到 1.77) |
+| No model opened yet | 6.95 GiB | 3.60 (three tenths) |
+| 35B opened (it says passes will reach 2.05 GiB, computed for 8,192 positions) | 8.46 | 2.05 |
+| After the model is unloaded | 8.46 | 2.05 |
+| After putting 14 layers (7.27 GiB), reading 4,022 tokens and writing 32 tokens | 8.45 | 2.05 (actually reached 1.77) |
 
-  最後卡用到 10.7 GiB(共 12)。放置拿 8.46 乘它的九成是 7.6 GiB,扣掉輸出的分數表,算起來排得下 13 層(原本 10 層);還沒有經過池子實際排一次。
-- 密集模型不受影響:27B 照這個算是 2.52 加一半 = 3.78 GiB,超過三成,所以還是留三成,跟原來一樣。
-- 把這段程式故意改壞九種(不設上限、幾個模型加起來、不加驅動程式那一半、漏掉一個位置的那一趟、只算最長的回頭、開了模型卡不知道……),測試都抓得到;「模型卸掉後還記得」另有測試。
+  In the end the card used 10.7 GiB (of 12). Placement takes 90% of 8.46, 7.6 GiB, and after subtracting the output score table, computes that 13 layers fit (previously 10); it has not actually been laid out through the pool yet.
+- Dense models are unaffected: 27B by this computation is 2.52 plus a half = 3.78 GiB, over three tenths, so three tenths is still kept, as before.
+- This code was deliberately broken in nine ways (no limit, adding several models together, not adding the driver's half, missing the one-position pass, counting only the longest looking back, the card not knowing a model was opened…), and the tests caught them all; "remembered after the model is unloaded" has its own test.
 
-## 顯示卡:新的幾種層每層慢在哪(2026-12-07 凌晨,PC 的 RTX 4070 Ti)
+## Graphics card: where the new kinds of layer are slow per layer (2026-12-07, small hours, the PC's RTX 4070 Ti)
 
-要回答的問題:我們卡的核心一層大約 1 毫秒(4B 整份在卡上量到 0.8 到 1.0、Qwen4 的層 1.55),同一張卡上 Strata 每層約 0.22 毫秒(未公開的量測筆記)。時間花在哪。
+The question to answer: our card core takes about 1 millisecond per layer (4B whole on the card measured 0.8 to 1.0, Qwen4's layers 1.55), while on the same card Strata takes about 0.22 milliseconds per layer (unpublished measurement notes). Where does the time go?
 
-量法是 `experiments/card_layer_time.py`:模型的層照一個單元的放法放上卡,一份工作讀 200 個位置後一次寫一個字(錄好重播的趟,就是平常跑的樣子),同時每 100 毫秒讀卡的時脈;再把同一個字不錄、一步一步算,數卡上有幾個步驟、各是誰啟動的。PC 的常駐單元暫停著(00:24 到 00:31、00:34 到 00:39),卡上另有桌面佔約 1 GiB。
+The method is `experiments/card_layer_time.py`: the model's layers are put on the card the way a unit would, one job reads 200 positions and then writes one token at a time (recorded and replayed passes, the way it normally runs), while reading the card's clocks every 100 milliseconds; then the same token is computed step by step without recording, counting how many steps there are on the card and who launched each. The PC's resident unit was paused (00:24 to 00:31, 00:34 to 00:39), and the desktop took about another 1 GiB on the card.
 
-| | Qwen2.5-1.5B(整份) | Qwen3.5-4B(整份) | Qwen4-35B-A3B 的第 29 到 39 層 |
+| | Qwen2.5-1.5B (whole) | Qwen3.5-4B (whole) | Qwen4-35B-A3B layers 29 to 39 |
 |---|---|---|---|
-| 一個字 | 10.1 毫秒 | 24.0 毫秒 | 13.4 毫秒(10 層) |
-| 一層 | 0.36 毫秒 | 0.75 毫秒 | 1.34 毫秒 |
-| 一個字在卡上有幾個步驟(每層) | 2,413(86) | 10,162(318) | 10,067(1,007) |
-| 其中核心自己寫的 / 程式庫的 | 762 / 1,651 | 797 / 9,365 | 422 / 9,645 |
-| 量的時候卡的時脈 | P2、記憶體 10,251 MHz | 同左 | 同左 |
+| One token | 10.1 milliseconds | 24.0 milliseconds | 13.4 milliseconds (10 layers) |
+| One layer | 0.36 milliseconds | 0.75 milliseconds | 1.34 milliseconds |
+| Steps on the card for one token (per layer) | 2,413 (86) | 10,162 (318) | 10,067 (1,007) |
+| Of which the core's own / the library's | 762 / 1,651 | 797 / 9,365 | 422 / 9,645 |
+| The card's clocks while measuring | P2, memory 10,251 MHz | Same | Same |
 
-(1.5B 與 4B 的「一層」含字表與算分數那一趟;Qwen4 那一欄只有層。)
+("One layer" for 1.5B and 4B includes the pass for the vocabulary and scoring; the Qwen4 column is layers only.)
 
-- **不是時脈。** 三個都是在卡全速(P2、記憶體時脈 10,251 MHz)時量的。
-- **是步驟的數目。** 新的幾種層(保留矩陣的層、帶閘的注意力、專家混合、Qwen4 的四條串流)一層有三百到一千個步驟,九成五是程式庫的小步驟(一個加、一個移位、一個比較各算一步);舊的那種層(1.5B)在 11-28 把成串的小步驟各寫成一個核心之後是每層 86 個。錄好重播時一個步驟最少也要 0.84 微秒,做跟一層差不多大小的小運算約 1.45 微秒(另外做一趟假的小步驟量的);拿這個數乘上步驟數,Qwen4 那 10 層是 8.4 到 14.5 毫秒,量到的整個字是 13.4 毫秒。這是「步驟數乘另外量的單價」,不是直接量這些步驟各花多久,但量級很清楚:Qwen4 的層在卡上的時間大半是啟動小步驟的固定成本,不是在算。
-- **哪幾步。** 把程式庫的小步驟照「是核心的哪個函式啟動的」分(Qwen4 的 10 層共 6,382 個、4B 共 6,266 個;一個小步驟可能不只一個卡上的步驟,所以比上表的數少):
+- **It is not the clocks.** All three were measured with the card at full speed (P2, memory clock 10,251 MHz).
+- **It is the number of steps.** The new kinds of layer (layers that keep a matrix, gated attention, mixture of experts, Qwen4's four streams) have three hundred to a thousand steps per layer, 95% of them the library's small steps (an add, a shift, a compare each count as one step); the old kind of layer (1.5B), after its chains of small steps were each written as one kernel on 11-28, has 86 per layer. In a recorded replay, a step takes at least 0.84 microseconds, and a small operation about the size of one layer's takes about 1.45 microseconds (measured separately with a pass of fake small steps); multiplying this by the number of steps, Qwen4's 10 layers come to 8.4 to 14.5 milliseconds, and the whole token measured 13.4 milliseconds. This is "number of steps times a separately measured unit price", not a direct measurement of how long each of these steps takes, but the order of magnitude is clear: most of the time of Qwen4's layers on the card is the fixed cost of launching small steps, not computing.
+- **Which steps.** The library's small steps split by "which of the core's functions launched it" (6,382 for Qwen4's 10 layers, 6,266 for 4B; one small step may be more than one step on the card, so the numbers are smaller than in the table above):
 
-  | 函式(做什麼) | Qwen4 每層 | 4B 每層 | 1.5B 每層 |
+  | Function (what it does) | Qwen4 per layer | 4B per layer | 1.5B per layer |
   |---|---|---|---|
-  | `_over_root`(每列除以平方和的根) | 342 | 84 | 沒有 |
-  | `_shift`(移位並捨入) | 105 | 31 | 3 |
-  | `_product_of`(乘積的前後) | 70 | 29 | 7 |
-  | `_norm`、`_narrowed`、`_read`、`_matrix_kept`、`_length_one` 等 | 各 5 到 24 | 各 4 到 11 | 4 到 8 |
-  | `_in_runs`(照區塊存的權重求和的前後) | 9 | 4 | 20 |
-  | 專家混合自己的(`_shares`、`_mixture`、`_chosen`、`_softmax`) | 合計 17 | 沒有 | 沒有 |
+  | `_over_root` (divide each row by the root of its sum of squares) | 342 | 84 | None |
+  | `_shift` (shift and round) | 105 | 31 | 3 |
+  | `_product_of` (before and after a product) | 70 | 29 | 7 |
+  | `_norm`, `_narrowed`, `_read`, `_matrix_kept`, `_length_one` etc. | 5 to 24 each | 4 to 11 each | 4 to 8 |
+  | `_in_runs` (before and after summing weights stored in blocks) | 9 | 4 | 20 |
+  | The mixture of experts' own (`_shares`, `_mixture`, `_chosen`, `_softmax`) | 17 in total | None | None |
 
-  Qwen4 的層裡,`_over_root` 一個函式就佔一半以上,前三個合計八成。`_over_root` 是十幾行一個數一個數的運算(找位數、平方和、開根後校正、除、移位),每呼叫一次約二十個步驟,一層呼叫十幾次;它正是 [card_fused](../src/fjotur/engines/whole/card_fused.py) 那種「成串的小步驟寫成一個核心」該收的東西,1.5B 的正規化(`normed`)已經是這樣做的,只是 12-03、12-04 加新的層時這幾個函式還留在分開的步驟。
-- **降頻另外是真的,但只在卡要等很久的時候。** 同一次量測裡讓卡在字與字之間空著:空 5 與 20 毫秒沒有變(4B 23.5 與 23.8 毫秒;Qwen4 的層 16.5 與 16.6,這一組含算分數);空 60 毫秒就掉到 P3、記憶體時脈 5,001 MHz,一個字 37.7 毫秒(4B)與 34.3 毫秒(Qwen4 的 11 層,每層 3.1 毫秒)。後者正好是 12-06 晚上「處理器 29 層加卡 11 層」量到的卡每層 3.1 到 3.3 毫秒:卡每個字要等處理器的 59 毫秒。所以那個排法裡,電源設定修好能拿回的是卡那一段的一半(每層約 1.5 毫秒),不是全部。用合成的工作量,空 2 到 10 毫秒就變慢(未公開的量測筆記);真的趟在 20 毫秒以內沒有變慢。
-- **修要多久、能到多快**(分開寫有紀錄的與猜的):
-  - 有紀錄的:把成串的小步驟寫成核心、並在開模型前逐一對過分開的步驟,這套做法 11-28 從卡的核心第一次跑(16:52)到提交(20:06)是三個多小時;1.5B 那種層做完之後是上表的每層 86 步、0.36 毫秒(含算分數)。
-  - 我的估計:這次要收的是五六個函式(`_over_root`、`_shift`、`_length_one`、`_read_to_length_one`,Qwen4 用到的 `_norm`,專家混合的四個小函式),寫與對半天,在真的 4B、3.6、3.8、Qwen4 上重量半天,合計約一天。
-  - 猜的:收完之後每層多快。1.5B 的 0.36 毫秒是同一張卡上「收過的層」的紀錄,但它的層比較小也比較單純;Qwen4 的層我猜落在 0.3 到 0.5 毫秒(現在 1.34),4B 落在 0.35 到 0.5(現在 0.75)。11-30 那次也這樣推過「接近三倍」,實際沒有到,因為小步驟裡有一部分是真的在算;所以這個範圍要做完量了才算數。
-- **對 PC 單機的意思。** 收完這幾個函式,卡的 11 層從 16 毫秒降到約 4 到 6 毫秒,但處理器的 29 層還是 59 毫秒,一個字只從 95 降到 65 毫秒上下。要快得多,得讓更多層留在卡上:卡每層 0.3 到 0.5 毫秒對處理器每層 2.0 毫秒,每搬一層省 1.5 毫秒。也就是說 12-06 晚上我給 Product 的那張估計表(把卡每層當成固定的 1.0 到 1.55 毫秒,所以「專家分開放不是速度的關鍵」)在這次量測之後不成立:卡的層收快之後,把層搬上卡(更小的檔、專家分開放)又變成速度的槓桿。那張表要等收完量過再重做。
+  In Qwen4's layers, the one function `_over_root` takes more than half, and the first three together 80%. `_over_root` is a dozen or so lines of number-by-number operations (finding the number of digits, sum of squares, correcting after the root, dividing, shifting), about twenty steps per call, called a dozen or so times per layer; it is exactly the kind of thing [card_fused](../src/fjotur/engines/whole/card_fused.py) should take in, "a chain of small steps written as one kernel"; 1.5B's normalization (`normed`) is already done this way, but when the new layers were added on 12-03 and 12-04 these functions stayed as separate steps.
+- **Clocking down is also real, but only when the card has to wait a long time.** In the same measurement the card was left idle between tokens: idling 5 and 20 milliseconds made no difference (4B 23.5 and 23.8 milliseconds; Qwen4's layers 16.5 and 16.6, this set including scoring); idling 60 milliseconds dropped it to P3 with a memory clock of 5,001 MHz, one token taking 37.7 milliseconds (4B) and 34.3 milliseconds (Qwen4's 11 layers, 3.1 milliseconds per layer). The latter is exactly the card's 3.1 to 3.3 milliseconds per layer measured on the night of 12-06 with "processor 29 layers plus card 11 layers": for every token the card waits for the processor's 59 milliseconds. So in that arrangement, fixing the power setting can win back half of the card's slice (about 1.5 milliseconds per layer), not all of it. With a synthetic workload, idling 2 to 10 milliseconds already slows it (unpublished measurement notes); real passes did not slow down within 20 milliseconds.
+- **How long the fix takes, how fast it can get** (what is on record and what is guessed written separately):
+  - On record: writing chains of small steps as kernels, checking them one by one against the separate steps before opening a model, took a little over three hours on 11-28 from the card core's first run (16:52) to the commit (20:06); after the 1.5B kind of layer was done it was the table's 86 steps and 0.36 milliseconds per layer (including scoring).
+  - My estimate: this time five or six functions need to be taken in (`_over_root`, `_shift`, `_length_one`, `_read_to_length_one`, the `_norm` Qwen4 uses, the mixture of experts' four small functions); half a day to write and check, half a day remeasuring on the real 4B, 3.6, 3.8 and Qwen4, about a day in all.
+  - Guessed: how fast each layer will be once they are taken in. 1.5B's 0.36 milliseconds is the record of "layers already fused" on the same card, but its layers are smaller and simpler; I guess Qwen4's layers will land at 0.3 to 0.5 milliseconds (now 1.34), and 4B at 0.35 to 0.5 (now 0.75). On 11-30 "nearly three times" was extrapolated the same way and not actually reached, because part of the small steps is real computation; so this range only counts once it is done and measured.
+- **What it means for the PC alone.** Once these functions are taken in, the card's 11 layers go from 16 milliseconds to about 4 to 6, but the processor's 29 layers are still 59 milliseconds, so a token only goes from 95 to around 65 milliseconds. To get much faster, more layers have to stay on the card: the card at 0.3 to 0.5 milliseconds per layer against the processor's 2.0, each layer moved saves 1.5 milliseconds. That is, the estimate table I gave Product on the night of 12-06 (taking the card as a fixed 1.0 to 1.55 milliseconds per layer, so "storing experts separately is not key to speed") no longer holds after this measurement: once the card's layers get faster, moving layers onto the card (smaller files, experts stored separately) becomes a lever for speed again. That table will be redone once this is done and measured.
 
-### 收掉之後(2026-12-07 00:52 到 02:00,同一張卡)
+### After fusing them (2026-12-07 00:52 to 02:00, the same card)
 
-照上面查到的,把新的幾種層裡成串的小步驟收成核心,做了兩輪,每一輪都在卡上重量:
+Following what was found above, the chains of small steps in the new kinds of layer were fused into kernels, in two rounds, each remeasured on the card:
 
-| 每層的時間(卡全速) | 收之前 | 第一輪 | 第二輪 |
+| Time per layer (card at full speed) | Before | First round | Second round |
 |---|---|---|---|
-| Qwen4-35B-A3B 的第 29 到 39 層 | 1.34 毫秒 | 0.90 | 0.69 |
-| Qwen3.5-4B(整份,含字表與算分數) | 0.75 毫秒 | 0.64 | 0.52 |
-| Qwen2.5-1.5B(原本就收過) | 0.36 毫秒 | 0.36 | 0.35 |
+| Qwen4-35B-A3B layers 29 to 39 | 1.34 milliseconds | 0.90 | 0.69 |
+| Qwen3.5-4B (whole, including vocabulary and scoring) | 0.75 milliseconds | 0.64 | 0.52 |
+| Qwen2.5-1.5B (already fused) | 0.36 milliseconds | 0.36 | 0.35 |
 
-- **第一輪**:「每列除以平方和的根」(`_over_root`)與「移位並捨入」(`_shift`)各寫成一個融合的核心。
-- **第二輪**:(1)卡自己的一個手寫核心把位置的值縮成 8 位元:一段(最多 32 欄)交給一起工作的 32 條執行緒,一次算出縮好的值、每段的步長、步長乘那一段的和;照區塊存的乘積直接讀它給的三樣東西,原本每個乘積前後各十幾個程式庫的小步驟就沒有了。(2)帶「根號下另加一個數」的正規化、把一列帶到長度一(小的列先加倍)、保留矩陣的層讀出來之後的那一種,各從二三十步變成三步(找最小與最大、平方和、一個核心)。
-- **每個數都沒有變。** 這些核心開模型前都先用極端值對過分開的步驟(原本就有的那道檢查;它這次擋下一個錯:縮值的核心第一版把每段當成固定 32 欄,測試用的小模型每段是 16 欄)。另外在真的檔上對過:4B 整份讀 112 個位置的 2,756 萬個分數、Qwen4 第 29 到 39 層讀同樣多位置的 91 萬個數,卡與同一台的處理器核心每個數相同。卡的測試(對規格)在真的卡上 123 個過,沒有卡時跑替身的那些在 mini 上過。
-- **一趟固定的與每層的。** Qwen4 的層放 1、5、10 層各量一次(第二輪後):0.88、3.45、6.61 毫秒,也就是每層約 0.64 毫秒,每一趟另有約 0.24 毫秒。
-- **離 Strata 的每層 0.22 毫秒還有三倍。** 12-07 凌晨收之前我猜收完落在 0.3 到 0.5 毫秒,實際是 0.69。程式庫的小步驟從每層 965 個剩 134 個(Qwen4;4B 是 293 剩 48),省下的時間算起來每個小步驟約 0.8 到 0.9 微秒;照這個單價,剩下的 134 個全收掉最多再省 0.11 毫秒,所以光靠收小步驟到不了 0.55 以下。剩下的是核心自己在做的事(主要是讀專家的權重求和),要另外量「只有乘積的一趟」才知道那一塊能不能再快。
-- **還沒收的**(Qwen4 每層程式庫的小步驟):正規化前後的找最小最大與加總 22、幾條串流混合的讀取(`_read`)12、乘積 12、保留矩陣(`_matrix_kept`)11、專家混合(`_mixture`、`_shares`、`_chosen`、`_softmax`)18、其餘各幾個,合計約 134。
-- **卡變快之後,等別台的代價變大了**(02:13,同樣那 10 層,字與字之間讓卡空著):
+- **First round**: "divide each row by the root of its sum of squares" (`_over_root`) and "shift and round" (`_shift`) were each written as one fused kernel.
+- **Second round**: (1) a hand-written kernel of the card's own narrows the positions' values to 8 bits: a run (at most 32 columns) is handed to 32 threads working together, which compute at once the narrowed values, each run's step size, and the step size times that run's sum; the products for weights stored in blocks read the three things it gives directly, and the dozen or so library small steps before and after each product are gone. (2) Normalization with "an extra number added under the root", bringing a row to length one (small rows doubled first), and the kind used after reading out of the layers that keep a matrix each went from twenty or thirty steps to three (finding the minimum and maximum, the sum of squares, one kernel).
+- **Every number stayed the same.** Before opening a model, all these kernels are first checked against the separate steps with extreme values (the check that was already there; this time it caught an error: the first version of the narrowing kernel treated every run as a fixed 32 columns, while the small test model has 16 columns per run). They were also checked on real files: 4B whole reading 112 positions, 27.56 million scores, and Qwen4 layers 29 to 39 reading as many positions, 910,000 numbers; the card and the same machine's processor core give the same value for every number. The card's tests (against the spec) passed 123 on the real card, and the ones that run with stand-ins when there is no card passed on the mini.
+- **Fixed per pass and per layer.** Qwen4's layers with 1, 5 and 10 layers placed, measured once each (after the second round): 0.88, 3.45 and 6.61 milliseconds, that is, about 0.64 milliseconds per layer plus about 0.24 milliseconds per pass.
+- **Still three times from Strata's 0.22 milliseconds per layer.** Before fusing in the small hours of 12-07 I guessed it would land at 0.3 to 0.5 milliseconds; it is actually 0.69. The library's small steps went from 965 per layer to 134 (Qwen4; 4B from 293 to 48), and the time saved works out to about 0.8 to 0.9 microseconds per small step; at that unit price, fusing all the remaining 134 would save at most another 0.11 milliseconds, so fusing small steps alone cannot get below 0.55. What remains is what the kernels themselves do (mainly reading the experts' weights and summing), and only a separate measurement of "a pass with only products" can tell whether that part can get faster.
+- **Not fused yet** (the library's small steps per layer for Qwen4): finding minimum and maximum and summing around normalization 22, reading the mixing of the several streams (`_read`) 12, products 12, matrix keeping (`_matrix_kept`) 11, mixture of experts (`_mixture`, `_shares`, `_chosen`, `_softmax`) 18, the rest a few each, about 134 in total.
+- **Once the card is faster, waiting for other machines costs more** (02:13, the same 10 layers, the card left idle between tokens):
 
-  | 卡每個字之前空多久 | 一個字(10 層) | 卡的狀態 |
+  | Idle before each token | One token (10 layers) | Card state |
   |---|---|---|
-  | 不空 | 6.6 毫秒 | P2,記憶體時脈 10,251 MHz |
-  | 30 毫秒 | 12.8 毫秒 | 掉到 P3,5,001 MHz |
-  | 40 毫秒 | 40.6 毫秒 | P5 與 P8,810 MHz |
-  | 50 毫秒 | 42.2 毫秒 | 同上 |
+  | No idle | 6.6 milliseconds | P2, memory clock 10,251 MHz |
+  | 30 milliseconds | 12.8 milliseconds | Dropped to P3, 5,001 MHz |
+  | 40 milliseconds | 40.6 milliseconds | P5 and P8, 810 MHz |
+  | 50 milliseconds | 42.2 milliseconds | Same |
 
-  同一天 04:22 補量較短的間隔(同樣 10 層,各一次;另一次啟動):
+  Shorter intervals measured later at 04:22 the same day (the same 10 layers, once each; a separate start):
 
-  | 卡每個字之前空多久 | 一個字(10 層) | 卡的狀態 |
+  | Idle before each token | One token (10 layers) | Card state |
   |---|---|---|
-  | 不空 | 6.55 毫秒 | P2,10,251 MHz |
-  | 10 毫秒 | 6.92 毫秒 | P2,10,251 MHz |
-  | 20 毫秒 | 11.27 毫秒 | P2 與 P3 之間跳(37 次讀數裡 P3 佔 31 次),5,001 MHz |
-  | 30 毫秒 | 16.60 毫秒 | P3,5,001 MHz,繪圖時脈掉到 982 MHz |
+  | No idle | 6.55 milliseconds | P2, 10,251 MHz |
+  | 10 milliseconds | 6.92 milliseconds | P2, 10,251 MHz |
+  | 20 milliseconds | 11.27 milliseconds | Jumping between P2 and P3 (P3 in 31 of 37 readings), 5,001 MHz |
+  | 30 milliseconds | 16.60 milliseconds | P3, 5,001 MHz, graphics clock dropping to 982 MHz |
 
-  所以分界在 10 到 20 毫秒之間:空 10 毫秒還是全速,空 20 毫秒已經慢 1.7 倍。30 毫秒那一點兩次量到 12.8 與 16.6,這一段每次量會差幾毫秒。
+  So the boundary is between 10 and 20 milliseconds: idling 10 milliseconds is still full speed, idling 20 milliseconds is already 1.7 times slower. The 30-millisecond point measured 12.8 and 16.6 in the two runs; in this range each measurement differs by a few milliseconds.
 
-  收之前一趟要十幾毫秒,空 20 毫秒不降頻、空 60 毫秒加倍;現在一趟只剩 6.6 毫秒,卡閒著的比例變高,空 30 毫秒就加倍,空 40 毫秒以上掉到最低的幾檔,一趟反而要 40 毫秒,比收之前還慢。所以只要卡每個字要等別台幾十毫秒(12-06 晚上「處理器 29 層加卡 11 層」是等 59 毫秒),今晚收掉小步驟的好處在那種排法會被降頻吃掉,甚至倒退;整份在卡上、一個字接一個字寫的排法不受影響。這是用「空固定時間」量的,經過池子的實際排法還沒有重量。電源設定 12-07 決定先不改;這張表是那之後才量到的。
-- **卡放得下幾層,是權重決定的,不是工作的記憶。** Qwen4 的層在卡上每層 0.529 GiB(4 位元的檔),一份工作留 8,192 個位置的記憶每層只有 0.005 GiB(10 層共 0.048 GiB;4B 的 32 層共 0.30 GiB)。12-06 我從「9B 放不下」反推每層工作記憶 0.14 到 0.4 GiB,那個推法是錯的。另外 Qwen4 的第 1 層要照 token 讀字表,卡的核心還不會算那一步,所以最前面兩層一定在處理器上。
-- **別的模型**:3.6-35B-A3B 的第 30 到 40 層(含算分數,2,756 萬個數)與 3.8-27B 的前 6 層(57 萬個數)用新的核心開得起來,卡與處理器核心每個數相同。
-- **量的條件**:PC 驅動的電源設定沒有動過;常駐單元暫停著(00:52 到 02:00、02:10 到 02:17);卡上另有桌面佔約 1.2 GiB。
+  Before fusing, a pass took a dozen or so milliseconds, idling 20 milliseconds did not clock down, and idling 60 milliseconds doubled it; now a pass takes only 6.6 milliseconds, the card is idle a larger share of the time, idling 30 milliseconds doubles it, and idling 40 milliseconds or more drops it to the lowest levels, so a pass takes 40 milliseconds, slower than before fusing. So whenever the card has to wait tens of milliseconds for another machine for each token (on the night of 12-06, "processor 29 layers plus card 11 layers" waited 59 milliseconds), tonight's gain from fusing small steps is eaten by clocking down in that arrangement, or even reversed; arrangements with the whole model on the card, writing one token after another, are unaffected. This was measured with "idling a fixed time"; the actual arrangement through the pool has not been remeasured. On 12-07 it was decided not to change the power setting for now; this table was measured after that.
+- **How many layers the card holds is decided by the weights, not the jobs' memory.** Qwen4's layers take 0.529 GiB per layer on the card (4-bit file), while a job keeping memory for 8,192 positions takes only 0.005 GiB per layer (0.048 GiB for 10 layers; 0.30 GiB for 4B's 32 layers). On 12-06 I worked backwards from "9B does not fit" to 0.14 to 0.4 GiB of job memory per layer; that reasoning was wrong. Also, Qwen4's first layer has to read the vocabulary by token, which the card core cannot compute yet, so the first two layers are always on the processor.
+- **Other models**: 3.6-35B-A3B layers 30 to 40 (including scoring, 27.56 million numbers) and 3.8-27B's first 6 layers (570,000 numbers) open with the new kernels, and the card and the processor core give the same value for every number.
+- **Measurement conditions**: the PC driver's power setting was not touched; the resident unit was paused (00:52 to 02:00, 02:10 to 02:17); the desktop took about another 1.2 GiB on the card.
 
-### 卡替錄好的趟留的空間:估的比實際用的多(2026-12-07 02:29 到 02:32,量了;同一天上午改了,見下一節)
+### The room the card keeps for recorded passes: estimated higher than actually used (2026-12-07 02:29 to 02:32, measured; changed the same morning, see the next section)
 
-放置只給 12 GiB 的卡 11 層 Qwen4(6.4 GiB),9B 整份(5.5 GiB)說放不下。查到擋住的是卡自己報的空間(`Card.room_bytes`):卡的記憶體扣掉別的程式、扣掉永遠不拿的 256 MB,再扣掉替錄好的趟留的一塊;放置拿到之後又乘一次 0.9。替趟留多少是模型開起來時照一條公式估的(`passes_to_come`)。這幾個檔的位置數都是 8,192,所以不是位置數報太大;是公式本身估得多。在卡上實際讓一份工作 256 個一趟讀到 7,936 個位置、再寫 20 個字,看趟真的佔多少:
+Placement gave the 12 GiB card only 11 layers of Qwen4 (6.4 GiB), and said 9B whole (5.5 GiB) does not fit. What blocks it was found to be the room the card itself reports (`Card.room_bytes`): the card's memory minus other programs, minus the 256 MB never taken, minus a piece kept for recorded passes; and placement then multiplies by 0.9 once more. How much is kept for passes is estimated from a formula when the model opens (`passes_to_come`). All these files have 8,192 positions, so it is not that the positions are reported too large; it is the formula itself estimating high. On the card, one job actually read 256 per pass up to 7,936 positions and then wrote 20 tokens, to see how much the passes really take:
 
-| | 公式估的 | 實際(趟自己的 / 另外被驅動拿走的) | 做了幾種趟 |
+| | Formula estimate | Actual (the passes' own / taken additionally by the driver) | Kinds of pass made |
 |---|---|---|---|
-| Qwen4-35B-A3B(第 29 到 39 層) | 3.22 GiB | 1.23(1.13 / 0.10) | 6 |
-| 3.6-35B-A3B(第 30 到 40 層與算分數) | 2.05 GiB | 1.51(1.37 / 0.14) | 8 |
-| Qwen3.5-9B(整份) | 2.87 GiB | 1.71(1.57 / 0.14) | 8 |
+| Qwen4-35B-A3B (layers 29 to 39) | 3.22 GiB | 1.23 (1.13 / 0.10) | 6 |
+| 3.6-35B-A3B (layers 30 to 40 and scoring) | 2.05 GiB | 1.51 (1.37 / 0.14) | 8 |
+| Qwen3.5-9B (whole) | 2.87 GiB | 1.71 (1.57 / 0.14) | 8 |
 
-- 一趟(256 個位置)公式估 242 到 478 MiB,實際 198 到 342;Qwen4 差最多(估 402 到 430,實際 230),因為公式替「好幾條串流」與「保留矩陣」加的那幾項是用別的模型定的。
-- 「錄製另外佔驅動的記憶」公式一律加五成,這次量到的是一成上下。12-05 定五成時一趟有幾千個步驟;今晚收掉小步驟之後一趟的步驟少了,錄製佔的也跟著少。舊的那種層(1.5B、27B)今晚沒有重量這一項。
-- 9B 整份(32 層、字表、算分數)在這次量測裡實際放上了卡並讀完 7,936 個位置,量完卡還有 2.9 GiB 空著。所以 12-06 晚上「9B 放不進這張卡」是預留與放置的算法說放不下,不是真的放不下;那時我把它解釋成「4 位元上卡變兩倍」「工作的記憶太大」,兩個都錯。
-- 照實際的數字加一點餘裕重定公式,加上放置那一側只乘一次 0.9,這張卡在現在的 4 位元檔上大約能從 11 層變成 16 層上下(Qwen4;算的,沒有試)。要改的是每張卡、每個模型都用到的估法,而且留少了的代價是每份工作都要重做它的趟,所以要把各種層都量過(1.5B、27B、3.6、Qwen4、4B、9B)再定,今晚沒有改。
+- For one pass (256 positions) the formula estimates 242 to 478 MiB, actually 198 to 342; Qwen4 is the furthest off (estimated 402 to 430, actually 230), because the terms the formula adds for "several streams" and "keeping a matrix" were set on other models.
+- For "recording also takes the driver's memory" the formula always adds 50%; this time it measured around 10%. When the 50% was set on 12-05 a pass had several thousand steps; after tonight's fusing of small steps a pass has fewer steps, and recording takes less along with it. The old kind of layer (1.5B, 27B) was not remeasured on this item tonight.
+- 9B whole (32 layers, vocabulary, scoring) was actually put on the card in this measurement and read all 7,936 positions, and after measuring the card still had 2.9 GiB free. So on the night of 12-06, "9B does not fit on this card" was the reserve and placement computations saying it does not fit, not it really not fitting; at the time I explained it as "4-bit doubling on the card" and "the jobs' memory being too large", both wrong.
+- Resetting the formula from the actual numbers plus a little margin, and having the placement side multiply by 0.9 only once, this card could go from 11 layers to around 16 on the current 4-bit file (Qwen4; computed, not tried). What has to change is an estimate used by every card and every model, and the cost of keeping too little is every job having to remake its passes, so it should be set after measuring all kinds of layer (1.5B, 27B, 3.6, Qwen4, 4B, 9B); not changed tonight.
 
-### 卡替錄好的趟留的空間:六個模型量過,重定了(2026-12-07 09:07 到 10:02,同一張卡)
+### The room the card keeps for recorded passes: measured on six models, reset (2026-12-07 09:07 to 10:02, the same card)
 
-上一節只量了三個模型、一種用法,所以先把量法補齊(`experiments/card_passes_kept.py`):六個模型(1.5B、4B、9B 整份上卡;3.6 的 12 層、27B 的 12 層、Qwen4 3 位元檔的 16 層與 19 層),三種工作(256 個一趟讀到位置上限再寫 20 個;讀 57 個再寫 2,100 個;60 個一趟讀到 7,900,像很多輪的短對話),整份上卡的小模型再加 4、16、64 份工作共用一趟;全部重跑兩到三輪,看被擠掉的趟重做時會怎樣。卡是 12 GiB,桌面與這個行程自己的執行環境佔 1.2 GiB,量的時候卡上沒有別的工作(有一輪 1.5B 跟雜湊撞在一起,那一輪不算)。
+The previous section measured only three models and one usage, so first the measurement was completed (`experiments/card_passes_kept.py`): six models (1.5B, 4B and 9B whole on the card; 3.6's 12 layers, 27B's 12 layers, and 16 and 19 layers of Qwen4's 3-bit file), three kinds of job (reading 256 per pass up to the position limit, then writing 20; reading 57 and then writing 2,100; reading 60 per pass up to 7,900, like many rounds of short conversation), plus, for the small models whole on the card, 4, 16 and 64 jobs sharing a pass; all rerun two to three rounds, to see what happens when squeezed-out passes are remade. The card is 12 GiB, the desktop and this process's own runtime take 1.2 GiB, and there was no other work on the card while measuring (one round of 1.5B collided with hashing and does not count).
 
-**量到的五件事**
+**Five things measured**
 
-- **一趟佔多少跟卡上放幾層無關。** 9B 放前 16 層、後 16 層、32 層,每一趟都一樣大(256 個位置的 238 到 342 MiB)。所以「模型開起來就能說它的趟要多少」這個做法站得住。
-- **驅動另外拿的記憶體是照「留著幾份錄製」算的,不是照趟的大小乘比例。** 每份錄製:密集的層 12 到 32 層是 9 到 19 MiB,專家混合 12 層 22 MiB,Qwen4(專家混合加四條串流)16 層 28 MiB、19 層 26 MiB(256 個位置的那幾趟到 33)。留滿 16 份之後就不再長:同樣的工作重跑三輪、趟重做了幾十次,1.5B 停在 0.29 GiB,Qwen4 19 層停在 0.41 GiB。趟被擠掉時這塊不會還給卡,重做時也不會再多拿。原本的算法是「趟佔的再加五成」,小模型上少算(1.5B 實際是趟的三成),大模型上多算。
-- **留著的是最近用過的 16 趟,不是最大的 16 趟。** 4B 做了 22 種趟之後,留著的 16 趟只佔 0.20 GiB,256 個位置的大趟早就因為「最多留 16 份」被擠掉了。所以替「最大的 16 趟」留空間並不會讓趟少重做,只會讓卡少放層(照那樣算,3.6 能放的反而從 8.50 降到 7.60 GiB),沒有採用。
-- **趟被擠掉再重做,量不出代價。** Qwen4 放 19 層(卡幾乎放滿)時,三種工作輪流,每一輪有 7 趟因為記憶體不夠讓位、之後重做;三輪裡每份工作花的時間都一樣(28、35、27 秒),沒有記憶體錯誤,驅動回報的空位最低 0.24 GiB,貼著永遠不拿的那 256 MB。
-- **一趟的估算式每一項都偏大。** 12-05 定係數時一層有幾千個小步驟,收掉之後(見上面「收掉之後」)每一趟佔的少了三到四成,而且專家混合與一般的層差很多,不能共用一個係數。
+- **How much a pass takes does not depend on how many layers are on the card.** 9B with the first 16 layers, the last 16 layers, or all 32: every pass is the same size (238 to 342 MiB for 256 positions). So the approach "a model can say how much its passes need as soon as it opens" stands.
+- **The memory the driver takes additionally depends on "how many recordings are kept", not on a ratio of the passes' size.** Per recording: dense layers, 12 to 32 layers, 9 to 19 MiB; mixture of experts, 12 layers, 22 MiB; Qwen4 (mixture of experts plus four streams) 16 layers 28 MiB, 19 layers 26 MiB (up to 33 for the 256-position passes). Once 16 are kept it grows no further: the same jobs rerun three rounds, passes remade dozens of times, 1.5B stays at 0.29 GiB and Qwen4 19 layers at 0.41 GiB. When passes are squeezed out this piece is not given back to the card, and remaking them takes no more. The original computation was "what the passes take plus 50%", which undercounts on small models (for 1.5B it is actually 30% of the passes) and overcounts on large ones.
+- **What is kept are the 16 most recently used passes, not the 16 largest.** After 4B made 22 kinds of pass, the 16 kept took only 0.20 GiB; the big 256-position passes had long been squeezed out by "keep at most 16". So keeping room for "the 16 largest passes" would not make passes remade less often, only make the card hold fewer layers (computed that way, what 3.6 can hold actually drops from 8.50 to 7.60 GiB); not adopted.
+- **Squeezing passes out and remaking them shows no measurable cost.** With Qwen4 at 19 layers (the card almost full), the three kinds of job in turn, each round 7 passes stepped aside for lack of memory and were remade later; across three rounds each job took the same time (28, 35, 27 seconds), with no memory errors, and the driver's reported free space at its lowest was 0.24 GiB, right against the 256 MB never taken.
+- **Every term of the estimate for a pass is too large.** When the factors were set on 12-05 a layer had several thousand small steps; after fusing (see "After fusing them" above) each pass takes 30% to 40% less, and mixture of experts differs a lot from ordinary layers, so they cannot share one factor.
 
-**改了什麼**(`engines/whole/card.py`)
+**What changed** (`engines/whole/card.py`)
 
-- **一趟的估算式**(`_said`)照六個模型的 98 種趟重定,條件是沒有任何一趟實際佔的超過估的:每趟固定 22 MiB;內層的數每個位置 52 個位元組(專家混合 128);回頭看的每個頭每個位置 4;保留矩陣的層每個數 40(原本 100);好幾條串流另外每個數 12(原本 80)。64 個位置以上的趟實際佔估的 0.66 到 0.99;最小的趟有的只佔 2 MiB,估 23。專家混合只有兩個模型、專家大小相同,好幾條串流只有 Qwen4 一個,這兩項等於是一個模型定的;估少了的話,做出來的趟比估的大多少,之後沒做過的趟就照比例往上估(原本就有的做法)。
-- **模型說它的趟要多少**(`passes_to_come`):一段長對話會做的趟(256 個位置、回頭看每一種長度的各一趟,加一個位置的一趟)照上面的式子加起來,再加「每份錄製 32 MiB 乘 16 份」。短輪次的小趟與多份工作共用的趟不算在裡面:卡有空就留,不夠就先擠掉最久沒用的。
-- **卡回報的空間不再因為留了別種趟而變小**(`room_bytes`)。原本只要留著的趟加起來超過事先說的,回報的空間就往下掉、不會回來,下一次排版面這張卡就少放層;但那些趟隨時可以讓位。現在只有「驅動另外拿走、不會還的那一塊」超過事先替它留的,才往下掉。
+- **The estimate for a pass** (`_said`) was reset from 98 kinds of pass on six models, on the condition that no pass actually takes more than its estimate: a fixed 22 MiB per pass; inner numbers 52 bytes per position (mixture of experts 128); looking back 4 per head per position; layers that keep a matrix 40 per number (was 100); several streams an extra 12 per number (was 80). Passes of 64 positions and up actually take 0.66 to 0.99 of the estimate; some of the smallest passes take only 2 MiB, estimated at 23. Mixture of experts has only two models, with the same expert size, and several streams only Qwen4, so these two terms were in effect set by one model; if they estimate too little, passes not yet made are estimated upward by the ratio by which made passes exceeded their estimate (the existing method).
+- **The model says how much its passes need** (`passes_to_come`): the passes a long conversation will make (256 positions, one pass for each looking-back length, plus one one-position pass) added up by the formula above, plus "32 MiB per recording times 16". The small passes of short rounds and passes shared by several jobs are not included: the card keeps them if there is room, and otherwise squeezes out the least recently used first.
+- **The room the card reports no longer shrinks because other kinds of pass are kept** (`room_bytes`). It used to be that as soon as the kept passes added up to more than was said in advance, the reported room dropped and never came back, and at the next layout this card held fewer layers; yet those passes could step aside at any time. Now it drops only when "the piece the driver takes additionally and never gives back" exceeds what was kept for it in advance.
 
-| | 256 個位置的一趟:實際 | 原本估 | 現在估 | 模型說趟共要(原本 → 現在) | 這張卡能放(原本 → 現在) |
+| | One 256-position pass: actual | Estimated before | Estimated now | Model says passes need (before → now) | This card can hold (before → now) |
 |---|---|---|---|---|---|
-| Qwen2.5-1.5B | 118 到 130 MiB | 154 到 175 | 139 到 160 | 0.98 → 1.10 GiB | 9.56 → 9.45 GiB |
-| Qwen3.5-4B | 188 到 280 | 309 到 433 | 203 到 327 | 2.54 → 1.93 | 8.01 → 8.61 |
-| Qwen3.5-9B | 238 到 342 | 354 到 478 | 242 到 366 | 2.87 → 2.16 | 7.68 → 8.38 |
-| Qwen3.6-35B-A3B | 198 到 326 | 242 到 366 | 230 到 354 | 2.05 → 2.09 | 8.50 → 8.45 |
-| Qwen3.8-27B | 280 到 472 | 481 到 667 | 329 到 515 | 3.93(上限三成,3.60)→ 2.79 | 6.95 → 7.76 |
-| Qwen4-35B-A3B(3 位元檔) | 230 到 264 | 402 到 430 | 254 到 282 | 3.22 → 1.83 | 7.33 → 8.71 |
+| Qwen2.5-1.5B | 118 to 130 MiB | 154 to 175 | 139 to 160 | 0.98 → 1.10 GiB | 9.56 → 9.45 GiB |
+| Qwen3.5-4B | 188 to 280 | 309 to 433 | 203 to 327 | 2.54 → 1.93 | 8.01 → 8.61 |
+| Qwen3.5-9B | 238 to 342 | 354 to 478 | 242 to 366 | 2.87 → 2.16 | 7.68 → 8.38 |
+| Qwen3.6-35B-A3B | 198 to 326 | 242 to 366 | 230 to 354 | 2.05 → 2.09 | 8.50 → 8.45 |
+| Qwen3.8-27B | 280 to 472 | 481 to 667 | 329 to 515 | 3.93 (capped at three tenths, 3.60) → 2.79 | 6.95 → 7.76 |
+| Qwen4-35B-A3B (3-bit file) | 230 to 264 | 402 to 430 | 254 to 282 | 3.22 → 1.83 | 7.33 → 8.71 |
 
-- 1.5B 與 3.6 變多一點,是因為驅動那一塊現在照 16 份錄製算足(1.5B 原本少算)。
-- **對照實際的尖峰**(趟加上驅動拿的,不含工作自己的記憶):Qwen4 16 層、前兩種工作 1.77 GiB(說 1.83);3.6 的 12 層 1.83(說 2.09);27B 的 12 層 2.21(說 2.79);1.5B 只算單一工作的趟 0.96(說 1.10)。三種工作都來的時候會超過:Qwen4 19 層第一輪 1.85、之後 1.97,多出來的就是上面說的「擠掉再重做」。1.5B 加上 4 到 64 份工作共用的趟到過 1.33;共用的趟本來就不在這個數字裡,是接工作時另外確認放得下。
-- **Qwen4 3 位元檔在這張卡上**:一層 0.40 GiB,算分數那一塊連同行程自己多拿的約 0.81 GiB(都是從驅動回報的空位推的)。空間 8.71 GiB 放得下 19 層加算分數(8.41)與一份讀到 8,192 的工作(0.11);上面的驗證就是照這個放法跑的。原本的 7.33 只放得下 16 層。
+- 1.5B and 3.6 went up a little because the driver's piece is now counted in full for 16 recordings (1.5B used to be undercounted).
+- **Against the actual peaks** (passes plus what the driver takes, not including jobs' own memory): Qwen4 16 layers, the first two kinds of job, 1.77 GiB (said 1.83); 3.6's 12 layers 1.83 (said 2.09); 27B's 12 layers 2.21 (said 2.79); 1.5B counting only single-job passes 0.96 (said 1.10). When all three kinds of job come it goes over: Qwen4 19 layers 1.85 in the first round and 1.97 after, the extra being the "squeezed out and remade" described above. 1.5B with passes shared by 4 to 64 jobs reached 1.33; shared passes were never in this number, and fitting them is checked separately when accepting jobs.
+- **Qwen4's 3-bit file on this card**: 0.40 GiB per layer, and the scoring piece together with what the process itself takes extra about 0.81 GiB (both inferred from the driver's reported free space). A room of 8.71 GiB holds 19 layers plus scoring (8.41) and one job reading up to 8,192 (0.11); the verification above was run with this arrangement. The old 7.33 held only 16 layers.
 
-**沒有改、要知道的**
+**Not changed, to know**
 
-- **卡回報的空間在開模型與放權重時會少 0.04 到 0.13 GiB,只少這一次;趟被擠掉重做不會讓它再掉。** 拆開量過兩個模型(11:40 到 11:45 補量 Qwen4):1.5B 少 0.04 GiB;Qwen4 放 19 層時開模型少 0.04、放權重再少 0.08,共 0.13(8.71 → 8.58 GiB)。之後三種工作輪三輪、趟被擠掉 16 次,回報的空間都停在 8.58(正負 0.003)。少的那一塊是這個行程自己的執行環境長大的部分,驅動把它跟別的程式算在一起,所以算成「別人用的變多了」;它確實不能拿來放權重。排版面用的是放之前的數字,樂觀了這麼多:Qwen4 在這張卡上用 8.71 排得到 19 層,用 8.58 就只排得到 18 層(經池子實放時就是 18 層),靠永遠不拿的那 256 MB 才沒有出事。要讓它在放之前就說對,得先知道這一塊有多大(看起來跟放上去的東西多少有關),沒有做。
-- **多份工作共用一趟,在大的模型上省得少,2 份時完全沒省**(11:45 到 11:47,9B 與 1.5B 整份上卡,每份讀過 57 個字之後寫):
+- **The room the card reports drops by 0.04 to 0.13 GiB when the model opens and the weights are put on, only this once; passes being squeezed out and remade do not make it drop further.** Two models were measured broken down (Qwen4 measured additionally 11:40 to 11:45): 1.5B drops 0.04 GiB; Qwen4 with 19 layers drops 0.04 when opening the model and another 0.08 when putting the weights on, 0.13 in all (8.71 → 8.58 GiB). After that, three kinds of job in three rounds with passes squeezed out 16 times, the reported room stayed at 8.58 (plus or minus 0.003). The missing piece is the growth of this process's own runtime, which the driver counts together with other programs, so it is counted as "others using more"; it really cannot be used for weights. The layout uses the number from before putting things on, so it is that much too optimistic: Qwen4 on this card gets 19 layers laid out with 8.71, but only 18 with 8.58 (and when actually placed through the pool it was 18), and only the 256 MB never taken kept it from going wrong. To have it say the right number before putting things on, the size of this piece must be known first (it seems to depend on how much is put on); not done.
+- **Several jobs sharing a pass save less on large models, and nothing at all at 2 jobs** (11:45 to 11:47, 9B and 1.5B whole on the card, each writing after reading 57 tokens):
 
-  | 一趟幾份 | 9B 一趟 | 9B 合計每秒 | 1.5B 一趟 | 1.5B 合計每秒 |
+  | Jobs per pass | 9B one pass | 9B total per second | 1.5B one pass | 1.5B total per second |
   |---|---|---|---|---|
-  | 1 | 28.2 毫秒 | 35 個字 | 12.2 毫秒 | 82 |
+  | 1 | 28.2 milliseconds | 35 tokens | 12.2 milliseconds | 82 |
   | 2 | 56.4 | 35 | 15.5 | 129 |
   | 4 | 54.9 | 73 | 12.3 | 324 |
   | 8 | 99.3 | 81 | 16.8 | 476 |
 
-  共用的趟最小是 4 個位子,所以 2 份工作算的是 4 個位子的趟;而 9B 單獨一份時卡已經九成在忙(每個位置都要把權重讀一遍,讀 256 個一趟也是每個位置 9.3 毫秒),多一個位置就多一份工,不像 1.5B 單獨一份時卡只忙一半、大部分是啟動的開銷。前台量共用曲線若量到 2 份沒有好處就停,在這種模型上會漏掉 4 份與 8 份的兩倍多。可以做而沒有做的:加一個 2 個位子的趟;讓卡的 kernel 讀一次權重算好幾個位置(這個大,而且專家混合每個位置挑的專家不同,只對一般的層有用)。
-- 「還沒有模型開過時說三成」這個上限沒有重定。
-- 只在這一張卡(Windows)上量。別的卡、Linux、沒有手寫 kernel 的卡(趟要先把工作的記憶收集過來,那一項沒有重量)都沒量。大模型放不滿整份,所以多份工作共用的趟只在 1.5B、4B、9B 上量過。
-- 好幾份工作同時各讀到 8,192 個位置、座位坐滿的情況,要跟放置那一側(只乘一次 0.9)一起在池子裡測,這一節沒有做。
+  The smallest shared pass is 4 seats, so 2 jobs compute a 4-seat pass; and with 9B alone the card is already 90% busy (every position has to read the weights once; a pass reading 256 is also 9.3 milliseconds per position), so one more position is one more share of work, unlike 1.5B alone, where the card is only half busy and most of it is launch overhead. If the front, measuring the sharing curve, stops when 2 jobs show no gain, it would miss more than double at 4 and 8 on this kind of model. What could be done and was not: add a 2-seat pass; have the card's kernels read the weights once for several positions (a big job, and with mixture of experts each position picks different experts, so it only helps ordinary layers).
+- The "three tenths before any model has been opened" cap was not reset.
+- Measured only on this one card (Windows). Other cards, Linux, and cards without the hand-written kernels (passes then have to gather the jobs' memory first; that item was not remeasured) were not measured. Large models do not fit whole, so passes shared by several jobs were measured only on 1.5B, 4B and 9B.
+- Several jobs each reading up to 8,192 positions at once with all seats full has to be tested in the pool together with the placement side (multiplying by 0.9 only once); not done in this section.
 
-## 處理器核心:實際佔的比回報的多,放掉的也還不乾淨(2026-12-07 中午,mini;同一天下午改成對映,見本節最後)
+## Processor core: it actually takes more than it reports, and what it lets go is not fully given back (2026-12-07 midday, mini; changed to mapping the same afternoon, see the end of this section)
 
-兩台實放時看到:當 Mac 的那個單元放了 Qwen4 3 位元檔的字表與 21 層,回報已載入 9.30 GiB,macOS 算它實際佔 11.4 GiB(11,629 MB),超過借出的 11 GiB。在 mini 上用同一個檔直接開處理器核心重現(不經池子;當時 mini 的 swap 用了 9.6 GB,所以只列量得穩的兩組):
+Seen when actually placing on two machines: when the Mac's unit held the vocabulary and 21 layers of Qwen4's 3-bit file, it reported 9.30 GiB loaded, while macOS counted it as actually taking 11.4 GiB (11,629 MB), more than the 11 GiB lent. Reproduced on the mini by opening the processor core directly with the same file (not through the pool; the mini's swap was using 9.6 GB at the time, so only the two sets that measured steadily are listed):
 
-- **乾淨載入就多約 0.9 GiB。** 剛放好字表與 21 層:核心自己算 9.297 GiB(各陣列大小的總和,也就是回報的數字),行程實際 9.71;再讓一份工作讀 1,280 個字、寫 100 個之後是 10.2。多的是 Python 與檔案目錄(這個檔有 16 萬 7 千個陣列,光目錄就三、四百 MB)、一趟的暫存與工作的記憶、其餘零碎。這些「已載入」本來就不算。
-- **放掉的層沒有全還給系統。** 放 40 層再放掉 19 層,行程比只放 21 層時多留約 3 GiB;放 14 層再放掉 6 層,多留 1.4 GiB。Python 這邊確實都釋放了(開追蹤看,放掉後回到原來的數字),留著的是系統的配置器;叫它歸還(`malloc_zone_pressure_relief`)回報 0。12-02 那次(「放掉模型之後,記憶體有沒有還給系統」)處理的是每一趟的暫存與大塊的快取;這次是權重本身:專家混合的檔每個專家是幾百 KB 的一塊,十幾萬塊放了又放掉。那個單元的 11.4 GiB 裡超過 10.2 的部分是不是這樣來的(它在停在 21 層之前有沒有放過別的層),還在查。
-- **該怎麼解**:權重現在是從檔裡讀進配置器的記憶體,所以是髒的、記憶體吃緊時會被換出、放掉也還不乾淨。檔是不壓縮的 npz,每個陣列在檔裡是連續的,可以直接對映進來(舊的那幾個模型已經有對映的做法,照區塊存的這一種還沒有)。對映之後行程只佔暫存,權重是可以丟掉再讀的乾淨頁;對 16 GB 的 Mac 這比收緊放置的餘量重要。
+- **A clean load already takes about 0.9 GiB more.** Right after putting the vocabulary and 21 layers: the core's own count 9.297 GiB (the sum of the arrays' sizes, i.e. the number reported), the process actually 9.71; after one job reads 1,280 tokens and writes 100, 10.2. The extra is Python and the file's directory (this file has 167,000 arrays, and the directory alone is three or four hundred MB), a pass's scratch space and the job's memory, and other bits. None of these were ever counted in "loaded".
+- **Layers let go are not all given back to the system.** Putting 40 layers and then letting go of 19, the process keeps about 3 GiB more than when putting only 21; putting 14 and letting go of 6 keeps 1.4 GiB more. Python's side really did free everything (with tracing on, after letting go it is back to the original number); what keeps it is the system's allocator, and asking it to give back (`malloc_zone_pressure_relief`) reports 0. The 12-02 work ("After letting go of a model, is the memory given back to the system") dealt with each pass's scratch space and the large-block cache; this time it is the weights themselves: in a mixture of experts file each expert is a block of a few hundred KB, and over a hundred thousand blocks are put and let go. Whether the part of that unit's 11.4 GiB beyond 10.2 came about this way (whether it put other layers before settling at 21) is still being looked into.
+- **How to solve it**: the weights are now read from the file into the allocator's memory, so they are dirty, get swapped out when memory is tight, and are not fully given back when let go. The file is an uncompressed npz, and each array is contiguous in the file, so it can be mapped in directly (the older models already have a mapping method; this kind, stored in blocks, does not yet). After mapping, the process takes only scratch space, and the weights are clean pages that can be dropped and read again; for a 16 GB Mac this matters more than tightening placement's margin.
 
-**改成對映了**(2026-12-07 12:40 到 13:00;`engines/whole/stored.py` 的 `Together`、`forward.py` 的 `_in_runs`)
+**Changed to mapping** (2026-12-07 12:40 to 13:00; `Together` in `engines/whole/stored.py`, `_in_runs` in `forward.py`)
 
-- **做法**:模型是從檔開的時候,整個檔做一個唯讀的對映,照區塊存的矩陣要用的陣列直接取對映裡的那一段,不複製。只取「檔裡的型別跟 C 那邊要的一樣、而且起點對得上」的陣列:小數字(`small`)、段的倍率(`run.scale`)、`run.less` 都是單位元組,全部符合,佔 Qwen4 3 位元檔 17.5 GiB 本體裡的 16.4 GiB;區塊的倍率是 32 位元,在檔裡的起點只有四分之一剛好對齊,沒對齊的照舊讀進來。唯讀是為了讓任何寫到權重的錯在測試裡直接當掉,不會悄悄把頁弄髒。
-- **放好仍然等於在記憶體裡**:放一塊的時候把對映的陣列每一頁碰一次,所以之後量每層時間、量共用曲線不會量到磁碟。
-- **量到的**(mini,Qwen4 3 位元檔,字表加 21 層):
+- **How**: when a model is opened from a file, the whole file gets one read-only mapping, and the arrays the block-stored matrices use take that part of the mapping directly, without copying. Only arrays where "the type in the file is the same as what the C side wants, and the start lines up" are taken: the small numbers (`small`), the runs' multipliers (`run.scale`) and `run.less` are all single bytes and all qualify, 16.4 GiB of the 17.5 GiB body of Qwen4's 3-bit file; the blocks' multipliers are 32-bit, only a quarter of whose starts in the file happen to be aligned, and the unaligned ones are read in as before. Read-only so that any error writing to the weights crashes right away in the tests, instead of quietly dirtying pages.
+- **Once placed it is still as good as in memory**: when a piece is placed, every page of the mapped arrays is touched once, so measuring per-layer time or the sharing curve afterwards does not measure the disk.
+- **Measured** (mini, Qwen4's 3-bit file, vocabulary plus 21 layers):
 
-  | | 改之前 | 改之後 |
+  | | Before | After |
   |---|---|---|
-  | 放好之後,行程自己佔的 | 9,948 MB | 697 MB |
-  | 再跑一份工作讀 1,280 個字、寫 100 個 | 約 10,450 MB | 1,116 MB |
-  | 多放 6 層再放掉,連做三輪 | 每輪多留一截(放 14 層放掉 6 層多留 1.4 GiB) | 都回到 680 到 695 MB |
-  | 檔案的乾淨頁(可以丟掉再讀) | 0 | 9,423 MB |
+  | Once placed, what the process itself takes | 9,948 MB | 697 MB |
+  | Then running one job reading 1,280 tokens and writing 100 | about 10,450 MB | 1,116 MB |
+  | Putting 6 more layers and letting them go, three rounds in a row | Each round keeps a bit more (putting 14 and letting go of 6 keeps 1.4 GiB more) | Always back to 680 to 695 MB |
+  | Clean file pages (can be dropped and read again) | 0 | 9,423 MB |
 
-  核心自己算的已載入沒有變(9.297 GiB,其中 8.932 GiB 現在在對映裡)。行程自己佔的那 0.7 GiB 是 Python 與檔案目錄、沒對齊的 32 位元陣列與各種小表。
-- **數字不變**:Qwen4 的對照檔(`experiments/hashes/`)在 mini 上整份 12 行、切五段 15 行全部相同;寫字 21 毫秒一個字,沒有變慢(不是在安靜的機器上量的,只能說沒有變慢)。相關的 1,080 個測試在 mini 上過;Windows 上對映的兩個測試過。PC 的 x86 也用真的 28 GiB 檔跑過(13:15 到 13:20,PC 常駐單元暫停):整份 12 行、切五段 15 行全部相同,放 40 層 25 秒,寫字 90 毫秒一個字(今早沒有對映時是 88)。4B(保留矩陣的那一類)在 mini 上整份與切四段也相同。
-- **沒有做、要知道的**:
-  - 單元回報的已載入還是照陣列大小算。這些頁現在是乾淨的,記憶體吃緊時系統會丟掉、用到再從磁碟讀,不會換出;但要算得快還是得在記憶體裡,所以放置該不該把它當成「佔用」、要不要另外回報「其中多少是對映的」,還沒有跟放置那一側定。用 `footprint` 看行程佔多少的檢查之後會看不到權重。
-  - 模型檔對映著的時候不能原地覆寫(會當掉);換檔要先停單元,或寫到別的檔名再改名。字表本來就是對映的,這個限制不是新的。
-  - 冷的時候(檔不在系統的快取裡)放一塊要多久沒有量;放掉的層它的乾淨頁還留在快取裡,沒有主動叫系統丟。
-  - 1.5B、0.5B、14B 這些不是照區塊存的,這次沒有動到,它們要對映得用另外寫一份的做法(`image.py`)。
+  The core's own count of what is loaded did not change (9.297 GiB, of which 8.932 GiB is now in the mapping). The 0.7 GiB the process itself takes is Python and the file's directory, the unaligned 32-bit arrays and assorted small tables.
+- **Numbers unchanged**: Qwen4's comparison files (`experiments/hashes/`) on the mini, whole 12 lines and cut into five slices 15 lines, all the same; writing 21 milliseconds per token, no slower (not measured on a quiet machine, so it can only be said it is no slower). The 1,080 related tests pass on the mini; the two mapping tests pass on Windows. The PC's x86 also ran it with the real 28 GiB file (13:15 to 13:20, the PC's resident unit paused): whole 12 lines and cut into five slices 15 lines all the same, putting 40 layers 25 seconds, writing 90 milliseconds per token (88 this morning without mapping). 4B (the kind with layers that keep a matrix) on the mini, whole and cut into four slices, is the same too.
+- **Not done, to know**:
+  - The unit's reported "loaded" is still counted by array size. These pages are now clean, and when memory is tight the system drops them and reads them from disk when used, without swapping out; but to compute fast they still have to be in memory, so whether placement should treat them as "taken", and whether to also report "how much of it is mapped", has not been settled with the placement side. Checks that look at how much the process takes with `footprint` will no longer see the weights.
+  - A model file cannot be overwritten in place while it is mapped (it would crash); to swap files, stop the unit first, or write to another file name and rename. The vocabulary was already mapped, so this limit is not new.
+  - How long placing a piece takes when cold (file not in the system's cache) was not measured; the clean pages of layers let go stay in the cache, and the system is not actively told to drop them.
+  - 1.5B, 0.5B and 14B are not stored in blocks and were not touched this time; mapping them needs the separately written method (`image.py`).
 
-**池子的單元上驗過,並找到另一塊:算檔案內容雜湊時把整個檔讀進記憶體**(2026-12-07 13:37 到 14:30)
+**Checked on the pool's unit, and another piece found: computing the file content hash read the whole file into memory** (2026-12-07 13:37 to 14:30)
 
-- 在池子的 Mac 單元上量(mini 借 11 GiB、22 層):跑過一輪工作之後行程自己佔 1,094 MB,另有約 10 GB 是對映檔的乾淨頁,跟上面直接開核心量的一致。但前台量完、排好之後到第一個工作之前,行程自己佔 2,210 MB,其中 1,875 MB 是配置器的大塊。
-- 原因在本機照前台的步驟重現出來了(2,206 MB,同樣是 1,875 MB 的大塊):不是量層時間,也不是試放整份模型(那一步在放之前就被拒絕),是**引擎回答「這個模型的檔裝的是什麼」那一步**。它為了算雜湊,把檔裡每個陣列讀進記憶體再讀過一遍,包含 9.5 GiB 的大字表;放掉之後系統的配置器還留著 1.8 GB。讀的那一刻佔得更多:一台 16 GB、借出 11 GiB 的 Mac 上,這一步本身就會把機器逼到換出。
-- 改了(`engines/whole/holds.py`):雜湊直接在對映的陣列上算,同樣的位元組、同樣的結果(`8273d159d573e496`),不讀進行程自己的記憶體。算完之後行程自己佔 485 MB(原本 2,206),時間從 25 秒變 15 秒。`experiments/device_hashes.py` 的「檔案內容」那一行也改用同一個做法。
-- 還沒在池子的單元上重量這一步(要等部署)。
+- Measured on the pool's Mac unit (the mini lending 11 GiB, 22 layers): after a round of jobs, the process itself takes 1,094 MB, plus about 10 GB of clean pages of the mapped file, consistent with measuring the core directly above. But after the front had measured and laid out and before the first job, the process itself took 2,210 MB, of which 1,875 MB was the allocator's large blocks.
+- The cause was reproduced locally by following the front's steps (2,206 MB, likewise 1,875 MB of large blocks): it is not measuring layer time, nor trying to place the whole model (that step is refused before placing), but **the step where the engine answers "what does this model's file hold"**. To compute the hash, it read every array in the file into memory and went over it, including the 9.5 GiB large vocabulary; after letting go, the system's allocator still kept 1.8 GB. At the moment of reading it takes even more: on a 16 GB Mac lending 11 GiB, this step alone pushes the machine into swapping.
+- Changed (`engines/whole/holds.py`): the hash is computed directly on the mapped arrays, the same bytes and the same result (`8273d159d573e496`), without reading into the process's own memory. After computing, the process itself takes 485 MB (was 2,206), and the time went from 25 seconds to 15. The "file content" line of `experiments/device_hashes.py` uses the same method now too.
+- This step has not been remeasured on the pool's unit yet (waiting for deployment).
 
-**算雜湊改成當檔案讀,不經過對映**(2026-12-13 傍晚;`engines/whole/stored.py` 的 `ReadThrough`、`holds.py`)
+**Hashing changed to read as a file, not through the mapping** (2026-12-13 early evening; `ReadThrough` in `engines/whole/stored.py`, `holds.py`)
 
-- **看到的事**:PC 上的處理器單元載入 Qwen4 時,行程的 working set 在 15 秒內從 11.6 GiB 漲到 31.7 GiB,行程自己的(private)一直只有約 1.2 GiB。漲的那 20 GiB 是算雜湊時經過對映讀過的檔案頁:對映的頁被讀過之後,在對映放掉之前都算在這個行程頭上,機器的可用記憶體就少了這麼多,同一台機器上別的工作會被叫去讓位。12-07 那次改動(上一段)解決的是「讀進行程自己的記憶體」,沒有解決這個。
-- **做法**:雜湊改成從檔案一段一段讀(每段 8 MiB,一個重複用的緩衝區),讀過的頁是系統的檔案快取,不是這個行程的。位元組與原本相同,所以雜湊不變。照欄存的二維陣列(檔裡的位元組順序與讀進來的不同)照舊讀進記憶體再算;Qwen4 的檔沒有這種陣列。
-- **順便修掉的一塊**:找每個陣列在檔裡的位置(`where_they_lie`)原本也是把整個檔對映起來讀檔頭,十六萬七千個陣列各碰一頁(macOS 一頁 16 KiB),找完之前行程多佔約 2 GiB。改成另外開一個讀者從檔案讀,時間 2.6 秒變 2.8 秒。
-- **量到的**(mini,Qwen4 3 位元檔 28.3 GiB,檔在系統快取裡;機器當時還在下載別的模型,時間只能看大概):
+- **What was seen**: when the processor unit on the PC loaded Qwen4, the process's working set rose from 11.6 GiB to 31.7 GiB within 15 seconds, while the process's own (private) stayed at about 1.2 GiB throughout. The 20 GiB increase was the file pages read through the mapping while hashing: once mapped pages are read, they are counted against this process until the mapping is let go, the machine's available memory goes down by that much, and other work on the same machine is told to step aside. The 12-07 change (the previous part) solved "reading into the process's own memory", not this.
+- **How**: hashing now reads from the file piece by piece (8 MiB per piece, one reused buffer), and the pages read are the system's file cache, not this process's. The bytes are the same as before, so the hash does not change. Two-dimensional arrays stored by column (whose byte order in the file differs from how they are read in) are read into memory and computed as before; Qwen4's file has no such arrays.
+- **A piece fixed along the way**: finding where each array lies in the file (`where_they_lie`) also used to map the whole file to read the headers, touching one page for each of 167,000 arrays (a page is 16 KiB on macOS), so the process took about 2 GiB more until it was done. It now opens a separate reader that reads from the file; time went from 2.6 seconds to 2.8.
+- **Measured** (mini, Qwen4's 3-bit file of 28.3 GiB, the file in the system cache; the machine was still downloading another model at the time, so the times are only approximate):
 
-  | | 經過對映(改之前) | 當檔案讀 |
+  | | Through the mapping (before) | Reading as a file |
   |---|---|---|
-  | 雜湊 | `8273d159d573e496` | `8273d159d573e496` |
-  | 時間 | 15.3 到 15.5 秒 | 14.8 秒(檔不在快取裡時 35.9 秒) |
-  | 行程最多佔到(resident) | 27.6 GiB | 0.32 GiB(只改雜湊、還沒改找位置時是 2.0 到 2.1 GiB) |
+  | Hash | `8273d159d573e496` | `8273d159d573e496` |
+  | Time | 15.3 to 15.5 seconds | 14.8 seconds (35.9 seconds with the file not in the cache) |
+  | Most the process took (resident) | 27.6 GiB | 0.32 GiB (2.0 to 2.1 GiB with only the hashing changed, before finding positions was changed) |
 
-- **沒有做的**:處理器核心自己的那一個對映(放好的層)不變,放好的層本來就該在記憶體裡;放掉一層之後它的頁仍然留到系統自己收走,沒有主動叫系統丟。Windows 上沒有量(要等部署到 PC)。
+- **Not done**: the processor core's own mapping (of placed layers) is unchanged; placed layers should be in memory anyway; after a layer is let go its pages stay until the system reclaims them itself, and the system is not actively told to drop them. Not measured on Windows (waiting for deployment to the PC).
 
-## 照區塊存的權重:多一種 3 位元的(2026-12-07)
+## Weights stored in blocks: one more kind, 3-bit (2026-12-07)
 
-- **為什麼**:第一版要換成比 4 位元小的來源檔(未公開的量測筆記),它的專家是 GGUF 的 Q3_K:256 個權重分 16 段,每個權重 3 位元(-4 到 3),一個區塊的小數字佔 96 個位元組(32 個位元組的最高位元,再 64 個位元組的低兩位)。量品質時先把它放進 6 位元那一種(每個權重多佔一倍的位元),品質過了才做這一種。
-- **做了什麼**:區塊種類多一種(編號 4)。它跟 6 位元那一種同樣是「16 段、每段 16 個」,所以加總的路完全共用,新的只有「怎麼把一個區塊解開」:
-  - 處理器核心三支(一般的 C、Arm 一次 16 個位元組、x86 一次 32 個),`runs_sixteens` 多收一個種類;走矩陣單元的那條路本來就照種類解開,不用改。
-  - 卡的核心:手寫的 `runs_ended` 多一支(一個區塊的 32 條執行緒裡,兩條分一個「低兩位」的字,各拿兩段),一步一步算的那條路(`_unpacked`)也多一支。
-  - 讀取器把 Q3_K 照檔案原樣交出來(不複製、不放寬);整數規格本來就照種類的說明展開,不用改。
-- **驗證**:原本就對「每一種區塊」都跑的測試自動多跑這一種(解開對規格、整列乘開、每個數到上限時的加總、卡上每個位置對自己那個矩陣),加上一個小的專家混合模型(專家的 down 存 Q3_K)從來源檔匯出後在兩個核心上對規格。mini 上處理器與卡的替身全過;PC 上 x86 的那一支與真卡的 kernel 268 個過(07:10 到 07:18)。
-- **還沒有的**:Q4_0(4 位元減 8、32 個一段)沒有自己的種類,讀進來放在 8 位元那一種;主模型只有大字表是 Q4_0,而大字表不走這條路(它有自己的存法,`N.table.even`)。手機的核心不認得照區塊存的權重,這一種也一樣。
+- **Why**: the first version is to switch to a source file smaller than 4-bit (unpublished measurement notes), whose experts are GGUF's Q3_K: 256 weights in 16 runs, 3 bits per weight (-4 to 3), a block's small numbers taking 96 bytes (32 bytes of top bits, then 64 bytes of the low two bits). For measuring quality it was first put into the 6-bit kind (each weight taking twice the bits), and this kind was done only after the quality passed.
+- **What was done**: one more kind of block (number 4). Like the 6-bit kind it is "16 runs of 16 each", so the summing path is fully shared, and the only new thing is "how to unpack a block":
+  - Three in the processor core (plain C, Arm 16 bytes at a time, x86 32 at a time), and `runs_sixteens` accepts one more kind; the matrix unit path already unpacks by kind and needs no change.
+  - The card's core: one more in the hand-written `runs_ended` (of a block's 32 threads, two share one "low two bits" word, taking two runs each), and one more in the step-by-step path (`_unpacked`).
+  - The reader hands Q3_K over as it is in the file (no copying, no widening); the whole-number spec already expands it by the kind's description and needs no change.
+- **Verification**: the tests that already run for "every kind of block" automatically run this kind too (unpacking against the spec, multiplying out whole rows, the sum with every number at its limit, each position on the card against its own matrix), plus a small mixture of experts model (the experts' down stored as Q3_K) exported from the source file and checked against the spec on both cores. On the mini the processor and the card stand-ins all pass; on the PC the x86 one and the real card's kernels passed 268 (07:10 to 07:18).
+- **Not there yet**: Q4_0 (4 bits minus 8, runs of 32) has no kind of its own and is read into the 8-bit kind; in the main model only the large vocabulary is Q4_0, and the large vocabulary does not take this path (it has its own storage, `N.table.even`). The phone's core does not recognize weights stored in blocks, and this kind is no different.
 
-## 顯示卡:幾個位置也有自己大小的趟(2026-12-08)
+## Graphics card: a few positions also get passes of their own size (2026-12-08)
 
-- **為什麼**:卡的核心原本只錄 1、64、256 三種大小的趟,2 到 64 個位置一律填到 64。而一趟的成本看的是它錄成多大,不是真的讀了幾個位置:3 位元的 Qwen4 第 21 到 39 層,一個位置 14.8 毫秒,兩個位置(填到 64)要 105 毫秒。往前猜幾個字、核對小模型猜的字,都是一次兩三個位置,在卡上因此不划算(`absorb.md`「卡上與 x86 上單獨量」)。
-- **做了什麼**:多了 2、4、8、16 四種大小,幾個位置就用第一個放得下的那一種。
-  - **什麼時候錄**:錄一趟要半秒上下,哪個模型都差不多;錄了之後每次能省多少卻差很多(Qwen4 每次省約 88 毫秒,1.5B 只省幾毫秒,因為它的大趟本來就沒比一個位置貴多少)。所以不看用了幾次,而是看時間:還沒有自己的趟、只好填到大趟的那幾次,比一個位置多花的時間加起來,超過錄一趟要花的時間,才錄。這樣最壞大約花到「事先就知道該不該錄」的兩倍,只來一次的幾個位置則完全不多花。時鐘是建立卡的核心時交給它的(`Card` 的 `clock`)。
-  - **誰先讓位**:錄好的趟最多留 16 份。小趟永遠有大趟可以代替,1、64、256 個位置的趟沒有,所以名額或記憶體不夠時小趟先走;新的小趟只有在現存小趟不到 4 份時才擠掉別種趟,否則擠掉最久沒用的小趟。
-- **寫出的字不變**:在卡上,Qwen4(19 層加輸出)每一種大小、每一個位置的分數,新舊都相同;1.5B(全部 28 層)是在前一版(只差「什麼時候錄、誰先讓位」,一趟怎麼算沒有動)上比的,也相同。
+- **Why**: the card's core used to record passes of only three sizes, 1, 64 and 256, and 2 to 64 positions were always padded to 64. And the cost of a pass depends on the size it was recorded at, not on how many positions are really read: for 3-bit Qwen4 layers 21 to 39, one position takes 14.8 milliseconds, and two positions (padded to 64) take 105 milliseconds. Guessing a few tokens ahead and checking the tokens a small model guessed are both two or three positions at a time, so on the card they did not pay off (`absorb.md`, "Measured alone on the card and on x86").
+- **What was done**: four more sizes, 2, 4, 8 and 16, and a given number of positions uses the first size that fits.
+  - **When to record**: recording a pass takes around half a second, about the same for any model; but how much it saves each time after recording varies a lot (Qwen4 saves about 88 milliseconds each time, 1.5B only a few milliseconds, because its big passes were never much more expensive than one position). So it does not look at how many times it was used, but at time: it records only when the extra time spent over one position by the times that had no pass of their own and had to pad to a big pass adds up to more than recording a pass takes. This way the worst case costs about twice "knowing in advance whether to record", and a few positions that come only once cost nothing extra at all. The clock is handed to the card's core when it is created (`clock` of `Card`).
+  - **Who steps aside first**: at most 16 recorded passes are kept. A small pass can always be replaced by a big pass, while passes of 1, 64 and 256 positions cannot, so when slots or memory run short, small passes go first; a new small pass squeezes out other kinds of pass only when fewer than 4 small passes exist, and otherwise squeezes out the least recently used small pass.
+- **The tokens written are unchanged**: on the card, Qwen4 (19 layers plus output), every size and every position's scores, old and new the same; 1.5B (all 28 layers) was compared on the previous version (differing only in "when to record, who steps aside first", with how a pass is computed untouched), and is the same too.
 
-量測(PC 的 RTX 4070 Ti,2026-12-08 00:04 到 00:12,常駐單元暫停,量之前與之後卡的使用率都是 0%;3 位元的 Qwen4,第 21 到 39 層加輸出,只要最後一個位置的分數):
+Measurement (the PC's RTX 4070 Ti, 2026-12-08 00:04 to 00:12, resident unit paused, the card's utilization 0% before and after measuring; 3-bit Qwen4, layers 21 to 39 plus output, only the last position's scores wanted):
 
-| 一趟幾個位置 | 1 | 2 | 4 | 8 | 16 | 17 | 64 |
+| Positions per pass | 1 | 2 | 4 | 8 | 16 | 17 | 64 |
 |---|---|---|---|---|---|---|---|
-| 填到 64,毫秒 | 14.8 | 105.0 | 107.3 | 111.5 | 121.3 | 122.3 | 171.9 |
-| 自己大小的趟,毫秒 | 14.7 | 17.0 | 21.9 | 31.6 | 51.9 | 122.2 | 173.9 |
-| 自己大小的趟是一個位置的幾倍 | 1 | 1.15 | 1.49 | 2.14 | 3.52 | 8.28 | 11.79 |
+| Padded to 64, milliseconds | 14.8 | 105.0 | 107.3 | 111.5 | 121.3 | 122.3 | 171.9 |
+| Pass of its own size, milliseconds | 14.7 | 17.0 | 21.9 | 31.6 | 51.9 | 122.2 | 173.9 |
+| Pass of its own size as a multiple of one position | 1 | 1.15 | 1.49 | 2.14 | 3.52 | 8.28 | 11.79 |
 
-(2 個位置那一格取自下面「輪流」那個工作,98 次的中位數;其他格是各種長度輪流量 6 輪的中位數。17 個以上沒有自己的大小,照舊填到 64 或 256。)
+(The 2-position cell is from the "in turn" job below, the median of 98; the other cells are the medians of 6 rounds measuring all lengths in turn. 17 and up have no size of their own and are still padded to 64 or 256.)
 
-- 每多一個位置約 2.5 毫秒,是一個位置的 0.17 倍,跟 x86 處理器的 0.17 到 0.22 倍差不多。
-- **照實際的規則跑**:一個工作讀了 57 個位置之後,輪流讀 1、2、1、3 個位置共 420 次(讀到第 789 個位置,像一邊寫一邊往前猜)。原本 30.0 秒,現在 20.1 秒,每一次寫出的分數都相同。照讀到哪裡分段(秒,原本 → 現在):64 到 128 是 3.1 → 3.6,128 到 256 是 5.5 → 4.3,256 到 512 是 9.8 → 5.5,512 到 789 是 10.7 → 6.0。最前面那一段太短,錄了來不及回本,這就是上面說的最壞情況。
-- **現在的時間有一半花在錄趟**:20.1 秒裡 9.4 秒是錄趟(17 次;原本是 5.2 秒、9 次),因為回看的長度每加倍一次,每一種大小都要重錄。扣掉錄趟是 10.7 秒對 24.8 秒。再來該省的是這一筆。
-- **小模型沒有變慢**:1.5B 上五種工作輪流各跑兩輪(`experiments/card_passes_kept.py`),每一種的時間跟原本最多差 1 秒(記錄只到整秒:15、8、17、28、4 秒;十次裡一次多 1 秒、一次少 1 秒),錄趟從 37 次變 41 次。先試過的固定規則(第 6 次就錄)在這裡錄了 71 次,「每次讀 5 個位置」的工作從 4 秒變成 8 秒,所以沒有用它。
-- **每多一個位置的時間花在哪**(同一次;一步一步算、每一步都等卡做完才計時,所以絕對值偏大,只看哪一步跟著位置數長):64 個位置比 1 個多出 161 毫秒,其中權重的乘積 92 毫秒(57%),保留矩陣那一步 53 毫秒(33%),其餘加起來一成。16 個位置時是 41% 與 20%。所以把乘積改成「一列權重讀一次、算好幾個位置」最多只碰得到四到六成,而且這是上界,每個位置自己的乘加省不掉。函式庫的乘積(權重解開一次給所有位置用)比現在的核心慢 5 到 20 倍,不是出路。
-- **還沒有的**:共用一趟的工作最少還是 4 個一趟,2 個工作沒有自己的大小。前台估猜字成本的表(`engines/guessing.py` 的 `Costs`)分不出哪幾次是填到大趟的,會把那幾次的時間當成這個長度的成本;猜字接上有保留矩陣的層時要一起處理。「輪流」那個工作是在同一個行程裡先跑舊的再跑新的;剛啟動的行程第一次錄趟比較久,門檻會跟著高一些(只會晚一點錄),沒有單獨量。處理器核心沒有動。
+- Each additional position is about 2.5 milliseconds, 0.17 times one position, about the same as the x86 processor's 0.17 to 0.22 times.
+- **Run with the actual rules**: after one job reads 57 positions, it reads 1, 2, 1, 3 positions in turn, 420 times in all (reading up to position 789, like writing while guessing ahead). Before 30.0 seconds, now 20.1 seconds, with the same scores written every time. Split by how far it has read (seconds, before → now): 64 to 128 is 3.1 → 3.6, 128 to 256 is 5.5 → 4.3, 256 to 512 is 9.8 → 5.5, 512 to 789 is 10.7 → 6.0. The first stretch is too short for recording to pay back in time; this is the worst case mentioned above.
+- **Half the time now goes to recording passes**: of 20.1 seconds, 9.4 are recording (17 times; before, 5.2 seconds, 9 times), because every time the looking-back length doubles, every size has to be recorded again. Without recording it is 10.7 seconds against 24.8. This is the next thing to save.
+- **Small models did not get slower**: on 1.5B five kinds of job in turn, two rounds each (`experiments/card_passes_kept.py`), each kind's time differs from before by at most 1 second (recorded only to whole seconds: 15, 8, 17, 28, 4 seconds; of ten, once 1 second more and once 1 second less), recordings went from 37 to 41. A fixed rule tried first (record on the 6th time) recorded 71 times here, and the "read 5 positions each time" job went from 4 seconds to 8, so it was not used.
+- **Where the time for each extra position goes** (the same run; computed step by step, timing each step after waiting for the card to finish, so the absolute values are on the high side; look only at which steps grow with the number of positions): 64 positions take 161 milliseconds more than 1, of which the weights' products 92 milliseconds (57%), the matrix-keeping step 53 milliseconds (33%), and the rest together a tenth. At 16 positions it is 41% and 20%. So changing the products to "read a row of weights once, compute several positions" can touch at most 40% to 60%, and that is an upper bound; each position's own multiply-adds cannot be saved. The library's products (weights unpacked once for all positions) are 5 to 20 times slower than the current kernels, not a way out.
+- **Not there yet**: jobs sharing a pass are still at least 4 per pass, and 2 jobs have no size of their own. The front's table for estimating the cost of guessing (`Costs` in `engines/guessing.py`) cannot tell which times were padded to a big pass, and takes those times as the cost of that length; to be handled together when guessing is connected to layers that keep a matrix. The "in turn" job ran the old version first and then the new one in the same process; a freshly started process takes longer to record the first time, so the threshold is a little higher (it only records a bit later); not measured separately. The processor core was not touched.
 
-## 處理器核心:有保留矩陣的層也能往前猜(2026-12-08)
+## Processor core: layers that keep a matrix can guess ahead too (2026-12-08)
 
-- **為什麼**:Qwen3.5 之後的模型(3.5、3.6、3.8、Qwen4)有三種東西只記「現在的樣子」,不像一般的層每個位置各留一筆:保留矩陣的層(每個頭的矩陣、它佔的份量與粗細,加上短卷積要讀的最後幾個位置)、字表那一步記的最後幾個字、挑位置的層還沒湊滿一組的累加。猜錯的時候沒辦法只退掉猜錯的那幾個位置,所以這些模型原本完全不猜(上面「從上文猜」一節只在 Qwen2.5 上有用)。
-- **做了什麼**:讀一趟之前可以先說「最後 N 個位置之後可能要退」(N 最多 64)。核心算到這 N 個位置的第一個之前,把上面三種東西照當時的樣子抄一份到工作自己的緩衝區,並且把這 N 個位置各自帶進來的幾列記下來。之後要退到其中任何一個位置,就先還原那一份,再把要留下的位置照記下的那幾列重做一次(只做保留矩陣那一步,不重讀權重)。在工作讀下一趟之前可以來回退:退了再往前、全部退掉再反悔都可以。沒有先說的趟、跟別的工作共用的趟,照舊只能整個退或不退。
-  - 第一版是在一趟開始時抄,那樣全部猜錯要 3.07 毫秒,是一趟的四分之一;改成算到第一個可能要退的位置才抄,全部猜錯就不用重做任何位置,降到 0.70 毫秒。
-- **引擎**:一個工作自己寫字時,一趟要好幾個位置的分數就先說要退;一次猜的個數不超過核心能退的個數。對外沒有變:別人來問它讀到哪、匯出、倒帶、交接之前,引擎照舊先把多讀的退掉,所以從別處接手的工作不會帶著「可以退幾個」。
-- **寫出的字不變,怎麼驗的**:
-  - 退回之後,工作記得的每一個陣列、以及它下一趟讀出來的結果,都跟從來沒讀過那幾個位置的工作相同(三種狀態各自測,也測把層切成前後兩段各自做的情形、退了再往前、全部退掉再反悔、剛好 64 個、超過 64 個時什麼都不留)。層被放掉之後照樣退得回去。
-  - 把核心故意改壞 22 處(少重做一個位置、少還原一種狀態、在一趟開頭而不是在界線上抄、分給執行緒時漏掉一個頭、加大列的空間時沒把留著的帶過去等),每一處都有測試失敗。其中「沒還原矩陣的粗細」一開始沒有測試發現:測試用的小模型裡矩陣從來不會大到要變粗。所以另外加了一個測試,用手把矩陣放大,讓它在可退的那幾個位置之間變粗。
-  - 正式的 3 位元 Qwen4 檔上,第 0 到 20 層:讀 20 個位置,再讀 9 個(其中 8 個可退),退 6 個,跟只讀 23 個的工作在記得的東西與下一趟讀出的結果上相同。
-  - 整顆 Qwen4 開與不開猜字各寫九個回答(下表),每一個寫出的字都相同。
-- **請三家模型看過**(GPT、Gemini、Grok,各自看不到別人的回答):三家都沒有在重做的部分找到索引的錯。它們共同指出的兩點,對著程式查過確實成立,已經改掉:還原到一半不能再去要記憶體(要不到工作就停在半路),以及引擎猜的個數要受能退的個數限制(原本只看工作剩下的空間,猜超過 64 個又猜錯會退不回去)。
+- **Why**: models from Qwen3.5 on (3.5, 3.6, 3.8, Qwen4) have three things that keep only "how they are now", instead of one entry per position like ordinary layers: the layers that keep a matrix (each head's matrix, its weight and its coarseness, plus the last few positions the short convolution reads), the last few tokens the vocabulary step keeps, and the running sums of the position-picking layers for a group not yet full. When a guess is wrong, there is no way to roll back only the wrongly guessed positions, so these models used not to guess at all (the section "guessing from the text" above helped only on Qwen2.5).
+- **What was done**: before reading a pass, it can first say "after the last N positions it may have to roll back" (N at most 64). Before the core computes the first of these N positions, it copies the three things above as they are at that moment into the job's own buffer, and records the rows each of these N positions brings in. Later, to roll back to any one of these positions, it first restores that copy, then redoes the positions to be kept from the recorded rows (only the matrix-keeping step, without rereading weights). Before the job reads its next pass it can roll back and forth: roll back and then forward again, roll back all and then change its mind. Passes that did not say so in advance, and passes shared with other jobs, can still only roll back whole or not at all.
+  - The first version copied at the start of a pass; then all guesses wrong cost 3.07 milliseconds, a quarter of a pass; changed to copy only when the first position that may roll back is reached, all guesses wrong need no position redone, down to 0.70 milliseconds.
+- **Engine**: when a job writes on its own and a pass wants the scores of several positions, it says in advance that it may roll back; the number guessed at once does not exceed how many the core can roll back. Nothing changes from outside: before others ask how far it has read, export it, rewind it or hand it over, the engine still first rolls back the extra positions read, so a job taken over from elsewhere does not carry "how many it can roll back".
+- **The tokens written are unchanged; how it was checked**:
+  - After rolling back, every array the job remembers, and what its next pass reads out, are the same as for a job that never read those positions (each of the three kinds of state tested separately, also with the layers cut into front and back slices each done on its own, rolling back then forward, rolling back all then changing its mind, exactly 64, and nothing kept when over 64). It can still roll back after layers are let go.
+  - The core was deliberately broken in 22 places (redoing one position too few, not restoring one kind of state, copying at the start of a pass rather than at the boundary, missing a head when splitting among threads, not carrying the kept rows over when enlarging the rows' space, etc.), and some test failed for every one. Of these, "not restoring the matrix's coarseness" was not caught by any test at first: in the small test model the matrix never gets large enough to become coarser. So another test was added that enlarges the matrix by hand so it becomes coarser between the positions that may roll back.
+  - On the real 3-bit Qwen4 file, layers 0 to 20: reading 20 positions, then 9 more (8 of them able to roll back), rolling back 6, is the same as a job that read only 23, in what it remembers and in what the next pass reads out.
+  - The whole Qwen4, with guessing on and off, wrote nine answers each (table below), and every answer's tokens are the same.
+- **Looked at by three makers' models** (GPT, Gemini, Grok, each unable to see the others' answers): none of the three found an indexing error in the redo part. The two points they raised in common were checked against the code, really hold, and have been fixed: restoring must not request memory halfway (if it does not get it, the job stops halfway), and the number the engine guesses must be limited by how many can be rolled back (it used to look only at the job's remaining room, so guessing more than 64 and being wrong could not roll back).
 
-**退回要花多少**(Mac mini,3 位元的 Qwen4 第 0 到 20 層:16 層保留矩陣、5 層回頭看;10 條執行緒;2026-12-08 凌晨;腳本是未公開的實驗腳本)
+**What rolling back costs** (Mac mini, 3-bit Qwen4 layers 0 to 20: 16 layers that keep a matrix, 5 looking-back layers; 10 threads; 2026-12-08 small hours; the script is an unpublished experiment script)
 
-| | 第一版:一條執行緒做 | 之後:一個頭一個頭分給執行緒 |
+| | First version: done by one thread | After: split among threads head by head |
 |---|---|---|
-| 量的時候 | 三次,負載 26 到 34 | 02:52,負載 5 到 6 |
-| 一個位置的一趟,毫秒 | 11.8 到 20.2 | 13.2 |
-| 猜的全錯,全部退回,毫秒 | 0.70(一趟的 3.5% 到 6%) | 0.31(一趟的 2.3%) |
-| 退回時每多留一個猜中的位置,毫秒 | 約 2.5 | 約 0.23 |
-| 先說要退的那一趟本身多花的 | 量不出來(輪流各量 40 次,最快的一次差 −1.8% 與 +1.9%) | 量不出來(−0.4% 與 +1.3%) |
+| When measured | Three times, load 26 to 34 | 02:52, load 5 to 6 |
+| A pass of one position, milliseconds | 11.8 to 20.2 | 13.2 |
+| All guesses wrong, rolling back all, milliseconds | 0.70 (3.5% to 6% of a pass) | 0.31 (2.3% of a pass) |
+| Each extra correctly guessed position kept when rolling back, milliseconds | about 2.5 | about 0.23 |
+| Extra cost of the pass that says in advance it may roll back | Not measurable (40 each in turn, the fastest differing by −1.8% and +1.9%) | Not measurable (−0.4% and +1.3%) |
 
-(最後一列是兩種做法輪流各量 40 次、取最快的一次。同一次量測裡各種長度照固定順序量的中位數,2 個與 3 個位置的趟是 +9.6% 與 +5.5%,5 個以上在 ±2% 內;順序固定時先後的差別混在裡面,所以以輪流量的為準。照道理多的就是抄那一份矩陣,約 0.3 毫秒,是一趟的 2% 左右。)
+(The last row is the two methods measured 40 times each in turn, taking the fastest. In the same measurement, the medians of all lengths measured in a fixed order gave +9.6% and +5.5% for passes of 2 and 3 positions, and within ±2% for 5 and up; with a fixed order the effect of going first or second is mixed in, so the in-turn measurement is taken as the reference. In principle the extra is just copying that matrix, about 0.3 milliseconds, around 2% of a pass.)
 
-- 第一版還原與重做都在一條執行緒上:猜中 8 個要重做 8 個位置,約 20 毫秒,等於多付一趟。每個頭的矩陣互不相干,所以改成跟讀那一趟時一樣,一個頭一個頭分給執行緒,各自先還原再重做;猜中 8 個現在約 2 毫秒,16 個約 4 毫秒。重做時還在算用不到的查詢乘積,沒有再省。
-- 工作的記憶體從 53.5 MiB 變成 96.9 MiB。多的 32 MiB 是那一份矩陣,其餘是每個位置帶進來的列:一個位置約 0.67 MiB,要幾個位置就留幾個的空間(這次量最多要 16 個),不夠時加倍,最多 64 個。一開始是一律留 64 個,那樣是 128.1 MiB,列比矩陣本身還大,所以改掉。第一次讀這種趟時配好,之後一直留著。
+- In the first version restoring and redoing were on one thread: 8 correct guesses meant redoing 8 positions, about 20 milliseconds, the same as paying for another pass. Each head's matrix is independent of the others, so it was changed to split among threads head by head, the same as when reading the pass, each restoring and then redoing on its own; 8 correct guesses now take about 2 milliseconds, 16 about 4. Redoing still computes the query products it does not need; not trimmed further.
+- The job's memory went from 53.5 MiB to 96.9 MiB. The extra 32 MiB is that copy of the matrix, and the rest is the rows each position brings in: about 0.67 MiB per position, with room kept for as many positions as needed (at most 16 needed in this measurement), doubled when short, up to 64. At first room for 64 was always kept, which came to 128.1 MiB, the rows larger than the matrix itself, so it was changed. It is allocated the first time such a pass is read and kept from then on.
 
-**整顆 Qwen4,開與不開猜字**(Mac mini,處理器核心,全部 40 層;2026-12-08 02:53 到 02:56,負載 4.3 到 9.0;`guess_in_engine.py`(未公開的實驗腳本),每個回答兩種做法輪流各跑兩次取快的;提示照 Qwen4 的對話格式、不思考,最多寫 200 個字。這台上沒有 Qwen4 的分詞器,提示的 token 是用 3.6 的分詞器照 Qwen4 的格式排好再交給腳本的;兩者在這些文字上應該排出相同的 token,見 `newer-models.md`「對話的編碼對過官方的程式」)
+**The whole Qwen4, with guessing on and off** (Mac mini, processor core, all 40 layers; 2026-12-08 02:53 to 02:56, load 4.3 to 9.0; `guess_in_engine.py` (an unpublished experiment script), each answer run twice with each method in turn, taking the faster; prompts in Qwen4's chat format, no thinking, at most 200 tokens written. This machine does not have Qwen4's tokenizer, so the prompt tokens were laid out in Qwen4's format with 3.6's tokenizer and then handed to the script; the two should give the same tokens on these texts, see `newer-models.md`, "The chat encoding checked against the official code")
 
-| 回答的種類 | 寫了幾個字 | 一個字一趟,每秒 | 猜,每秒 | 倍數 | 重做還在一條執行緒上時(02:10) |
+| Kind of answer | Tokens written | One token per pass, per second | Guessing, per second | Ratio | When redoing was still on one thread (02:10) |
 |---|---|---|---|---|---|
-| 短問答(4 題) | 527 | 37.6 | 37.9 | 1.01 | 1.01 |
-| 摘要 | 155 | 35.8 | 36.1 | 1.01 | 1.03 |
-| 挑出句子 | 87 | 36.5 | 63.6 | 1.74 | 1.61 |
-| 改程式 | 168 | 36.7 | 49.5 | 1.35 | 1.30 |
-| 改錯字 | 66 | 37.3 | 49.2 | 1.32 | 1.31 |
-| 翻譯 | 104 | 38.0 | 37.6 | 0.99 | 0.99 |
-| 合計 | | | | 1.10 | 1.09 |
+| Short Q&A (4 questions) | 527 | 37.6 | 37.9 | 1.01 | 1.01 |
+| Summary | 155 | 35.8 | 36.1 | 1.01 | 1.03 |
+| Picking out sentences | 87 | 36.5 | 63.6 | 1.74 | 1.61 |
+| Changing a program | 168 | 36.7 | 49.5 | 1.35 | 1.30 |
+| Fixing typos | 66 | 37.3 | 49.2 | 1.32 | 1.31 |
+| Translation | 104 | 38.0 | 37.6 | 0.99 | 0.99 |
+| Total | | | | 1.10 | 1.09 |
 
-- 兩次都是每一個回答寫出的字與不猜相同。
-- 猜的那一邊平均一趟寫 1.23 個字,657 個猜測裡 417 個猜中(前一次是 1.22 個字、618 個裡 406 個;要不要猜是照量到的時間決定的,所以兩次猜的次數不同)。
-- 跟 Qwen2.5 一樣,好處只出現在會照抄提示的回答;一般問答與翻譯持平。九個問題是我自己寫的,而且關掉了思考;開著思考時前面一大段是模型自己的推理,能從上文猜中的更少,沒有量。
-- 每次都是單獨一輪、每個回答各兩次,機器不算安靜;倍數看方向,不要當成精確的數字。兩次之間的差別(1.61 與 1.74)有多少來自重做變快、多少是量測的起伏,分不出來。
+- Both times, every answer's tokens were the same as without guessing.
+- The guessing side wrote 1.23 tokens per pass on average, with 417 of 657 guesses right (the previous time 1.22 tokens, 406 of 618; whether to guess is decided by measured time, so the number of guesses differs between the two).
+- As with Qwen2.5, the benefit shows only in answers that copy the prompt; ordinary Q&A and translation are flat. The nine questions were written by me, and thinking was turned off; with thinking on, the first large part is the model's own reasoning, and less can be guessed from the text; not measured.
+- Each time was a single round, each answer twice, on a machine that was not quiet; read the ratios for direction, not as precise numbers. How much of the difference between the two times (1.61 and 1.74) comes from redoing getting faster and how much from measurement noise cannot be told apart.
 
-**還沒有的**
+**Not there yet**
 
-- **顯示卡的核心**:做法寫好了,也在處理器上模擬驗過,但還沒在真的卡上跑,所以卡上的 Qwen4 照舊不猜。見下一節。
-- **兩台機器接成一條線**:全是處理器單元的線現在會猜了。一條線上每一站收到的是同一組「這一趟問最後幾個位置、下一趟退幾個」,所以處理器核心的每一段本來就各自留著可退的位置(測試:有保留矩陣的模型切成兩段、各放一個引擎,一趟問最後四個位置、下一趟退三個,兩段的狀態都與從沒讀過的相同)。原本擋住的是前台:它看的是「工作能不能隨時退任意幾個」,有保留矩陣的層一律不行。引擎多了一個問法報「一趟能退幾個」(`given_back`:任意幾個、幾個、或零)之後,前台同一天改成取線上每一台的最小值,最小值是零就不猜,否則一趟猜的個數不超過它(前台那一側的測試:同一個模型切在兩個處理器引擎上接成線,猜的全對、第一個就錯、第三個錯,寫出的字都跟逐字寫的相同)。線上有顯示卡的(正式環境的 Qwen4)還要等卡的核心打開。這裡原本寫「後面的單位要退回這一趟開始之前,只能整個退」,那是沒讀協調那一側的程式就寫的,不對。
-- 計分的趟一次讀 2 到 65 個位置時也會先說要退,工作因此一直多帶一份矩陣。放置用的「每層每個工作佔多少」是從匯出的狀態算的,不含這一份;引擎現在會報一個工作為了退回最多多佔多少(`take_back_bytes`,等於退滿 64 個位置時多出來的量,有測試對過),量測那一側還沒有把它加進去。
-- **x86 的處理器上沒有編過、沒有跑過**這一步:測試與上面的數字都在 Mac mini 上。程式沒有用到那台沒有的東西,但沒跑過就是沒跑過。
-- 模型自帶的那一層(MTP)還沒接。
+- **The graphics card's core**: the method is written and checked in simulation on the processor, but has not run on a real card, so Qwen4 on the card still does not guess. See the next section.
+- **Two machines joined into one line**: lines made only of processor units now guess. Every station on a line receives the same "this pass asks for the last few positions, the next pass rolls back so many", so each slice of the processor core already keeps its own positions able to roll back (test: a model with layers that keep a matrix cut into two slices, each in its own engine, a pass asking for the last four positions and the next rolling back three; both slices' state is the same as never having read them). What blocked it was the front: it looked at "can the job roll back any number at any time", which layers that keep a matrix never can. After the engine gained a way to report "how many a pass can roll back" (`given_back`: any number, a given number, or zero), the front was changed the same day to take the minimum over every machine on the line, not guessing when the minimum is zero, and otherwise guessing no more per pass than that (tests on the front side: the same model cut across two processor engines joined into a line, with guesses all right, wrong at the first, wrong at the third, all writing the same tokens as writing one by one). Lines with a graphics card (Qwen4 in production) still wait for the card's core to be turned on. This used to say "later units have to roll back to before this pass began, and can only roll back whole", which was written without reading the coordination side's code, and was wrong.
+- Scoring passes reading 2 to 65 positions at once also say in advance that they may roll back, so the job always carries an extra copy of the matrix. Placement's "how much each job takes per layer" is computed from the exported state and does not include this copy; the engine now reports how much more at most a job takes for rolling back (`take_back_bytes`, equal to the extra when rolling back a full 64 positions, checked by a test), and the measuring side has not added it in yet.
+- **This step has not been compiled or run on the x86 processor**: the tests and the numbers above are all on the Mac mini. The code uses nothing that machine lacks, but not run is not run.
+- The model's own extra layer (MTP) is not connected yet.
 
-## 顯示卡的核心:有保留矩陣的層也能退回幾個位置(2026-12-08;真卡上還沒跑,所以仍然報「不能退」)
+## Graphics card core: layers that keep a matrix can roll back a few positions too (2026-12-08; not yet run on a real card, so it still reports "cannot roll back")
 
-- **為什麼**:上一節讓處理器核心的 Qwen4 能往前猜,卡的核心還不行;正式環境的 Qwen4 有一段在卡上,所以整條線照舊不猜。
-- **做法跟處理器核心不同**。處理器核心是算到第一個可能要退的位置時抄一份狀態,退回時只重做保留矩陣那一步。卡上要這樣做,得同時改卡的核心程式、啟動它的那一層、以及測試用的處理器版本,還要動到錄好重播的趟,而這些在 Mac mini 上驗不到真的卡。所以卡上先用不必動核心程式的做法:
-  - **先抄一份**:讀一趟之前說了「最後 N 個位置之後可能要退」,就在含那幾個位置的那一趟開始之前,把只記現在樣子的東西在卡上抄一份(每個保留矩陣的層的矩陣、份量、粗細、最後幾個位置,加上挑位置的層還沒湊滿一組的累加;卡的核心不算字表那一步,所以沒有第三種),並且留下那一趟讀進來的東西(token,或前一段交過來的那幾列)。
-  - **退回只是還原**:退到其中任何一個位置,就把那一份抄回去。要留下的位置這時還沒有重新算進矩陣,先記成「欠著」。
-  - **欠的併進下一趟**:工作下一次讀的時候,欠的位置接在新位置前面一起算。卡上一趟多幾個位置花不了多少(上面「幾個位置也有自己大小的趟」的表:每多一個位置約 2.5 毫秒,一個位置的一趟是 14.7 毫秒),所以猜錯不必多跑一趟。合起來超過 16 個位置(小趟最大的那一種)時,欠的先自己跑一趟。
-  - **有人要看它的記憶時先結清**:匯出、交接、跟別的工作共用一趟之前,欠的位置會先自己跑一趟。這一趟要讀權重,所以那幾層如果剛好被放掉,會說清楚缺哪幾層,工作本身不變(處理器核心重做時不讀權重,沒有這個限制)。
-  - **長的趟在界線切一刀**:一次讀很多位置、只有最後幾個可能要退時(讀完提示順便問最後幾個位置),那一趟會在可退的位置之前結束,後面幾個另外一趟,免得退回時整段提示都要重讀。
-- **對外的規則照處理器核心**:只能退到說好的那 N 個位置為止;在工作讀下一趟之前可以來回退(退了再往前、全部退掉再反悔);N 最多 64,超過就什麼都不留;沒先說的趟、共用的趟只能整個退或不退。那一份的空間在第一次有趟這樣要求時才配,並且算進工作佔的記憶體。
-- **怎麼驗的**(都在 Mac mini 上,卡的核心程式編成處理器版來跑;逐步算與錄好重播兩種跑法都測):
-  - 處理器核心用的那幾組測試原樣拿來測卡的核心:退回之後,工作記得的每一個陣列、下一趟讀出的結果、讀完下一趟之後記得的東西,都跟從來沒讀過那幾個位置的工作相同。整顆模型、只有前半、只有後半各測;退回後「先看記憶再讀」與「直接讀」(欠的併進下一趟)兩種順序都測;矩陣在可退的位置之間變粗的情形也測。
-  - 另外對著處理器核心逐位元組比:模擬一段猜字(每趟一個確定的位置加三個猜的,猜錯的是真的錯字,連續猜錯十幾次),中途不看記憶,最後記得的東西跟處理器核心讀同一段文字的相同;每一趟確實只跑一次卡上的運算,欠的超過 16 個位置那一次才多一趟。
-  - 挑位置的模型(保留矩陣的層加挑位置的層、只有挑位置的層)同樣測過,包含在一組中間退、跨組退。
-  - 引擎那一層:卡的核心現在不報自己能退,所以測試裡直接告訴引擎「它能退」,再照處理器核心那一組測:猜的全對、第一個就錯、第三個錯、從上文猜,寫出的字都跟一個字一趟相同,寫完後匯出的狀態也逐位元組相同。寫到一半的情形也照處理器核心那一組測:聽的人中途不聽了、別人在中途匯出再匯入到另一個工作、寫完後分岔、別人在中途倒帶(退得回去就退,退不回去就拒絕,兩種之後都接著寫出一樣的字)、中途把工作丟掉、空間只夠幾個位置時寫到滿為止。
-  - 把卡的核心故意改壞 24 處(少還原一種狀態、欠的位置少一個、併進去的位置沒從輸出裡拿掉、長的趟沒切、共用一趟之前沒結清、記憶搬家沒帶上退回的位置等)。22 處第一次就有測試失敗。1 處沒有:抄的時候漏掉矩陣的粗細。原因跟處理器核心那次一樣又多一層:卡上是在那一趟開始之前抄,而測試裡那時矩陣還沒變粗,漏抄也看不出來;改成先讀兩個位置讓矩陣變粗、再讀可退的那一趟之後,這一處也有測試失敗。剩下 1 處改了不影響結果(判斷「手上那一份就是現在的樣子」時多檢查的一個條件,其實由另一個條件保證),留著是因為這樣寫一眼看得出對。
-- **順手改的三處**:
-  - 幾個工作共用的一趟算到一半記憶體不足時,卡的核心會把有保留矩陣的工作歸零並且說出來(矩陣可能有幾層改了、幾層沒改)。但引擎接到之後,照「這一趟太大」的情形處理,讓每個工作各自重跑一趟,於是歸零的工作把下一個字當成第一個字讀,寫出錯的字而沒有人知道。現在引擎看到工作被歸零就不再替它重跑,回報放不下,並且說它現在讀到哪。測試是讓共用的那一趟在最後一步假裝記憶體不足一次:修之前兩個工作各自寫出一個字,修之後兩個都被拒絕。這個錯在這次之前就有,是查下面那一處會不會造成同樣的事才看到的。
-  - 只有挑位置的層、沒有保留矩陣的層的工作,一趟算到一半記憶體不足時,原本當成「這一趟沒讀」;但前面幾層的累加已經加過這幾個位置,重讀會多加一次。現在跟保留矩陣的工作一樣,歸零並且說清楚。這是讀程式看出來的,沒有在真的記憶體不足時重現過。
-  - 工作的記憶長大搬家時,原本只搬讀到的位置為止;現在連「退回了但還能反悔」的那幾個位置一起搬。
+- **Why**: the previous section let the processor core's Qwen4 guess ahead, but the card's core still cannot; production Qwen4 has a slice on the card, so the whole line still does not guess.
+- **The method differs from the processor core's**. The processor core copies the state when it reaches the first position that may roll back, and on rolling back only redoes the matrix-keeping step. To do that on the card would mean changing the card's kernel code, the layer that launches it, and the processor version used in tests, all at once, and also touching the recorded and replayed passes, none of which can be checked against a real card on the Mac mini. So the card first uses a method that does not touch the kernel code:
+  - **Copy first**: once a pass has said "after the last N positions it may roll back", then before the pass containing those positions begins, the things that keep only how they are now are copied on the card (each layer that keeps a matrix: the matrix, its weight, its coarseness and the last few positions; plus the running sums of the position-picking layers for a group not yet full; the card's core does not compute the vocabulary step, so there is no third kind), and what that pass read in is kept (the tokens, or the rows handed over by the previous slice).
+  - **Rolling back is only restoring**: to roll back to any of those positions, the copy is copied back. The positions to be kept have not yet been recomputed into the matrix at that point, and are recorded as "owed".
+  - **What is owed goes into the next pass**: the next time the job reads, the owed positions are computed together, ahead of the new positions. On the card, a few more positions in a pass cost little (the table in "Graphics card: a few positions also get passes of their own size" above: about 2.5 milliseconds per extra position, while a one-position pass is 14.7 milliseconds), so a wrong guess does not need an extra pass. When together they exceed 16 positions (the largest small pass), the owed ones first run a pass of their own.
+  - **Settled first when someone wants to look at its memory**: before exporting, handing over, or sharing a pass with another job, the owed positions first run a pass of their own. This pass has to read weights, so if those layers happen to have been let go, it says clearly which layers are missing, and the job itself does not change (the processor core does not read weights when redoing, so it has no such limit).
+  - **Long passes are cut at the boundary**: when many positions are read at once and only the last few may roll back (asking for the last few positions right after reading a prompt), that pass ends before the positions that may roll back, and those few get another pass, so that rolling back does not mean rereading the whole prompt.
+- **The rules seen from outside follow the processor core**: it can roll back only as far as the agreed N positions; before the job reads its next pass it can roll back and forth (roll back then forward again, roll back all then change its mind); N is at most 64, and over that nothing is kept; passes that did not say so in advance and shared passes can only roll back whole or not at all. The room for the copy is allocated the first time a pass asks for this, and counted in the memory the job takes.
+- **How it was checked** (all on the Mac mini, with the card's kernel code compiled into a processor version; both step-by-step and recorded replay tested):
+  - The sets of tests used for the processor core were used as they are on the card's core: after rolling back, every array the job remembers, what the next pass reads out, and what it remembers after reading the next pass, are the same as for a job that never read those positions. The whole model, only the front half and only the back half were each tested; both orders after rolling back, "look at the memory first, then read" and "read directly" (owed positions going into the next pass), were tested; the case of the matrix becoming coarser between the positions that may roll back was tested too.
+  - Also compared byte by byte with the processor core: simulating a stretch of guessing (each pass one certain position plus three guessed, wrong guesses being really wrong tokens, a dozen or more wrong guesses in a row), without looking at memory along the way, what is remembered at the end is the same as the processor core reading the same text; each pass really runs the card's computation only once, with one extra pass only the time the owed positions exceed 16.
+  - Position-picking models (layers that keep a matrix plus position-picking layers, and only position-picking layers) were tested the same way, including rolling back within a group and across groups.
+  - The engine level: the card's core does not report that it can roll back for now, so the tests tell the engine directly "it can roll back", and then run the processor core's set: guesses all right, wrong at the first, wrong at the third, guessing from the text, all writing the same tokens as one token per pass, and the state exported after writing is byte for byte the same too. The halfway cases were also tested with the processor core's set: the listener no longer listening midway, someone exporting midway and importing into another job, forking after writing, someone rewinding midway (rolling back if it can, refusing if it cannot, and in both cases going on to write the same tokens), dropping the job midway, and writing until full when there is room only for a few positions.
+  - The card's core was deliberately broken in 24 places (not restoring one kind of state, one owed position missing, positions folded in not removed from the output, long passes not cut, not settling before sharing a pass, not carrying the rolled-back positions when memory moves, etc.). 22 had a failing test the first time. 1 did not: missing the matrix's coarseness when copying. The cause is the same as with the processor core, with one more layer: on the card the copy is made before the pass begins, and in the test the matrix had not yet become coarser at that point, so missing it could not be seen; after changing the test to first read two positions so the matrix becomes coarser and then read the pass that may roll back, this one also had a failing test. The remaining 1 does not affect the result when changed (an extra condition checked when judging "the copy at hand is how it is now", which is in fact guaranteed by another condition); it is kept because written this way it can be seen to be right at a glance.
+- **Three things changed along the way**:
+  - When a pass shared by several jobs ran out of memory halfway, the card's core reset the jobs that have layers keeping a matrix to zero and said so (some layers' matrices may have changed and others not). But the engine, on receiving this, handled it like "this pass is too big" and had each job rerun a pass on its own, so the reset job read the next token as its first token, writing wrong tokens without anyone knowing. Now when the engine sees a job reset it does not rerun it, reports that it does not fit, and says how far it has read now. The test makes the shared pass pretend once, at the last step, that memory ran out: before the fix the two jobs each wrote a token, after it both are refused. This error was there before this work, and was seen while checking whether the next item could cause the same thing.
+  - For a job with only position-picking layers and no layers that keep a matrix, running out of memory halfway through a pass used to be treated as "this pass was not read"; but the running sums of the earlier layers had already added these positions, and rereading would add them again. Now, as with jobs that keep a matrix, it is reset to zero and said clearly. This was seen by reading the code, and has not been reproduced with real memory running out.
+  - When a job's memory grows and moves, it used to move only up to the positions read; now it also moves the positions "rolled back but still able to be taken back".
 
-**還沒有的**
+**Not there yet**
 
-- **真的卡上沒跑過**,所以卡的核心仍然報「一趟能退 0 個」,引擎與前台都不會對它這樣要求。要先在 PC 的卡上跑這些測試、量過,才打開;到時報的個數也要另外定(一趟最多 16 個位置的小趟,報 64 沒有意義)。
-- **猜錯在卡上比在處理器上貴**,這是從上面那張表推的,不是量的:處理器核心全部猜錯只多花一趟的 2%;卡上因為那一份是在確定的那個位置之前抄的,全部猜錯也要重讀那一個位置,下一趟多一個位置。趟的大小是 2、4、8、16 一級一級的,多的這個位置有時不花時間(3 個變 4 個),有時讓下一趟跳一級(4 個變 5 個,21.9 變 31.6 毫秒)。連續猜錯時欠的位置會一直累積到 16 個才結清。如果量出來這筆划不來,下一步是在卡的核心程式裡算到界線時才抄(三家模型原本建議的做法),那樣全部猜錯就不必重讀。
-- 前台估猜字成本的表(`Costs`)照一趟的長度記時間;卡上的趟會填到一級一級的大小,現在又可能併進欠的位置,同一個長度的時間會更散。打開之前要一起處理。
-- 模型自帶的那一層(MTP)還沒接。
+- **Not run on a real card**, so the card's core still reports "a pass can roll back 0", and neither the engine nor the front will ask this of it. These tests have to be run and measured on the PC's card first before turning it on; the number it reports also has to be decided then (with small passes of at most 16 positions, reporting 64 makes no sense).
+- **A wrong guess costs more on the card than on the processor**; this is inferred from the table above, not measured: on the processor core, all guesses wrong costs only 2% of a pass more; on the card, because the copy is made before the certain position, all guesses wrong still means rereading that one position, one more position in the next pass. Pass sizes go up in steps of 2, 4, 8, 16, so the extra position sometimes costs nothing (3 becomes 4) and sometimes pushes the next pass up a step (4 becomes 5, 21.9 becomes 31.6 milliseconds). With wrong guesses in a row, owed positions keep piling up until 16 before being settled. If this measures as not paying off, the next step is to copy only when reaching the boundary inside the card's kernel code (what the three makers' models originally suggested), so that all guesses wrong needs no rereading.
+- The front's table for estimating the cost of guessing (`Costs`) records time by pass length; passes on the card are padded to stepped sizes and may now also take in owed positions, so the times for the same length will be more scattered. To be handled together before turning it on.
+- The model's own extra layer (MTP) is not connected yet.
 
-## 移位量只推一次,兩個核心都從那裡讀(2026-12-02)
+## Shift amounts derived only once, and both cores read them from there (2026-12-02)
 
-`engines/whole/shifts.py` 從模型檔的刻度把每一個移位量推一次(每層七個乘積各自加在列刻度上的量、兩次正規化的兩個移位、回頭看的分數與混合、曲線、殘差,以及模型層級的字表、最後的正規化、分數)。兩個核心都改成讀它:顯示卡核心不再有自己的刻度表與那兩個常數,回頭看的移位量從三處變成一處;處理器核心的載入程式當時只剩專家混合自己的那幾個還在原地算(2026-12-04 也搬進去了,見「顯示卡:專家混合」)。數字不變(顯示卡上整套卡測試、處理器上整數引擎那一層都過),速度沒有理由變、也沒有量。測試除了「核心原樣交下去」之外,另用沒有任何模型有的人造刻度對照規格的說法:真模型裡常有兩個刻度剛好相等(例如混合的移位量幾乎每一層都是 16),拿錯刻度不會顯現。
+`engines/whole/shifts.py` derives every shift amount once from the model file's scales (for each layer, the amount each of the seven products adds to the row scale, the two shifts of the two normalizations, looking back's scores and mixing, curves, residuals, and at model level the vocabulary, the final normalization and the scores). Both cores now read it: the graphics card core no longer has its own scale table and those two constants, and looking back's shift amounts went from three places to one; the processor core's loading code at the time had only the mixture of experts' own few still computed in place (moved in too on 2026-12-04, see "Graphics card: mixture of experts"). Numbers unchanged (the whole card test suite on the graphics card and the whole-number engine level on the processor pass), and there is no reason for speed to change; not measured. Besides "the core hands it down as it is", the tests also use artificial scales that no model has to check against what the spec says: in real models two scales are often exactly equal (for example the mixing shift is 16 in almost every layer), so taking the wrong scale would not show.
 
-## 幾個工作共用一趟:帶頭的等多久(2026-12-13)
+## Several jobs sharing a pass: how long the leader waits (2026-12-13)
 
-同時在寫的幾個工作共用一趟時,誰在同一趟裡是引擎這一側決定的(`engines/gathering.py`):每個工作的讀者拿走一個字就回來要下一個,第一個來要的帶頭,等上一趟的工作都再來要,然後把到齊的一起算。問題是「等」要等多久。原本整數引擎最多等 50 毫秒;MLX 引擎自己另寫了一份同樣的邏輯,最多等 2 毫秒。前台沒有加 `--seats` 時本來就共用一趟,所以兩種引擎的正式環境都走這一段。這個 50 毫秒與座位預算的「每字 50 毫秒」無關,但兩個加在一起時,一個字可以從 50 毫秒變成 100 毫秒。
+When several jobs being written at the same time share a pass, who is in the same pass is decided on the engine side (`engines/gathering.py`): each job's reader takes a token and comes back for the next one, the first to come asking leads, waits for the jobs of the previous pass to all come asking again, and then computes those that have arrived together. The question is how long "wait" should be. The whole-number engine used to wait at most 50 milliseconds; the MLX engine had its own separate copy of the same logic, waiting at most 2 milliseconds. When the front does not add `--seats`, passes are shared anyway, so both engines' production setups go through this part. This 50 milliseconds has nothing to do with the seat budget's "50 milliseconds per token", but when the two add up, one token can go from 50 milliseconds to 100.
 
-**怎麼量的**(`experiments/shared_pass_waits.py`;這台 Mac mini,處理器核心,執行緒 6 與 8;2026-12-13 14:17 到 14:43,機器上另有兩個各佔一顆核心的行程,負載 2 到 5,「加負載」是旁邊再開 8 個空轉的行程,負載 9 到 19):幾個工作同時寫,每個工作都經過本機位址上的一個裝置,像前台那樣拿字,裝置每送出一個字就回去要下一個。每一趟記下服務了幾個工作、帶頭的等了多久、是不是等到放棄;每個工作記下從拿到字到再來要的間隔。另外讓其中一個工作的讀者每個字多拖一段時間,像連線送不出去的時候。各種等法寫出來的字都相同。
+**How it was measured** (`experiments/shared_pass_waits.py`; this Mac mini, processor core, 6 and 8 threads; 2026-12-13 14:17 to 14:43, the machine also having two processes each taking one core, load 2 to 5; "with load" means opening another 8 idle-spinning processes alongside, load 9 to 19): several jobs write at the same time, each going through a device on a local address, taking tokens the way the front does, and the device goes back for the next one each time it sends out a token. For each pass, it records how many jobs were served, how long the leader waited, and whether it gave up waiting; for each job, the interval from getting a token to asking again. In addition, one job's reader is made to take extra time on every token, as when a connection cannot send. Every way of waiting wrote the same tokens.
 
-**讀者都正常時,怎麼等都一樣。** 上一趟的工作會在一兩毫秒內全部回來,等待不會用完。再來要的間隔跟工作數成正比(各個執行緒輪流醒來),跟一趟算多久無關:
+**When all readers are normal, every way of waiting is the same.** The previous pass's jobs all come back within a millisecond or two, and the wait is never used up. The interval before asking again is proportional to the number of jobs (each thread waking in turn), and has nothing to do with how long a pass takes:
 
-| 幾個工作 | 間隔的中位數 | 最大 | 加負載:中位數 | 加負載:最大 |
+| Jobs | Median interval | Maximum | With load: median | With load: maximum |
 |---|---|---|---|---|
-| 4(1.5B,一趟 9 毫秒) | 0.23 毫秒 | 0.4 | 0.3 | 0.6 到 1.6 |
-| 4(Qwen4,一趟 48 毫秒) | 0.21 毫秒 | 0.4 | 0.4 | 0.8 到 4 |
-| 8 | 0.40 毫秒 | 0.75 | 沒量 | 沒量 |
-| 16 | 0.73 毫秒 | 1.3 | 1.5 | 2.5 到 10 |
-| 32 | 1.42 毫秒 | 2.9 | 3.2 | 8 到 13 |
+| 4 (1.5B, a pass 9 milliseconds) | 0.23 milliseconds | 0.4 | 0.3 | 0.6 to 1.6 |
+| 4 (Qwen4, a pass 48 milliseconds) | 0.21 milliseconds | 0.4 | 0.4 | 0.8 to 4 |
+| 8 | 0.40 milliseconds | 0.75 | Not measured | Not measured |
+| 16 | 0.73 milliseconds | 1.3 | 1.5 | 2.5 to 10 |
+| 32 | 1.42 milliseconds | 2.9 | 3.2 | 8 to 13 |
 
-**有一個讀者慢時,等 50 毫秒會把所有工作拖到它的速度。** 4 個工作、其中一個的讀者慢;另外三個合計每秒寫幾個字(沒有人慢時是 310 上下,Qwen4 是 60 上下):
+**When one reader is slow, waiting 50 milliseconds drags every job down to its speed.** 4 jobs, one of which has a slow reader; the total tokens per second written by the other three (around 310 with nobody slow, around 60 for Qwen4):
 
-| 模型 | 讀者慢多少 | 最多等 50 毫秒 | 最多等 2 毫秒 | 最多等「上一趟的時間 × 缺席的 ÷ 到齊的」 |
+| Model | How much slower the reader is | Wait at most 50 milliseconds | Wait at most 2 milliseconds | Wait at most "previous pass's time × absent ÷ arrived" |
 |---|---|---|---|---|
-| 1.5B | 6 毫秒 | 196 | 278 到 280 | 265 到 268 |
-| 1.5B | 18 毫秒 | 108 到 115 | 298 到 308 | 283 到 287 |
-| 1.5B | 34 毫秒 | 63 到 69 | 307 到 328 | 305 到 314 |
-| 1.5B | 90 毫秒 | 142 到 153 | 354 到 379 | 356 到 369 |
-| Qwen4 | 5 毫秒 | 51 | 59 到 60 | 沒量 |
-| Qwen4 | 17.5 毫秒 | 45 到 46 | 62 到 63 | 47 到 48 |
-| Qwen4 | 45 毫秒 | 33.5 | 67 到 69 | 54 到 55 |
-| Qwen4 | 80 毫秒 | 41 | 68 到 72 | 61 到 63 |
+| 1.5B | 6 milliseconds | 196 | 278 to 280 | 265 to 268 |
+| 1.5B | 18 milliseconds | 108 to 115 | 298 to 308 | 283 to 287 |
+| 1.5B | 34 milliseconds | 63 to 69 | 307 to 328 | 305 to 314 |
+| 1.5B | 90 milliseconds | 142 to 153 | 354 to 379 | 356 to 369 |
+| Qwen4 | 5 milliseconds | 51 | 59 to 60 | Not measured |
+| Qwen4 | 17.5 milliseconds | 45 to 46 | 62 to 63 | 47 to 48 |
+| Qwen4 | 45 milliseconds | 33.5 | 67 to 69 | 54 to 55 |
+| Qwen4 | 80 milliseconds | 41 | 68 to 72 | 61 to 63 |
 
-- **誰付代價。** 等,是每個工作都跟著慢的那個;不等,是慢的那個錯過這一趟、要等正在算的這一趟結束才輪到它(它變成每兩趟拿一個字)。只算其他工作還在寫的那段時間(慢的工作最後獨自寫的那一段不算),每個工作每秒幾個字:
+- **Who pays.** Waiting means every job is slowed along with the slow one; not waiting means the slow one misses this pass and has to wait until the pass being computed ends before its turn (it ends up getting one token every two passes). Counting only the time while the other jobs are still writing (not the stretch where the slow job writes alone at the end), tokens per second per job:
 
-| 模型(一趟) | 讀者慢多少 | 等 50 毫秒:準時的每個、慢的那個、四個合計 | 等 2 毫秒:準時的每個、慢的那個、四個合計 |
+| Model (one pass) | How much slower the reader is | Wait 50 milliseconds: each on-time job, the slow one, all four together | Wait 2 milliseconds: each on-time job, the slow one, all four together |
 |---|---|---|---|
-| 1.5B(9 毫秒) | 6 毫秒 | 65、64、261 | 93、47、326 |
-| 1.5B | 18 毫秒 | 37、36、147 | 101、33、336 |
-| 1.5B | 34 毫秒 | 22、22、88 | 106、24、341 |
-| 1.5B | 90 毫秒 | 49、10、158 | 122、10、377 |
-| Qwen4(48 毫秒) | 5 毫秒 | 17.1、16.8、68 | 19.8、9.9、69 |
-| Qwen4 | 18 毫秒 | 15.2、14.9、60 | 20.9、10.4、73 |
-| Qwen4 | 45 毫秒 | 11.2、10.9、44 | 22.5、8.0、76 |
-| Qwen4 | 80 毫秒 | 13.8、6.9、48 | 23.4、7.5、78 |
+| 1.5B (9 milliseconds) | 6 milliseconds | 65, 64, 261 | 93, 47, 326 |
+| 1.5B | 18 milliseconds | 37, 36, 147 | 101, 33, 336 |
+| 1.5B | 34 milliseconds | 22, 22, 88 | 106, 24, 341 |
+| 1.5B | 90 milliseconds | 49, 10, 158 | 122, 10, 377 |
+| Qwen4 (48 milliseconds) | 5 milliseconds | 17.1, 16.8, 68 | 19.8, 9.9, 69 |
+| Qwen4 | 18 milliseconds | 15.2, 14.9, 60 | 20.9, 10.4, 73 |
+| Qwen4 | 45 milliseconds | 11.2, 10.9, 44 | 22.5, 8.0, 76 |
+| Qwen4 | 80 milliseconds | 13.8, 6.9, 48 | 23.4, 7.5, 78 |
 
-  所以不等不是對誰都好:讀者慢得比一趟短的時候,慢的那個工作自己會少三到四成(最多少到一半,因為它每兩趟才拿一個字),準時的多一成半到一倍以上。合計在讀者只慢一趟的十分之一時(Qwen4 慢 5 毫秒)兩種一樣,其他情況不等的多兩成到三倍。選不等,是因為一個工作的讀者慢不該由別的工作付;而且慢的那個最多慢到一半,等的話所有工作沒有下限地跟著慢。
-- **等待不該跟著一趟的時間調。** 第三欄就是那個做法,每一列都不比固定 2 毫秒好:等到放棄的那段時間是白等的,等得越久白等越多。12-12 留下的問題(50 毫秒要不要跟著一趟的時間)答案是不要。
+  So not waiting is not good for everyone: when the reader is slower by less than a pass, the slow job itself loses 30% to 40% (at most down to half, because it gets a token only every two passes), while the on-time ones gain 50% to more than double. The total is the same either way when the reader is slower by only a tenth of a pass (Qwen4 slower by 5 milliseconds), and in the other cases not waiting gives 20% more to three times. Not waiting is chosen because one job's slow reader should not be paid for by other jobs; and the slow one is at most halved, while waiting slows every job with no floor.
+- **The wait should not scale with a pass's time.** The third column is that method, and no row is better than a fixed 2 milliseconds: the time waited until giving up is wasted, and the longer it waits the more is wasted. The question left on 12-12 (should the 50 milliseconds follow a pass's time) has the answer no.
 
-**但是固定等 2 毫秒,工作一多就把一趟拆散。** 工作數多的時候,最後一個回來的本來就比 2 毫秒晚(上面第一張表)。沒有人慢、加負載時合計每秒幾個字:
+**But a fixed 2-millisecond wait breaks a pass apart once there are many jobs.** With many jobs, the last one back is already later than 2 milliseconds (the first table above). Total tokens per second with nobody slow, with load:
 
-| 幾個工作 | 最多等 50 毫秒 | 最多等 2 毫秒 | 最多等 0.5 毫秒 | 安靜 2 毫秒就開始(改成這個) |
+| Jobs | Wait at most 50 milliseconds | Wait at most 2 milliseconds | Wait at most 0.5 milliseconds | Start after 2 quiet milliseconds (changed to this) |
 |---|---|---|---|---|
-| 16 | 812 到 851 | 773 到 779(64 趟裡 24 到 28 趟等到放棄) | 沒量(不加負載時就從 1,000 掉到 880) | 824 到 851 |
-| 32 | 852 到 872 | 796 到 798(55 到 59 趟) | 沒量 | 846 到 863(沒有一趟等到放棄) |
+| 16 | 812 to 851 | 773 to 779 (24 to 28 of 64 passes gave up waiting) | Not measured (without load it already drops from 1,000 to 880) | 824 to 851 |
+| 32 | 852 to 872 | 796 to 798 (55 to 59 passes) | Not measured | 846 to 863 (no pass gave up waiting) |
 
-(16 個工作那一列量的時候負載升到 16;稍早負載 10 上下的一輪,固定 2 毫秒只有 1 到 7 趟等到放棄,每秒 871 到 898 個字,與等 50 毫秒的 892 到 896 相同。也就是固定 2 毫秒在 16 個工作時剛好在邊緣。)
+(When the 16-job row was measured the load rose to 16; in a round a little earlier at a load around 10, a fixed 2 milliseconds had only 1 to 7 passes give up waiting, 871 to 898 tokens per second, the same as waiting 50 milliseconds at 892 to 896. That is, a fixed 2 milliseconds at 16 jobs is right at the edge.)
 
-**改成的做法:只要還有工作陸續來要就繼續等,沒有任何工作來要超過 2 毫秒才開始。** 正常的工作是一個接一個回來的,彼此隔不到一毫秒;慢的讀者是隔了很久才來。所以看的是「距離上一個來要的工作多久」,不是「總共等了多久」。這樣不會隨工作數失效,而一個慢的讀者最多讓大家多等 2 到 3 毫秒。同一組量測(合計每秒幾個字):
+**The method changed to: keep waiting as long as jobs keep coming to ask, and start only once no job has come to ask for more than 2 milliseconds.** Normal jobs come back one after another, less than a millisecond apart; a slow reader comes after a long gap. So what is looked at is "how long since the last job came to ask", not "how long it has waited in total". This does not break down as the number of jobs grows, and a slow reader makes everyone wait at most 2 to 3 milliseconds more. The same set of measurements (total tokens per second):
 
-| 情況 | 最多等 50 毫秒 | 安靜 2 毫秒就開始 |
+| Case | Wait at most 50 milliseconds | Start after 2 quiet milliseconds |
 |---|---|---|
-| 4 個工作,一個讀者慢 18 毫秒,加負載 | 151 到 160 | 316 到 338 |
-| 16 個工作,一個讀者慢 18 毫秒 | 494 到 513 | 894 到 918 |
-| 32 個工作,一個讀者慢 18 毫秒 | 657 到 664 | 934 到 942 |
-| 32 個工作,一個讀者慢 18 毫秒,加負載 | 639 到 649 | 843 到 865 |
-| 32 個工作,沒有人慢,加負載 | 852 到 872 | 846 到 863 |
+| 4 jobs, one reader 18 milliseconds slower, with load | 151 to 160 | 316 to 338 |
+| 16 jobs, one reader 18 milliseconds slower | 494 to 513 | 894 to 918 |
+| 32 jobs, one reader 18 milliseconds slower | 657 to 664 | 934 to 942 |
+| 32 jobs, one reader 18 milliseconds slower, with load | 639 to 649 | 843 to 865 |
+| 32 jobs, nobody slow, with load | 852 to 872 | 846 to 863 |
 
-安靜的間隔試過 2、1、0.5 毫秒:1 與 0.5 在有讀者慢時多幾個百分點,16 個工作加負載時少幾個百分點(0.5 毫秒是 726 到 787),取 2。改完後用引擎實際的程式再量一輪(不是量測腳本裡各種等法的副本):32 個工作加負載 903 到 918(同一輪最多等 50 毫秒是 923),一個讀者慢時 837(670);Qwen4 的 4 個工作沒有人慢 72.6(73.4),一個讀者慢 45 毫秒時另外三個合計 59 到 61(33)。
+Quiet intervals of 2, 1 and 0.5 milliseconds were tried: 1 and 0.5 give a few percent more when a reader is slow and a few percent less at 16 jobs with load (0.5 milliseconds gives 726 to 787), so 2 was taken. After the change, another round was measured with the engine's actual code (not the copies of the waiting methods in the measuring script): 32 jobs with load 903 to 918 (waiting at most 50 milliseconds in the same round gave 923), with one slow reader 837 (670); Qwen4 with 4 jobs and nobody slow 72.6 (73.4), and with one reader 45 milliseconds slower the other three together 59 to 61 (33).
 
-**新開的工作不用算進「要等的」。** 每一輪都是所有工作同時開始(對這件事最不利的情況),結果都是頭兩趟一趟 1 個、一趟其餘的,之後全部一起:新工作最多錯過一趟。
+**Newly started jobs need not count among those "to wait for".** Every round had all jobs start at the same time (the worst case for this), and the result was always the first two passes being 1 job and then the rest, and all together after that: a new job misses at most one pass.
 
-**MLX 引擎改用同一份。** `engines/mlx.py` 原本自己記誰來要過、誰在寫、上一趟有誰;現在交給 `Gathering`。一趟在哪裡執行由引擎告訴它:整數引擎是帶頭的工作在自己的執行緒做,MLX 引擎是整趟(連等待)交給 chunk 的 lane 做,跟原本一樣。第一版是帶頭的工作等完才把計算交給 lane,量到每趟多兩次執行緒交接,這個小模型上慢 2% 到 3%,所以改回整趟在 lane 裡做。量到的(0.5B 的 4 位元 MLX 檔,經本機位址上的裝置,每個工作 64 個字,合計每秒幾個字;改之前與改之後輪流各跑三次,負載 2 到 3):
+**The MLX engine now uses the same copy.** `engines/mlx.py` used to keep track itself of who had come to ask, who was writing and who was in the previous pass; now it hands this to `Gathering`. Where a pass runs is told to it by the engine: in the whole-number engine the leading job does it on its own thread, and in the MLX engine the whole pass (waiting included) is handed to the chunk's lane, as before. The first version had the leading job finish waiting before handing the computation to the lane, which measured two extra thread handoffs per pass, 2% to 3% slower on this small model, so it was changed back to doing the whole pass in the lane. Measured (0.5B 4-bit MLX file, through a device on a local address, each job 64 tokens, total tokens per second; before and after run in turn three times each, load 2 to 3):
 
-| 情況 | 改之前(最多等 2 毫秒) | 改之後 |
+| Case | Before (wait at most 2 milliseconds) | After |
 |---|---|---|
-| 8 個工作 | 1,240 到 1,247 | 1,237 到 1,269 |
-| 16 個工作 | 1,514 到 1,665 | 1,612 到 1,658 |
-| 8 個工作,一個讀者慢 18 毫秒 | 756 到 864 | 757 到 856 |
-| 16 個工作,一個讀者慢 18 毫秒 | 1,188 到 1,222 | 1,129 到 1,203 |
+| 8 jobs | 1,240 to 1,247 | 1,237 to 1,269 |
+| 16 jobs | 1,514 to 1,665 | 1,612 to 1,658 |
+| 8 jobs, one reader 18 milliseconds slower | 756 to 864 | 757 to 856 |
+| 16 jobs, one reader 18 milliseconds slower | 1,188 to 1,222 | 1,129 to 1,203 |
 
-也就是在這台機器、16 個工作以內,MLX 引擎改之前與改之後沒有差別(最後一列少 1% 到 2%,是新等法在有讀者慢時多等的那一點)。它原本固定等 2 毫秒,照整數引擎的量測在 32 個工作、機器忙時會把一趟拆散;MLX 引擎沒有量到那個情況(這幾輪 16 個工作每一趟都到齊),這一點是推的。
+That is, on this machine with up to 16 jobs, the MLX engine shows no difference before and after the change (the last row is 1% to 2% lower, the small extra wait of the new method when a reader is slow). It used to wait a fixed 2 milliseconds, which, by the whole-number engine's measurements, breaks a pass apart at 32 jobs on a busy machine; the MLX engine was not measured in that case (in these rounds with 16 jobs every pass was complete), so this point is inferred.
 
-**測試。** `tests/test_gathering.py`(新的,這個模組原本沒有自己的測試):單獨一個工作馬上算、上一趟的工作會被等、已經停寫的不等、讀者慢的錯過這一趟而且在它回來之前不再等它、一個接一個隔很久回來的工作仍然全部到齊(換回「總共等多久」這條會失敗)、工作各自的錯誤與整趟的失敗、一趟在引擎指定的地方執行、不同 chunk 互不相等。會等到時間用完的幾條用 1 秒的等待,旁邊開 24 個空轉行程(負載 37)連跑 20 次都過。MLX 的 `tests/test_mlx_batch.py` 與 `tests/test_mlx_slots.py` 在改之前與改之後各跑一次,都是 24 條通過(合併閘門不跑這兩個檔,要在有 MLX 的機器上自己跑)。
+**Tests.** `tests/test_gathering.py` (new; this module had no tests of its own): a single job computes at once, the previous pass's jobs are waited for, jobs that have stopped writing are not waited for, a slow reader misses this pass and is not waited for again until it comes back, jobs coming back one after another at long intervals still all arrive (switching back to "how long in total" fails it), each job's own errors and the whole pass failing, a pass running where the engine says, and different chunks not waiting for each other. The cases that wait until time runs out use a 1-second wait, and with 24 idle-spinning processes alongside (load 37) they passed 20 runs in a row. MLX's `tests/test_mlx_batch.py` and `tests/test_mlx_slots.py` were run once before and once after the change, 24 passing each time (the merge gate does not run these two files; they have to be run by hand on a machine with MLX).
 
-**沒有量的。** Windows:那邊計時器的刻度預設是 15.6 毫秒,「安靜 2 毫秒」的等待用完時實際可能是十幾毫秒(只在有讀者慢時才會用完,仍比 50 毫秒短),再來要的間隔在 Windows 上多大也沒有數字。卡的核心:量的都是處理器核心;間隔是 Python 這一側的事,應該與核心無關,但沒有在卡上量。經過真的區域網路:裝置送出一個字不等對方回覆,間隔應該與本機位址相同,沒有量。
+**Not measured.** Windows: there the timer's tick defaults to 15.6 milliseconds, so when the "2 quiet milliseconds" wait runs out it may actually be a dozen or so milliseconds (it only runs out when a reader is slow, and is still shorter than 50 milliseconds), and there are no numbers for how large the interval before asking again is on Windows. The card's core: everything measured is the processor core; the interval is a matter for the Python side and should not depend on the core, but it was not measured on the card. Over a real local network: a device sends a token without waiting for a reply, so the interval should be the same as on a local address; not measured.
 
-## 還不知道的
+## Still unknown
 
-- 手機的處理器已經量了(`docs/measuring_on_a_phone.md` 第三節:C 核心原樣編過去,雜湊相同,0.5B 冷的時候約每秒 52 個字、發燙後約 37 個);手機的顯示晶片還沒有任何數字。
-- MacBook 上 1.5B、以及機器安靜時的乘積做法排名(只量了 0.5B、負載 4–5);各台「幾個位置起換做法」的門檻。
-- mini 的數字是在負載 2 到 4 時量的;之後 mini 開始跑別的訓練,沒有再量。
-- 顯示卡併批只在一張卡、一個模型(1.5B)、每個工作寫 64 個字的情況下量過;工作陸續來去(不是同時來同時走)時位子怎麼用、0.5B 與 14B、別的卡,都沒量。
-- 顯示卡的驅動程式借系統記憶體這件事,只在這台 Windows 上看過;Linux 上是直接報錯還是也會借,沒試。
-- 抽字的成本在長上文、工作陸續來去、處理器核心整趟、14B 上都沒量(見「抽字」一節的範圍)。
-- 共用一趟時帶頭的等多久:Windows、卡的核心、真的區域網路上都沒量(見「幾個工作共用一趟:帶頭的等多久」)。
+- The phone's processor has been measured (`docs/measuring_on_a_phone.md` section three: the C core compiled over as it is, same hashes, 0.5B about 52 tokens per second when cold and about 37 when hot); there are no numbers at all for the phone's graphics chip yet.
+- 1.5B on the MacBook, and the ranking of product methods when the machine is quiet (only 0.5B was measured, at load 4–5); each machine's threshold for "from how many positions to switch methods".
+- The mini's numbers were measured at load 2 to 4; after that the mini started running other training and was not measured again.
+- Graphics card batching was measured only on one card, one model (1.5B), with each job writing 64 tokens; how seats are used when jobs come and go over time (not all arriving and leaving together), 0.5B and 14B, and other cards, were not measured.
+- The graphics card driver borrowing system memory has been seen only on this Windows machine; whether Linux reports an error directly or also borrows was not tried.
+- The cost of sampling with long text, with jobs coming and going over time, for a whole pass on the processor core, and on 14B was not measured (see the scope of the "Sampling" section).
+- How long the leader waits when sharing a pass: not measured on Windows, on the card's core, or over a real local network (see "Several jobs sharing a pass: how long the leader waits").
 
-## 出處
+## Sources
 
-量測用的腳本與查到的原始筆記只在這次工作的暫存區,沒有進倉庫;下面是文獻的主要來源。
+The scripts used for measuring and the original notes looked up are only in this work's scratch area and did not go into the repository; below are the main sources in the literature.
 
-- 核心之間在「和之後」分歧:arXiv 2608.13756、2609.00363、2609.16085。
+- Cores diverging "after the sum": arXiv 2608.13756, 2609.00363, 2609.16085.

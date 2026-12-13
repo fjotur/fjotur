@@ -1,3 +1,5 @@
+[中文](coding-tools.zh-TW.md)
+
 # Using the pool from a coding tool
 
 A coding agent such as Claude Code can use the model your pool serves as its own model: every step it plans, every edit

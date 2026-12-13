@@ -1,0 +1,20 @@
+[English](CONTRIBUTING.md)
+
+# 參與貢獻
+
+歡迎在這個專案的授權，也就是 Apache License 2.0（見 `LICENSE`）下貢獻。你的貢獻依照該授權第 5 條的規定，以它授權；不需要另外簽任何貢獻者協議。
+
+## 簽署（DCO）
+
+每個 commit 都要帶一行 `Signed-off-by`，用來聲明 Developer Certificate of Origin 1.1（全文在 `DCO`，和 <https://developercertificate.org/> 上的一字不差）：這個修改是你寫的，或你有權依這份授權提交它。
+
+    git commit -s
+
+會用你的 `user.name` 與 `user.email` 加上這一行。依照該聲明的第（d）點，簽署會永久留在專案的歷史裡；用 GitHub 的 no-reply 地址也可以。
+
+## 送出修改之前
+
+- 跑和你改的地方有關的測試（`uv run pytest tests/<file>.py`）。
+- 不是你自己寫的程式碼，只能在和 Apache 2.0 相容的授權下放進來，保留它的授權聲明，並在 pull request 裡註明。
+- 程式碼、測試和 commit 訊息裡，不要有憑證、個人資料，或你自己機器上的路徑。
+- `docs/` 裡的文件有兩種語言：英文在 `name.md`，繁體中文在 `name.zh-TW.md`，章節相同、順序也相同。改了其中一份，就在同一個 commit 裡改另一份。新文件兩種語言都要有。

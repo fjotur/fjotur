@@ -1,100 +1,102 @@
-# 在家裡的區網裡不用 Tailscale
+[中文](home-network.zh-TW.md)
 
-最後更新:2026-12-10。狀態:電腦這邊的程式做好了(Windows 當成員、Mac 當主控實測過);Mac 當成員在 Fjotur.app 裡面跑，端對端驗過(12-10),見「Mac 當成員：在 Fjotur.app 裡面跑」。
+# No Tailscale on a home network
 
-已定(2026-12-03):上線時,家裡同一個區網裡的機器要能自己找到彼此、組成池子,不必先裝 Tailscale。在外面連回家(經我們的中繼,用 iroh)不在這份;原本放在上線之後,【已定,2026-12-09】改成第一版就做(見 launch.md 的 G)。Tailscale 留著,給已經在用的人選。
+Last updated: 2026-12-10. Status: the code on the computer side is done (tested with Windows as a member and a Mac as the driver); a Mac as a member runs inside Fjotur.app, verified end to end (12-10); see "Mac as a member: running inside Fjotur.app".
 
-## 現在怎麼連
+Decided (2026-12-03): at launch, machines on the same home network must be able to find each other and form a pool on their own, without installing Tailscale first. Connecting back home from outside (through our relay, with iroh) is not in this document; it was first planned for after launch, and 【decided, 2026-12-09】 it is now done in the first version (see G in launch.md). Tailscale stays, as a choice for people who already use it.
 
-- 會合點(`meet.py`)跑在主控那台,只聽 127.0.0.1;`reach.Tailscale` 用 `tailscale serve --tcp` 把那個埠開到 tailnet 上,所以程式自己不聽外面的網路介面。
-- 其他機器的單位主動連到會合點(`--join 位址:埠`),用每台自己的憑證做 TLS-PSK(`members.py`)。位址在 `pool create` 時寫進主控的設定,`invite` 把它放進邀請碼,加入的機器存起來,之後都用這個位址。
-- `reach.Reach` 本來就是介面,寫的時候就預留了「家裡的區網」當第二種做法。
+## How it connects now
 
-## 要改的三件事
+- The meeting point (`meet.py`) runs on the driver and listens only on 127.0.0.1; `reach.Tailscale` uses `tailscale serve --tcp` to open that port onto the tailnet, so the program itself does not listen on outside network interfaces.
+- The units of the other machines connect out to the meeting point on their own (`--join address:port`), with TLS-PSK using each machine's own credentials (`members.py`). The address is written into the driver's settings at `pool create`, `invite` puts it into the invite code, and the joining machine stores it and uses this address from then on.
+- `reach.Reach` was an interface from the start, and when it was written it left room for "the home network" as a second way.
 
-1. **會合點聽區網。** 家裡的區網沒有 `tailscale serve` 可以轉,會合點自己要聽區網。聽「所有介面」,不綁某個位址(路由器換了位址,綁住的那個就失效了);握手之前就拒絕不是本地網段來的連線(私有位址、鏈路本地位址)。之後照舊是 TLS-PSK,猜不到憑證的連線過不了握手。
-2. **找到會合點現在的位址。** 邀請碼裡放主控在區網上的名字(Bonjour 的主機名稱,例如 `某台-mac-mini.local`),不放 IP;每次連線都由作業系統把名字解析成現在的位址,路由器換了位址也找得到。macOS、Windows 10 以後、裝了 nss-mdns 的 Linux 都會解析 `.local` 的名字,iOS 也會(只要區域網路權限,不要另外核准的多播權限),所以電腦這邊不用寫任何 Bonjour 的程式。解析不到時退回最後一次連得上的 IP(`where.Found`)。廣告一個 Bonjour 服務(`_fjotur._tcp`)留到手機要做「附近的池子」清單時再做。所有要用到會合點位址的地方(單位的連線、經會合點找另一台、程式單位、`members.py` 的幾個問答、`app.py`)共用同一個「位址從哪裡來」的物件:Tailscale 的池子用固定位址(跟現在一樣,不多等任何查詢),家裡的池子用 Bonjour 找。查詢有快取,只在連線失敗後才重找,而且有頻率上限,不會每秒問一次。
-   - **為什麼用 Bonjour 的名字,不用自己的 UDP 廣播**:手機 app 要發自己的 UDP 廣播或多播,iOS 要 Apple 另外核准的權限;解析 `.local` 的名字或用 Bonjour 找服務只要在 Info.plist 寫明。而且 macOS 上自己的多播被區域網路權限擋(見下面的實驗),系統的 Bonjour 沒有被擋。
-   - **安全**:Bonjour 的回答誰都可以偽造,但偽造的只能把機器引到錯的位址,那裡過不了 TLS-PSK 握手,機器就退回存起來的位址。所以找位址不需要另外驗證,信任還是在握手。
-3. **`reach.HomeNetwork`。** `Reach` 的第二種實作:`address()` 是這台在區網上的位址,`problems()` 說出擋住的原因(沒有區網位址、macOS 的區域網路權限、Windows 防火牆),`open()` 讓會合點聽區網並開始廣告。`app.py` 只在一個地方決定用哪一種。
+## Three things to change
 
-加入時兩邊各看一句確認詞(absorb.md 第 5 項)跟這件分開做。
+1. **The meeting point listens on the home network.** A home network has no `tailscale serve` to forward through, so the meeting point has to listen on the network itself. It listens on "all interfaces", not bound to one address (if the router changes the address, the bound one stops working); connections that do not come from the local network (private addresses, link-local addresses) are refused before the handshake. After that it is TLS-PSK as before, and a connection that cannot guess the credentials does not get through the handshake.
+2. **Find the meeting point's current address.** The invite code holds the driver's name on the home network (its Bonjour host name, for example `some-mac-mini.local`), not an IP; on every connection the operating system resolves the name to the current address, so it is still found after the router changes the address. macOS, Windows 10 and later, and Linux with nss-mdns installed all resolve `.local` names, and so does iOS (with only the local network permission, not the multicast permission that needs separate approval), so the computer side needs no Bonjour code at all. When the name cannot be resolved, it falls back to the last IP that connected (`where.Found`). Advertising a Bonjour service (`_fjotur._tcp`) waits until the phone needs a "nearby pools" list. Every place that uses the meeting point's address (the unit's connection, finding another machine through the meeting point, the program unit, a few exchanges in `members.py`, `app.py`) shares one "where the address comes from" object: Tailscale pools use a fixed address (as now, without waiting for any lookup), and home pools find it with Bonjour. Lookups are cached, done again only after a connection fails, and rate limited, so they don't ask once a second.
+   - **Why Bonjour names and not our own UDP broadcast**: for a phone app to send its own UDP broadcast or multicast, iOS needs a permission Apple approves separately; resolving `.local` names or finding services with Bonjour only needs to be declared in Info.plist. And on macOS our own multicast is blocked by the local network permission (see the experiment below), while the system's Bonjour is not.
+   - **Security**: anyone can forge a Bonjour answer, but a forged one can only lead the machine to a wrong address, which does not get through the TLS-PSK handshake, and the machine falls back to the stored address. So finding the address needs no separate verification; trust is still in the handshake.
+3. **`reach.HomeNetwork`.** The second implementation of `Reach`: `address()` is this machine's address on the home network, `problems()` says what is blocking it (no home network address, the macOS local network permission, the Windows firewall), and `open()` makes the meeting point listen on the home network and start advertising. `app.py` decides which one to use in one place only.
 
-## 實驗(2026-12-03,mini 是 macOS 27.0.1)
+Each side seeing a confirmation phrase when joining (item 5 of absorb.md) is done separately from this.
 
-主機在 mini 上是使用者層的 LaunchAgent(`gui/501`)。用同一支 Python(production 的 `.venv`)當暫時的 LaunchAgent 跑,做完就移除:
+## Experiment (2026-12-03, mini on macOS 27.0.1)
 
-| 做什麼 | 結果 |
+On mini the host is a LaunchAgent at the user level (`gui/501`). The same Python (production's `.venv`) was run as a temporary LaunchAgent and removed when done:
+
+| What | Result |
 |---|---|
-| 連出去到 PC 的區網位址 | **被擋**:`No route to host`(errno 65),也沒有跳出任何詢問 |
-| 自己送 mDNS 查詢(多播到 224.0.0.251) | **被擋**:同上 |
-| 聽 0.0.0.0,讓 PC 連進來 | **可以**:PC 連進來成功 |
-| 經系統的 Bonjour(`dns-sd -R`)註冊服務 | 註冊成功(mDNSResponder 回 registered and active);**別台看不看得到服務還沒驗**:MacBook 當時連不上,PC 上的 Python 連一般的 mDNS 查詢都收不到回答(推測是 Windows 防火牆或網路設定成「公用」),Windows 的 `Resolve-DnsName` 不查服務(PTR 回 name does not exist) |
-| PC 用 Windows 自己的解析器查 mini 的 `.local` 名字 | **可以**:解析成 mini 的區網位址。mini 的系統 Bonjour 會回答網路上的人,跟我們的程式在不在 LaunchAgent 裡無關 |
-| PC 上的裝置用 mini 的 `.local` 名字加埠 加入 mini 上聽區網的會合點(這個分支的程式,`only_from=on_home_network`,另外的埠與測試用的密鑰,不碰正式的池子) | **可以**:會合點收到那台裝置。PC 上用的是它現有的程式:用名字連線本來就會由系統解析,裝置這邊不用改 |
+| Connect out to the PC's home network address | **Blocked**: `No route to host` (errno 65), and no prompt appeared |
+| Send our own mDNS query (multicast to 224.0.0.251) | **Blocked**: same as above |
+| Listen on 0.0.0.0 and let the PC connect in | **Works**: the PC connected in successfully |
+| Register a service through the system's Bonjour (`dns-sd -R`) | Registered (mDNSResponder answered registered and active); **whether other machines can see the service is not verified yet**: the MacBook could not be reached at the time, Python on the PC got no answer even to ordinary mDNS queries (probably the Windows firewall, or the network set to "Public"), and Windows' `Resolve-DnsName` does not look up services (PTR answered name does not exist) |
+| The PC looks up mini's `.local` name with Windows' own resolver | **Works**: resolved to mini's home network address. mini's system Bonjour answers others on the network, whether or not our program is in a LaunchAgent |
+| A device on the PC joins the meeting point listening on the home network on mini, using mini's `.local` name and port (this branch's code, `only_from=on_home_network`, a separate port and a test secret, not touching the real pool) | **Works**: the meeting point received that device. The PC used its existing code: connecting by name is resolved by the system anyway, so nothing changes on the device side |
 
-在沙箱的 shell 裡跑也一樣被擋(連出去與 mDNS)。
+Running in the sandbox's shell is blocked the same way (connecting out and mDNS).
 
-所以:
+So:
 
-- **Mac 當主控可以**:別台連進來不受區域網路權限限制,別台也解析得到它的 `.local` 名字。
-- **Mac 當成員(連出去到區網)**:LaunchAgent 直接跑 Python 會被擋;後來的解法見「Mac 當成員：在 Fjotur.app 裡面跑」。當時的想法是：Apple 的 TN3179 說 launchd 的 daemon 與 root 執行的程式不受區域網路權限限制;所以 Mac 上的主機要裝成帶 `UserName` 的 LaunchDaemon(安裝時要一次管理員密碼)。這一點**還沒驗**,要那台 Mac 的管理員權限才能試。
-- **Windows 成員**:連出去沒有這種限制。找會合點用 Bonjour 時,要經 Windows 自己的 mDNS(系統 API),或安裝時加一條防火牆規則;還沒驗。Windows 當主控時,聽區網要防火牆允許,安裝時要處理。
+- **A Mac as the driver works**: other machines connecting in are not limited by the local network permission, and other machines can resolve its `.local` name.
+- **A Mac as a member (connecting out to the home network)**: a LaunchAgent running Python directly is blocked; for the later solution see "Mac as a member: running inside Fjotur.app". The idea at the time was: Apple's TN3179 says launchd daemons and programs run as root are not limited by the local network permission; so the host on a Mac would be installed as a LaunchDaemon with `UserName` (which takes the administrator password once at install). This is **not verified yet**; trying it needs administrator rights on that Mac.
+- **Windows members**: connecting out has no such limit. Finding the meeting point with Bonjour has to go through Windows' own mDNS (the system API), or a firewall rule added at install; not verified yet. When Windows is the driver, listening on the home network needs the firewall to allow it, which the install has to handle.
 
-## Mac 當成員：在 Fjotur.app 裡面跑(實驗 2026-12-09、12-10,MacBook 是 macOS 26.6.2)
+## Mac as a member: running inside Fjotur.app (experiments 2026-12-09, 12-10, MacBook on macOS 26.6.2)
 
-macOS 擋的不是 LaunchAgent,而是還沒被允許的 app:它會問使用者，並把答案記在「負責的那個 app」上。launchd 直接啟動
-Python 時，負責的是 Python 自己，詢問視窗與清單上的名字就是「python3.13」。
+What macOS blocks is not LaunchAgents but apps that have not been allowed yet: it asks the user, and records the answer on "the responsible app". When launchd starts
+Python directly, the responsible one is Python itself, and the name in the prompt and in the list is "python3.13".
 
-| 試了什麼 | 結果 |
+| What was tried | Result |
 |---|---|
-| LaunchAgent 直接跑 venv 的 Python,還沒允許 | 被擋,`EHOSTUNREACH`(errno 65) |
-| 同一個，按了允許「python3.13」之後 | 連得上 |
-| LaunchAgent 跑一個 ad-hoc 簽章的 app 裡的程式(它只負責帶起 Python),plist 加 `AssociatedBundleIdentifiers`;這時 python3.13 已經允許了 | **被擋**:在 app 底下，算的是 app 的權限 |
-| 按了允許之後(清單上寫「Fjotur」) | 連得上;孫行程也連得上，用 IP 或 `.local` 名字都可以 |
-| 同一個 bundle id 的 app:換了位置、改了 Info.plist 並加圖示、換了程式重簽 | 都連得上，沒有再問：權限跟著 bundle id 走 |
+| LaunchAgent runs the venv's Python directly, not allowed yet | Blocked, `EHOSTUNREACH` (errno 65) |
+| The same, after allowing "python3.13" | Connects |
+| LaunchAgent runs the program inside an ad-hoc signed app (it only starts Python), with `AssociatedBundleIdentifiers` added to the plist; python3.13 was already allowed at this point | **Blocked**: under the app, the app's permission is what counts |
+| After allowing it (the list says "Fjotur") | Connects; grandchild processes connect too, by IP or by `.local` name |
+| An app with the same bundle id: moved elsewhere, Info.plist changed and an icon added, the program swapped and re-signed | All connect, without asking again: the permission follows the bundle id |
 
-所以主機和選單列的圖示都在 `~/Applications/Fjotur.app` 裡面跑(`host/macos_app.py`)。app 裡的程式是
-`host/macos/launcher.c` 編好的檔，兩種 Mac 包在同一個檔裡;大部分的 Mac 沒有編譯器，所以把編好的檔放進套件。它只負責
-帶起它被給的指令，並把 launchd 的停止訊號傳下去。每次安裝都重寫這個 app,用 `codesign -s -` 自己簽(不需要 Apple
-帳號);bundle id 固定是 `com.fjotur.Fjotur`,所以升級不會再問。使用者第一次加入時，會被問一次「Fjotur」要不要找區域
-網路上的裝置。
+So the host and the menu bar icon both run inside `~/Applications/Fjotur.app` (`host/macos_app.py`). The program in the app is
+built from `host/macos/launcher.c`, with both kinds of Mac in the same file; most Macs have no compiler, so the built file goes into the package. It only
+starts the command it is given, and passes launchd's stop signal down. Every install rewrites this app and signs it itself with `codesign -s -` (no Apple
+account needed); the bundle id is always `com.fjotur.Fjotur`, so upgrades don't ask again. The first time the user joins, they are asked once whether "Fjotur" may find devices on the local
+network.
 
-python3.13 自己的權限關掉之後(12-10 18:36),在正式的 Fjotur.app 裡面用 IP 連 mini 連得上，但用 `.local` 名字查不到。
-從 ssh 試也一樣:`/usr/bin/python3`(清單上允許了)查得到,python3.13 查不到;app 自己的程式(同一個 bundle id)查得到。
-可見 macOS 判斷「查區網上的名字」時，看的是發問的那個程式本身，不是它在哪個 app 裡面跑;判斷「連線」時，看的才是 app。
-所以 app 的程式多了 `Fjotur --resolve NAME`,並把自己的路徑放進 `FJOTUR_APP` 交給它啟動的程式;有這個環境變數的
-Python 行程，查 `.local` 名字時改請 app 代查(`names.py`),其他名字照舊。
+With python3.13's own permission turned off (12-10 18:36), inside the real Fjotur.app, connecting to mini by IP works, but looking up the `.local` name fails.
+Trying from ssh gives the same: `/usr/bin/python3` (allowed in the list) can look it up, python3.13 cannot; the app's own program (same bundle id) can.
+So when macOS decides on "looking up a name on the local network", it looks at the program that asks, not at which app it runs inside; for "connecting", it looks at the app.
+So the app's program gained `Fjotur --resolve NAME`, and puts its own path into `FJOTUR_APP` for the programs it starts; a
+Python process with this environment variable asks the app to look up `.local` names for it (`names.py`), and other names are looked up as before.
 
-12-10 19:01 端對端驗過(python3.13 自己的權限關著):mini 開一個暫時的區網池子(自己的埠，不動正式的 tailnet 池子),
-MacBook 的 `fjotur join`、主機、單位都在 Fjotur.app 裡面跑，用邀請碼裡的 `Alexs-Mac-mini.local` 加入;主控看得到 MacBook
-的硬體回報，一題對話由 MacBook 的單位回答。在終端機跑 `fjotur join` 時，算的是終端機自己的權限，新使用者會被問一次「終端機」要不要找區域網路上的裝置，
-而且看不出為什麼要。所以 `join` 自己不碰區網：它把邀請碼存在設定旁，啟動主機，由在 Fjotur.app 裡跑的主機拿去換憑證，
-`join` 在終端機上等主機說結果(12-10 19:14 在 MacBook 上驗過：從 shell 跑 `join`,主機換成憑證，四秒後 `join` 說加入了，
-接著池子的一題對話由 MacBook 回答)。這樣只會問一次「Fjotur」。等主機換憑證時,`join` 用系統的語言說它在等什麼：主機連路由器都是「no route to host」時，就是 macOS 還不讓 Fjotur 上區網，前 30 秒說「macOS 正在問…請按「允許」」,超過 30 秒說「Fjotur 沒有區域網路的權限：到系統設定…打開」(按過「不允許」的人不會再被問);連得到路由器、只是主控不回，就說主控可能沒開或不在這個網路上(12-10 在 MacBook 上量過：在 Fjotur.app 裡連路由器是逾時，不是被擋;python3.13 自己的權限關著時是立刻 errno 65)。還在終端機碰區網的只剩 `fjotur leave`(告訴池子這台要走;
-連不到時它會說「主控可以用 `fjotur pool remove` 把這台移出」)與 `join --no-install`。還沒驗的：一台全新的 Mac 上第一次
-的詢問長什麼樣子。
+Verified end to end at 12-10 19:01 (with python3.13's own permission off): mini opened a temporary home network pool (its own port, not touching the real tailnet pool),
+and on the MacBook `fjotur join`, the host and the unit all ran inside Fjotur.app and joined using `Alexs-Mac-mini.local` from the invite code; the driver could see the MacBook's
+hardware report, and one chat question was answered by the MacBook's unit. When `fjotur join` runs in Terminal, Terminal's own permission is what counts, so a new user would be asked once whether "Terminal" may find devices on the local network,
+with no way to see why. So `join` does not touch the home network itself: it stores the invite code next to the settings, starts the host, and the host running inside Fjotur.app exchanges it for credentials,
+while `join` waits in Terminal for the host to say how it went (verified on the MacBook at 12-10 19:14: `join` run from the shell, the host got the credentials, four seconds later `join` said it had joined,
+and then a chat question in the pool was answered by the MacBook). This way only "Fjotur" is asked, once. While waiting for the host to get the credentials, `join` says in the system's language what it is waiting for: when the host gets "no route to host" even to the router, macOS is not yet letting Fjotur onto the local network, and for the first 30 seconds it says "macOS is asking… please press "Allow"", after 30 seconds it says "Fjotur does not have local network permission: go to System Settings… and turn it on" (people who pressed "Don't Allow" are not asked again); when the router can be reached and only the driver does not answer, it says the driver may be off or not on this network (measured on the MacBook on 12-10: inside Fjotur.app, connecting to the router times out rather than being blocked; with python3.13's own permission off it is errno 65 at once). What still touches the home network from Terminal is only `fjotur leave` (it tells the pool this machine is leaving;
+when it can't connect it says "the driver can remove this machine with `fjotur pool remove`") and `join --no-install`. Not verified yet: what the first
+prompt looks like on a brand new Mac.
 
-## 以後手機要「附近的池子」時:各平台廣告與尋找服務的做法(一個介面,各一個實作)
+## Later, when the phone needs "nearby pools": how each platform advertises and finds services (one interface, one implementation each)
 
-| 平台 | 廣告(主控) | 尋找(成員) |
+| Platform | Advertise (driver) | Find (member) |
 |---|---|---|
-| macOS | 系統的 mDNSResponder(`dns-sd -R`,或 dns_sd API) | 同上(`dns-sd -B`/`-L`),是否受區域網路權限限制要驗 |
-| Windows | 系統的 `DnsServiceRegister`(Windows 10 1809 起) | 系統的 `DnsServiceBrowse`;或 Python 的 mDNS 加防火牆規則 |
-| Linux | Avahi(`avahi-publish`)或純 Python 的 mDNS | Avahi 或純 Python |
-| 手機 | 不當主控 | iOS 的 `NWBrowser`(Info.plist 寫 `NSBonjourServices` 與 `NSLocalNetworkUsageDescription`) |
+| macOS | The system's mDNSResponder (`dns-sd -R`, or the dns_sd API) | Same as left (`dns-sd -B`/`-L`); whether it is limited by the local network permission needs verifying |
+| Windows | The system's `DnsServiceRegister` (from Windows 10 1809) | The system's `DnsServiceBrowse`; or mDNS from Python plus a firewall rule |
+| Linux | Avahi (`avahi-publish`) or mDNS in pure Python | Avahi or pure Python |
+| Phone | Not a driver | iOS's `NWBrowser` (Info.plist declares `NSBonjourServices` and `NSLocalNetworkUsageDescription`) |
 
-## 順序
+## Order
 
-1. 「位址從哪裡來」的物件,接到所有用到會合點位址的地方;Tailscale 的池子行為不變(測試證明)。
-2. 會合點聽所有介面、握手前拒絕非本地來源。
-3. 邀請碼放主控的 `.local` 名字;PC 對 mini 實測(Windows 當成員、Mac 當主控,這個方向不需要管理員密碼)。
-4. `reach.HomeNetwork` 與 `app.py` 的選擇;`pool create` 預設用哪一種,等 Mac 當成員的結果出來,由產品與維護者決定。
-5. Mac 當成員:取得管理員權限後,試 LaunchDaemon。
+1. The "where the address comes from" object, connected to every place that uses the meeting point's address; Tailscale pools behave as before (shown by tests).
+2. The meeting point listens on all interfaces and refuses non-local sources before the handshake.
+3. The invite code holds the driver's `.local` name; test the PC against mini (Windows as a member, a Mac as the driver; this direction needs no administrator password).
+4. `reach.HomeNetwork` and the choice in `app.py`; which one `pool create` uses by default is decided by product and the maintainer once the results for a Mac as a member are in.
+5. A Mac as a member: once administrator rights are available, try a LaunchDaemon.
 
-## 還沒定、還沒驗的
+## Not decided or not verified yet
 
-- Mac 上的主機改成 LaunchDaemon 後,連出去與 Bonjour 尋找是否就不受限制(TN3179 這樣說,論壇上也有回報 bug;macOS 27 上要自己驗)。
-- Windows 當主控時,別台解析不解析得到它的 `.local` 名字(Windows 10 以後會回答自己的名字,但要驗);解析不到就要用 Bonjour 服務或退回 IP。
-- 經系統 Bonjour 廣告的服務別台看不看得到、PC 為什麼收不到 mDNS 的回答:只有做手機的「附近的池子」時才要。
-- 有些路由器的 Wi-Fi 會擋用戶端之間的多播(用戶端隔離);那時只能用存起來的位址,要讓使用者看得到原因。
+- Whether, once the host on a Mac is a LaunchDaemon, connecting out and Bonjour finding are no longer limited (TN3179 says so, and forums also report bugs; it has to be verified on macOS 27 ourselves).
+- When Windows is the driver, whether other machines can resolve its `.local` name (Windows 10 and later answer for their own name, but this needs verifying); if they can't, use a Bonjour service or fall back to the IP.
+- Whether services advertised through the system's Bonjour can be seen by other machines, and why the PC gets no mDNS answers: needed only when building the phone's "nearby pools".
+- Some routers' Wi-Fi blocks multicast between clients (client isolation); then only the stored address can be used, and the user should be able to see why.

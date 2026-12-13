@@ -1,126 +1,128 @@
-# 自己的資料在池子裡算,做得到多安全
+[中文](privacy.zh-TW.md)
 
-最後更新:2026-11-30。這份回答一件事:呼叫的人的輸入與輸出,算的那台機器看不看得到。結果算得對不對(檢查)和流程有沒有照規則走是另外兩項;這份只講第三項,隱私。
+# Computing your own data in the pool: how safe it can be
 
-標記:【查過】是回原文讀過的;【摘要】是只看了摘要或搜尋結果;【算的】是我自己的算術,沒有實測。
+Last updated: 2026-11-30. This document answers one thing: whether the machine doing the computing can see the caller's inputs and outputs. Whether the result is correct (checking) and whether the process followed the rules are two other matters; this one covers only the third, privacy.
 
-## 結論
+Labels: [Checked] means the original was read; [Summary] means only a summary or search results were read; [Computed] is my own arithmetic, not measured.
 
-依池子走到哪個階段,答案不同:
+## Conclusion
 
-| 誰的機器 | 保證得了什麼 | 保證不了什麼 | 做法 |
+The answer depends on which stage the pool has reached:
+
+| Whose machines | What can be guaranteed | What can't be guaranteed | How |
 | --- | --- | --- | --- |
-| 自己的 | 資料不離開自己的東西;連線加密(每台一份憑證、TLS 預先共享金鑰,`members.py`) | 自己的機器被入侵 | 已經有 |
-| 認識的人的 | 連線加密、身分可撤銷、工作只落在 `requires` 指定的機器 | 機器的主人看得到在他機器上算的內容(app.md「誰看得到什麼」寫明) | 已經有;敏感的工作用 `requires` 只放自己的機器 |
-| 陌生人的 | 結果算得對(雜湊、抽查) | 看不到輸入:**今天沒有便宜的做法** | 見下面三條路 |
-| 租來的資料中心機密運算 GPU 當池子的成員 | 連機器的主人都看不到(信任晶片廠商與遠端證明) | 消費級的 Mac、GeForce、手機都沒有這種環境 | 要新做:證明檢查、只把敏感工作派給通過證明的成員 |
+| Your own | The data doesn't leave your own things; connections are encrypted (one certificate per machine, TLS pre-shared keys, `members.py`) | Your own machine being broken into | Already exists |
+| People you know | Encrypted connections, revocable identity, work lands only on the machines `requires` names | The machine's owner can see what is computed on their machine (stated in app.md, "Who can see what") | Already exists; sensitive work is placed only on your own machines with `requires` |
+| Strangers | The result is correct (hashes, spot checks) | Not seeing the input: **there is no cheap way today** | See the three paths below |
+| Rented confidential-computing GPUs in data centers as pool members | Not even the machine's owner can see it (trusting the chip vendor and remote attestation) | Consumer Macs, GeForce cards and phones have no such environment | Must be built: attestation checks, sending sensitive work only to members that pass attestation |
 
-所以對「怎麼安全的讓自己的資料在池子裡面算」,誠實的回答是:**敏感的資料只放在自己的、認識的人的、或通過遠端證明的資料中心機器上;陌生人的池子只收不敏感的工作。**
-密碼學的路(下面第三條)存在,但在家用網路上一個字要好幾秒,只適合不急的批次工作,而且還有一個前提沒解。
+So the honest answer to "how to compute your own data safely in the pool" is: **put sensitive data only on your own machines, machines of people you know, or data-center machines that pass remote attestation; a pool of strangers takes only work that isn't sensitive.**
+The cryptographic path (the third one below) exists, but on a home network one token takes several seconds, so it only suits batch work that isn't urgent, and one of its premises is still unsolved.
 
-## 走不通的路(不要做)
+## Paths that don't work (don't build them)
 
-- **把隱藏維度打亂順序(permutation)、洗牌**:ICML 2025 的字表比對攻擊,從打亂過的中間值還原出 97.6% 到 99.9% 的輸入字(Gemma-2-2B、Llama-3.1-8B),
-  PermLLM、STIP、Centaur 都被打穿;壓成 8 位元、4 位元也擋不住。【查過,研究代理讀的原文】<https://arxiv.org/html/2505.18332v1>
-- **頭尾幾層留在自己的裝置,中間交給別人**:arXiv 2503.09022(IEEE S&P 2025)在 Llama-65B 上,不管前面先算了 16 層還是 64 層,反推的準確率都在 87% 到 93%;
-  加雜訊到 σ=1 還有 79.5%,模型已經明顯變差。【查過,同上】所以牆表第 28 列寫的「頭尾幾層留在自己的裝置」降低不了多少風險。
-- **在消費級硬體上找機密運算環境**:NVIDIA 的機密運算只在 Hopper、Blackwell 的資料中心卡;Intel SGX 11 代以後的桌機處理器拿掉了;SEV-SNP、TDX 只在伺服器處理器;
-  Apple 的 Private Cloud Compute 沒有給第三方程式用的介面。【摘要】
-- **完整的多方安全計算(MPC)或同態加密**:7B 模型一個字要 27 秒到 13 分鐘,而且是在資料中心內的快速連線上量的(SIGMA、PUMA、BumbleBee)。【摘要】
+- **Permuting the order of the hidden dimensions, shuffling**: the vocabulary-matching attack of ICML 2025 recovers 97.6% to 99.9% of the input tokens from permuted intermediate values (Gemma-2-2B, Llama-3.1-8B);
+  PermLLM, STIP and Centaur were all broken; compressing to 8 bits or 4 bits doesn't stop it either. [Checked, original read by a research agent] <https://arxiv.org/html/2505.18332v1>
+- **Keeping the first and last few layers on your own device and giving the middle to others**: arXiv 2503.09022 (IEEE S&P 2025), on Llama-65B, whether 16 or 64 layers were computed first, inverts with 87% to 93% accuracy;
+  with noise added up to σ=1 it is still 79.5%, and the model has already become clearly worse. [Checked, as above] So "keep the first and last few layers on your own device", written in row 28 of the wall table, doesn't lower the risk much.
+- **Finding a confidential-computing environment on consumer hardware**: NVIDIA's confidential computing is only on Hopper and Blackwell data-center cards; Intel SGX was removed from desktop processors after the 11th generation; SEV-SNP and TDX are only on server processors;
+  Apple's Private Cloud Compute has no interface for third-party programs. [Summary]
+- **Full secure multi-party computation (MPC) or homomorphic encryption**: a 7B model takes 27 seconds to 13 minutes per token, and that was measured on fast links inside a data center (SIGMA, PUMA, BumbleBee). [Summary]
 
-## 三條走得通的路
+## Three paths that work
 
-### 一、遠端證明:只把敏感工作派給機密運算的成員
+### One: remote attestation, sending sensitive work only to confidential-computing members
 
-租一台有機密運算的資料中心 GPU(H100 以上),讓它加入池子。驅動先檢查它的證明(晶片簽的報告、跑的是我們發布的那一版引擎),才把標成敏感的工作派給它。
-Bittensor 的 Chutes 已經這樣做:只收 Intel TDX 加上 NVIDIA 證明的礦工,磁碟的金鑰在證明通過後才給。【查過,研究代理讀的原文】<https://chutes.ai/docs/core-concepts/security-architecture>
+Rent a data-center GPU with confidential computing (H100 or later) and let it join the pool. The driver first checks its attestation (a report signed by the chip, running the version of the engine we published), and only then sends it work marked as sensitive.
+Bittensor's Chutes already does this: it only accepts miners with Intel TDX plus NVIDIA attestation, and the disk key is given only after attestation passes. [Checked, original read by a research agent] <https://chutes.ai/docs/core-concepts/security-architecture>
 
-- 代價:速度幾乎不變,但要付租金,而且信任的是晶片廠商。
-- 對我們:這是「陌生人的池子裡也能放敏感工作」最近的一條路,只是那台機器不是一般人的。
-- 第一個實驗:在一台雲端 H100 機密運算的機器上,走一遍 NVIDIA 的證明檢查。
+- Cost: speed is almost unchanged, but there is rent to pay, and the trust is in the chip vendor.
+- For us: this is the closest path to "sensitive work in a pool of strangers too", except that the machine isn't an ordinary person's.
+- First experiment: on a cloud H100 confidential-computing machine, go through NVIDIA's attestation check once.
 
-### 二、遮住輸入,只把線性層交出去
+### Two: masking the input, giving out only the linear layers
 
-權重是公開的。呼叫的人把每一層的輸入加上一個只用一次的隨機遮罩再送出去,陌生人算矩陣乘法,傳回來之後呼叫的人自己把遮罩的部分減掉:
-W·(x + r) − W·r = W·x。所有的非線性步驟(注意力、正規化、啟動函數)都在呼叫的人自己的裝置上做。
+The weights are public. The caller adds a random mask used only once to each layer's input before sending it out, the stranger does the matrix multiplication, and when it comes back the caller subtracts the masked part themselves:
+W·(x + r) − W·r = W·x. All the nonlinear steps (attention, normalization, activation functions) are done on the caller's own device.
 
-**我們的整數引擎剛好適合這條路**:遮罩要在整數的環或有限體上才是真的「一次性密碼本」,而我們每一層的乘法本來就是精確的整數運算、跨廠商逐位元相同。
-浮點的引擎做不到,所以 MOSAIC 這類做法只能加雜訊,還會改變結果。Maverick(2026-11)用的是 31 位元的有限體(BabyBear)。【查過,代理讀了原文的前段與第 7.3、8 節】<https://arxiv.org/html/2609.10264>
+**Our whole-number engine happens to suit this path**: a mask is a true "one-time pad" only over a ring of integers or a finite field, and our multiplication in every layer is already exact integer arithmetic, bit-for-bit identical across vendors.
+Floating point engines can't do this, so approaches like MOSAIC can only add noise, which also changes the result. Maverick (2026-11) uses a 31-bit finite field (BabyBear). [Checked, an agent read the first part of the original and sections 7.3 and 8] <https://arxiv.org/html/2609.10264>
 
-**卡住的地方是 W·r 誰算。**
+**Where it gets stuck is who computes W·r.**
 
-- 同一個陌生人算:沒有隱私。
-- 呼叫的人自己算:等於自己跑一遍模型,什麼都沒交出去。
-- 另一個不會跟陌生人串通的人算(雲端、或自己閒著的另一台裝置先算好):隱私成立,但前提是兩邊不串通。陌生人之間是否串通,檢查不出來。
-- 用 LPN 這類假設把遮罩做成公開矩陣的組合(Maverick 的隱私模式):不需要第二個人,但呼叫的人要先存一份跟權重有關的預算結果。原文寫驗證用的 Q
-  每個權重 8 個位元組(Qwen3-32B 是 256 GB);隱私用的那一份多大,讀到的段落沒寫。如果要存的東西比模型還大,「我的裝置放不下模型」這種情況就沒有幫到。
+- The same stranger computes it: no privacy.
+- The caller computes it: the same as running the model yourself; nothing was given out.
+- Another party that won't collude with the stranger computes it (the cloud, or another idle device of your own computing it ahead of time): privacy holds, but on the premise that the two don't collude. Whether strangers collude can't be detected.
+- Using assumptions like LPN to make the mask a combination of public matrices (Maverick's privacy mode): no second party is needed, but the caller must first store a precomputed result that depends on the weights. The original says the Q used for verification
+  is 8 bytes per weight (256 GB for Qwen3-32B); how big the one for privacy is, the sections read don't say. If what must be stored is bigger than the model, it doesn't help with "my device can't hold the model".
 
-**在家用網路上多快。**【算的】用我們的兩個模型的實際大小(Qwen2.5 1.5B:28 層、寬 1536、前饋 8960;14B:48 層、寬 5120、前饋 13824),每層四次往返
-(QKV、輸出投影、gate 加 up、down),每個值 4 個位元組:
+**How fast on a home network.** [Computed] Using the actual sizes of our two models (Qwen2.5 1.5B: 28 layers, width 1536, feed-forward 8960; 14B: 48 layers, width 5120, feed-forward 13824), four round trips per layer
+(QKV, output projection, gate plus up, down), 4 bytes per value:
 
 | | 1.5B | 14B |
 | --- | --- | --- |
-| 每個字上傳 | 1.5 MB | 5.6 MB |
-| 每個字下載 | 2.5 MB | 8.7 MB |
-| 每個字的往返次數 | 112 | 192 |
-| 30 毫秒、上傳 20 Mbps,單一請求 | 約 4 秒一個字 | 約 9 秒一個字 |
-| 上傳 20 Mbps 時,併批也超不過的上限 | 每秒 1.6 個字 | 每秒 0.45 個字 |
-| 上傳 500 Mbps 時的上限 | 每秒 41 個字 | 每秒 11 個字 |
-| 讀 1000 字的提示要上傳 | 1.5 GB | 5.6 GB(20 Mbps 約 37 分鐘) |
+| Upload per token | 1.5 MB | 5.6 MB |
+| Download per token | 2.5 MB | 8.7 MB |
+| Round trips per token | 112 | 192 |
+| 30 ms, 20 Mbps upload, single request | about 4 seconds per token | about 9 seconds per token |
+| At 20 Mbps upload, the ceiling batching can't exceed | 1.6 tokens per second | 0.45 tokens per second |
+| Ceiling at 500 Mbps upload | 41 tokens per second | 11 tokens per second |
+| Upload to read a 1000-token prompt | 1.5 GB | 5.6 GB (about 37 minutes at 20 Mbps) |
 
-遮過的值是均勻的亂數,壓不小。所以速度的上限是「上傳頻寬 ÷ 每個字的上傳量」,併批也拉不高。拿來比的對象:
+Masked values are uniform random numbers and don't compress. So the speed ceiling is "upload bandwidth ÷ upload per token", and batching can't raise it. What to compare against:
 
-- 1.5B 自己跑就好(mini 處理器每個字 7.66 毫秒),交出去沒有意義。
-- 14B 在一台 16 GB 的筆電上量化後放得下,自己跑會比每 9 秒一個字快得多。
-- 所以這條路只在**模型大到自己完全放不下、工作不急、上傳夠快、而且 W·r 有人算**的時候才划算。
+- 1.5B is fine to run yourself (7.66 ms per token on the mini's processor); giving it out makes no sense.
+- 14B, quantized, fits on a 16 GB laptop, and running it yourself is much faster than one token every 9 seconds.
+- So this path pays off only when **the model is so big you can't hold it at all, the work isn't urgent, the upload is fast enough, and someone computes W·r**.
 
-還有一件要量的:陌生人那邊乘的是 31 位元的值,不是 8 位元,我們的 8 位元快速路徑用不上(可以拆成 4 個位元組各做一次 8 位元乘法再合起來,約 4 倍的計算)。
+One more thing to measure: on the stranger's side the values multiplied are 31-bit, not 8-bit, so our 8-bit fast path can't be used (it can be split into 4 bytes, each done as one 8-bit multiplication and then combined, about 4 times the computation).
 
-### 三、只讓陌生人做不需要看懂內容的事
+### Three: letting strangers do only work that doesn't need the content understood
 
-工作本身就是公開的:公開的評測題、公開語料的嵌入、合成資料。這不是解決隱私,是避開它。審查的丁也提過:買方只用公開資料時,市場會變小但成立。
+The work itself is public: public evaluation questions, embeddings of public corpora, synthetic data. This doesn't solve privacy, it avoids it. Ding, in the review, also mentioned that when buyers use only public data, the market gets smaller but still holds.
 
-### 量了:兩個隨機的陌生人各拿一半(2026-11-30)
+### Measured: two random strangers each holding half (2026-11-30)
 
-上面「W·r 誰算」的答案之一:**交給另一個隨機挑的陌生人**。甲只看到 x + r,乙只看到 r,兩個都是均勻的亂數;要看到 x,兩台得是同一夥人。
-攻擊者控制池子裡比例 f 的機器、而兩台由呼叫的人自己隨機挑時,兩台都是他的機率約 f²(控制 5% 是 0.25%),而且每份工作換一組。這不是密碼學的證明,
-是 Tor 那種可以算出來的風險;前提是開假裝置有成本(押金、機構驗證、邀請鏈)。
+One answer to "who computes W·r" above: **give it to another stranger picked at random**. A sees only x + r, B sees only r, and both are uniform random numbers; to see x, the two machines must be in the same group.
+When an attacker controls a share f of the machines in the pool and the caller picks the two at random, the chance that both are his is about f² (0.25% when controlling 5%), and a new pair is picked for each job. This is not a cryptographic proof;
+it is a risk that can be computed, like Tor's; the premise is that fake devices cost something to set up (a deposit, institutional verification, a chain of invites).
 
-**2026-11-30 審查指出的兩點(算術我核過):** 一、每個請求只能挑一對,不能每層各挑一對:每層各挑時,控制一成的機器、48 層,至少有一層被同一夥人拿到的機率約 38%。二、算上兩邊的下載,每個字的總傳輸量約 23 MB(上傳 5.6、甲的結果 8.65、乙的遮罩 8.65),不是只有上傳的 5.6 MB。另外,大盤手上的一批機器讓「兩台獨立」不成立,挑的時候要排除同一個主人的機器。
+**Two points raised by the 2026-11-30 review (I checked the arithmetic):** One, only one pair can be picked per request, not one pair per layer: with a pair per layer, controlling 10% of the machines and 48 layers, the chance that at least one layer goes to the same group is about 38%. Two, counting the downloads on both sides, the total transfer per token is about 23 MB (upload 5.6, A's result 8.65, B's mask 8.65), not just the 5.6 MB of upload. Also, a batch of machines in one big operator's hands breaks "the two machines are independent", so machines of the same owner must be excluded when picking.
 
-量到的:
+What was measured:
 
-- 用 1.5B 與 14B 自己的整數權重,遮罩減回來**逐位元正確**。
-- 甲的計算只多 1.4 到 1.7 倍,不是我上面猜的 4 倍;乙的遮罩可以先算好,14B 每個字約 32 毫秒。
-- 每個字的時間卡在往返與呼叫的人的上傳:家用網路上 14B 一個請求 2 到 9 秒一個字;公司的線路上,批次工作的上限是每 Gbps 每秒約 22 個字(14B)。
+- With the 1.5B and 14B models' own whole-number weights, subtracting the mask back is **bit-for-bit correct**.
+- A's computation costs only 1.4 to 1.7 times more, not the 4 times I guessed above; B's mask can be computed ahead of time, about 32 ms per token for 14B.
+- The time per token is bound by round trips and the caller's upload: on a home network 14B takes 2 to 9 seconds per token for one request; on a company line, the ceiling for batch work is about 22 tokens per second per Gbps (14B).
 
-所以這條路**對公司的批次工作可行**,對一般人的即時聊天還不行。上面那張「家用網路上多快」的表是我先算的,往返與傳輸量跟實際做出來的一致,陌生人那邊的計算比我猜的快。
+So this path **works for companies' batch work**, and not yet for ordinary people's live chat. The "How fast on a home network" table above was computed by me first; the round trips and transfer sizes match what was built, and the stranger's computation is faster than I guessed.
 
-## 分類(照架構文件「撞到的牆」的方式)
+## Classification (in the manner of the architecture document's "walls hit")
 
-牆表第 28 列的兩個假設,這次查到的結果:
+The two assumptions in row 28 of the wall table, and what was found this time:
 
-- 「消費級裝置上沒有能跑模型的機密運算環境」:**仍然成立**【摘要】。Android 2026-10 起有把裝置上的 AI 資料放進受保護虛擬機的做法,但那些虛擬機用不到顯示晶片,也沒有給第三方運算的證明流程【摘要】。
-- 「在加密狀態下運算慢好幾個數量級」:**一半成立**。完整的 MPC 確實是;但只交出線性層的做法,陌生人那邊幾乎不多花,代價移到了往返次數與上傳頻寬。
-  在家用網路上,單一請求慢在往返(物理上的光速加上路由,不是軟體),併批慢在上傳頻寬。
+- "Consumer devices have no confidential-computing environment that can run models": **still holds** [Summary]. Since 2026-10 Android has a way to put on-device AI data into protected virtual machines, but those virtual machines can't use the graphics chip, and there is no attestation flow for third-party computation [Summary].
+- "Computing while encrypted is several orders of magnitude slower": **half holds**. Full MPC is; but with the approach that gives out only the linear layers, the stranger's side spends almost nothing extra, and the cost moves to the number of round trips and upload bandwidth.
+  On a home network, a single request is slow because of round trips (the physical speed of light plus routing, not software), and batching is slow because of upload bandwidth.
 
-## 接下來
+## Next
 
-依「最便宜、最可能改變結論」排:
+Ordered by "cheapest, most likely to change the conclusion":
 
-1. ~~一個整數層、一次性遮罩,陌生人那邊多花多少~~(2026-11-30 量了,1.4 到 1.7 倍)。
-2. 呼叫的人那邊要做的事要多少時間與記憶體:在一台筆電上跑 14B 時,除了乘法以外的部分。
-3. ~~讓呼叫的人的小模型先猜~~(2026-11-30 算了:14B 在光纖與公司線路上快 1.9 到 3.9 倍,但仍是 1.6 到 3.5 秒一個字;即時聊天的底線是每一趟 192 次往返。)。
-4. 真的跨網路跑一次(mini、PC、MacBook 各當一個角色)。
-5. Maverick 隱私模式要存多少(讀它的第 3.3 節與附錄);決定要不要做「不需要第二個陌生人」的版本。
-6. 機密運算 GPU 當成員:證明檢查的流程走一遍。這要租機器,要維護者同意花錢。
+1. ~~One whole-number layer, a one-time mask: how much more the stranger's side spends~~ (measured 2026-11-30: 1.4 to 1.7 times).
+2. How much time and memory the caller's side needs: running 14B on a laptop, the parts other than multiplication.
+3. ~~Letting the caller's small model guess first~~ (computed 2026-11-30: 14B is 1.9 to 3.9 times faster on fiber and company lines, but still 1.6 to 3.5 seconds per token; the floor for live chat is 192 round trips per pass.).
+4. Really run it once across the network (mini, PC and MacBook each playing one role).
+5. How much Maverick's privacy mode must store (read its section 3.3 and appendix); decide whether to build the version that "needs no second stranger".
+6. Confidential-computing GPUs as members: go through the attestation check flow once. This needs a rented machine, and the maintainer's agreement to spend money.
 
-## 出處
+## Sources
 
-- 字表比對攻擊:<https://arxiv.org/html/2505.18332v1>
-- 中間值反推輸入:<https://arxiv.org/html/2503.09022v3>
-- Maverick:<https://arxiv.org/html/2609.10264>
-- Chutes 的安全架構:<https://chutes.ai/docs/core-concepts/security-architecture>
-- NVIDIA 機密運算:<https://docs.nvidia.com/confidential-computing/>
-- SIGMA:<https://eprint.iacr.org/2023/1269>;PUMA:<https://arxiv.org/abs/2307.12533>
-- 兩台不串通、權重公開的私密推論(Gupta、Katz、Miers 2026,只讀到摘要):<https://eprint.iacr.org/2026/1849>
+- Vocabulary-matching attack: <https://arxiv.org/html/2505.18332v1>
+- Inverting inputs from intermediate values: <https://arxiv.org/html/2503.09022v3>
+- Maverick: <https://arxiv.org/html/2609.10264>
+- Chutes' security architecture: <https://chutes.ai/docs/core-concepts/security-architecture>
+- NVIDIA confidential computing: <https://docs.nvidia.com/confidential-computing/>
+- SIGMA: <https://eprint.iacr.org/2023/1269>; PUMA: <https://arxiv.org/abs/2307.12533>
+- Private inference with two non-colluding parties and public weights (Gupta, Katz, Miers 2026, only the abstract was read): <https://eprint.iacr.org/2026/1849>

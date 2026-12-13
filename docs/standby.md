@@ -1,275 +1,277 @@
-# 身分、被連到、驅動不在的時候(第二版設計)
+[中文](standby.zh-TW.md)
 
-2026-12-01。取代 [app.md](app.md) 的「驅動不在的時候」與「身分與入口」裡跟它衝突的部分;app.md 那兩段留著當紀錄,開頭標明被這份取代。
-這一版還沒實作。第一稿(多數投票、任期)分頭審過一次,三位審查都認為它在三台的家用池子裡不成立,這一版照審查改寫;審查的結果在文末。
+# Identity, being reached, and when the driver is away (second design)
 
-## 要解決的,照實際發生過的排
+2026-12-01. Replaces the parts of "When the driver is away" and "Identity and entrance" in [app.md](app.md) that conflict with it; those two sections of app.md stay as a record, marked at the top as replaced by this one.
+This version is not implemented yet. The first draft (majority vote, terms) was reviewed separately once; all three reviewers found it doesn't hold in a three-machine home pool, and this version is rewritten after that review; the review results are at the end.
 
-1. **前台卡住**(2026-11-30,25 分鐘):會合點與主機都好好的,前台的監看迴圈卡住,模型沒排上,池子不能回答。
-2. **驅動重開**(同一天兩次,各約一分鐘;部署時主機當掉一次,幾分鐘):預告過的與沒預告的都有。
-3. **mini 整台不在**(沒發生過,但它是唯一的驅動,也跑很多別的程式)。
-4. **憑證是對稱的**:每台有自己的憑證,但它是預先共用的密鑰,跑會合點的那台要握有全部機器的那一份。所以要讓別台也能當驅動,就得把全部
-   機器的秘密送過去(維護者:「先指定好幾台 driver 再送全部憑證,聽起來還有改進空間」)。
-5. **被連到的方式是特例**:mini 能被別台連到,是手動開的一條 Tailscale 轉送(維護者:「應該做一套通用規則,不是一直加特例」)。
-6. **一台成員被入侵**(2026-12-07,MacBook 中了竊取資料的惡意程式):隔離、撤銷、換憑證、清掉共用密鑰的副本、再放回來,全部由好幾個
-   session 手動做完,中間還有一步差點讓舊憑證重新生效。等到出事的是陌生人的機器,不會有人這樣幫他做。見第六節。
+## What needs solving, in order of what has actually happened
 
-第 1、2 件不需要換驅動就能解決,而且最常發生;第 3 件才需要另一台接手。所以順序是:先讓驅動那台自己好起來、讓呼叫的人不綁死在 mini,
-再讓第二台能接。
+1. **The front stuck** (2026-11-30, 25 minutes): the meeting point and the host were fine, but the front's watching loop was stuck, the model wasn't placed, and the pool couldn't answer.
+2. **The driver restarting** (twice the same day, about a minute each; the host crashed once during a deployment, a few minutes): both announced and unannounced.
+3. **The whole mini away** (has never happened, but it is the only driver, and it runs many other programs too).
+4. **Credentials are symmetric**: each machine has its own credential, but it is a pre-shared secret, and the machine running the meeting point has to hold every machine's copy. So to let another machine also be the driver, every
+   machine's secret would have to be sent to it (the maintainer: "naming several drivers first and then sending them all the credentials sounds like it could be improved").
+5. **The way of being reached is a special case**: the mini can be reached by other machines through a Tailscale forward opened by hand (the maintainer: "there should be one general set of rules, not more and more special cases").
+6. **A member machine compromised** (2026-12-07, the MacBook got data-stealing malware): isolating, revoking, replacing credentials, clearing copies of the shared secret, and putting it back were all done by hand across several
+   sessions, and one step in between almost made the old credential valid again. When the compromised machine is a stranger's, no one will do this for them. See section six.
 
-## 一、驅動那台自己好起來
+Items 1 and 2 can be solved without changing driver, and they happen most often; only item 3 needs another machine to take over. So the order is: first let the driver machine recover by itself and keep callers from being tied to the mini,
+then let a second machine take over.
 
-- **前台的看門狗**:主機每 10 秒經本機的 HTTP 入口,對前台送一個真的健康檢查(走跟請求一樣的路,不是前台另一條執行緒自己報到;那種
-  報到在 11-30 那種卡法下照樣會成功)。連續 3 次沒回答(或回答說模型沒排上、而明明有裝置在),主機就把前台整個重開,並寫進日誌與
-  `fjotur status`。11-30 那次這樣大約 30 秒就會自己好。
-- **主機的迴圈不因量測失敗而停**:11-30 部署時主機當掉,是讀閒置時間的外部程式不在服務的 PATH 裡。主機叫的外部程式一律寫完整路徑,
-  迴圈裡任何一項量測失敗都只寫進日誌,不讓主機停(這一條已經做了)。
+## 1. The driver machine recovering by itself
 
-**2026-12-01 做了看門狗**(照第二輪審查改過的條件;`host/watchdog.py`):前台每 5 秒寫 `front-alive.json`(設定旁邊):現在這一次看裝置
-已經跑了多久、HTTP 入口開了沒、最近兩分鐘因為沒有排好的模型而拒絕了幾個請求。這份是前台的狀態,不是「這條執行緒還活著」。主機每 10 秒看
-一次,只在這些時候把前台整個重開:看裝置跑超過 5 分鐘而且同時有請求被拒;看裝置跑超過 30 分鐘;開了 15 分鐘還沒開始收請求;HTTP 入口
-回答過之後連續 3 次不回答(問的是模型清單,不碰裝置、不經任何轉送);超過 60 秒沒寫狀態。閒置、沒放模型、正在排模型、正在寫長回答都
-不算。一小時最多重開 3 次,超過就說一次、留給主人。重開不算「當掉」,不會讓主機放棄它。**沒做的**:重開時沿用單位上已經放好的權重
-(現在新的前台會重新排一次,1.5B 是幾秒,14B 要幾分鐘)。
+- **A watchdog for the front**: every 10 seconds the host sends the front a real health check through the local HTTP entrance (going the same way as requests, not another thread of the front reporting in by itself; that kind of
+  reporting would still succeed with the kind of stuck seen on 11-30). After 3 misses in a row (or an answer saying the model isn't placed while there clearly are devices), the host restarts the whole front and writes it to the log and to
+  `fjotur status`. The 11-30 case would have recovered by itself in about 30 seconds this way.
+- **The host's loop doesn't stop because a measurement fails**: the host crashed during the 11-30 deployment because the outside program that reads idle time wasn't in the service's PATH. Outside programs the host calls are always written with full paths,
+  and any measurement in the loop that fails is only written to the log, without stopping the host (this one is already done).
 
-## 二、呼叫的人不綁死在 mini:每台的本機入口
+**The watchdog was built on 2026-12-01** (with the conditions as changed by the second round of review; `host/watchdog.py`): every 5 seconds the front writes `front-alive.json` (next to the settings): how long the current look at the devices
+has been running, whether the HTTP entrance is open, and how many requests in the last two minutes were refused because no model was placed. This is the front's state, not "this thread is still alive". The host looks every 10 seconds,
+and restarts the whole front only in these cases: looking at devices has run over 5 minutes while requests are being refused; looking at devices has run over 30 minutes; open 15 minutes and still not taking requests; the HTTP entrance
+has answered before but then fails to answer 3 times in a row (it asks for the model list, which touches no device and goes through no forwarding); no state written for over 60 seconds. Being idle, having no model placed, placing a model, and writing a long answer
+don't count. At most 3 restarts an hour; beyond that it says so once and leaves it to the owner. A restart doesn't count as "crashing" and won't make the host give up on it. **Not done**: reusing the weights already placed on the units when restarting
+(now the new front places them again, which takes a few seconds for 1.5B and a few minutes for 14B).
 
-- 每台機器的主機開一個只聽 127.0.0.1 的入口(OpenAI 相容,跟前台的一樣),轉給**現在連得到的第一個驅動**(見第四節);`fjotur endpoint`
-  給這個位址。brunna 那邊常駐的呼叫者(現在直接連 mini 的 47312)改連自己那台的本機入口。
-- 入口每幾秒對名單上的驅動做健康檢查;第一順位沒回應就在幾秒內改轉給下一個;第一順位穩定回應 30 秒後,**新的**請求回到它,進行中的串流
-  在原本的驅動上做完,不切斷、不排空。
-- 預告過的重開(驅動先說「我要重開,最多 N 分鐘」):入口照樣改轉給下一個(呼叫的人不用等),但不算故障、不寫成警示。
-- 本機入口也驗呼叫的人(入口金鑰),不把「從本機來」當成授權。
+## 2. Callers not tied to the mini: a local entrance on every machine
 
-## 三、身分:每台自己的金鑰對
+- Each machine's host opens an entrance listening only on 127.0.0.1 (OpenAI-compatible, the same as the front's), forwarding to **the first driver that can be reached right now** (see section four); `fjotur endpoint`
+  gives this address. The always-on callers on the brunna side (which now connect straight to 47312 on the mini) switch to their own machine's local entrance.
+- Every few seconds the entrance health-checks the drivers on the list; when the first one doesn't respond, it switches to forwarding to the next within a few seconds; once the first one has responded steadily for 30 seconds, **new** requests go back to it, while streams in progress
+  finish on their original driver, neither cut off nor drained.
+- An announced restart (the driver says first "I'm restarting, at most N minutes"): the entrance still switches to forwarding to the next one (callers don't have to wait), but it doesn't count as a fault and isn't written as a warning.
+- The local entrance also verifies callers (the entrance key), and doesn't take "coming from this machine" as authorization.
 
-- **池子的金鑰對**(Ed25519):`fjotur pool create` 在建池的那台產生。私鑰用途只有:簽發機器的憑證、簽撤銷清單、簽池子的設定(驅動名單、
-  入口金鑰的雜湊)。**私鑰可以不常駐**:主人可以把它移到離線的地方,要管理(邀請、撤銷、改名單)時才拿出來;常駐的那一份只在建池的
-  那台、只有主人看得到。備份是主人自己收的一段加密文字;建立後要**實際還原演練一次**(`fjotur pool backup --check`),不能只印出來就當完成。
-- **機器的金鑰對**:每台自己產生,協定裡不傳送私鑰(存在主人帳號的檔案裡;這擋不住拿到主人帳號的人,只是不讓秘密在機器之間流動)。
-  加入時把公鑰交給建池的那台簽,拿回一張憑證(X.509):機器的編號、名字、角色、到期日。
-- **加入時核對指紋**:新機器與建池的那台各顯示一串短的指紋(由兩邊的公鑰算),主人看兩個畫面一樣才按確定。邀請碼只是「這台可以來申請」,
-  不是「來申請的一定是那台」。
-- **從現在的對稱憑證搬過去**:不用對稱憑證自動換新憑證(對稱憑證要是曾經外洩,自動換等於把冒充的人洗成合法)。三台都由主人逐台核對
-  指紋換新;換好一台就停用那台的對稱憑證。全部換完關掉對稱憑證。
-- **連線**:標準的雙向驗證 TLS 1.3(Python 內建的 `ssl`,不自己寫握手)。兩邊都檢查:池子簽的、沒過期、不在撤銷清單上,而且**是預期的
-  那台**(連驅動時,對方要是名單上的驅動;單位連進來時,名字要跟憑證上的機器對得上)。所以跑會合點的那台**不需要任何別台的秘密**。
-- **到期與續**:憑證預設**一年**,建池的那台在主人用它時順便續(到期前 60 天起)。拿走一台不靠到期,靠撤銷:撤銷清單由池子的金鑰簽、有
-  版本,每台留最新的一份;收到新清單時,主機主動斷掉被撤銷的機器還開著的連線。**做不到的,寫明**:一台機器離線時收不到新的撤銷清單,
-  它在那段時間會照舊相信舊的;離線持續服務與即時撤銷沒辦法同時保證。
-- **入口金鑰,誠實說**:池子的設定只放入口金鑰的雜湊,所以驅動的磁碟上沒有金鑰本身;但呼叫的人每次請求都把金鑰送給收到請求的驅動,
-  **當驅動的那台在當下看得到金鑰,也看得到請求的內容**。所以能當驅動的機器由主人明列(第四節),預設只有建池的那台。之後要讓驅動看不到
-  金鑰,要改成呼叫的人用自己的金鑰對簽請求,這一版不做。
-- **代價**:加第一個依賴 `cryptography`(產生金鑰與簽憑證;內建的 `ssl` 只會用不會產生)。手機那條線重開時直接用新的。
+## 3. Identity: each machine's own key pair
 
-## 四、驅動不在的時候:照順序跟第一個連得到的,不投票
+- **The pool's key pair** (Ed25519): generated by `fjotur pool create` on the machine that creates the pool. The private key is used only to: issue machines' certificates, sign the revocation list, and sign the pool's settings (the driver list,
+  the hash of the entrance key). **The private key need not stay resident**: the owner can move it somewhere offline and bring it out only to manage (invite, revoke, change the list); the resident copy is only on the machine that created the pool,
+  visible only to the owner. The backup is a piece of encrypted text the owner keeps; after creating it, **a restore has to actually be rehearsed once** (`fjotur pool backup --check`), not just printed and taken as done.
+- **Machines' key pairs**: each machine generates its own, and the protocol never sends a private key (it is kept in a file in the owner's account; this doesn't stop someone who gets the owner's account, it only keeps secrets from flowing between machines).
+  When joining, a machine hands its public key to the machine that created the pool to sign, and gets back a certificate (X.509): the machine's number, name, role and expiry date.
+- **Checking fingerprints when joining**: the new machine and the machine that created the pool each show a short fingerprint (worked out from both public keys), and the owner presses confirm only after seeing the two screens match. An invite only means "this machine may come and apply",
+  not "the one applying is surely that machine".
+- **Moving over from the current symmetric credentials**: a new certificate is not issued automatically on the strength of a symmetric credential (if a symmetric credential was ever leaked, automatic replacement would launder the impersonator into a legitimate one). The owner replaces all three machines one by one, checking
+  fingerprints; once a machine is replaced, its symmetric credential is disabled. When all are replaced, symmetric credentials are turned off.
+- **Connections**: standard mutually authenticated TLS 1.3 (Python's built-in `ssl`, no handshake of our own). Both sides check: signed by the pool, not expired, not on the revocation list, and **the expected
+  machine** (when connecting to a driver, the other side must be a driver on the list; when a unit connects in, its name must match the machine on the certificate). So the machine running the meeting point **needs no other machine's secret**.
+- **Expiry and renewal**: certificates last **one year** by default, and the machine that created the pool renews them when the owner uses it (from 60 days before expiry). Taking a machine away doesn't rely on expiry but on revocation: the revocation list is signed by the pool's key, has
+  a version, and each machine keeps the newest one; on receiving a new list, the host actively cuts any connections the revoked machine still has open. **What can't be done, stated plainly**: a machine that is offline can't receive the new revocation list,
+  and during that time it goes on trusting the old one; serving offline and revoking at once can't both be guaranteed.
+- **The entrance key, honestly**: the pool's settings hold only the hash of the entrance key, so the key itself isn't on the driver's disk; but callers send the key with every request to the driver that receives it,
+  so **the machine acting as driver can see the key at that moment, and the content of the requests too**. So the machines that can be driver are listed explicitly by the owner (section four), and by default only the machine that created the pool. Later, keeping the key hidden from the driver
+  would need callers to sign requests with their own key pair; this version doesn't do that.
+- **The cost**: adding the first dependency, `cryptography` (generating keys and signing certificates; the built-in `ssl` can only use them, not generate them). The phone path uses the new way directly when it is redone.
 
-第一稿用多數投票選下一個驅動;審查指出三台(一台常開、一台晚上關、一台常睡)的池子幾乎湊不到多數,而且投票、任期、交回都有可以同時
-出現兩個驅動的破口。這一版不投票:
+## 4. When the driver is away: follow the first reachable one in order, no voting
 
-- **驅動名單**:池子的設定裡一份有順序的名單,由池子的金鑰簽,**預設只有建池的那台**;主人用 `fjotur pool drivers mini pc` 加。**只加常開、
-  有線的機器**:`fjotur pool drivers` 對筆電、走 Wi-Fi 的機器拒絕(macOS 擋不住闔上螢幕的睡眠,代班到一半就會不見)。
-- **名單上的每台都一直開著會合點與前台**(不是等到代班才開):前台開著但**不放模型**,只在有請求轉給它時才排模型,閒置一段時間後卸下。
-  每台照第五節的方法讓池子連得到它的會合點。
-- **每台的主機與單位跟「名單上第一個連得到的驅動」走**:主機自己判斷,不問別人。第一順位連不上幾秒(沒預告的話等 30 秒,預告的照預告)
-  就改跟下一個;第一順位回來穩定 30 秒就跟回去。單位不重開:主機讓單位**同時在名單上每個驅動的會合點都等著**,誰來牽線都接。
-- **一個單位同一時間只為一個前台工作**:單位自己握這把鎖。另一個前台來排模型或派工作,單位回「正在為某某服務」,那個前台改用別的單位或
-  等。握著鎖的前台每幾秒向單位續一次;30 秒沒續(例如它的機器不見了),鎖自動放掉,別的前台就能用。這是唯一需要「租約」的地方,而它在單位上、只管單位自己,
-  不需要機器之間對誰是驅動有共識。
-- **兩個驅動同時在,會怎樣**(網路斷成兩半時會發生):各自用連得到自己的那些單位回答;LLM 的請求彼此沒有共享的狀態,答案都對,只是
-  每一邊的算力比較少。不會壞的原因是上面那把單位的鎖(一張卡不會同時被兩邊排模型)。網路好了,大家照順序跟回第一個,第二個前台閒著就
-  卸下模型。
-- **工作服務不搬**:名單上的其他機器不開工作服務;命令工作的入口在第一順位不在時回答「原本的驅動不在,工作留在那裡,請不要重送」。
-- **成員管理不跟著驅動走**:邀請、撤銷、改名單都要池子的私鑰,跟誰在當驅動無關;驅動只需要池子的公鑰與最新的撤銷清單。
-- **代班時**:`fjotur status` 寫「這台正在代班」。不阻止睡眠(名單上只有常開的機器)。
+The first draft used a majority vote to choose the next driver; the review pointed out that a pool of three machines (one always on, one off at night, one often asleep) can hardly ever reach a majority, and that voting, terms and handing back all had gaps through which two drivers
+could appear at once. This version doesn't vote:
 
-## 五、被連到:一套規則,每種網路一個實作
+- **The driver list**: an ordered list in the pool's settings, signed by the pool's key, **by default only the machine that created the pool**; the owner adds to it with `fjotur pool drivers mini pc`. **Only always-on,
+  wired machines are added**: `fjotur pool drivers` refuses laptops and machines on Wi-Fi (macOS can't stop sleep when the lid is closed, so it would disappear halfway through standing in).
+- **Every machine on the list keeps its meeting point and front open all the time** (not only once it stands in): the front is open but **places no model**, placing one only when a request is forwarded to it, and unloading it after being idle for a while.
+  Each machine lets the pool reach its meeting point by the method in section five.
+- **Each machine's host and units follow "the first reachable driver on the list"**: the host decides by itself, without asking anyone. When the first one can't be reached for a few seconds (30 seconds if unannounced, as announced if announced)
+  it switches to the next; when the first one is back and steady for 30 seconds it switches back. Units don't restart: the host has units **wait at the meeting point of every driver on the list at once**, and they take whoever brings work.
+- **A unit works for only one front at a time**: the unit holds this lock itself. When another front comes to place a model or send work, the unit answers "serving so-and-so", and that front uses another unit or
+  waits. The front holding the lock renews it with the unit every few seconds; if not renewed for 30 seconds (for example its machine disappeared), the lock is released automatically and other fronts can use it. This is the only place a "lease" is needed, and it lives on the unit, covering only the unit itself,
+  with no need for machines to agree on who is driver.
+- **What happens when two drivers are there at once** (it happens when the network splits in two): each answers with the units it can reach; LLM requests share no state with each other, so the answers are all right, only
+  each side has less compute. The reason nothing breaks is the unit lock above (one card is never placed by both sides at once). When the network is back, everyone follows the first one again in order, and the second front, once idle,
+  unloads its model.
+- **The job service doesn't move**: the other machines on the list don't open the job service; when the first one is away, the entrance for command jobs answers "the original driver is away, the jobs stay there, please don't resend".
+- **Membership management doesn't follow the driver**: inviting, revoking and changing the list all need the pool's private key, regardless of who is driver; a driver only needs the pool's public key and the newest revocation list.
+- **While standing in**: `fjotur status` says "this machine is standing in". It doesn't prevent sleep (only always-on machines are on the list).
 
-「這台怎麼讓池子連到它的某個埠」是一個介面,每種網路一個實作:
+## 5. Being reached: one set of rules, one implementation per kind of network
 
-- `expose(port)`、`withdraw(port)`、`addresses(port)`(別台用哪些位址連:tailnet 名稱、IP)。
-- **現在只有 Tailscale 的實作**:`tailscale serve --tcp <port> tcp://127.0.0.1:<port>`(只在 tailnet 裡)。程式只聽本機,轉送交給 Tailscale,
-  不用改防火牆。區網、公開的會合點以後各加一個實作。
-- 主機在這台被加進驅動名單時 `expose` 會合點的埠,寫進自己的位址紀錄(自己的金鑰簽,經會合點同步)。mini 上手動開的那條改由主機接管。
-- **Windows 上的 PC**:主機、會合點、前台都在 Windows 那邊(Tailscale 也在 Windows 那邊),轉送到 Windows 的 127.0.0.1;WSL 裡只跑命令工作。
-- 做不到時(沒有 Tailscale、這個使用者沒有權限改 serve),`fjotur status` 寫缺什麼、要主人執行哪一行,這台不進名單。
+"How this machine lets the pool reach one of its ports" is an interface, with one implementation per kind of network:
 
-## 六、一台被入侵的時候
+- `expose(port)`, `withdraw(port)`, `addresses(port)` (which addresses other machines connect with: tailnet name, IP).
+- **For now there is only the Tailscale implementation**: `tailscale serve --tcp <port> tcp://127.0.0.1:<port>` (only within the tailnet). The program listens only locally and leaves the forwarding to Tailscale,
+  with no firewall change needed. The local network and a public meeting point each get an implementation later.
+- When this machine is added to the driver list, the host `expose`s the meeting point's port and writes it into its own address record (signed with its own key, synced through the meeting point). The one opened by hand on the mini is taken over by the host.
+- **The PC on Windows**: the host, meeting point and front are all on the Windows side (Tailscale is on the Windows side too), forwarding to Windows's 127.0.0.1; only command jobs run in WSL.
+- When it can't be done (no Tailscale, this user has no permission to change serve), `fjotur status` says what is missing and which line the owner has to run, and this machine doesn't go on the list.
 
-12-07 的 MacBook 是第一次。那次能收拾,是因為機器是主人自己的、旁邊剛好有人一步一步做;池子開放陌生人加入以後,這兩個條件都不會有。
-所以這一節要做的,是把那天手動做的事變成池子自己的規則與指令,而且**開放陌生人加入之前,下面第 1、2、5、6 項與第 4 項裡「拿著被取代
-的憑證來連線」那一條要先做完**,第 4 項其餘的與第 3 項跟著第三節的金鑰對一起做。
+## 6. When a machine is compromised
 
-### 一台成員握有什麼
+The MacBook on 12-07 was the first time. It could be cleaned up then because the machine was the owner's own and someone happened to be there doing it step by step; once the pool is open to strangers, neither of those will be true.
+So what this section has to do is turn what was done by hand that day into the pool's own rules and commands, and **before strangers are let in, items 1, 2, 5 and 6 below, and the part of item 4 about "connecting with a credential that has been
+replaced", have to be done first**; the rest of item 4 and item 3 are done together with the key pairs in section three.
 
-要知道一台出事時要換什麼,先要知道它手上有什麼。今天一台成員機器握有:
+### What a member machine holds
 
-- **它的池子憑證**(`secrets/credential.json`):拿到的人能用它的名字加入池子。
-- **池子的共用密鑰**,只要它的設定還有 `secret_file`:拿到的人能用任何名字加入,只要驅動還收共用密鑰。12-08 已經從 MacBook 與 PC 拿掉,
-  只留在 mini 一處。
-- **本機網頁的權杖**(`secrets/page-token.json`):只開得了那台自己的頁面,換它要在那台上做。
-- **經過它的內容**:角色是 `owner` 的機器看得到它算的提問與回答;程式單位看得到它跑的指令工作的輸入與輸出。這些拿不回來,只能列出來。
-  角色是 `supplier` 的機器今天拿不到任何含內容的工作:會合點拒絕它的單位接模型與指令工作(`transport.py`),所以它手上沒有提問;
-  哪天讓它開始算,這一條要先換成第 6 項的規則。
-- **驅動那台另外有**:全部成員的對稱憑證(`members.json`)、入口金鑰、批次資料庫。所以驅動被入侵等於整個池子要重建,這也是第三節要
-  改成金鑰對的原因。
-- **不歸 fjotur 管、但實際存在的**:機器之間部署用的 SSH 金鑰、主人帳號的密碼。指令只能提醒,不代做。
+To know what to replace when a machine has a problem, you first have to know what it holds. Today a member machine holds:
 
-### 1. 陌生人加入之前,共用密鑰要完全拿掉,放回被撤銷的機器要是明確的動作
+- **Its pool credential** (`secrets/credential.json`): whoever gets it can join the pool under its name.
+- **The pool's shared secret**, as long as its settings still have `secret_file`: whoever gets it can join under any name, as long as the driver still accepts the shared secret. On 12-08 it was removed from the MacBook and the PC,
+  and kept only in one place, the mini.
+- **The local page's token** (`secrets/page-token.json`): it only opens that machine's own page, and replacing it has to be done on that machine.
+- **The content that passes through it**: a machine with the role `owner` sees the questions and answers it computes; a program unit sees the inputs and outputs of the command jobs it runs. These can't be taken back, only listed.
+  A machine with the role `supplier` gets no work containing content today: the meeting point refuses to let its units take models and command jobs (`transport.py`), so it holds no questions;
+  if it ever starts computing, this item first has to be replaced by the rule in item 6.
+- **The driver machine also has**: every member's symmetric credential (`members.json`), the entrance key, and the batch database. So a compromised driver means the whole pool has to be rebuilt, which is also why section three
+  changes to key pairs.
+- **Not managed by fjotur, but there in fact**: the SSH keys used for deploying between machines, and the owner account's password. The command can only remind, not do it.
 
-共用密鑰是對稱憑證之前留下來的,正式池子已經不收(`accept_shared_secret = false`),可是 `host/plan.py` 的預設還是收,`fjotur` 寫出的
-設定也寫 `true`,哪天有人照預設開一個池子,外洩過的那份就能進來。所以預設改成不收,`fjotur pool create` 寫 `false`;池子裡只要有
-`supplier` 角色的機器,驅動拒絕在收共用密鑰的設定下啟動。
+### 1. Before strangers join, the shared secret has to be removed completely, and putting a revoked machine back has to be an explicit action
 
-撤銷也要改。今天撤銷是 `revoked/<機器>` 一個空檔,而 `members.invite` 一開頭就把它刪掉,也就是「發邀請」順便把被撤銷的機器放回來,
-從發邀請到那台真的用掉邀請之間,它的舊憑證又能用。12-08 放回 MacBook 時是刻意趕在幾秒內換掉才沒出事。改成:
+The shared secret is left over from before symmetric credentials, and the real pool no longer accepts it (`accept_shared_secret = false`), but the default in `host/plan.py` still accepts it, and the settings `fjotur` writes
+say `true` too, so if someone ever starts a pool with the defaults, the copy that leaked can get in. So the default changes to not accepting it, and `fjotur pool create` writes `false`; as long as the pool has any machine with the
+`supplier` role, the driver refuses to start with settings that accept the shared secret.
 
-- **以時間撤銷**:`revoked/<機器>` 記下撤銷的時間,這台在那之前發出的憑證一律不收。新憑證的發出時間比它晚,自然收得進來,所以發邀請
-  不必再碰撤銷,舊憑證也不會在中間復活。
-- **放回被撤銷的機器要說出來**:對被撤銷過的機器發邀請,`fjotur invite` 拒絕,要改用 `fjotur pool readmit <機器>`,它會先說這台什麼時候、
-  為什麼被撤銷,主人確認了才發邀請。確認要主人本人在驅動上做:指令在終端機上要主人打出那台的名字,不收 `--yes`,也沒有 API。做不到的也寫明:能在那台終端機打字的
-  程式一樣打得出名字,擋住它的是平台對 agent 的權限檢查,不是這個指令。
+Revocation has to change too. Today a revocation is an empty file `revoked/<machine>`, and `members.invite` deletes it first thing, so "sending an invite" also puts the revoked machine back,
+and between sending the invite and that machine actually using it, its old credential works again. When the MacBook was put back on 12-08, nothing went wrong only because it was deliberately replaced within a few seconds. Changed to:
 
-### 2. 一個「這台被入侵了」的指令
+- **Revoking by time**: `revoked/<machine>` records when it was revoked, and any credential issued to that machine before then is not accepted. A new credential is issued later than that and is naturally accepted, so sending an invite
+  no longer needs to touch revocation, and the old credential can't come back to life in between.
+- **Putting a revoked machine back has to be said out loud**: `fjotur invite` refuses to invite a machine that was revoked; `fjotur pool readmit <machine>` has to be used instead, which first says when and
+  why this machine was revoked, and sends the invite only once the owner confirms. The confirming has to be done by the owner in person on the driver: the command asks the owner to type that machine's name in the terminal, accepts no `--yes`, and has no API. What it can't do is stated too: a
+  program that can type in that terminal can type the name just as well; what stops it is the platform's permission checks on agents, not this command.
 
-`fjotur pool compromised <機器> [--since <時間>]` 在驅動上一次做完 12-07 那天手動做的事,而且照固定的順序,不靠記得:
+### 2. A "this machine has been compromised" command
 
-1. **撤銷**那台(以時間撤銷,它手上所有的憑證當下失效),會合點斷掉它還開著的連線。
-2. **共用密鑰一律換掉**:不看那台自己說它有沒有,被入侵的主機會說謊;沒在用的共用密鑰換掉也沒有代價。主機的回報(要多一欄,
-   只說設定裡有沒有 `secret_file`,不說值)只用來列出還有哪些機器要拿掉那一行。
-3. **它是驅動名單上的機器時**(第四節),入口金鑰、所有成員憑證都要換;在金鑰對做好以前,這等於重建池子,指令會直接說出來。
-4. **列出它曾經握有的東西**:上面那份清單裡它實際有的項目,加上 `--since` 之後它算過的東西,也就是它在哪些時段寫過哪些模型的回答、
-   跑過哪些指令工作(工作的編號與呼叫者)。主人或呼叫者靠這份清單決定哪些結果要重跑,工作的呼叫者也會收到通知。
-5. **給主人的待辦**:那台的本機網頁權杖、重灌、機器外的 SSH 金鑰與密碼,指令做不到,列成待辦。
+`fjotur pool compromised <machine> [--since <time>]` does on the driver, all at once, what was done by hand on 12-07, and in a fixed order, without relying on memory:
 
-放回來是另一個動作(第 1 項的 `readmit`),要等主人說那台已經乾淨了。
+1. **Revoke** that machine (revoking by time, so all credentials it holds stop working at once), and the meeting point cuts any connections it still has open.
+2. **Always replace the shared secret**: regardless of whether that machine says it has it, since a compromised host will lie; replacing an unused shared secret costs nothing either. The hosts' reports (which need one more column,
+   saying only whether the settings have `secret_file`, not its value) are used only to list which machines still need that line removed.
+3. **When it is a machine on the driver list** (section four), the entrance key and all member credentials have to be replaced; until the key pairs are done this means rebuilding the pool, and the command says so plainly.
+4. **List what it ever held**: the items on the list above that it actually had, plus what it computed after `--since`, that is, which models' answers it wrote in which periods,
+   and which command jobs it ran (the jobs' numbers and callers). The owner or the callers use this list to decide which results to rerun, and the callers of the jobs are also notified.
+5. **To-dos for the owner**: that machine's local page token, reinstalling, and SSH keys and passwords outside the machine are things the command can't do, so they are listed as to-dos.
 
-### 3. 每台自己的金鑰對
+Putting it back is a separate action (item 1's `readmit`), which waits until the owner says that machine is clean.
 
-就是第三節,這裡只補它對「被入侵」的意義:會合點只持有每台的公鑰,一台出事只撤那一台,不牽連別台;驅動那台出事,要緊的只有池子的
-私鑰,私鑰如果平常放在離線的地方,連這個都沒事。這是第 2 項第 3 步能從「重建池子」縮成「撤一台」的前提。第三節還在等主人決定。
+### 3. Each machine's own key pair
 
-### 4. 憑證要有到期日,而且續期就換新
+This is section three; here it only adds what it means for "compromised": the meeting point holds only each machine's public key, so when one machine has a problem only that one is revoked, without involving the others; when the driver machine has a problem, what matters is only the pool's
+private key, and if the private key is normally kept offline, even that is fine. This is the premise for step 3 of item 2 shrinking from "rebuild the pool" to "revoke one machine". Section three is still waiting for the owner to decide.
 
-第三節寫的是一年到期、在主人用驅動時順便續。這裡要老實說一件事:**誰握有憑證誰就能續期**,所以光有到期日擋不住偷走憑證的人,他也會續。
-真正有用的是**每次續期都發一張新的、舊的立刻失效**:原本那台與偷走的人只要有一方續了,另一方手上的就不能用。
+### 4. Credentials need an expiry date, and renewing means replacing
 
-訊號不能只等「兩邊都在續」:偷走的人可以搶先續,原本那台下次連線時拿的已經是被取代的憑證,看起來只是連不上。所以**任何拿著被取代
-的憑證來連線的,都是訊號**:驅動先暫停那台(不派工作、斷線),通知主人,由主人決定是走第 2 項,還是只是那台從舊備份還原、拿錯了
-憑證。這一條不必等金鑰對:今天 `members.json` 對每台只留最新的一張,只要把被取代的那些編號留著,認得出「這是那台舊的」而不是
-「不認得」,就做得到。
+Section three says they expire after a year and are renewed when the owner uses the driver. Here one thing has to be said honestly: **whoever holds a credential can renew it**, so an expiry date alone doesn't stop someone who stole the credential; they will renew it too.
+What really helps is that **every renewal issues a new one and the old one stops working at once**: as soon as either the original machine or the thief renews, the one in the other's hands no longer works.
 
-陌生人的機器到期日要短(例如 30 天),在線時自動續;自己的機器維持一年。
+The signal can't just be waiting for "both sides renewing": the thief can renew first, and the next time the original machine connects, it holds a credential that has been replaced, which only looks like failing to connect. So **anyone connecting with a credential that has been
+replaced is a signal**: the driver first suspends that machine (no work sent, disconnected) and notifies the owner, and the owner decides whether to go through item 2, or whether that machine just restored from an old backup and picked up the wrong
+credential. This item doesn't need to wait for the key pairs: today `members.json` keeps only the newest credential for each machine, and just keeping the numbers of the replaced ones is enough to recognize "this is that machine's old one" rather than
+"unknown".
 
-### 5. 故意回傳錯的結果
+Strangers' machines get short expiry (for example 30 days), renewed automatically while online; one's own machines stay at a year.
 
-陌生人更大的風險不是偷,是回傳錯的東西。池子已經有抽查:前台的 `--check-share` 抽一部分回答交給另一台重讀,`--check-trust-after` 讓
-一直對的裝置被查得少一點,不一致時前台印 `CHECKED`(見 [joining.md](joining.md))。整數引擎在不同裝置上算出完全相同的字,所以比對是
-逐字相等,不是容差。但今天它有四個缺口:
+### 5. Deliberately returning wrong results
 
-- **正式池子沒開**,預設是不查。改成:池子裡有 `supplier` 角色的機器時,前台預設對它們的回答開抽查,主人可以調高,不能關。抽籤在答案
-  交出去之後才抽,寫的那台事先不知道哪一題會被查(今天就是這樣)。
-- **誰來查**:今天挑抽查的機器只看它有沒有整個模型、有沒有寫過這題,不看角色,所以一個陌生人開兩台 `supplier` 就能互相抽查、永遠一致。
-  改成:`supplier` 寫的答案,抽查與裁決都只交給 `owner` 角色的機器;沒有 `owner` 的機器查得了時,記成沒查,而且算進那台的風險
-  (派給它的份量往下調),不能當作通過。還要有**營運者**這個身分:同一個人借進來的幾台算同一方,邀請時就記下是誰的,否則一個人開
-  十台就是十票。
-- **只說不一樣,不說誰錯,也不做什麼**。改成:不一致時交給另一台 `owner` 的機器再讀一次來裁決;被判錯的裝置立刻停止接工作,走第 2 項,
-  而且第 2 項第 4 步的清單也列出它在 `--since` 之後寫過的回答,不只擋住之後的工作。
-- **有幾條路今天整個不查**:助手寫的回答不查(`_check_all`:「a helper wrote it, and the main line is not asked to check」);等著被查的
-  佇列滿了(8 個)就直接跳過。對 `supplier` 這兩條都要關掉:它當助手寫的也要查;佇列滿時先不派工作給它,等查完,而不是跳過,
-  否則先灌爆佇列再作弊就查不到。
-- **只查得了整個模型都在一台上的回答**。線切在幾台之間時,要能把其中一段層的輸出交給另一台重算,比對那一段送出去的數值;整數引擎
-  在這裡同樣逐位元相同。
-- **指令工作沒有抽查**。改成:同一個 `group` 的工作抽一部分交給另一台重跑,比對輸出的雜湊;指令本身不確定的(例如用了隨機數沒給種子)
-  比不出來,這種工作交件時要說明,不送到 `supplier` 的機器。
+The bigger risk with strangers is not theft but returning wrong things. The pool already has spot checks: the front's `--check-share` gives a share of answers to another machine to reread, `--check-trust-after` lets
+devices that are always right be checked a little less, and on disagreement the front prints `CHECKED` (see [joining.md](joining.md)). The whole-number engine computes exactly the same words on different devices, so the comparison is
+word-for-word equality, not tolerance. But today it has four gaps:
 
-### 6. 哪些工作可以送到陌生人那裡
+- **The real pool doesn't have it on**; the default is not to check. Changed to: when the pool has machines with the `supplier` role, the front by default turns on spot checks for their answers; the owner can raise the rate but not turn it off. The draw is made after the answer
+  has been handed over, so the writing machine doesn't know in advance which question will be checked (that is already so today).
+- **Who checks**: today the machine chosen for a spot check is picked only by whether it has the whole model and whether it wrote this question, not by role, so a stranger who opens two `supplier` machines can have them check each other and always agree.
+  Changed to: answers written by a `supplier` are checked and judged only by machines with the `owner` role; when no `owner` machine can check, it is recorded as not checked, and counted toward that machine's risk
+  (the share of work sent to it is lowered), never taken as passing. There also needs to be an **operator** identity: several machines lent in by the same person count as one party, recorded at invite time as whose they are; otherwise one person opening
+  ten machines gets ten votes.
+- **It only says they differ, not who is wrong, and does nothing**. Changed to: on disagreement, another `owner` machine reads it again to judge; a device judged wrong stops taking work at once and goes through item 2,
+  and the list in step 4 of item 2 also lists the answers it wrote after `--since`, not only blocking work from then on.
+- **Some paths aren't checked at all today**: answers written by a helper aren't checked (`_check_all`: "a helper wrote it, and the main line is not asked to check"); when the queue
+  waiting to be checked is full (8), it simply skips. For a `supplier` both have to be closed: what it writes as a helper has to be checked too; when the queue is full, no work is sent to it until the checks are done, instead of skipping,
+  or else it could flood the queue first and then cheat without being caught.
+- **Only answers with the whole model on one machine can be checked**. When the line is cut over several machines, it has to be possible to give the output of one stretch of layers to another machine to recompute, comparing the values that stretch sent out; the whole-number engine
+  is bit-identical here as well.
+- **Command jobs have no spot checks**. Changed to: a share of the jobs in the same `group` is given to another machine to rerun, comparing the hashes of the outputs; where the command itself isn't deterministic (for example it uses random numbers without a seed),
+  they can't be compared, so such jobs have to say so when handed in, and are not sent to `supplier` machines.
 
-上面五項談的是出事之後,可是對陌生人來說,交到它手上的東西本來就是給它了。今天的規則是什麼含內容的工作都不送(見「一台成員握有什麼」),
-這是對的預設。哪天讓 `supplier` 開始算,要先有一條放置規則:**預設不送,呼叫的人在那份工作上明說可以才送**,而且只送不需要看懂內容的
-那一類(見 [privacy.md](privacy.md) 第三條路);團隊版今天還沒有放置規則,做的時候也照這一條。
+### 6. Which work may be sent to strangers
 
-## 分幾步(每一步做完都能用)
+The five items above are about after something goes wrong, but for strangers, whatever is put in their hands has already been given to them. Today's rule is to send no work that contains content (see "What a member machine holds"),
+which is the right default. If `supplier` machines ever start computing, there first has to be a placement rule: **by default nothing is sent, and it is sent only when the caller says on that job that it may be**, and only of the kind that doesn't need the content
+understood (see the third path in [privacy.md](privacy.md)); the team edition has no placement rule today, and when it gets one it follows this one too.
 
-1. **前台的看門狗**(第一節)。單獨就解決 11-30 那次。
-2. **每台的本機入口**(第二節),先只轉給 mini;brunna 的常駐呼叫者改連本機入口。
-3. **身分換成金鑰對**(第三節),逐台核對指紋換新,關掉對稱憑證。
-4. **被連到的介面**(第五節),mini 的手動轉送改由主機接管。
-5. **第二個驅動**(第四節):PC 進名單,一直開著會合點與前台;單位在兩邊等;單位的鎖;本機入口照順序轉。先手動停掉 mini 的主機演練一次。
-6. (之後)連不上任何驅動時,只為自己主人服務的單機模式;工作服務的佇列。
+## In how many steps (each step works when done)
 
-開放陌生人加入之前,另外要先做完第六節的第 1 項(共用密鑰預設不收、以時間撤銷、`readmit` 要主人本人確認)、第 2 項
-(`fjotur pool compromised`,共用密鑰一律換)、第 4 項裡「拿著被取代的憑證來連線就暫停並通知」、第 5 項(`supplier` 的回答只由 `owner`
-抽查與裁決、營運者算一方、助手寫的也查、佇列滿時不跳過)與第 6 項(預設不送,呼叫的人明說才送)。第 3 項與第 4 項其餘的跟著上面的
-第 3 步。
+1. **The front's watchdog** (section one). On its own it solves the 11-30 case.
+2. **A local entrance on every machine** (section two), forwarding only to the mini at first; brunna's always-on callers switch to the local entrance.
+3. **Identity changed to key pairs** (section three), replacing machine by machine with fingerprint checks, and turning off symmetric credentials.
+4. **The interface for being reached** (section five), with the host taking over the mini's hand-opened forward.
+5. **A second driver** (section four): the PC goes on the list, keeping its meeting point and front open all the time; units wait on both sides; the unit lock; the local entrance forwards in order. First rehearse once by stopping the mini's host by hand.
+6. (Later) a single-machine mode serving only its own owner when no driver can be reached; a queue for the job service.
 
-## 沒決定的(還沒定)
+Before strangers are let in, item 1 of section six also has to be done first (shared secret not accepted by default, revoking by time, `readmit` confirmed by the owner in person), item 2
+(`fjotur pool compromised`, always replacing the shared secret), the part of item 4 "suspend and notify when someone connects with a credential that has been replaced", item 5 (`supplier` answers spot-checked and judged only by `owner`
+machines, an operator counting as one party, helpers' answers checked too, no skipping when the queue is full) and item 6 (nothing sent by default, only when the caller says so). Item 3 and the rest of item 4 follow step 3
+above.
 
-- 驅動名單要不要加 PC(本設計:加,第二順位;MacBook 不加)。
-- 池子的私鑰平常放哪:留在 mini(方便)或離線(較安全,要管理時才拿出來)。
-- 加 `cryptography` 這個依賴。
-- 第一步(看門狗)與第二步(本機入口)不依賴其他,可以先做。
+## Not decided (not settled yet)
 
-## 審查(2026-12-01,第一稿)
+- Whether to add the PC to the driver list (this design: add it, second in order; not the MacBook).
+- Where the pool's private key is normally kept: on the mini (convenient) or offline (safer, brought out only to manage).
+- Adding the `cryptography` dependency.
+- The first step (watchdog) and the second step (local entrance) depend on nothing else and can be done first.
 
-三個不同家族的模型分頭審,各一個角度,彼此看不到:甲(GPT-6.2 Astra,安全與信任)、乙(Gemini 4 Carbon,分散式系統的正確性與家裡實際的
-故障)、丙(Grok 4.7,反方:值不值得、有沒有更簡單的)。問題取聯集;「查證」欄是我對著設計或程式碼核對的結果。
+## Review (2026-12-01, first draft)
 
-| 問題 | 誰 | 查證 | 這一版怎麼改 |
+Models from three different families reviewed separately, each from one angle, unable to see each other: A (GPT-6.2 Astra, security and trust), B (Gemini 4 Carbon, correctness of distributed systems and real failures at home),
+C (Grok 4.7, opposing side: is it worth it, is there something simpler). The issues are the union; the "Checked" column is the result of my checking against the design or the code.
+
+| Issue | Who | Checked | How this version changes it |
 | --- | --- | --- | --- |
-| 三台的池子湊不到多數:常見的狀態是 PC 開著、MacBook 睡著,mini 掛了時 PC 只有一票,自動接手不會發生 | 乙、丙(甲也提) | 屬實,第一稿自己也寫了 | 不投票;照順序跟第一個連得到的 |
-| 待命的候補埠沒人聽,報告送不進去 | 乙 | 屬實:第一稿寫「沒在代班時那個埠沒人聽」又要報告送到那個埠 | 名單上的驅動一直開著會合點 |
-| 報告沒綁定選誰、沒有「一任只投一票」,可以同時選出兩個同任期的驅動 | 甲、乙 | 屬實 | 不投票 |
-| 舊報告可以重播;跨機器的時鐘不可靠 | 乙 | 屬實(第一稿沒寫報告的新鮮度) | 不投票;每台只看自己當下連不連得到 |
-| 「不需要租約」推理錯:舊驅動不知道自己斷過,會一直自認是驅動;單位被拆成兩半 | 乙、丙、甲 | 屬實 | 兩個驅動同時在時靠單位上的鎖;每台照順序跟回 |
-| 交回第一順位時,沒有人能簽下一任 | 乙 | 屬實 | 沒有任期;跟回第一順位是每台自己的判斷 |
-| 交回後如果 mini 的毛病還在,每 13 分鐘來回一次 | 乙 | 合理(沒實測) | 跟回要第一順位的健康檢查穩定 30 秒;新請求才回去,串流不切斷 |
-| 前台卡住不該換驅動,應該本機重開前台 | 乙、丙 | 屬實:11-30 會合點連得到、前台沒排模型 | 第一節的看門狗 |
-| 前台自己報到的心跳在別的執行緒會照常成功,漏掉卡住 | 乙 | 屬實:11-30 卡的是前台的監看執行緒 | 看門狗走真的 HTTP 入口 |
-| 單位只在啟動時拿到要連哪裡,換驅動就要重開單位 | 乙 | 屬實(程式碼) | 單位在每個驅動的會合點都等著 |
-| 入口金鑰「只存雜湊、代班的驅動拿不到」是錯的:每次請求都把金鑰送過去 | 甲 | 屬實 | 改寫成誠實的說法;驅動名單由主人明列 |
-| 憑證 30 天,建池的那台修兩週,全池憑證到期 | 乙(丙也提睡著的 MacBook) | 屬實 | 一年;撤銷靠清單不靠到期 |
-| 用對稱憑證自動換新憑證,會把曾外洩的對稱憑證洗成合法身分 | 甲 | 屬實(推理) | 逐台核對指紋換新 |
-| 邀請碼只證明持有邀請,不證明是那台 | 甲 | 屬實 | 加入時核對指紋 |
-| 建池的私鑰在每天用的機器上;備份從沒演練 | 甲、丙 | 屬實 | 可以離線;備份要還原演練 |
-| 「私鑰不離開那台」對軟體私鑰說太滿 | 甲 | 屬實 | 改寫 |
-| 撤銷清單收不到最新的;離線服務與即時撤銷不能兼得 | 甲 | 屬實 | 寫明;收到新清單主動斷線 |
-| 筆電當候補:macOS 擋不住闔上螢幕的睡眠 | 乙、丙 | 屬實(macOS 的行為) | 名單拒絕筆電與 Wi-Fi 的機器 |
-| PC 的主機在 Windows、命令工作在 WSL,轉送到哪一邊要先定 | 丙 | 屬實 | 寫明:都在 Windows 那邊 |
-| 本機入口不依賴金鑰,卻排在第四步 | 丙 | 屬實 | 移到第二步 |
-| 整套金鑰對太重,維持對稱憑證、手動搬時只複製給指定的那一台 | 丙 | 這是取捨,不是錯 | 不採用:維護者不要把全部秘密送給驅動,而第四節的第二個驅動要一直開著會合點,就要一直握著秘密;換成金鑰對才不用 |
-| 投票的主機被入侵時,多數票保證不了唯一結果 | 甲 | 屬實 | 不投票;寫明家用池子的安全承諾只到「機器是主人的」 |
+| A three-machine pool can't reach a majority: the common state is the PC on and the MacBook asleep, so when the mini is down the PC has only one vote, and automatic takeover never happens | B, C (A also raised it) | True, the first draft said so itself | No voting; follow the first reachable one in order |
+| No one listens on the standby port, so reports can't get in | B | True: the first draft said "when not standing in, no one listens on that port" and also had reports sent to that port | Drivers on the list keep their meeting point open all the time |
+| Reports aren't bound to who is chosen and there is no "one vote per term", so two drivers with the same term can be chosen at once | A, B | True | No voting |
+| Old reports can be replayed; clocks across machines are unreliable | B | True (the first draft didn't state how fresh reports are) | No voting; each machine looks only at whether it can reach others right now |
+| "No lease needed" is wrong reasoning: the old driver doesn't know it was cut off and keeps thinking it is driver; units get split in two | B, C, A | True | When two drivers are there at once, rely on the lock on the unit; each machine switches back in order |
+| When handing back to the first one, no one can sign the next term | B | True | No terms; switching back to the first one is each machine's own judgment |
+| After handing back, if the mini's problem is still there, it goes back and forth every 13 minutes | B | Plausible (not tested) | Switching back needs the first one's health checks steady for 30 seconds; only new requests go back, streams aren't cut |
+| A stuck front shouldn't change driver; it should restart the front locally | B, C | True: on 11-30 the meeting point was reachable and the front hadn't placed the model | The watchdog in section one |
+| The front's own heartbeat in another thread goes on succeeding and misses a stuck front | B | True: on 11-30 it was the front's watching thread that was stuck | The watchdog goes through the real HTTP entrance |
+| Units only get where to connect at startup, so changing driver means restarting units | B | True (code) | Units wait at every driver's meeting point |
+| "The entrance key is only stored as a hash, so a stand-in driver can't get it" is wrong: every request sends the key over | A | True | Rewritten honestly; the driver list is listed explicitly by the owner |
+| Certificates of 30 days, and if the machine that created the pool is in repair for two weeks, the whole pool's certificates expire | B (C also raised the sleeping MacBook) | True | One year; revoking relies on the list, not on expiry |
+| Automatically replacing symmetric credentials with new certificates would launder a once-leaked symmetric credential into a legitimate identity | A | True (by reasoning) | Replace machine by machine with fingerprint checks |
+| An invite only proves holding the invite, not that it is that machine | A | True | Check fingerprints when joining |
+| The pool creator's private key is on a machine used every day; the backup was never rehearsed | A, C | True | Can be offline; the backup needs a restore rehearsal |
+| "The private key never leaves that machine" claims too much for a software private key | A | True | Rewritten |
+| The revocation list may not be the newest; serving offline and revoking at once can't both be had | A | True | Stated; actively disconnect on receiving a new list |
+| A laptop as standby: macOS can't stop sleep when the lid is closed | B, C | True (macOS behavior) | The list refuses laptops and Wi-Fi machines |
+| The PC's host is on Windows and command jobs are in WSL; which side to forward to has to be decided first | C | True | Stated: all on the Windows side |
+| The local entrance doesn't depend on keys, yet was placed at step four | C | True | Moved to step two |
+| The whole key pair setup is too heavy; keep symmetric credentials and, when moving by hand, copy them only to the named machine | C | This is a trade-off, not an error | Not adopted: the maintainer doesn't want to send all the secrets to the driver, and the second driver in section four keeps its meeting point open all the time, so it would hold the secrets all the time; only key pairs avoid that |
+| When a voting host is compromised, a majority can't guarantee a single result | A | True | No voting; it is stated that the home pool's security promise only goes as far as "the machines are the owner's" |
 
 
-## 第二輪審查(2026-12-01,這一版)
+## Second round of review (2026-12-01, this version)
 
-同樣三個角度、新的對話串、彼此看不到,也看不到第一輪的對話:甲(GPT-6.2 Astra,安全)、乙(Gemini 4 Carbon,分散式與家裡的故障)、
-丙(Grok 4.7,反方)。
+The same three angles, new conversation threads, unable to see each other or the first round's conversations: A (GPT-6.2 Astra, security), B (Gemini 4 Carbon, distributed systems and failures at home),
+C (Grok 4.7, opposing side).
 
-**三位一致、我查證屬實的(這一版自己寫錯的)**:
+**All three agreed, and I checked it is true (errors in this version itself)**:
 
-| 問題 | 誰 | 查證 |
+| Issue | Who | Checked |
 | --- | --- | --- |
-| 看門狗把「有裝置、沒排模型」當故障,但第四節要待命與閒置的前台不放模型:會每 30 秒重開正常的前台;載入超過 30 秒的模型永遠排不上;長串流會被自己的檢查堵住而誤判 | 甲、乙、丙 | 屬實:第一節與第四節直接矛盾 |
-| 看門狗走本機入口,入口已經轉給 PC 時,檢查到的是 PC 不是 mini | 甲 | 屬實:第一節說走本機入口,第二節說入口會轉走 |
-| 計時器順序反了:入口幾秒就切走,看門狗 30 秒才自救,單位的鎖 30 秒才放,所以前台卡住時請求先被送到拿不到單位的 PC | 乙、丙 | 屬實(文件裡的數字) |
-| 前台的續約若在另一條執行緒,前台卡住時照樣續約,鎖永遠不放 | 乙 | 屬實(跟 11-30 卡住的是監看執行緒同一個道理) |
-| 鎖只記持有者,擋不住上一輪遲到的派工;mini→PC→mini 之後舊訊息連名字都對得上 | 甲、乙 | 屬實:需要每次授予一個不重用的租約編號 |
-| 模型切在幾個單位上,兩個前台各鎖一部分就互等,誰都排不上;「兩邊各自答、只是算力少」對切層的模型不成立 | 乙、丙 | 屬實 |
-| 跟回第一順位時,PC 還握著單位(串流沒完、閒置還沒卸),mini 排不上 | 乙、丙 | 屬實 |
-| 簽過的設定沒寫版本號,舊的名單可以復活 | 甲、乙 | 屬實:只有撤銷清單寫了版本 |
-| 主機本身當掉時看門狗也跟著沒了 | 丙 | 部分:主機由作業系統的常駐機制拉起(mini 是 brunna 的 keepalive,MacBook 是 launchd,PC 是工作排程器);但 11-30 那種一啟動就當的會一直重來 |
+| The watchdog treats "devices present, no model placed" as a fault, but section four wants standby and idle fronts to place no model: it would restart a healthy front every 30 seconds; a model that takes over 30 seconds to load would never get placed; long streams would block its own check and be misjudged | A, B, C | True: section one and section four contradict each other directly |
+| The watchdog goes through the local entrance, and when the entrance is already forwarding to the PC, it checks the PC, not the mini | A | True: section one says it goes through the local entrance, section two says the entrance forwards elsewhere |
+| The timers are in the wrong order: the entrance switches away in a few seconds, the watchdog only rescues after 30 seconds, and the unit lock is released only after 30 seconds, so when the front is stuck, requests are first sent to a PC that can't get units | B, C | True (the numbers in the document) |
+| If the front's renewal is in another thread, it keeps renewing while the front is stuck, and the lock is never released | B | True (the same reason as the watching thread being what was stuck on 11-30) |
+| The lock records only the holder, which can't stop late work sent in an earlier round; after mini→PC→mini, old messages even have the right name | A, B | True: each grant needs a lease number that is never reused |
+| With the model cut over several units, two fronts each locking a part wait for each other and neither can place it; "each side answers on its own, only with less compute" doesn't hold for a model cut by layers | B, C | True |
+| When switching back to the first one, the PC still holds units (streams not finished, idle not yet unloaded), so the mini can't place the model | B, C | True |
+| The signed settings have no version number, so an old list can come back to life | A, B | True: only the revocation list has a version |
+| When the host itself crashes, the watchdog goes with it | C | Partly: the host is brought up by the operating system's always-on mechanism (brunna's keepalive on the mini, launchd on the MacBook, Task Scheduler on the PC); but one that crashes right at startup, as on 11-30, keeps starting over |
 
-**只有一位提出、要決定的**:
+**Raised by only one, to be decided**:
 
-- 丙:這一版只做看門狗(條件改對、重開時沿用單位上已經放好的權重);第二個驅動、單位的鎖、金鑰對整段拿掉。理由:PC 晚上關、白天在玩,
-  不是合格的第二驅動;冷的前台救不到最常見的一分鐘重開;mini 整台不在從沒發生過;而第二驅動帶來的新故障比它救的多。
-- 乙、甲:第二驅動修得好,但要補:每次授予的租約編號、多個單位全拿或全放(或照固定順序拿)、跟回時代班的前台主動卸下放鎖、健康檢查回報
-  「能不能湊齊模型」而不只是活著、代班時阻止 Windows 睡眠、名單與設定帶版本號、指紋綁定整份申請(機器編號、角色、邀請)、
-  本機入口也要讓呼叫的人驗到它是 Fjotur、根金鑰失陷的復原程序。
-- 甲:PC 一進驅動名單,平時就有權對單位派工(不只在 mini 不在時),主人加它時要明白這一點。
-- 乙:命令工作送出時斷線要能查狀態(帶 idempotency key);PC 上 WSL 正在跑的工作在 mini 重開時不該被殺。
+- C: this version should only do the watchdog (with the conditions corrected, reusing the weights already placed on the units when restarting); remove the second driver, the unit lock and the key pairs entirely. Reasons: the PC is off at night and used for games during the day,
+  so it isn't a qualified second driver; a cold front can't save the most common one-minute restart; the whole mini being away has never happened; and the second driver brings more new failures than it saves.
+- B, A: the second driver can be fixed, but needs: a lease number per grant, units taken all together or released all together (or taken in a fixed order), the stand-in front actively unloading and releasing the lock when switching back, health checks reporting
+  "whether the model can be assembled" and not only being alive, preventing Windows sleep while standing in, version numbers on the list and settings, fingerprints bound to the whole application (machine number, role, invite),
+  the local entrance also letting callers verify it is Fjotur, and a recovery procedure for when the root key is lost.
+- A: once the PC is on the driver list, it has the right to send work to units at any time (not only when the mini is away); the owner should understand this when adding it.
+- B: when a command job is sent and the connection drops, its status has to be checkable (with an idempotency key); jobs running in WSL on the PC shouldn't be killed when the mini restarts.
 
-**我的判斷**:兩輪下來,這三台真正會遇到的、而且便宜就能解決的,是第一節(看門狗,條件改成「有請求在等、排程迴圈卻沒前進」,不碰
-閒置與載入中;探測不經轉送;重開時沿用已放好的權重)。第二驅動要補的東西很多,而它要防的「mini 整台不在」還沒發生過、PC 又常不在。
-建議先只做第一節,第二驅動與金鑰對等到有理由(mini 真的整台不在過、或有第二個人要加入)再回來,用這兩輪審查的清單當起點。這還沒定。
+**My judgment**: after two rounds, what these three machines will really run into, and what can be solved cheaply, is section one (the watchdog, with the condition changed to "requests are waiting but the scheduling loop isn't moving", leaving
+idle and loading alone; probes not going through forwarding; reusing already placed weights on restart). The second driver needs a lot added, and the "whole mini away" it guards against has never happened, while the PC is often away.
+The suggestion is to do only section one for now, and come back to the second driver and the key pairs when there is a reason (the whole mini really has been away, or a second person wants to join), starting from the lists of these two rounds of review. This is not settled yet.

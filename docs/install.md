@@ -1,87 +1,89 @@
-# 安裝:一台全新的 Mac 或 Windows,15 分鐘內加入池子
+[中文](install.zh-TW.md)
 
-只有一個名字:Fjotur。套件名、匯入名、指令都是 `fjotur`。
+# Install: a brand new Mac or Windows machine joins the pool within 15 minutes
 
-個人版的過關標準(2026-12-01):不看程式碼,照一頁說明,全新的 Mac 與 Windows 15 分鐘內加入池子並答出一題。
-這份是設計;給使用者看的那一頁另外寫(`docs/install-guide.md`)。
+There is only one name: Fjotur. The package name, the import name and the command are all `fjotur`.
 
-## 使用者的步驟
+The bar for the personal edition (2026-12-01): without looking at the code, following one page of instructions, a brand new Mac and a brand new Windows machine join the pool and answer a question within 15 minutes.
+This document is the design; the page for users is written separately (`docs/install-guide.md`).
 
-第一台(池子的主人):
+## The user's steps
 
-1. 貼一行指令(Mac 的終端機、Windows 的 PowerShell)。它裝 `uv`(Python 的安裝工具,連 Python 一起裝)、裝 `fjotur`,
-   照這台機器的硬體挑要裝的部分(Windows 有 NVIDIA 卡才裝卡的那份)。
-2. 指令檢查 Tailscale:沒裝就說去哪下載;沒登入就說「打開 Tailscale 登入」;每 5 秒再看一次,好了自己往下走。
-3. `fjotur pool create`:這台當驅動,也借出這台的運算(先列出打算借出的,主人按 Enter 同意);選模型(預設 1.5B);
-   常駐;等第一個模型下載好、前台能回答,印出「接到 app」用的網址與金鑰,以及加第二台要打的指令。
+The first machine (the pool's owner):
 
-其他台:
+1. Paste one command (Terminal on a Mac, PowerShell on Windows). It installs `uv` (a Python installer, which installs Python along with it) and `fjotur`,
+   and picks the parts to install from this machine's hardware (the card's part only on Windows with an NVIDIA card).
+2. The command checks Tailscale: if it is not installed, it says where to download it; if it is not logged in, it says "open Tailscale and log in"; it checks again every 5 seconds and goes on by itself once it is ready.
+3. `fjotur pool create`: this machine becomes the driver and also lends its own computing (it first lists what it plans to lend, and the owner presses Enter to agree); choose a model (default 1.5B);
+   keep running; wait until the first model has downloaded and the front can answer, then print the address and key for "connecting an app", and the command to type to add a second machine.
 
-1. 同一行安裝指令(同樣會等 Tailscale,要登入同一個帳號)。
-2. 在驅動上 `fjotur invite <名字>`,把印出的 `fjotur join fj1....` 貼到這台。
-3. `fjotur join` 換到這台的憑證、列出打算借出的(按 Enter 同意)、常駐;等這台的單位被池子排上,說「加入了,借出 X」。
+Other machines:
 
-## 各部分
+1. The same one-line install command (it waits for Tailscale the same way; log in to the same account).
+2. On the driver, `fjotur invite <name>`, and paste the printed `fjotur join fj1....` into this machine.
+3. `fjotur join` exchanges it for this machine's credentials, lists what it plans to lend (press Enter to agree), and keeps running; once this machine's unit has been scheduled by the pool, it says "joined, lending X".
 
-### 安裝指令
+## The parts
 
-- `install.sh`(macOS、Linux)與 `install.ps1`(Windows),放在發布處。只做三件事:裝 uv(用 uv 官方的安裝指令)、
-  `uv tool install` 裝 `fjotur`(Python 3.13 由 uv 帶)、執行 `fjotur setup`。之後的檢查與說明都在 `fjotur setup` 裡
-  (Python 寫的、有測試),不在兩份殼層腳本裡各寫一次。
-- 裝哪些部分(pyproject 的 optional dependencies):
-  - `whole`:numpy、ziglang(C 編譯器;Mac 不用等 Xcode 命令列工具那個彈窗,Windows 本來就用它);
-  - `front`:transformers、jinja2(分詞;只有驅動要,但哪台會當驅動要等 `pool create` 才知道,所以預設都裝,它不大);
-  - `card`:torch 的 CUDA 版(約 2.5 GB,Windows 或 Linux 有 NVIDIA 卡才裝;從 PyTorch 的索引裝)。
-- **發布處**還沒定(GitHub 公開 repo 的 release,或 PyPI)。決定之前,安裝指令接受一個 wheel 的網址或路徑。
+### The install command
 
-### `fjotur setup`:裝好就打開網頁(2026-12-13 起)
+- `install.sh` (macOS, Linux) and `install.ps1` (Windows), kept where releases are published. They do only three things: install uv (with uv's official install command),
+  install `fjotur` with `uv tool install` (Python 3.13 is brought by uv), and run `fjotur setup`. The checks and explanations after that are all in `fjotur setup`
+  (written in Python, with tests), not written once in each of the two shell scripts.
+- Which parts are installed (optional dependencies in pyproject):
+  - `whole`: numpy, ziglang (a C compiler; on a Mac there is no need to wait for the Xcode command line tools pop-up, and Windows already uses it);
+  - `front`: transformers, jinja2 (tokenizing; only the driver needs them, but which machine will be the driver is known only at `pool create`, so they are installed everywhere by default; they are not large);
+  - `card`: the CUDA build of torch (about 2.5 GB, installed only on Windows or Linux with an NVIDIA card; installed from PyTorch's index).
+- **Where releases are published** is not decided yet (a release in a public GitHub repo, or PyPI). Until it is, the install command accepts the address or path of a wheel.
 
-安裝指令最後執行的 `fjotur setup`,會把主機設成常駐(跟 `fjotur install` 一樣),等本機網頁有回應(最多兩分鐘),再用瀏覽器打開它。主機已經在跑時就不重裝，直接打開網頁。還沒有池子的機器，主機只開網頁，使用者在網頁上建立池子或加入池子(見 web-api.md「還沒有池子時」),不用再開終端機。透過 ssh 或在沒有螢幕的 Linux 上不開瀏覽器，只印出網址;`--no-browser` 也一樣。
+### `fjotur setup`: open the web page once installed (from 2026-12-13)
 
-### `fjotur setup --check`:檢查這台
+`fjotur setup`, which the install command runs last, sets the host to keep running (the same as `fjotur install`), waits for the local web page to respond (at most two minutes), then opens it in the browser. If the host is already running, it does not reinstall and just opens the web page. On a machine with no pool yet, the host only opens the web page, and the user creates or joins a pool on the web page (see "When there is no pool yet" in web-api.md), without opening a terminal again. Over ssh, or on Linux with no screen, it does not open a browser and only prints the address; `--no-browser` does the same.
 
-以前 `fjotur setup` 做的檢查改到 `--check` 底下。依序檢查並說下一步,每項一行:
+### `fjotur setup --check`: check this machine
 
-1. Tailscale 有沒有裝(Mac 的 App Store 版命令列在 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`,不在 PATH)。
-2. 有沒有登入(`tailscale status --json` 的 `BackendState` 是 `Running`),這台在 tailnet 上的位址。
-3. 整數引擎編不編得過(`inventory --build`)、這台能借出什麼(`propose`)。
-4. 模型資料夾的磁碟剩多少。
+The checks that `fjotur setup` used to do have moved under `--check`. They are checked in order, each says the next step, one line per item:
 
-### 別台怎麼連到驅動:做成介面
+1. Whether Tailscale is installed (on a Mac, the App Store version's command line is at `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, not on PATH).
+2. Whether it is logged in (`BackendState` in `tailscale status --json` is `Running`), and this machine's address on the tailnet.
+3. Whether the whole-number engine compiles (`inventory --build`), and what this machine can lend (`propose`).
+4. How much disk is left in the model folder.
 
-「這台的會合點怎麼讓池子連到」是一個介面,每種網路一個實作。現在只有 Tailscale 一個:`fjotur pool create` 自己開
-`tailscale serve --bg --tcp <埠> tcp://127.0.0.1:<埠>`,會合點照舊只聽 127.0.0.1。這樣:
+### How other machines connect to the driver: made an interface
 
-- 不用讓 Python 聽在對外的網卡上,Windows 不會跳出防火牆的詢問;
-- mini 上手動開的那條(2026-11-30)就是同一個做法,之後 mini 也改由 Fjotur 開,不再是特例;
-- 之後要支援區網(不裝 Tailscale)時,加一個實作就好。
+"How the pool reaches this machine's meeting point" is an interface, with one implementation per kind of network. For now there is only Tailscale: `fjotur pool create` itself opens
+`tailscale serve --bg --tcp <port> tcp://127.0.0.1:<port>`, and the meeting point still listens only on 127.0.0.1. This way:
 
-邀請裡的位址是這台的 tailnet 位址(`100.x`)。
+- Python does not have to listen on an outward-facing network card, and Windows does not pop up a firewall prompt;
+- the one opened by hand on mini (2026-11-30) is the same approach, and later mini will have it opened by Fjotur too, no longer a special case;
+- supporting the home network later (without installing Tailscale) means adding one implementation.
 
-### `fjotur pool create` 與 `fjotur join` 要補的
+The address in the invite is this machine's tailnet address (`100.x`).
 
-現在 `pool create` 要先手寫好 `[front]` 的設定,寫進去的 `accept_shared_secret` 還是 true;`join` 寫 `weights = []` 而且
-不借出任何東西,要使用者自己寫 `[[unit]]`。改成:
+### What `fjotur pool create` and `fjotur join` still need
 
-- `pool create`:沒有設定就自己寫(機器名、`[front]` 用清單裡選的模型與它的層數、HTTP 的金鑰檔、`[pool]` 的
-  `accept_shared_secret = false` 與 `meeting_point = "its own"`),開 Tailscale 那條路,`propose` 出這台的單位給主人確認;
-- `join`:`propose` 出單位給主人確認(`--yes` 不問);
-- 兩個都在最後等到真的能用才說好:驅動等前台 READY 與第一個模型排上,成員等它的單位出現在池子裡(問會合點)。
-  等不到就說卡在哪一步(Tailscale、下載第幾 %、編譯、被拒絕的原因)。
+Right now `pool create` needs the `[front]` settings written by hand first, and the `accept_shared_secret` it writes is still true; `join` writes `weights = []` and
+lends nothing, leaving the user to write `[[unit]]` themselves. Change them to:
 
-### 模型
+- `pool create`: when there are no settings, write them itself (machine name, `[front]` with the model chosen from the list and its number of layers, the HTTP key file, and in `[pool]`
+  `accept_shared_secret = false` and `meeting_point = "its own"`), open the Tailscale path, and `propose` this machine's units for the owner to confirm;
+- `join`: `propose` units for the owner to confirm (`--yes` does not ask);
+- both say they are done only at the end, once things really work: the driver waits until the front is READY and the first model is scheduled, a member waits until its unit appears in the pool (by asking the meeting point).
+  If that does not happen, say which step it is stuck on (Tailscale, download at what %, compiling, the reason it was refused).
 
-`pool create --model <名字>`,預設 1.5B(兩台各 8 GB 就放得下)。整數模型檔從 Hugging Face 的
-`fjotur` 下載([models.md](models.md)「整數模型檔從哪裡來」);那幾個 repo 公開之前,新機器拿不到整數模型檔,過關標準做不到。
+### Models
 
-## 怎麼驗
+`pool create --model <name>`, default 1.5B (fits on two machines with 8 GB each). Whole-number model files are downloaded from
+`fjotur` on Hugging Face ([models.md](models.md) "Where the whole-number model files come from"); until those repos are public, new machines cannot get whole-number model files, and the bar cannot be met.
 
-- 自動的:`fjotur setup` 的每項檢查用假的命令列與假的 Tailscale 回答測;`pool create`、`join` 寫出的設定讀得回來,
-  跟手寫的一樣。
-- 真的機器:一台沒有 Xcode 命令列工具、沒有 Python 的 Mac,與一台新的 Windows(可以是 Windows 沙箱或新的使用者帳號),
-  照使用者那一頁做、計時。我們手上沒有全新的機器,這一步要維護者或借一台。
+## How to verify
 
-## 還沒定的
+- Automatic: each check in `fjotur setup` is tested with a fake command line and fake Tailscale answers; the settings written by `pool create` and `join` can be read back,
+  and are the same as ones written by hand.
+- Real machines: a Mac with no Xcode command line tools and no Python, and a new Windows machine (it can be Windows Sandbox or a new user account),
+  following the users' page and timing it. We have no brand new machines at hand; this step needs the maintainer, or a borrowed machine.
 
-- 發布處:公開的 GitHub repo、PyPI,或兩個都要。repo 公開前要掃過歷史裡的個人資料與憑證。
-- 整數模型檔放哪裡(已問)。
+## Not decided yet
+
+- Where releases are published: a public GitHub repo, PyPI, or both. Before the repo goes public, its history must be scanned for personal data and credentials.
+- Where the whole-number model files are kept (already asked).

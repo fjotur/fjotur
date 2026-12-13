@@ -1,76 +1,78 @@
-# 連線格式:裝置與協調者之間怎麼講話
+[中文](wire.zh-TW.md)
 
-這一頁是給「不用這個專案的 Python 程式、自己寫一個裝置」的人看的:手機上的 Swift、Windows 上的別種語言都算。照這一頁寫出來的裝置,應該能連進現有的會合點、被現有的前台使用。
+# Wire format: how devices and the coordinator talk
 
-寫法:**現在的 Python 實作怎麼做,這裡就怎麼寫**;程式沒有規定、只是剛好如此的地方會標「實作如此,不是規定」;還沒決定的列在最後的「還沒定的」。欄位名、運算名一律照線上的原樣(英文)。本頁的每個範例訊框都由 `tests/test_wire_doc.py` 從這份文件裡取出來,對現在的程式驗證。
+This page is for people who write a device of their own without this project's Python code: Swift on a phone, or another language on Windows. A device written from this page should be able to join an existing meeting point and be used by an existing front.
 
-對應的程式:`src/fjotur/wire.py`(訊框與值)、`transport.py`(連線、會合點、請求與回答)、`contract.py`(各種值的意思)、`agent.py`(每個運算做什麼)。
+How it is written: **what the current Python implementation does is what this page says**. Where the code sets no rule and things just happen to be that way, the text says "the implementation does this; it is not a rule". What is not decided yet is listed at the end under "Not decided yet". Field names and operation names are always as they appear on the wire (in English). Every example frame on this page is taken out of this document by `tests/test_wire_doc.py` and checked against the current code.
 
-## 1. 誰連誰
+The matching code: `src/fjotur/wire.py` (frames and values), `transport.py` (connections, the meeting point, requests and answers), `contract.py` (what each value means), `agent.py` (what each operation does).
 
-三種角色:
+## 1. Who connects to whom
 
-- **裝置**:持有模型、做計算。它**主動連出去**到會合點,不開任何埠。
-- **會合點**:一個監聽的埠。裝置連到這裡、報上名字、等請求。
-- **協調者**(前台):跟會合點在同一個行程裡,透過裝置開好的連線向裝置發請求。
+Three roles:
 
-裝置之間不直接相連。一台裝置要把東西交給另一台(切開的模型把隱藏狀態往下傳、搬工作的狀態),是連到會合點說「我要找某某」,由會合點把兩條連線接起來(第 4.4 節)。
+- **Device**: holds the model and does the computing. It **connects out** to the meeting point and opens no port.
+- **Meeting point**: one listening port. Devices connect here, give their name and wait for requests.
+- **Coordinator** (the front): runs in the same process as the meeting point and sends requests to devices over the connections the devices opened.
 
-發問的人(送文字、收回答)不走這套格式,走 HTTP 入口(第 8 節)。
+Devices do not connect to each other directly. When one device has to hand something to another (a split model passing the hidden state down, moving a job's state), it connects to the meeting point and says "I want so-and-so", and the meeting point joins the two connections (section 4.4).
 
-## 2. 加密的通道
+The person asking (sending text, getting the answer) does not use this format. They use the HTTP endpoint (section 8).
 
-這一層可以整個換掉。上面幾層只要求它做到三件事:兩端都證明自己持有同一把密鑰;內容加密;是一條可靠、有順序的位元組流。
+## 2. The encrypted channel
 
-現在的做法:
+This layer can be replaced as a whole. The layers above ask only three things of it: both ends prove they hold the same secret; the content is encrypted; it is a reliable, ordered byte stream.
 
-- TCP,兩端都設 `TCP_NODELAY`(一個字寫出來就送)。
-- TLS,**最高 1.2 版**,用預先共享金鑰,沒有憑證。
-- 密碼套件限定在「每條連線重新協商金鑰(ECDHE)、用共享金鑰認證」這一類(OpenSSL 的 `kECDHEPSK`)。兩端都是這個專案的 Python 3.13、OpenSSL 3 時,實際談成的是 `ECDHE-PSK-CHACHA20-POLY1305`(RFC 7905 的 `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`,代碼 `0xCCAC`),2026-11-27 在實際連線上讀到的。別的實作至少要支援這一個。
-- **金鑰** = 密鑰字串以 UTF-8 編碼後取 SHA-256,共 32 個位元組。密鑰來自環境變數 `FJOTUR_SECRET`,沒有預設值。
-- **身分字串**(PSK identity):連出去的一方說它用哪一把金鑰。只用池的共用密鑰時,接受的一方**不看它**,任何身分都回同一把金鑰(裝置送裝置名)。池用各台機器自己的憑證時(`fjotur pool create` 建的池子),會合點照身分挑金鑰:`m:<編號>` 是一台機器的憑證,`j:<編號>` 是一張邀請(只能換憑證),`c:front`、`c:jobs` 是主控機上的前台與工作服務(每次啟動另給一把);不認得的身分拿到一把沒人有的金鑰,握手就像密鑰不對一樣失敗。
-- 握手失敗(密鑰不對、不是這個協定)時,接受的一方直接關掉連線,什麼都不回。
+What is done now:
 
-連進來的裝置是 TLS 的用戶端,會合點是伺服端。
+- TCP, with `TCP_NODELAY` set on both ends (each word is sent as soon as it is written).
+- TLS, **version 1.2 at most**, with a pre-shared key and no certificates.
+- Cipher suites are limited to the kind that "negotiates a new key for every connection (ECDHE) and authenticates with the shared key" (OpenSSL's `kECDHEPSK`). When both ends are this project's Python 3.13 with OpenSSL 3, the suite actually agreed is `ECDHE-PSK-CHACHA20-POLY1305` (RFC 7905's `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, code `0xCCAC`), read on a real connection on 2026-11-27. Other implementations must support at least this one.
+- **Key** = the SHA-256 of the secret string encoded as UTF-8, 32 bytes in all. The secret comes from the environment variable `FJOTUR_SECRET` and has no default.
+- **Identity string** (PSK identity): the side that connects out says which key it uses. When only the pool's shared secret is used, the accepting side **does not look at it** and returns the same key for any identity (devices send the device name). When the pool uses each machine's own credential (a pool made with `fjotur pool create`), the meeting point picks the key by identity: `m:<number>` is a machine's credential, `j:<number>` is an invite (it can only be exchanged for a credential), and `c:front` and `c:jobs` are the front and the jobs service on the driver (each gets a fresh key at every start). An identity it does not know gets a key nobody holds, and the handshake fails just as with a wrong secret.
+- When the handshake fails (wrong secret, not this protocol), the accepting side just closes the connection and sends nothing back.
 
-### 2.1 第 1 版的信任模型
+A device that connects in is the TLS client; the meeting point is the server.
 
-- **會合點是受信任的一方。** 每條 TLS 連線都在會合點解開;第 4.4 節的轉接是在兩條各自跟會合點握手的連線之間以明文搬運。所以會合點看得到經過它的所有內容(問題、回答、隱藏狀態、搬動的工作狀態),也持有池裡每一把金鑰(共用密鑰、每台機器的憑證、協調者的金鑰)。跑會合點的是池的主控機,信任主控機就是信任會合點。
-- **持有金鑰的就是被信任的。** 裝置報的名字(用憑證時要是那台機器的單元)、它說自己用什麼引擎與精度,都照單全收。用憑證時,角色決定一台機器能做什麼:不能看內容的角色(`supplier`)的單元不准帶模型進來。
-- **第 1 版不提供對會合點保密的內容。** 要一個看不到內容的轉送(例如由別人代管的會合點),會是新版協定裡的一種模式:接通之後,兩端在接起來的連線裡再握手一次,會合點只搬密文。第 1 版的實作不必為它留任何東西,協商版本(第 9.5 節)就是加它的地方。
+### 2.1 The trust model of version 1
 
-## 3. 訊框
+- **The meeting point is trusted.** Every TLS connection ends at the meeting point; the relay in section 4.4 carries plain text between two connections that each did their own handshake with the meeting point. So the meeting point sees everything that passes through it (questions, answers, hidden states, moved job state), and it also holds every key in the pool (the shared secret, each machine's credential, the coordinator's keys). The meeting point runs on the pool's driver, so trusting the driver is trusting the meeting point.
+- **Whoever holds a key is trusted.** The name a device gives (with credentials it must be a unit of that machine), and the engine and precision it says it uses, are all taken as given. With credentials, the role decides what a machine may do: units of a role that may not see content (`supplier`) may not bring a model in.
+- **Version 1 offers no content kept secret from the meeting point.** A relay that cannot see content (for example a meeting point hosted by someone else) would be a mode in a new version of the protocol: once connected, the two ends do a second handshake inside the joined connection, and the meeting point carries only ciphertext. A version 1 implementation does not need to leave room for it; the version negotiation (section 9.5) is where it gets added.
 
-連線上的每一則訊息是一個訊框:
+## 3. Frames
+
+Each message on a connection is one frame:
 
 ```
-位移 0   4 個位元組   描述的長度 D(無號整數,大端序)
-位移 4   8 個位元組   原始資料的長度 P(無號整數,大端序)
-位移 12  D 個位元組   描述:一份 UTF-8 的 JSON
-位移 12+D  P 個位元組   原始資料:描述裡提到的每個陣列的位元組,一個接一個
+offset 0     4 bytes   length D of the description (unsigned integer, big-endian)
+offset 4     8 bytes   length P of the raw data (unsigned integer, big-endian)
+offset 12    D bytes   description: a UTF-8 JSON document
+offset 12+D  P bytes   raw data: the bytes of each array the description mentions, one after another
 ```
 
-- 描述是緊湊的 JSON(沒有多餘空白;有也要能讀)。非 ASCII 字元現在是以 `\uXXXX` 寫出;收的一方兩種都要能讀。
-- **先檢查大小再配置記憶體**:D 超過 4 MiB(4 × 2^20)就拒絕;P 超過收的一方設的上限(預設 8 GiB)就拒絕。拒絕的做法是關掉連線。
-- 陣列不轉成文字,只放在原始資料裡,描述裡記它的位置。
-- JSON 的數值:整數就是整數,浮點數是 JSON 數字。**不得出現 `NaN`、`Infinity`**:送的一方拒絕送,讀的一方當成壞訊框。整數都在 2^53 以內(`seed` 的範圍是 0 到 2^53 − 1,超出的是壞訊框),所以用雙精度浮點數讀 JSON 的語言也讀得準。
+- The description is compact JSON (no extra whitespace; it must still be readable if there is some). Non-ASCII characters are currently written as `\uXXXX`; the receiving side must be able to read both forms.
+- **Check the size before allocating memory**: a D over 4 MiB (4 × 2^20) is refused; a P over the limit the receiving side sets (8 GiB by default) is refused. Refusing means closing the connection.
+- Arrays are not turned into text. They sit only in the raw data, and the description records where.
+- JSON numbers: whole numbers are integers, floating point numbers are JSON numbers. **`NaN` and `Infinity` must not appear**: the sending side refuses to send them, and the reading side treats them as a bad frame. All integers are within 2^53 (`seed` ranges from 0 to 2^53 − 1; anything outside is a bad frame), so languages that read JSON with double-precision floats read them exactly.
 
-### 3.1 收到的長度不可信
+### 3.1 Lengths received are not trusted
 
-別的實作最常在這裡出事:例如還沒驗證就送一個極大的長度,讓兩個長度相乘時溢位,收的一方就當掉。這個協定的規則如下,`tests/test_before_trust.py` 一條一條驗證:
+This is where other implementations most often go wrong: for example, sending a huge length before anything is checked, so that multiplying two lengths overflows and the receiving side crashes. The rules of this protocol are below, and `tests/test_before_trust.py` checks them one by one:
 
-- **握手完成之前,協定的東西一個字都不讀。** 握手就是驗證(第 2 節),在那之前收的一方只讓 TLS 讀位元組。整段握手的時限是連線的逾時(預設 30 秒):CPython 對整個握手只設一個期限，所以就算一個位元組一個位元組慢慢送，也撐不過這個時間。不是 TLS 的位元組、密鑰不對、什麼都不送，這三種都是什麼也不回就關掉連線。
-- **長度先查範圍，再拿來配置或相乘。** D 與 P 是無號數，沒有負的;`-1` 讀進來會變成 2^64 − 1,超過上限而被拒。陣列的 `shape`、`at`、`n` 必須是 0 以上的整數(`true` 不算整數),而且 `n` 必須剛好等於各維相乘再乘上每個元素的位元組數。這個比對要用不會溢位的整數做:用 64 位元算的實作,`[2^62, 4]` 會溢位成 0,看起來就像一個空陣列。最後，陣列的範圍必須落在這個訊框的原始資料裡面。
-- **會合點收到的第一則訊息(hello、invite 的請求、協調者的問題)不帶原始資料**:P 超過 64 KiB 就直接關掉連線，不會等那些位元組進來。從接受連線到讀完第一則訊息，總共只有 20 秒(`greeting_within`),每次讀各自的逾時不算在內。持有 invite 的人也已經算持有金鑰，所以這兩個限制要防的是金鑰不夠可信、或行為不正常的一方。
-- **第一則訊息不是 hello 的，不會被執行**:請求、不是協調者卻發問、名字不合格(第 4.1 節)的，都只回一個 `refused`,或者直接關掉連線。
-- **錯誤回覆有上限**:裝置回的 `message` 最多 8000 個字元(寫出去最多約 48 KB),因為錯誤訊息可能照抄對方的請求。會合點記下、印出的拒絕理由，每條最多 200 個字元，種類最多 100 種，超過的合併成一種。
-- 訊框只送一半就斷線，或送到一半就停住，只會關掉那一條連線，其他連線照常回答。
+- **Not one byte of the protocol is read before the handshake completes.** The handshake is the check (section 2); before it the receiving side lets only TLS read bytes. The whole handshake is limited to the connection timeout (30 seconds by default): CPython sets one deadline for the whole handshake, so even sending one byte at a time cannot outlast it. Bytes that are not TLS, a wrong secret, and sending nothing at all: in all three cases the connection is closed with nothing sent back.
+- **Lengths are range-checked first, and only then used to allocate or multiply.** D and P are unsigned, so there are no negative values; a `-1` read in becomes 2^64 − 1, which is over the limit and refused. An array's `shape`, `at` and `n` must be integers of 0 or more (`true` is not an integer), and `n` must equal exactly the product of the dimensions times the bytes per element. This comparison must be done with integers that cannot overflow: an implementation that computes in 64 bits overflows `[2^62, 4]` to 0, which looks like an empty array. Last, the array's range must fall inside this frame's raw data.
+- **The first message the meeting point receives (hello, an invite request, a coordinator's question) carries no raw data**: a P over 64 KiB closes the connection at once, without waiting for those bytes to come in. From accepting the connection to finishing reading the first message there are only 20 seconds in all (`greeting_within`), not counting the timeout of each read. Whoever holds an invite already counts as holding a key, so these two limits guard against a party whose key is not trustworthy enough, or one that behaves badly.
+- **A first message that is not a hello is not carried out**: a request, a question from something that is not the coordinator, or an invalid name (section 4.1) gets only a `refused`, or the connection is just closed.
+- **Error replies are limited**: a device's `message` is at most 8000 characters (at most about 48 KB written out), because an error message may copy the other side's request. The refusal reasons the meeting point records and prints are at most 200 characters each and at most 100 kinds; anything past that is merged into one kind.
+- A frame sent only halfway before the connection drops, or one that stops halfway, only closes that one connection; other connections keep answering as usual.
 
-- **還沒驗證完的連線有上限**(2026-12-06):每條連線在握手完成(會合點則是讀完第一個訊息)之前各佔一個執行緒，最多佔到逾時為止。所以同一個來源位址同時最多 32 條、全部加起來最多 256 條還沒驗證完的連線;超過的一收進來就關掉，不開執行緒，會合點把它記成 `too many waiting from <位址>`。前台每個工作經會合點開一條連線，忙的時候同一台會有幾十條同時在握手，所以每個位址給 32;一直開新連線的人最多佔住 256 個執行緒，而且從別的位址來的成員照樣連得進來。同一個位址上的人(例如同一台機器上的別的程式)佔滿 32 條時，同一台的成員要等那些連線逾時。會合點用 `--home-network` 時，會先擋掉不是家用網路來的位址。
+- **Connections not yet verified are limited** (2026-12-06): each connection takes a thread until the handshake completes (for the meeting point, until the first message is read), at most until the timeout. So at most 32 connections from one source address and at most 256 in all can be unverified at the same time; any beyond that are closed as soon as they come in, with no thread started, and the meeting point records it as `too many waiting from <address>`. The front opens one connection through the meeting point for each job, so when busy one machine can have dozens of handshakes at once; that is why each address gets 32. Someone who keeps opening new connections can hold at most 256 threads, and members coming from other addresses still get in. When someone on the same address (for example another program on the same machine) fills all 32, members on that machine have to wait for those connections to time out. When the meeting point runs with `--home-network`, it first blocks addresses that do not come from the home network.
 
-### 範例
+### Example
 
-裝置的問候(第 4.1 節):
+A device's greeting (section 4.1):
 
 <!-- frame: hello -->
 ```json
@@ -81,192 +83,192 @@
 223a2230313233343536373839616263646566222c2277697265223a317d
 ```
 
-## 4. 連線上的對話
+## 4. The conversation on a connection
 
-### 4.1 裝置加入
+### 4.1 A device joins
 
-裝置連到會合點、完成握手後,**第一個訊框**是問候:
-
-```json
-{"hello": "<名字>", "id": "<這個行程的代號>", "wire": 1, "wire_oldest": 1, "ops": ["generate", "run", "assign"]}
-```
-
-- 名字要符合 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`(字母或數字開頭,之後是字母、數字、點、減號、底線,最長 64 個字元)。
-- `id` 是這個行程啟動時隨機取的字串(現在是 16 個十六進位字元),同一個行程開的每條連線都送同一個。它讓會合點分得出「同一台裝置多開一條連線」與「另一個行程報了同一個名字」,也讓協調者看得出「這個名字後面換了一個行程」(換了就重新量測)。
-- `wire` 與 `wire_oldest`:這台裝置會講的這份協定的版本,最新的與最舊的(現在都是 1)。只有 `wire` 的問候當成只會講那一版;兩個都沒有的當成講第 1 版(早先寫的裝置)。跟會合點沒有共同的版本就被拒絕,並說出哪一邊該更新(第 9.5 節)。
-- `ops`:這台裝置回答的請求名字的清單(範例只列了三個;這個實作的完整清單在 `transport.DEVICE_OPS`),外加它會做的事:`allowed` 表示它的 `run` 收 `allowed`、只在允許的字裡選(2026-12-05 加的,只有整數引擎的裝置會列);`narrowed` 表示它照 `sampling` 的 `top_k`、`top_p` 與兩種懲罰選字(2026-12-06 加的,引擎說它會做才列);`draft` 表示它的 `run` 收 `draft` 與 `sure_above`,並且連同 token 往下交(2026-12-08 加的,這一版起每台都列)。協調者送出請求前先查它,不在清單上的請求不送。沒有這個鍵的(早先寫的裝置)照版本推(第 9.5 節)。
-- `build`(可以沒有):這個裝置行程是什麼的短指紋(最長 64 個字元):會影響計算速度的程式內容、啟動方式(引擎、執行緒、哪張卡、記憶體)、這台機器。協調者量過一個指紋相同的行程,就沿用量到的東西(每層時間、同時寫幾份的曲線),不重量;沒有這個鍵、或指紋不同,就重新量。實作在 `build.py`,別的實作可以用自己的算法,只要程式或機器一變指紋就跟著變。
-- `machine`(可以沒有):這台裝置是哪一台機器上的一個單位(主機代理開的工作行程會帶上機器的名字,規則跟名字一樣)。會合點記下來,
-  協調者就分得出哪些裝置在同一台機器上。沒有這個鍵、或不是合規的名字,就當成不知道在哪台機器上。見 [host.md](host.md)。
-- `direct`(可以沒有):這台裝置不經會合點、直接交接工作的同機裝置名字的清單(主機代理把同一台機器的工作行程互相接好時帶上)。
-  兩台都把對方列在 `direct` 裡,協調者就把它們之間的交接算成本機的成本。
-- 問候裡其他的鍵會被忽略。
-
-問候之後會合點**不回任何東西**。連線就這樣開著等,直到有請求從這條連線過來(第 4.3 節),由裝置回答。
-
-被拒絕時,會合點送一個訊框然後關掉連線:
+After a device connects to the meeting point and the handshake completes, the **first frame** is a greeting:
 
 ```json
-{"refused": "<原因>"}
+{"hello": "<name>", "id": "<this process's id>", "wire": 1, "wire_oldest": 1, "ops": ["generate", "run", "assign"]}
 ```
 
-現在的原因有:`not a plain name`、`that name is not given out`(保留的名字,例如 `front`)、`another device holds that name`、`<名字> speaks versions … of the protocol and the pool's driver …: update the app on …`(沒有共同的版本,說出該更新哪一邊)、`… which is not a range`(版本寫得不對)。裝置收到後等 3 秒再試。
+- The name must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` (starts with a letter or digit, then letters, digits, dots, hyphens and underscores, 64 characters at most).
+- `id` is a string the process picks at random when it starts (now 16 hexadecimal characters), and every connection opened by the same process sends the same one. It lets the meeting point tell "the same device opened one more connection" apart from "another process gave the same name", and lets the coordinator see that "a different process is now behind this name" (if so, it measures again).
+- `wire` and `wire_oldest`: the newest and oldest versions of this protocol the device speaks (both 1 now). A greeting with only `wire` is taken as speaking only that version; one with neither is taken as speaking version 1 (devices written earlier). With no version in common with the meeting point, the device is refused and told which side should update (section 9.5).
+- `ops`: the list of request names this device answers (the example lists only three; this implementation's full list is in `transport.DEVICE_OPS`), plus things it can do: `allowed` means its `run` accepts `allowed` and chooses only among the allowed tokens (added 2026-12-05, listed only by whole-number engine devices); `narrowed` means it chooses tokens following `sampling`'s `top_k`, `top_p` and the two penalties (added 2026-12-06, listed only when the engine says it can); `draft` means its `run` accepts `draft` and `sure_above` and hands tokens down along with the hidden state (added 2026-12-08, listed by every device from this version on). The coordinator checks it before sending a request and does not send requests that are not on the list. Without this key (devices written earlier), it is inferred from the version (section 9.5).
+- `build` (optional): a short fingerprint (64 characters at most) of what this device process is: the program content that affects compute speed, how it was started (engine, threads, which card, memory), and this machine. When the coordinator has measured a process with the same fingerprint, it reuses what it measured (time per layer, the curve for writing several copies at once) and does not measure again; with no key, or a different fingerprint, it measures again. The implementation is in `build.py`. Other implementations can use their own method, as long as the fingerprint changes whenever the program or the machine changes.
+- `machine` (optional): which machine this device is a unit on (worker processes started by the host agent carry the machine's name; same rules as for names). The meeting point records it,
+  so the coordinator can tell which devices are on the same machine. Without this key, or if it is not a valid name, the machine is taken as unknown. See [host.md](host.md).
+- `direct` (optional): the list of names of devices on the same machine that this device hands work to directly, not through the meeting point (the host agent includes it when it connects the worker processes of one machine to each other).
+  When two devices each list the other in `direct`, the coordinator counts the handoffs between them at local cost.
+- Any other keys in the greeting are ignored.
 
-**一個名字同一時間只屬於一個行程。** 持有名字的行程還有動靜時(有連線在等,或 3 秒內有連線被取用),另一個 `id` 報同名會被拒絕。持有者是否還在,會合點不是看它的連線是否還開著(斷電後連線看起來仍然開著很久),而是**去問**(第 4.2 節)。
+After the greeting the meeting point **sends nothing back**. The connection just stays open and waits until a request comes over it (section 4.3), which the device answers.
 
-### 4.2 要保持幾條連線,以及被問「你在嗎」
-
-- 裝置要隨時保有幾條(現在是 3 條)**還沒收過請求**的連線在會合點等著。一條連線收到第一個請求之後就屬於發請求的那一方(由它決定要不要再用),不再算「等著的」,裝置要馬上再開一條補上。
-- 連不上或握手失敗:等 1 秒再試,一直試。
-- 等著的連線上沒有任何保活訊息,兩邊都不送。
-- 會合點會在某一條等著的連線上送 `{"op":"table","args":{}}` 來確認裝置還在,**給 2 秒**;兩次都沒有在時限內回 `{"ok": …}` 就當它走了,它名下的連線全部關掉。所以 **`table` 必須隨時能在 2 秒內回答,包括正在載入模型的時候**。被拿來問過的那條連線會被留著專門再問,這是會合點的事,裝置不用管,照常回答就好。
-- 協調者每隔幾秒(預設 5 秒)會這樣看一次每個名字。
-
-### 4.3 請求與回答
-
-一條連線上的請求一次一個:送出請求,讀完回答,才能送下一個。同時要做幾件事就用幾條連線。
-
-請求:
+When refused, the meeting point sends one frame and then closes the connection:
 
 ```json
-{"op": "<運算名>", "args": { … }}
+{"refused": "<reason>"}
 ```
 
-回答是下面兩種之一(`generate` 例外,見 4.5):
+The current reasons are: `not a plain name`, `that name is not given out` (a reserved name, for example `front`), `another device holds that name`, `<name> speaks versions … of the protocol and the pool's driver …: update the app on …` (no version in common; says which side should update), and `… which is not a range` (the versions are written wrong). On receiving one, the device waits 3 seconds and tries again.
+
+**A name belongs to only one process at a time.** While the process holding a name still shows signs of life (it has a connection waiting, or a connection was taken within 3 seconds), another `id` giving the same name is refused. To know whether the holder is still there, the meeting point does not look at whether its connections are still open (after a power cut, a connection can look open for a long time); it **asks** (section 4.2).
+
+### 4.2 How many connections to keep, and being asked "are you there"
+
+- A device should always keep several connections (3 now) that **have not yet received a request** waiting at the meeting point. Once a connection receives its first request, it belongs to the side that sent the request (which decides whether to use it again) and no longer counts as "waiting"; the device should open another one at once to replace it.
+- If it cannot connect or the handshake fails: wait 1 second and try again, forever.
+- Waiting connections carry no keepalive messages; neither side sends any.
+- The meeting point sends `{"op":"table","args":{}}` on one of the waiting connections to check that the device is still there, and **allows 2 seconds**; if twice there is no `{"ok": …}` within the limit, the device is taken as gone and all connections under its name are closed. So **`table` must always be answerable within 2 seconds, including while a model is loading**. The connection used to ask is kept just for asking again; that is the meeting point's business, and the device does not need to care, just answer as usual.
+- The coordinator checks each name this way every few seconds (5 seconds by default).
+
+### 4.3 Requests and answers
+
+Requests on one connection go one at a time: send a request, read the whole answer, and only then send the next. To do several things at once, use several connections.
+
+A request:
 
 ```json
-{"ok": <結果>}
-{"error": "<種類>", "message": "<給人看的說明>"}
+{"op": "<operation name>", "args": { … }}
 ```
 
-`error` 的種類:
+The answer is one of these two (except for `generate`, see 4.5):
 
-| 種類 | 意思 | 連線之後 |
+```json
+{"ok": <result>}
+{"error": "<kind>", "message": "<explanation for people to read>"}
+```
+
+Kinds of `error`:
+
+| Kind | Meaning | The connection afterwards |
 |---|---|---|
-| `AgentError` | 裝置現在做不到被要求的事(沒載入、沒有空位、位置對不上、參數不對、權重不在允許的清單上、做的時候出了別的錯) | 照常可用 |
-| `EngineError` | 引擎拒絕(例如這個工作什麼都沒記住) | 照常可用 |
-| `NotOffered` | 引擎從來不做被要求的事(例如一個只會取分數最高的字的裝置被要求取樣:整數引擎從 2026-12-01 起會照溫度與種子抽字,手機上還沒重建的 App 仍然不會);換一台同樣引擎的裝置也一樣,要改的是請求(2026-11-28 加的;更早的程式收到會當成連線出錯) | 照常可用 |
-| `CannotTakeBack` | 這個工作不能只退回一部分:它有記著一個矩陣的層(見第 5 節的 `matrix`),只能整個退回(全部重讀)或完全不退。要的人自己決定怎麼做(2026-12-03 加的;更早的程式收到會當成 `TransportError`) | 照常可用 |
-| `NotImplementedError` | 這台裝置的引擎不會這件事 | 照常可用 |
-| `TransportError` | 這台裝置要把東西交給另一台,但聯絡不上那一台 | 照常可用 |
+| `AgentError` | The device cannot do what was asked right now (not loaded, no free seat, position does not match, wrong arguments, weights not on the allowed list, some other error while doing it) | Usable as usual |
+| `EngineError` | The engine refused (for example, this job has nothing remembered) | Usable as usual |
+| `NotOffered` | The engine never does what was asked (for example, a device that only takes the highest-scoring token is asked to sample: the whole-number engine samples by temperature and seed since 2026-12-01, but a phone App not yet rebuilt still does not); any other device with the same engine would answer the same, so it is the request that must change (added 2026-11-28; older code receiving it treats it as a connection error) | Usable as usual |
+| `CannotTakeBack` | This job cannot be taken back only partway: it has a layer that keeps a matrix (see `matrix` in section 5), and can only be taken back whole (read again from the start) or not at all. The asking side decides what to do (added 2026-12-03; older code receiving it treats it as `TransportError`) | Usable as usual |
+| `NotImplementedError` | This device's engine cannot do this | Usable as usual |
+| `TransportError` | This device had to hand something to another device but could not reach it | Usable as usual |
 
-收到不認得的種類,當成 `TransportError` 處理。
+A kind it does not know is handled as `TransportError`.
 
-其他規則:
+Other rules:
 
-- **不認得的運算**回 `NotImplementedError`(`unknown request: …`;2026-12-02 以前是 `AgentError`)。
-- **多出來的參數**:`run` 會拒絕(`AgentError`),其他運算會忽略。(實作如此,不是規定;新的實作請一律忽略不認得的參數,除非它改變意思。)
-- **訊框壞了**(不是請求的形狀、描述不是合法的值、不認得的 `$` 種類):裝置不回答,直接關掉連線。
-- 裝置的答案裡有送不出去的東西(例如非有限的數)時,回 `AgentError`,連線照常可用。
-- **權重要在允許的清單上**:請求裡提到的每一個權重名字(不論出現在哪個值裡)都必須在裝置啟動時給的清單上,否則回 `AgentError`(`weights not allowed on this device: …`)。請求永遠不帶位址;裝置不會因為請求去下載或打開清單以外的東西。
-- **沒有任何請求會被自動重送。** 回答在路上掉了,發請求的一方不知道事情做了沒有。靠的是每次通過都帶位置(`at`,第 6 節):重複或跳掉的一次會被拒絕,而不是悄悄算在錯的地方。
-- **時限**:裝置在等下一個請求時不設時限。30 秒的時限只管「讀一個已經開始到的訊框」與「送出一個訊框」:卡在這兩件事上 30 秒就放棄這條連線。裝置在計算或等待(`assign` 載入模型、`idle` 等工作停下)的時間不算在內,那段時間本來就沒有位元組在走。發請求的一方預設等 30 秒;`assign`、`give_state`、`numerics`、`time_layers`、`time_concurrency` 與訓練的運算等 1800 秒(可能要載入很大的模型);`idle` 等「它自己的 `wait` 加 30 秒」。
-- 一條連線的狀態不明時(逾時、讀到壞的東西),發請求的一方把它關掉,不再用。
+- **An unknown operation** gets `NotImplementedError` (`unknown request: …`; before 2026-12-02 it was `AgentError`).
+- **Extra arguments**: `run` refuses them (`AgentError`); other operations ignore them. (The implementation does this; it is not a rule. New implementations should always ignore unknown arguments, unless they change the meaning.)
+- **A broken frame** (not shaped like a request, a description that is not a valid value, an unknown `$` kind): the device does not answer and just closes the connection.
+- When the device's answer contains something that cannot be sent (for example a non-finite number), it answers `AgentError`, and the connection stays usable.
+- **Weights must be on the allowed list**: every weights name mentioned in a request (whatever value it appears in) must be on the list given when the device started; otherwise the answer is `AgentError` (`weights not allowed on this device: …`). A request never carries an address; a device never downloads or opens anything off the list because of a request.
+- **No request is ever sent again automatically.** If an answer is lost on the way, the side that sent the request does not know whether the thing was done. What protects it is that every pass carries a position (`at`, section 6): a repeated or skipped pass is refused instead of quietly being counted at the wrong place.
+- **Time limits**: a device sets no limit while waiting for the next request. The 30-second limit covers only "reading a frame that has started to arrive" and "sending a frame": stuck on either for 30 seconds, it gives up on that connection. The time a device spends computing or waiting (`assign` loading a model, `idle` waiting for work to stop) does not count; no bytes are moving then anyway. The requesting side waits 30 seconds by default; `assign`, `give_state`, `numerics`, `time_layers`, `time_concurrency` and the training operations wait 1800 seconds (a very large model may have to load); `idle` waits "its own `wait` plus 30 seconds".
+- When a connection's state is unclear (a timeout, something bad read), the requesting side closes it and does not use it again.
 
-### 4.4 一台裝置找另一台
+### 4.4 One device reaching another
 
-裝置 A 要交東西給裝置 B:A 開一條新連線到會合點,握手後第一個訊框是
+Device A wants to hand something to device B: A opens a new connection to the meeting point, and after the handshake the first frame is
 
 ```json
-{"to": "<B 的名字>"}
+{"to": "<B's name>"}
 ```
 
-會合點從 B 等著的連線裡取一條(最多等 5 秒),回
+The meeting point takes one of B's waiting connections (waiting at most 5 seconds) and answers
 
 ```json
 {"ok": true}
 ```
 
-之後把兩條連線的內容原樣互相搬運,直到任一邊結束(一邊結束,另一邊也關掉)。A 與 B 接下來就像直接相連:A 送請求訊框、B 回答。找不到 B 時會合點回 `{"error":"TransportError","message":"…"}` 然後關掉連線。
+After that it carries the contents of the two connections across to each other unchanged, until either side ends (when one side ends, the other is closed too). From then on A and B act as if directly connected: A sends request frames and B answers. If B cannot be found, the meeting point answers `{"error":"TransportError","message":"…"}` and closes the connection.
 
-會合點在搬運時看得到明文(見第 2 節)。
+The meeting point sees plain text while relaying (see section 2).
 
-### 4.5 `generate`:一串回答
+### 4.5 `generate`: a stream of answers
 
-`generate` 的回答是零個或多個
+The answer to `generate` is zero or more
 
 ```json
-{"token": <整數>}
+{"token": <integer>}
 ```
 
-最後以下面兩者之一結束:
+and it ends with one of these two:
 
 ```json
 {"end": true}
-{"error": "<種類>", "message": "…"}
+{"error": "<kind>", "message": "…"}
 ```
 
-- 錯誤可能出現在已經送出幾個字**之後**。
-- **進行中發請求的一方什麼都不能送。** 裝置每送一個字就看一下對方有沒有動靜:對方關了連線、或送來任何位元組,都當成「沒人在聽」,立刻停止,不送 `end`,已經寫出的部分仍然記在裝置上。
-- 所以要提早喊停,就是**關掉這條連線**。之後那個工作讀到哪裡,用 `idle` 等它停下來、再用 `tokens_read` 問。
-- 正常結束(收到 `end`)或以 `error` 結束後,連線都可以再用。
-- 工作被 `stop`、`cancel`、帶 `stop` 的 `drop`、或同一個工作帶 `at` 的新 `generate` 喊停時,這一串**以 `{"end": true}` 結束**,跟寫完時一樣;要知道它寫到哪裡,數收到幾個字,或問 `tokens_read`。
-- 對方有動靜而停下之後,裝置應該把這條連線關掉(對方送來的位元組已經讓訊框對不齊)。從對方關掉到裝置發現,可能已經多寫了幾個字,沒有上限的保證。
+- An error can come **after** some tokens have already been sent.
+- **While it runs, the requesting side must send nothing.** Each time the device sends a token it checks whether the other side has done anything: if the other side closed the connection or sent any bytes at all, it is taken as "nobody is listening", and the device stops at once without sending `end`. The part already written is still remembered on the device.
+- So to stop early, **close this connection**. To find out how far that job read afterwards, wait for it to stop with `idle`, then ask with `tokens_read`.
+- After a normal end (`end` received) or an end with `error`, the connection can be used again.
+- When the work is stopped by `stop`, `cancel`, a `drop` with `stop`, or a new `generate` with `at` for the same job, the stream **ends with `{"end": true}`**, just as when it finished writing; to know how far it wrote, count the tokens received, or ask `tokens_read`.
+- After stopping because the other side did something, the device should close this connection (the bytes the other side sent have already put the frames out of alignment). Between the other side closing and the device noticing, a few more tokens may have been written; there is no guaranteed limit.
 
-## 5. 值
+## 5. Values
 
-描述是 JSON;物件裡有 `"$"` 這個鍵的,是下表裡的某一種值,其餘是普通的 JSON。`v` 是一個位置固定的清單,順序如下表。
+The description is JSON; an object with a `"$"` key is one of the kinds of value in the table below, and everything else is plain JSON. `v` is a list with fixed positions, in the order given in the table.
 
-| `$` | 其他的鍵 | 意思 |
+| `$` | Other keys | Meaning |
 |---|---|---|
-| `array` | `shape`(整數清單)、`dtype`、`at`、`n` | 一個陣列:位元組在原始資料的第 `at` 個位元組起、共 `n` 個 |
-| `bytes` | `at`、`n` | 原樣的位元組(一個檔案,或打成 tar 的資料夾):在原始資料的第 `at` 個位元組起、共 `n` 個。程式單位收發工作的輸入與輸出用;舊的一端不會收到它 |
-| `part` | `v` = [`first_layer`, `last_layer`, `reads_tokens`, `gives_scores`] | 模型的哪一部分 |
-| `ref` | `weights`、`part`、`v` = [`quantization`, `compute_dtype`, `version`] | 一個模型塊的名字 |
-| `sampling` | `v` = [`temperature`, `seed`],要求了溫度以外的抽法時接著 [`top_k`, `top_p`, `presence`, `frequency`, `counted_from`] | 怎麼選字 |
-| `output` | `hidden`(陣列或 null)、`tokens`(整數清單)、`scores`(陣列或 null)、`read`;帶 `allowed` 的那一趟多一個 `unmasked`:最後每個位置 null 或 [不看遮罩時最好的字, 它的分數, 選到的字的分數](分數以 2^-12 為單位的整數);最後一塊出了草稿時多一個 `drafts`:[草稿的字, 每一格的把握, 草稿接在哪個位置之後] | 一次通過的結果 |
-| `allowed` | `masks`(uint8 陣列的清單,每份每個「單位算分數的字」一位,第 t 個字是第 t÷8 個位元組的第 t mod 8 位,最低位先;超過字數的位是 0)、`at`(最後每個位置一個:指到 `masks` 的第幾份,或 null = 不限) | `run` 的 `allowed`:最後幾個位置各能選哪些字 |
-| `layer` | `k`、`v`(都是陣列) | 一層對一個工作記住的東西 |
-| `matrix` | `v` = [`matrix`, `share`, `coarseness`, `last`]（都是陣列）、`layout`(字串) | 記著一個矩陣的層對一個工作記住的東西(2026-12-03 加的) |
-| `state` | `read`、`layers`(由 [層號, `layer` 或 `matrix`] 組成的清單)、`v` = [`weights`, `quantization`, `compute_dtype`, `version`];有字表的模型多一個 `tables`(由 [層號, {`tail`, `last`}] 組成的清單);有挑位置的注意力層的模型多一個 `chosen`(由 [層號, {`keys`, `filling`}] 組成的清單:每一滿組的 key,int16;還沒滿那一組的和,int64;2026-12-05 加的,這種工作只能整個退);帶懲罰的工作在選字的那一塊多一個 `written` = [`counted_from`, 從那裡起照位置排的 token](2026-12-06 加的,懲罰要數的字;沒有時不帶) | 一個模型塊對一個工作記住的東西 |
-| `slot` | `v` = [`name`, `max_concurrency`, `memory_bytes`, `batch`]、`chunks`(`ref` 清單)、`writable`(`ref` 清單,可省略)、`room`(整數,可省略) | 指派表的一列 |
-| `settled` | `v` = [`chunk_id`, `job`, `kind`, `started`, `finished`, `outcome`, `tokens`, `read`, `first_token`, `seq`] | 一件工作用掉了什麼 |
-| `update` | `v` = [`weights`, `base`, `positions`, `loss`, `quantization`, `compute_dtype`]、`part`、`arrays`(由 [名字, 陣列] 組成的清單) | 訓練的更新(訓練目前擱置) |
-| `map` | `items`(由 [鍵, 值] 組成的清單) | 鍵不是普通字串的對照表(見下) |
+| `array` | `shape` (list of integers), `dtype`, `at`, `n` | An array: its bytes start at byte `at` of the raw data, `n` bytes in all |
+| `bytes` | `at`, `n` | Bytes as they are (a file, or a folder packed as tar): starting at byte `at` of the raw data, `n` bytes in all. Used for the inputs and outputs of jobs that program units take and return; an old end never receives it |
+| `part` | `v` = [`first_layer`, `last_layer`, `reads_tokens`, `gives_scores`] | Which part of the model |
+| `ref` | `weights`, `part`, `v` = [`quantization`, `compute_dtype`, `version`] | The name of a model chunk |
+| `sampling` | `v` = [`temperature`, `seed`], followed by [`top_k`, `top_p`, `presence`, `frequency`, `counted_from`] when a way of choosing other than temperature is asked for | How tokens are chosen |
+| `output` | `hidden` (array or null), `tokens` (list of integers), `scores` (array or null), `read`; the pass that carries `allowed` has one more, `unmasked`: for each of the last positions, null or [the best token without the mask, its score, the chosen token's score] (scores are integers in units of 2^-12); when the last chunk produced a draft, one more, `drafts`: [the draft tokens, the confidence of each slot, the position the draft follows] | The result of one pass |
+| `allowed` | `masks` (a list of uint8 arrays, one bit per "token the unit scores" in each, token t being bit t mod 8 of byte t÷8, lowest bit first; bits past the number of tokens are 0), `at` (one per last position: which entry of `masks` it points to, or null = no limit) | `run`'s `allowed`: which tokens each of the last positions may choose |
+| `layer` | `k`, `v` (both arrays) | What one layer remembers for one job |
+| `matrix` | `v` = [`matrix`, `share`, `coarseness`, `last`] (all arrays), `layout` (string) | What a layer that keeps a matrix remembers for one job (added 2026-12-03) |
+| `state` | `read`, `layers` (a list of [layer number, `layer` or `matrix`]), `v` = [`weights`, `quantization`, `compute_dtype`, `version`]; a model with a token table has one more, `tables` (a list of [layer number, {`tail`, `last`}]); a model with attention layers that pick positions has one more, `chosen` (a list of [layer number, {`keys`, `filling`}]: the keys of each full group, int16; the sum of the group not yet full, int64; added 2026-12-05, such a job can only be taken back whole); a job with penalties has, in the chunk that chooses tokens, one more, `written` = [`counted_from`, the tokens from there on in position order] (added 2026-12-06, the tokens the penalties count; left out when there are none) | What one model chunk remembers for one job |
+| `slot` | `v` = [`name`, `max_concurrency`, `memory_bytes`, `batch`], `chunks` (list of `ref`), `writable` (list of `ref`, may be left out), `room` (integer, may be left out) | One row of the assignment table |
+| `settled` | `v` = [`chunk_id`, `job`, `kind`, `started`, `finished`, `outcome`, `tokens`, `read`, `first_token`, `seq`] | What one piece of work used |
+| `update` | `v` = [`weights`, `base`, `positions`, `loss`, `quantization`, `compute_dtype`], `part`, `arrays` (a list of [name, array]) | A training update (training is on hold for now) |
+| `map` | `items` (a list of [key, value]) | A mapping whose keys are not plain strings (see below) |
 
-規則:
+Rules:
 
-- **不認得的 `$`** 是壞訊框,關連線。
-- **對照表**:鍵全是字串、而且沒有一個鍵叫 `$` 時,就寫成普通的 JSON 物件;否則(例如鍵是 `ref`)寫成 `map`。所以普通物件的鍵不能叫 `$`。
-- **清單、序對、集合**一律寫成 JSON 清單。集合的順序沒有意義(`slot` 的 `chunks` 現在會排過再送,只是為了每次寫出來一樣)。
-- **陣列的位元組**:**小端序**,列優先(最後一個維度變得最快),沒有對齊或填充。`at` 與 `n` 是相對於這個訊框的原始資料。`n` 必須等於各維度的乘積乘上每個數的位元組數,而且 `at + n` 不能超出原始資料,否則是壞訊框。維度可以是 0。
-- **`dtype` 只收下表這幾種**,其他一律是壞訊框:
+- **An unknown `$`** is a bad frame; close the connection.
+- **Mappings**: when every key is a string and no key is named `$`, the mapping is written as a plain JSON object; otherwise (for example when the keys are `ref`s) it is written as a `map`. So a plain object's keys cannot be named `$`.
+- **Lists, pairs and sets** are always written as JSON lists. The order of a set has no meaning (the `chunks` of a `slot` are sorted before sending now, only so that they are written the same way every time).
+- **Array bytes**: **little-endian**, row-major (the last dimension changes fastest), with no alignment or padding. `at` and `n` are relative to this frame's raw data. `n` must equal the product of the dimensions times the bytes per number, and `at + n` must not go past the raw data; otherwise it is a bad frame. Dimensions can be 0.
+- **`dtype` accepts only the kinds in the table below**; anything else is a bad frame:
 
-| `dtype` | 每個數的位元組 | 說明 |
+| `dtype` | Bytes per number | Notes |
 |---|---|---|
-| `float16` | 2 | IEEE 754 半精度 |
-| `bfloat16` | 2 | 16 位元的 brain float,以它原本的 16 個位元送(單精度浮點數的高 16 位) |
-| `float32` | 4 | IEEE 754 單精度 |
-| `int16` | 2 | 整數的模型裡每層記住的鍵與值(2026-11-28 加的;更早的程式遇到它會當成壞訊框拒絕,不會讀錯) |
+| `float16` | 2 | IEEE 754 half precision |
+| `bfloat16` | 2 | The 16-bit brain float, sent as its own 16 bits (the high 16 bits of a single-precision float) |
+| `float32` | 4 | IEEE 754 single precision |
+| `int16` | 2 | The keys and values each layer remembers in a whole-number model (added 2026-11-28; older code meeting it refuses it as a bad frame rather than reading it wrong) |
 | `int32` | 4 | |
 | `int64` | 8 | |
 | `uint32` | 4 | |
-| `uint8` | 1 | 允許的字的遮罩(`allowed` 的 `masks`) |
-| `bool` | 1 | 0 或 1 |
+| `uint8` | 1 | The masks of allowed tokens (`allowed`'s `masks`) |
+| `bool` | 1 | 0 or 1 |
 
-### 各種值的意思
+### What each value means
 
-**`part`**:`first_layer` 起(含)、到 `last_layer` 止(不含)的層;`last_layer` 是 null 表示到最後一層。`reads_tokens`:這一塊有沒有「把字的編號變成第一個隱藏狀態」的那張表;`gives_scores`:有沒有「把最後的隱藏狀態變成分數」的那一層。整個模型是 `[0, null, true, true]`。
+**`part`**: the layers from `first_layer` (included) to `last_layer` (not included); a `last_layer` of null means up to the last layer. `reads_tokens`: whether this chunk has the table that "turns token ids into the first hidden state"; `gives_scores`: whether it has the layer that "turns the last hidden state into scores". The whole model is `[0, null, true, true]`.
 
-**`ref`**:五樣全相同才是同一個模型塊:`weights`(權重的名字,就是 Hugging Face 上的名稱)、`part`、`quantization`、`compute_dtype`、`version`。後三個的預設值是 `""`、`""`、`"base"`,前台現在送的都是預設值(權重怎麼量化由權重的名字決定)。
+**`ref`**: it is the same model chunk only when all five are the same: `weights` (the name of the weights, which is the name on Hugging Face), `part`, `quantization`, `compute_dtype`, `version`. The defaults of the last three are `""`, `""`, `"base"`, and the front currently always sends the defaults (how the weights are quantized is decided by the weights' name).
 
-**`sampling` 的後五項**(2026-12-06 加的):只有要求了溫度以外的抽法時才寫,所以只用溫度的訊框跟以前一樣,只有兩項;較早版本的 Python 裝置收到七項會當成壞訊框拒絕,不會不管後五項照樣抽;Swift 的裝置會不會也拒絕還沒驗證,所以前台只把七項的送給 `ops` 列了 `narrowed` 的裝置。有懲罰時,沒說 `counted_from` 的一趟,或給分數的那一塊只收到 hidden、沒收到 token 的一趟(路上有較早版本的裝置沒往下交),裝置在讀之前就拒絕,不會當作什麼都沒寫過照樣抽。`top_k` 是整數 ≥ 1 或 null(不限);`top_p` 是 2^-16 的整數,1 到 65536,或 null(全留);`presence`、`frequency` 是 2^-12 的整數(分數的單位),正負 32768 以內;`counted_from` 是位置或 null:懲罰只算位置 `counted_from` 以後讀到的字,也就是這次回答寫的,不算提示。有懲罰時它必須有值。規則與先後(先扣分、再遮掉不允許的、再取前幾名、再算權重、再取累積機率)照 `reference/integer_spec.py` 的「choosing a token by chance」。只送給 `ops` 列了 `narrowed` 的裝置。
+**The last five items of `sampling`** (added 2026-12-06): written only when a way of choosing other than temperature is asked for, so a frame that uses only temperature is the same as before, with just two items. Python devices from earlier versions refuse seven items as a bad frame rather than ignoring the last five and sampling anyway; whether the Swift device also refuses is not verified yet, so the front sends the seven-item form only to devices whose `ops` list `narrowed`. With penalties, a pass that does not give `counted_from`, or a pass where the chunk that gives scores got only hidden and no tokens (an earlier-version device on the way did not hand them down), is refused by the device before reading, instead of sampling as if nothing had been written. `top_k` is an integer ≥ 1 or null (no limit); `top_p` is an integer in units of 2^-16, from 1 to 65536, or null (keep all); `presence` and `frequency` are integers in units of 2^-12 (the unit of scores), within plus or minus 32768; `counted_from` is a position or null: penalties count only the tokens read from position `counted_from` on, that is, those this answer wrote, not the prompt. With penalties it must have a value. The rules and their order (take off the penalties first, then mask out what is not allowed, then keep the top few, then compute the weights, then take the cumulative probability) follow "choosing a token by chance" in `reference/integer_spec.py`. Sent only to devices whose `ops` list `narrowed`.
 
-**`sampling`**:`temperature` 是 0 時取分數最高的字,`seed` 是 null。大於 0 時 `seed` 必須是整數,選字**只由種子與位置決定**,不受同一次計算裡還有什麼別的工作影響。位置由這個工作已經讀了幾個字決定(提示也算)。現在兩個引擎都用 `(seed × 1000003 + 位置) mod 2^63` 當亂數的種子,但之後各用自己的亂數產生器(MLX 的 `mx.random.categorical`、PyTorch 的 `torch.multinomial`),**所以抽樣的結果是引擎自己的,不同實作不會抽到同一個字**。分數相同時取哪一個,同樣是引擎自己的。
+**`sampling`**: with a `temperature` of 0 the highest-scoring token is taken, and `seed` is null. Above 0, `seed` must be an integer, and the token chosen **depends only on the seed and the position**, not on what other jobs are in the same computation. The position is decided by how many tokens this job has already read (the prompt included). Both engines now use `(seed × 1000003 + position) mod 2^63` as the seed of their random numbers, but after that each uses its own random number generator (MLX's `mx.random.categorical`, PyTorch's `torch.multinomial`), **so the result of sampling belongs to the engine, and different implementations will not sample the same token**. Which one is taken when scores tie also belongs to the engine.
 
-**`output`**:給分數的模型塊回 `tokens`(最後 `last` 個位置各選出的字)與 `scores`(有要求時);其他的回 `hidden`(給下一塊的隱藏狀態)。`read` 是這一塊在這次通過之後,已經讀了這個工作幾個字;發請求的一方下一次把它當 `at` 送回來。
+**`output`**: the model chunk that gives scores returns `tokens` (the token chosen at each of the last `last` positions) and `scores` (when asked for); the others return `hidden` (the hidden state for the next chunk). `read` is how many tokens of this job this chunk has read after this pass; the requesting side sends it back as `at` next time.
 
-**`tables`**(2026-12-05 起):有字表的模型(依字的編號從一張大表讀列,加到串流裡;Qwen4 那種),字表前的那一層(`table_before`,真的模型是第 1 層)除了它自己的 `layer` 或 `matrix`,還記兩樣:`tail` 是字表那一步最後讀過的幾個位置(形狀 [(taps − 1) × size, 串流寬],int16,最早的在前,位置數固定,不跟著讀了多少字變),`last` 是最後讀過的字(形狀 [size − 1],int64;文字開頭不足時用句尾字補)。兩樣都在 `tables` 裡,以那一層的層號為鍵;沒有字表的模型不送這個欄位。收的一方的模型有字表、狀態卻沒有 `tables` 時拒絕,不會當成工作從那裡才開始。這種工作跟 `matrix` 一樣只能整個退回或不退。
+**`tables`** (since 2026-12-05): in a model with a token table (one that reads rows from a large table by token id and adds them into the stream; the Qwen4 kind), the layer before the token table (`table_before`, layer 1 in the real model) keeps two things besides its own `layer` or `matrix`: `tail` is the last few positions the token table step read (shape [(taps − 1) × size, stream width], int16, earliest first; the number of positions is fixed and does not change with how many tokens were read), and `last` is the last tokens read (shape [size − 1], int64; when the start of the text is too short, it is filled with the end-of-sentence token). Both are in `tables`, keyed by that layer's number; a model with no token table does not send this field. When the receiving side's model has a token table but the state has no `tables`, it refuses rather than treating the job as starting there. Such a job, like `matrix`, can only be taken back whole or not at all.
 
-**`state`、`layer` 與 `matrix`**:`read` 是讀了幾個字;`layers` 的層號是整個模型裡的層號。往回看每個位置的層(一般的注意力)是 `layer`:`k`、`v` 是那一層的鍵與值,隨讀的字變長,可以切回任何長度。不往回看、改記一個矩陣的層(Qwen3.5 那種線性注意力,四層裡有三層是這種)是 `matrix`:每個頭的矩陣、矩陣算數的比例、它現在的粗細,以及最近幾個位置進到這層的值(這層的短卷積要讀);整數引擎的型別依序是 int32、int64、int64、int16。`layout` 用文字說矩陣的數怎麼排:整數引擎現在是 `"heads, values, keys"`(形狀 [頭, 值寬, 鍵寬],一個頭的矩陣一欄值接一欄值)。鍵與值一樣寬時,兩種排法的形狀相同、位元組不同,所以收的一方排法不同就拒絕,不靠形狀分辨。`matrix` 不管讀了多少字都一樣大,而且沒有記下每個字時的樣子,所以有這種層的工作只能整個退回或不退(`CannotTakeBack`)。更早的程式收到 `matrix` 會當成壞訊框;它也載不了有這種層的模型,所以只有在兩邊都持有這種模型、也就都是新程式時才會送。**它們的形狀與數值型別是引擎自己的**(MLX 引擎是 mlx-lm 的鍵值快取,切到實際讀過的長度),所以搬狀態只在同一種實作之間有意義;`v` 裡的四個字串是用來拒絕「不是同一個模型」的狀態,不足以分辨兩種實作。
+**`state`, `layer` and `matrix`**: `read` is how many tokens were read; the layer numbers in `layers` are layer numbers in the whole model. A layer that looks back at every position (ordinary attention) is a `layer`: `k` and `v` are that layer's keys and values, which grow with the tokens read and can be cut back to any length. A layer that does not look back but keeps a matrix instead (linear attention of the Qwen3.5 kind, where three layers in four are of this kind) is a `matrix`: each head's matrix, the scale the matrix's numbers are counted in, its current coarseness, and the values of the last few positions that came into this layer (this layer's short convolution reads them); in the whole-number engine the types are, in order, int32, int64, int64, int16. `layout` says in words how the matrix's numbers are laid out: in the whole-number engine it is now `"heads, values, keys"` (shape [heads, value width, key width], one head's matrix one value column after another). When keys and values have the same width, the two layouts have the same shape but different bytes, so the receiving side refuses a different layout and does not rely on the shape to tell. A `matrix` is the same size however many tokens were read, and does not keep what it looked like at each token, so a job with such layers can only be taken back whole or not at all (`CannotTakeBack`). Older code receiving a `matrix` treats it as a bad frame; it also cannot load a model with such layers, so it is only sent when both sides hold such a model, and so both run new code. **Their shapes and number types belong to the engine** (in the MLX engine it is mlx-lm's key-value cache, cut to the length actually read), so moving state only makes sense between instances of the same implementation; the four strings in `v` are there to refuse state that is "not the same model", and are not enough to tell two implementations apart.
 
-**`hidden` 與 `scores`**:`hidden` 的形狀是 [1, 字數, 隱藏寬度],型別是那個模型塊計算用的型別;`scores` 是 [位置數, 詞彙數] 的 `float32`(位置數就是請求的 `last`)。(讀自現在的 MLX 引擎,實作如此。)切在兩台裝置之間時,前一台的 `hidden` 原樣交給後一台,所以兩台的型別要一樣,而且照現行規則兩台要先通過容許誤差測試。
+**`hidden` and `scores`**: `hidden` has the shape [1, number of tokens, hidden width], and its type is the type that model chunk computes in; `scores` is `float32` of shape [number of positions, vocabulary size] (the number of positions is the request's `last`). (Read from the current MLX engine; the implementation does this.) When the model is split between two devices, the first one's `hidden` is handed to the second as it is, so the two must use the same type, and under the current rules the two must first pass the tolerance test.
 
-**`slot`**:`name` 是這一列的名字(一台裝置上不能重複);`max_concurrency` 是同時做幾件工作;`memory_bytes` 可以是 null;`batch` 必須是 true 或 false:是 true 時,同一列上寫字的工作共用每一次通過。`chunks` 是這一列可以用的模型塊。一列不寫每個模型塊要多少記憶體:同一個模型的幾塊共用層,大小不能相加,由裝置自己算(`size_of`)。`room`(2026-12-04 加)是在這一列開始的工作最多佔幾個位置，提示加上寫出的字，包括之後幾輪接著讀的;協調者照它規劃每個位子的記憶體，也拒絕更長的提示，所以填的是前台的 context。沒有這個鍵時，裝置照自己的預設(整數引擎是單位啟動時的 `--context`)。它是舊裝置可以忽略的提示：忽略的裝置照自己的預設跑，跟加這個鍵之前一樣，所以不必升版;收到的裝置要在 `table` 裡原樣回出來。必須是大於 0 的整數。
+**`slot`**: `name` is this row's name (it cannot repeat on one device); `max_concurrency` is how many pieces of work run at once; `memory_bytes` can be null; `batch` must be true or false: when true, the jobs writing on the same row share every pass. `chunks` are the model chunks this row may use. A row does not say how much memory each model chunk needs: several chunks of the same model share layers and their sizes cannot be added up, so the device works it out itself (`size_of`). `room` (added 2026-12-04) is the most positions a job started on this row takes, the prompt plus the tokens written, including what later rounds read on top; the coordinator plans each seat's memory by it and also refuses longer prompts, so what goes in is the front's context. Without this key, the device follows its own default (for the whole-number engine, the unit's `--context` at start). It is a hint old devices can ignore: a device that ignores it runs on its own default, just as before this key was added, so no version bump is needed; a device that receives it must return it unchanged in `table`. It must be an integer greater than 0.
 
-**`settled`**:`kind` 是 `generate` 或 `run`;`outcome` 是 `done`、`cancelled` 或 `failed`;時間是裝置自己的時鐘(秒,浮點數),只能互相比,不能跟別台的時鐘比;`first_token` 可以是 null;`seq` 是這台裝置的流水號。
+**`settled`**: `kind` is `generate` or `run`; `outcome` is `done`, `cancelled` or `failed`; times are on the device's own clock (seconds, floating point), and can only be compared with each other, not with another device's clock; `first_token` can be null; `seq` is this device's running number.
 
-### 更多範例
+### More examples
 
 <!-- frame: probe -->
 ```json
@@ -321,7 +323,7 @@
 6e6b2069732061742035227d
 ```
 
-一個帶陣列的回答(`run` 在不給分數的模型塊上;隱藏狀態是 1×1×4 的 `float16`,值是 1.0、2.0、-1.0、0.5):
+An answer with an array (`run` on a model chunk that gives no scores; the hidden state is a 1×1×4 `float16` with the values 1.0, 2.0, -1.0, 0.5):
 
 <!-- frame: hidden -->
 ```json
@@ -335,7 +337,7 @@
 2272656164223a337d7d003c004000bc0038
 ```
 
-指派表(`assign`):
+An assignment table (`assign`):
 
 <!-- frame: assign -->
 ```json
@@ -351,224 +353,224 @@
 5d7d5d2c227772697461626c65223a5b5d7d5d7d7d
 ```
 
-## 6. 運算
+## 6. Operations
 
-`ref` 是模型塊,`job` 是工作的名字(字串,由協調者取),`chunk_id` 是這一件工作的名字(字串,一台裝置上同時不能重複)。沒有寫結果的,結果是 null。
+`ref` is a model chunk, `job` is the name of a job (a string, chosen by the coordinator), and `chunk_id` is the name of this piece of work (a string, which cannot repeat on one device at the same time). Where no result is written, the result is null.
 
-### 每台裝置都要會的
+### What every device must do
 
-| 運算 | 參數 | 結果與規則 |
+| Operation | Arguments | Result and rules |
 |---|---|---|
-| `table` | 無 | 這台裝置現在的指派表(`slot` 清單)。**隨時要能在 2 秒內回答**(第 4.2 節) |
-| `assign` | `slots` | 把這台裝置的指派表整個換成這一份,然後往它靠:表上不再列的模型塊不再接新工作、做完手上的就離開記憶體(它對各個工作記住的東西一起消失);新列上的照表的順序、記憶體夠就載入;還沒離開又被列回來的不重載。**現在載得了的都載完才回答**,所以可能很久。回答時還可能有塊在等記憶體(舊的塊手上還有工作、還沒離開):它們在舊的工作結束時自動載入,在那之前叫它們做事會被拒絕(`chunk is still waiting for memory`),`live` 的 `waiting_for_memory` 看得到。拒絕 `assign` 本身的情況:列名重複、整張新表放不進這台裝置的上限(這兩種表不變);載入失敗(`could not load …`,這時表已經換了) |
-| `loading` | 無 | 正在載入的那一塊到哪裡了:`{"done": 已在記憶體的位元組, "total": 全部的位元組}`;沒有在載入、或引擎不說時是 null。不等 `assign`:載入中照樣回答,前台在模型變熱時用它算進度。之前的版本不認得這個請求(回 `NotImplementedError`),前台就當成不知道進度 |
-| `size_of` | `refs` | 這些模型塊一起載入時在這台裝置上要多少位元組(整數)。什麼都不載入 |
-| `numerics` | `ref` | [`實作`, `精度`] 兩個字串:這一塊在這裡是用什麼算的、以什麼精度算。可能需要讀權重檔。**見下面的說明** |
-| `live` | 無 | 裝置現在的狀況(下表) |
-| `drop` | `job`、`ref`(可為 null:每一塊)、`stop` | 忘掉一個工作。它還有工作在跑時拒絕;除非 `stop` 是 true:那就取消那件工作,等它結束後忘掉,不讓發請求的一方等 |
-| `stop` | `job`、`ref`(可為 null) | 讓一個工作的工作在目前這個字之後停下,但**繼續記得**這個工作 |
-| `idle` | `job`、`ref`(可為 null)、`wait`(秒) | 等到這個工作在這裡沒有工作在跑,回 true;`wait` 秒內沒等到回 false |
-| `tokens_read` | `ref`、`job` | 這一塊讀了這個工作幾個字(整數) |
-| `cancel` | `chunk_id` | 讓一件工作在目前這個字之後停下。已經結束或不存在的不算錯 |
-| `settled_since` | `seq`、`limit` | `{"records": [settled…], "next": 整數, "total": 整數, "missed": 整數}`:編號 `seq` 起、最多 `limit` 筆的結算,最舊的在前。讀不會刪掉任何東西 |
-| `time_layers` | `weights`、`total_layers`、`options` | 裝置量自己(下面說明) |
+| `table` | none | This device's current assignment table (a list of `slot`). **Must always be answerable within 2 seconds** (section 4.2) |
+| `assign` | `slots` | Replace this device's whole assignment table with this one, then move toward it: model chunks no longer on the table take no new work, and leave memory once the work in hand is done (what they remember for each job goes with them); chunks newly on the table are loaded in the table's order when there is enough memory; chunks listed again before they left are not loaded again. **It answers only after everything that can be loaded now is loaded**, so it may take a long time. When it answers, some chunks may still be waiting for memory (old chunks still have work in hand and have not left): they load by themselves when the old work ends; asking them to do anything before that is refused (`chunk is still waiting for memory`), and `live`'s `waiting_for_memory` shows them. Cases where `assign` itself is refused: repeated row names, or the whole new table does not fit this device's limit (in these two the table stays the same); a load failed (`could not load …`; the table has been replaced by then) |
+| `loading` | none | How far the chunk being loaded has got: `{"done": bytes already in memory, "total": all the bytes}`; null when nothing is loading, or when the engine does not say. It does not wait for `assign`: it answers as usual while loading, and the front uses it to work out progress while a model warms up. Earlier versions do not know this request (they answer `NotImplementedError`), and then the front takes the progress as unknown |
+| `size_of` | `refs` | How many bytes these model chunks need on this device when loaded together (an integer). Loads nothing |
+| `numerics` | `ref` | Two strings, [`implementation`, `precision`]: what this chunk is computed with here, and at what precision. May need to read the weights file. **See the note below** |
+| `live` | none | The device's current state (table below) |
+| `drop` | `job`, `ref` (may be null: every chunk), `stop` | Forget a job. Refused while the job still has work running, unless `stop` is true: then that work is cancelled and the job is forgotten once it ends, without making the requesting side wait |
+| `stop` | `job`, `ref` (may be null) | Make a job's work stop after the current token, but **keep remembering** the job |
+| `idle` | `job`, `ref` (may be null), `wait` (seconds) | Wait until this job has no work running here and answer true; answer false if that does not happen within `wait` seconds |
+| `tokens_read` | `ref`, `job` | How many tokens of this job this chunk has read (an integer) |
+| `cancel` | `chunk_id` | Make one piece of work stop after the current token. Work that has already ended or does not exist is not an error |
+| `settled_since` | `seq`, `limit` | `{"records": [settled…], "next": integer, "total": integer, "missed": integer}`: up to `limit` settlement records starting at number `seq`, oldest first. Reading deletes nothing |
+| `time_layers` | `weights`, `total_layers`, `options` | The device measures itself (explained below) |
 
-**`numerics` 決定誰可以頂替誰。** 兩台裝置報的兩個字串都相同,協調者就把它們當成「算出來一樣」,可以互相頂替、接續、切在同一條線上而不另外測試。所以**第一個字串必須指出實作**,不只是函式庫:現在的值是 `mlx/metal`(Python 的 MLX 在 Metal 上)與 `torch/cpu`、`torch/mps`、`torch/cuda`。另一個實作即使底下也是 MLX(例如 Swift 的 mlx-swift),也**必須報不同的字串**(例如 `mlx-swift/metal`),直到量過它與既有的實作差多少。第二個字串是權重存放的精度,例如 `float16`、`bfloat16`、`float32`;量化過的 MLX 權重報的是其中沒被量化的張量的型別。
+**`numerics` decides who can stand in for whom.** When two devices report the same two strings, the coordinator treats them as "computing the same", so they can stand in for each other, continue each other's work, and be split on the same line without further testing. So **the first string must name the implementation**, not just the library: the current values are `mlx/metal` (Python's MLX on Metal) and `torch/cpu`, `torch/mps`, `torch/cuda`. Another implementation, even one also built on MLX underneath (for example Swift's mlx-swift), **must report a different string** (for example `mlx-swift/metal`) until how far it differs from the existing implementation has been measured. The second string is the precision the weights are stored in, for example `float16`, `bfloat16`, `float32`; quantized MLX weights report the type of their tensors that are not quantized.
 
-**`live` 的結果**是一個物件:
+**The result of `live`** is an object:
 
-| 鍵 | 值 |
+| Key | Value |
 |---|---|
-| `device` | 裝置名 |
-| `loaded` | `map`:已載入的 `ref` → 位元組數 |
-| `draining` | `ref` 清單:表上已經沒有、還沒離開記憶體的 |
-| `waiting_for_memory` | `ref` 清單:表上有、還沒載入的 |
-| `failed_to_load` | `map`:`ref` → 原因 |
-| `owner` | `{"checked": false}`,或 `{"checked": true, "available": 數值}`(機器的主人留給我們多少) |
-| `running` | 清單,每項 `{"chunk_id", "job", "chunk": ref, "kind", "tokens_so_far"}` |
-| `free_memory_bytes` | 給這個系統的記憶體上限減去引擎已經用掉的 |
-| `device_room_bytes` | 這台裝置自己最多放得下多少權重加上工作記得的東西，跟主人借出多少無關：顯示卡是卡上的總量減去別的程式用的(桌面、這個行程的 CUDA 執行環境)再減去永遠不佔的 256 MiB。錄下來重播的 pass 不扣，因為它們會讓位給權重與工作。說不出來時是 `null`(處理器、MLX),2026-12-04 以前的單位不送 |
-| `job_memory_bytes` | `map`:`ref` → { 工作名 → 位元組數 } |
-| `measured_at` | 裝置的時鐘 |
+| `device` | The device name |
+| `loaded` | `map`: loaded `ref` → number of bytes |
+| `draining` | List of `ref`: no longer on the table, not yet out of memory |
+| `waiting_for_memory` | List of `ref`: on the table, not yet loaded |
+| `failed_to_load` | `map`: `ref` → reason |
+| `owner` | `{"checked": false}`, or `{"checked": true, "available": number}` (how much the machine's owner leaves us) |
+| `running` | A list, each item `{"chunk_id", "job", "chunk": ref, "kind", "tokens_so_far"}` |
+| `free_memory_bytes` | The memory limit given to this system minus what the engine has already used |
+| `device_room_bytes` | The most weights plus job memory this device itself can hold, regardless of how much the owner lends: on a graphics card, the card's total minus what other programs use (the desktop, this process's CUDA runtime) minus the 256 MiB it never takes. Recorded passes that are replayed are not subtracted, because they step aside for weights and jobs. `null` when it cannot say (processors, MLX); units from before 2026-12-04 do not send it |
+| `job_memory_bytes` | `map`: `ref` → { job name → number of bytes } |
+| `measured_at` | The device's clock |
 
-協調者排安排時用的是 `free_memory_bytes` 加上 `loaded` 各項的和(「把表整個換掉的話,這台能給多少」),但不超過 `device_room_bytes`。因為一張也給桌面用的 12 GB 卡，主人借出 11 GiB 時，卡上其實只剩大約 10 GiB 可以放。放置只用借出那部分的九成，留給自己沒算到的東西;`device_room_bytes` 則整個可以用，因為裝置說這個數字時已經扣掉它算的時候要用的(卡替每一趟預留的)與永遠不拿的部分，再打九折就是扣兩次。所以一台能放多少是「借出的九成」與「`device_room_bytes`」兩者取小的(2026-12-07 起;之前是兩者取小的再打九折,12 GiB 的卡報 7.3 GiB 時只放得下 6.6 GiB)。
+When placing work, the coordinator uses `free_memory_bytes` plus the sum of the entries in `loaded` ("how much this device could give if the table were replaced as a whole"), but no more than `device_room_bytes`. This is because on a 12 GB card that also runs a desktop, when the owner lends 11 GiB, only about 10 GiB is actually left on the card. Placement uses only 90% of what is lent, keeping the rest for things it did not count; `device_room_bytes` can be used whole, because when the device gives this number it has already taken off what it needs while computing (what the card keeps aside for each pass) and what it never takes, and taking another 10% off would subtract twice. So what a device can hold is the smaller of "90% of what is lent" and "`device_room_bytes`" (since 2026-12-07; before that it was the smaller of the two, then 90% of that, so a 12 GiB card reporting 7.3 GiB could hold only 6.6 GiB).
 
-**`time_layers`** 的結果:
+**The result of `time_layers`**:
 
-| 鍵 | 意思 |
+| Key | Meaning |
 |---|---|
-| `ms_per_layer` | 多算一層要多少毫秒 |
-| `ms_per_pass` | 任何一次通過都要付的固定成本 |
-| `ms_to_score` | 從最後的隱藏狀態選出一個字,在一次通過的成本之外再多多少 |
-| `state_bytes` | 一層、每讀一個字、每個工作記住多少位元組(只算往回看的層,平均到探針的每一層) |
-| `job_bytes` | 一層、每個工作不管讀多少字都要記住多少位元組(記著矩陣的層,平均到探針的每一層);沒有這種層時不送,當成 0(2026-12-03 加的) |
-| `positions` | 這台裝置上的這個模型，一份工作最多能佔幾個位置(整數模型檔的位置表有幾格);沒有固定上限時不送(2026-12-04 加的;12-04 起 Python 的裝置也真的會送，之前只有手機送)。協調者排版時，會把位置數比它的 context 少的裝置排除，並說明原因：排進去的話，那個模型的每份工作都會被拒(`slot` 的 `room`) |
-| `pieces` | 把一段提示分幾趟讀，跟一趟讀完之後寫出的字完全相同時送 true(整數引擎);浮點引擎不送，當成 false(2026-12-04 加的)。主線上每台都是 true 時，協調者才把長提示分段讀、每讀完一段回報進度 |
-| `scored` | 會在允許的字裡選的裝置才送:這個模型算分數的字數(分數那張表的列數,不是分詞器的字數);`allowed` 的每份遮罩照它的長度,分詞器沒有的編號填 0(2026-12-05 加的) |
-| `table_before` | 有字表的模型才送:字表加進串流之前的那一層的層號(真的 Qwen4 是 1)。放置會把第 0 層到這一層(含)排在同一台、讀字的那一段,而且只排在會算字表的裝置上(2026-12-05 加的) |
-| `computes_table` | 這台的引擎會算字表那一步時送 true(處理器的整數核心);顯示卡核心與浮點引擎不送,當成 false(2026-12-05 加的) |
-| `takes_back` | 工作能不能只退回一部分;有記著矩陣的層時是 false,協調者就不替這個模型猜。是 true 時不送(2026-12-03 加的) |
-| `hidden_bytes` | 一個字的隱藏狀態多少位元組 |
-| `samples` | 物件:每一種量測的每一次原始時間(毫秒) |
+| `ms_per_layer` | How many milliseconds one more layer takes |
+| `ms_per_pass` | The fixed cost every pass pays |
+| `ms_to_score` | How much more, beyond the cost of one pass, it takes to choose a token from the last hidden state |
+| `state_bytes` | How many bytes one layer remembers per job for each token read (counting only layers that look back, averaged over each layer of the probe) |
+| `job_bytes` | How many bytes one layer remembers per job however many tokens it reads (layers that keep a matrix, averaged over each layer of the probe); not sent when there are no such layers, and then taken as 0 (added 2026-12-03) |
+| `positions` | For this model on this device, the most positions one job can take (an integer: how many entries the position table of the whole-number model file has); not sent when there is no fixed limit (added 2026-12-04; since 12-04 Python devices really send it too, before that only the phone did). When laying out, the coordinator leaves out devices with fewer positions than its context and says why: if one were placed, every job of that model would be refused (`slot`'s `room`) |
+| `pieces` | Sent as true when reading a prompt in several passes gives exactly the same written tokens as reading it in one pass (the whole-number engine); floating point engines do not send it, and it is taken as false (added 2026-12-04). Only when every device on the main line says true does the coordinator read long prompts in pieces and report progress after each piece |
+| `scored` | Sent only by devices that choose among allowed tokens: the number of tokens this model scores (the number of rows of the scores table, not the tokenizer's count); each mask in `allowed` has that length, and ids the tokenizer does not have are set to 0 (added 2026-12-05) |
+| `table_before` | Sent only for models with a token table: the number of the layer before the token table is added into the stream (1 for the real Qwen4). Placement puts layers 0 through this one (included) on the same device, in the chunk that reads tokens, and only on devices that compute the token table (added 2026-12-05) |
+| `computes_table` | Sent as true when this device's engine computes the token table step (the processor's whole-number cores); graphics card cores and floating point engines do not send it, and it is taken as false (added 2026-12-05) |
+| `takes_back` | Whether a job can be taken back only partway; false when there are layers that keep a matrix, and then the coordinator does not guess for this model. Not sent when true (added 2026-12-03) |
+| `hidden_bytes` | How many bytes the hidden state of one token is |
+| `samples` | An object: every raw time of every kind of measurement (milliseconds) |
 
-協調者用它估「這台裝置單獨寫一個字」= `ms_per_pass + 層數 × ms_per_layer + ms_to_score`。Python 的做法是暫時在指派表上加一列探針(只有第 0 層、前幾層、只給分數的三塊),各跑幾次取最快的,量完把表還原。**規定的是這幾個數的意思,不是做法**:不會只跑幾層的實作,可以量「整個模型寫一個字」再照比例分,只要上面那個總和是它真的寫一個字的時間。`options` 現在可能帶 `layers`(深的那個探針幾層);不認得就忽略。`state_bytes` 與 `job_bytes` 是探針那幾層的平均,所以模型的兩種層要都落在探針裡:Qwen3.5 那種三層記矩陣、一層往回看的模型,探針至少要 4 層(預設是模型的一半,夠);太淺的話,往回看的層記多少會被算成 0。量的時候裝置的表可以暫時變動,量完必須跟量之前一樣。
+The coordinator uses it to estimate "this device writing one token alone" = `ms_per_pass + number of layers × ms_per_layer + ms_to_score`. The Python way is to add probe rows to the assignment table for a while (three chunks: layer 0 only, the first few layers, and scores only), run each a few times and take the fastest, then put the table back when done. **What is fixed is the meaning of these numbers, not the method**: an implementation that cannot run only a few layers can measure "the whole model writing one token" and divide it in proportion, as long as the sum above is the time it really takes to write one token. `options` may now carry `layers` (how many layers the deep probe has); ignore it if not known. `state_bytes` and `job_bytes` are averages over the probe's layers, so both kinds of layer in the model must fall inside the probe: for a model of the Qwen3.5 kind, with three matrix layers to one layer that looks back, the probe needs at least 4 layers (the default is half the model, which is enough); if it is too shallow, what the looking-back layer remembers is counted as 0. The device's table can change for a while during measuring, and must be the same as before once measuring is done.
 
-### 會寫字的裝置(裝整個模型,或當往前猜的那個)
+### Devices that write (holding the whole model, or as the one that guesses ahead)
 
-**`generate`**:參數 `chunk_id`、`ref`、`job`、`tokens`(整數清單)、`max_tokens`、`sampling`、`stop`(整數清單)、`at`(整數或 null)。回答見 4.5。
+**`generate`**: arguments `chunk_id`, `ref`, `job`, `tokens` (list of integers), `max_tokens`, `sampling`, `stop` (list of integers), `at` (integer or null). For the answer, see 4.5.
 
-- 讀 `tokens`,接著最多寫 `max_tokens` 個字;寫出 `stop` 裡的某個字之後提早結束(那個字照樣送出)。
-- 裝置記得這個工作:同一個 `job` 再來一次 `generate` 時,`tokens` 只需要帶**它還沒讀過的字**(見下面「位置怎麼算」)。
-- 寫字期間佔著那一列的一個位子,直到最後一個字被取走、對方不再聽、或工作被取消。寫出來的部分不論怎麼結束都記著。沒有空位時拒絕(`has no free seat`)。
-- **帶 `at` 時先把工作擺正**:這個工作在這一塊上正在跑的工作先停下並等它結束(最多 30 秒),然後把工作退回到「讀了 `at` 個字」,再從那裡讀 `tokens`。這就是一個請求裡說完「你在第 `at` 個字之後走錯了,文字接下來是這樣」。工作還沒讀到 `at` 那麼遠時拒絕。往前猜的裝置收到的主要就是這個。
+- Read `tokens`, then write at most `max_tokens` tokens; after writing one of the tokens in `stop`, end early (that token is still sent).
+- The device remembers this job: when `generate` comes again for the same `job`, `tokens` only needs to carry **the tokens it has not read yet** (see "How positions are counted" below).
+- While writing, it takes one seat of that row, until the last token is taken, the other side stops listening, or the work is cancelled. The part written is remembered however it ends. With no free seat it refuses (`has no free seat`).
+- **With `at`, the job is set straight first**: the work running on this chunk for this job is stopped first, and the device waits for it to end (at most 30 seconds); then the job is taken back to "read `at` tokens", and `tokens` is read from there. In one request this says "you went wrong after token `at`; the text goes on like this". If the job has not read as far as `at` yet, it refuses. This is mostly what a device that guesses ahead receives.
 
-**位置怎麼算(`at`、`tokens_read`、`output` 的 `read` 都是這個數)**:一個工作的位置是這一塊**讀進去**了幾個字。寫出來的字要等到「為了寫下一個字而把它讀進去」才算讀過,所以**最後寫出的那一個字還沒被讀**。在實際的引擎上量到的:讀 3 個字的提示、寫 4 個字之後,`tokens_read` 是 6(不是 7);接著同一個工作再 `generate`,`tokens` 的第一個必須是剛才最後寫出的那個字,之後才是新的字。帶 `at` 時同理:`at` 是「文字的前 `at` 個字你讀得對」,`tokens` 從文字的第 `at` 個字(從 0 數)開始給。
+**How positions are counted (`at`, `tokens_read` and `output`'s `read` are all this number)**: a job's position is how many tokens this chunk has **read in**. A written token counts as read only once it is "read in to write the next token", so **the last token written has not been read yet**. Measured on a real engine: after reading a prompt of 3 tokens and writing 4 tokens, `tokens_read` is 6 (not 7); when the same job then does `generate` again, the first of `tokens` must be the last token just written, and only after it come the new tokens. The same goes with `at`: `at` means "you read the first `at` tokens of the text right", and `tokens` starts from token `at` of the text (counting from 0).
 
-### 會算一段的裝置(裝模型的幾層、檢查猜測、被重讀檢查)
+### Devices that compute a section (holding some layers of the model, checking guesses, being read again to check)
 
-**`run`**:一次通過。參數 `chunk_id`、`ref`、`job`,以及:
+**`run`**: one pass. Arguments `chunk_id`, `ref`, `job`, and:
 
-| 參數 | 預設 | 意思 |
+| Argument | Default | Meaning |
 |---|---|---|
-| `tokens` | null | 要讀的字(給會讀字的模型塊) |
-| `hidden` | null | 要讀的隱藏狀態(給不讀字的模型塊)。`tokens` 與 `hidden` 給其中一個 |
-| `rewind` | 0 | 先把這個工作退回幾個字 |
-| `last` | 1 | 回最後幾個位置選出的字 |
-| `sampling` | 溫度 0 | 怎麼選 |
-| `with_scores` | false | 是否連分數一起回 |
-| `then` | [] | 由 [裝置名, `ref`] 組成的清單:這一塊算出的隱藏狀態直接交給下一台的那一塊,一路往下,只有最後一台的回答回來。裝置名只能是名字,永遠不是位址;裝置用 4.4 的方式找到對方 |
-| `at` | null | 給了的話,這一塊在退回 `rewind` 之後必須剛好讀了這個工作 `at` 個字,否則拒絕(`out of step on …`) |
+| `tokens` | null | The tokens to read (for a model chunk that reads tokens) |
+| `hidden` | null | The hidden state to read (for a model chunk that does not read tokens). Give one of `tokens` and `hidden` |
+| `rewind` | 0 | Take this job back this many tokens first |
+| `last` | 1 | Return the tokens chosen at the last this many positions |
+| `sampling` | temperature 0 | How to choose |
+| `with_scores` | false | Whether to return the scores as well |
+| `then` | [] | A list of [device name, `ref`]: the hidden state this chunk computes is handed straight to that chunk on the next device, and so on down, and only the last device's answer comes back. A device name can only be a name, never an address; the device finds the other one the way 4.4 describes |
+| `at` | null | If given, after taking back `rewind`, this chunk must have read exactly `at` tokens of this job, or it refuses (`out of step on …`) |
 
-結果是 `output`。檢查猜測就是這個運算:`rewind` 掉沒猜中的,`tokens` 帶「確定的字加上幾個猜測」,`last` 要回這幾個位置各自會選的字。
+The result is an `output`. Checking guesses is this operation: `rewind` the ones guessed wrong, `tokens` carries "the settled tokens plus a few guesses", and `last` asks for the token each of those positions would choose.
 
-**`run` 的 `allowed`**(2026-12-05 加的):最後 `last` 個位置各能選哪些字(上面的 `allowed`),只送給 `ops` 列了 `allowed` 的裝置,而且只有給分數的那一塊(用 `then` 交下去時,最後一台)照它選;份數、長度不對、超過字數的位不是 0、或有一份一個字都不允許,這一趟在動到工作的記憶之前就被拒絕。最後一台不會選時協調者不送,也不會悄悄改成不限。重讀來驗時,每趟最多 64 個有遮罩的位置(卡的單位每個這種位置要把一列分數搬回主機)。
+**`run`'s `allowed`** (added 2026-12-05): which tokens each of the last `last` positions may choose (the `allowed` above). It is sent only to devices whose `ops` list `allowed`, and only the chunk that gives scores (when handing down with `then`, the last device) chooses by it; if the number of masks or their length is wrong, a bit past the number of tokens is not 0, or a mask allows no token at all, the pass is refused before the job's memory is touched. When the last device cannot choose this way, the coordinator does not send it, and does not quietly change it to no limit either. When reading again to check, each pass has at most 64 masked positions (on a card unit, each such position has to move a row of scores back to the host).
 
-**`run` 同時帶 `tokens` 與 `hidden`**(2026-12-06 加的):`sampling` 有懲罰時,一趟用 `then` 往下交,除了 hidden 也交這一趟讀的那些位置的 token,因為懲罰要數寫過的字,而選字的最後一台只收到 hidden。中間的裝置只往下交,不給自己的引擎;給分數的那一塊照 hidden 算,token 只拿來數。沒有懲罰的趟不帶。
+**`run` with both `tokens` and `hidden`** (added 2026-12-06): when `sampling` has penalties, a pass handed down with `then` hands down, besides hidden, the tokens of the positions this pass read, because the penalties count written tokens, and the last device, which chooses the token, receives only hidden. Devices in the middle only hand them down and do not give them to their own engine; the chunk that gives scores computes from hidden and uses the tokens only for counting. Passes without penalties do not carry them.
 
-**`run` 的 `draft` 與 `sure_above`**(2026-12-08 加的):給線上最後一塊帶著模型自己的猜字層(MTP)的模型用。`draft` 是整數:這一趟最多要幾格草稿,0 表示這一趟不要(猜字層照樣讀這一趟)。只要帶了 `draft`,用 `then` 往下交時就連同這一趟的 token 一起交,因為猜字層每一趟都要讀字的編號;中間的裝置只往下交,不給自己的引擎。`sure_above` 是 0 到 65536 的整數:最好的那個字的把握(它在前十名裡佔的機率)低於這個數就停下,不再往下猜;0 表示不停。回答的 `output` 裡的 `drafts` 是 [草稿的字, 每一格的把握, 位置]:工作讀進這一趟選出、而且猜的字一路對到那裡的字之後,會站在這個位置上,第一個草稿就是下一個位置的字。協調者算出來的位置跟它不一樣,就丟掉這些草稿。路上有一台沒在 `ops` 列 `draft`,協調者就不送(較早的裝置看到多出來的參數會拒絕這一趟),這一趟照舊讀,不出草稿。給分數的那一塊只收到 hidden、沒收到 token 時,引擎對這個工作從此不出草稿,不會拒絕這一趟。
+**`run`'s `draft` and `sure_above`** (added 2026-12-08): for models whose last chunk on the line carries the model's own guessing layer (MTP). `draft` is an integer: the most draft slots this pass asks for; 0 means this pass wants none (the guessing layer still reads this pass). Whenever `draft` is given, a hand-down with `then` also carries this pass's tokens, because the guessing layer reads the token ids on every pass; devices in the middle only hand them down and do not give them to their own engine. `sure_above` is an integer from 0 to 65536: when the confidence in the best token (its probability within the top ten) is below this, guessing stops and goes no further; 0 means never stop. The `drafts` in the answer's `output` are [the draft tokens, the confidence of each slot, a position]: once the job has read the token this pass chose, plus the guessed tokens as far as they are right, it will stand at this position, and the first draft is the token for the next position. If the position the coordinator works out differs from it, the drafts are thrown away. If a device on the way does not list `draft` in `ops`, the coordinator does not send it (earlier devices refuse the pass when they see an extra argument), and the pass reads as before, with no draft. When the chunk that gives scores receives only hidden and no tokens, the engine produces no more drafts for that job from then on, rather than refusing the pass.
 
-**`run_in_order`**(2026-12-04 加的):跟 `run` 一樣,多一個參數 `wait_for`(秒)。帶 `at` 的一次通過到的時候,這一塊如果還沒讀到 `at`(前面那幾段還在這台或還沒到),就等前面的讀完再算,最多等 `wait_for` 秒;等的時候這個工作被 `stop` 或 `drop` 就馬上放棄(回錯)。讀過頭的照樣拒絕,等到時間還沒讀到的也拒絕。用 `then` 交給下一台時,下一台也用 `run_in_order`、同樣的 `wait_for`。協調者讀長提示時,用它讓各台重疊著讀:第一台把第 k 段交出去就讀第 k+1 段,同時在路上的段數最多是「台數加一」。只有裝置在 hello 的 `ops` 裡列出 `run_in_order` 才會收到;一條線上有一台沒列,協調者就照舊一段走完整條線再送下一段。
+**`run_in_order`** (added 2026-12-04): the same as `run`, with one more argument, `wait_for` (seconds). When a pass with `at` arrives and this chunk has not yet read up to `at` (the sections before it are still on this device or have not arrived), it waits for those ahead to be read before computing, for at most `wait_for` seconds; if this job is `stop`ped or `drop`ped while it waits, it gives up at once (answering with an error). One that has read past it is still refused, and so is one that still has not read up to it when time runs out. When handing to the next device with `then`, the next device also uses `run_in_order` with the same `wait_for`. When the coordinator reads a long prompt, it uses this to let the devices read overlapping: the first device reads section k+1 as soon as it has handed section k on, and at most "the number of devices plus one" sections are on the way at the same time. A device receives it only when it lists `run_in_order` in hello's `ops`; when one device on a line does not list it, the coordinator goes on as before, sending the next section only after one section has gone through the whole line.
 
-其他:
+Others:
 
-| 運算 | 參數 | 結果與規則 |
+| Operation | Arguments | Result and rules |
 |---|---|---|
-| `rewind` | `ref`、`job`、`tokens` | 把工作退回幾個字 |
-| `export_state` | `ref`、`job` | `state` |
-| `import_state` | `ref`、`job`、`state` | 這一塊從這個狀態接手這個工作 |
-| `fork` | `ref`、`job`、`as_job`、`upto`(可以不給) | 在這台上把一份工作的記憶複製成另一份(`as_job`),之後各走各的,不經網路;`upto` 是新的那份只讀到第幾個字。保留矩陣或有字表的模型只接受 `upto` 等於已讀的長度(或不給),否則回 `CannotTakeBack`,不留下新工作。`as_job` 已經有的會被換掉。給「存下讀過的開頭」用(2026-12-05 加的;`hello` 的 `ops` 有它才送) |
-| `give_state` | `ref`、`job`、`to` = [裝置名, `ref`]、`as_job`(可為 null) | 把這一塊對這個工作記住的東西直接交給另一台的那一塊(名字可以是自己)。結果是交出去的位元組數。這台仍然記得那個工作 |
-| `time_concurrency` | `ref`、`prompts`、`batch`、`counts`、`tokens`、`repeats` | `{"ms_per_token": {同時幾份 → 毫秒}, "samples": …}`:同時寫幾份時每個字多久,裝置自己量 |
+| `rewind` | `ref`, `job`, `tokens` | Take the job back some tokens |
+| `export_state` | `ref`, `job` | `state` |
+| `import_state` | `ref`, `job`, `state` | This chunk takes over this job from this state |
+| `fork` | `ref`, `job`, `as_job`, `upto` (may be left out) | On this device, copy one job's memory into another (`as_job`); after that each goes its own way, without going over the network. `upto` is how many tokens the new one has read. Models that keep a matrix or have a token table accept only an `upto` equal to the length already read (or none); otherwise they answer `CannotTakeBack` and leave no new job. An `as_job` that already exists is replaced. For "keeping the start that has been read" (added 2026-12-05; sent only when `hello`'s `ops` has it) |
+| `give_state` | `ref`, `job`, `to` = [device name, `ref`], `as_job` (may be null) | Hand what this chunk remembers for this job straight to that chunk on another device (the name can be itself). The result is the number of bytes handed over. This device still remembers the job |
+| `time_concurrency` | `ref`, `prompts`, `batch`, `counts`, `tokens`, `repeats` | `{"ms_per_token": {how many at once → milliseconds}, "samples": …}`: how long each token takes when writing several at once, measured by the device itself |
 
-### 訓練(目前擱置)
+### Training (on hold for now)
 
-`train_step`、`evaluate`、`apply_update` 存在,但訓練這條線目前停著,而且版本名(`version`)是對 Python 浮點數的文字寫法取雜湊算出來的,別的語言照做不出同一個名字。新的實作先回 `NotImplementedError`。
+`train_step`, `evaluate` and `apply_update` exist, but the training line is stopped for now, and the version name (`version`) is computed by hashing how Python writes floating point numbers as text, which other languages cannot reproduce to get the same name. New implementations should answer `NotImplementedError` for now.
 
-## 7. 各種角色最少要做到什麼
+## 7. The least each role must do
 
-下面是 2026-11-27 在實際執行裡記下來的:前台對每種角色的裝置送了哪些請求。
+Below is what was recorded during real runs on 2026-11-27: which requests the front sent to the device in each role.
 
-| 角色 | 收到的請求 |
+| Role | Requests received |
 |---|---|
-| **只往前猜**(只持有小模型) | `time_layers`、`size_of`、`numerics`、`table`、`live`、`assign`、`generate`(大多帶 `at`)、`stop`、`drop`、`idle` |
-| **整個模型,負責寫** | 同上,但 `generate` 不帶 `at`;沒有 `stop` |
-| **整個模型,當助手** | `time_layers`、`size_of`、`numerics`、`table`、`live`、`assign`(那次執行裡沒有輪到它寫;輪到時是 `generate`) |
-| **整個模型,旁邊有別台替它猜** | 再加 `run`(帶 `tokens`、`last`、`rewind`、`at`) |
-| **模型的前幾層** | `time_layers`、`size_of`、`numerics`、`table`、`live`、`assign`、`run`(帶 `tokens`、`then`、`at`)、`drop`、`idle` |
-| **模型的後幾層** | 同上,但 `run` 帶的是 `hidden` |
+| **Only guesses ahead** (holds only the small model) | `time_layers`, `size_of`, `numerics`, `table`, `live`, `assign`, `generate` (mostly with `at`), `stop`, `drop`, `idle` |
+| **Whole model, does the writing** | Same as above, but `generate` without `at`; no `stop` |
+| **Whole model, as a helper** | `time_layers`, `size_of`, `numerics`, `table`, `live`, `assign` (it was not its turn to write in that run; when it is, `generate`) |
+| **Whole model, with another device guessing for it** | Adds `run` (with `tokens`, `last`, `rewind`, `at`) |
+| **The first layers of the model** | `time_layers`, `size_of`, `numerics`, `table`, `live`, `assign`, `run` (with `tokens`, `then`, `at`), `drop`, `idle` |
+| **The last layers of the model** | Same as above, but `run` carries `hidden` |
 
-沒有出現在這幾次執行裡、但前台在別的情況會送的:`tokens_read`(接手前問讀到哪裡)、`settled_since`(對帳)、`cancel`、`give_state` 與 `import_state`(改切點)、`time_concurrency`(量位子數)、`run` 帶 `with_scores`(容許誤差測試)。
+Not seen in these runs, but sent by the front in other situations: `tokens_read` (asking how far a job has read before taking it over), `settled_since` (reconciling), `cancel`, `give_state` and `import_state` (changing the cut point), `time_concurrency` (measuring the number of seats), and `run` with `with_scores` (the tolerance test).
 
-所以**一台只往前猜的裝置**(手機第一個要做的運算角色)最少要有:第 2 到 4 節的連線;第 5 節的 `ref`、`part`、`sampling`、`slot`(讀),以及 `slot`、`ref`、`part`、`map`、`settled`(寫,給 `table`、`live`、`settled_since`);上表第一列的十個運算,再加上那幾次執行沒送、但別的情況會送的 `tokens_read`、`cancel`、`settled_since`。其餘寫在這一頁的運算回 `NotImplementedError`。它不需要 `array`,不需要只跑幾層,也不需要通過容許誤差測試(它寫的每個字都會被別台檢查),但 `numerics` 仍然要報自己的實作。
+So **a device that only guesses ahead** (the first compute role the phone has to fill) needs at least: the connection of sections 2 to 4; from section 5, `ref`, `part`, `sampling` and `slot` (reading), and `slot`, `ref`, `part`, `map` and `settled` (writing, for `table`, `live` and `settled_since`); the ten operations in the first row of the table above, plus `tokens_read`, `cancel` and `settled_since`, which those runs did not send but other situations do. The other operations on this page answer `NotImplementedError`. It does not need `array`, does not need to run only some layers, and does not need to pass the tolerance test (every token it writes is checked by another device), but `numerics` must still report its own implementation.
 
-## 8. 發問的人:HTTP 入口
+## 8. The person asking: the HTTP endpoint
 
-發問的人不用上面任何東西。前台另外開一個 HTTP 埠,格式是 OpenAI 相容的 chat completions 的子集:
+The person asking uses none of the above. The front opens a separate HTTP port, in a subset of the OpenAI-compatible chat completions format:
 
-- `POST /v1/chat/completions`,標頭 `Authorization: Bearer <金鑰>`(金鑰是 `FJOTUR_KEY`,跟裝置用的密鑰是兩回事),內容是 JSON。
-- 必要的欄位:`model`、`messages`。可給:`max_tokens`(或 `max_completion_tokens`,不能兩個都給;沒給或給 null 時，回答可以一直寫到上下文用完，跟 vLLM 一樣，前台用 `--max-tokens` 可以設一個預設上限;2026-12-09 以前預設是 512,開著思考的模型常常想到一半就被截斷)、`temperature`(預設 1)、`seed`(溫度大於 0 時)、`stream`。這個專案自己加的:`kind`(`interactive` 或 `batch`;`batch` 的才會用往前猜)。不認得的欄位會被拒絕(400)。
-- `stream` 是 true 時以 `data: {…}\n\n` 逐段回,最後是 `data: [DONE]\n\n`。
-- 金鑰不對回 401;請求不對回 400;現在沒有裝置能服務回 503。
-- **預設是沒有加密的 HTTP,只聽本機位址。** 給了憑證(`--http-cert`、`--http-key`)就是 HTTPS;要聽本機以外的位址時一定要給憑證,沒給就不啟動。憑證從哪裡來(自己簽的要裝到手機上、或放在會替你加密的東西後面)是部署的人的事。
+- `POST /v1/chat/completions`, with the header `Authorization: Bearer <key>` (the key is `FJOTUR_KEY`, a different thing from the secret devices use), and a JSON body.
+- Required fields: `model`, `messages`. Optional: `max_tokens` (or `max_completion_tokens`, but not both; when not given or given as null, the answer can keep writing until the context is used up, as in vLLM, and the front can set a default limit with `--max-tokens`; before 2026-12-09 the default was 512, and models with thinking turned on were often cut off halfway through thinking), `temperature` (default 1), `seed` (when the temperature is above 0), `stream`. Added by this project: `kind` (`interactive` or `batch`; only `batch` uses guessing ahead). Unknown fields are refused (400).
+- When `stream` is true, the answer comes back in parts as `data: {…}\n\n`, ending with `data: [DONE]\n\n`.
+- A wrong key gets 401; a wrong request gets 400; no device able to serve right now gets 503.
+- **By default it is unencrypted HTTP, listening only on the local address.** Given a certificate (`--http-cert`, `--http-key`), it is HTTPS; to listen on an address other than the local one a certificate must be given, or it does not start. Where the certificate comes from (a self-signed one has to be installed on the phone, or it can sit behind something that encrypts for you) is up to whoever deploys it.
 
-## 9. 細節:只看這一頁寫裝置的人問過的
+## 9. Details: what people writing a device from this page alone have asked
 
-2026-11-27 請一個沒看過程式的讀者只照這一頁寫了一台裝置(第 11 節),下面是它不得不猜的地方,逐條對過程式後的答案。
+On 2026-11-27 a reader who had never seen the code was asked to write a device from this page alone (section 11). Below are the places where it had to guess, each with the answer after checking the code.
 
-**通道**
-- TLS 最低也是 1.2。談成別的「ECDHE 加共享金鑰」套件也可以;不指定曲線。伺服端不送身分提示,有也忽略。
-- 對方關連線時有沒有先送 TLS 的結束通知都要能接受:讀到結尾或錯誤一律當成關了。連線與握手的時限用 30 秒。
+**Channel**
+- TLS is at least 1.2 too. Agreeing on another "ECDHE plus shared key" suite is also fine; no curve is specified. The server sends no identity hint, and if there is one it is ignored.
+- It must accept the other side closing the connection with or without a TLS close notification first: reaching the end or an error is always taken as closed. Use 30 seconds as the limit for connecting and for the handshake.
 
-**訊框**
-- **讀的一方不得依賴鍵的順序、空白、數字的寫法。** 本頁的範例是 Python 寫出來的樣子,別的實作不必逐位元組相同。浮點數的欄位寫成 `0` 或 `0.0` 都要收;整數的欄位必須是整數。
-- 請求最外層必須是物件。陣列的位元組照它們在描述裡出現的順序放;讀的一方只看 `at` 與 `n`,多出來沒人指到的位元組不算錯。
-- 用不到陣列的角色可以把自己收原始資料的上限設得很小。
+**Frames**
+- **The reading side must not depend on the order of keys, on whitespace, or on how numbers are written.** The examples on this page are what Python writes; other implementations need not match byte for byte. Floating point fields must accept both `0` and `0.0`; integer fields must be integers.
+- The outermost level of a request must be an object. The bytes of arrays are placed in the order they appear in the description; the reading side looks only at `at` and `n`, and extra bytes nothing points to are not an error.
+- A role that does not use arrays can set its own limit for raw data very small.
 
-**加入**
-- `refused` 只會是一條連線上的第一個訊框。不論原因都一直重試(每條連線各等各的 3 秒)。
-- 名字分大小寫。`id` 是任意字串。
-- 等著的連線被會合點關掉(沒收到任何訊框)時,等 1 秒再開;不要立刻重開,會變成空轉。
-- 「等著的」包含正在連、正在握手的。3 條是現在的數字;至少要 2 條(一條可能被會合點留著專門問「你在嗎」)。
-- 問「你在嗎」時只有 `{"ok": …}` 算在;回 `error` 不算。
-- 還沒被 `assign` 過時 `table` 回空清單。裝置剛來時收到的第一個請求通常是一個清空的 `assign`(把它的表換成協調者帳上的,多半是空的);接著是 `time_layers`、`size_of`、`numerics`,這些在什麼都還沒載入時就要能回答。
+**Joining**
+- `refused` is only ever the first frame on a connection. Whatever the reason, keep retrying (each connection waits its own 3 seconds).
+- Names are case-sensitive. `id` is any string.
+- When the meeting point closes a waiting connection (without any frame received), wait 1 second before opening another; do not reopen at once, or it turns into spinning.
+- "Waiting" includes connections being opened and handshakes in progress. 3 is the current number; at least 2 are needed (one may be kept by the meeting point just for asking "are you there").
+- When asked "are you there", only `{"ok": …}` counts as there; answering `error` does not.
+- Before any `assign`, `table` answers an empty list. The first request a new device receives is usually an `assign` that clears it (replacing its table with the one on the coordinator's books, which is mostly empty); next come `time_layers`, `size_of` and `numerics`, which must be answerable before anything is loaded.
 
-**請求**
-- 沒有 `args` 當成空的;`args` 不是物件、少了必要的參數、參數的型別不對,都回 `AgentError`(`request is not well formed…`),不關連線。`$` 值本身壞了(`v` 的長度不對等)才是壞訊框。`v` 的長度是固定的,不能省略後面的。
-- 先查權重在不在清單上,再看運算認不認得。清單管的是請求裡出現的每一個權重名字,包含 `time_layers` 那個直接寫成字串的 `weights`,也包含只是被問到的(`size_of`、`numerics`)。
-- `message` 一定有;它是給人看的,發請求的一方不照文字判斷。
-- 這一頁有寫、但這台裝置不會的運算,回 `NotImplementedError`;這一頁沒有的名字回 `AgentError`。
+**Requests**
+- Missing `args` is taken as empty; `args` that is not an object, a missing required argument, or an argument of the wrong type all get `AgentError` (`request is not well formed…`), without closing the connection. Only a broken `$` value itself (a `v` of the wrong length, for example) is a bad frame. The length of `v` is fixed; trailing items cannot be left out.
+- First check whether the weights are on the list, then whether the operation is known. The list covers every weights name that appears in a request, including the `weights` written directly as a string in `time_layers`, and including ones that are only asked about (`size_of`, `numerics`).
+- `message` is always there; it is for people to read, and the requesting side does not decide anything by its text.
+- An operation written on this page that this device cannot do answers `NotImplementedError`; a name not on this page answers `AgentError`.
 
-**值**
-- 空的對照表寫成 `{}`;讀的一方要把 `{}` 與 `map` 都當對照表收。
-- `slot` 的 `memory_bytes` 是這一列的記憶體上限,null 是不另設上限;`writable` 是訓練用的(哪些塊在這台上可以被更新),不訓練的裝置照樣收下、照樣在 `table` 裡回出來。裝置不會共用通過時可以拒絕 `batch` 是 true 的列。
-- 兩個 `part` 逐欄比較:`[0, null, true, true]` 與 `[0, 層數, true, true]` 不是同一塊。
-- `sampling`:溫度 0 時給了 `seed` 就忽略;溫度大於 0 卻沒有 `seed` 是壞訊框(關連線)。
-- `settled`:`tokens` 是這件工作寫出(或回出)幾個字;`read` 是這件工作被交代要讀幾個字(`generate` 就是 `tokens` 的長度);時間是任意起點的秒數;`seq` 從 0 起;對方掛斷或被喊停的,`outcome` 是 `cancelled`。
+**Values**
+- An empty mapping is written as `{}`; the reading side must accept both `{}` and `map` as mappings.
+- A `slot`'s `memory_bytes` is this row's memory limit, and null means no separate limit; `writable` is for training (which chunks may be updated on this device), and a device that does not train still accepts it and returns it in `table`. A device that does not share passes can refuse rows whose `batch` is true.
+- Two `part`s are compared field by field: `[0, null, true, true]` and `[0, number of layers, true, true]` are not the same chunk.
+- `sampling`: with temperature 0, a `seed` given is ignored; a temperature above 0 with no `seed` is a bad frame (close the connection).
+- `settled`: `tokens` is how many tokens this work wrote (or returned); `read` is how many tokens this work was told to read (for `generate`, the length of `tokens`); times are seconds from any starting point; `seq` starts at 0; when the other side hung up or the work was stopped, `outcome` is `cancelled`.
 
-**運算**
-- `stop`、`drop`、`idle`、`cancel` 遇到不認得的工作不算錯(`idle` 回 true);`tokens_read` 對不認得的工作回 0。
-- `generate` 裡 `sampling` 預設溫度 0、`stop` 預設空、`at` 預設 null,其餘必給。`stop` 清單只管寫出來的字。
-- 帶 `at` 的 `generate` 先等舊的工作結束才開始,所以一個位子就夠。
-- `assign` 放不放得下是看整張新表,細節在第 6 節那一列。
-- `size_of` 對空清單回 0。`numerics` 不需要那一塊已經載入。
-- `time_layers` 的 `total_layers` 是協調者給的(它被告知這個模型有幾層);`samples` 的鍵沒有規定。
-- `live`:`tokens_so_far` 是寫出的字數;`running` 的 `kind` 是 `generate` 或 `run`;正在離開的塊同時列在 `loaded` 與 `draining`;`owner` 的 `available` 是裝置自己定義的量,協調者現在不用它。
-- `settled_since`:`next` 是下次要從哪個編號問起;`total` 是這台裝置到現在一共結算了幾筆;`missed` 是你要的那一段裡已經不再保留的筆數(裝置只保留最近的若干筆)。問到 `next` 等於 `total` 為止。
+**Operations**
+- `stop`, `drop`, `idle` and `cancel` meeting an unknown job is not an error (`idle` answers true); `tokens_read` answers 0 for an unknown job.
+- In `generate`, `sampling` defaults to temperature 0, `stop` to empty and `at` to null; the rest must be given. The `stop` list only applies to written tokens.
+- A `generate` with `at` first waits for the old work to end before starting, so one seat is enough.
+- Whether `assign` fits is judged on the whole new table; the details are in that row in section 6.
+- `size_of` answers 0 for an empty list. `numerics` does not need the chunk to be loaded.
+- `time_layers`'s `total_layers` is given by the coordinator (it was told how many layers this model has); the keys of `samples` are not fixed.
+- `live`: `tokens_so_far` is the number of tokens written; `running`'s `kind` is `generate` or `run`; a chunk on its way out is listed in both `loaded` and `draining`; `owner`'s `available` is an amount the device defines itself, and the coordinator does not use it now.
+- `settled_since`: `next` is the number to ask from next time; `total` is how many records this device has settled so far in all; `missed` is how many records in the range you asked for are no longer kept (the device keeps only the most recent some). Ask until `next` equals `total`.
 
-## 9.5 版本與相容
+## 9.5 Versions and compatibility
 
-照 Kafka 的 ApiVersions 與 TLS 1.3 的 `supported_versions` 的做法:每一方說自己會的版本範圍,兩方用都會的最新一版。
+Following the approach of Kafka's ApiVersions and TLS 1.3's `supported_versions`: each side says the range of versions it speaks, and the two use the newest version both speak.
 
-- **在哪裡說**:**每一條進會合點的路**的第一則訊息都帶 `wire`(最新)與 `wire_oldest`(最舊):裝置與程式單位的問候(第 4.1 節)、機器的主機代理的每一個問題(換憑證、問池子服務哪些模型、離開、轉給主控機的提問)、協調者的每一個問題(`who`、`came`、`here`…),以及要接到某台裝置的 `to`(第 4.4 節);裝置的問候另帶 `ops`。沒有共同的版本時,問候與主機代理的問題回 `refused`,協調者的問題與 `to` 回 `{"error": "NoCommonVersion", "message": …}`,都說出該更新哪一邊。什麼都沒帶的,當成第 1 版(說版本之前寫的)。會合點只檢查**它自己這一段**有沒有共同的版本,並把裝置說的範圍與 `ops` **原樣**記下、在 `who` 裡回報(`wire` = [最舊, 最新]、`ops`);主機代理談定的版本記在那台機器的回報裡(`wire`),外面跑著哪些版本看得到。
-- **協調者跟每台裝置自己談**:用兩邊都會的最新一版(協調者與裝置是另一對,不是會合點與裝置)。沒有共同的版本就不用那台裝置,前台顯示「COULD NOT TAKE <名字>: … update the app on …」。換了行程(`id` 不同)就重新談。
-- **每個請求**帶 `v`:談定的版本,裝置照那一版回答。不認得 `v` 的裝置(第 1 版以前寫的)忽略它。
-- **能做什麼由裝置說**(`ops`,做法同 LSP 的能力與 SSH 的 ext-info):不在清單上的請求協調者不送,當成不支援(`NotImplementedError`)。沒有清單的舊裝置才照 `wire.SINCE`(請求從哪一版開始有,沒列的都從第 1 版)推。裝置收到不認得的請求,回 `NotImplementedError`(`unknown request: …`),不是 `AgentError`。
-- **規則**:
-  - 只有「舊的一方忽略也沒關係」的提示可以直接加成新欄位;舊的一方忽略就會出事的(例如時間上限、預算),要裝置在 `ops` 或能力裡說它懂,協調者才送(同 JOSE 的 `crit`)。
-  - 加一個請求:放進 `DEVICE_OPS`。給一個請求加參數或改它的意思:換一個請求名字,或升版並在 `wire.SINCE` 記下。
-  - 志願加入的機器很少更新,所以舊版要支援到**回報裡已經看不到有機器在用**為止,不是固定只支援前一版;要停止支援某一版,在發布說明裡講。
-  - 拒絕時一律說出該更新哪一邊(用名字,不說「這裡」)。
+- **Where it is said**: the first message on **every path into the meeting point** carries `wire` (newest) and `wire_oldest` (oldest): the greeting of devices and program units (section 4.1), every question from a machine's host agent (exchanging a credential, asking which models the pool serves, leaving, questions passed on to the driver), every question from the coordinator (`who`, `came`, `here`…), and the `to` for reaching a device (section 4.4); a device's greeting also carries `ops`. With no version in common, greetings and host agent questions get `refused`, coordinator questions and `to` get `{"error": "NoCommonVersion", "message": …}`, and all of them say which side should update. Anything that carries none is taken as version 1 (written before versions were stated). The meeting point checks only whether **its own leg** has a version in common, and records the range and the `ops` the device gave **unchanged**, reporting them in `who` (`wire` = [oldest, newest], `ops`); the version a host agent agreed is recorded in that machine's report (`wire`), so which versions are running out there can be seen.
+- **The coordinator agrees with each device itself**: it uses the newest version both sides speak (coordinator and device are another pair, not meeting point and device). With no version in common, that device is not used, and the front shows "COULD NOT TAKE <name>: … update the app on …". When the process changes (a different `id`), it agrees again.
+- **Every request** carries `v`: the agreed version, and the device answers according to that version. Devices that do not know `v` (written before version 1) ignore it.
+- **What a device can do is said by the device** (`ops`, done the same way as LSP's capabilities and SSH's ext-info): requests not on the list are not sent by the coordinator, and are taken as not supported (`NotImplementedError`). Only old devices with no list are inferred from `wire.SINCE` (the version each request starts from; anything not listed is from version 1). A device receiving a request it does not know answers `NotImplementedError` (`unknown request: …`), not `AgentError`.
+- **Rules**:
+  - Only hints that "do no harm if the old side ignores them" can be added directly as new fields; things that break if the old side ignores them (for example time limits, budgets) are sent by the coordinator only when the device says in `ops` or its capabilities that it understands them (like JOSE's `crit`).
+  - Adding a request: put it in `DEVICE_OPS`. Adding an argument to a request or changing its meaning: use a new request name, or bump the version and record it in `wire.SINCE`.
+  - Machines that join as volunteers rarely update, so old versions are supported **until the reports no longer show any machine using them**, not just the one version before; to stop supporting a version, say so in the release notes.
+  - When refusing, always say which side should update (by name, not "here").
 
-## 10. 還沒定的
+## 10. Not decided yet
 
-- **整份協定只有一個版本範圍。** 審查(2026-12-02,The Crucible 三家)建議把會合點與裝置的請求、命令工作、主機的問題分開成各自的範圍,讓一邊改版不牽動另一邊;現在還只有一個,等真的要改其中一個時再拆。
-- **HTTP 入口與主機的網頁 API 沒有版本。** OpenAI 相容的入口跟著那份規格走;`/api/*` 是自己的,公開後如果要改,要先加版本。
+- **The whole protocol has only one version range.** A review (2026-12-02, three families in The Crucible) suggested splitting the requests between the meeting point and devices, the commands to jobs, and the host's questions into ranges of their own, so that a version change on one side does not drag the others along; there is still only one now, to be split when one of them really has to change.
+- **The HTTP endpoint and the host's web API have no versions.** The OpenAI-compatible endpoint follows that specification; `/api/*` is our own, and if it has to change after going public, a version must be added first.
 
-- **抽樣不能跨實作重現**(第 5 節)。要讓兩種實作在溫度大於 0 時抽到同一個字,得規定一個共同的亂數產生器與取樣方法;現在沒有。影響:不同實作之間不能在抽樣的回答寫到一半時接手,也不能互相重讀檢查抽樣的回答。
-- **狀態、隱藏狀態、分數的版面只寫了現在的引擎怎麼做。** 兩種實作要互搬狀態之前得先定下來。
-- **等著的連線沒有保活。** 中間有會丟掉閒置連線的設備(手機網路、某些路由器)時,等著的連線可能悄悄死掉;現在靠的是會合點每幾秒問一次 `table`,但它只問一條。
-- **`time_layers` 對不會只跑幾層的實作**:第 6 節給了一個解讀,還沒有任何實作照它做過。
-- **加密通道在 iPhone 上**:2026-11-29 在一支手機上握手成功了(第 11 節),不需要自帶 TLS 函式庫。手機第一次連區域網路上的位址時系統會問使用者要不要允許;那次執行裡第一次嘗試失敗(Network is down)、三秒後成功,推測就是在等這個允許,裝置照常重試就好。瀏覽器頁面碰不到這一層,要另一種通道。
-- **會合點看得到明文**(第 2.1 節)。要把會合點交給不完全信任的一方(例如代管)之前,要先有新版協定的那種模式。
+- **Sampling cannot be reproduced across implementations** (section 5). For two implementations to sample the same token at temperatures above 0, a common random number generator and sampling method would have to be specified; there is none now. Effect: different implementations cannot take over from each other halfway through a sampled answer, and cannot read each other's sampled answers again to check them.
+- **The layout of state, hidden states and scores is written only as the current engine does it.** It must be settled before two implementations can move state to each other.
+- **Waiting connections have no keepalive.** When something in between drops idle connections (mobile networks, some routers), waiting connections may die quietly; what is relied on now is the meeting point asking `table` every few seconds, but it asks on only one connection.
+- **`time_layers` for implementations that cannot run only some layers**: section 6 gives a reading, and no implementation has followed it yet.
+- **The encrypted channel on the iPhone**: on 2026-11-29 a handshake succeeded on a phone (section 11), with no TLS library of its own needed. The first time a phone connects to an address on the local network, the system asks the user whether to allow it; in that run the first attempt failed (Network is down) and succeeded three seconds later, presumably while waiting for this permission, so the device just retries as usual. A browser page cannot reach this layer and would need another kind of channel.
+- **The meeting point sees plain text** (section 2.1). Before handing the meeting point to a party not fully trusted (for example a hosted one), the new protocol version's mode must exist first.
 
-## 11. 這份文件驗證到哪裡
+## 11. How far this document has been checked
 
-- 訊框範例:每一個都由測試從這份文件取出,對現在的 `wire.py` 編碼與解碼。
-- 各角色收到的請求:2026-11-27 實際執行時在裝置端記下的(第 7 節)。
-- 談成的密碼套件:同一天在實際連線上讀到的。
-- **Apple 的 Network.framework 握得起來**(同一天,這台 Mac,macOS;**不是 iOS**):`apple_handshake.swift`(未公開的實驗腳本) 用 `sec_protocol_options_add_pre_shared_key` 放進同一把金鑰(SHA-256 之後的 32 個位元組)、最高版本設 TLS 1.2,對 `apple_handshake_server.py`(未公開的實驗腳本)(設定跟會合點一樣:最高 1.2、只收 ECDHE 加共享金鑰那一類)握手成功,談成的正是 `ECDHE-PSK-CHACHA20-POLY1305`,送出問候的訊框、讀回拒絕的訊框都對。系統認得但談不成的:`0xD001`、`0xC037`(伺服端的 OpenSSL 不提供);另外談得成 `0xC035`(ECDHE-PSK-AES128-CBC-SHA)。所以在 Apple 的系統上不需要自帶 TLS 函式庫,至少 macOS 如此。**用戶端要自己把 `0xCCAC` 加進套件清單**:只加了 `0xD001` 的那一次,對只收這一類套件的伺服端握手失敗,可見系統預設的清單裡沒有會合點收的套件。
-- **只看這一頁寫出來的裝置,接上了真的前台**(同一天):請一個沒看過程式的讀者只照這一頁、只用 Python 標準函式庫寫一台「只往前猜」的裝置(模型是假的,寫出來的字沒有意義)。它連進真的會合點,被前台量測、收下、排成往前猜的那一台,回答了 64 個 `generate`(請求裡都有 `at` 這個鍵;其中幾個是 null 沒有記)與其他九種請求;同一個問題不猜與猜各問,14B 回答的文字相同(假模型猜的都不中,主線照常寫)。它的編碼器逐位元組重現了本頁全部 8 個範例訊框。它列出 72 處要猜的地方,其中真的寫錯或會出錯的有:位置差一(第 6 節「位置怎麼算」)、30 秒時限的寫法、最少要會的運算少列三個;都已改進這一頁,其餘的答案在第 9 節。那台裝置留在 `device_from_the_document.py`(未公開的實驗腳本),可以當第二個實作的起點。
-- **第二個實作:Swift 的裝置**(2026-11-29,`phone/device/`,給手機用):照這一頁加入會合點、回答第 6 節除了 `time_concurrency` 與訓練以外的每一個運算,並且跟 Python 的整數裝置報同樣的 `numerics`。在 Mac 上與 Python 的整數裝置逐項對照(回答與拒絕都相同)、互相切模型、互搬狀態,也接上真的前台當過單獨服務的、被重讀檢查的助手、與只猜的那一台;細節在 [joining.md](joining.md) 的「手機」一節。同一天也在一支手機上跑過(經區域網路連進會合點):當助手重讀回答、單獨服務、只猜,答案都與 Python 的裝置逐字相同。對照時發現這一頁與程式的一處出入:第 9 節說 `generate` 的 `sampling` 可以不給,Python 的裝置當時卻當成少了參數;程式已改成照這一頁。
-- 沒試過的組合:只持有小模型的裝置配上同時服務幾個模型(`--also`)或抽查(`--check-share`)。
-- 這次順便發現並修掉:只持有小模型的裝置原本會被前台整台拒絕(手機正是這種裝置)。
+- Frame examples: each is taken out of this document by a test, and encoded and decoded against the current `wire.py`.
+- The requests each role receives: recorded on the device side during real runs on 2026-11-27 (section 7).
+- The cipher suite agreed: read on a real connection the same day.
+- **Apple's Network.framework can do the handshake** (the same day, this Mac, macOS; **not iOS**): `apple_handshake.swift` (an unpublished experiment script) puts the same key (the 32 bytes after SHA-256) in with `sec_protocol_options_add_pre_shared_key` and sets the highest version to TLS 1.2; against `apple_handshake_server.py` (an unpublished experiment script) (set up like the meeting point: 1.2 at most, only the ECDHE plus shared key kind of suite) the handshake succeeded, agreeing on exactly `ECDHE-PSK-CHACHA20-POLY1305`, and sending the greeting frame and reading back the refusal frame both worked. Suites the system knows but could not agree on: `0xD001`, `0xC037` (the server's OpenSSL does not offer them); `0xC035` (ECDHE-PSK-AES128-CBC-SHA) can also be agreed. So on Apple's systems no TLS library of one's own is needed, at least on macOS. **The client must add `0xCCAC` to the suite list itself**: the time only `0xD001` was added, the handshake against a server that accepts only this kind of suite failed, which shows the system's default list does not have the suite the meeting point accepts.
+- **A device written from this page alone joined the real front** (the same day): a reader who had never seen the code was asked to write a device that "only guesses ahead" from this page alone, using only Python's standard library (the model was fake, and the tokens it wrote meant nothing). It connected to the real meeting point, was measured and taken in by the front, and placed as the one that guesses ahead; it answered 64 `generate` requests (every request had the `at` key; a few of them were null and not recorded) and nine other kinds of request; asking the same question once without guessing and once with, the 14B answered with the same text (the fake model's guesses all missed, and the main line wrote as usual). Its encoder reproduced all 8 example frames on this page byte for byte. It listed 72 places where it had to guess; the ones that were really wrong or would go wrong were: the position off by one (section 6, "How positions are counted"), how the 30-second limit was written, and three operations missing from the least that must be supported. All of these have been fixed on this page, and the answers to the rest are in section 9. That device is kept in `device_from_the_document.py` (an unpublished experiment script) and can be the starting point of a second implementation.
+- **The second implementation: the Swift device** (2026-11-29, `phone/device/`, for phones): following this page, it joins the meeting point, answers every operation in section 6 except `time_concurrency` and training, and reports the same `numerics` as Python's whole-number device. On the Mac it was compared item by item with Python's whole-number device (the same answers and the same refusals), they split models with each other and moved state to each other, and it also joined the real front as a helper serving alone, as one read again to check, and as the one that only guesses; the details are in the "Phone" section of [joining.md](joining.md). The same day it also ran on a phone (connecting to the meeting point over the local network): as a helper reading answers again, serving alone, and only guessing, the answers were word for word the same as Python's device. The comparison found one place where this page and the code differed: section 9 says `generate`'s `sampling` may be left out, but the Python device then treated it as a missing argument; the code has been changed to follow this page.
+- Combinations not tried: a device holding only the small model together with serving several models at once (`--also`) or spot checks (`--check-share`).
+- Found and fixed along the way: a device holding only the small model used to be refused whole by the front (and the phone is exactly that kind of device).
 

@@ -1,3 +1,5 @@
+[中文](README.zh-TW.md)
+
 <div align="center">
 
 <picture>
@@ -240,8 +242,8 @@ services:
 
 ## Device catalog
 
-The device catalog is to show which machines, pooled, run which model, and how fast. From the local page, *Share to
-the device catalog* runs one standard test (about a minute) and shows the report it would share: each device's kind,
+The device catalog is to show which machines, pooled, run which model, and how fast. From the local page, *Make a device
+catalog report* runs one standard test (about a minute) and shows the report it would share: each device's kind,
 model and memory, the system's major version, the speed and the hash of the answer; never machine names, addresses,
 keys or anything you asked. In this release the report stays with you: you can copy it, and nothing sends it anywhere.
 Sending opens once the catalog's terms say what is collected, who keeps it, what it is used for and how to have an
@@ -249,7 +251,7 @@ entry removed.
 
 ## Documentation
 
-Most design documents are written in Traditional Chinese for now.
+Every document is in English and in Traditional Chinese (`docs/<name>.zh-TW.md`).
 
 | | |
 | --- | --- |

@@ -1,11 +1,12 @@
+[中文](ai-setup.zh-TW.md)
+
 # Setting up Fjotur for someone: steps for an AI assistant
 
 This page is for an AI assistant (a coding agent, a chat assistant with a terminal) that is helping a person pool their
 computers with Fjotur. It says what to run, what to ask the person, and how to tell that it worked. The person-facing
-guide, in Traditional Chinese, is [install-guide.md](install-guide.md).
+guide is [install-guide.md](install-guide.md), in English and in Traditional Chinese.
 
-Fjotur is not released yet. The install commands fetch the latest GitHub release, so they work once the first release
-is out.
+The install commands fetch the latest GitHub release.
 
 ## What you need from the person
 

@@ -1,428 +1,430 @@
-# 單位契約(草案)
+[中文](unit-contract.zh-TW.md)
 
-狀態:草案,2026-11-24 依 [architecture.md](architecture.md) 改寫。2026-11-30 推廣到所有運算(見下一節「推廣到所有運算」,【提議】,依 [structure.md](structure.md);維護者同意方向,條文還沒看過)。
+# Unit contract (draft)
 
-每一條都標了它的地位:
+Status: draft, rewritten on 2026-11-24 following [architecture.md](architecture.md). Extended to all computations on 2026-11-30 (see the next section, "Extending to all computations", [proposed], following [structure.md](structure.md); the maintainer agrees with the direction but has not read the clauses yet).
 
-- 【已定】維護者已經決定。
-- 【假設】等決定期間暫用的答案。
-- 【提議】這份草案提出的設計。**所有欄位名稱與格式都是【提議】**,下面不逐一重複標。2026-11-24 維護者讀完整份,基本同意,所以它們是目前採用的版本:可以照著做,碰到量測或實作上的反證就改。這不是逐條確認。
+Each clause is marked with its standing:
 
-凡是寫到「做不到」的地方,都指向架構文件「撞到的牆」的某一列,或在當場寫明它是哪一種依據。
+- [Decided] The maintainer has decided it.
+- [Assumed] An answer used for now until it is decided.
+- [Proposed] A design this draft puts forward. **All field names and formats are [proposed]**; this is not repeated below for each one. On 2026-11-24 the maintainer read the whole document and broadly agreed, so they are the version in use now: work can follow them, and they change when measurement or implementation shows otherwise. This is not a clause-by-clause confirmation.
 
-## 推廣到所有運算
+Every place that says "cannot be done" points to a row of "Walls hit" in the architecture document, or says right there what kind of grounds it rests on.
 
-【提議】(2026-11-30)這份契約原本為 LLM 寫,三個名詞是模型塊、工作塊、槽位。推廣之後,三樣被切開、各自能放到不同地方的東西是:
+## Extending to all computations
 
-| 名詞 | 是什麼 | 這份契約裡的種類 |
+[Proposed] (2026-11-30) This contract was first written for LLMs, with three nouns: model chunk, work chunk, slot. After the extension, the three things that are cut apart and can each be put in a different place are:
+
+| Noun | What it is | Kinds in this contract |
 | --- | --- | --- |
-| **運算子塊** | 怎麼算:一段運算過程 | **模型塊**(下面「模型塊」一節,LLM 的權重的一部分);**環境**(別人的程式要的 Python 環境,見「環境」) |
-| **運算元塊** | 算什麼:要算的資料,與算出來的資料 | **不可變的**:以內容的雜湊指認(提示、檔案、程式碼的 tar、一份工作的輸出);**會變的**:綁在一份工作、一個運算子塊的版本、一個位置上(讀完提示的狀態) |
-| **槽位** | 在哪裡算:一台裝置上的一份資源 | 見「槽位」 |
+| **Operator chunk** | How to compute: a computing procedure | **Model chunk** (the "Model chunks" section below, a part of an LLM's weights); **environment** (the Python environment someone else's program needs, see "Environments") |
+| **Operand chunk** | What to compute: the data to compute on, and the data computed | **Immutable**: identified by the hash of its content (prompts, files, a tar of code, the output of a job); **changing**: bound to a job, a version of an operator chunk, and a position (the state after reading a prompt) |
+| **Slot** | Where to compute: a share of resources on one device | See "Slots" |
 
-**工作塊**把它們綁在一起:一個運算子塊、幾個運算元塊、參數、輸出的約定。工作塊**不綁槽位**;在哪個槽位做是一次**嘗試**的事。
+A **work chunk** binds them together: one operator chunk, some operand chunks, parameters, and the agreement on outputs. A work chunk is **not bound to a slot**; which slot it runs in is a matter for one **attempt**.
 
-下面各節裡寫「模型塊」的地方,講的是運算子塊裡 LLM 的那一種;推廣後新增或改掉的條文,各節裡標了「(推廣)」。程式要怎麼分(共用的服務、
-每種運算一套外掛)不在這份契約裡,見 [structure.md](structure.md)。
+Where the sections below say "model chunk", they mean the LLM kind of operator chunk; clauses added or changed by the extension are marked "(extension)" in each section. How the code is divided (shared services,
+one set of plugins for each kind of computation) is not in this contract; see [structure.md](structure.md).
 
-## 這份契約是做什麼的
+## What this contract is for
 
-系統不重寫一個統一的運算框架。每台裝置用自己最快的原生環境跑(Mac 上的 MLX、PC 上的 CUDA、llama.cpp 等)。契約規定的是元件之間交換的東西長什麼樣:
+The system does not rewrite one unified computing framework. Each device runs in its own fastest native environment (MLX on the Mac, CUDA on the PC, llama.cpp and so on). The contract fixes what the things exchanged between the components look like:
 
-- 三個名詞的格式:模型塊、工作塊、槽位。
-- 裝置代理要支援哪些操作。
-- 工作塊之間每一種交接要帶什麼。
-- 等價的兩級各要檢查什麼。
-- 能力描述的格式(它是架構裡另一種資料,格式一併定在這裡)。
+- The format of the three nouns: model chunk, work chunk, slot.
+- Which operations a device agent must support.
+- What each kind of handoff between work chunks must carry.
+- What each of the two levels of equivalence must check.
+- The format of the capability description (it is another kind of data in the architecture, and its format is fixed here too).
 
-只要兩邊都遵守契約,放置與派工不需要知道裝置裡面跑的是什麼引擎。
+As long as both sides keep to the contract, placement and dispatch do not need to know what engine runs inside a device.
 
-這份契約**不決定**:第一版支援哪幾種切法、互動請求用哪一種合作形式、助手的輸出怎麼交付。它只把每一種可能需要的東西定義出來。
+This contract **does not decide**: which ways of cutting the first version supports, which form of cooperation interactive requests use, or how a helper's output is delivered. It only defines each thing that might be needed.
 
-## 模型塊
+## Model chunks
 
-【已定】模型塊是模型裡可以單獨載入的一部分,而且帶版本。
+[Decided] A model chunk is a part of a model that can be loaded on its own, and it carries a version.
 
-一個模型塊用下面五樣東西指認(`chunk_ref`):
+A model chunk is identified by these five things (`chunk_ref`):
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `weights` | 權重的來源 |
-| `part` | 哪一部分。光寫第幾層到第幾層不夠:把字變成第一層輸入的那張表、把最後一層變成分數的那一層,都在層之外,而且很多模型這兩者共用同一份權重。所以寫成四樣:從第幾層、到第幾層、含不含讀字的表、含不含算分數的那一層(2026-11-25 依實作改寫,還沒定) |
-| `quantization` | 量化方式 |
-| `compute_dtype` | 計算精度 |
-| `version` | 版本。推論時固定不變;訓練時每套用一次更新就換一個新的。優化器的狀態屬於同一個版本 |
+| `weights` | Where the weights come from |
+| `part` | Which part. Writing only from which layer to which layer is not enough: the table that turns tokens into the first layer's input, and the layer that turns the last layer into scores, are both outside the layers, and in many models the two share the same weights. So it is written as four things: from which layer, to which layer, whether it includes the table that reads tokens, and whether it includes the layer that computes scores (rewritten on 2026-11-25 following the implementation; not decided yet) |
+| `quantization` | How it is quantized |
+| `compute_dtype` | The compute precision |
+| `version` | The version. Fixed during inference; during training, a new one each time an update is applied. The optimizer's state belongs to the same version |
 
-負責猜的小模型不是特殊的種類,它就是另一個 `weights` 的模型塊。
+The small model that does the guessing is not a special kind; it is just a model chunk with another `weights`.
 
-五樣都相同的兩份,才是「同一個模型塊的兩份」。這個定義影響等價(見「等價」)。
+Two copies are "two copies of the same model chunk" only when all five are the same. This definition affects equivalence (see "Equivalence").
 
-「可不可以寫」不是模型塊自己的屬性,而是指派表上每一份的屬性:【已定】同一個模型塊同時只有一份可以寫。
+"Whether it can be written" is not a property of the model chunk itself but of each copy on the assignment table: [decided] only one copy of the same model chunk can be written at a time.
 
-## 環境
+## Environments
 
-【提議】(推廣)別人的程式這種運算子塊。系統看不懂它的內容,所以切不開。
+[Proposed] (extension) The operator chunk that is someone else's program. The system does not understand its content, so it cannot be cut apart.
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `python` | Python 的版本 |
-| `pyproject_sha256`、`lock_sha256` | `pyproject.toml` 與 `uv.lock` 的雜湊。兩個都要:只有 `uv.lock` 建不出環境(2026-11-30 實測) |
+| `python` | The Python version |
+| `pyproject_sha256`, `lock_sha256` | The hashes of `pyproject.toml` and `uv.lock`. Both are needed: `uv.lock` alone cannot build the environment (tested on 2026-11-30) |
 
-三樣相同的兩份是同一個環境。**不含平台**:同一個環境在 mini 與 PC 上各建一份,是同一個運算子塊在兩台的磁碟快取;兩份算出來的結果能不能
-互相代用,是等價的問題(見「等價的證據」),不是身分的問題。**不含程式碼**:程式碼是每份工作的一個運算元塊(tar),改幾行不用重建環境。
+Two copies with the three the same are the same environment. **The platform is not included**: the same environment built once on the mini and once on the PC is the same operator chunk in the disk cache of two machines; whether the results the two compute can
+stand in for each other is a question of equivalence (see "Evidence of equivalence"), not of identity. **The code is not included**: the code is one operand chunk (a tar) of each job, so changing a few lines does not rebuild the environment.
 
-模型塊放進槽位後一直佔著記憶體;環境建好後留在那台的磁碟上,好幾個槽位可以共用,跑的時候才佔記憶體。環境的引用數記在主機代理的磁碟帳上,
-卸下一個槽位不刪別人還在用的環境。
+Once a model chunk is put in a slot, it keeps taking memory; once an environment is built, it stays on that machine's disk, several slots can share it, and it takes memory only while running. The reference count of an environment is kept in the host agent's disk accounts,
+so unloading one slot does not delete an environment others still use.
 
-## 槽位
+## Slots
 
-槽位是一台裝置上可以放模型塊、接工作塊的位置。
+A slot is a place on a device that can hold model chunks and take work chunks.
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `slot_id` | 識別碼,包含它在哪台裝置上 |
-| `memory_bytes` | 記憶體額度 |
-| `max_concurrency` | 同時能接幾個工作塊 |
-| `batch` | 【提議】(2026-11-25 新增,還沒定)這個槽位裡正在生成的幾份工作要不要共用每一次計算。開了之後整個槽位每秒寫出的字變多,每一份自己的速度變慢,而且一份工作的分數會隨「這一次跟誰一起算」有微小的不同。預設關 |
-| `isolation` | 算力隔開到什麼程度:`none`(共用算力與記憶體讀取速度)、`compute`(運算核心分開,記憶體讀取速度仍共用)、`full` |
-| `pools` | (推廣)這個槽位從哪幾個**實體資源池**拿資源:Mac 的處理器與顯示晶片共用一份記憶體(一個池);PC 是系統記憶體、顯示卡記憶體各一個池;核心數一個池;磁碟一個池。預留與扣帳照池算 |
-| `reach` | (推廣)在這個槽位裡算的東西碰得到什麼:`ours`(我們寫的引擎,只碰它的權重)、`sandboxed`(別人的程式,只能寫自己的工作資料夾)、`unconfined`(別人的程式,碰得到這台機器;只給白名單裡維護者自己的專案) |
+| `slot_id` | The identifier, including which device it is on |
+| `memory_bytes` | The memory allowance |
+| `max_concurrency` | How many work chunks it can take at once |
+| `batch` | [Proposed] (added 2026-11-25, not decided yet) Whether the several jobs generating in this slot share each computation. Turned on, the whole slot writes more tokens per second, each job is slower on its own, and a job's scores differ slightly depending on "who it is computed with this time". Off by default |
+| `isolation` | How far compute is kept apart: `none` (sharing compute and memory read speed), `compute` (separate compute cores, memory read speed still shared), `full` |
+| `pools` | (extension) Which **physical resource pools** this slot takes resources from: on the Mac the processor and the graphics chip share one memory (one pool); on the PC, system memory and graphics card memory are one pool each; the cores are one pool; the disk is one pool. Reservations and charges are counted per pool |
+| `reach` | (extension) What the things computed in this slot can reach: `ours` (the engine we wrote, which touches only its weights), `sandboxed` (someone else's program, which can only write its own job folder), `unconfined` (someone else's program, which can reach this machine; only for the maintainer's own projects on the allow list) |
 
-現在的兩台測試機上 `isolation` 都是 `none`。這是測試台的限制,依據與繞法見架構文件「撞到的牆」第 4 列。
+On the two current test machines, `isolation` is `none` on both. This is a limit of the test bench; the grounds and the way around it are in row 4 of "Walls hit" in the architecture document.
 
-**槽位由放置劃分,寫在指派表上,不寫在能力描述裡。** 裝置代理只回報這台總共有多少記憶體、支援到哪一級隔開;量測量的是「這個模型塊在這台裝置上」的數字,不預設槽位怎麼分。放置讀這些數字,決定一台分成幾個槽位、各給多少額度。這樣放置的輸入裡不會出現它自己要決定的東西。
+**Slots are drawn by placement and written on the assignment table, not in the capability description.** The device agent only reports how much memory the machine has in all and up to which level of isolation it supports; measurement measures the numbers for "this model chunk on this device", without assuming how the slots are divided. Placement reads these numbers and decides how many slots a device is split into and how much allowance each gets. That way, nothing placement has to decide appears among its own inputs.
 
-## 工作塊
+## Work chunks
 
-工作塊是一段可以交給別人做、做完有明確輸出的工作。
+A work chunk is a piece of work that can be handed to someone else and has a clear output when done.
 
-### 沒有副作用
+### No side effects
 
-一個工作塊是「輸入進去、輸出出來」,不改變任何東西。工具呼叫、檔案讀寫、對外連線都在工作塊之外:模型輸出「我要呼叫某個工具」算是輸出,實際去呼叫不算。
+A work chunk is "input goes in, output comes out", and changes nothing. Tool calls, file reads and writes, and outside connections are all outside the work chunk: the model outputting "I want to call some tool" counts as output; actually making the call does not.
 
-這是「同一個工作塊在兩個槽位各做一份、丟掉其中一份」能成立的前提:做一份或做兩份,結果必須一樣。
+This is what makes "doing the same work chunk in two slots and throwing one away" possible: doing it once or twice must give the same result.
 
-【提議】(推廣)LLM 的工作塊是我們寫的引擎在算,守得住這一條;別人的程式不一定。所以對 `program` 拆成三件分開看:
+[Proposed] (extension) An LLM work chunk is computed by the engine we wrote, which can keep to this; someone else's program may not. So for `program` it is split into three separate questions:
 
-- **能不能重跑**:只讀倉庫裡固定的輸入,寫每次嘗試自己的輸出資料夾。
-- **能不能同時做兩份**:要先能重跑,兩份不共用可寫的東西,而且槽位是 `sandboxed`。
-- **哪一份被採用**:執行協調決定一次;寄信這類對外的動作在採用之後才做,只做一次。
+- **Can it be run again**: it reads only fixed inputs in the store, and writes the output folder of each attempt.
+- **Can two copies run at once**: it must be possible to run it again first, the two copies share nothing writable, and the slot is `sandboxed`.
+- **Which copy is used**: the run coordination decides once; outward actions such as sending mail happen only after a copy is chosen, and only once.
 
-只寫自己的資料夾不等於沒有副作用(指令還可能連外);沒有副作用也不等於結果可重現(每次權重不同的訓練)。槽位是 `unconfined` 時,
-`program` 不同時做兩份、不抽查,只在失敗時重跑。
+Writing only its own folder does not mean it has no side effects (a command may still connect outside); having no side effects does not mean the result is reproducible either (training with different weights each time). When the slot is `unconfined`,
+`program` does not run two copies at once and is not spot-checked; it is only run again when it fails.
 
-【提議】訓練也守這一條。算更新的工作塊只**交回**一份更新,不改模型塊;把更新**套用**到模型塊是另一個操作,只有可以寫的那一份做(見「操作」)。這樣,助手算出來的更新被丟掉時,什麼都沒有被改到。
+[Proposed] Training also keeps to this. The work chunk that computes an update only **hands back** an update and does not change the model chunk; **applying** the update to the model chunk is a separate operation, done only by the copy that can be written (see "Operations"). That way, when an update a helper computed is thrown away, nothing has been changed.
 
-### 識別碼
+### Identifiers
 
-原本一個 `unit_id` 由所有副本共用。現在一份工作會被切成幾個工作塊,一個工作塊又可能在幾個槽位各做一份,所以要三層:
+Originally one `unit_id` was shared by all copies. Now one job is cut into several work chunks, and a work chunk may be done once in each of several slots, so three levels are needed:
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `job_id` | 使用者送來的一份工作。入口給的 |
-| `chunk_id` | 這份工作裡的一個工作塊。派工給的 |
-| `attempt` | 這個工作塊在某一個槽位上的那一份。(推廣)每次啟動有**自己的編號**,不再用 `chunk_id` 加 `slot_id` 指認:同一個槽位上重試時,舊的那一次遲到的回報不會蓋過新的。同一個工作塊在一個槽位上同時只能有一份 |
+| `job_id` | One job sent by a user. Given by the entry point |
+| `chunk_id` | One work chunk within this job. Given by dispatch |
+| `attempt` | The copy of this work chunk on one slot. (extension) Each start has **its own number**, and is no longer identified by `chunk_id` plus `slot_id`: when retrying on the same slot, a late report from the old attempt does not overwrite the new one. A work chunk can have only one copy on a slot at a time |
 
-每個工作塊另外帶:
+Each work chunk also carries:
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `chunk_ref` | 要用哪個模型塊(推廣:哪個運算子塊) |
-| `operands` | (推廣)要算的運算元塊:不可變的以雜湊指認,或「某份工作的某個輸出」(還沒算出來的,等那份工作的結果被採用才換成雜湊) |
-| `outputs` | (推廣)輸出的約定:每個輸出的大小上限,以及交付方式(見「交接」的檔案那一列) |
-| `class` | `interactive`、`batch` 或 `training`。從它所屬的工作繼承 |
-| `equivalence` | `distribution` 或 `quality`。從它所屬的工作繼承;訓練一律是 `quality`【已定】 |
-| `kind` | 這是哪一種工作塊(見下表) |
-| `budget` | 這個工作塊最多做多少(輸出長度上限,或訓練的步數)。讓白做的量有上限 |
+| `chunk_ref` | Which model chunk to use (extension: which operator chunk) |
+| `operands` | (extension) The operand chunks to compute on: immutable ones identified by hash, or "some output of some job" (one not computed yet is replaced by its hash once that job's result is accepted) |
+| `outputs` | (extension) The agreement on outputs: the size limit of each output, and how it is delivered (see the file row in "Handoffs") |
+| `class` | `interactive`, `batch` or `training`. Inherited from the job it belongs to |
+| `equivalence` | `distribution` or `quality`. Inherited from the job it belongs to; training is always `quality` [decided] |
+| `kind` | Which kind of work chunk this is (see the table below) |
+| `budget` | The most this work chunk does (a limit on output length, or the number of training steps). Puts a limit on wasted work |
 
-### 種類
+### Kinds
 
-【假設】下表列出所有想得到的種類。「細到什麼程度」一欄寫明這份草案定義到哪裡;第一版實際支援哪幾種還沒決定,這張表不代表決定。
+[Assumed] The table below lists every kind we can think of. The "How detailed" column says how far this draft defines it; which kinds the first version actually supports is not decided, and this table does not stand for a decision.
 
-| `kind` | 輸入 | 輸出 | 細到什麼程度 |
+| `kind` | Input | Output | How detailed |
 | --- | --- | --- | --- |
-| `request` | 一個完整的推論請求 | 完整的回答 | 有格式(見下) |
-| `continue` | 一個請求,加上目前為止已經寫出的文字 | 接下去的回答 | 在 MLX 上做通了(直接用模型,不是經過伺服器的介面),兩個原生伺服器的介面支不支援還是要實測 |
-| `prefill` | 提示 | 讀完提示留下的狀態 | 在 MLX 上做通了:每一層一份鍵與值、已讀字數、讀完時選出的第一個字,跨引擎沒有試 |
-| `layers` | 一段中間結果 | 算過這幾層之後的中間結果 | 在 MLX 上做通了:一個陣列加形狀與數值型別,跨引擎的格式還沒定 |
-| `verify` | 要讀的字加一段猜測 | 猜對到第幾個字,以及下一個字 | 在 MLX 上做通了,全部是文字, |
-| `train_step` | 一批資料(或連做幾步的幾批),加模型塊的某個版本 | 一份更新 | 在 PyTorch 引擎上做通了一步的版本(2026-11-26),連做幾步的沒有 |
-| `evaluate` | 一組測試資料,加模型塊的某個版本 | 分數 | 做通了:每個位置的平均損失,見同一節 |
-| `program` | (推廣)一個環境、程式碼與輸入檔(運算元塊)、一個指令 | 輸出檔 | 在 mini 上做通了(2026-11-30,`job/`,一次一份),跨機器還沒有;欄位見 [job-contract.md](job-contract.md) 的 `command` |
+| `request` | A complete inference request | The complete answer | Has a format (see below) |
+| `continue` | A request, plus the text written so far | The rest of the answer | Works on MLX (using the model directly, not through a server's interface); whether the two native servers' interfaces support it still has to be tested |
+| `prefill` | A prompt | The state left after reading the prompt | Works on MLX: one set of keys and values per layer, the number of tokens read, and the first token chosen when reading ends; not tried across engines |
+| `layers` | An intermediate result | The intermediate result after these layers | Works on MLX: an array plus its shape and number type; the cross-engine format is not decided yet |
+| `verify` | The tokens to read plus a guess | How many tokens the guess got right, and the next token | Works on MLX, all of it text, |
+| `train_step` | A batch of data (or several batches for several steps in a row), plus some version of the model chunk | An update | A one-step version works on the PyTorch engine (2026-11-26); several steps in a row does not |
+| `evaluate` | A set of test data, plus some version of the model chunk | A score | Works: the average loss at each position, see the same section |
+| `program` | (extension) An environment, code and input files (operand chunks), a command | Output files | Works on the mini (2026-11-30, `job/`, one at a time), not across machines yet; for the fields see `command` in [job-contract.md](job-contract.md) |
 
-「只有形狀」的意思是:知道輸入輸出是什麼,但沒有定格式。理由見「交接」。
+"Only a shape" means: what the input and output are is known, but no format is fixed. For the reason, see "Handoffs".
 
-### `request` 與 `continue` 的格式
+### The format of `request` and `continue`
 
-輸入輸出採用 OpenAI 相容的 chat completions 格式的一個子集,不另外發明。llama.cpp 與 mlx-lm 的伺服器都提供這個介面(`/v1/chat/completions`,含串流),所以兩邊的原生伺服器可以直接當執行端。
+Input and output use a subset of the OpenAI-compatible chat completions format, without inventing another. The servers of both llama.cpp and mlx-lm offer this interface (`/v1/chat/completions`, including streaming), so the native servers on both sides can be used directly to do the work.
 
-`continue` 需要引擎能從「已經寫了一半的回答」接著寫。這兩個伺服器各自用什麼方式支援、接出來的結果跟一口氣寫完是否一致,沒有查過,要在寫裝置代理時實測。
+`continue` needs the engine to be able to go on writing from "an answer already half written". How each of these two servers supports it, and whether what it writes on matches writing it all in one go, has not been checked; it has to be tested when writing the device agent.
 
-## 工作的類別與保證
+## Classes of work and guarantees
 
-【已定】
+[Decided]
 
-| `class` | 保證 |
+| `class` | Guarantee |
 | --- | --- |
-| `interactive` | 每一個請求都不得比「最快可行單機獨自處理同一批請求」時更晚完成 |
-| `batch` | 整批的平均完成時間不比最快可行單機長 |
-| `training` | 達到目標品質的時間,機率性的保證;寬限是多少還沒定 |
+| `interactive` | No request may finish later than it would when "the fastest feasible single machine handles the same requests alone" |
+| `batch` | The average finish time of the whole batch is no longer than on the fastest feasible single machine |
+| `training` | The time to reach the target quality, a guarantee in probability; how much slack is not decided yet |
 
-拿來比的單機基準與系統守同一級等價【已定】。
+The single-machine baseline used for comparison keeps to the same level of equivalence as the system [decided].
 
-訓練的保證寫成機率性的,是提案的寫法,理由是訓練有隨機性,同一個設定跑兩次達到目標的時間就不同。這是推論,不是有論證的極限;有沒有辦法給更強的保證沒有查過。
+The training guarantee is written in probability; that is how the proposal writes it, the reason being that training is random, so the same setup run twice reaches the target at different times. This is a reasoned guess, not a limit with an argument; whether a stronger guarantee is possible has not been checked.
 
-## 交接
+## Handoffs
 
-工作塊之間交接什麼,取決於切在哪裡。
+What is handed between work chunks depends on where the cut is.
 
-| 交接的東西 | 出現在 | 大小 | 跟引擎的關係 | 格式 |
+| What is handed over | Appears in | Size | Relation to the engine | Format |
 | --- | --- | --- | --- | --- |
-| 文字 | `request`、`continue` 之間 | 最小 | 還沒有跨引擎試過 | 有:就是 chat completions 的訊息。切點不能任意:實測中文回答有約 5% 的位置切開後轉成文字再轉回來會變,要在安全的位置切,或改傳字的編號 |
-| 中間結果 | `layers` 之間 | 字數 × 模型寬度 × 每個數值的位元組數。讀提示那一次大,之後每個字小,而且每個字都要往返一次 | 兩邊對「第幾層的輸出」的定義要一致 | MLX 上有依據,跨引擎沒有定 |
-| 讀完提示的狀態 | `prefill` 與生成之間 | 字數 × 層數 × 每層每個字的位元組數(測試的小模型是每個字 12,288 位元組) | MLX 的行程之間是一個標準格式的檔案;交給別種引擎沒有試 | MLX 上有依據 |
-| 更新 | `train_step` 與套用之間 | 壓縮前跟模型塊同一個量級 | 兩邊的權重排列要一致 | 沒有定 |
-| 檔案 | (推廣)`program` 的輸入與輸出 | 數百 MB 到 10 GB | 跟引擎無關 | 照雜湊存在**倉庫**(每台機器一份,記著每個雜湊在哪幾台、被哪些工作釘住、磁碟配額),要用時搬到那台、搬完驗雜湊。輸出三種交付:小的(16 MB 以內)直接帶回;呼叫的人要的,搬回收件的機器、驗過才算做完;中間產物留在產出的那台,產出的是借來的機器時另外存一份回常駐的機器。檔案不照 `valid_until` 作廢,照釘住與配額清 |
+| Text | Between `request` and `continue` | Smallest | Not tried across engines yet | Has one: the chat completions messages. The cut point cannot be anywhere: tests found that at about 5% of the positions in Chinese answers, cutting there and turning it into text and back changes it, so the cut must be at a safe position, or token ids are passed instead |
+| Intermediate result | Between `layers` | Number of tokens × model width × bytes per number. Large on the pass that reads the prompt, small for each token after that, and each token needs one round trip | Both sides must agree on the definition of "the output of layer n" | Grounded on MLX, not decided across engines |
+| State after reading the prompt | Between `prefill` and generation | Number of tokens × number of layers × bytes per token per layer (12,288 bytes per token for the small test model) | Between MLX processes it is a file in a standard format; handing it to another engine has not been tried | Grounded on MLX |
+| Update | Between `train_step` and applying | Before compression, the same order of magnitude as the model chunk | Both sides must lay out the weights the same way | Not decided |
+| Files | (extension) The inputs and outputs of `program` | Hundreds of MB to 10 GB | Unrelated to the engine | Kept by hash in the **store** (one per machine, recording which machines hold each hash, which jobs pin it, and the disk quota), moved to the machine when needed and checked against the hash after moving. Outputs are delivered in three ways: small ones (within 16 MB) are brought back directly; ones the caller wants are moved back to the receiving machine and count as done only once checked; intermediate products stay on the machine that made them, and when that is a borrowed machine another copy is kept on a machine that stays on. Files are not expired by `valid_until`; they are cleared by pins and quota |
 
-後三種不定格式,是因為沒有依據:它們的格式取決於引擎實際給得出什麼,在量過之前定了也是猜的。但放置與派工做決定時需要知道每一種交接的三件事,所以先定這三個欄位,由量測填進能力描述:
+The last three have no fixed format because there are no grounds for one: their format depends on what the engines can actually give, and fixing it before measuring would be a guess. But placement and dispatch need to know three things about each kind of handoff to make decisions, so these three fields are fixed first, filled into the capability description by measurement:
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `bytes` | 這一次交接要搬多少 |
-| `producers` 與 `consumers` | 哪些引擎給得出、哪些引擎吃得下 |
-| `valid_until` | 這份東西什麼時候作廢。例如中間結果只在那個請求還在跑時有效。更新是在某個版本上算出來的,它對更新的版本還能不能用,由合作形式決定(每一步同步的做法只收同版本的;助手連做幾步再交回的做法收舊版本的),契約只要求更新帶著它是在哪個版本上算的 |
+| `bytes` | How much this handoff has to move |
+| `producers` and `consumers` | Which engines can give it, and which can take it |
+| `valid_until` | When this thing expires. For example, an intermediate result is valid only while that request is still running. An update is computed on some version; whether it can still be used on a newer version is decided by the form of cooperation (doing it in sync at every step takes only updates of the same version; a helper that does several steps before handing back takes older versions), and the contract only requires the update to carry which version it was computed on |
 
-## 操作
+## Operations
 
-裝置代理要支援下面這些操作。2026-11-25 裝置代理實作出來了(`src/fjotur/`),實作時多了三個表上原本沒有的:**匯出狀態**、**匯入狀態**(一份工作在某個模型塊上留下的狀態,照層編號,搬到別處接著做)、**忘掉一份工作**(釋放它佔的記憶體)。這三個還沒定。「套用更新」沒有實作,呼叫會明確報錯。
+A device agent must support the operations below. On 2026-11-25 the device agent was implemented (`src/fjotur/`), and the implementation added three that were not in the table: **export state**, **import state** (the state a job left on a model chunk, by layer number, moved elsewhere to carry on), and **forget a job** (free the memory it takes). These three are not decided yet. "Apply an update" is not implemented, and calling it reports a clear error.
 
-之後又多了一個:**交給下一台**。一台裝置算完某幾層,可以把中間結果直接交給名單上的下一台,不必回到下指令的一方。這也是還沒定的。
+Later one more was added: **hand to the next device**. A device that has computed some layers can hand the intermediate result straight to the next device on the list, without going back to the side that gave the command. This is not decided yet either.
 
-載入的大小改成「多佔了多少」:同一個模型的兩個模型塊共用的層只算一次,所以把切點移兩層,只多佔兩層的記憶體。也因此**指派表的一列不再寫每個模型塊要多少記憶體**(共用時大小不能相加),改由裝置回答「這幾個模型塊放在一起要多少」。
+The size of a load was changed to "how much more it takes": layers shared by two model chunks of the same model count only once, so moving the cut point by two layers takes only two more layers' worth of memory. For the same reason, **a row of the assignment table no longer says how much memory each model chunk needs** (when shared, sizes cannot be added up); instead the device answers "how much these model chunks need together".
 
-能力描述也要跟著改:原本寫的是「每個模型塊在每台裝置上每秒幾個字」。放置實際需要的是更細的四樣:每層要多久、每次通過的固定開銷、算分數要多久、每一對裝置之間的頻寬與往返時間。有了這四樣,任何切法的速度都算得出來,不必每種切法各量一次。這一點還沒有改進上面的表。
+The capability description has to change too: it used to say "tokens per second for each model chunk on each device". What placement actually needs are four finer things: how long each layer takes, the fixed cost of each pass, how long computing the scores takes, and the bandwidth and round-trip time between each pair of devices. With these four, the speed of any way of cutting can be computed, without measuring each way separately. This has not been put into the table above yet.
 
-每一次通過多了兩個欄位:要求裡的「預期位置」(對方應該已經讀到第幾個字)與回覆裡的「現在位置」。對不上就拒絕,這樣回覆在路上掉了的時候,重送不會被算進錯的地方。
+Each pass gained two fields: the "expected position" in the request (how many tokens the other side should have read) and the "current position" in the reply. If they do not match, it is refused, so that when a reply is lost on the way, resending it is not counted at the wrong place.
 
-到 2026-11-25 為止,在維護者讀過契約之後新增或改寫、他還沒看過的有(另加:通過的預期位置與現在位置、整個傳輸層、「忘掉一份工作」可以同時叫它停下來、「等這份工作在這台上沒有東西在跑」這個新操作、生成時可以給一組「寫到就停」的字):`part` 的四個欄位、匯出狀態、匯入狀態、忘掉一份工作(可以只針對一個模型塊)、交給下一台、槽位不寫各模型塊的大小、裝置回報「目前共佔多少」與「這幾塊放在一起要多少」。
+As of 2026-11-25, the things added or rewritten after the maintainer read the contract, which he has not seen yet, are (plus: the expected and current positions of a pass, the whole transport layer, "forget a job" being able to stop it at the same time, the new operation "wait until this job has nothing running on this device", and a set of "stop once written" tokens that can be given when generating): the four fields of `part`, export state, import state, forget a job (which can target just one model chunk), hand to the next device, slots not saying the size of each model chunk, and the device reporting "how much it takes in all now" and "how much these chunks need together".
 
-放置現在除了主線,也決定誰當助手(主線沒用到、放得下整個模型的每一台)與各幾個位子(位子數目前是給的);這也是還沒定的。
+Placement now decides, besides the main line, who acts as a helper (each device the main line does not use that can hold the whole model) and how many seats each has (the number of seats is given for now); this is not decided yet either.
 
-能力描述現在有實際的資料與檔案格式(`src/fjotur/capability.py`),【提議】,還沒定。它只收目前有人寫也有人讀的幾項:每層的時間、模型大小、併發曲線、連線、猜的成本;每一筆都記來源(何時、機器穩不穩、量的或手填的)。本節表上的其他欄位還沒有。另外裝置多了一個操作:自己量自己的併發曲線(隔著連線時,另一頭量不準)。
+The capability description now has real data and a file format (`src/fjotur/capability.py`), [proposed], not decided yet. It takes only the few items someone currently writes and someone reads: the time per layer, the model size, the concurrency curve, the connections, and the cost of guessing; each entry records its source (when, whether the machine was steady, measured or filled in by hand). The other fields in this section's table are not there yet. The device also gained an operation: measuring its own concurrency curve (across a connection, the other end cannot measure it accurately).
 
-能力描述的併發曲線(`decode_tps_at`)【提議】改成兩條:每份工作一個槽位並排算的,與併批的;兩者的結果性質不同(前者完全不變),不能互相代用。2026-11-25 量了第一批,還沒定。
+The concurrency curve of the capability description (`decode_tps_at`) is [proposed] to become two: one for running each job side by side in a slot of its own, and one for batching; the results of the two are different in nature (the former does not change at all), and one cannot stand in for the other. The first set was measured on 2026-11-25; not decided yet.
 
-槽位的規定改了一條(2026-11-25 說要做):**同一個模型塊可以放進幾個槽位**,權重只佔一份記憶體,工作各在一個槽位並排算。例外是開了併批的槽位,它的模型塊不能同時在別的槽位。引擎的那個操作因此改成「每個槽位裡有哪些模型塊」,算一次與生成也多一個參數說這份工作在哪個槽位。
+One rule about slots changed (said to be done on 2026-11-25): **the same model chunk can be put in several slots**, the weights take only one copy of memory, and jobs each run side by side in a slot. The exception is a slot with batching turned on, whose model chunk cannot be in another slot at the same time. So the engine's operation changed to "which model chunks are in each slot", and computing once and generating gained one more argument saying which slot this job is in.
 
-裝置又多了一個操作,還沒定:**把一份工作的狀態直接交給另一台裝置**(可以改名)。下指令的一方不經手。
+The device gained one more operation, not decided yet: **hand a job's state straight to another device** (the name can change). The side that gave the command does not handle it.
 
-另外兩項也是還沒定的:工作的類別(互動、批次)現在會傳到派工,派工據此決定批次工作要不要讓小模型先猜;放置可以替猜的小模型在主線那台多開一個槽位。
+Two more things are not decided yet either: the class of work (interactive, batch) is now passed to dispatch, and dispatch uses it to decide whether a batch job lets the small model guess first; placement can open one more slot on the main line's device for the small guessing model.
 
-引擎多了一個操作,【提議】,還沒定:裝置代理告訴引擎「哪些模型塊可以同時算」(每個槽位一組)。在這之前,不同槽位的工作在引擎裡其實是輪流算的。
+The engine gained an operation, [proposed], not decided yet: the device agent tells the engine "which model chunks can be computed together" (one group per slot). Before this, the work of different slots was actually computed in turns inside the engine.
 
-槽位多了 `batch` 這一欄之後,有一句原本的話要改,【提議】:取樣那裡寫「選哪個字只由種子與位置決定,跟裝置同時在做什麼無關」。在併批的槽位裡這句不完全成立:亂數仍然只由種子與位置決定,但分數會隨同一批裡有誰而差 0.06 到 0.16,兩個字幾乎平手時結果可能不同。不併批的槽位不受影響。
+With the `batch` column added to slots, one original sentence has to change, [proposed]: where sampling says "which token is chosen depends only on the seed and the position, not on what else the device is doing at the same time". In a batching slot this is not fully true: the random numbers still depend only on the seed and the position, but the scores differ by 0.06 to 0.16 depending on who else is in the same batch, and when two tokens are nearly tied the result may differ. Slots that do not batch are not affected.
 
-實作時另外做了一個選擇,【提議】:有取樣時,每個位置用的亂數只由「這份工作的種子」與「這是第幾個字」決定。這樣切開的與沒切的可以逐字比,但它改變了有取樣時「相同」的意思,而且每份工作要有自己的種子。搬狀態時會核對來源是不是同一個模型塊(權重、量化、精度、版本),不同就拒絕。
+The implementation also made a choice, [proposed]: with sampling, the random number used at each position depends only on "this job's seed" and "which token this is". This way, split and unsplit runs can be compared token by token, but it changes what "the same" means with sampling, and each job needs its own seed. When moving state, the source is checked to be the same model chunk (weights, quantization, precision, version), and it is refused if not.
 
-| 操作 | 誰下的 | 說明 | 模擬器裡的對應 |
+| Operation | Given by | Description | Counterpart in the simulator |
 | --- | --- | --- | --- |
-| 載入 | 放置 | 把一個模型塊放進一個槽位 | 加入 |
-| 卸下 | 放置 | 把它拿掉,記憶體讓出來 | 沒有 |
-| 開始 | 執行協調 | 在一個槽位上開始做一個工作塊 | `Start` |
-| 取消 | 執行協調 | 停掉一個工作塊在這個槽位上的那一份 | `Cancel` |
-| 回報 | 裝置代理自己主動送 | 把這台裝置現在的狀態寫進能力描述的即時部分。放置與派工只讀那份資料,不直接問裝置 | 每次事件後策略看到的檢視 |
-| 結算 | 自動 | 工作塊結束(完成或被取消)後,回報實際用掉的量,寫進觀測紀錄 | `SimResult.devices` |
-| 套用更新 | 執行協調 | 把一份更新套用到模型塊,產生新版本。收不收一份更新,只由可以寫的那一份決定 | 沒有 |
-| 倒退 | 執行協調 | 把一個工作塊的快取退回幾個字。猜錯之後兩邊都要做;做「猜與檢查」時發現需要它。2026-11-25 新增,還沒定 | 沒有 |
+| Load | Placement | Put a model chunk in a slot | Join |
+| Unload | Placement | Take it out and free the memory | None |
+| Start | Run coordination | Start a work chunk on a slot | `Start` |
+| Cancel | Run coordination | Stop the copy of a work chunk on this slot | `Cancel` |
+| Report | Sent by the device agent on its own | Write this device's current state into the live part of the capability description. Placement and dispatch read only that data and do not ask devices directly | The view the policy sees after each event |
+| Settle | Automatic | After a work chunk ends (done or cancelled), report what it actually used, written into the observation records | `SimResult.devices` |
+| Apply an update | Run coordination | Apply an update to a model chunk, producing a new version. Whether an update is taken is decided only by the copy that can be written | None |
+| Rewind | Run coordination | Take a work chunk's cache back some tokens. After a wrong guess both sides must do it; found to be needed when doing "guess and check". Added 2026-11-25, not decided yet | None |
 
-只讀的那幾份怎麼跟上新版本,有兩種做法,用哪一種由合作形式決定:由放置下「載入」新版本(搬整個模型塊,慢),或由執行協調把可寫那一份已經收下的同一份更新送過去照做(搬一份更新)。後者不違反「只有一份可以寫」:只讀的那幾份不決定收什麼,只是照著走。
+How the read-only copies keep up with a new version can be done in two ways, and the form of cooperation decides which: placement gives a "load" for the new version (moving the whole model chunk, slow), or run coordination sends the same update the writable copy has already taken to them to follow (moving one update). The latter does not break "only one copy can be written": the read-only copies do not decide what to take; they only follow along.
 
-### 取消
+### Cancelling
 
-「做兩份、丟一份」與「接手」都靠取消,所以規定得最細。
+"Do two copies, throw one away" and "taking over" both rely on cancelling, so it is specified in the most detail.
 
-1. **可以重複送。** 對一份已經取消或已經完成的再送取消,不算錯誤。
-2. **只交付一份結果。** 執行協調負責確保一個工作塊只有一份輸出被採用。裝置代理不需要知道別的槽位上還有一份。
-3. **釋放什麼。** 取消之後,那個工作塊佔用的執行位置要讓出來。模型塊留在記憶體裡。
-4. **已經算出來的怎麼辦。** 被取消的那一份,已經送出去的輸出留在執行協調手上,可以拿來交接。還沒送出去的中間狀態留在裝置上,直到執行協調說丟掉或它自己作廢(`valid_until`)。要不要用這些東西接著做,是派工選合作形式時決定的,契約不規定。舊版寫「一律丟掉、不能接手」,已經改掉。
-5. **取消要花多久,是量出來的。** 記在能力描述裡。模擬器假設取消是立即的;這個假設成不成立由實測回答。
+1. **It can be sent more than once.** Sending cancel again for a copy already cancelled or already done is not an error.
+2. **Only one result is delivered.** Run coordination makes sure only one output of a work chunk is used. The device agent does not need to know that there is another copy on another slot.
+3. **What is freed.** After cancelling, the run position the work chunk took is given up. The model chunk stays in memory.
+4. **What happens to what was already computed.** For the cancelled copy, output already sent stays with run coordination and can be used for a handoff. Intermediate state not yet sent stays on the device until run coordination says to throw it away or it expires on its own (`valid_until`). Whether to carry on with these is decided when dispatch chooses the form of cooperation; the contract does not fix it. The old version said "always thrown away, cannot be taken over", and that has been changed.
+5. **How long cancelling takes is measured.** It is recorded in the capability description. The simulator assumes cancelling is instant; whether that holds is answered by tests.
 
-查過兩個原生伺服器的文件,都沒有看到客戶端斷線或取消時正在生成的請求會不會停下來的說明(llama.cpp 那份很長,只有前面約三成是讀原文,其餘是摘要,所以不能排除後面有寫)。這屬於「沒找到」,不是「不會停」。不管文件怎麼寫,都要在寫裝置代理時實測,契約不假設它會停。
+The documents of the two native servers were checked, and neither was seen to say whether a request being generated stops when the client disconnects or cancels (the llama.cpp one is long; only about the first 30% was read in the original, the rest as a summary, so it cannot be ruled out that it is written later on). This is "not found", not "does not stop". Whatever the documents say, it has to be tested when writing the device agent, and the contract does not assume it stops.
 
-## 邊生成邊送出時,助手的輸出怎麼交付
+## How a helper's output is delivered when output is sent while generating
 
-這一節只適用於一種情況:同一個模型塊在兩個槽位各有一份,同一個互動請求兩邊都能做。模型放不進其中一台時,這個問題不存在。
+This section applies to one case only: the same model chunk has a copy in each of two slots, and either side can do the same interactive request. When the model does not fit on one of the devices, this question does not arise.
 
-真實的互動請求是邊生成邊送出的。兩份的輸出不保證逐字相同,所以一旦某一份的內容送到使用者眼前,就不能不認它。第一個字送達使用者的那一刻,稱為**交付點**。
+Real interactive requests are sent out while they are generated. The output of the two copies is not guaranteed to be the same word for word, so once one copy's content has reached the user, it cannot be disowned. The moment the first token reaches the user is called the **delivery point**.
 
-助手算出內容時,有三種規則。選哪一種還沒決定;契約三種都容得下。
+When the helper computes content, there are three rules. Which one to choose is not decided yet; the contract has room for all three.
 
-| | 扣住 | 直送 | 接手 |
+| | Hold | Send straight | Take over |
 | --- | --- | --- | --- |
-| 做法 | 助手的輸出先存著。它在請求輪到快機之前整份做完,就一次交出;否則取消,由快機照常做 | 助手算出第一個字就送給使用者,之後答案只來自助手 | 助手的字先送給使用者;快機有空時讀過這些字,接著往下寫,助手停下 |
-| 用到的工作塊 | 兩份 `request` | 一份 `request` | 助手做 `request`,快機做 `continue` |
-| 第一個字的時間 | 不會比單機晚 | 比單機早 | 比單機早 |
-| 完成的時間 | 不會比單機晚 | 可能比單機晚:助手生成得慢,長的回答會拖過單機原本完成的時間 | 取決於快機讀那些字是否比自己寫快。單機上量過:1.5B 快約 12 倍,14B 約 8.5 倍,32B 約 7 倍,跨機器沒有量 |
-| 逐筆保證靠什麼 | 做法本身。模擬器驗證過的就是這一種 | 沒有 | 一個量得到的條件 |
-| 使用者的體驗 | 助手勝出時,答案是一整段出現 | 逐字出現 | 逐字出現,中途速度會變 |
-| 等價上的要求 | 兩份要等價(見下) | 無 | 兩份要等價,因為快機接著寫的是助手的字 |
+| How | The helper's output is kept first. If it finishes the whole answer before the request's turn comes on the fast machine, it is handed over at once; otherwise it is cancelled, and the fast machine does it as usual | The helper sends the first token to the user as soon as it computes it, and after that the answer comes only from the helper | The helper's tokens are sent to the user first; when the fast machine is free, it reads these tokens and goes on writing, and the helper stops |
+| Work chunks used | Two `request`s | One `request` | The helper does `request`, the fast machine does `continue` |
+| Time to first token | No later than a single machine | Earlier than a single machine | Earlier than a single machine |
+| Time to finish | No later than a single machine | May be later than a single machine: the helper generates slowly, and a long answer can drag past when the single machine would have finished | Depends on whether the fast machine reads those tokens faster than it writes its own. Measured on a single machine: about 12 times faster for 1.5B, about 8.5 times for 14B, about 7 times for 32B; not measured across machines |
+| What the per-request guarantee rests on | The method itself. This is the one the simulator verified | Nothing | A condition that can be measured |
+| What the user sees | When the helper wins, the answer appears as a whole block | Appears token by token | Appears token by token, the speed changes partway |
+| What equivalence requires | The two copies must be equivalent (see below) | None | The two copies must be equivalent, because the fast machine goes on from the helper's tokens |
 
-【提議】實作出來的「扣住」(2026-11-25,`hedged`)判斷的時刻是「快機寫出第一個字之前」,不是上表寫的「請求輪到快機之前」。兩者的保證相同(第一個字與最後一個字都不比單機晚),前者多給助手一段時間:快機讀提示的那一段。
+[Proposed] The "hold" that was implemented (2026-11-25, `hedged`) decides at the moment "before the fast machine writes its first token", not "before the request's turn comes on the fast machine" as the table above says. The two give the same guarantee (neither the first token nor the last token is later than a single machine), and the former gives the helper some more time: the stretch while the fast machine reads the prompt.
 
-【假設】在決定之前,模擬與文件裡的例子用「扣住」,因為它是唯一驗證過的。「扣住時第一個字也不會比單機晚」是推論,模擬器沒有模擬第一個字。
+[Assumed] Until it is decided, the examples in the simulation and the documents use "hold", because it is the only one verified. "With hold, the first token is not later than a single machine either" is a reasoned guess; the simulator does not simulate the first token.
 
-## 等價:兩級各要檢查什麼
+## Equivalence: what each of the two levels must check
 
-【已定】等價分兩級,不要求逐字相同。每份工作宣告它守哪一級;訓練只守品質級。
+[Decided] Equivalence has two levels, and neither requires the output to be the same word for word. Each job declares which level it keeps to; training keeps only to the quality level.
 
-不要求逐字相同的背景:已發表的量測顯示,連 NVIDIA 對 NVIDIA 都有相當比例的輸出會分岔;同一台機器上同時跑的請求數不同,輸出也可能不同。這是「別人量的」加上運算順序造成的,不是原理上的極限(架構文件「撞到的牆」第 6 列)。
+The background to not requiring word-for-word sameness: published measurements show that even NVIDIA against NVIDIA, a sizable share of outputs diverge; on the same machine, output can also differ with the number of requests running at once. This comes from "what others measured" plus the order of operations, and is not a limit in principle (row 6 of "Walls hit" in the architecture document).
 
-### 分佈相同
+### Same distribution
 
-意思:每個字的機率分佈與原模型一致,實際的字可以不同。
+Meaning: the probability distribution of each token matches the original model; the actual tokens may differ.
 
-要檢查什麼,看助手的成果怎麼被用:
+What to check depends on how the helper's work is used:
 
-| 助手的成果怎麼被用 | 要檢查什麼 |
+| How the helper's work is used | What to check |
 | --- | --- |
-| 經過目標模型檢查才採用(猜與檢查) | 對助手沒有要求。助手用什麼模型、什麼引擎、什麼量化都可以,因為採不採用只看目標模型自己的分佈;助手差只會讓猜中的比例變低。這是由演算法的結構推出來的,沒有找到論文明確驗證跨引擎的情況 |
-| 不經檢查直接採用(兩份做同一個請求、接手、照層拆開) | 兩邊必須是同一個模型塊:`weights`、`quantization`、`compute_dtype`、`version` 都相同。跨引擎時另外要通過下面的容差測試 |
+| Used only after the target model checks it (guess and check) | Nothing is required of the helper. The helper can use any model, engine or quantization, because whether something is used depends only on the target model's own distribution; a poor helper only lowers the share of guesses that hit. This follows from the structure of the algorithm; no paper was found that explicitly verifies the cross-engine case |
+| Used directly without checking (two copies doing the same request, taking over, splitting by layer) | Both sides must be the same model chunk: `weights`, `quantization`, `compute_dtype` and `version` all the same. Across engines, they must also pass the tolerance test below |
 
-**第二種情況有一個後果:兩台機器實際上要跑同一種引擎,或都跑沒有量化的權重。** 就我的理解(還沒有逐一查證,屬於推論),MLX 的 4-bit 與 llama.cpp 的 GGUF Q4 是兩種不同的量化方法,量化出來的權重不一樣,不算同一個模型塊。這樣一來,mini 跑 MLX、PC 跑 llama.cpp 的組合,在分佈級下不能不經檢查就互相採用。符合的只有:
+**The second case has a consequence: the two machines in effect have to run the same engine, or both run weights that are not quantized.** As far as I understand (not checked one by one yet; a reasoned guess), MLX's 4-bit and llama.cpp's GGUF Q4 are two different quantization methods, the weights they produce are different, and they do not count as the same model chunk. So the combination of the mini running MLX and the PC running llama.cpp cannot use each other's work without checking at the distribution level. Only these fit:
 
-- 兩台都用 llama.cpp,載同一個 GGUF 檔。
-- 兩台都用 MLX,載同一份權重(PC 走 MLX 的 CUDA 後端,階段 1a 要驗證的)。
-- 兩台都跑沒有量化的權重。12GB 的 PC 放得下的模型會很小。
+- Both use llama.cpp, loading the same GGUF file.
+- Both use MLX, loading the same weights (the PC on MLX's CUDA backend, which phase 1a is to verify).
+- Both run weights that are not quantized. The models that fit on the 12GB PC would be small.
 
-這個限制只存在於「分佈級、不經檢查」這一格。猜與檢查不受它限制;品質級也不受它限制。
+This limit exists only in the one cell "distribution level, without checking". Guess and check is not limited by it, and neither is the quality level.
 
-**提示怎麼分段讀,會影響數字。** 實測(,一個小模型、三種提示長度、同一台機器同一個引擎):提示一口氣讀完,與「先讀到倒數第二個字、再讀最後一個字」相比,分數最大差 0.05 到 0.11,有兩次在兩個字幾乎平手的地方選了不同的字。切點放在讀完整段提示之後就沒有這個差異。所以拿來比的基準要跟系統用同樣的分段方式;其他會保留狀態的做法(接手、快取)有沒有同樣的現象,還沒有量。
+**How the prompt is read in pieces affects the numbers.** Tested (, one small model, three prompt lengths, the same machine and the same engine): reading the prompt in one go, compared with "first reading up to the second-to-last token, then reading the last token", the scores differed by at most 0.05 to 0.11, and twice a different token was chosen where two tokens were nearly tied. With the cut point placed after the whole prompt is read, there is no such difference. So the baseline used for comparison must read in pieces the same way as the system; whether other approaches that keep state (taking over, caching) show the same thing has not been measured yet.
 
-有取樣(temperature 大於 0)的請求,兩份本來就會不同,同一台裝置上重跑也是。這種請求只要求兩份用同一組取樣設定;輸出不同是允許的,因為使用者拿到的仍然是同一個模型、同一組設定下的一個合法樣本。
+For requests with sampling (temperature above 0), the two copies differ anyway, and so does running again on the same device. Such requests only require the two copies to use the same sampling settings; different output is allowed, because what the user gets is still a valid sample of the same model under the same settings.
 
-### 等價的證據
+### Evidence of equivalence
 
-【提議】(推廣)兩份運算子塊(在哪種引擎、哪個平台上)能不能互相代用,記成三種狀態:**沒比過、通過、不通過**,加上比的方法與時間。
-宣告不是證明:工作契約裡的 `deterministic: across-devices` 是呼叫的人說的,比過之前不跨裝置代用。比對本身是一個動作(執行那一側去跑,
-例如兩台各做一份再比),派工只讀記下的結果。LLM 用下面的容差測試比;`program` 的輸出是浮點數時跨平台幾乎不會逐位元相同,比雜湊不夠,
-要呼叫的人給比對的方法(例如每個數允許差多少)。
+[Proposed] (extension) Whether two operator chunk copies (on which engine, on which platform) can stand in for each other is recorded as one of three states: **not compared, passed, failed**, plus how and when they were compared.
+A declaration is not proof: `deterministic: across-devices` in the job contract is what the caller says, and nothing stands in across devices before being compared. The comparison itself is an action (the run side does it,
+for example each of two machines does one copy and they are compared), and dispatch only reads the recorded result. LLMs are compared with the tolerance test below; when the output of a `program` is floating point, it is almost never bit-for-bit the same across platforms, so comparing hashes is not enough,
+and the caller must give the way to compare (for example how much each number may differ).
 
-### 容差測試(分佈級、跨引擎、不經檢查時才需要)
+### The tolerance test (needed only at the distribution level, across engines, without checking)
 
-一個槽位要宣告它與另一種引擎上的同一個模型塊可以互相採用,要通過一組固定的測試:
+For a slot to declare that it and the same model chunk on another engine can use each other's work, it must pass a fixed set of tests:
 
-1. 一組固定的輸入,涵蓋短、長提示。
-2. 兩邊用同一個模型塊,關掉取樣(每一步取機率最高的字)。
-3. 記錄三樣東西:
-   - 每一步的 logits 差異。
-   - 輸出第一次出現不同的字的位置。
-   - 分岔那一步,第一名與第二名的機率差距(差距很小時分岔是無害的平手)。
-4. 同一台裝置上,單獨跑與跟其他工作塊一起跑各做一次。兩份通常在不同的併發數下執行,所以這個差異也要量。
-5. 另外用取樣跑多次,比較兩邊輸出的分佈是否一致。做法有一個先例:基準自己取樣幾組,組與組之間的差距當成隨機誤差的大小,再看受測的做法有沒有超出這個範圍。
-   - 兩邊讀提示的分段方式要相同,否則量到的是分段的差異(見上)。
-6. 做 `continue` 的引擎另外測:從中途接著寫,跟一口氣寫完相比差多少。
+1. A fixed set of inputs, covering short and long prompts.
+2. Both sides use the same model chunk, with sampling turned off (taking the most likely token at each step).
+3. Record three things:
+   - The difference in logits at each step.
+   - The position where the output first has a different token.
+   - At the step where they diverge, the gap in probability between first and second place (when the gap is very small, the divergence is a harmless tie).
+4. On the same device, do it once running alone and once running together with other work chunks. The two copies usually run at different concurrency, so this difference must be measured too.
+5. Also run many times with sampling, and compare whether the distributions of the two sides' outputs match. There is a precedent for how: the baseline samples a few sets itself, the gap between sets is taken as the size of the random error, and then one looks at whether the method under test goes beyond this range.
+   - Both sides must read the prompt in the same pieces, or what is measured is the difference in pieces (see above).
+6. Engines that do `continue` are also tested: how much going on from partway differs from writing it all in one go.
 
-共同的參考精度最高到 float32,因為 Metal 不支援 float64(這是測試台的事實,來自前一輪檢索,這次沒有重新查證)。
+The common reference precision goes up to float32 at most, because Metal does not support float64 (this is a fact of the test bench, from the previous round of searching, and was not checked again this time).
 
-**門檻(2026-11-26 補):** 前三步已經實作,門檻用【提議】的做法:不寫死數字,拿獨立的參考實作在同一精度下離高精度參考多遠當尺,受測的不超過 1.5 倍。做法與 Mac 上量到的數字下面原本的說明保留:
+**Thresholds (added 2026-11-26):** the first three steps are implemented, and the thresholds use the [proposed] approach: no fixed numbers; instead, how far an independent reference implementation at the same precision is from a high-precision reference is the yardstick, and the one under test may be no more than 1.5 times that. The method and the numbers measured on the Mac; the original explanation below is kept:
 
-**門檻還沒定。** 這份草案刻意不寫數字:Metal 對 CUDA 沒有找到正式發表的量測,隨手定的門檻沒有意義。門檻要等跨引擎的誤差量完再填。在那之前 `numeric_profile.tolerance_suite` 是空的,跨引擎不經檢查的採用只能當實驗,不能當成守得住的保證。細節與出處在文獻檢索報告的 RQ4 一節。
+**The thresholds are not decided yet.** This draft deliberately writes no numbers: no formally published measurement of Metal against CUDA was found, and a threshold set off the cuff would mean nothing. The thresholds are to be filled in once the cross-engine error has been measured. Until then `numeric_profile.tolerance_suite` is empty, and using work across engines without checking can only be an experiment, not a guarantee that holds. The details and sources are in the RQ4 section of the literature search report.
 
-### 品質在界內
+### Quality within bounds
 
-意思:在指定的測試上不低於門檻。量化版、不同的模型、會改變輸出的合作形式(例如相鄰兩層同時算)都可以,只要過門檻。
+Meaning: no lower than a threshold on the given tests. Quantized versions, different models, and forms of cooperation that change the output (for example computing two adjacent layers at the same time) are all fine, as long as they pass the threshold.
 
-要檢查什麼:一組測試與一個門檻。**兩樣都還沒定。** 契約先留位置:
+What to check: a set of tests and a threshold. **Neither is decided yet.** The contract leaves room for them first:
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `quality_suite` | 用哪一組測試 |
-| `threshold` | 門檻 |
-| `measured` | 這個模型塊(或這種合作形式)在那組測試上量到的分數,以及什麼時候量的 |
+| `quality_suite` | Which set of tests |
+| `threshold` | The threshold |
+| `measured` | The score this model chunk (or this form of cooperation) got on that set of tests, and when it was measured |
 
-單機基準也用同一組測試與門檻挑:門檻內單機最快的配置【已定】。
+The single-machine baseline is also chosen with the same tests and threshold: the fastest single-machine setup within the threshold [decided].
 
-訓練的「目標品質」用同一組欄位表達。
+The "target quality" of training is expressed with the same fields.
 
-## 成本描述
+## Cost description
 
-派工靠這些數字預測一個工作塊在一個槽位上要多久。每個欄位都標明來源。
+Dispatch relies on these numbers to predict how long a work chunk takes on a slot. Each field says where it comes from.
 
-| 欄位 | 單位 | 來源 | 說明 |
+| Field | Unit | Source | Notes |
 | --- | --- | --- | --- |
-| `prompt_tokens` | 字 | 量得到(送出前就能算) | 輸入長度,決定讀提示要多久 |
-| `cached_tokens` | 字 | 裝置回報 | 這個槽位已經有快取的前綴長度 |
-| `output_tokens` | 字 | **估計** | 輸出長度。事先不知道,只能給估計值與不確定範圍,上限是 `budget` |
-| `chunk_ref` | | 宣告 | 決定哪些槽位可行 |
-| `handoff_bytes` | 位元組 | 估計 | 做完之後要交接出去的量。`request` 是 0 |
-| `steps`、`batch_size` | | 宣告 | 只有 `train_step` 用 |
+| `prompt_tokens` | tokens | Measurable (can be computed before sending) | Input length, which decides how long reading the prompt takes |
+| `cached_tokens` | tokens | Reported by the device | The length of the prefix this slot already has cached |
+| `output_tokens` | tokens | **Estimated** | Output length. Not known in advance; only an estimate and a range of uncertainty can be given, with `budget` as the upper limit |
+| `chunk_ref` | | Declared | Decides which slots are feasible |
+| `handoff_bytes` | bytes | Estimated | How much has to be handed on when done. 0 for `request` |
+| `steps`, `batch_size` | | Declared | Used only by `train_step` |
 
-模擬器把一個工作塊的大小簡化成單一的「工作量」。對 `request` 來說,工作量約等於讀提示的時間加上輸出長度除以生成速度。
+The simulator simplifies the size of a work chunk into a single "amount of work". For a `request`, the amount of work is about the time to read the prompt plus the output length divided by the generation speed.
 
-輸出長度的估計值得多說一句。模擬的結果是:估計有誤差時,靠預測來派工的策略守不住逐筆保證;完全不知道長度時反而比猜錯安全。所以契約不要求任何人提供準確的輸出長度。
+The estimate of output length is worth one more sentence. The simulation found that when the estimate has errors, policies that dispatch by prediction cannot keep the per-request guarantee; knowing nothing about the length is safer than guessing wrong. So the contract does not require anyone to provide an accurate output length.
 
-## 能力描述
+## Capability description
 
-這是架構裡的另一種資料,由量測、裝置代理、對帳寫,放置與派工讀。分成四部分。
+This is another kind of data in the architecture, written by measurement, the device agent and reconciliation, and read by placement and dispatch. It has four parts.
 
-### 裝置
+### Devices
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `device` | 哪一台 |
-| `memory_bytes` | 總共可以給系統用的記憶體 |
-| `isolation_supported` | 這台支援到哪一級隔開(見「槽位」) |
-| `engines` | 裝了哪些引擎 |
-| `boundary` | `owned` 或 `borrowed`【已定:兩種都支援】。(推廣)借來的槽位被主人收回,跟裝置斷線分開記;收回也有上限(幾次、總共等多久、趕不趕得上期限) |
+| `device` | Which device |
+| `memory_bytes` | The total memory that can be given to the system |
+| `isolation_supported` | Up to which level of isolation this device supports (see "Slots") |
+| `engines` | Which engines are installed |
+| `boundary` | `owned` or `borrowed` [decided: both are supported]. (extension) A borrowed slot taken back by its owner is recorded separately from a device disconnecting; taking back also has limits (how many times, how long the total wait, whether the deadline can still be met) |
 
-### 每個模型塊在每台裝置上(靜態,換設定才重量)
+### Each model chunk on each device (static; measured again only when settings change)
 
-| 欄位 | 意義 | 對應模擬器的 |
+| Field | Meaning | Counterpart in the simulator |
 | --- | --- | --- |
-| `memory_bytes_needed` | 載入它要多少記憶體,以及是否靠一部分放到主記憶體。放不放得進某個槽位由此判斷 | `rates` 裡有沒有這個模型塊;`LoadSpec.memory` |
-| `prefill_tps` | 讀提示的速度(每秒幾個字) | 併入 `rates` |
-| `decode_tps_at` | **併發曲線**:這個模型塊同時做 n 個工作塊時,每個的生成速度,量到這台撐得住的 n 為止。模型塊是幾層時,指的是一個字通過這幾層的速度。槽位的 `max_concurrency` 由放置在這條曲線的範圍內選 | `rates` 乘上 `speed_factor(n)`;`max_concurrency` |
-| `load_seconds` | 從沒載到可以用要多久。檔案不在這台的磁碟上時,另外加搬檔案的時間 | `LoadSpec.seconds`(舊的 `join_cost`) |
-| `load_interference` | 載入期間被拖慢的程度,分兩個數字:這台上正在跑的工作塊的速度倍數,以及其他裝置的速度倍數(1 代表不受影響)。哪一個才是實際情況要量過才知道 | `LoadSpec.drag_self`、`LoadSpec.drag_others`(舊的 `join_drag` 是後者) |
-| `cancel_seconds` | 取消到位置讓出來要多久 | 模擬器假設為 0 |
-| `speed_monotone` | 工作塊變少時,每個不會變慢。是或否 | 逐筆保證的前提 |
-| `numeric_profile` | 引擎、計算精度、通過了哪個版本的容差測試 | 決定分佈級下可以跟誰互相採用 |
-| `quality_profile` | 見「品質在界內」 | 沒有 |
-| `train_step_seconds_at` | 訓練時,每種批次大小下一步要多久 | 沒有 |
-| `train_memory_bytes` | 訓練時佔多少記憶體 | 沒有 |
+| `memory_bytes_needed` | How much memory loading it takes, and whether it relies on putting part of it in main memory. Whether it fits in a slot is judged from this | Whether `rates` has this model chunk; `LoadSpec.memory` |
+| `prefill_tps` | The speed of reading the prompt (tokens per second) | Merged into `rates` |
+| `decode_tps_at` | **Concurrency curve**: when this model chunk does n work chunks at once, the generation speed of each, measured up to the n this device can handle. When the model chunk is a few layers, it means the speed of one token passing through those layers. The slot's `max_concurrency` is chosen by placement within the range of this curve | `rates` times `speed_factor(n)`; `max_concurrency` |
+| `load_seconds` | How long from not loaded to usable. When the files are not on this device's disk, the time to move them is added | `LoadSpec.seconds` (the old `join_cost`) |
+| `load_interference` | How much things are slowed during loading, in two numbers: the speed factor of the work chunks running on this device, and the speed factor of other devices (1 means not affected). Which is actually the case is known only once measured | `LoadSpec.drag_self`, `LoadSpec.drag_others` (the old `join_drag` is the latter) |
+| `cancel_seconds` | How long from cancelling until the position is given up | The simulator assumes 0 |
+| `speed_monotone` | When there are fewer work chunks, none of them gets slower. Yes or no | The precondition of the per-request guarantee |
+| `numeric_profile` | The engine, the compute precision, and which version of the tolerance test it passed | Decides whom it can use work from at the distribution level |
+| `quality_profile` | See "Quality within bounds" | None |
+| `train_step_seconds_at` | During training, how long one step takes at each batch size | None |
+| `train_memory_bytes` | How much memory training takes | None |
 
-併發曲線是最重要的一項。模擬的結果是:單機自己開併發就吃得下大部分負載,第二台只有在單機接近飽和時才幫得上忙;飽和點在哪裡完全由這條曲線決定。
+The concurrency curve is the most important item. The simulation found that a single machine running its own concurrency can take most of the load, and a second machine helps only when the single machine is close to saturated; where the saturation point is is decided entirely by this curve.
 
-`speed_monotone` 需要解釋。逐筆保證依賴一個性質:同時做的工作塊變少時,剩下的每個不會變慢。會等湊滿一批才開始算的伺服器不滿足這一點。裝置要誠實回報;回報「否」的模型塊所在的槽位不能當互動請求的主線。
+`speed_monotone` needs explaining. The per-request guarantee relies on one property: when fewer work chunks run at once, each remaining one does not get slower. A server that waits to fill a batch before computing does not meet this. A device must report honestly; a slot holding a model chunk that reports "no" cannot be the main line for interactive requests.
 
-### 互相的影響(靜態)
+### Effects on each other (static)
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `colocation_slowdown` | 同一台裝置上,兩個模型塊同時在忙時,各自的速度倍數。每一對要一起放的模型塊量一次;這台不支援隔開時一定要量 |
-| `links` | 每一對裝置之間:往返一次多久、每秒能搬多少 |
-| `handoffs` | (每台裝置各一份)每一種交接在這台上的 `bytes`、`producers`、`consumers`、`valid_until`(見「交接」) |
+| `colocation_slowdown` | On the same device, each one's speed factor when two model chunks are busy at the same time. Measured once for each pair of model chunks to be placed together; must be measured when this device does not support isolation |
+| `links` | Between each pair of devices: how long one round trip takes, and how much can be moved per second |
+| `handoffs` | (one per device) The `bytes`, `producers`, `consumers` and `valid_until` of each kind of handoff on this device (see "Handoffs") |
 
-`links` 是一對裝置的屬性,不屬於任何一台,所以它放在能力描述的最外層,跟各台裝置並列。
+`links` is a property of a pair of devices and belongs to neither, so it sits at the outermost level of the capability description, alongside the devices.
 
-### 即時部分
+### The live part
 
-| 欄位 | 意義 | 對應模擬器的 |
+| Field | Meaning | Counterpart in the simulator |
 | --- | --- | --- |
-| `loaded` | 指派表上的每個槽位現在實際載了哪些模型塊;哪些模型塊的檔案在磁碟上 | 沒有 |
-| `prepared` | (推廣)每台機器上每個運算子塊的狀態:沒準備、準備中、好了、失敗(與原因)。派工只派給「好了」的 | 沒有 |
-| `reserved` | (推廣)每個實體資源池上進行中的預留:哪一次嘗試、多少、租約到何時。行程停了才還 | 沒有 |
-| `running` | 現在在做哪些工作塊、各自做了多少 | `ServerView.running` |
-| `free_memory_bytes` | 現在可用的記憶體 | 沒有 |
-| `device_room_bytes` | 裝置自己最多放得下多少(卡上的總量減去別的程式用的),不管借出多少;說不出來時是 null | 沒有 |
-| `owner_present` | 這台現在是否被系統管不到的工作佔用,以及剩多少比例可用 | `owner_load`、`available` |
-| `measured_at` | 這份即時資料是什麼時候量的 | 模擬器假設是當下 |
+| `loaded` | Which model chunks each slot on the assignment table actually has loaded now; which model chunks' files are on disk | None |
+| `prepared` | (extension) The state of each operator chunk on each machine: not prepared, preparing, ready, failed (with the reason). Dispatch dispatches only to "ready" | None |
+| `reserved` | (extension) The reservations in progress on each physical resource pool: which attempt, how much, and until when the lease runs. Returned only once the process has stopped | None |
+| `running` | Which work chunks are being done now, and how far each has got | `ServerView.running` |
+| `free_memory_bytes` | The memory available now | None |
+| `device_room_bytes` | The most the device itself can hold (the card's total minus what other programs use), regardless of how much is lent; null when it cannot say | None |
+| `owner_present` | Whether this device is now taken up by work the system does not manage, and what share is left available | `owner_load`, `available` |
+| `measured_at` | When this live data was measured | The simulator assumes it is current |
 
-主人一出現,執行協調先收尾這台上的工作塊,放置再重算。模擬器假設偵測是立即的;`measured_at` 讓讀的一方知道資料有多舊。
+As soon as the owner shows up, run coordination first wraps up the work chunks on this device, and then placement computes again. The simulator assumes detection is instant; `measured_at` lets the reading side know how old the data is.
 
-### 範例
+### Example
 
-給裝置代理與量測對照用的格式。數字都是假的。
+A format for the device agent and measurement to compare against. All numbers are made up.
 
 ```json
 {
@@ -473,61 +475,61 @@
 }
 ```
 
-## 保證成立的前提
+## Preconditions for the guarantee to hold
 
-**這張表只適用於一種合作形式:兩個槽位各做一份 `request`,助手整份做完才採用(「扣住」)。** 它是模擬器唯一驗證過的,也是架構文件裡「不動主線」那一類。其他合作形式的保證靠什麼,見架構文件「保證由誰負責」;它們的前提還沒有表。
+**This table applies to one form of cooperation only: two slots each do one copy of a `request`, and the helper's work is used only once it has finished the whole answer ("hold").** It is the only one the simulator verified, and belongs to the "leave the main line alone" kind in the architecture document. For what the guarantees of other forms of cooperation rest on, see "Who is responsible for the guarantee" in the architecture document; their preconditions have no table yet.
 
-| 前提 | 誰負責 | 不成立時 |
+| Precondition | Who is responsible | When it does not hold |
 | --- | --- | --- |
-| 工作塊沒有副作用 | 入口(送進來的工作要符合) | 不能做兩份 |
-| 主線那個槽位照到達順序、照它單機時的併發數做主線的工作 | 派工 | 逐筆保證失效 |
-| 助手只用主線沒在用的容量,主線的工作一輪到就取消助手那一份 | 派工、執行協調 | 主線的工作會被拖慢 |
-| 工作塊變少時,每個不變慢(`speed_monotone`) | 裝置代理回報 | 這個槽位不能當互動請求的主線 |
-| 取消夠快(`cancel_seconds` 相對於請求長度可忽略) | 裝置代理回報,實測 | 取消的延遲要算進保證,還沒有模型 |
-| 兩份等價(同一個模型塊;跨引擎時通過容差測試) | 派工檢查,對帳抽查 | 這兩個槽位不能做同一個分佈級的請求 |
-| 助手不佔用主線那台的資源 | 放置(兩個槽位不在同一台,或 `colocation_slowdown` 可忽略) | 還沒有模型 |
+| Work chunks have no side effects | The entry point (work sent in must meet it) | Two copies cannot be done |
+| The main line's slot does the main line's work in order of arrival, at the concurrency it would use as a single machine | Dispatch | The per-request guarantee fails |
+| The helper uses only capacity the main line is not using, and its copy is cancelled as soon as the main line's work gets its turn | Dispatch, run coordination | The main line's work is slowed down |
+| When there are fewer work chunks, none gets slower (`speed_monotone`) | Reported by the device agent | This slot cannot be the main line for interactive requests |
+| Cancelling is fast enough (`cancel_seconds` negligible compared with the request's length) | Reported by the device agent, tested | The delay of cancelling has to be counted in the guarantee; there is no model for it yet |
+| The two copies are equivalent (the same model chunk; across engines, passing the tolerance test) | Checked by dispatch, spot-checked by reconciliation | These two slots cannot do the same distribution-level request |
+| The helper does not take resources from the main line's device | Placement (the two slots are not on the same device, or `colocation_slowdown` is negligible) | No model for it yet |
 
-## 跟模擬器的對照
+## Comparison with the simulator
 
-模擬器模擬了 `request` 與 `continue` 兩種工作塊(後者是「接手」),模型塊都是整個模型。下面的對照都在這個範圍內。
+The simulator simulates two kinds of work chunk, `request` and `continue` (the latter being "taking over"), and the model chunks are always the whole model. The comparisons below are all within this range.
 
-**`ServerSpec` 的每個欄位都能從能力描述填出來**(近似:模擬器每種工作只有一個速度,能力描述把讀提示與生成分開,兩者的比例各台不同,所以換算時要先固定一種提示與輸出的長度組合):`rates` 來自 `memory_bytes_needed`、`prefill_tps`、`decode_tps_at["1"]`;槽位的 `max_concurrency` 與 `memory` 來自指派表(模擬器的 `Slot`);`sharing` 來自 `colocation_slowdown`;`speed_factor` 來自 `decode_tps_at` 各點相對於 n = 1 的比值;`LoadSpec` 來自 `memory_bytes_needed`、`load_seconds`、`load_interference`;`read_rates` 來自 `prefill_tps`(接手時重讀的速度就是讀提示的速度;這是推論,要實測確認);`owner_load` 來自即時的 `owner_present`。
+**Every field of `ServerSpec` can be filled from the capability description** (approximately: the simulator has only one speed for each kind of work, while the capability description separates reading the prompt from generating, and the ratio between the two differs on each device, so converting needs one combination of prompt and output length fixed first): `rates` comes from `memory_bytes_needed`, `prefill_tps` and `decode_tps_at["1"]`; a slot's `max_concurrency` and `memory` come from the assignment table (the simulator's `Slot`); `sharing` comes from `colocation_slowdown`; `speed_factor` comes from the ratio of each point of `decode_tps_at` to n = 1; `LoadSpec` comes from `memory_bytes_needed`, `load_seconds` and `load_interference`; `read_rates` comes from `prefill_tps` (the speed of reading again when taking over is the speed of reading the prompt; this is a reasoned guess and has to be confirmed by testing); `owner_load` comes from the live `owner_present`.
 
-**模擬器的動作:** 開始、取消、載入、卸下有同名的操作;「加入」是一次載入這台能跑的全部模型塊;開始時指定 `resume_from` 就是 `continue`;定時再問是派工內部的事。
+**The simulator's actions:** start, cancel, load and unload have operations of the same name; "join" is loading at once every model chunk this device can run; giving `resume_from` at start is `continue`; asking again on a timer is internal to dispatch.
 
-**模擬器報告裡列的「沒算到的」,在這裡的去處:**
+**Where the "not accounted for" items listed in the simulator's report go here:**
 
-| 模擬器的假設 | 在契約裡 |
+| The simulator's assumption | In the contract |
 | --- | --- |
-| 取消立即且免費 | `cancel_seconds`,實測 |
-| 助手不佔用其他裝置的資源 | 前提表最後一列,以及 `colocation_slowdown` |
-| 工作可以立即加入或離開正在跑的一批 | `speed_monotone` 涵蓋一部分;加入一批的延遲沒有欄位,待實測後決定要不要加 |
-| 偵測主人是立即的 | `measured_at` |
-| 主人自己被拖慢多少沒有量 | 不在契約範圍;屬於「借用」邊界的評估指標 |
-| 被取消的那一份進度全失 | 取消第 4 條:現在留著,用不用由派工決定。模擬器已經可以接手 |
-| 請求做完才交出結果 | 「助手的輸出怎麼交付」一節 |
-| 每個工作塊各自的搬運成本 | `handoff_bytes` 與 `handoffs` |
+| Cancelling is instant and free | `cancel_seconds`, tested |
+| The helper does not take resources from other devices | The last row of the preconditions table, and `colocation_slowdown` |
+| Work can join or leave a running batch instantly | `speed_monotone` covers part of it; the delay of joining a batch has no field, and whether to add one will be decided after testing |
+| Detecting the owner is instant | `measured_at` |
+| How much the owner is slowed is not measured | Outside the contract's scope; it belongs to the evaluation measures of the "borrowed" boundary |
+| The progress of the cancelled copy is all lost | Cancelling, clause 4: it is kept now, and dispatch decides whether to use it. The simulator can already take over |
+| Results are handed over only when the request is done | The section "How a helper's output is delivered" |
+| Each work chunk's own cost of moving things | `handoff_bytes` and `handoffs` |
 
-**模擬器已經有的(2026-11-24 擴充):** 模型塊要載入才能用、記憶體額度、載入與卸下、載入期間拖慢誰、接手、指派表這份資料(放置寫、派工讀、裝置朝著它走)、一台多個槽位、槽位之間互相拖慢的方式可換。
+**What the simulator already has (extended on 2026-11-24):** model chunks must be loaded before use, memory allowances, loading and unloading, who is slowed during loading, taking over, the assignment table as data (written by placement, read by dispatch, with devices moving toward it), several slots on one device, and interchangeable ways for slots to slow each other.
 
-**模擬器還沒有的:** 指派表上的版本與可不可以寫、小於整個模型的模型塊與照層拆開、猜與檢查、讀完提示的狀態的交接、版本與更新(訓練)、交接本身的傳輸時間。放置與派工的決定邏輯要用到這些時,模擬器得再擴充。
+**What the simulator does not have yet:** versions and writability on the assignment table, model chunks smaller than the whole model and splitting by layer, guess and check, handing over the state after reading the prompt, versions and updates (training), and the transfer time of the handoffs themselves. When the decision logic of placement and dispatch needs these, the simulator has to be extended again.
 
-## 這份契約沒有涵蓋的
+## What this contract does not cover
 
-- 裝置怎麼被發現、元件之間用什麼方式連線。
-- 指派表的格式。等放置再往下做時定。
+- How devices are discovered, and how the components connect to each other.
+- The format of the assignment table. To be fixed when placement goes further.
 
-觀測紀錄的格式,【提議】(2026-11-25 對帳動工時定的,還沒定)。分兩種,都是原始紀錄,不含判斷:
+The format of the observation records, [proposed] (set when reconciliation work began on 2026-11-25, not decided yet). There are two kinds, both raw records with no judgment in them:
 
-| 誰寫 | 一筆是什麼 | 欄位 |
+| Who writes | What one entry is | Fields |
 | --- | --- | --- |
-| 裝置代理(結算) | 一個工作塊 | 工作塊編號、工作名稱、種類(讀提示後寫字、或一次通過)、開始與結束(這台裝置自己的時鐘)、結果(完成、取消、失敗)、交出幾個字、讀了幾個字、第一個字出來的時刻、序號 |
-| 入口 | 一個請求 | 工作名稱、模型、類別、等價級別、提示幾個字、到達、第一段文字、結束(入口的時鐘)、寫了幾個字、是不是助手答的、結果 |
+| The device agent (settling) | One work chunk | Work chunk number, job name, kind (writing tokens after reading the prompt, or one pass), start and end (on this device's own clock), outcome (done, cancelled, failed), how many tokens handed over, how many tokens read, when the first token came out, sequence number |
+| The entry point | One request | Job name, model, class, equivalence level, how many prompt tokens, arrival, first text, end (on the entry point's clock), how many tokens written, whether a helper answered it, outcome |
 
-助手那一份工作的名稱是原名加 `/helper`,對帳靠這個把兩邊的結算接到同一個請求上。不同時鐘的時間不能互相比。
-- 中間結果、讀完提示的狀態、更新這三種交接的實際格式(見「交接」)。
-- 訓練的檢查點要存在哪、多久存一次。
+The name of the helper's copy of a job is the original name plus `/helper`, and reconciliation uses this to join the two sides' settlements to the same request. Times from different clocks cannot be compared with each other.
+- The actual format of the three kinds of handoff: intermediate results, the state after reading the prompt, and updates (see "Handoffs").
+- Where training checkpoints are kept, and how often they are saved.
 
-## 相鄰的既有工作
+## Neighboring existing work
 
-這份契約的新意在於不綁同一份程式碼:兩端可以是完全獨立的實作。檢索中沒有找到把契約定在工作單位的輸入輸出加數值容差的專案;既有的做法都綁在同一個中介表示、同一個協定版本或同一個建置上。這是「沒找到」,只代表所做的查詢。要對照的相鄰工作(ONNX 的後端一致性測試、跨後端差分測試、KV cache 的跨引擎互通、跨廠商集合通訊)與各自的查證等級,在文獻檢索報告「四項貢獻主張」一節。沒有找到已發表的裝置能力描述符標準。
+What is new in this contract is that it is not bound to the same code: the two ends can be completely independent implementations. The search found no project that fixes a contract at the inputs and outputs of a unit of work plus a numerical tolerance; existing approaches are all bound to the same intermediate representation, the same protocol version or the same build. This is "not found", and stands only for the queries made. The neighboring work to compare with (ONNX's backend conformance tests, cross-backend differential testing, cross-engine interoperability of the KV cache, cross-vendor collective communication) and how well each was checked are in the "Four claims of contribution" section of the literature search report. No published standard for device capability descriptors was found.

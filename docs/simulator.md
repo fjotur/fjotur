@@ -1,8 +1,10 @@
-# 佇列模擬器(fjotur_sim)
+[中文](simulator.zh-TW.md)
 
-用來在碰硬體之前檢驗派工策略與「不比最快單機慢」這條保證。程式在 `src/fjotur_sim/`,只用 Python 標準函式庫。
+# Queue simulator (fjotur_sim)
 
-## 怎麼跑
+Used to check dispatch policies and the guarantee "never slower than the fastest single machine" before touching hardware. The code is in `src/fjotur_sim/` and uses only the Python standard library.
+
+## How to run it
 
 ```bash
 uv run pytest
@@ -12,122 +14,122 @@ uv run pytest
 uv run python -m fjotur_sim.experiments
 ```
 
-第二個指令會跑全部十組實驗,把結果連同設定與亂數種子寫到 `results/sim/<名稱>.json`,並在終端機印出表格。只跑其中幾組就在後面加名稱,例如 `guarantee noise`。全部跑完約需單核心七到八分鐘。
+The second command runs all ten experiments, writes the results together with the settings and random seeds to `results/sim/<name>.json`, and prints tables in the terminal. To run only some of them, add their names after it, for example `guarantee noise`. Running them all takes about seven to eight minutes on one core.
 
-## 模型
+## Model
 
-- **工作(Job)**:到達時間、類別、工作量,以及它需要哪個模型塊(`chunk`;沒寫就用類別的名字)。類別決定守哪一種保證,模型塊決定哪些裝置能做。工作量屬於工作本身,不屬於執行它的裝置,所以兩個策略可以在同一批工作上逐筆比較。
-- **裝置(ServerSpec)**:
-  - `rates`:每個模型塊的速度(單獨執行時每秒完成多少工作量)。沒列出的模型塊在這台完全不能執行。
-  - `max_concurrency` 與 `speed_factor(n)`:同時執行 n 個工作時,每個工作的速度乘上 `speed_factor(n)`。
-  - `join_cost`:從決定加入到可用的秒數。
-  - `owner_load`:系統管不到的負載(主人在用這台、常駐服務)。一串(時間、比例),從那個時間起系統的工作只拿得到這個比例的速度。
-  - `join_drag`:這台暖機期間,其他裝置的速度乘上這個值。1 代表加入不干擾任何人,0 代表全部暫停(例如要重新切分管線)。
-  - `memory`、`load`、`initially_loaded`:這台的記憶體有多大;每個模型塊載入要佔多少記憶體、花多少秒、載入期間拖慢誰(`LoadSpec`);一開始哪些已經載好。沒寫 `memory` 代表不模擬記憶體。
-  - `read_rates`:這台重讀「別台已經寫出的內容」的速度,每個模型塊一個。沒列出的模型塊不能在這台接手。
-- **指派表**:每台裝置有哪些槽位;每個槽位(`Slot`)有名字、同時能接幾個工作、記憶體額度、放哪些模型塊。它是一份資料:放置寫它,派工讀它(`view.table`)。
-- **裝置朝著表走**:模擬器扮演裝置代理,比對「表上列的」與「記憶體裡實際有的」,自己載入與卸下:
-  - 表上新增的模型塊,記憶體夠就開始載入,照表上的順序;不夠就等。
-  - 表上拿掉的模型塊不再接新工作;手上的工作做完才離開記憶體(期間它還佔著記憶體)。
-  - 還在載入就被拿掉的,先載完再離開。
-  - 離開之前又被列回表上的,不用重新載入。
-- **一個工作要能開始**,它的模型塊必須同時「在表上」而且「已經載入」;還要它所在的槽位有空位,整台裝置也沒超過 `max_concurrency`。
-- **表要放得下**:每個槽位的模型塊不超過槽位的額度;所有槽位的額度與所有模型塊都不超過裝置的記憶體;同一個模型塊在一台裝置上只能列在一個槽位。不符合的表會被拒絕。
-- **槽位之間怎麼互相拖慢是可換的**(`ServerSpec.sharing`):預設是整台共用,任何工作都拖慢其他所有工作(`shared`,現在兩台測試機的情況);`isolated` 是只被同一個槽位裡的工作拖慢。
-- 「讓裝置加入」「載入」「卸下」這三個舊動作現在都是改表的簡寫,沒有第二套機制。
-- **載入拖慢誰是參數**:`LoadSpec.drag_others` 是其他裝置的速度倍數,`drag_self` 是這台上已經在跑的工作的速度倍數。兩個都可以設,哪一個才符合實際要量過才知道。舊的 `join_drag` 等於 `drag_others`。
-- **接手**:一份副本可以從另一台的副本接手(`Start(..., resume_from=另一台)`)。它先用自己的 `read_rates` 把對方已經寫出的部分重讀一遍,再從那裡往下做。被接手的那一份會繼續跑,直到策略取消它。讀比寫慢時,接手會比單機晚完成;模擬器照實算出來,不會擋。
-- **表上沒有記的**:模型塊的版本與「可不可以寫」。架構定了指派表要記這兩樣,但訓練還沒有模擬,所以先不放沒有用到的欄位。
-- **策略看到的是估計值**:策略拿到的工作量與速度都是估計,引擎用真值執行。估計怎麼產生由外部傳入。
-- **等待區只有一個**:工作到達後留在共用的等待區,直到策略讓它在某台裝置開始。要在到達時就指定裝置的策略,自己記住指定結果。
+- **Job**: arrival time, class, amount of work, and which model chunk it needs (`chunk`; if not given, the class name is used). The class decides which guarantee it is held to; the model chunk decides which devices can do it. The amount of work belongs to the job itself, not to the device that runs it, so two policies can be compared job by job on the same jobs.
+- **Device (ServerSpec)**:
+  - `rates`: the speed for each model chunk (how much work it completes per second when running alone). A model chunk not listed can't run on this device at all.
+  - `max_concurrency` and `speed_factor(n)`: when n jobs run at once, each job's speed is multiplied by `speed_factor(n)`.
+  - `join_cost`: seconds from deciding to join to being usable.
+  - `owner_load`: load the system doesn't control (the owner using this machine, resident services). A series of (time, share); from that time on, the system's work only gets that share of the speed.
+  - `join_drag`: while this device warms up, the speed of other devices is multiplied by this value. 1 means joining disturbs no one; 0 means everything pauses (for example when the pipeline must be split again).
+  - `memory`, `load`, `initially_loaded`: how much memory this device has; how much memory each model chunk takes to load, how many seconds it takes, and whom it slows down while loading (`LoadSpec`); which are already loaded at the start. Without `memory`, memory is not simulated.
+  - `read_rates`: the speed at which this device rereads "content another device has already written", one per model chunk. A model chunk not listed can't be taken over on this device.
+- **Assignment table**: which slots each device has; each slot (`Slot`) has a name, how many jobs it can take at once, a memory allowance, and which model chunks it holds. It is data: placement writes it, dispatch reads it (`view.table`).
+- **Devices move toward the table**: the simulator plays the device agent, compares "what the table lists" with "what is actually in memory", and loads and unloads by itself:
+  - A model chunk newly added to the table starts loading when there is enough memory, in the table's order; otherwise it waits.
+  - A model chunk removed from the table takes no new jobs; it leaves memory only after the jobs at hand finish (meanwhile it still takes memory).
+  - One removed while still loading finishes loading first, then leaves.
+  - One listed in the table again before leaving needs no reload.
+- **For a job to start**, its model chunk must be both "in the table" and "loaded"; the slot it is in must also have a free place, and the whole device must not exceed `max_concurrency`.
+- **The table must fit**: each slot's model chunks don't exceed the slot's allowance; the allowances of all slots and all model chunks don't exceed the device's memory; the same model chunk can be listed in only one slot on a device. A table that doesn't meet these is refused.
+- **How slots slow each other down can be swapped** (`ServerSpec.sharing`): the default is the whole device shared, where any job slows down all other jobs (`shared`, the case of today's two test machines); `isolated` means a job is slowed only by jobs in the same slot.
+- The three old actions "let a device join", "load" and "unload" are now shorthand for changing the table; there is no second mechanism.
+- **Whom loading slows down is a parameter**: `LoadSpec.drag_others` is the speed multiplier of other devices, `drag_self` the speed multiplier of jobs already running on this device. Both can be set; which one matches reality is known only after measuring. The old `join_drag` equals `drag_others`.
+- **Taking over**: a copy can take over from a copy on another device (`Start(..., resume_from=other device)`). It first rereads what the other has already written, at its own `read_rates`, then goes on from there. The copy taken over keeps running until the policy cancels it. When reading is slower than writing, taking over finishes later than a single machine would; the simulator computes this as it is and doesn't block it.
+- **What the table doesn't record**: the model chunk's version and "whether it may be written". The architecture settled that the assignment table records both, but training isn't simulated yet, so fields that aren't used are left out for now.
+- **Policies see estimates**: the amounts of work and speeds a policy gets are estimates; the engine runs with the true values. How the estimates are made is passed in from outside.
+- **There is only one waiting area**: an arriving job stays in the shared waiting area until a policy starts it on some device. A policy that wants to assign a device on arrival remembers its assignment itself.
 
-## 策略
+## Policies
 
-所有策略實作同一個介面 `decide(view) -> actions`,動作有七種:開始一個工作(可以指定從哪一台接手)、取消一份執行中的副本、換掉一台裝置在指派表上的那幾列(`Assign`)、讓一台裝置開始加入、載入一個模型塊、卸下一個模型塊、要求在某個時間再被詢問。
+All policies implement the same interface, `decide(view) -> actions`, with seven kinds of action: start a job (optionally naming which device to take over from), cancel a running copy, replace a device's rows in the assignment table (`Assign`), let a device start joining, load a model chunk, unload a model chunk, and ask to be asked again at some time.
 
-放置與派工可以分開寫。這兩個介面還沒定:
+Placement and dispatch can be written separately. These two interfaces are not settled yet:
 
-- 放置實作 `place(view)`,回傳它要的指派表(裝置 → 槽位)。它不發動作,也不必記得上一次回傳了什麼。
-- 派工實作 `dispatch(view)`,只能發出開始與取消。
-- `Composed(放置, 派工)` 把兩者接成一個策略:拿放置要的表跟現在的表比,只送出有變的列;表已經是放置要的樣子時才問派工。
+- Placement implements `place(view)`, returning the assignment table it wants (device → slots). It sends no actions, and need not remember what it returned last time.
+- Dispatch implements `dispatch(view)`, and can only send start and cancel.
+- `Composed(placement, dispatch)` joins the two into one policy: it compares the table placement wants with the current table and sends only the rows that changed; only when the table is already what placement wants does it ask dispatch.
 
-策略看得到每個模型塊在每台裝置上要佔多少記憶體、載入多久(`ServerView.est_load`);跟速度一樣,這是估計值,可以跟引擎用的真值不同。
+Policies can see how much memory each model chunk takes on each device and how long it takes to load (`ServerView.est_load`); like speeds, these are estimates and may differ from the true values the engine uses.
 
-下表的既有策略都還是舊的寫法:它們把裝置當成「加入了或還沒」,假設加入之後這台能跑的模型塊都在。
+The existing policies in the table below are all still written the old way: they treat a device as "joined or not yet", and assume that once joined, all the model chunks this device can run are there.
 
-同一個工作可以在不同裝置上各跑一份副本:先完成的那份算數,其餘自動取消。
+The same job can run one copy on each of several devices: the copy that finishes first counts, and the rest are cancelled automatically.
 
-每次執行的結果(`SimResult.devices`)為每台裝置記錄四個量:
+The result of each run (`SimResult.devices`) records four quantities for each device:
 
-| 欄位 | 意義 |
+| Field | Meaning |
 | --- | --- |
-| `busy_time` | 這台有工作在跑的秒數(同時跑幾個都只算一次) |
-| `useful_work` | 完成了工作的那些副本的工作量 |
-| `wasted_work` | 被取消的副本已經做掉的工作量 |
-| `wasted_copy_time` | 被取消的副本各自跑了多久,加總(同時跑的會重複計) |
-| `owner_time` | 主人在用這台的秒數 |
-| `intrusion_time` | 其中系統的工作同時在這台上跑的秒數 |
-| `reread_time` | 接手時重讀別台內容花的秒數,加總 |
+| `busy_time` | Seconds this device had work running (counted once however many run at the same time) |
+| `useful_work` | The work of the copies that completed a job |
+| `wasted_work` | The work already done by cancelled copies |
+| `wasted_copy_time` | How long each cancelled copy ran, added up (copies running at the same time are counted repeatedly) |
+| `owner_time` | Seconds the owner was using this device |
+| `intrusion_time` | Of those, the seconds in which the system's work was running on this device at the same time |
+| `reread_time` | Seconds spent rereading another device's content when taking over, added up |
 
-有接手時的記帳:最後完成工作的那一份,往回追它是從誰接手的。被接手的那一份,在接手點之前做的算 `useful_work`,之後繼續做的算 `wasted_work`;如果接手的那一份後來被丟掉,被接手的部分也算白做。所有裝置的 `useful_work` 加起來等於所有工作的工作量。被接手而且最後有被用上的副本,它的時間不計入 `wasted_copy_time`。
+Accounting with takeovers: for the copy that finally completes the job, trace back whom it took over from. For the copy taken over, the work done before the takeover point counts as `useful_work`, and what it kept doing after counts as `wasted_work`; if the copy that took over is later discarded, the part taken over counts as wasted too. The `useful_work` of all devices adds up to the work of all jobs. A copy that was taken over and ended up used doesn't count its time in `wasted_copy_time`.
 
-`SimResult.loads` 記每一次載入:哪台、哪個模型塊、什麼時候開始、什麼時候可用。
+`SimResult.loads` records every load: which device, which model chunk, when it started, when it became usable.
 
-工作量與機器時間是兩種算法:慢的裝置花同樣的時間只做掉比較少的工作量,所以以工作量計的浪費會比以機器時間計的小。對沖的實驗兩種都回報:`wasted`(被丟掉的工作量佔全部工作量)、`helper_busy`(助手有東西在跑的時間比例)、`helper_discarded`(助手做的工作有多少被丟掉)、`device_time_ratio`(所有裝置的忙碌時間加總,相對於單機基準)。
+Work and machine time are two different measures: a slow device gets less work done in the same time, so waste measured in work is smaller than waste measured in machine time. The hedging experiments report both: `wasted` (discarded work as a share of all work), `helper_busy` (the share of time the helper has something running), `helper_discarded` (how much of the helper's work was discarded), and `device_time_ratio` (the busy time of all devices added up, relative to the single-machine baseline).
 
-| 策略 | 說明 |
+| Policy | Description |
 | --- | --- |
-| `SingleServer` | 只用一台,先到先服務。配上最快的可行裝置與它最好的併發數,就是基準 T\* |
-| `Threshold` | 依序(快的在前)讓有空位的裝置取走最早的工作,但等待數要達到該裝置的閾值 |
-| `BindOnArrival(earliest_completion)` | 溢出策略:到達時指定給預測完成時間最早的裝置 |
-| `BindOnArrival(shortest_queue)` | JSQ,只看工作數 |
-| `BindOnArrival(shortest_expected_delay)` | SED,看工作數與速度,不看工作量 |
-| `BindOnArrival(idle_else_random(rng))` | JIQ,有閒置的就給它,否則隨機 |
-| `Hedge` | 對沖:主要裝置照單機的順序做,其他裝置替還在排隊的工作跑副本。不需要知道工作量 |
-| `Hedge(respect_owner=True)` | 同上,但助手的主人一出現,它上面的副本就取消,主人在場時不開新副本 |
-| `Hedge(patience=p)` | 同 `Hedge`,但慢 s 倍的助手只替「前面排的數目除以主要裝置的位子數再加 1」不小於 s / p 的工作跑副本:來不及的副本不開。`Hedge(after=a)` 是另一種克制法(工作等了助手做一件的 a 倍時間才開),比較過,沒有更好(`hedging_patience`) |
-| `Hedge(give=[類別], give_margin=m)` | 再加上:這些類別的工作可以直接交給助手(主要裝置不做它),條件是前面排的數目除以位子數再加 2 不小於 s × m。交出去的工作可能比單機晚,所以只給守平均的類別;其他類別仍然一個都不會變晚(`hedging_give`) |
-| `HomeFirstHedge` | 每種工作有一台本地裝置;裝置照單機的方式服務本地工作,只在沒有本地工作時替別台跑副本,本地工作一到副本就取消 |
-| `ActivateAt`、`ActivateOnQueue` | 包在其他策略外面,決定何時讓未加入的裝置加入 |
+| `SingleServer` | Uses only one device, first come first served. With the fastest feasible device and its best concurrency, this is the baseline T\* |
+| `Threshold` | In order (fastest first), a device with a free place takes the earliest job, but only when the number waiting reaches that device's threshold |
+| `BindOnArrival(earliest_completion)` | Overflow policy: on arrival, assigned to the device with the earliest predicted completion time |
+| `BindOnArrival(shortest_queue)` | JSQ, looks only at the number of jobs |
+| `BindOnArrival(shortest_expected_delay)` | SED, looks at the number of jobs and speed, not at the amount of work |
+| `BindOnArrival(idle_else_random(rng))` | JIQ, gives it to an idle device if there is one, otherwise at random |
+| `Hedge` | Hedging: the main device works in single-machine order, and the other devices run copies of jobs still in the queue. Needs no knowledge of the amount of work |
+| `Hedge(respect_owner=True)` | Same as above, but as soon as a helper's owner appears, the copies on it are cancelled, and no new copies are opened while the owner is present |
+| `Hedge(patience=p)` | Same as `Hedge`, but a helper s times slower runs copies only for jobs where "the number queued ahead divided by the main device's seats, plus 1" is at least s / p: copies that can't make it in time are not opened. `Hedge(after=a)` is another way of holding back (a copy opens only after the job has waited a times as long as the helper takes for one job); it was compared and was no better (`hedging_patience`) |
+| `Hedge(give=[classes], give_margin=m)` | Adds to it: jobs of these classes can be given straight to a helper (the main device doesn't do it), when the number queued ahead divided by the seats, plus 2, is at least s × m. A job given away may finish later than on a single machine, so only classes held to the mean are given; for the other classes, still not one job becomes late (`hedging_give`) |
+| `HomeFirstHedge` | Each kind of job has a local device; a device serves local jobs as a single machine would, runs copies for other devices only when it has no local jobs, and cancels the copies as soon as a local job arrives |
+| `ActivateAt`, `ActivateOnQueue` | Wrap other policies and decide when to let a device that hasn't joined join |
 
-## 保證怎麼檢查
+## How the guarantee is checked
 
-`metrics.compare` 把策略與基準在同一批工作上比較,分三個層級回報:
+`metrics.compare` compares a policy against the baseline on the same jobs, and reports at three levels:
 
-- **逐筆**:比基準晚完成的工作比例(`late_share`)與最嚴重的延後(`max_lateness`)。
-- **平均**:平均逗留時間的比值(`mean_ratio`,小於 1 代表更快)。
-- **尾端**:p95 與 p99 逗留時間的比值。
+- **Per job**: the share of jobs that finish later than in the baseline (`late_share`) and the worst delay (`max_lateness`).
+- **Mean**: the ratio of mean sojourn times (`mean_ratio`; below 1 means faster).
+- **Tail**: the ratios of p95 and p99 sojourn times.
 
-「永不加入」會讓三個層級都剛好等於 1,所以每張表都要同時看比值是否嚴格小於 1。
+"Never join" makes all three levels exactly equal to 1, so every table must also be checked for ratios strictly below 1.
 
-保證依工作種類分開訂(2026-11-24 定案):
+The guarantee is set separately by kind of work (settled 2026-11-24):
 
-- **互動請求守逐筆**:每一個請求都不得比最快可行單機晚完成。判準是 `late_share` 為 0。
-- **批次工作守平均**:整批的平均完成時間不比最快可行單機長。判準是 `mean_ratio` 不大於 1。
+- **Interactive requests are held per job**: no request may finish later than on the fastest feasible single machine. The test is `late_share` being 0.
+- **Batch work is held on the mean**: the mean completion time of the whole batch is no longer than on the fastest feasible single machine. The test is `mean_ratio` being no greater than 1.
 
-這對應提案把推論分成「單串流延遲」與「批次吞吐」兩條保證。
+This matches the proposal's split of inference into two guarantees, "single-stream latency" and "batch throughput".
 
-## 後悔值(工作定義,待確認)
+## Regret (working definition, to be confirmed)
 
-目前的定義:策略的平均逗留時間,減去比較類別中最好的那個成員在同一批工作上的平均逗留時間。比較類別是「永不加入」加上「在時間 t 加入」(t 取自一組固定的時間點)。
+The current definition: the policy's mean sojourn time, minus the mean sojourn time of the best member of the comparison class on the same jobs. The comparison class is "never join" plus "join at time t" (t taken from a fixed set of times).
 
-這跟 queueing bandits 的 queue-regret 的關係:queue-regret 比的是佇列長度,對手是事先知道服務率的 genie,學的是派工;這裡比的是逗留時間,對手是事後看來最好的加入時間,並且把加入的一次性成本(`join_cost`、`join_drag`)算進去。兩者都是「同一條樣本路徑上跟知情者的差距」。
+How this relates to the queue-regret of queueing bandits: queue-regret compares queue lengths, against a genie that knows the service rates in advance, and what is learned is dispatch; here what is compared is sojourn time, against the join time that looks best in hindsight, and the one-time cost of joining (`join_cost`, `join_drag`) is counted in. Both are "the gap to an informed party on the same sample path".
 
-## 已對照的已知結果
+## Known results checked against
 
-測試(`tests/test_against_theory.py`)確認模擬器重現下列結果,容許誤差取批次平均標準誤的三倍:
+The tests (`tests/test_against_theory.py`) confirm that the simulator reproduces the following results, with a tolerance of three times the standard error of the batch means:
 
-- M/M/1 的平均逗留時間。
-- M/M/c(Erlang C)。
-- 兩台速度不同的伺服器在固定閾值下的平均逗留時間(以相對值迭代解馬可夫鏈)。
-- 值迭代解出的最優閾值,在模擬中也是最好的。
+- The mean sojourn time of M/M/1.
+- M/M/c (Erlang C).
+- The mean sojourn time of two servers of different speeds under a fixed threshold (solving the Markov chain by relative value iteration).
+- The optimal threshold found by value iteration is also the best in simulation.
 
-## 還沒做的
+## Not done yet
 
-- 裝置的速度都不是實測值;實驗掃的是速度比、負載、加入成本與估計誤差。
-- 沒有搬運成本(KV cache、權重)隨工作而異的模型,只有每台裝置一次的加入成本。
-- 沒有裝置離開、沒有搶占、沒有把執行中的工作搬到別台。
-- 取消副本是立即且免費的,副本也不佔用其他裝置的資源。
-- 主人在場是立即被偵測到的;主人自己被拖慢多少沒有模型。
-- 併發數由策略的參數固定,還沒有隨負載調整的策略。
-- 執行中工作的剩餘量估計是「估計工作量減去已完成量」。只知道類別平均時,這對無記憶的指數工作量不是正確的估計;目前影響很小(那些結果跟不看工作量的 SED 幾乎一樣),換成別的分佈前要改。
+- None of the device speeds are measured values; the experiments sweep speed ratios, load, joining cost and estimate error.
+- There is no model of moving costs (KV cache, weights) that vary by job, only a one-time joining cost per device.
+- No devices leaving, no preemption, no moving running jobs to another device.
+- Cancelling a copy is immediate and free, and copies don't use other devices' resources.
+- The owner's presence is detected immediately; how much the owner is slowed down is not modelled.
+- Concurrency is fixed by the policy's parameters; there is no policy yet that adjusts it with load.
+- The estimate of a running job's remaining work is "estimated work minus work completed". When only the class mean is known, this is not the right estimate for memoryless exponential work; the effect is small for now (those results are almost the same as SED, which doesn't look at the amount of work), and must be changed before switching to another distribution.

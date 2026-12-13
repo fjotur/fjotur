@@ -1,0 +1,224 @@
+[English](README.md)
+
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mark-animated-dark.svg">
+  <img alt="" src="docs/images/mark-animated-light.svg" width="96" height="96">
+</picture>
+
+<h1>Fjotur</h1>
+
+<h3>把你的裝置連起來，跑任何一台單獨都跑不動的模型。</h3>
+
+[![Release](https://img.shields.io/github/v/release/fjotur/fjotur)](https://github.com/fjotur/fjotur/releases/latest)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
+[安裝](#安裝) · [快速開始](#快速開始) · [模型](#模型) · [運作方式](#運作方式) ·
+[限制](#現況與已知限制) · [文件](#文件) · [參與貢獻](CONTRIBUTING.zh-TW.md)
+
+</div>
+
+---
+
+Fjotur 把你手邊已經有的機器，例如一台 Mac 和一台裝了 NVIDIA 顯示卡的 Windows 電腦，合成一台 AI 機器，背後只有一個相容 OpenAI 的端點，於是任何一台都放不下的模型，或是一大批工作，就由它們全部一起分擔。不管是哪台裝置在算，同一個請求都會寫出同樣的文字；如果有一台在回答到一半時被關掉，而另一台還有空間接下它那一段，回答會在停頓一下之後接著寫下去，文字也一樣（小模型停幾秒；35B 的專家混合模型大約停一分鐘，因為少掉的那幾層得重新載入，這是用它較早的 4-bit 檔案量的）。
+
+<p align="center">
+<img alt="本機網頁：兩台裝置，共 58 GB，載入了 Qwen2.5-14B，它的 48 層分在一台 Mac mini 和一台電腦的 NVIDIA 顯示卡上；一批工作正在跑，電腦的主人在用電腦時，Mac mini 就自己接著做" src="docs/images/overview.png" width="800">
+</p>
+
+## 功能
+
+- **把你的機器合成一個池子**。Apple 晶片的 Mac、有 NVIDIA 顯示卡的 Windows 電腦，以及它們的處理器，都加入同一個池子。模型按層切開，分給有空間的裝置，本機網頁會顯示每一層在哪裡跑。
+- **一個端點**。任何會講 OpenAI chat API 的應用程式都能用這個池子，為 Ollama 做的工具只要能自己填金鑰，例如 Open WebUI，也能用。另外附了一個給代理用的 MCP 伺服器（[docs/mcp.zh-TW.md](docs/mcp.zh-TW.md)）。
+- **每一種裝置都寫出同樣的文字**。Fjotur 自己的引擎用整數計算，所以同一個請求（同樣的 temperature 與 seed）不管由哪些裝置來跑，寫出的文字都一樣。另一台機器可以把一個回答重算一遍，逐字比對。
+- **整數權重，和原始模型比過**。每個開放權重的模型都會一次轉成整數，再拿同樣的問題和原始模型比對結果：[有多接近](#跟原始模型有多接近)。
+- **你的機器，你的網路**。在同一個 Wi-Fi 或網路線上的機器會直接互連：不用另外裝任何東西，不用在我們這裡開帳號，中間也沒有我們的伺服器。想從外面使用池子時，機器改成透過你自己的 [Tailscale](https://tailscale.com) 網路加入，這時流量可能經過它的中繼伺服器，但仍然是加密的，中繼看不到內容。
+- **你的機器優先**。有東西佔滿螢幕，或筆電在用電池時，機器會讓出，等空下來再回來。
+
+## 同樣的文字，實測過
+
+同一個模型、同一個請求，這些裝置算出的分數、寫出的文字、文字的分數與存下的狀態，雜湊都完全相同（— 表示沒有記錄）：
+
+| 模型 | Apple M4 Pro，處理器 | x86 處理器（Windows） | NVIDIA RTX 4070 Ti | Apple GPU（Metal） |
+| --- | --- | --- | --- | --- |
+| Qwen2.5 0.5B | 相同 | 相同 | 相同 | 相同 |
+| Qwen2.5 1.5B | 相同 | 相同 | 相同 | — |
+| Qwen2.5 14B | 相同 | 相同 | 相同（24 層在顯示卡上） | — |
+| Qwen4-35B-A3B | 相同 | 相同 | 相同（第 2 到 39 層在顯示卡上，分成四段；其餘在 x86 處理器上） | 還不支援 |
+
+整數模型一步一步怎麼定義，寫在 [reference/integer_spec.py](reference/integer_spec.py)；每個引擎核心都和它逐位元比對過。
+
+## 跟原始模型有多接近
+
+Fjotur 會把模型的權重一次轉成整數：Qwen2.5 用 8-bit；Qwen4-35B-A3B 為了放得進家裡的機器，專家用 3 bits，其餘用 6 到 8。這樣做出來的模型接近原始模型，但不是同一個。和原始模型用 32-bit 浮點計算相比：
+
+| 模型 | 選擇題答對：原始 → 整數 | 和原始模型答案相同 |
+| --- | --- | --- |
+| Qwen2.5 0.5B | 600 題中 235 → 227 | 600 題中 551 |
+| Qwen2.5 1.5B | 300 題中 165 → 159 | 300 題中 277 |
+| Qwen2.5 14B | 300 題中 223 → 221 | 300 題中 278 |
+| Qwen2.5 32B | 300 題中 238 → 238 | 300 題中 290 |
+
+這些題目只看回答的第一個字母，也不給範例，所以數字不能拿來和公開發表的分數比；題目有 300 題時，差距在大約 5 分以內都只是雜訊。模型打分最高的下一個詞，大約每十個位置就有一個和原始模型不同（0.5B 與 1.5B）；原始模型自己的函式庫用 bfloat16 計算時，在同樣的位置上也有 0.7% 與 3.3% 不同。32B 的比較可以用 [reference/integer_quality_large.py](reference/integer_quality_large.py) 重跑。
+
+Qwen4-35B-A3B 還沒有和它的原始權重比過。和同一份 4-bit 權重用浮點計算相比，整數在 300 題中答對 222 題，浮點是 218 題，在 50 個可檢查的任務中兩者都是 44 個，所以量不出有損失；現在附的 3-bit 檔案和那份 4-bit 檔案不相上下（243 與 240；43 與 44）。長回答在任何模型上都還沒量過。
+
+## 模型
+
+| 模型 | 種類 | 分在多台機器上 | 每一種裝置都寫出同樣的文字 |
+| --- | --- | --- | --- |
+| Qwen2.5 0.5B Instruct | 密集，24 層 | 可以 | 是 |
+| Qwen2.5 1.5B Instruct（預設） | 密集，28 層 | 可以 | 是 |
+| Qwen2.5 14B Instruct | 密集，48 層 | 可以 | 是 |
+| Qwen2.5 32B Instruct | 密集，64 層 | 還不行（只用一台機器的處理器） | 還沒檢查 |
+| Qwen4-35B-A3B | 專家混合，40 層 | 可以 | 是，在上表的三種裝置上 |
+
+這些是這個版本支援的模型；每一個都固定在原始模型的某個版本，以及它整數檔案的雜湊。
+
+## 安裝
+
+你需要兩台以上的電腦（Apple 晶片的 Mac，或有 NVIDIA 顯示卡的 Windows），接在同一個網路上（同一個 Wi-Fi 或網路線）。只有一台電腦的話，Fjotur 幫不上忙。在 Mac 上，macOS 會問一次要不要讓 Fjotur 尋找區域網路上的裝置，請允許。從家裡以外使用池子仍然需要一個免費的 Tailscale 帳號，每台機器都用同一個帳號登入，並且用 `fjotur pool create --network tailnet`。
+
+在每一台 Mac 上（終端機）：
+
+```bash
+curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
+```
+
+在每一台 Windows 電腦上（PowerShell）：
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
+```
+
+安裝程式不需要管理員權限。它會下載固定版本的 `uv`（Python 的安裝工具）並檢查它的 SHA-256，接著裝好固定版本的 Python、Fjotur 以及這台機器的引擎需要的東西，等這台機器在網路上拿到位址，最後讓 Fjotur 持續執行，並在瀏覽器裡打開它的本機網頁（透過 ssh 安裝時，則改成印出網頁的位址）。一步一步的說明，以及卡住時怎麼辦，在 [docs/install-guide.zh-TW.md](docs/install-guide.zh-TW.md)。
+
+要把 Fjotur 從一台機器上拿掉，`fjotur uninstall` 會讓它停止執行。`fjotur uninstall --purge` 還會移除它放進來的其他所有東西：它的設定（在建立池子的那台機器上，也包括池子的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。
+
+## 快速開始
+
+在最常開著的那台機器上建立池子：在安裝程式打開的網頁上，選一個模型和要留多少記憶體給自己用，或在終端機執行下面的指令。第一次會下載一個模型（預設是 Qwen2.5 1.5B，大約 2 GB）：
+
+```bash
+fjotur pool create
+```
+
+要用 Qwen4-35B-A3B 這個較大的專家混合模型，就改成指定它。它會下載一次大約 30 GB，並需要你的裝置一共借出大約 20 GiB，例如一台 Mac 借出 11 GiB，加上一台有 12 GB NVIDIA 顯示卡的電腦；放不下的話，本機網頁會說還需要多少記憶體，而在 *本機設定* 可以讓一台機器借出更多。第一次啟動會先花幾分鐘量測每台裝置，之後才開始回答。
+
+```bash
+fjotur pool create --model Qwen/Qwen4-35B-A3B
+```
+
+從第一台機器邀請其他每一台。它會印出一個邀請，是一行以 `fj1.` 開頭的文字；在另一台機器上執行 `fjotur join`，被問到時貼上它：
+
+```bash
+fjotur invite macbook
+```
+
+```bash
+fjotur join
+```
+
+問它一個問題。`fjotur endpoint` 會印出位址和金鑰放在哪裡：
+
+```bash
+curl http://127.0.0.1:<port>/v1/chat/completions \
+  -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}],
+       "temperature": 0.8, "seed": 7}'
+```
+
+為 Ollama 做、能自己填金鑰的工具，例如 Open WebUI，用同一個位址但不加 `/v1`；它在這裡有哪些做不到，寫在 [docs/web-api.zh-TW.md](docs/web-api.zh-TW.md)。
+
+| 指令 | 做什麼 |
+| --- | --- |
+| `fjotur open` | 打開本機網頁 |
+| `fjotur status` | 這台機器現在在做什麼 |
+| `fjotur pause` / `fjotur resume` | 停止借出這台機器 / 再借出它 |
+| `fjotur leave` | 這台機器離開池子 |
+| `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過 |
+
+## 運作方式
+
+有一台機器是驅動者，負責接請求，並決定模型的每一部分在哪裡跑。模型被切成一段一段的層；每台有空間的裝置拿一段，請求按順序流過它們，一次一個 token。其他裝置透過你家裡的網路或 tailnet，主動連到驅動者上的交會點，所以只有驅動者需要讓別人連得到。在 Windows 上，第一次 `fjotur pool create` 會請管理員核准一次，讓同一個網路上的機器能連到它。每台裝置上的引擎都用整數計算，照著同一份寫好的規格，這就是為什麼 Apple GPU、NVIDIA 顯示卡和處理器會寫出同樣的文字，也能互相檢查。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pool-dark.svg">
+  <img alt="你的應用程式只跟一個端點講話；48 層模型的第 1 到 24 層在一台 Mac mini 的 GPU 上跑，第 25 到 48 層在一台電腦的 NVIDIA 顯示卡上跑，透過你自己的網路連在一起" src="docs/images/pool-light.svg" width="800">
+</picture>
+
+## 現況與已知限制
+
+還沒有：其他模型家族、Linux，以及你不認識的人的機器。
+
+- **模型**：只有表格裡的[模型](#模型)，到目前都來自同一個家族。Qwen4-35B-A3B：12 GB 的顯示卡放不下整個模型，所以顯示卡那一欄是一次一部分檢查的；在 Mac 上它在處理器上跑，因為 Mac 的 GPU 核心不會算它那幾種層。
+- **長時間思考**：Qwen4-35B-A3B 會先思考再回答，而提示、思考和回答共用 8,192 個位置。日常的問題放得下；有一題困難的計數問題把位置全用在思考上，最後沒有給出答案。回覆碰到這個上限時，聊天畫面會說明；在那裡把「思考」關掉，位置就會留給回答。
+- **接近原始模型，但不相同**。整數模型和它所來自的浮點模型有一點差異，所以同樣的提示，它不一定會選和原始模型一樣的 token（[量過](#跟原始模型有多接近)）。
+- **「每台裝置都寫出同樣的文字」只在 Fjotur 的整數引擎之間成立**，不包括 MLX 或 PyTorch 這類浮點引擎，雖然池子也能用它們。
+- **取樣**：temperature、seed、`top_k`、`top_p`、`presence_penalty` 與 `frequency_penalty`。Fjotur 版本比驅動者舊的裝置，會拒絕用到後面四個的請求。
+- **速度**取決於你的機器和它們之間的連線。文件裡的數字是在少數幾台機器上量的，不是普遍的結果。
+- **只用你自己的機器**。池子是給你擁有或信任的機器用的；借給陌生人或向陌生人借，不在這個儲存庫的範圍內。指令工作也一樣，只接受你自己專案的程式，也只在你自己的機器上執行；它們不是用來跑別人工作的管道。
+- **系統**：在 Apple 晶片的 macOS 和有 NVIDIA 顯示卡的 Windows 上測試過。安裝程式在 Linux 上也能跑，但 Fjotur 還沒在 Linux 機器上試過。
+- **NVIDIA 驅動程式**：安裝程式會讀顯示卡的驅動程式支援哪個 CUDA（`nvidia-smi`，右上角）。13.2 以上會裝為 CUDA 13.2 建置的 PyTorch 2.15.0，已在實體顯示卡上檢查過；12.6 到 13.1 會裝為 CUDA 12.6 建置的 PyTorch 2.14.1，還沒在實體顯示卡上檢查；更舊的驅動程式會讓安裝停下，請你先更新驅動程式。
+- **在家以外**：從家裡以外連到池子，目前需要 Tailscale。
+
+## 會連到哪裡
+
+不會有任何東西傳給我們：這個版本不收集任何使用統計。除了你自己的機器，它只會連到這些服務：
+
+- **安裝時**：GitHub（版本檔案，以及固定版本的 `uv` 和 Python）、PyPI（Python 套件）、`download.pytorch.org`（PyTorch，只在有 NVIDIA 顯示卡的機器上）。
+- **執行時**：Hugging Face，用來下載你選的模型；以及只有在你的池子用到時才會連的 Tailscale（它的協調伺服器會知道哪些機器是你的；它看不到機器之間傳了什麼）。指令工作也會到你指定的地方抓取你給它的輸入。
+
+## 機器圖鑑
+
+機器圖鑑是用來呈現哪些機器合在一起能跑哪個模型，以及跑多快。在本機網頁上，*產生機器圖鑑報告* 會跑一次標準測試（大約一分鐘），並顯示它要分享的報告：每台裝置的種類、型號與記憶體、系統的主版本、速度和答案的雜湊；絕不包含機器名稱、位址、金鑰或你問過的任何東西。在這個版本裡，報告只留在你這裡：你可以複製它，沒有任何東西會把它送出去。等圖鑑的條款寫清楚收集什麼、誰保管、拿來做什麼、以及怎麼要求移除一筆資料之後，才會開放傳送。
+
+## 文件
+
+每份文件都有繁體中文版和英文版（英文版在 `docs/<name>.md`）。
+
+| | |
+| --- | --- |
+| [docs/install-guide.zh-TW.md](docs/install-guide.zh-TW.md) | 一步一步安裝，以及卡住時怎麼辦 |
+| [docs/ai-setup.zh-TW.md](docs/ai-setup.zh-TW.md) | 給幫別人設定 Fjotur 的 AI 助理：要執行什麼、要問什麼、怎麼確認成功了 |
+| [docs/architecture.zh-TW.md](docs/architecture.zh-TW.md) | 池子是怎麼組成的：單元、配置、什麼在哪裡決定 |
+| [docs/wire.zh-TW.md](docs/wire.zh-TW.md) | 機器之間的協定，一個訊框一個訊框地說明 |
+| [docs/cores.zh-TW.md](docs/cores.zh-TW.md) | 每一種處理器上的整數引擎 |
+| [reference/](reference/) | 整數模型的規格與參考實作 |
+| [docs/mcp.zh-TW.md](docs/mcp.zh-TW.md) | 給代理用的 MCP 工具 |
+| [docs/coding-tools.zh-TW.md](docs/coding-tools.zh-TW.md) | 讓 Claude Code 或 OpenCode 用池子當它們的模型：`fjotur connect` |
+| [docs/web-api.zh-TW.md](docs/web-api.zh-TW.md) | 本機網頁與它背後的 API |
+| [docs/privacy.zh-TW.md](docs/privacy.zh-TW.md) | 什麼會留在你的機器上，以及別的成員的機器能看到什麼 |
+
+## 貢獻與安全
+
+歡迎在同樣的授權下貢獻；每個 commit 都用 `git commit -s` 簽署。請看 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)。問題與想法請發在這個儲存庫的 issues。要回報安全問題，請在這個儲存庫使用 GitHub 的私下漏洞回報，不要開公開的 issue；[SECURITY.zh-TW.md](SECURITY.zh-TW.md) 說明要附上什麼，以及哪些算數。
+
+## 授權
+
+這個儲存庫裡的程式碼與文件採用 [Apache License 2.0](LICENSE) 授權：引擎、在你自己的機器上跑一個模型的池子、本機網頁、API 與 MCP 端點，以及你可以自己架的交會點。Fjotur 的名稱與標誌不在授權範圍內；請看 [NOTICE](NOTICE)。
+
+我們承諾的：
+
+- **引擎與個人池子會一直是 Apache 2.0**。我們不會把這個儲存庫的程式碼改成更嚴格的授權。這也是為什麼我們只請貢獻者做 [DCO 簽署](CONTRIBUTING.zh-TW.md)，而不要求 CLA。
+- **把你自己的機器合成池子會一直免費**。這個版本為你擁有的機器做的事（池子、本機網頁、相容 OpenAI 的端點、MCP 伺服器），不會從免費版拿掉再賣回給你。
+- **你的機器，不用帳號**。把你自己的電腦合成池子，不需要在我們這裡開帳號，也不需要我們的伺服器。不會有任何東西自動傳給我們；要不要分享你裝置的任何資訊，由你在看過內容之後自己決定。
+
+另外分開的：
+
+- **商業使用**程式碼，在 Apache 2.0 的條款下是允許的。授權涵蓋的是程式碼；它不給予名稱或標誌的任何權利，也不給予任何人的機器或我們經營的任何服務的權利。
+- **名稱與標誌**。「Fjotur」與它的標誌代表這個專案，不隨程式碼授權。修改過的版本，或用這份程式碼做的產品或服務，需要有自己的名稱與標誌，也不能暗示它是官方的或經過我們認可。用文字直接說明它衍生自 Fjotur 是可以的。
+- **付費服務**，如果哪天有的話（例如給團隊用的工具、在許多消費者機器上做裝置測試，或一個借出與借用閒置機器的網路），會是各自有條款的獨立產品。它們可能建立在這份程式碼上；把你自己的機器合成池子永遠不需要它們。
+
+授權聲明請看 [NOTICE](NOTICE)。
+
+## 名字的由來
+
+Fjotur（唸作「FYO-tur」）是古諾斯語的 *fjötur*，意思是枷鎖。在北歐神話裡，眾神用一條枷鎖綁住了巨狼芬里爾（Fenrir）：那就是 Gleipnir，矮人用六樣不存在的東西做成的緞帶，其中包括貓的腳步聲和山的根。它細得像絲，卻沒有任何東西能扯斷它。許多本來從沒打算一起工作的機器，綁成一台。
+
+## 搭配 brunna
+
+Fjotur 是 [brunna](https://github.com/imaknas/brunna) 生態系裡的專案之一。brunna 是一個自架的平台，讓寫程式的代理在你設定的規則下自己工作。
+
+Fjotur 自己就能運作；用它不需要 brunna。在 brunna 底下，它是一個服務：專案的代理呼叫它的 MCP 工具，去問池子裡的模型，或把指令工作交給池子；由擁有者決定哪些專案可以呼叫它，每一次呼叫都記在發出呼叫的那個專案名下。[brunna-service.yaml](brunna-service.yaml) 是 brunna 執行它的方式（它的 CLI 與 MCP 伺服器，在 brunna 的沙箱裡執行）。同一個生態系的其他專案包括 [The Crucible](https://github.com/imaknas/the-crucible)，它會把同一個問題同時問好幾個家族的模型。
