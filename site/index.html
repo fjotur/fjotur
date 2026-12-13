@@ -240,7 +240,8 @@
 // Everything a release fills in lives here; a blank one is left visibly unfilled, never pointed somewhere made up.
 const RELEASE = {
   installBase: "https://github.com/fjotur/fjotur/releases/latest/download",
-  // contact: a mailto: link for teams; while it is empty, everything marked data-contact stays hidden.
+  // contact: a mailto: link for teams, read from contact.json, which is deployed but not kept in git (it holds a
+  // personal address); while there is none, everything marked data-contact stays hidden.
   links: { source: "https://github.com/fjotur/fjotur", contact: "" },
   // Filled in at each release from the owner-signed manifest: the version and the SHA-256 of its two install scripts.
   // The site and GitHub are two channels, so a script swapped on one shows up against the other. Empty: the block stays hidden.
@@ -482,6 +483,9 @@ const io = new IntersectionObserver((seen) => {
 scenes.forEach((s) => io.observe(s));
 document.getElementById("lang").addEventListener("change", () => setScene(scene));
 setScene(0);
+fetch("contact.json").then((r) => (r.ok ? r.json() : {})).then((c) => {
+  if (typeof c.email === "string" && c.email.includes("@")) { RELEASE.links.contact = `mailto:${c.email}`; render(); }
+}).catch(() => {});
 </script>
 </body>
 </html>
