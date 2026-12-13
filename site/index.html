@@ -28,6 +28,7 @@
   p { margin: 0 0 16px; }
   .lead { font-size: 18px; color: var(--muted); max-width: 560px; }
   section { margin: 96px 0; }
+  .video[hidden] { display: none; } /* the slot waits for the demo video; an empty box would read as broken */
   .video { aspect-ratio: 16 / 9; background: var(--soft); border-radius: 24px; display: grid; place-items: center; color: var(--muted); font-size: 14px; margin-top: 48px; }
   .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
   .tabs button { font: inherit; font-size: 14px; border: 0; background: transparent; color: var(--muted); padding: 4px 12px; border-radius: 8px; cursor: pointer; }
@@ -79,7 +80,7 @@
   <svg class="hero-mark" viewBox="0 0 24 24" aria-hidden="true"><path class="top" d="M3.5 6 L6 3.5 H16.5 L3.5 16.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path class="bot" d="M20.5 7.5 V18 L18 20.5 H7.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path class="thread" d="M10.2 10.2 L13.8 13.8" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round"/></svg>
   <h1 data-t="title"></h1>
   <p class="lead" data-t="lead"></p>
-  <div class="video" data-t="video"></div>
+  <div class="video" data-t="video" hidden></div>
 
   <section id="install">
     <h2 data-t="installTitle"></h2>
@@ -133,8 +134,8 @@ const RELEASE = {
   links: { source: "https://github.com/fjotur/fjotur" },
   // Filled in at each release from the owner-signed manifest: the version and the SHA-256 of its two install scripts.
   // The site and GitHub are two channels, so a script swapped on one shows up against the other. Empty: the block stays hidden.
-  version: "",
-  sha256: { mac: "", win: "" },
+  version: "v1.5.0",
+  sha256: { mac: "c78e476469e6443d6363de883a781565932c2994d66f4da3758d525adbeaaaad", win: "8f22d9a474a04fc1e30e42e8739c72d8c72c940dc6f70ef33985c1ceda294c26" },
 };
 
 const CMD = {
@@ -168,7 +169,7 @@ const T = {
     f2t: "走掉一台,接著寫", f2: "如果算到一半有一台離開,只要別台放得下它那一份,就會接手把回答寫完,而且寫出來的內容一個字都不會變。",
     f3t: "不同廠商,同一段字", f3: "只要問題、溫度和種子都相同,不管是 Mac、NVIDIA 顯示卡還是處理器,寫出來的都會是同一段字。",
     f4t: "接上你的 app", f4: "Fjotur 會給你一個 OpenAI 格式的網址和金鑰,因此聊天介面、程式編輯器,或是你自己寫的程式都能直接接上。",
-    f5t: "你用的時候會讓開", f5: "當你開著全螢幕的遊戲或影片,或是筆電改用電池時,那台會自動停下來讓給你;等你用完或插上電,它就會恢復。",
+    f5t: "你用的時候會讓開", f5: "當你開著全螢幕的遊戲或影片時,那台會自動停下來讓給你;等你離開全螢幕,它就會恢復。",
     needTitle: "你需要",
     need: "你需要兩台以上的電腦,可以是使用 Apple 晶片的 Mac,也可以是裝了 NVIDIA 顯示卡的 Windows 電腦,接在同一個網路上就好,不用註冊,也不用另外裝其他東西。想在外面也連回家，目前還要用免費的 Tailscale。如果只有一台電腦,Fjotur 就幫不上忙了。",
     source: "原始碼", catalog: "機器圖鑑",
@@ -191,7 +192,7 @@ const T = {
     f2t: "走掉一台,接着写", f2: "如果算到一半有一台离开,只要别的机器放得下它那一份,就会接手把回答写完,而且写出来的内容一个字都不会变。",
     f3t: "不同厂商,同一段字", f3: "只要问题、温度和种子都相同,不管是 Mac、NVIDIA 显卡还是处理器,写出来的都会是同一段文字。",
     f4t: "接上你的 app", f4: "Fjotur 会给你一个 OpenAI 格式的网址和密钥,因此聊天界面、代码编辑器,或是你自己写的程序都能直接接上。",
-    f5t: "你用的时候会让开", f5: "当你开着全屏的游戏或视频,或是笔记本改用电池时,那台会自动停下来让给你;等你用完或插上电,它就会恢复。",
+    f5t: "你用的时候会让开", f5: "当你开着全屏的游戏或视频时,那台会自动停下来让给你;等你退出全屏,它就会恢复。",
     needTitle: "你需要",
     need: "你需要两台以上的电脑,可以是使用 Apple 芯片的 Mac,也可以是装了 NVIDIA 显卡的 Windows 电脑,接在同一个网络上就好,不用注册,也不用另外装别的东西。想在外面也连回家，目前还要用免费的 Tailscale。如果只有一台电脑,Fjotur 就帮不上忙了。",
     source: "源代码", catalog: "机器图鉴",
@@ -214,7 +215,7 @@ const T = {
     f2t: "Lose a machine, keep the answer", f2: "If a machine leaves halfway through an answer and another has room for its part, that one picks it up and finishes it, and not a single word changes.",
     f3t: "Different vendors, same text", f3: "As long as the question, temperature and seed are the same, a Mac, an NVIDIA card and a processor all write exactly the same text.",
     f4t: "Plug in your apps", f4: "Fjotur gives you an OpenAI-compatible URL and key, so chat apps, code editors and your own programs can connect to it directly.",
-    f5t: "Steps aside when you need it", f5: "When you have a game or video in full screen, or a laptop switches to battery, that machine steps aside for you, and once you're done or it's plugged back in, it picks up again.",
+    f5t: "Steps aside when you need it", f5: "When you have a game or video in full screen, that machine steps aside for you, and once you leave full screen, it picks up again.",
     needTitle: "You need",
     need: "You need two or more computers, which can be Macs with Apple silicon or Windows PCs with an NVIDIA card, on one network, with nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.",
     source: "Source", catalog: "Device catalog",
@@ -237,7 +238,7 @@ const T = {
     f2t: "一台抜けても書き終える", f2: "回答の途中で一台が抜けても、ほかのマシンにその分の余裕があれば引き継いで最後まで書き、しかも内容は一文字も変わりません。",
     f3t: "メーカーが違っても同じ文", f3: "質問と温度とシードが同じであれば、Mac でも NVIDIA の GPU でも CPU でも、まったく同じ文が書かれます。",
     f4t: "自分のアプリにつなぐ", f4: "Fjotur が OpenAI 互換の URL とキーを用意するので、チャットアプリやエディタ、自作のプログラムからそのまま使えます。",
-    f5t: "使うときは譲る", f5: "ゲームや動画をフルスクリーンで開いているときや、ノートパソコンがバッテリー駆動に切り替わったときは、そのマシンが自動で身を引き、使い終わるか電源につなぐと再開します。",
+    f5t: "使うときは譲る", f5: "ゲームや動画をフルスクリーンで開いているときは、そのマシンが自動で身を引き、フルスクリーンを閉じると再開します。",
     needTitle: "必要なもの",
     need: "必要なのは 2 台以上のパソコンで、Apple シリコンの Mac でも NVIDIA の GPU を積んだ Windows でもかまいません。同じネットワークにつながっていれば、登録も、ほかのソフトのインストールも要りません。外から家のマシンを使う場合は、今のところ無料の Tailscale が必要です。パソコンが一台だけだと、Fjotur はお役に立てません。",
     source: "ソースコード", catalog: "マシン図鑑",

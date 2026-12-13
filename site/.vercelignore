@@ -1,0 +1,4 @@
+# Only the pages and their images go on the site; the scripts that make its files stay in the repository.
+*.py
+post.html
+.vercel
