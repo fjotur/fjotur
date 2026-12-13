@@ -713,8 +713,8 @@ class NormedAttention:
         seen = (back >= 0) if at.window is None else (back >= 0) & (back < at.window)
         scores = q @ k.repeat_interleave(share, 0).transpose(1, 2)
         mixed = torch.softmax(scores.masked_fill(~seen, -math.inf), -1) @ v.transpose(0, 1).repeat_interleave(share, 0)
-        mixed, _ = model.site("o_in", layer, mixed.transpose(0, 1).reshape(count, at.heads * at.head), None)
-        return model.product(mixed, None, w[name + "o_proj.weight"])
+        mixed, fm = model.site("o_in", layer, mixed.transpose(0, 1).reshape(count, at.heads * at.head), None)
+        return model.product(mixed, fm, w[name + "o_proj.weight"])
 
 
 class DenseBesideMixture:

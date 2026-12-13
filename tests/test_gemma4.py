@@ -6,7 +6,9 @@ import pathlib
 import sys
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("safetensors")
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "reference"))
 import integer_model  # noqa: E402
