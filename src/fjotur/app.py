@@ -590,6 +590,12 @@ def progress_lines(status: dict | None, pool: dict | None) -> list[str]:
             lines.append(f"{name} waits: {process.get('waiting_for')}")
         elif process.get("state") == "gave up":
             lines.append(f"{name} stopped: {process.get('gave_up')}")
+        elif process.get("state") == "held":
+            yielding = (status or {}).get("yielding") or {}
+            lines.append(f"{name} held: {yielding.get('why') or 'this machine is held for its owner'}")
+            if yielding.get("for") == "memory":  # it lasts as long as the owner keeps this much: say where that is set
+                lines.append("held for memory until there is more than the owner keeps: lower \"Keep for myself\" under "
+                             "Memory on this machine's page (`fjotur open`), or keep_free_gib under [yield] in its settings")
     for name, model in ((pool or {}).get("models") or {}).items():
         lines.append(f"{name}: " + (model["layout"].splitlines()[0] if model.get("layout") else f"not served yet: {model.get('why_not')}"))
     return lines

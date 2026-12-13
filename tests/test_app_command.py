@@ -617,3 +617,16 @@ def test_a_page_that_never_answers_is_said_rather_than_waited_on_for_ever(tmp_pa
     slept = []
     code, said = run(["setup"], tmp_path, page_answers=lambda port: False, open_page=lambda url: True, sleep=slept.append)
     assert code == 1 and len(slept) == 120 and "does not answer yet" in said and "fjotur logs" in said
+
+
+def test_while_waiting_a_unit_held_for_memory_is_said_with_where_the_owner_sets_what_it_keeps():
+    from fjotur.app import progress_lines
+
+    status = {"yielding": {"held": True, "why": "2.7 GiB short of what the owner keeps", "for": "memory"},
+              "processes": {"mac.cpu": {"state": "held"}}}
+    lines = progress_lines(status, None)
+    assert lines[0] == "mac.cpu held: 2.7 GiB short of what the owner keeps"
+    assert "Keep for myself" in lines[1] and "keep_free_gib" in lines[1]
+    held_for_input = {"yielding": {"held": True, "why": "the owner is using this machine", "for": "input"},
+                      "processes": {"mac.cpu": {"state": "held"}}}
+    assert progress_lines(held_for_input, None) == ["mac.cpu held: the owner is using this machine"]
