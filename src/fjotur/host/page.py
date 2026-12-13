@@ -51,6 +51,8 @@ class Actions(Protocol):
 
     def status(self) -> dict: ...
     def pool(self) -> dict: ...  # raises PageError("not_driver", ..., 404) off the driver
+    def setup(self) -> dict: ...  # where making a pool here stands (``no_pool.NoPool`` before there is one)
+    def create_pool(self, body: dict) -> dict: ...  # 202 {"stage": "creating"}, or a PageError
     def catalog(self) -> dict: ...
     def endpoint(self) -> dict: ...  # {"url", "key"}; PageError("not_driver") off the driver
     def pause(self) -> None: ...
@@ -148,7 +150,7 @@ def _collects_usage(page: PageServer) -> bool:
 
 
 def _handler(page: PageServer):
-    routes_get = {"/api/status": "status", "/api/pool": "pool", "/api/catalog": "catalog", "/api/usage": "usage", "/api/record": "record"}
+    routes_get = {"/api/status": "status", "/api/pool": "pool", "/api/catalog": "catalog", "/api/usage": "usage", "/api/record": "record", "/api/setup": "setup"}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -303,6 +305,8 @@ def _handler(page: PageServer):
                 asked = re.fullmatch(r"/api/asks/([^/]+)", path)
                 if asked and method == "DELETE":
                     return self._json(200, actions.cancel_ask(self._caller(), asked.group(1)))
+                if method == "POST" and path == "/api/pool/create":
+                    return self._json(202, actions.create_pool(body))
                 if method == "POST" and path == "/api/pause":
                     actions.pause()
                     return self._json(200, {"paused": True})

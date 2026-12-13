@@ -228,9 +228,8 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
 
         try:
             port = int(tomllib.loads(settings.read_text(encoding="utf-8-sig")).get("page_port", 47315))
-        except FileNotFoundError:
-            say(f"no settings at {settings}: set this machine up first (`fjotur setup`)")
-            return 2
+        except FileNotFoundError:  # in no pool yet: its host runs the page where one is made
+            port = 47315
         url = f"http://127.0.0.1:{port}/"
         say(f"the page: {url}")
         if "--no-browser" not in args.rest:
@@ -462,13 +461,6 @@ def _lend(stock, ask, say, rest) -> tuple:
     return units
 
 
-def _write_secret_text(path: pathlib.Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-
-
 def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, command: pathlib.Path | None, say, ask, *,
           yes: bool, rmtree) -> int:
     """Take Fjotur off this machine whole, once its owner says yes: what is there is listed first, with its size,
@@ -608,11 +600,9 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
               clock=time.time, sleep=time.sleep, follow_after: bool = True) -> int:
     """A pool from nothing: this machine its driver, reached over the owner's network, lending what the owner says yes
     to, its front serving a model of the catalog; then kept running."""
-    import secrets as tokens
-
-    from . import members
     from .models import catalog
-    from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, driver_settings, machine_name, units_text
+    from .new_pool import make_pool
+    from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, machine_name
 
     problems = reach.problems()
     if problems:
@@ -632,13 +622,8 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
         return 2
     machine = rest[rest.index("--name") + 1] if "--name" in rest else machine_name(node)
     units = _lend(stock, ask, say, rest)
-    _write_secret_text(settings.parent / "secrets" / "key", tokens.token_urlsafe(32) + "\n")
-    pool = members.create(settings.parent / "secrets" / "pool")
-    own = members.own(settings.parent / "secrets" / "pool", machine)
-    members.write_private(settings.parent / "secrets" / "credential.json", own.to_json())  # as `fjotur join` writes one
-    settings.write_text(driver_settings(machine, models[model], f"{reach.address()}:{MEET_PORT}", network=getattr(reach, "setting", "home network"))
-                        + ("\n" + units_text(units) if units else ""),
-                        encoding="utf-8")
+    pool = make_pool(settings, machine=machine, model=models[model], address=reach.address(),
+                     network=getattr(reach, "setting", "home network"), units=units)
     say(f"pool {pool}: {machine} is its driver, serving {model}; its settings are {settings}")
     if _keep_running(settings, rest, say, run_host, folder) and follow_after:
         say("starting (the model is downloaded the first time):")

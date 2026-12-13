@@ -1,0 +1,63 @@
+"""A pool made from the page, followed until it can be asked: the page shows where it stands (``creating``).
+
+Making it ends the host that had no pool, and the host that starts after it is the pool's driver; so what was asked for
+is kept in a file beside the settings (``MARKER``) for that host to go on saying, until the model is laid out. Where
+it stands is read from what the host says anyway (its status and the pool's view), not kept apart from them.
+A pool made with ``fjotur pool create`` has no such file: its owner follows it in the terminal.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+
+MARKER = "creating.json"
+FRONT_PARTS = ("meet", "front")  # the driver's processes without which nothing is laid out
+
+
+def begin(folder: pathlib.Path, model: str, now: float) -> None:
+    (folder / MARKER).write_text(json.dumps({"model": model, "started_at": int(now)}), encoding="utf-8")
+
+
+def asked(folder: pathlib.Path) -> dict | None:
+    try:
+        found = json.loads((folder / MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and isinstance(found.get("model"), str) else None
+
+
+def done(folder: pathlib.Path) -> None:
+    (folder / MARKER).unlink(missing_ok=True)
+
+
+def progress(marker: dict, status: dict | None, pool: dict | None) -> dict | None:
+    """Where the pool asked for in ``marker`` stands, as the page's ``creating``; None once its model is laid out."""
+    model = marker["model"]
+    placed = ((pool or {}).get("models") or {}).get(model) or {}
+    if placed.get("layout"):
+        return None
+    said = {"model": model, "started_at": marker.get("started_at"), "error": None}
+    processes = (status or {}).get("processes") or {}
+    gave_up = {name: p.get("gave_up") for name, p in processes.items() if p.get("state") == "gave up" and name in FRONT_PARTS}
+    roles = ((status or {}).get("models") or {}).get(model) or {}
+    failed = [r for r in roles.values() if r.get("state") in ("failed", "unknown", "different")]
+    getting = [r for r in roles.values() if r.get("state") != "ready"]
+    if gave_up:
+        name, why = next(iter(gave_up.items()))
+        return {**said, "step": "starting", "error": {"code": "gave_up", "error": f"{name}: {why}"}}
+    if failed:
+        code = "disk_full" if any(r.get("no_room") for r in failed) else "download_failed"
+        return {**said, "step": "downloading", **_bytes(roles), "error": {"code": code, "error": failed[0].get("error") or ""}}
+    if getting:
+        return {**said, "step": "downloading", **_bytes(roles)}
+    if not status or any((processes.get(name) or {}).get("state") != "running" for name in FRONT_PARTS) or not pool:
+        return {**said, "step": "starting"}
+    if placed.get("missing") and not placed.get("measuring"):
+        return {**said, "step": "measuring", "error": {"code": "not_enough_memory", "error": placed.get("why_not") or ""}}
+    return {**said, "step": "measuring"}
+
+
+def _bytes(roles: dict) -> dict:
+    return {"done_bytes": sum(int(r.get("done_bytes") or 0) for r in roles.values()),
+            "total_bytes": sum(int(r.get("total_bytes") or 0) for r in roles.values())}

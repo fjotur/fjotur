@@ -237,6 +237,10 @@ def main(argv=None) -> None:
         from .. import joining
 
         joining.until_joined(settings_path, lambda line: print(line, flush=True), blocked=_local_network_blocked())
+    if args.what in ("install-service", "uninstall-service"):  # a host is kept running before there are settings too
+        return service(args, settings_path)
+    if args.what == "run" and not settings_path.exists():
+        return _without_pool(args, argv, settings_path)
     settings = with_paths_from(read_settings(settings_path.read_text(encoding="utf-8-sig")), settings_path.parent)
     # Models are kept by the app: in the folder the settings name, else this system's cache folder; the whole-number
     # models where the settings already keep them (a machine set up before the app kept them), else beside the rest.
@@ -253,8 +257,6 @@ def main(argv=None) -> None:
             pause_file.unlink(missing_ok=True)
         print(f"{'PAUSED' if args.what == 'pause' else 'RESUMED'}: the running host sees it within seconds ({pause_file})")
         return
-    if args.what in ("install-service", "uninstall-service"):
-        return service(args, settings_path)
     # Each unit keeps the port chosen here for as long as this host runs, so a worker started again is where its
     # peers were told it is.
     stock = take_stock(args.build, kept_stock_file(settings_path.parent, args.build))
@@ -764,12 +766,91 @@ def main(argv=None) -> None:
         page.server.close()
     write_status(now=True)  # the last: every process stopped
     if restart_for:  # the same host again, with the settings as they are now
-        print(f"STARTING AGAIN now: {restart_for[0]}", flush=True)
-        sys.stdout.flush()
-        if os.environ.get(again.UNDER_PARENT):  # Windows: the parent starts it (see ``again``)
-            raise SystemExit(again.AGAIN)
-        os.execv(sys.executable, [sys.executable, "-m", "fjotur.host", *(argv if argv is not None else sys.argv[1:])])
+        _start_again(args, argv, restart_for[0])
     print("STOPPING: " + ("told to stop" if args.forever else "standard input has ended or told to stop"), flush=True)
+
+
+def _start_again(args, argv, why: str) -> None:
+    """The same host again, with the settings as they are now: in place of this process, or, on Windows, by the parent
+    that watches it (``again``)."""
+    print(f"STARTING AGAIN now: {why}", flush=True)
+    sys.stdout.flush()
+    if os.environ.get(again.UNDER_PARENT):
+        raise SystemExit(again.AGAIN)
+    os.execv(sys.executable, [sys.executable, "-m", "fjotur.host", *(argv if argv is not None else sys.argv[1:])])
+
+
+def _port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
+    """A machine with no settings yet: only its page runs, where a pool is made (``no_pool``). The host starts again as
+    soon as there are settings (a pool made from the page or with `fjotur pool create`) or an invite to trade (`fjotur
+    join`), and is then the host of a machine in a pool."""
+    from .. import joining
+    from ..reach import local_name, reach_for
+    from ..setup import DEFAULT_MODEL, MEET_PORT, machine_name
+    from ..new_pool import make_pool
+    from .memory_now import memory_here
+    from .no_pool import NoPool
+    from . import page as page_module
+    from .page import OpenWhenFree, PageServer
+
+    say = lambda line: print(line, flush=True)  # noqa: E731
+    system = platform.system()
+    settings_path.parent.mkdir(parents=True, exist_ok=True)  # where the stock is kept, and the settings will be
+    ended, why = threading.Event(), []
+    for signal_number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signal_number, lambda *_: ended.set())
+    if not args.forever:
+        threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()
+    stock: list = []
+    stocked = threading.Event()
+
+    def take():  # at once, so that the pool is not kept waiting for it; kept, so that the host after this one has it
+        try:
+            stock.append(take_stock(args.build, kept_stock_file(settings_path.parent, args.build)))
+        finally:
+            stocked.set()
+    threading.Thread(target=take, daemon=True).start()
+
+    def stock_now() -> dict:
+        stocked.wait()
+        if not stock:
+            raise RuntimeError("what this machine could lend could not be found out (the host's log says why)")
+        return stock[0]
+
+    def restart(reason: str) -> None:
+        why.append(reason)
+        ended.set()
+
+    reader = memory_here()
+    name = machine_name(local_name(system) or platform.node())
+    actions = NoPool(settings_path, machine=lambda: name, system=system, reach=reach_for("home network", system), meet_port=MEET_PORT,
+                     models=catalog.shipped(), shelf=catalog.Shelf(cache_folder(system, os.environ, pathlib.Path.home()) / "models"),
+                     default_model=DEFAULT_MODEL, memory_now=reader.now if reader is not None else lambda: None,
+                     stock=stock_now, make_pool=make_pool, port_free=_port_free, blocked=_local_network_blocked(),
+                     restart=restart, clock=time.time)
+    files = pathlib.Path(__file__).resolve().parent.parent / "web"
+    port = page_module.PAGE_PORT
+    page = OpenWhenFree(lambda: PageServer(actions, files, secrets.token_urlsafe(24), port=port, say=say), time.monotonic, say=say, port=port)
+    say(f"NO POOL YET: only the page runs, where a pool is made ({settings_path} is not there)")
+    while not ended.wait(1.0):
+        page.look()
+        if settings_path.exists() or joining.pending(settings_path.parent) is not None:
+            why.append("this machine has settings now" if settings_path.exists() else "an invite to trade")
+            break
+    if page.server is not None:
+        page.server.close()
+    if why:
+        _start_again(args, argv, why[0])
+    say("STOPPING: told to stop")
 
 
 def _parent_of_the_host(words: list[str]) -> None:
@@ -831,6 +912,7 @@ def service(args, settings_path: pathlib.Path) -> None:
     program = windowless if sys.platform == "win32" and windowless.exists() else python
     code = pathlib.Path(__file__).resolve().parents[2]  # the folder holding fjotur: run from it, so -m finds this code
     log = pathlib.Path(args.log).resolve() if args.log else settings_path.parent / "host.log"
+    log.parent.mkdir(parents=True, exist_ok=True)  # installed before there are settings, the host still writes its log
     job = Job(args.name, str(program), ("-m", "fjotur.host", "run", "--forever", "--settings", str(settings_path),
                                         "--log", str(log)), str(code), alone=HOST_PROCESS)
     print(f"INSTALLING {job.name}: {job.program} {' '.join(job.arguments)} (in {job.workdir})")

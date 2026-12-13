@@ -339,7 +339,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
 
-## 還沒有池子時：從網頁建立運算池(2026-12-13,【草案】還沒做)
+## 還沒有池子時：從網頁建立運算池(2026-12-13,主機那半已做;還沒在全新的機器上從頭走過)
 
 給 product.md「安裝要比 exo、Strata 順」的第 3 步。裝好之後主機就先開著網頁，這時還沒有池子;網頁照下面兩個介面畫「建立運算池」的畫面。做的事跟 `fjotur pool create` 一樣，只是不用終端機。欄位名稱定了就不改，之後只加欄位。
 
@@ -363,8 +363,10 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 - `machine`:這台的名字(池子裡用的名字，之後可以在網頁另外取顯示名稱)、系統、總記憶體、現在可用的記憶體。
 - `memory`:跟 `PUT /api/yield` 同一組設定。`keep_free_default_gib` 是這台的預設留量;`keep_free_gib`、`lend_at_most_gib` 沒設時是 null;`lendable_now_gib` 是照現在的空閒，扣掉留給主人的之後能借多少(會一直變，網頁每 2 秒重讀)。
 - `network.ready` 為 false 時，`problems` 是 `[{"code": "...", "message": "..."}]`,網頁照代號顯示四種語言，建立的按鈕先不能按。代號:`no_address`(這台在網路上還沒有位址，例如 Wi-Fi 還沒連上)、`port_taken`(交會點要用的埠被別的程式佔住，`message` 會說可能是哪種程式)、`local_network_denied`(macOS 不讓 Fjotur 找區網裡的裝置，要到系統設定打開)。
-- `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是只用這台時，這台要借出多少才放得下(權重加上執行時要的，已經含在內，網頁直接跟能借的量比);`fits_here` 是只靠這台、照 `lendable_now_gib` 放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
+- `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是只用這台時，這台要借出多少才放得下，網頁直接跟能借的量比。它是估的：權重的大小除以 0.9(排模型時每台只填借出量的九成)。每份工作要的記憶體要等第一次啟動量過才知道，所以估得放得下、量完還是可能不夠，這時建立會停在 `not_enough_memory`;`fits_here` 是只靠這台、照 `lendable_now_gib` 放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
 - `creating`:`stage` 是 `creating` 時才有，見下。
+- 這台已經在池子裡(`stage` 是 `creating`、`ready`、`driver`、`member`)時，只回 `stage`、`machine.name` 與 `creating`,其他欄位不帶。
+- 還沒有池子時，除了這兩個介面和 `GET /api/status`(回 `{"machine", "system", "stage", "processes": {}}`),其他介面都回 409 `no_pool`。
 
 ### `POST /api/pool/create`(寫，要本機權杖)
 
@@ -379,6 +381,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
   - 404 `unknown_model`:這一版沒有這個模型(多 `available`,模型名稱的清單)。
   - 400 `bad_request`:欄位不對，例如留量是負數或比總記憶體還多(`error` 說哪個欄位)。
   - 409 `network_not_ready`:多 `problems`,同 `GET /api/setup`。
+- 202 之後，主機才去開防火牆、寫設定;這一步出錯時，`stage` 還是 `creating`,`creating.step` 是 `starting`,`error` 的代號是 `firewall`(Windows 的防火牆要系統管理員按「是」才肯開，`error` 是系統說的話)或 `failed`(其他原因)。這時再送一次 `POST /api/pool/create` 就是重試。
 
 ### 建立中:`creating`
 
@@ -388,7 +391,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
 - `step` 依序是:`starting`(主機換成主控重開，約 5 到 20 秒)→ `downloading`(有 `done_bytes`、`total_bytes`;已經下載過就跳過)→ `measuring`(第一次啟動時量這台的速度，約 1 到 2 分鐘，沒有百分比，網頁顯示「第一次啟動，正在測速度」)→ 然後 `stage` 變 `ready`,`creating` 變 null。
-- 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠，多 `needs_gib`、`free_gib`)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)、`not_enough_memory`(這台借出的量放不下這個模型，而池子裡還沒有別台;網頁建議先加機器或調留量)。
+- 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠;要多少、剩多少寫在 `error` 裡)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)、`not_enough_memory`(這台借出的量放不下這個模型，而池子裡還沒有別台;網頁建議先加機器或調留量)。
 - 沒有預估剩幾秒的欄位，因為還算不準。
 - 舊版的主機沒有 `GET /api/setup`,回 404;網頁照一般的總覽畫。
 

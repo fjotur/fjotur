@@ -146,6 +146,36 @@ class HostActions:
             raise PageError("driver_unreachable", f"the pool's driver ({self.settings.join}) has not been reached yet", 404)
         return {**found, "age_s": age, "stale": age is None or age > STALE_S}
 
+    def setup(self) -> dict:
+        """Where making a pool stands, on a machine in one: ``creating`` while the pool its page made is not ready yet
+        (``creating``), then ``ready`` (the driver serves a model), ``driver`` or ``member``."""
+        from . import creating
+
+        folder = self.path.parent
+        if self.settings.front is None:
+            return {"stage": "member", "machine": {"name": self.settings.machine}, "creating": None}
+        status, _ = snapshot.read(folder / "status.json", self._clock)
+        pool, _ = snapshot.read(folder / "pool.json", self._clock)
+        marker = creating.asked(folder)
+        now = creating.progress(marker, status, pool) if marker else None
+        if marker and now is None:
+            creating.done(folder)  # its model is laid out: made
+        served = any(m.get("layout") for m in ((pool or {}).get("models") or {}).values())
+        stage = "creating" if now else "ready" if served else "driver"
+        return {"stage": stage, "machine": {"name": self.settings.machine}, "creating": now}
+
+    def create_pool(self, body: dict) -> dict:
+        """On a machine in a pool already: only trying again a pool its page made that stopped on an error, by starting
+        this host again (a download not had, a process given up on). The pool itself is not made again."""
+        found = self.setup()
+        if found["stage"] == "creating" and (found["creating"] or {}).get("error"):
+            asked = body.get("model")
+            if asked is not None and asked != found["creating"]["model"]:
+                raise PageError("pool_exists", "a pool is being made here with another model", 409, stage="creating")
+            self._restart("trying again to make the pool")
+            return {"stage": "creating"}
+        raise PageError("pool_exists", "this machine is in a pool already", 409, stage=found["stage"])
+
     def catalog(self) -> dict:
         return json.loads(self._catalog())
 
