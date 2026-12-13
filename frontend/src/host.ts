@@ -377,7 +377,8 @@ export interface Creating {
   step: "starting" | "downloading" | "measuring";
   done_bytes?: number;
   total_bytes?: number;
-  error: { code: string; error: string } | null;
+  // "held": this machine stepped aside while measuring and carries on by itself; `for` says why (as yielding.for).
+  error: { code: string; error: string; for?: string } | null;
   started_at: number;
 }
 export interface Setup {

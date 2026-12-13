@@ -105,13 +105,15 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
   const short = setup.models.find((m) => m.name === making?.model)?.short ?? making?.model ?? "";
   const lost = setupLost(true, answeredAt, Date.now() / 1000);
   const error = making?.error;
+  // Stepping aside is not a failure: it carries on by itself, so there is nothing to retry.
+  const held = error?.code === "held";
   const retry = () => making && create({ model: making.model });
   return (
     <main className="page setup">
       <h1>{t("setup.making")}</h1>
       <ol className="making" aria-live="polite">
         {STEPS.map((step, i) => (
-          <li key={step} className={i < current ? "done" : i === current ? (error ? "stuck" : "on") : ""}>
+          <li key={step} className={i < current ? "done" : i === current ? (error && !held ? "stuck" : "on") : ""}>
             <span className="dot" />
             <div className="stack grow">
               <span>{t(`setup.step.${step}`, { model: short })}</span>
@@ -125,7 +127,12 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
           </li>
         ))}
       </ol>
-      {error || lost ? (
+      {held && !lost ? (
+        <div className="stack" aria-live="polite">
+          <p>{error!.for ? t("setup.held", { why: t(`heldFor.${error!.for}`, { defaultValue: error!.for }) }) : t("setup.heldPlain")}</p>
+          {error!.for === "memory" ? <KeepLess setup={setup} /> : null}
+        </div>
+      ) : error || lost ? (
         <div className="stack" role="alert">
           <p className="key-text">
             {lost ? t("setup.err.lost") : t(`setup.err.${error!.code}`, { msg: error!.error, defaultValue: error!.error })}
@@ -139,5 +146,32 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
         </div>
       ) : null}
     </main>
+  );
+}
+
+// Held for memory while making the pool: the owner keeps more than is free. The page that holds "Keep for myself" is not
+// reachable until the pool is made, so the field is here; a lower amount lets measuring go on.
+function KeepLess({ setup }: { setup: SetupData }) {
+  const { t } = useTranslation();
+  const api = useApi();
+  const client = useQueryClient();
+  const save = async (text: string) => {
+    const v = text.trim() === "" ? null : Number(text);
+    if (v !== null && (!Number.isFinite(v) || v < 0 || v > setup.machine.memory_total_gib)) return;
+    if (v === setup.memory.keep_free_gib) return;
+    await api.setYield({ keep_free_gib: v });
+    await client.invalidateQueries({ queryKey: ["setup"] });
+  };
+  return (
+    <div className="stack">
+      <p className="muted">{t("setup.heldMemory")}</p>
+      <label className="keep">
+        <span className="name">{t("keepFree")}</span>
+        <input className="field" type="number" min={0} max={setup.machine.memory_total_gib} step={1} inputMode="decimal"
+          key={`keep-${setup.memory.keep_free_gib}`} defaultValue={setup.memory.keep_free_gib ?? ""} placeholder={gib(setup.memory.keep_free_default_gib)}
+          onBlur={(e) => save(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+        <span className="small">GB</span>
+      </label>
+    </div>
   );
 }
