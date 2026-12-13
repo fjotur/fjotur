@@ -12,7 +12,7 @@
 [![Release](https://img.shields.io/github/v/release/fjotur/fjotur)](https://github.com/fjotur/fjotur/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [How it works](#how-it-works) ·
+[Install](#install) · [Quick start](#quick-start) · [Models](#models) · [How it works](#how-it-works) ·
 [Limitations](#status-and-known-limitations) · [Docs](#documentation) · [Contributing](CONTRIBUTING.md)
 
 </div>
@@ -23,8 +23,8 @@ Fjotur joins the machines you already have, a Mac
 and a Windows PC with an NVIDIA card for example, into one AI machine behind one OpenAI-compatible endpoint, so a model
 too large for any one of them, or a big batch of work, is shared across all of them. Whichever device does the work, it
 writes the same text for the same request, and if one is switched off mid-answer while another has room for its part,
-the answer carries on with the same text, after a pause (seconds for a small model, about a minute for Qwen4, whose
-missing layers have to load).
+the answer carries on with the same text, after a pause (seconds for a small model; about a minute for the 35B mixture-of-experts
+model, whose missing layers have to load, measured with an earlier 4-bit file of it).
 
 <p align="center">
 <img alt="The local page: two devices, 58 GB shared, Qwen2.5-14B loaded with its 48 layers split between a Mac mini and a PC's NVIDIA card; a batch is under way, and while the PC's owner is using it, the Mac mini carries on alone" src="docs/images/overview.png" width="800">
@@ -40,6 +40,9 @@ missing layers have to load).
 - **The same text on every kind of device.** Fjotur's own engine computes in whole numbers, so the same request (the
   same temperature and seed) writes the same text whichever devices run it. Another machine can recompute an answer and
   compare it word for word.
+- **Whole-number weights, measured against the original.** Each open-weight model is turned into whole numbers
+  once, and the result is checked against the original model on the same questions:
+  [how close it is](#close-to-the-original-model).
 - **Your machines, your network.** Machines on the same Wi-Fi or cable reach each other directly: nothing else to
   install, no account with us and no server of ours in between. To use the pool from outside the home, machines join
   over your own [Tailscale](https://tailscale.com) network instead, which may pass their traffic through its relay
@@ -61,6 +64,43 @@ its scores and of the saved state (— means not recorded):
 
 How the whole-number model is defined, step by step, is in [reference/integer_spec.py](reference/integer_spec.py);
 every engine core is checked against it bit for bit.
+
+## Close to the original model
+
+Fjotur turns a model's weights into integers once: 8-bit for Qwen2.5; for Qwen4-35B-A3B, so that it fits on home
+machines, experts at 3 bits and the rest at 6 to 8. That makes a model close to the original, not the same. Against
+the original model run in 32-bit floating point:
+
+| Model | Multiple-choice answers right: original → whole-number | Same answer as the original |
+| --- | --- | --- |
+| Qwen2.5 0.5B | 235 → 227 of 600 | 551 of 600 |
+| Qwen2.5 1.5B | 165 → 159 of 300 | 277 of 300 |
+| Qwen2.5 14B | 223 → 221 of 300 | 278 of 300 |
+| Qwen2.5 32B | 238 → 238 of 300 | 290 of 300 |
+
+The questions are answered by their first letter, with no examples, so the numbers can't be compared with published
+scores; with 300 questions, a difference under about 5 points is noise. The next word the model scores highest differs
+from the original's at about one position in ten (0.5B and 1.5B); the original's own library, computing in bfloat16,
+differs at 0.7% and 3.3% of the same positions. The 32B comparison can be rerun with
+[reference/integer_quality_large.py](reference/integer_quality_large.py).
+
+Qwen4-35B-A3B has not been compared with its original weights. Against the same 4-bit weights computed in floating
+point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
+loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). Long
+answers have not been measured for any model.
+
+## Models
+
+| Model | Kind | Split across machines | Same text on every kind of device |
+| --- | --- | --- | --- |
+| Qwen2.5 0.5B Instruct | dense, 24 layers | yes | yes |
+| Qwen2.5 1.5B Instruct (the default) | dense, 28 layers | yes | yes |
+| Qwen2.5 14B Instruct | dense, 48 layers | yes | yes |
+| Qwen2.5 32B Instruct | dense, 64 layers | not yet (one machine's processor) | not checked yet |
+| Qwen4-35B-A3B | mixture of experts, 40 layers | yes | yes, on the three kinds in the table above |
+
+These are the models this release supports; each is pinned to a version of the original and to the hash of its
+whole-number file.
 
 ## Install
 
@@ -101,12 +141,10 @@ about 2 GB):
 fjotur pool create
 ```
 
-For Qwen4-35B-A3B, a larger mixture-of-experts model, name it instead. It downloads about 30 GB once
-(keep about 31 GiB free) and needs about 20 GiB lent across your devices, for example a Mac lending 11 GiB and a PC
-with a 12 GB NVIDIA card. A fresh install may lend less than that: a Windows PC running it on its processor alone
-lent 15.9 GiB by default and had to be raised to 20 GiB, which you do under This device on the local page. The first
-start measures each device for a few minutes before it answers; if the model doesn't fit, the local page says how
-much more memory it needs.
+For Qwen4-35B-A3B, a larger mixture-of-experts model, name it instead. It downloads about 30 GB once and needs about
+20 GiB lent across your devices, for example a Mac lending 11 GiB and a PC with a 12 GB NVIDIA card; if it doesn't fit,
+the local page says how much more memory it needs, and *This device* is where a machine lends more. The first start
+measures each device for a few minutes before it answers.
 
 ```bash
 fjotur pool create --model Qwen/Qwen4-35B-A3B
@@ -132,10 +170,8 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
        "temperature": 0.8, "seed": 7}'
 ```
 
-A tool made for Ollama, such as Open WebUI, takes the same address without `/v1` and the key in its API key field;
-the models are listed as `<model>:latest`. This has been tried with Open WebUI. n8n's Ollama credentials have an API
-key field too, but n8n hasn't been tried. A tool with nowhere to enter a key can't connect, and pulling models,
-embeddings and answers forced into JSON aren't supported ([docs/web-api.md](docs/web-api.md)).
+A tool made for Ollama that lets you enter a key, such as Open WebUI, takes the same address without `/v1`; what
+it can't do there is in [docs/web-api.md](docs/web-api.md).
 
 | Command | What it does |
 | --- | --- |
@@ -162,24 +198,17 @@ an NVIDIA card and a processor write the same text and can check each other.
 
 ## Status and known limitations
 
-What works today: pooling Macs with Apple silicon and Windows PCs with NVIDIA cards on one home network, or over
-Tailscale; Qwen2.5 Instruct
-0.5B, 1.5B and 14B split across them, and 32B (so far run on one machine's processor); Qwen4-35B-A3B, a mixture-of-
-experts model, run across machines; the OpenAI-compatible
-endpoint, streaming included, an Anthropic-compatible one for coding tools and an Ollama-compatible one; the local
-page; an MCP server; inviting, joining and leaving; a machine stepping aside for its owner. Not yet: other model
-families, machines of people you don't know.
+Not yet: other model families, Linux, and machines of people you don't know.
 
-- **Models:** Qwen2.5 Instruct 0.5B, 1.5B, 14B and 32B. 32B has been compared with the original model and run on one
-  machine's processor, but not yet split across machines or checked to give the same text on every kind of device.
-  Qwen4-35B-A3B is the first mixture-of-experts model: it gives the same text on the three kinds of device in the table,
-  but a 12 GB card can't hold all of it, so the card's column was checked a part at a time; on a Mac it runs on the
-  processor, because the Mac GPU core doesn't compute its kinds of layer. Other mixture-of-experts models are in progress.
+- **Models:** only the [models](#models) in the table, all from one family so far. Qwen4-35B-A3B: a 12 GB card
+  can't hold all of it, so the card's column was checked a part at a time; on a Mac it runs on the processor, because
+  the Mac GPU core doesn't compute its kinds of layer.
 - **Long thinking:** Qwen4-35B-A3B thinks before it answers, and the prompt, the thinking and the answer share 8,192
   positions. Everyday questions fit; one hard counting problem used all of them thinking and gave no answer. The chat
   says when a reply hit that limit; turning Think off there leaves the positions to the answer.
 - **Close to, not the same as, the original model.** The whole-number model differs a little from the floating-point
-  one it was made from, so for the same prompt it does not always choose the same tokens the original would.
+  one it was made from, so for the same prompt it does not always choose the same tokens the original would
+  ([measured](#close-to-the-original-model)).
 - **"Same text on every device" holds between Fjotur's whole-number engines,** not for floating-point engines such
   as MLX or PyTorch, which a pool can also use.
 - **Sampling:** temperature, seed, `top_k`, `top_p`, `presence_penalty` and `frequency_penalty`. A device running an
@@ -189,7 +218,8 @@ families, machines of people you don't know.
 - **Your own machines only.** Pools are for machines you own or trust; lending to and borrowing from strangers is not
   part of this repository. Command jobs, too, take programs only from your own projects and run them only on your own
   machines; they are not a way to run other people's work.
-- **Systems:** tested on macOS with Apple silicon and on Windows with NVIDIA cards.
+- **Systems:** tested on macOS with Apple silicon and on Windows with NVIDIA cards. The installer also runs on
+  Linux, but Fjotur has not been tried on a Linux machine.
 - **NVIDIA drivers:** the installer reads which CUDA the card's driver runs (`nvidia-smi`, top right). 13.2 or newer
   gets PyTorch 2.15.0 built for CUDA 13.2, checked on a real card; 12.6 to 13.1 gets PyTorch 2.14.1 built for CUDA 12.6,
   not yet checked on a real card; older drivers stop the install with a request to update the driver first.
