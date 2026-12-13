@@ -125,6 +125,9 @@ class Tool(Protocol):
 WEATHER_TOOL = ("get_weather", "Gets the weather in a city.", {"type": "object", "properties": {"city": {"type": "string"}},
                                                                 "required": ["city"]})
 QUESTION = "Reply with one word: ready."
+# Claude Code asks with thinking on, so the model may think before its one word or its call: the check leaves it the
+# room to, or a model that thinks a little longer one time runs out mid-thought and answers nothing.
+THINKING_ROOM = 2048
 CALLING = "What is the weather in Taipei? Use the get_weather tool."
 
 
@@ -301,14 +304,14 @@ class ClaudeCode:
         said = []
         if target.context < CLAUDE_CODE_LEAST_WINDOW:
             said.append(f"window: failed, {target.context} positions; Claude Code needs at least {CLAUDE_CODE_LEAST_WINDOW}")
-        status, raw = post("/v1/messages?beta=true", self._asked(target, QUESTION, 64), headers)
+        status, raw = post("/v1/messages?beta=true", self._asked(target, QUESTION, THINKING_ROOM), headers)
         events = _sse(raw) if status == 200 else []
         text = "".join(e["delta"].get("text", "") for e in events if e.get("type") == "content_block_delta")
         stop = next((e["delta"].get("stop_reason") for e in events if e.get("type") == "message_delta"), None)
         broken = _broken(status, raw, events) or (None if stop else "the stream ended without a stop reason")
         said.append(f"question: failed, {broken}" if broken else f"question: {status}, answered {text.strip()!r} ({stop})")
         name, description, schema = WEATHER_TOOL
-        calling = self._asked(target, CALLING, 256)
+        calling = self._asked(target, CALLING, THINKING_ROOM)
         calling["tools"] = [{"name": name, "description": description, "input_schema": schema}, *calling["tools"]]
         status, raw = post("/v1/messages?beta=true", calling, headers)
         events = _sse(raw) if status == 200 else []
