@@ -643,6 +643,8 @@ def layouts_of(config):
     each such layer outright (``per_layer_config``), and is then taken at its word, as the library takes it; the
     models as given out leave them to be worked out."""
     eq, said, found, widths = config.get("attention_k_eq_v", True), config.get("per_layer_config"), [], {}
+    if said is not None:
+        said = {int(layer): own for layer, own in said.items()}  # (the library writes a layer's number as text, with zeros before it: "05")
     for layer, kind in enumerate(config["layer_types"]):
         if kind not in ("sliding_attention", "full_attention"):
             raise ValueError(f"the model's configuration names a kind of layer not computed here: {kind!r}")
@@ -651,7 +653,7 @@ def layouts_of(config):
             head = config.get("global_head_dim", 512) if everything else config["head_dim"]
             fewer = config.get("num_global_key_value_heads") if everything and eq else None
         else:
-            own = said.get(str(layer), said.get(layer)) or {}
+            own = said.get(layer) or {}
             other = sorted(set(own) - {"head_dim", "num_key_value_heads"})
             if other:
                 raise ValueError(f"the model's configuration gives layer {layer} a {other[0]} of its own (per_layer_config): not computed here")

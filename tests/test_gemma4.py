@@ -195,3 +195,76 @@ def test_a_layer_whose_own_number_is_not_above_zero_is_refused(tmp_path, own):
     a_gemma4(tmp_path, kinds=["sliding_attention", "full_attention"], change={"model.layers.1.layer_scalar": [own]})
     with pytest.raises(ValueError, match="layer 1 multiplies the stream by"):
         integer_model.Model(tmp_path)
+
+
+def given_out(saved, directory, kind=None, beside=None):
+    """The model saved in ``saved`` as its makers give such a model out, in ``directory``: the part that reads text
+    under a top configuration of the larger model, which leaves each layer's numbers of attention to be worked out
+    (no ``per_layer_config``); the text's tensors under ``model.language_model.``, the tied table of scores not
+    kept twice, and beside them the tensors of what reads pictures (and ``beside``: others, by name). ``kind``:
+    the kind of number the tensors are kept in, where it is not to be the saved one."""
+    from safetensors.torch import load_file, save_file
+
+    directory.mkdir()
+    text = {key: value for key, value in json.loads((saved / "config.json").read_text(encoding="utf-8")).items() if key != "per_layer_config"}
+    assert "global_head_dim" not in text and "num_global_key_value_heads" not in text  # (the library saves what it worked out of these two, not them)
+    text |= {"global_head_dim": 16, "num_global_key_value_heads": 1}  # as ``a_gemma4`` made it, and as the models given out say it
+    (directory / "config.json").write_text(json.dumps({"model_type": "gemma4", "eos_token_id": [1, 106], "tie_word_embeddings": True,
+                                                       "text_config": {**text, "model_type": "gemma4_text"}}), encoding="utf-8")
+    held = {"model.language_model." + key.removeprefix("model."): value for key, value in load_file(saved / "model.safetensors").items() if key != "lm_head.weight"}
+    held |= {"model.vision_tower.encoder.layers.0.self_attn.q_proj.linear.weight": torch.ones(3, 3), "model.vision_tower.std_bias": torch.ones(3),
+             "model.embed_vision.embedding_projection.weight": torch.ones(3, 3), **(beside or {})}
+    save_file({key: value if kind is None else value.to(kind) for key, value in held.items()}, directory / "model.safetensors")
+    return directory
+
+
+@pytest.mark.parametrize("experts", [False, True], ids=["dense", "dense beside experts"])
+def test_a_gemma4_as_it_is_given_out_is_read_as_the_one_the_library_saved(tmp_path, experts):
+    """The library saves a model otherwise than its makers give it out: each layer's own numbers of attention
+    written into the configuration, and the text model alone. Both are the same model here, to the last bit, and
+    the files of what reads pictures are passed over and counted."""
+    a_gemma4(tmp_path / "saved", experts)
+    saved, given = integer_model.Model(tmp_path / "saved"), integer_model.Model(given_out(tmp_path / "saved", tmp_path / "given"))
+    assert "per_layer_config" in saved.config and "per_layer_config" not in given.config
+    assert given.source.layouts == saved.source.layouts and given.source.scales == saved.source.scales
+    assert given.left_out == {"vision_tower.": 2, "embed_vision.": 1} and saved.left_out == {"vision_tower.": 0, "embed_vision.": 0}
+    assert given.head_name == "embed_tokens.weight" and "lm_head.weight" not in given.shapes
+    tokens = torch.randint(3, VOCAB, (19,), generator=torch.Generator().manual_seed(4)).tolist()
+    with torch.no_grad():
+        assert torch.equal(given.forward(tokens, PLAIN, at=list(range(19))), saved.forward(tokens, PLAIN, at=list(range(19))))
+    # a tensor of a part that is neither the text's nor one passed over knowingly is refused, by name
+    with pytest.raises(ValueError, match="1 tensor.s. that are not read here, the first 'audio_tower.proj.weight'"):
+        integer_model.Model(given_out(tmp_path / "saved", tmp_path / "heard", beside={"model.audio_tower.proj.weight": torch.ones(2, 2)}))
+
+
+def test_the_constant_a_tokens_row_is_multiplied_by_is_as_the_weights_are_kept(tmp_path):
+    """The library holds the root of the width in the kind of number the weights are kept in: in bfloat16, as the
+    models are given out, the root of 32 is 5.65625 and of 5,376 is 73.5 (not 5.6568... and 73.32...). A model read
+    with the nearer number would be another model, by that much in everything a layer adds."""
+    a_gemma4(tmp_path / "saved")
+    model = integer_model.Model(given_out(tmp_path / "saved", tmp_path / "given", kind=torch.bfloat16))
+    assert model.source.scales[0] == 5.65625 != float(torch.tensor(WIDTH ** 0.5, dtype=torch.float32))
+    assert float(torch.tensor(5376 ** 0.5, dtype=torch.float32).to(integer_model.STORED["BF16"])) == 73.5
+    with torch.no_grad():
+        assert bool(torch.isfinite(model.forward([5, 9, 40, 77, 12], PLAIN, at=[4])).all())
+
+
+def test_sixty_layers_whose_numbers_make_the_stream_a_thousand_million_times_smaller(tmp_path, in_64_bits):
+    """The larger model given out has 60 layers, and their own numbers multiply to about 1.3e-9: kept without
+    them, the stream grows by as much, and the small number under each root shrinks by the square. As deep and as
+    small as that, the scores are still the library's, to what 60 layers leave of 64 bits: at the first position,
+    which looks only at itself, nearly all of them; at the later ones, whose every layer weighs positions by sums
+    that are not divided by anything (a rounding in one is a rounding in every weight after it), fewer."""
+    kinds = (["sliding_attention"] * 5 + ["full_attention"]) * 10
+    numbers = (torch.rand(60, generator=torch.Generator().manual_seed(8)) * 0.3 + 0.56).tolist()
+    theirs = a_gemma4(tmp_path, kinds=kinds, change={f"model.layers.{layer}.layer_scalar": [own] for layer, own in enumerate(numbers)})
+    model = integer_model.Model(tmp_path)
+    assert "05" in model.config["per_layer_config"]  # (the library writes a layer's number with zeros before it once there are ten layers)
+    assert [at.head for at in model.source.layouts] == [8, 8, 8, 8, 8, 16] * 10
+    assert 1e-10 < model.source.scales[-1] / model.source.scales[0] < 1e-8
+    tokens = torch.randint(3, VOCAB, (23,), generator=torch.Generator().manual_seed(3)).tolist()
+    want = scores_of(in_64_bits(theirs, model.source.layouts), tokens)
+    with torch.no_grad():
+        got = model.forward(tokens, PLAIN, at=list(range(len(tokens))))
+    assert float((got[0] - want[0]).abs().max()) < 1e-9
+    assert float((got - want).abs().max()) < 1e-4 and torch.equal(got.argmax(-1), want.argmax(-1))
