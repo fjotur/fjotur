@@ -29,8 +29,9 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
 6. **主人自己對過再簽、再發**:在主人的 Mac 上跑 `python3 install/sign_release.py v<版號> --key <簽章金鑰的檔>`。它下載草稿的
    檔案，從 tag 那個 commit 的乾淨匯出自己再建一次(wheel、原始碼包、兩份安裝腳本在哪裡建都一模一樣;hatchling 釘了版本),
    有一個位元組不同就停下來、不簽。都一樣才寫出清單 `manifest.json`(每個檔的大小與 sha256、版號、發布與到期時間),
-   請主人輸入金鑰的密碼簽名，用安裝程式那份程式驗過簽章，才把清單與簽章掛上去、把草稿發出去。要 git、uv、登入過的 gh
-   與 ssh-keygen。清單的簽章 90 天後到期;到期前再跑一次同樣的指令(同一版、重簽)就延長。
+   請主人輸入金鑰的密碼簽名，用安裝程式那份程式驗過簽章，才把清單與簽章掛上去、把草稿發出去。要 git、登入過的 gh、ssh-keygen,
+   以及 install.sh 釘的那一版 uv 排在 PATH 最前面(版本不對，重建時就不寫套件清單)。tag 只在公開的 repo 上:公開 repo 還不是這個
+   資料夾的 origin 時，加 `--repository <公開 repo 的 clone>`,不然 gh 會到私有的 repo 找草稿，也找不到 tag。清單的簽章 90 天後到期;到期前再跑一次同樣的指令(同一版、重簽)就延長。
    **簽章金鑰**(`release_manifest.TRUSTED`,2026-12-13 起):兩把有密碼保護的 ed25519 軟體金鑰，簽發布用的 `fjotur-release`
    在主人的 Mac 上，備用的 `fjotur-release-spare` 私鑰不放在同一台機器。之後換成硬體金鑰(FIDO2,ssh-keygen 要 Homebrew 的
    `openssh`,Mac 內建的不支援):新的公鑰加進 `TRUSTED`,由現在的金鑰簽那一版，裝過那一版的機器才認得新金鑰;舊的公鑰
@@ -40,8 +41,9 @@ brunna 的使用方用 `brunna service add` 安裝時,會採用發布滿三天�
 
 ## 只有主人能做的發布設定(GitHub,第一次公開之前)
 
-release 的工作在 GitHub 上要等主人按核准才跑(`environment: release`),Actions 用 commit 雜湊釘住。下面三件是 repo 的設定，從程式碼
-設不了，要主人自己在 GitHub 上做:
+release 的工作在 GitHub 上要等主人按核准才跑(`environment: release`),Actions 用 commit 雜湊釘住。下面三件是 repo 的設定，不在程式碼裡，
+要在 GitHub 上設(網頁，或用有 repo admin 權限的 gh API;v1.5.0 時是後者)。核准擋得住誤推的 tag,擋不住拿著主人 gh 登入的人
+(他一樣能用 API 核准);只有主人能做的是簽章(上面 6)。三件設定:
 
 1. **release 環境要人核准**:repo 的 Settings → Environments → New environment,名字填 `release`。勾 Required reviewers,把自己加進去;
    Deployment branches and tags 選 Selected,加一條 tag 規則 `v*`。之後推 tag 時，工作會停在「等核准」,主人在 Actions 頁按 Approve
