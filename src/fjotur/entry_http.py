@@ -407,8 +407,10 @@ class EntryServer:
             if not isinstance(request, dict) or not isinstance(request.get("model"), str) or not isinstance(request.get("messages"), list):
                 raise _Bad(400, "each request names a model and carries a list of messages")
             thinking = (request.get("chat_template_kwargs") or {}).get("enable_thinking")
+            # as a completion writes them: with tool_choice none the model is not told of them
+            tools = None if request.get("tool_choice") == "none" else request.get("tools")
             try:
-                tokens, context = self._entry.count(request["model"], request["messages"], thinking)
+                tokens, context = self._entry.count(request["model"], request["messages"], thinking, tools)
             except Refused as why:
                 counted.append({"error": str(why)})
                 continue

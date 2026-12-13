@@ -619,7 +619,10 @@ class Entry:
             raise Refused(f"no model called {model!r} is served here")
         target = self._models[model]
         asked = {"thinking": thinking} if getattr(target.codec, "thinking", None) == "optional" and thinking is not None else {}
-        if tools:
+        if tools is not None:
+            _check_tools(tools)
+            if getattr(target.codec, "calls", None) is None:
+                raise Refused(f"{model!r}: how it calls tools is not read here yet; send the request without tools")
             asked["tools"] = list(tools)
         return len(target.codec.encode(prompt, **asked)), target.context
 

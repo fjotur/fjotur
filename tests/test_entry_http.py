@@ -567,6 +567,25 @@ def test_prompts_are_counted_as_the_model_reads_them_without_computing_anything(
         assert call(server, {"requests": []}, path="/v1/fjotur/count", key=b"wrong")[0] == 401
 
 
+def test_a_prompt_with_tools_is_counted_with_them_as_its_completion_would_be_read():
+    class Longer(Scripted):  # each tool written into the prompt takes ten positions
+        def encode(self, prompt, tools=None):
+            return super().encode(prompt, tools) + [0] * (10 * len(tools or ()))
+
+    with serving(codec=Longer("ok"), context=4096) as (server, entry, _):
+        talk = [{"role": "user", "content": "hello"}]
+        alone = {"model": "m", "messages": talk}
+        status, _, raw = call(server, {"requests": [alone, {**alone, "tools": WEATHER},
+                                                    {**alone, "tools": WEATHER, "tool_choice": "none"},
+                                                    {**alone, "tools": [{"type": "function"}]}]}, path="/v1/fjotur/count")
+        counts = json.loads(raw)["counts"]
+        assert status == 200 and counts[1]["prompt_tokens"] == counts[0]["prompt_tokens"] + 10
+        assert counts[2] == counts[0]  # not told of them, as a completion with tool_choice none is not
+        assert "tools is a list of functions" in counts[3]["error"] and entry.records == []
+        status, _, raw = call(server, {**alone, "tools": WEATHER, "max_tokens": 2, "stream": False})
+        assert json.loads(raw)["usage"]["prompt_tokens"] == counts[1]["prompt_tokens"]  # what the completion read
+
+
 def test_the_batch_apis_paths_are_handed_on_after_the_key_is_checked_and_are_not_here_without_a_keeper():
     handed = []
 
