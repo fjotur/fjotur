@@ -10,7 +10,7 @@ Fjotur connects the devices you already have, a Mac and a PC with an NVIDIA card
 - Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps, code editors and your own programs can connect to it directly.
 - Steps aside when you need it: When you have a game or video in full screen, that machine steps aside for you, and once you leave full screen, it picks up again.
 
-You need: You need two or more computers, which can be Macs with Apple silicon or Windows PCs with an NVIDIA card, on one network, with nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.
+You need: You need two or more computers, which can be Macs with Apple silicon or Windows PCs with an NVIDIA card (Linux support is coming), on one network, with nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.
 
 Personal: free. Pooling your own machines stays free: the pool, the local page, the OpenAI-compatible endpoint and the MCP server will not be taken out of the free edition and sold back to you. The engine and the personal pool stay Apache 2.0, with no account to sign up for.
 

@@ -25,7 +25,7 @@
   header nav { display: flex; align-items: center; gap: 24px; font-size: 14px; }
   header nav a { color: var(--muted); text-decoration: none; }
   header nav a:hover { color: var(--text); }
-  .brand { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
+  .brand { font-weight: 600; font-size: 24px; letter-spacing: -0.01em; }
   select { font: inherit; font-size: 14px; color: var(--muted); background: transparent; border: 0; cursor: pointer; }
   h1 { font-size: 40px; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; margin: 96px 0 24px; }
   h2 { font-size: 18px; font-weight: 600; margin: 0 0 16px; }
@@ -54,8 +54,8 @@
   a { color: inherit; }
   footer { display: flex; gap: 24px; font-size: 14px; color: var(--muted); padding-top: 48px; padding-bottom: 64px; border-top: 1px solid var(--line); }
   footer a { color: var(--muted); }
-  .brand { display: inline-flex; align-items: center; gap: 8px; }
-  .mark { width: 22px; height: 22px; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; }
+  .mark { width: 32px; height: 32px; }
   /* The mark: one block, split along the cut, then stitched across it; it holds still when motion is reduced. */
   .hero-mark { display: block; width: 56px; height: 56px; margin: 96px 0 -64px; }
   .hero-mark .top { animation: top 4s cubic-bezier(.4,0,.2,1) infinite; }
@@ -79,22 +79,27 @@
   .js .scene { opacity: .2; transition: opacity .5s; }
   .js .scene.on { opacity: 1; }
   .stage { position: sticky; top: calc(50vh - 180px); height: 360px; align-self: start; display: grid; align-content: center; gap: 32px; }
-  .bar { display: grid; grid-template-columns: repeat(40, 1fr); gap: 3px; height: 72px; }
-  .bar i { border-radius: 3px; background: var(--line); transition: background .45s, opacity .45s; transition-delay: calc(var(--i) * 14ms); }
-  .bar i[data-o="a"] { background: var(--text); }
-  .bar i[data-o="b"] { background: var(--seg-b); }
-  .bar i[data-o="c"] { background: var(--accent); }
-  .bar i[data-o="p"] { background: var(--seg-b); opacity: .35; }
-  .rows { display: flex; gap: 24px; font-size: 14px; }
-  .m { display: flex; align-items: center; gap: 8px; transition: opacity .45s; }
-  .m .dot { width: 10px; height: 10px; border-radius: 3px; }
-  .m[data-m="a"] .dot { background: var(--text); }
-  .m[data-m="b"] .dot { background: var(--seg-b); }
-  .m[data-m="c"] .dot { background: var(--accent); }
-  .m.off { opacity: .3; text-decoration: line-through; }
-  .m.idle { opacity: .45; }
-  .m .full { width: 18px; height: 18px; color: var(--accent); opacity: 0; transition: opacity .3s; }
-  .m.yield .full { opacity: 1; }
+  /* Drawn like the overview of the page each machine opens: one row per machine, its own strip of the model's layers. */
+  .rows { display: grid; gap: 20px; font-size: 14px; }
+  .m, .scale { display: grid; grid-template-columns: 16px 112px minmax(0, 1fr) 96px; gap: 12px; align-items: center; transition: opacity .45s; }
+  .scale { color: var(--muted); font-size: 12px; }
+  .scale div { grid-column: 3; display: flex; justify-content: space-between; }
+  .m .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--seg-b); justify-self: center; transition: background .45s; }
+  .m[data-state="run"] .dot { background: var(--accent); }
+  .m[data-state="off"] .dot, .m[data-state="idle"] .dot { background: var(--line); }
+  .m .nm { font-weight: 500; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .cells { display: grid; grid-template-columns: repeat(40, minmax(0, 1fr)); gap: 2px; }
+  .cells i { height: 16px; border-radius: 2px; background: var(--line); transition: background .45s; transition-delay: calc(var(--i) * 14ms); }
+  .cells i.on { background: var(--seg-b); }
+  .m[data-state="run"] .cells i.on { background: var(--accent); }
+  .m .st { color: var(--muted); text-align: right; white-space: nowrap; }
+  .m .st i { font-style: normal; display: none; }
+  .m[data-state="run"] .st [data-s="run"], .m[data-state="loaded"] .st [data-s="loaded"], .m[data-state="idle"] .st [data-s="idle"],
+  .m[data-state="off"] .st [data-s="off"], .m[data-state="yield"] .st [data-s="yield"] { display: inline; }
+  .m[data-state="run"] .st { color: var(--accent); }
+  .m[data-state="off"] .nm { color: var(--muted); }
+  .m .full { width: 16px; height: 16px; color: var(--accent); opacity: 0; transition: opacity .3s; }
+  .m[data-state="yield"] .full { opacity: 1; }
   .answer { display: grid; gap: 12px; font-size: 15px; min-height: 104px; align-content: start; }
   .answer div { display: grid; grid-template-columns: 64px 1fr; gap: 12px; transition: opacity .45s; }
   .answer span { color: var(--muted); font-size: 13px; padding-top: 2px; }
@@ -112,7 +117,7 @@
   .plans { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
   .plans h3 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
   .plans p { color: var(--muted); }
-  .plans .pays { color: var(--ink); margin-bottom: 8px; }
+  .plans .pays { color: var(--text); margin-bottom: 8px; }
   .plans .feats { margin: 0 0 16px; padding-left: 20px; color: var(--muted); }
   .plans .feats li { margin: 4px 0; }
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
@@ -122,7 +127,9 @@
     header nav a.opt { display: none; }
     .story { grid-template-columns: 1fr; gap: 0; }
     .stage { order: -1; top: 72px; height: auto; padding: 16px 0 24px; background: var(--bg); z-index: 2; gap: 16px; }
-    .bar { height: 48px; gap: 2px; }
+    .m, .scale { grid-template-columns: 12px 88px minmax(0, 1fr) 72px; gap: 8px; font-size: 13px; }
+    .rows { gap: 14px; }
+    .cells i { height: 12px; }
     .answer { min-height: 96px; font-size: 14px; }
     .scene { min-height: 70vh; justify-content: flex-end; padding-bottom: 12vh; }
     .scene h2 { font-size: 24px; }
@@ -140,7 +147,7 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .bar i, .m, .answer div, .apps, .js .scene { transition: none; }
+    .cells i, .m .dot, .m, .answer div, .apps, .js .scene { transition: none; }
     .stage[data-scene="3"] .answer .twin { animation: none; }
     .caret::after { animation: none; }
   }
@@ -179,11 +186,11 @@
       <div class="scene" data-scene="5"><h2 data-t="f4t"></h2><p data-t="f4"></p></div>
     </div>
     <div class="stage" id="stage" data-scene="1" aria-hidden="true">
-      <div class="bar" id="bar"></div>
       <div class="rows">
-        <div class="m" data-m="a"><span class="dot"></span>Mac mini</div>
-        <div class="m" data-m="b"><span class="dot"></span>PC · NVIDIA<svg class="full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></div>
-        <div class="m" data-m="c"><span class="dot"></span>MacBook</div>
+        <div class="scale"><div><span data-t="layerFirst"></span><span data-t="layerLast"></span></div></div>
+        <div class="m" data-m="a"><span class="dot"></span><span class="nm">Mac mini</span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun"></i><i data-s="loaded" data-t="stLoaded"></i><i data-s="idle" data-t="stIdle"></i><i data-s="off" data-t="stOff"></i><i data-s="yield" data-t="stYield"></i></span></div>
+        <div class="m" data-m="b"><span class="dot"></span><span class="nm">PC · NVIDIA<svg class="full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun"></i><i data-s="loaded" data-t="stLoaded"></i><i data-s="idle" data-t="stIdle"></i><i data-s="off" data-t="stOff"></i><i data-s="yield" data-t="stYield"></i></span></div>
+        <div class="m" data-m="c"><span class="dot"></span><span class="nm">MacBook</span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun"></i><i data-s="loaded" data-t="stLoaded"></i><i data-s="idle" data-t="stIdle"></i><i data-s="off" data-t="stOff"></i><i data-s="yield" data-t="stYield"></i></span></div>
       </div>
       <div class="answer">
         <div><span>Mac</span><p id="ans"></p></div>
@@ -304,20 +311,23 @@ document.getElementById("copy").addEventListener("click", async (e) => {
 });
 render();
 
-// The story beside the steps: 40 layers, 1–19 on the Mac mini and 20–40 on the PC; when the PC leaves, the MacBook
-// takes its part, and when its owner goes full screen, its part waits. Only what the steps' own text says happens here.
+// The story beside the steps, drawn as each machine's own page draws the pool: 40 layers, 1–19 on the Mac mini and
+// 20–40 on the PC; when the PC leaves, the MacBook takes its part, and when its owner goes full screen, it stops lending
+// for now and its part waits. Only what the steps' own text says happens here.
+const A = [0, 19], B = [19, 40];
 const SCENES = {
-  0: { own: () => "", rows: { a: "idle", b: "idle", c: "idle" }, goal: 0 },
-  1: { own: (i) => (i < 19 ? "a" : "b"), rows: { c: "idle" }, goal: 0.45 },
-  2: { own: (i) => (i < 19 ? "a" : "c"), rows: { b: "off" }, goal: 1 },
-  3: { own: (i) => (i < 19 ? "a" : "b"), rows: { c: "idle" }, goal: 1 },
-  4: { own: (i) => (i < 19 ? "a" : "p"), rows: { b: "yield", c: "idle" }, goal: 1 },
-  5: { own: (i) => (i < 19 ? "a" : "b"), rows: { c: "idle" }, goal: 1 },
+  0: { a: ["loaded", A], b: ["loaded", B], c: ["idle"], goal: 0 },
+  1: { a: ["run", A], b: ["run", B], c: ["idle"], goal: 0.45 },
+  2: { a: ["run", A], b: ["off"], c: ["run", B], goal: 1 },
+  3: { a: ["run", A], b: ["run", B], c: ["idle"], goal: 1 },
+  4: { a: ["loaded", A], b: ["yield", B], c: ["idle"], goal: 1 },
+  5: { a: ["run", A], b: ["run", B], c: ["idle"], goal: 1 },
 };
 const stage = document.getElementById("stage");
-const bar = document.getElementById("bar");
 const still = matchMedia("(prefers-reduced-motion: reduce)");
-for (let i = 0; i < 40; i++) { const s = document.createElement("i"); s.style.setProperty("--i", i); bar.append(s); }
+for (const cells of stage.querySelectorAll(".cells")) {
+  for (let i = 0; i < 40; i++) { const c = document.createElement("i"); c.style.setProperty("--i", i); cells.append(c); }
+}
 let scene = 0, shown = 0, target = 0, timer;
 
 function paintAnswer() {
@@ -337,8 +347,11 @@ function setScene(n) {
   scene = n;
   const s = SCENES[n];
   stage.dataset.scene = n;
-  bar.querySelectorAll("i").forEach((seg, i) => { seg.dataset.o = s.own(i); });
-  for (const m of stage.querySelectorAll(".m")) m.className = `m ${s.rows[m.dataset.m] || ""}`.trim();
+  for (const m of stage.querySelectorAll(".m")) {
+    const [state, part] = s[m.dataset.m];
+    m.dataset.state = state;
+    m.querySelectorAll(".cells i").forEach((c, i) => c.classList.toggle("on", !!part && i >= part[0] && i < part[1]));
+  }
   target = Math.round(Array.from(PAGE.answer).length * s.goal);
   if (still.matches || target < shown) shown = target;
   type();
