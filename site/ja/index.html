@@ -22,7 +22,7 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur は手元のデバイス、たとえば Mac と NVIDIA の GPU を積んだ PC をつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。", "url": "https://fjotur.com/ja/", "inLanguage": "ja", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.5.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur は手元のデバイス、たとえば Mac と NVIDIA の GPU を積んだ PC をつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。", "url": "https://fjotur.com/ja/", "inLanguage": "ja", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.6.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
 <link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
@@ -238,9 +238,9 @@
     <h2 data-t="stepsTitle">約 15 分</h2>
     <ol class="steps">
       <li data-t="step1">まず、すべてのマシンを同じネットワーク(同じ Wi-Fi か有線)につなぎます。</li>
-      <li data-t="step2">次に、それぞれのマシンで上の一行を貼り付けます。</li>
-      <li data-t="step3">続いて、いちばんよく電源が入っているマシンで fjotur pool create を実行し、プールを作ります。</li>
-      <li data-t="step4">最後に Fjotur のページを開いて「デバイスを追加」を押し、次のマシンで fjotur join を実行して、表示された招待コードを貼り付けます。</li>
+      <li data-t="step2">次に、いちばんよく電源が入っているマシンで上の一行を貼り付けます。終わると Fjotur のページが自動で開くので、モデルを選んで「作成」を押すとプールができます。</li>
+      <li data-t="step3">続いて、そのページで「デバイスを追加」を押して招待コードを作ります。</li>
+      <li data-t="step4">最後に、ほかのマシンでも同じ一行を貼り付けてから fjotur join を実行し、招待コードを貼り付けます。</li>
     </ol>
   </section>
 
@@ -273,8 +273,8 @@ const RELEASE = {
   links: { source: "https://github.com/fjotur/fjotur", contact: "" },
   // Filled in at each release from the owner-signed manifest: the version and the SHA-256 of its two install scripts.
   // The site and GitHub are two channels, so a script swapped on one shows up against the other. Empty: the block stays hidden.
-  version: "v1.5.0",
-  sha256: { mac: "c78e476469e6443d6363de883a781565932c2994d66f4da3758d525adbeaaaad", win: "8f22d9a474a04fc1e30e42e8739c72d8c72c940dc6f70ef33985c1ceda294c26" },
+  version: "v1.6.0",
+  sha256: { mac: "9aaa011ecc7941069b0ee7a4e58f00fb9f56cb567d7154ed979a3359bb8f3348", win: "a00af6f6a23ff7ae323640eb4c4c7cbfef25b18bc8bfab04459c22e3a3dd5136" },
 };
 
 const CMD = {

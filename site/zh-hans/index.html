@@ -22,7 +22,7 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur 把你手上的设备连在一起,比如 Mac 和装了 NVIDIA 显卡的 PC,跑任何一台单独都放不下的模型;一大批工作也能分给几台一起做。不管在哪一台算,写出来的字都一样;中途关掉一台,只要别的设备放得下,回答会接着写,字也跟没事时一样。它开源、免费,数据始终留在你自己的机器上。", "url": "https://fjotur.com/zh-hans/", "inLanguage": "zh-Hans", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.5.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur 把你手上的设备连在一起,比如 Mac 和装了 NVIDIA 显卡的 PC,跑任何一台单独都放不下的模型;一大批工作也能分给几台一起做。不管在哪一台算,写出来的字都一样;中途关掉一台,只要别的设备放得下,回答会接着写,字也跟没事时一样。它开源、免费,数据始终留在你自己的机器上。", "url": "https://fjotur.com/zh-hans/", "inLanguage": "zh-Hans", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.6.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
 <link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
@@ -238,9 +238,9 @@
     <h2 data-t="stepsTitle">大约 15 分钟</h2>
     <ol class="steps">
       <li data-t="step1">先让每一台电脑接在同一个网络上,同一个 Wi-Fi 或网线都可以。</li>
-      <li data-t="step2">接着在每一台都粘贴上面那行命令。</li>
-      <li data-t="step3">然后在最常开着的那一台输入 fjotur pool create,建立运算池。</li>
-      <li data-t="step4">最后打开 Fjotur 的网页,点“添加设备”,再到另一台输入 fjotur join,粘贴生成的邀请码。</li>
+      <li data-t="step2">接着在最常开着的那一台粘贴上面那行命令。装好后 Fjotur 的网页会自己打开,选一个模型,点“创建”,运算池就建好了。</li>
+      <li data-t="step3">然后在网页上点“添加设备”,生成邀请码。</li>
+      <li data-t="step4">最后在其他每一台也粘贴那行命令,装好后输入 fjotur join,粘贴刚才的邀请码。</li>
     </ol>
   </section>
 
@@ -273,8 +273,8 @@ const RELEASE = {
   links: { source: "https://github.com/fjotur/fjotur", contact: "" },
   // Filled in at each release from the owner-signed manifest: the version and the SHA-256 of its two install scripts.
   // The site and GitHub are two channels, so a script swapped on one shows up against the other. Empty: the block stays hidden.
-  version: "v1.5.0",
-  sha256: { mac: "c78e476469e6443d6363de883a781565932c2994d66f4da3758d525adbeaaaad", win: "8f22d9a474a04fc1e30e42e8739c72d8c72c940dc6f70ef33985c1ceda294c26" },
+  version: "v1.6.0",
+  sha256: { mac: "9aaa011ecc7941069b0ee7a4e58f00fb9f56cb567d7154ed979a3359bb8f3348", win: "a00af6f6a23ff7ae323640eb4c4c7cbfef25b18bc8bfab04459c22e3a3dd5136" },
 };
 
 const CMD = {

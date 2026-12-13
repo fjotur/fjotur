@@ -22,7 +22,7 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur connects the devices you already have, a Mac and a PC with an NVIDIA card for example, to run a model too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.", "url": "https://fjotur.com/", "inLanguage": "en", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.5.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur connects the devices you already have, a Mac and a PC with an NVIDIA card for example, to run a model too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.", "url": "https://fjotur.com/", "inLanguage": "en", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.6.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
 <link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
@@ -238,9 +238,9 @@
     <h2 data-t="stepsTitle">About 15 minutes</h2>
     <ol class="steps">
       <li data-t="step1">First, put every machine on the same network: the same Wi-Fi or cable.</li>
-      <li data-t="step2">Next, paste the line above on each machine.</li>
-      <li data-t="step3">Then, on the machine that is usually on, run fjotur pool create to start the pool.</li>
-      <li data-t="step4">Finally, open Fjotur's page, click Add device, then on the next machine run fjotur join and paste the invite it gives you.</li>
+      <li data-t="step2">Next, paste the line above on the machine that is usually on. When it finishes, Fjotur's page opens by itself: pick a model and click Create to start the pool.</li>
+      <li data-t="step3">Then click Add device on that page to get an invite code.</li>
+      <li data-t="step4">Finally, paste the same line on each other machine, then run fjotur join and paste the invite code.</li>
     </ol>
   </section>
 
@@ -273,8 +273,8 @@ const RELEASE = {
   links: { source: "https://github.com/fjotur/fjotur", contact: "" },
   // Filled in at each release from the owner-signed manifest: the version and the SHA-256 of its two install scripts.
   // The site and GitHub are two channels, so a script swapped on one shows up against the other. Empty: the block stays hidden.
-  version: "v1.5.0",
-  sha256: { mac: "c78e476469e6443d6363de883a781565932c2994d66f4da3758d525adbeaaaad", win: "8f22d9a474a04fc1e30e42e8739c72d8c72c940dc6f70ef33985c1ceda294c26" },
+  version: "v1.6.0",
+  sha256: { mac: "9aaa011ecc7941069b0ee7a4e58f00fb9f56cb567d7154ed979a3359bb8f3348", win: "a00af6f6a23ff7ae323640eb4c4c7cbfef25b18bc8bfab04459c22e3a3dd5136" },
 };
 
 const CMD = {
