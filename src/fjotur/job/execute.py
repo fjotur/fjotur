@@ -35,11 +35,15 @@ class EnvironmentFailed(Exception):
     pass
 
 
+def files_of(path: pathlib.Path) -> list[tuple[str, str]]:
+    """A folder's files, by relative path in order, with each one's sha256: what its hash is made of."""
+    return [(p.relative_to(path).as_posix(), sha256_of(p)) for p in sorted(path.rglob("*")) if p.is_file()]
+
+
 def sha256_of(path: pathlib.Path) -> str:
-    """A file's, or a folder's: the hash of every file's relative path and hash, in order."""
+    """A file's, or a folder's: the sha256 of one line per file, ``<relative path>\\0<its sha256>\\n``, in path order."""
     if path.is_dir():
-        lines = [f"{p.relative_to(path).as_posix()}\0{sha256_of(p)}\n" for p in sorted(path.rglob("*")) if p.is_file()]
-        return hashlib.sha256("".join(lines).encode()).hexdigest()
+        return hashlib.sha256("".join(f"{name}\0{digest}\n" for name, digest in files_of(path)).encode()).hexdigest()
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):

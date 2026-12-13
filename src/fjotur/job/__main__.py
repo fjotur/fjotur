@@ -56,9 +56,10 @@ def handed_in(text: str):
 
 def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jobs handed in to fjotur.")
-    parser.add_argument("what", choices=["submit", "status", "result", "cancel", "format", "work", "unit"])
+    parser.add_argument("what", choices=["submit", "status", "result", "cancel", "format", "hash", "work", "unit"])
     parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch; result, cancel: a key")
     parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else " + DEFAULT_FOLDER + ")")
+    parser.add_argument("--files", action="store_true", help="hash: a folder's files too, each with its sha256")
     parser.add_argument("--output", default=None, help="result: send back this output's bytes instead of the record")
     parser.add_argument("--machine", help="work: what the record calls this machine")
     parser.add_argument("--threads", type=int, help="work: threads lent to command jobs")
@@ -81,6 +82,16 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
         return work(folder, args, environ)
     if args.what == "unit":
         return unit(args, environ)
+    if args.what == "hash":  # what to give as an input's sha256: a file's, or a folder's (with --files, each file's too)
+        from .spec import hash_of
+
+        try:
+            answer = hash_of(args.which or "", files=args.files)
+        except Refused as e:
+            print(json.dumps({"refused": e.reason, "detail": e.detail}, ensure_ascii=False), file=out)
+            return 2
+        print(json.dumps(answer, ensure_ascii=False, indent=1), file=out)
+        return 0
     if args.what == "format":  # how a job is written: no caller or folder needed to read it
         from .spec import format_text
 

@@ -40,6 +40,9 @@ TOOLS = [
     {"name": "job_result", "action": "result",
      "description": "A job's record; with output, that output's bytes (base64; a folder as a tar), for outputs marked return.",
      "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}, "output": {"type": "string"}}, "required": ["key"]}},
+    {"name": "hash_path", "action": "hash",
+     "description": "The sha256 to give for an input by path: a file's, or a folder's (with files, each file's too). Read on this machine.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "files": {"type": "boolean"}}, "required": ["path"]}},
     {"name": "job_format", "action": "format",
      "description": "How a command job is written: its fields, states and the record job_result gives (the job contract).",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -69,6 +72,10 @@ def call(desk: Desk, caller: str | None, name: str, arguments: dict):
         return desk.result(caller, str(arguments["key"]))
     if name == "cancel_job":
         return desk.cancel(caller, str(arguments["key"]))
+    if name == "hash_path":
+        from .spec import hash_of
+
+        return hash_of(str(arguments.get("path", "")), files=bool(arguments.get("files")))
     if name == "job_format":
         from .spec import format_text
 

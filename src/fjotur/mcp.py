@@ -226,6 +226,11 @@ TOOLS = [
     {"name": "job_format", "description": "Returns how a command job is written: every field (inputs, outputs, environment, "
      "resources, requires), the states a job goes through and the record job_result gives (the job contract, in Traditional "
      "Chinese). Read only.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "hash_path", "description": "Returns the sha256 to give for a command job's input by path: a file's, or a "
+     "folder's (the sha256 of one line per file, '<relative path>\\0<its sha256>\\n', in path order), its bytes, and with files "
+     "each file's relative path and sha256. Reads the path on the machine this server runs on, where the job would read it. Read only.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "absolute"},
+                                                       "files": {"type": "boolean"}}, "required": ["path"]}},
     {"name": "submit_job", "description": "The former name of start_job with command: hands in one command job, or a list of them.",
      "inputSchema": {"type": "object", "properties": {"job": {"description": "the job as JSON: an object, or a list of objects"}}, "required": ["job"]}},
 ]
@@ -352,6 +357,11 @@ class Tools:
             if state is None or found.get("state") == state:
                 jobs.append({**found, "kind": "command"})
         return {"jobs": sorted(jobs, key=lambda j: j.get("created_at") or 0, reverse=True)}
+
+    def hash_path(self, arguments: dict):
+        from .job.spec import hash_of
+
+        return self._desk(lambda: hash_of(str(arguments.get("path", "")), files=bool(arguments.get("files"))))
 
     def job_format(self, arguments: dict):
         from .job.spec import format_text

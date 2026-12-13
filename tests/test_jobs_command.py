@@ -357,7 +357,7 @@ def test_the_mcp_tools_are_the_command_lines_actions_one_for_one(place):
 
     folder, desk, runner, tools, tmp = place
     actions = {t["action"] for t in mcp.TOOLS}
-    assert actions == {"submit", "status", "result", "cancel", "format"}
+    assert actions == {"submit", "status", "result", "cancel", "format", "hash"}
     for action in actions:  # every tool is a command line action
         assert cli([action, "x", "--folder", str(folder.root)], environ={}, out=_io.StringIO()) in (0, 2)
     lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
@@ -370,7 +370,7 @@ def test_the_mcp_tools_are_the_command_lines_actions_one_for_one(place):
     mcp.main(lines, out, environ={"BRUNNA_CALLER": "research-project"}, cwd=tmp, caller_from="brunna")
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3, 4]  # the notification is not answered
-    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"submit_job", "job_status", "job_result", "cancel_job", "job_format"}
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"submit_job", "job_status", "job_result", "cancel_job", "job_format", "hash_path"}
     assert json.loads(replies[2]["result"]["content"][0]["text"])["job"] == "research-project/m"
     assert replies[3]["result"]["isError"] is True
 
@@ -737,3 +737,49 @@ def test_a_job_asking_more_than_command_jobs_may_ever_have_here_is_refused_with_
     assert "up to 13.5 GiB" in fits["waiting"]
     desk.cancel("owner", "fits")
     drive(runner, folder, "owner", "fits")
+
+
+def test_a_folder_given_by_path_is_read_where_it_is_and_the_job_never_changes_it(place):
+    from fjotur.job.spec import hash_of
+
+    folder, desk, runner, tools, tmp = place
+    data = tmp / "cells"
+    (data / "sub").mkdir(parents=True)
+    (data / "a.txt").write_bytes(b"one\n")
+    (data / "sub" / "b.txt").write_bytes(b"two\n")
+    told = hash_of(str(data), files=True)
+    assert told["directory"] and told["bytes"] == 8
+    assert told["files"] == [{"path": "a.txt", "sha256": sha(b"one\n")}, {"path": "sub/b.txt", "sha256": sha(b"two\n")}]
+    lines = f"a.txt\0{sha(b'one' + bytes([10]))}\nsub/b.txt\0{sha(b'two' + bytes([10]))}\n"
+    assert told["sha256"] == sha(lines.encode())  # as the contract writes it, for a caller who hashes it itself
+    # the command writes into its copy: the caller's folder stays as it was
+    desk.submit("owner", job("touch", ["/bin/sh", "-c", "echo changed > {in:cells}/a.txt && cat {in:cells}/sub/b.txt > {out:b}"],
+                             inputs={"cells": {"path": str(data), "sha256": told["sha256"]}}, outputs={"b": {"max_bytes": 100}}))
+    state = drive(runner, folder, "owner", "touch")
+    assert state["state"] == "done", state
+    assert (data / "a.txt").read_bytes() == b"one\n" and pathlib.Path(state["outputs"]["b"]["path"]).read_bytes() == b"two\n"
+    (data / "a.txt").write_bytes(b"other\n")  # the folder changed since its hash was given
+    desk.submit("owner", job("late", ["/usr/bin/true"], inputs={"cells": {"path": str(data), "sha256": told["sha256"]}}))
+    state = drive(runner, folder, "owner", "late")
+    assert state["state"] == "failed" and state["reason"] == "input_mismatch", state
+
+
+def test_a_job_with_a_folder_by_path_that_asks_for_another_platform_is_refused(place):
+    folder, desk, runner, tools, tmp = place
+    (tmp / "cells").mkdir()
+    desk.submit("owner", job("far", ["/usr/bin/true"], inputs={"cells": {"path": str(tmp / "cells"), "sha256": "0" * 64}},
+                             requires={"platform": "some-other-platform"}))
+    state = drive(runner, folder, "owner", "far")
+    assert state["state"] == "failed" and state["reason"] == "cannot_meet" and "runs only here" in state["detail"]
+
+
+def test_hash_is_a_command_line_action_and_a_tool():
+    import io as _io
+
+    from fjotur import mcp
+    from fjotur.job import mcp as job_mcp
+    from fjotur.job.__main__ import main as cli
+
+    out = _io.StringIO()
+    assert cli(["hash", "/no/such/place"], environ={}, out=out) == 2 and "no file or folder" in out.getvalue()
+    assert "hash_path" in {t["name"] for t in mcp.TOOLS} and "hash" in {t["action"] for t in job_mcp.TOOLS}

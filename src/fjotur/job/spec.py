@@ -230,3 +230,19 @@ def format_text() -> str:
     import pathlib
 
     return (pathlib.Path(__file__).with_name("format.md")).read_text(encoding="utf-8")
+
+
+def hash_of(path: str, files: bool = False) -> dict:
+    """What a caller gives as an input's sha256 for a file or folder on this machine: ``sha256``, ``bytes``, whether it is
+    a folder, and with ``files`` each file's relative path and sha256 (what a folder's hash is made of)."""
+    import pathlib
+
+    from .execute import files_of, sha256_of, size_of
+
+    where = pathlib.Path(path)
+    if not where.is_absolute() or not where.exists():
+        raise Refused("refused", f"no file or folder at {path!r} (an absolute path on this machine)")
+    answer = {"path": str(where), "sha256": sha256_of(where), "bytes": size_of(where), "directory": where.is_dir()}
+    if files and where.is_dir():
+        answer["files"] = [{"path": name, "sha256": digest} for name, digest in files_of(where)]
+    return answer

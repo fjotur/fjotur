@@ -113,6 +113,10 @@ class LocalInputs:
             return self.execution.fetched(name, source), source.sha256
         if source.path:
             path = pathlib.Path(source.path)
+            if path.is_dir() and not path.is_symlink():
+                if source.unpack:
+                    raise Failed("input_mismatch", f"{name}: {source.path} is a folder; unpack is for a tar file")
+                return path, source.sha256  # cloned for the command (it never changes this one), then its hash checked
             if not path.is_file():
                 gone = path.parent == self.folder.blobs and path.suffix == ".tgz"
                 raise Failed("input_mismatch", f"{name}: no file at {source.path}" + (
@@ -285,8 +289,16 @@ class Runner:
             return self.tools.platform() in job.platforms
         return job.platform in (None, self.tools.platform())
 
+    @staticmethod
+    def _folders(job: Command) -> list[str]:
+        """The caller's folders the job reads where they are: it runs only on this machine, the one they are on."""
+        return [s.path for s in job.sources.values() if s.path and pathlib.Path(s.path).is_dir()]
+
     def _cannot_meet(self, job: Command) -> str | None:
         if not self._here(job):
+            if folders := self._folders(job):
+                return (f"{folders[0]} is a folder on this machine ({self.tools.platform()}), read where it is: a job "
+                        f"with one runs only here, and it asks for {' or '.join(job.platforms or (job.platform,))}")
             return None  # a unit of that platform may come; until then it waits, and says so
         if job.threads > self.lend.threads:
             return f"{job.threads} threads asked, {self.lend.threads} lent here"
@@ -330,7 +342,7 @@ class Runner:
             if unit is None and (why := self.held()):
                 self._note_waiting(caller, key, f"waiting for this machine's owner to be done: {why}")
                 continue
-            if unit is not None and not job.may_run_on(unit.platform):
+            if unit is not None and (not job.may_run_on(unit.platform) or self._folders(job)):
                 continue
             waiting = self._waiting(caller, key, job, unit)
             if waiting is None:
