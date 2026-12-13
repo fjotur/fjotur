@@ -532,3 +532,16 @@ def test_connections_past_their_handshake_hold_no_place_at_a_device():
         for remote in remotes:
             remote.close()
         server.close()
+
+
+def test_every_shared_key_context_speaks_tls_1_2_and_nothing_older():
+    """The floor is written down, not left to what this Python and OpenSSL happen to default to."""
+    from fjotur.link import server_context_for
+
+    class NoOne:
+        def secret_for(self, identity):
+            return None
+
+    contexts = [_context(SECRET, server=True), _context(SECRET, server=False), server_context_for(NoOne(), {})]
+    for context in contexts:
+        assert (context.minimum_version, context.maximum_version) == (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2)

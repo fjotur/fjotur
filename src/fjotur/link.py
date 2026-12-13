@@ -40,7 +40,9 @@ def _psk_context(server: bool) -> ssl.SSLContext:
     if not hasattr(ssl.SSLContext, "set_psk_server_callback"):
         raise RuntimeError("this Python cannot do pre-shared-key TLS (needs Python 3.13 or later)")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
-    context.maximum_version = ssl.TLSVersion.TLSv1_2  # the pre-shared-key callbacks are for TLS 1.2
+    # The pre-shared-key callbacks are for TLS 1.2, and nothing older is let in: exactly 1.2.
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
     context.set_ciphers("kECDHEPSK")  # key agreed afresh per connection, authenticated by the shared key
     return context
 
@@ -63,12 +65,8 @@ def server_context_for(keys: Keys, holder: dict) -> ssl.SSLContext:
 def _context(secret: bytes, *, server: bool, identity: str = "") -> ssl.SSLContext:
     if not secret:
         raise ValueError("a shared secret is required; there is no default")
-    if not hasattr(ssl.SSLContext, "set_psk_server_callback"):
-        raise RuntimeError("this Python cannot do pre-shared-key TLS (needs Python 3.13 or later)")
     key = _derive(secret)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
-    context.maximum_version = ssl.TLSVersion.TLSv1_2  # the pre-shared-key callbacks are for TLS 1.2
-    context.set_ciphers("kECDHEPSK")  # key agreed afresh per connection, authenticated by the shared key
+    context = _psk_context(server)
     if server:
         context.set_psk_server_callback(lambda _identity: key)
     else:
