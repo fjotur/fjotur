@@ -148,7 +148,9 @@ def status_lines(state: dict | None, age: float | None, settings: pathlib.Path) 
         lines.append(line)
         if process.get("gave_up"):
             lines.append(f"    {process['gave_up']}")
-        if process["state"] != "running" and process.get("last"):
+        # A held unit's last words are its stopping when it was held ("standard input has ended"), which reads as a
+        # failure: why it is held is said above (stepping aside), and that is the reason.
+        if process["state"] not in ("running", "held") and process.get("last"):
             lines.append(f"    last said: {process['last'][-1]}")
     for unit, why in (state.get("refused") or {}).items():
         lines.append(f"  {state['machine']}.{unit}: cannot run here: {why}")
@@ -529,6 +531,9 @@ def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float 
     return False
 
 
+HOST_SILENT_S = 60.0  # a running host rewrites its status every few seconds: one this old is not running
+
+
 def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, stock=None, ask=input, node: str = "",
                 run_host=None, folder: pathlib.Path | None = None, clock=time.time, sleep=time.sleep) -> int:
     from . import members
@@ -550,6 +555,11 @@ def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, sto
         settings.write_text(settings.read_text(encoding="utf-8").rstrip() + f'\n\n[pool]\nfolder = "{folder_text}"\naddress = "{address}"\n'
                             "accept_shared_secret = true   # machines that have not joined with `fjotur join` yet\n", encoding="utf-8")
     say(f"pool {pool}: this machine is its driver; invite each other machine with `fjotur invite <its name>`")
+    # Made before, but kept running by no host here (installing it failed then, or it was uninstalled): a pool no host
+    # runs answers no one, so it is installed now rather than said to be there.
+    _, age = snapshot.read(settings.parent / "status.json", clock)
+    if (age is None or age > HOST_SILENT_S) and _keep_running(settings, rest, say, run_host, folder):
+        say("no host ran it here: it is kept running now; `fjotur status` says where it stands")
     return 0
 
 

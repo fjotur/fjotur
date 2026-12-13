@@ -61,6 +61,7 @@ def test_status_shows_now_and_a_stale_state_as_the_last_known(tmp_path):
     assert "pc: lends to the pool; joins 100.0.0.1:47311 (as of 3 s ago)" in now
     assert "stepping aside: the owner is using this machine" in now  # this machine's owner sees why; the pool does not
     assert "pc.card (whole on the cuda, 10 GiB): held" in now and "pc.cpu: cannot run here" in now
+    assert "last said" not in now  # its stopping when held is not a failure: why it is held is said above
     _, later = run(["status", "--settings", str(settings)], tmp_path, clock=lambda: 1000.0 + 600)
     assert "LAST KNOWN, 10 min ago: the host is not running" in later
     _, nothing = run(["status", "--settings", str(tmp_path / "none" / "host.toml")], tmp_path)
@@ -579,3 +580,16 @@ def test_a_drivers_unit_given_up_on_does_not_stop_the_wait_for_the_others_to_lay
 
     status = {"processes": {"mini.cpu": {"state": "gave up"}, "meet": {"state": "running"}}}
     assert stopped_for_good(status, driver=True) == [] and stopped_for_good(status, driver=False) == ["mini.cpu"]
+
+
+def test_a_pool_made_before_that_no_host_runs_is_kept_running_when_made_again(tmp_path):
+    driver = tmp_path / "host.toml"
+    driver.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n'
+                      '\n[pool]\nfolder = "secrets/pool"\naddress = "127.0.0.1:1"\n')
+    installs = []
+    code, said = run(["pool", "create", "--settings", str(driver)], tmp_path, run_host=installs.append, clock=lambda: 1000.0)
+    assert code == 0 and installs == [["install-service", "--settings", str(driver)]] and "kept running now" in said
+    snapshot.write(tmp_path / "status.json", {"machine": "mini"}, clock=lambda: 990.0)  # a host runs it
+    installs.clear()
+    code, said = run(["pool", "create", "--settings", str(driver)], tmp_path, run_host=installs.append, clock=lambda: 1000.0)
+    assert code == 0 and installs == [] and "kept running now" not in said
