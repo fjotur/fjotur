@@ -380,7 +380,7 @@
   "answerAgain": "Answer again",
   "deleteChat": "Delete this chat",
   "tab.coding": "Coding agents",
-  "steps.coding": "Run the tool's line in a terminal on this computer|Open the tool again",
+  "steps.coding": "Run the tool's first line in a terminal on this computer|Then open the tool with its second line",
   "otherVersions": "On another version than {{driver}} ({{version}}): {{list}}",
   "versionUnknown": "(older)",
   "cutShort": "Hit the length limit before finishing",

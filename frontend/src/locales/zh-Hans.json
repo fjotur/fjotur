@@ -380,7 +380,7 @@
   "answerAgain": "重新回答",
   "deleteChat": "删除这段对话",
   "tab.coding": "编程工具",
-  "steps.coding": "在这台电脑的终端里运行那个工具的那一行|重新打开那个工具",
+  "steps.coding": "在这台电脑的终端里运行那个工具的第一行|再用第二行打开那个工具",
   "otherVersions": "版本与 {{driver}}({{version}})不同:{{list}}",
   "versionUnknown": "(旧版)",
   "cutShort": "写到长度上限，没写完",

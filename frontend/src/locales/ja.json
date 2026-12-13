@@ -380,7 +380,7 @@
   "answerAgain": "もう一度回答",
   "deleteChat": "このチャットを削除",
   "tab.coding": "コーディングツール",
-  "steps.coding": "このコンピュータのターミナルで、そのツールの行を実行|ツールを開き直す",
+  "steps.coding": "このコンピュータのターミナルで、そのツールの 1 行目を実行|2 行目でツールを開く",
   "otherVersions": "{{driver}}({{version}})とバージョンが違います:{{list}}",
   "versionUnknown": "(旧バージョン)",
   "cutShort": "長さの上限に達し、途中で終わりました",

@@ -380,7 +380,7 @@
   "answerAgain": "重新回答",
   "deleteChat": "刪除這段對話",
   "tab.coding": "寫程式工具",
-  "steps.coding": "在這台電腦的終端機執行那個工具的那一行|重新打開那個工具",
+  "steps.coding": "在這台電腦的終端機執行那個工具的第一行|再用第二行打開那個工具",
   "otherVersions": "版本跟 {{driver}}({{version}})不同:{{list}}",
   "versionUnknown": "(舊版)",
   "cutShort": "寫到長度上限，沒寫完",

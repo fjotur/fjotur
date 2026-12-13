@@ -7,8 +7,13 @@ import { CopyButton } from "../parts";
 
 type Tab = "chat" | "editor" | "coding" | "ollama" | "sdk";
 const TABS: Tab[] = ["chat", "editor", "coding", "ollama", "sdk"];
-// The coding tools `fjotur connect` sets up and has tried (src/fjotur/connect.py).
-const CODING_TOOLS = ["claude-code", "opencode"];
+// The coding tools `fjotur connect` sets up and has tried (src/fjotur/connect.py), each with the line that opens it
+// afterwards: Codex uses the pool only from the profile connect writes, so its line names it.
+const CODING_TOOLS: { tool: string; open: string }[] = [
+  { tool: "claude-code", open: "claude" },
+  { tool: "opencode", open: "opencode" },
+  { tool: "codex", open: "codex --profile fjotur" },
+];
 
 export function ApiAccess() {
   const { t } = useTranslation();
@@ -20,7 +25,7 @@ export function ApiAccess() {
   const modelName = models.find((m) => m.running)?.name ?? models[0]?.name ?? "<model>";
   // With one model, connect picks it; with more, the line names the one in use.
   const named = models.length > 1 ? ` --model ${modelName}` : "";
-  const commands = CODING_TOOLS.map((tool) => `fjotur connect ${tool} --write --check${named}`);
+  const commands = CODING_TOOLS.map(({ tool, open }) => [`fjotur connect ${tool} --write --check${named}`, open]);
   const endpoint = useQuery({ queryKey: ["endpoint"], queryFn: () => api.endpoint(), retry: false });
   const ep = endpoint.data;
   const elsewhere = endpoint.error instanceof ApiError && endpoint.error.code === "not_driver" ? String(endpoint.error.data.driver || "") || "?" : null;
@@ -66,11 +71,15 @@ export function ApiAccess() {
         </div>
         <ol>{t(`steps.${tab}`).split("|").map((s) => <li key={s}>{s}</li>)}</ol>
         {tab === "coding" ? (
-          <div className="commands">
-            {commands.map((c) => (
-              <div className="command" key={c}>
-                <code>{c}</code>
-                <CopyButton text={c} />
+          <div className="commands tools">
+            {commands.map((lines) => (
+              <div className="commands" key={lines[0]}>
+                {lines.map((c) => (
+                  <div className="command" key={c}>
+                    <code>{c}</code>
+                    <CopyButton text={c} />
+                  </div>
+                ))}
               </div>
             ))}
           </div>
