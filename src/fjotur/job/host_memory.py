@@ -50,6 +50,12 @@ class HostMemory:
         with self._lock:
             return None if self._word is None or self._word.get("cap_gib") is None else float(self._word["cap_gib"])
 
+    def most_gib(self) -> float | None:
+        """The most jobs could ever hold here (nothing else running); None before the host has said, or from a host
+        from before it said this."""
+        with self._lock:
+            return None if self._word is None or self._word.get("most_gib") is None else float(self._word["most_gib"])
+
     def not_taking(self) -> str | None:
         """Why no new job starts here now, or None."""
         with self._lock:

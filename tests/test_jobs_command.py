@@ -402,7 +402,8 @@ def test_while_the_owner_uses_this_machine_no_job_starts_here_and_one_running_st
         time.sleep(0.05)
     state = folder.state("owner", "busy")
     assert state["state"] == "queued" and len(state["attempts"]) == 1
-    assert state["waiting"] == "waiting for this machine's owner to be done: the owner is using this machine (input 3 s ago)"
+    assert state["waiting"] == ("waiting for this machine's owner to be done: the owner is using this machine (input 3 s ago); "
+                                "its last attempt was stopped part way (the machine's owner took it back) and it is tried again by itself")
     why["now"] = None
     state = drive(runner, folder, "owner", "busy", until=("running",))
     assert len(state["attempts"]) == 2  # started again once let go; the yield did not count against it
@@ -423,7 +424,7 @@ def test_a_job_starts_here_only_into_the_room_the_host_says_and_is_stopped_uncou
     for _ in range(3):
         runner.step()
         time.sleep(0.05)
-    assert folder.state("owner", "roomy")["waiting"] == "waiting for 1 GiB of memory to be free (0.5 GiB is)"
+    assert folder.state("owner", "roomy")["waiting"].startswith("waiting for 1 GiB of memory to be free (0.5 GiB is): other programs")
     memory.take(json.dumps({"seq": 2, "room_gib": 0, "take_new": False, "why": "the system says memory is warn"}))
     runner.step()
     assert folder.state("owner", "roomy")["waiting"] == "waiting: this machine is short of memory: the system says memory is warn"
@@ -716,3 +717,23 @@ def test_a_job_naming_a_pack_that_was_let_go_fails_and_says_to_hand_it_in_again(
     state = drive(runner, folder, "owner", "late")
     assert state["state"] == "failed" and state["reason"] == "input_mismatch"
     assert "hand it in again" in state["detail"]
+
+
+def test_a_job_asking_more_than_command_jobs_may_ever_have_here_is_refused_with_how_much_they_may(place):
+    from fjotur.job.host_memory import HostMemory
+
+    folder, desk, runner, tools, tmp = place
+    runner.memory = memory = HostMemory()
+    memory.take(json.dumps({"seq": 1, "room_gib": 2.7, "most_gib": 13.5, "take_new": True}))
+    desk.submit("owner", job("fits", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 12, "max_minutes": 5}))
+    desk.submit("owner", job("never", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 14, "max_minutes": 5}))
+    for _ in range(3):
+        runner.step()
+        time.sleep(0.05)
+    never = folder.state("owner", "never")
+    assert never["state"] == "failed" and never["reason"] == "cannot_meet" and "at most 13.5 GiB" in never["detail"]
+    fits = folder.state("owner", "fits")
+    assert fits["state"] == "queued" and "starts by itself once they let go" in fits["waiting"]
+    assert "up to 13.5 GiB" in fits["waiting"]
+    desk.cancel("owner", "fits")
+    drive(runner, folder, "owner", "fits")

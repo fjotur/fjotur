@@ -48,9 +48,11 @@ def test_the_room_for_command_jobs_leaves_the_owner_and_the_models_theirs_and_a_
     word = told[-1][1]
     assert told[-1][0] == "jobs" and word["take_new"] is True and word["cap_gib"] is None
     assert abs(word["room_gib"] - (50 - 16 - 12.8 - 3.2)) < 0.01
+    assert abs(word["most_gib"] - (64 - 16 - 12.8 - 3.2)) < 0.01  # with nothing else running: a job asking more never starts
     lent.change(keep_free_gib=20.0, lend_at_most_gib=30.0)
     lent.look()
     assert abs(told[-1][1]["room_gib"] - (50 - 16 - 20 - 3.2)) < 0.01 and abs(told[-1][1]["cap_gib"] - 14) < 0.01
+    assert abs(told[-1][1]["most_gib"] - 14) < 0.01  # no more than the owner lends
 
 
 def test_a_moment_short_stops_new_jobs_and_nothing_running_and_they_are_taken_again_once_there_is_room():

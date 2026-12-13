@@ -151,7 +151,8 @@ def test_a_unit_that_is_lost_puts_the_job_back_as_lost(pool):
     units.connected()[0].link.abort()  # the connection breaks under it
     state = drive(runner, folder, "owner", "lost", until=("queued",), seconds=60)
     assert state["attempts"][-1]["end"] == "device lost"
-    assert state["waiting"] == "waiting for a linux-x86_64 machine to connect"  # it waits for one to come back
+    assert state["waiting"] == ("waiting for a linux-x86_64 machine to connect; its last attempt was stopped part way "
+                                "(the machine it was on was lost) and it is tried again by itself")  # it waits for one to come back
     end = time.monotonic() + 60  # the unit sees its connection gone and stops its attempt
     while program.attempts and time.monotonic() < end:
         time.sleep(0.05)

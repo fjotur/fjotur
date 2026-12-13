@@ -46,6 +46,11 @@ ENDED = ("done", "failed", "cancelled")  # a job in one of these is not looked a
 MACHINES_FILE = "machines.json"  # the machines the job service has now, for whoever hands jobs in
 
 
+# Why an attempt ended part way, for each end that is tried again.
+STOPPED_PART_WAY = {"device lost": "the machine it was on was lost", "yielded": "the machine's owner took it back",
+                    "busy": "the machine was taken up by other work", "memory": "the machine ran short of memory"}
+
+
 @dataclasses.dataclass(frozen=True)
 class Lend:
     """What this machine lends to command jobs."""
@@ -225,9 +230,7 @@ class Runner:
         if interrupted >= MOST_INTERRUPTED:
             self._end(caller, key, "failed", "device_lost", f"stopped or lost {interrupted} times before it could finish")
         else:
-            why = {"device lost": "the machine it was on was lost", "yielded": "the machine's owner took it back",
-                   "busy": "the machine was taken up by other work", "memory": "the machine ran short of memory"}.get(
-                attempts[-1].get("end") if attempts else None, "the last attempt was stopped with the runner")
+            why = STOPPED_PART_WAY.get(attempts[-1].get("end") if attempts else None, "the last attempt was stopped with the runner")
             self._write(caller, key, state="queued", waiting=f"to start again: {why}")
 
     # -- requests -----------------------------------------------------------------------------------------------------
@@ -289,6 +292,14 @@ class Runner:
             return f"{job.threads} threads asked, {self.lend.threads} lent here"
         if job.memory_gib > self.lend.memory_gib:
             return f"{job.memory_gib:g} GiB asked, {self.lend.memory_gib:g} GiB lent here"
+        return self._beyond_most(job)
+
+    def _beyond_most(self, job: Command) -> str | None:
+        most = self.memory.most_gib() if self.memory is not None else None
+        if most is not None and job.memory_gib > most:
+            return (f"{job.memory_gib:g} GiB asked; command jobs here may have at most {most:.1f} GiB even with nothing "
+                    "else running (this machine's memory less what its owner keeps and its models' shares), so it would "
+                    "never start")
         return None
 
     def _cancel(self, caller: str, key: str) -> None:
@@ -328,7 +339,14 @@ class Runner:
         return None
 
     def _note_waiting(self, caller: str, key: str, waiting: str) -> None:
-        if waiting != "ended" and waiting != (self.folder.state(caller, key) or {}).get("waiting"):
+        if waiting == "ended":
+            return
+        state = self.folder.state(caller, key) or {}
+        last = (state.get("attempts") or [{}])[-1]
+        stopped = STOPPED_PART_WAY.get(last.get("end"))
+        if stopped:  # it began before: so that what it waits for now is not taken for all it ever got here
+            waiting += f"; its last attempt was stopped part way ({stopped}) and it is tried again by itself"
+        if waiting != state.get("waiting"):
             self._write(caller, key, waiting=waiting)
 
     def _waiting(self, caller: str, key: str, job: Command, unit=None) -> str | None:
@@ -365,6 +383,9 @@ class Runner:
             return f"waiting for {job.memory_gib:g} GiB ({lent_left:g} of the {self.lend.memory_gib:g} GiB lent are not given out)"
         if self.memory is not None and (why := self.memory.not_taking()):
             return f"waiting: {why}"
+        if why := self._beyond_most(job):  # the host may have said so only after it was taken in
+            self._end(caller, key, "failed", "cannot_meet", why)
+            return "ended"
         cap = self.memory.cap_gib() if self.memory is not None else None
         if cap is not None and job.memory_gib > cap - given_out:
             return f"waiting for {job.memory_gib:g} GiB ({max(cap - given_out, 0):.1f} GiB more may be lent here)"
@@ -373,7 +394,10 @@ class Runner:
         room = self.memory.room_gib() if self.memory is not None else None
         free = (room if room is not None else self.tools.free_memory_gib()) - sum(max(0.0, a.job.memory_gib - a.holding) for a in here)
         if free < job.memory_gib:
-            return f"waiting for {job.memory_gib:g} GiB of memory to be free ({max(free, 0):.1f} GiB is)"
+            most = self.memory.most_gib() if self.memory is not None else None
+            return (f"waiting for {job.memory_gib:g} GiB of memory to be free ({max(free, 0):.1f} GiB is): other programs "
+                    "on this machine hold the rest now, and it starts by itself once they let go"
+                    + (f" (command jobs here may have up to {most:.1f} GiB)" if most is not None else ""))
         disk = self.tools.free_disk_gib(self.folder.root)
         if disk < job.disk_gib:
             return f"waiting for {job.disk_gib:g} GiB of disk ({disk:.1f} GiB is free)"

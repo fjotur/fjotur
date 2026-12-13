@@ -229,9 +229,13 @@ class Lending:
         self._seq += 1
         cap = None if self.lend_at_most_gib is None else self.lend_at_most_gib * GIB - sum(self.models.values())
         self.room_gib = round(max(0, headroom - margin) / GIB, 1)
+        # The most jobs could ever have here, with nothing else running: all of it less what the owner keeps, the
+        # models' shares and the margin, and no more than the owner lends. A job asking more will never start here.
+        most = r.total_bytes - self.keep_bytes(r.total_bytes) - sum(self.models.values()) - margin
+        most = most if cap is None else min(most, cap)
         word = {"seq": self._seq, "room_gib": round(max(0, headroom - margin) / GIB, 3),
-                "cap_gib": None if cap is None else round(max(0, cap) / GIB, 3), "take_new": self.take_new,
-                "why": self.why or None}
+                "cap_gib": None if cap is None else round(max(0, cap) / GIB, 3), "most_gib": round(max(0, most) / GIB, 3),
+                "take_new": self.take_new, "why": self.why or None}
         if self._stop is not None:
             word["stop"] = {"id": self._stop["id"], "all": self._stop["all"]}
         line = json.dumps(word)
