@@ -339,6 +339,62 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
 
+## 還沒有池子時：從網頁建立運算池(2026-12-13,【草案】還沒做)
+
+給 product.md「安裝要比 exo、Strata 順」的第 3 步。裝好之後主機就先開著網頁，這時還沒有池子;網頁照下面兩個介面畫「建立運算池」的畫面。做的事跟 `fjotur pool create` 一樣，只是不用終端機。欄位名稱定了就不改，之後只加欄位。
+
+### `GET /api/setup`(讀，不用權杖)
+
+```json
+{
+  "stage": "no_pool",
+  "machine": {"name": "mbp", "system": "Darwin", "memory_total_gib": 16.0, "available_gib": 7.2},
+  "memory": {"keep_free_default_gib": 4.0, "keep_free_gib": null, "lend_at_most_gib": null, "lendable_now_gib": 3.2},
+  "network": {"ready": true, "problems": []},
+  "models": [
+    {"name": "Qwen/Qwen2.5-1.5B-Instruct", "short": "Qwen2.5-1.5B", "size_gib": 1.6, "needs_gib": 2.1,
+     "fits_here": true, "downloaded": false, "default": true}
+  ],
+  "creating": null
+}
+```
+
+- `stage`:`no_pool`(還沒有池子，畫建立的畫面)、`creating`(按下建立之後，看 `creating`)、`ready`(池子好了，可以問了，網頁轉到總覽)、`member`(這台已經加入別人的池子，不畫建立)、`driver`(這台已經是主控，但模型還沒排好;例如重開機後，網頁照一般的總覽畫)。
+- `machine`:這台的名字(池子裡用的名字，之後可以在網頁另外取顯示名稱)、系統、總記憶體、現在可用的記憶體。
+- `memory`:跟 `PUT /api/yield` 同一組設定。`keep_free_default_gib` 是這台的預設留量;`keep_free_gib`、`lend_at_most_gib` 沒設時是 null;`lendable_now_gib` 是照現在的空閒，扣掉留給主人的之後能借多少(會一直變，網頁每 2 秒重讀)。
+- `network.ready` 為 false 時，`problems` 是 `[{"code": "...", "message": "..."}]`,網頁照代號顯示四種語言，建立的按鈕先不能按。代號:`no_address`(這台在網路上還沒有位址，例如 Wi-Fi 還沒連上)、`port_taken`(交會點要用的埠被別的程式佔住，`message` 會說可能是哪種程式)、`local_network_denied`(macOS 不讓 Fjotur 找區網裡的裝置，要到系統設定打開)。
+- `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是放進記憶體要多少;`fits_here` 是只靠這台、照 `lendable_now_gib` 放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
+- `creating`:`stage` 是 `creating` 時才有，見下。
+
+### `POST /api/pool/create`(寫，要本機權杖)
+
+```json
+{"model": "Qwen/Qwen2.5-1.5B-Instruct", "keep_free_gib": null, "lend_at_most_gib": null}
+```
+
+- 只有 `model` 一定要帶;另外兩個不帶就是 null(用預設)。
+- 成功回 202 `{"stage": "creating"}`。接著主機會把自己換成主控重開，**網頁會有幾秒連不上本機介面**,請當成「還在建立」繼續每秒重試，不要顯示錯誤;30 秒都連不上才說出錯。
+- 錯誤(格式照一般的 `{"error", "code"}`):
+  - 409 `pool_exists`:這台已經有池子或已經加入了別人的(多 `stage`)。
+  - 404 `unknown_model`:這一版沒有這個模型(多 `available`,模型名稱的清單)。
+  - 400 `bad_request`:欄位不對，例如留量是負數或比總記憶體還多(`error` 說哪個欄位)。
+  - 409 `network_not_ready`:多 `problems`,同 `GET /api/setup`。
+
+### 建立中:`creating`
+
+```json
+{"model": "Qwen/Qwen2.5-1.5B-Instruct", "step": "downloading", "done_bytes": 734003200, "total_bytes": 1717986918,
+ "error": null, "started_at": 1765612800}
+```
+
+- `step` 依序是:`starting`(主機換成主控重開，約 5 到 20 秒)→ `downloading`(有 `done_bytes`、`total_bytes`;已經下載過就跳過)→ `measuring`(第一次啟動時量這台的速度，約 1 到 2 分鐘，沒有百分比，網頁顯示「第一次啟動，正在測速度」)→ 然後 `stage` 變 `ready`,`creating` 變 null。
+- 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠，多 `needs_gib`、`free_gib`)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)、`not_enough_memory`(這台借出的量放不下這個模型，而池子裡還沒有別台;網頁建議先加機器或調留量)。
+- 沒有預估剩幾秒的欄位，因為還算不準。
+
+### 網頁可以先用假資料的情況
+
+`no_pool`(網路好與網路不好各一)、`creating` 的四個 `step` 各一、`downloading` 出錯、`ready`、`member`。
+
 ## 網頁從哪裡開
 
 主機在啟動時開這個介面與網頁,印出網址(例如 `http://127.0.0.1:47313/`);`fjotur open` 打開瀏覽器到那裡。
