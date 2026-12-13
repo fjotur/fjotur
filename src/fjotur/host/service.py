@@ -17,11 +17,12 @@ import getpass
 import os
 import pathlib
 import plistlib
+import re
 import subprocess
 import tempfile
 import time
 from typing import Callable, Protocol
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 Run = Callable[[list[str]], str]
 
@@ -101,12 +102,34 @@ class WindowsTask:
         return self._remove(name)
 
     def _remove(self, name: str) -> str:
+        # Ending a task ends the one process it started, not the ones that one started: the host's front and units
+        # would go on, holding its files open (the settings folder then cannot be removed). So each process the task
+        # runs goes first, with all it started.
+        for pid in self._started_by(name):
+            _ran(self.run, ["taskkill", "/PID", str(pid), "/T", "/F"])
         said = ""
         try:
             said = self.run(["schtasks", "/End", "/TN", name])
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, SystemExit):
             pass  # not running
         return said + self.run(["schtasks", "/Delete", "/TN", name, "/F"])
+
+    def _started_by(self, name: str) -> list[int]:
+        """The processes running what the task runs: those whose command line holds the task's arguments (the
+        launcher of a virtual environment's Python and the Python it starts both do)."""
+        task = _ran(self.run, ["schtasks", "/Query", "/TN", name, "/XML"])
+        found = re.search(r"<Arguments>(.*?)</Arguments>", task or "", re.S)
+        if not found or not found.group(1).strip():
+            return []
+        arguments = unescape(found.group(1).strip())
+        listing = _ran(self.run, ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                  "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"])
+        pids = []
+        for line in (listing or "").splitlines():
+            pid, _, command = line.partition("\t")
+            if arguments in command and pid.strip().isdigit():
+                pids.append(int(pid))
+        return pids
 
 
 LAUNCHD_LABEL = "fjotur.host"  # not brunna's "local.<project>.<service>", so neither overwrites the other's
