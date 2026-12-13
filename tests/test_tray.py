@@ -159,7 +159,7 @@ def test_installing_the_icon_on_a_mac_is_not_refused_by_the_host_already_running
         agents.install(Job("fjotur host", "py", ("-m", "fjotur.host"), "w", alone=HOST_PROCESS))
         raise AssertionError("a second host was installed beside one already running")
     except SystemExit as e:
-        assert "a machine has one host" in str(e)
+        assert "a machine has one host" in str(e) and "another user" in str(e) and "brunna" not in str(e)  # read by strangers
 
 
 def test_a_machine_not_lending_says_why_in_place_of_the_model():

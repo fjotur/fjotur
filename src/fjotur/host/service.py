@@ -178,8 +178,9 @@ class Launchd:
         said = self._stop(job.label, job.alone)
         others = self._running(job.alone) if job.alone else []
         if others:
-            raise SystemExit(f"a host already runs here (pid {', '.join(others)}), not installed by this command "
-                             "(brunna's service?): a machine has one host")
+            raise SystemExit(f"a host already runs on this machine (pid {', '.join(others)}) that this command did not "
+                             "install, perhaps another user's or one started by hand: a machine has one host, so stop that "
+                             "one first")
         from . import macos_app
 
         inside = macos_app.place(self.app, version=self.version, run=self.run)
