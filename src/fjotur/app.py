@@ -1,7 +1,8 @@
 """The one command its owner uses: ``fjotur`` (or ``fjotur``).
 
     fjotur open                this machine's page in the browser (127.0.0.1 only)
-    fjotur setup [--wait] [--network tailnet]   what this machine needs before it is in a pool (the network, the engine)
+    fjotur setup [--no-browser]                   keep Fjotur running here and open its page (what the installer does last)
+    fjotur setup --check [--wait] [--network tailnet]   what this machine needs before it is in a pool (the network, the engine)
     fjotur status              this machine now: its role in the pool, each unit and what it is doing
     fjotur pool                the pool as the driver sees it (on the driver)
     fjotur pool create --address HOST:PORT   make this machine (it runs the front) the driver of a new pool
@@ -202,7 +203,8 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
          run_host: Callable[[list[str]], object] | None = None, run_jobs: Callable[[list[str]], int] | None = None,
          clock=time.time, reach=None, stock: Callable[[], dict] | None = None, ask: Callable[[str], str] = input,
          node: str | None = None, sleep: Callable[[float], None] = time.sleep, host=None, post=None,
-         languages: Callable[[], list[str]] | None = None, rmtree: Callable[[pathlib.Path], None] | None = None) -> int:
+         languages: Callable[[], list[str]] | None = None, rmtree: Callable[[pathlib.Path], None] | None = None,
+         page_answers: Callable[[int], bool] | None = None, open_page: Callable[[str], bool] | None = None) -> int:
     import platform
 
     words = list(sys.argv[1:] if argv is None else argv)
@@ -267,6 +269,12 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "settings-path").write_text(str(settings), encoding="utf-8")  # so that every later `fjotur` finds them
         return 0
+    if args.what == "setup" and "--check" not in args.rest:  # what the installer runs last: the host, and its page
+        import webbrowser
+
+        return start_here(settings, args.rest, say, run_host, folder, page_answers=page_answers or _page_answers,
+                          open_page=open_page or webbrowser.open, sleep=sleep,
+                          browser_here=_browser_here(system or platform.system(), environ))
     if args.what in ("pool", "join", "setup") and stock is None:
         from .host.__main__ import take_stock
 
@@ -401,6 +409,68 @@ def _settings_data(settings: pathlib.Path) -> dict:
     return tomllib.loads(settings.read_text(encoding="utf-8-sig"))
 
 
+PAGE_PORT = 47315  # the host's page when its settings do not say another, as on a machine in no pool yet
+
+
+def _page_port(settings: pathlib.Path) -> int:
+    import tomllib
+
+    try:
+        return int(tomllib.loads(settings.read_text(encoding="utf-8-sig")).get("page_port", PAGE_PORT))
+    except (OSError, ValueError):
+        return PAGE_PORT
+
+
+def _page_answers(port: int) -> bool:
+    """Whether a host's page answers on this machine at ``port`` (whatever it answers: it is there)."""
+    import urllib.error
+    import urllib.request
+
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2).close()
+    except urllib.error.HTTPError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _browser_here(system: str, environ) -> bool:
+    """Whether a browser opened here would be in front of its owner: not over ssh, and on Linux only with a screen
+    (else Python opens a text browser in the very terminal)."""
+    if environ.get("SSH_CONNECTION") or environ.get("SSH_TTY"):
+        return False
+    return system in ("Darwin", "Windows") or bool(environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY"))
+
+
+def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, page_answers, open_page,
+               sleep, browser_here: bool, wait_s: float = 120.0, every: float = 1.0) -> int:
+    """Keep this machine's host running and open its page, where a pool is made or joined: what the installer does
+    last, so that its owner goes on in the browser rather than in a terminal. A host that runs already is left as it is."""
+    port = _page_port(settings)
+    url = f"http://127.0.0.1:{port}/"
+    if page_answers(port):
+        say("Fjotur runs on this machine already")
+    else:
+        if not _keep_running(settings, rest, say, run_host, folder):
+            return 0
+        waited = 0.0
+        while not page_answers(port):
+            if waited >= wait_s:
+                say(f"Fjotur is kept running, but its page does not answer yet: open {url} in a minute; "
+                    "`fjotur status` and `fjotur logs` say how it stands")
+                return 1
+            sleep(every)
+            waited += every
+    if browser_here and "--no-browser" not in rest and open_page(url):
+        say(f"its page is open in your browser: {url}")
+    else:
+        say(f"its page: {url} (open it in a browser on this machine)")
+    say("there: make a pool on the first machine, and add each other one to it" if not settings.exists() else
+        "there: how this machine and its pool stand")
+    return 0
+
+
 def setup(say, reach, stock, *, wait: bool, sleep, every: float = 5.0, most: int = 720) -> int:
     """Look at what this machine needs before it can be in a pool, and say what to do about each; with ``wait``, look
     again every few seconds until the network is ready (the owner connecting the machine, or installing and logging in
@@ -421,7 +491,7 @@ def setup(say, reach, stock, *, wait: bool, sleep, every: float = 5.0, most: int
             return 2
         sleep(every)
     else:
-        say("still waiting after an hour; run `fjotur setup --wait` again when ready")
+        say("still waiting after an hour; run `fjotur setup --check --wait` again when ready")
         return 2
     say(f"network: ready, this machine is {reach.address()} on the {getattr(reach, 'setting', 'home network')}")
     say("building and checking the engine on this machine (a minute or two the first time)...")

@@ -34,9 +34,13 @@
   - `card`:torch 的 CUDA 版(約 2.5 GB,Windows 或 Linux 有 NVIDIA 卡才裝;從 PyTorch 的索引裝)。
 - **發布處**還沒定(GitHub 公開 repo 的 release,或 PyPI)。決定之前,安裝指令接受一個 wheel 的網址或路徑。
 
-### `fjotur setup`:檢查這台
+### `fjotur setup`:裝好就打開網頁(2026-12-13 起)
 
-依序檢查並說下一步,每項一行:
+安裝指令最後執行的 `fjotur setup`,會把主機設成常駐(跟 `fjotur install` 一樣),等本機網頁有回應(最多兩分鐘),再用瀏覽器打開它。主機已經在跑時就不重裝，直接打開網頁。還沒有池子的機器，主機只開網頁，使用者在網頁上建立池子或加入池子(見 web-api.md「還沒有池子時」),不用再開終端機。透過 ssh 或在沒有螢幕的 Linux 上不開瀏覽器，只印出網址;`--no-browser` 也一樣。
+
+### `fjotur setup --check`:檢查這台
+
+以前 `fjotur setup` 做的檢查改到 `--check` 底下。依序檢查並說下一步,每項一行:
 
 1. Tailscale 有沒有裝(Mac 的 App Store 版命令列在 `/Applications/Tailscale.app/Contents/MacOS/Tailscale`,不在 PATH)。
 2. 有沒有登入(`tailscale status --json` 的 `BackendState` 是 `Running`),這台在 tailnet 上的位址。

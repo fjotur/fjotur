@@ -95,4 +95,4 @@ try {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 
-& (Join-Path $bin "fjotur.exe") setup --wait
+& (Join-Path $bin "fjotur.exe") setup

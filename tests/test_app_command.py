@@ -281,12 +281,12 @@ def test_setup_waits_for_the_network_and_says_each_problem_once(tmp_path):
 
     slept = []
     out = io.StringIO()
-    code = main(["setup", "--wait"], environ={}, out=out, system="Darwin", home=tmp_path, run_host=lambda w: None,
+    code = main(["setup", "--check", "--wait"], environ={}, out=out, system="Darwin", home=tmp_path, run_host=lambda w: None,
                 reach=Changing(), stock=lambda: A_MAC, sleep=slept.append)
     said = out.getvalue()
     assert code == 0 and said.count("waiting: Tailscale is not installed") == 1 and "waiting: Tailscale is not logged in" in said
     assert slept == [5.0, 5.0, 5.0] and "this machine is 100.64.0.7" in said and "cpu: the processor, 4 GiB" in said
-    code, said = run(["setup"], tmp_path, reach=Reach(["Tailscale is not logged in"]))
+    code, said = run(["setup", "--check"], tmp_path, reach=Reach(["Tailscale is not logged in"]))
     assert code == 2 and "not yet: Tailscale is not logged in" in said
 
 
@@ -411,8 +411,8 @@ def test_a_pool_is_on_the_home_network_unless_a_tailnet_is_asked_for(tmp_path, m
         return Reach(["stop here"])
 
     monkeypatch.setattr(fjotur.reach, "reach_for", reach_for)
-    run(["setup"], tmp_path)
-    run(["setup", "--network", "tailnet"], tmp_path)
+    run(["setup", "--check"], tmp_path)
+    run(["setup", "--check", "--network", "tailnet"], tmp_path)
     run(["pool", "create", "--settings", str(tmp_path / "host.toml")], tmp_path)
     assert asked == ["home network", "tailnet", "home network"]
 
@@ -593,3 +593,27 @@ def test_a_pool_made_before_that_no_host_runs_is_kept_running_when_made_again(tm
     installs.clear()
     code, said = run(["pool", "create", "--settings", str(driver)], tmp_path, run_host=installs.append, clock=lambda: 1000.0)
     assert code == 0 and installs == [] and "kept running now" not in said
+
+
+def test_the_installer_ends_by_keeping_the_host_running_and_opening_its_page(tmp_path):
+    hosts, opened, slept = [], [], []
+    answering = iter([False, False, False, True])
+    code, said = run(["setup"], tmp_path, run_host=hosts.append, page_answers=lambda port: next(answering),
+                     open_page=lambda url: opened.append(url) or True, sleep=slept.append)
+    assert code == 0 and hosts and hosts[0][0] == "install-service" and slept == [1.0, 1.0]
+    assert opened == ["http://127.0.0.1:47315/"] and "make a pool" in said
+    assert (config_folder("Darwin", {}, tmp_path) / "settings-path").exists()  # every later `fjotur` finds the settings
+
+
+def test_a_host_running_already_is_left_as_it_is_and_no_browser_is_opened_over_ssh(tmp_path):
+    hosts, opened = [], []
+    out = io.StringIO()
+    code = main(["setup"], environ={"SSH_CONNECTION": "1 2 3 4"}, out=out, system="Darwin", home=tmp_path, run_host=hosts.append,
+                page_answers=lambda port: True, open_page=lambda url: opened.append(url) or True)
+    assert code == 0 and not hosts and not opened and "http://127.0.0.1:47315/ (open it in a browser" in out.getvalue()
+
+
+def test_a_page_that_never_answers_is_said_rather_than_waited_on_for_ever(tmp_path):
+    slept = []
+    code, said = run(["setup"], tmp_path, page_answers=lambda port: False, open_page=lambda url: True, sleep=slept.append)
+    assert code == 1 and len(slept) == 120 and "does not answer yet" in said and "fjotur logs" in said

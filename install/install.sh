@@ -90,4 +90,4 @@ else
 fi
 "$UV" tool update-shell >/dev/null 2>&1 || true
 
-"$BIN/fjotur" setup --wait
+"$BIN/fjotur" setup
