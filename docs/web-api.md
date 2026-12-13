@@ -363,7 +363,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 - `machine`:這台的名字(池子裡用的名字，之後可以在網頁另外取顯示名稱)、系統、總記憶體、現在可用的記憶體。
 - `memory`:跟 `PUT /api/yield` 同一組設定。`keep_free_default_gib` 是這台的預設留量;`keep_free_gib`、`lend_at_most_gib` 沒設時是 null;`lendable_now_gib` 是照現在的空閒，扣掉留給主人的之後能借多少(會一直變，網頁每 2 秒重讀)。
 - `network.ready` 為 false 時，`problems` 是 `[{"code": "...", "message": "..."}]`,網頁照代號顯示四種語言，建立的按鈕先不能按。代號:`no_address`(這台在網路上還沒有位址，例如 Wi-Fi 還沒連上)、`port_taken`(交會點要用的埠被別的程式佔住，`message` 會說可能是哪種程式)、`local_network_denied`(macOS 不讓 Fjotur 找區網裡的裝置，要到系統設定打開)。
-- `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是放進記憶體要多少;`fits_here` 是只靠這台、照 `lendable_now_gib` 放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
+- `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是只用這台時，這台要借出多少才放得下(權重加上執行時要的，已經含在內，網頁直接跟能借的量比);`fits_here` 是只靠這台、照 `lendable_now_gib` 放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
 - `creating`:`stage` 是 `creating` 時才有，見下。
 
 ### `POST /api/pool/create`(寫，要本機權杖)
@@ -372,10 +372,10 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 {"model": "Qwen/Qwen2.5-1.5B-Instruct", "keep_free_gib": null, "lend_at_most_gib": null}
 ```
 
-- 只有 `model` 一定要帶;另外兩個不帶就是 null(用預設)。
+- 只有 `model` 一定要帶;另外兩個不帶就是 null(用預設)。`keep_free_gib`、`lend_at_most_gib` 在建立時就寫進 `[yield]`,跟 `PUT /api/yield` 的效果一樣，網頁不用另外再送。
 - 成功回 202 `{"stage": "creating"}`。接著主機會把自己換成主控重開，**網頁會有幾秒連不上本機介面**,請當成「還在建立」繼續每秒重試，不要顯示錯誤;30 秒都連不上才說出錯。
 - 錯誤(格式照一般的 `{"error", "code"}`):
-  - 409 `pool_exists`:這台已經有池子或已經加入了別人的(多 `stage`)。
+  - 409 `pool_exists`:這台已經有池子或已經加入了別人的(多 `stage`)。`stage` 是 `creating` 而 `creating.error` 不是 null 時不算，這時再送一次就是重試;`creating` 還在進行、沒有出錯時才回 409。
   - 404 `unknown_model`:這一版沒有這個模型(多 `available`,模型名稱的清單)。
   - 400 `bad_request`:欄位不對，例如留量是負數或比總記憶體還多(`error` 說哪個欄位)。
   - 409 `network_not_ready`:多 `problems`,同 `GET /api/setup`。
@@ -390,6 +390,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 - `step` 依序是:`starting`(主機換成主控重開，約 5 到 20 秒)→ `downloading`(有 `done_bytes`、`total_bytes`;已經下載過就跳過)→ `measuring`(第一次啟動時量這台的速度，約 1 到 2 分鐘，沒有百分比，網頁顯示「第一次啟動，正在測速度」)→ 然後 `stage` 變 `ready`,`creating` 變 null。
 - 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠，多 `needs_gib`、`free_gib`)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)、`not_enough_memory`(這台借出的量放不下這個模型，而池子裡還沒有別台;網頁建議先加機器或調留量)。
 - 沒有預估剩幾秒的欄位，因為還算不準。
+- 舊版的主機沒有 `GET /api/setup`,回 404;網頁照一般的總覽畫。
 
 ### 網頁可以先用假資料的情況
 
