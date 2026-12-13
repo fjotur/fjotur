@@ -47,8 +47,8 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
   install, no account with us and no server of ours in between. To use the pool from outside the home, machines join
   over your own [Tailscale](https://tailscale.com) network instead, which may pass their traffic through its relay
   servers, still encrypted so that the relay can't read it.
-- **Your machine comes first.** A machine steps aside while something fills its screen, and comes back when it
-  is free.
+- **Your machine comes first.** A machine steps aside while something fills its screen or a laptop runs on its
+  battery, and comes back when it is free.
 
 ## Same text, measured
 
