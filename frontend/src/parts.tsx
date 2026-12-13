@@ -5,10 +5,18 @@ import type { TFunction } from "i18next";
 import type { UnitLoad, WarmthView } from "./view";
 
 // One cell per layer of the loaded model: filled where this device holds the layer, in the accent only while it works.
-export function Cells({ values, label, working = false }: { values: boolean[]; label: string; working?: boolean }) {
-  return (
-    <div className={working ? "cells working" : "cells"} role="img" aria-label={label}>
+// One cell per layer of the model. `ends`, on the first strip of a list, names its first and last layer right on it.
+export function Cells({ values, label, working = false, ends }: { values: boolean[]; label: string; working?: boolean; ends?: [string, string] }) {
+  const cells = (
+    <div className={working ? "cells working" : "cells"} role="img" aria-label={label} style={{ gridTemplateColumns: `repeat(${values.length}, minmax(0, 1fr))` }}>
       {values.map((on, i) => <span key={i} className={on ? "on" : ""} />)}
+    </div>
+  );
+  if (!ends) return cells;
+  return (
+    <div className="cells-ends">
+      <div className="layer-scale small muted" aria-hidden="true"><span>{ends[0]}</span><span>{ends[1]}</span></div>
+      {cells}
     </div>
   );
 }

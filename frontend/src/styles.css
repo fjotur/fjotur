@@ -58,12 +58,13 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .dot.offline { background: var(--line); }
 .state.computing { color: var(--accent); }
 .state:not(.computing) { color: var(--muted); }
-.cells { display: grid; grid-template-columns: repeat(48, minmax(0, 1fr)); gap: 2px; }
+.cells { display: grid; gap: 2px; }
 .cells span { height: 16px; border-radius: 2px; background: var(--off); }
 .cells span.on { background: #8A8A8A; }
 .cells.working span.on { background: var(--accent); }
-.layer-scale { display: flex; justify-content: space-between; }
-.machine.legend-row { min-height: 0; }
+/* The first and the last layer of the model, sitting right on the first strip, so the strip stays level with its row. */
+.cells-ends { position: relative; }
+.layer-scale { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 4px; display: flex; justify-content: space-between; line-height: 1.2; }
 .dot.loaded { background: #6A6A6A; }
 
 .model { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr) 176px 112px; gap: 24px; align-items: center; min-height: 48px; }
@@ -140,7 +141,7 @@ ol { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 
 @media (max-width: 720px) {
   .top, .page { padding-left: 24px; padding-right: 24px; }
   .machine { grid-template-columns: 24px 1fr auto; }
-  .machine .cells, .machine > span:nth-child(4) { display: none; }
+  .machine .cells, .machine .cells-ends, .machine > span:nth-child(4) { display: none; }
   .model { grid-template-columns: 1fr auto; }
   .model .bar { display: none; }
   .keyvals { grid-template-columns: 1fr; }

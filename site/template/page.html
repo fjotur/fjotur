@@ -82,7 +82,7 @@
   /* Drawn like the overview of the page each machine opens: one row per machine, its own strip of the model's layers. */
   .rows { display: grid; gap: 20px; font-size: 14px; }
   .m, .scale { display: grid; grid-template-columns: 16px 112px minmax(0, 1fr) 96px; gap: 12px; align-items: center; transition: opacity .45s; }
-  .scale { color: var(--muted); font-size: 12px; }
+  .scale { color: var(--muted); font-size: 12px; line-height: 1.2; margin-bottom: -14px; } /* sits right on the first strip */
   .scale div { grid-column: 3; display: flex; justify-content: space-between; }
   .m .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--seg-b); justify-self: center; transition: background .45s; }
   .m[data-state="run"] .dot { background: var(--accent); }

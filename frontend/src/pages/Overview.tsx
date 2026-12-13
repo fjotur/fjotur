@@ -59,14 +59,7 @@ export function Overview() {
         </section>
       ) : null}
       <section className="list" aria-label={t("devices")}>
-        {running?.layerRanges ? (
-          <div className="machine legend-row" aria-hidden="true">
-            <span /><span />
-            <div className="layer-scale small muted"><span>{t("layerN", { n: 1 })}</span><span>{t("layerN", { n: running.layers })}</span></div>
-            <span /><span />
-          </div>
-        ) : null}
-        {machines.flatMap((m) => {
+        {machines.flatMap((m, mi) => {
           const units = m.units.length ? m.units : [{ name: m.name, kind: null, hardware: null, commands: false, state: m.state, waitingFor: null, lentBytes: null }];
           const names = view.unitLabels(units, (kind) => t(`kind.${kind}`, { defaultValue: kind }));
           return units.map((u, i) => {
@@ -89,7 +82,14 @@ export function Overview() {
                     </div>
                   ) : null}
                 </div>
-                {running?.layerRanges ? <Cells values={view.layerCells(running.layers, running.layerRanges, u.name)} label={u.name} working={m.state === "computing"} /> : <span />}
+                {running?.layerRanges ? (
+                  <Cells
+                    values={view.layerCells(running.layers, running.layerRanges, u.name)}
+                    label={u.name}
+                    working={m.state === "computing"}
+                    ends={mi === 0 && i === 0 ? [t("layerN", { n: 1 }), t("layerN", { n: running.layers })] : undefined}
+                  />
+                ) : <span />}
                 <span className="small right">{u.commands && u.lentBytes != null ? t("roomNow", { gib: view.gib(u.lentBytes) }) : view.gib(u.lentBytes) ?? ""}</span>
                 <span className={`small right state ${m.state}`}>{state}</span>
               </div>
