@@ -14,6 +14,7 @@ drops what machines taken out of the pool still have open.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import pathlib
 import signal
@@ -51,6 +52,15 @@ def page_relay(token_file: pathlib.Path, timeout: float = 90.0):
     return relay
 
 
+def port_taken(bind: str, port: int) -> str:
+    """Why the meeting point cannot listen, said so its owner can find what holds the port. A program that listens on
+    one address of this machine only (``tailscale serve --tcp``, which listens on the tailnet's address) keeps every
+    address from being taken, and tools such as lsof may not show it."""
+    where = "on one of this machine's addresses" if bind in ("0.0.0.0", "::") else f"on {bind}"
+    return (f"port {port} is already taken {where}: another program listens there, perhaps on one address only "
+            f"(such as `tailscale serve --tcp {port}`, which lsof may not show); stop it, or choose another port for the pool")
+
+
 def main(argv=None, environ=os.environ) -> None:
     parser = argparse.ArgumentParser(description="The pool's meeting point.")
     parser.add_argument("--port", type=int, required=True)
@@ -80,10 +90,15 @@ def main(argv=None, environ=os.environ) -> None:
         from .reach import on_home_network
 
         args.bind, args.allow_non_loopback, only_from = "0.0.0.0", True, on_home_network
-    point = MeetingPoint(secret if not members else None, bind=args.bind, port=args.port, allow_non_loopback=args.allow_non_loopback,
-                         only_from=only_from,
-                         reserved={"front"}, members=members, coordinators={"c:front": coordinator, "c:jobs": coordinator},
-                         relay_asks=page_relay(pathlib.Path(args.page_token)) if args.page_token else None)
+    try:
+        point = MeetingPoint(secret if not members else None, bind=args.bind, port=args.port, allow_non_loopback=args.allow_non_loopback,
+                             only_from=only_from,
+                             reserved={"front"}, members=members, coordinators={"c:front": coordinator, "c:jobs": coordinator},
+                             relay_asks=page_relay(pathlib.Path(args.page_token)) if args.page_token else None)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        raise SystemExit(port_taken(args.bind, args.port)) from None
     print(f"MEETING {point.address[1]}", flush=True)
     ended = threading.Event()
     for number in (signal.SIGTERM, signal.SIGINT):

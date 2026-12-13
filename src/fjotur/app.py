@@ -213,7 +213,7 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
                                          "jobs", "install", "uninstall", "version", "catalog", "upgrade"])
     parser.add_argument("--settings", default=None, help="this machine's settings (default: where `fjotur install` noted them)")
     args, args.rest = parser.parse_known_args(argv)  # what follows is the subcommand's own (e.g. `fjotur jobs submit job.json`)
-    say = lambda line="": print(line, file=out)  # noqa: E731
+    say = lambda line="": print(line, file=out, flush=True)  # noqa: E731 - each line at once, also into a file a script waits on
     folder = settings_folder(system or platform.system(), environ, home or pathlib.Path.home())
     settings = settings_path(args.settings, environ, folder)
     here = settings.parent
@@ -498,8 +498,16 @@ def ready(status: dict | None, pool: dict | None, driver: bool) -> bool:
     return bool(processes) and all(p.get("state") == "running" for p in processes.values())
 
 
+def stopped_for_good(status: dict | None, driver: bool) -> list[str]:
+    """The processes the host gave up on that keep this machine from ever being ready: on a driver its meeting point
+    and front (the other machines' units can still lay a model out without one of its own), elsewhere any unit."""
+    return [name for name, process in ((status or {}).get("processes") or {}).items()
+            if process.get("state") == "gave up" and (not driver or name in ("meet", "front"))]
+
+
 def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float = 5.0, most_s: float = 1800.0) -> bool:
-    """Say what the machine is doing until it is ready (or ``most_s`` has gone by), each change once."""
+    """Say what the machine is doing until it is ready (or ``most_s`` has gone by, or the host gave up on a process
+    it cannot be ready without: said, rather than waited on for half an hour), each change once."""
     said: list[str] = []
     began = clock()
     while clock() - began < most_s:
@@ -512,6 +520,10 @@ def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float 
         said = lines
         if ready(status, pool, driver):
             return True
+        if stopped_for_good(status, driver):
+            say(f"not ready: the host gave up on {', '.join(stopped_for_good(status, driver))} (why is above); "
+                "`fjotur status` says where it stands")
+            return False
         sleep(every)
     say("not ready yet after 30 minutes: `fjotur status` says where it stands")
     return False

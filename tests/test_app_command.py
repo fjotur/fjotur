@@ -560,3 +560,22 @@ def test_the_router_says_whether_macos_keeps_a_program_off_the_local_network():
     assert not local_network_blocked(route, connect_failing(61))  # the router refused: reached
     assert not local_network_blocked(route, connect_failing(None))  # it said nothing: not known to be kept off
     assert not local_network_blocked(lambda words: "route: not in table\n", connect_failing(65))  # no router to ask
+
+
+def test_a_driver_whose_meeting_point_the_host_gave_up_on_is_said_at_once_not_waited_on(tmp_path):
+    from fjotur import snapshot
+    from fjotur.app import follow
+
+    gave_up = {"processes": {"meet": {"state": "gave up", "gave_up": "ended 6 times in 10 minutes"},
+                             "mini.cpu": {"state": "gave up", "gave_up": "ended 6 times"}}}
+    snapshot.write(tmp_path / "status.json", gave_up)
+    said, slept = [], []
+    assert not follow(tmp_path, said.append, driver=True, clock=lambda: 0.0, sleep=slept.append)
+    assert slept == [] and "gave up on meet" in said[-1] and "mini.cpu" not in said[-1]
+
+
+def test_a_drivers_unit_given_up_on_does_not_stop_the_wait_for_the_others_to_lay_a_model_out(tmp_path):
+    from fjotur.app import stopped_for_good
+
+    status = {"processes": {"mini.cpu": {"state": "gave up"}, "meet": {"state": "running"}}}
+    assert stopped_for_good(status, driver=True) == [] and stopped_for_good(status, driver=False) == ["mini.cpu"]
