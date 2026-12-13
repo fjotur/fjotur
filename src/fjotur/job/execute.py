@@ -119,6 +119,11 @@ class Outcome:
     inputs: dict = dataclasses.field(default_factory=dict)  # name -> sha256
     outputs: dict = dataclasses.field(default_factory=dict)  # name -> {sha256, bytes, directory, returned, deliver}, in work/out
     peak_memory_gib: float = 0.0
+    # [seconds since the command started, the most it held in those 30 s] for each 30 s it ran: how it grew
+    memory: list = dataclasses.field(default_factory=list)
+
+
+TRACE_EVERY_S = 30.0
 
 
 class Stopped(Exception):
@@ -175,22 +180,39 @@ class Execution:
             process = self.tools.start(argv, where, self._variables(job, work, bins), log)
             started(process.pid, self.tools.started_at(process.pid))
             begun = self.tick()
+            window = 0.0  # the most held in the 30 s now going
+
+            def point(final: bool = False) -> None:
+                nonlocal window
+                at = self.tick() - begun
+                due = len(outcome.memory) + 1
+                if final or at >= due * TRACE_EVERY_S:
+                    outcome.memory.append([round(min(at, due * TRACE_EVERY_S)), round(window, 2)])
+                    window = 0.0
+
             while True:
                 code, most = self.tools.finished(process)
                 if code is not None:
                     # What the system kept of the command's own peak: a command over before it was measured has one too.
                     outcome.peak_memory_gib = max(outcome.peak_memory_gib, most or 0.0)
+                    window = max(window, most or 0.0)
+                    point(final=True)
                     break
                 why = stop()
                 if why:
+                    point(final=True)
                     raise Stopped(why)
                 if self.tick() - begun > job.max_minutes * 60:
+                    point(final=True)
                     raise Failed("timeout", f"still running after {job.max_minutes:g} minutes")
                 holding = self.tools.memory_gib(process)
                 measured(holding)
                 outcome.peak_memory_gib = max(outcome.peak_memory_gib, holding)
+                window = max(window, holding)
                 if outcome.peak_memory_gib > job.memory_gib:
+                    point(final=True)
                     raise Failed("memory", f"used {outcome.peak_memory_gib:.1f} GiB, {job.memory_gib:g} GiB given")
+                point()
                 time.sleep(min(self.every, 1.0))
             process, outcome.code = None, code
             if code != 0:

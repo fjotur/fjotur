@@ -13,7 +13,7 @@ Messages, here to a unit first: ``describe``; then, unit to here:
     alive   {free_memory_gib, holding?, leaving?, cap_gib?}  every few seconds; holding: attempt -> the GiB its command holds
             now; leaving: its owner is taking it back (an attempt sent after all is answered as yielded)
     started {attempt, pid}
-    ended   {attempt, end, reason, detail, code, engine, command, inputs, outputs, peak_memory_gib, log}
+    ended   {attempt, end, reason, detail, code, engine, command, inputs, outputs, peak_memory_gib, memory, log}
             outputs: name -> {sha256, bytes, directory, returned, size}: size is what crosses (a folder as a tar)
 
 and here to a unit:

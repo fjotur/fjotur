@@ -136,12 +136,21 @@ BUSY_GRACE_S = 300.0  # a job running here is not stopped for the machine being 
 PACK_KEPT_S = 24 * 3600.0
 PACKS_LOOKED_AT_EVERY_S = 3600.0
 HELD_FILE = "held"  # in the jobs folder while this machine's owner is using it: why; no job starts here meanwhile
+# In the jobs folder while a new version is put in place (``bin/deploy.sh``): why. No job starts, here or on a unit, so
+# none is begun only to be stopped by the restart; those running go on. Not heeded once older than NOT_STARTING_S, so
+# one a deploy that died left behind does not hold every job for ever.
+NOT_STARTING_FILE = "not-starting"
+NOT_STARTING_S = 30 * 60.0
+# Written just before the runner is stopped on purpose (``bin/deploy.sh``): why, for the attempts it stops.
+STOPPING_FILE = "stopping-why"
 
 
 class Runner:
     def __init__(self, folder: Folder, lend: Lend, tools: Tools, say: Callable[[str], None] = print, clock: Clock = now_utc,
                  tick: Callable[[], float] = time.monotonic, every: float = 1.0, units=None,
-                 held: Callable[[], str | None] = lambda: None, memory=None):
+                 held: Callable[[], str | None] = lambda: None, memory=None,
+                 why_stopped: Callable[[], str] = lambda: "the runner was stopped"):
+        self.why_stopped = why_stopped  # why the runner is being stopped, for the attempts that stop with it
         self.memory = memory  # what this machine's host says of its memory (``host_memory.HostMemory``), or None
         self._memory_stops: dict[int, set[str]] = {}  # a stop's id -> the attempts it stops that have not ended yet
         self.folder, self.lend, self.tools, self.say, self.clock, self.tick, self.every = folder, lend, tools, say, clock, tick, every
@@ -225,7 +234,8 @@ class Runner:
                 if here and last.get("pgid") and self.tools.started_at(last["pgid"]) == last.get("began"):
                     self.tools.end_group(last["pgid"])
                     self.say(f"JOB {caller}/{key}: ended the command its last attempt left running (group {last['pgid']})")
-                last.update(end="runner stopped", ended=self.clock().isoformat())
+                last.update(end="runner stopped", ended=self.clock().isoformat(),
+                            why=self._stopping_said() or "the runner ended without stopping it (killed, or the machine went down)")
             self._write(caller, key, attempts=attempts)
             self._again_or_fail(caller, key, attempts)
 
@@ -472,6 +482,11 @@ class Runner:
         self._stop_for_memory()
         if self.stopping.is_set():
             return
+        if why := self._not_starting():
+            for caller, key, state in self._states():
+                if state.get("state") == "queued":
+                    self._note_waiting(caller, key, f"waiting: {why}")
+            return
         while chosen := self._next():  # as many as have room here, one choice at a time
             attempt = _Attempt(*chosen)
             self.here[attempt.id] = attempt
@@ -551,6 +566,25 @@ class Runner:
         finally:
             self.stop()
 
+    def _not_starting(self) -> str | None:
+        path = self.folder.root / NOT_STARTING_FILE
+        try:
+            if time.time() - path.stat().st_mtime > NOT_STARTING_S:
+                return None
+            return path.read_text(encoding="utf-8").strip() or "no job starts here for now"
+        except FileNotFoundError:
+            return None
+
+    def _stopping_said(self) -> str | None:
+        """Why the runner is stopped, as whoever stops it on purpose wrote it a moment before."""
+        path = self.folder.root / STOPPING_FILE
+        try:
+            if time.time() - path.stat().st_mtime > NOT_STARTING_S:
+                return None
+            return path.read_text(encoding="utf-8").strip() or None
+        except FileNotFoundError:
+            return None
+
     def stop(self) -> None:
         self.stopping.set()
         for attempt in self._running():
@@ -612,7 +646,10 @@ class Runner:
             except Failed as e:
                 outcome = dataclasses.replace(outcome, end="failed", reason=e.reason, detail=e.detail)
         end = {"done": "done", "failed": "failed"}.get(outcome.end, outcome.reason)
-        attempts[-1].update(end=end, exit_code=outcome.code, ended=self.clock().isoformat())
+        attempts[-1].update(end=end, exit_code=outcome.code, ended=self.clock().isoformat(),
+                            peak_memory_gib=round(outcome.peak_memory_gib, 2), memory=outcome.memory or None)
+        if end == "runner stopped":
+            attempts[-1]["why"] = self._stopping_said() or self.why_stopped()
         self._write(caller, key, attempts=attempts, **{k: v for k, v in changes.items() if v is not None})
         if outcome.end == "done":
             self._end(caller, key, "done")
@@ -689,7 +726,8 @@ class Runner:
             ended = {"end": "stopped", "reason": "device lost"}
         log.write_text(ended.get("log") or "", encoding="utf-8")
         outcome = Outcome(ended["end"], ended.get("reason"), ended.get("detail"), ended.get("code"), ended.get("engine"),
-                          ended.get("command"), ended.get("inputs") or {}, ended.get("outputs") or {}, ended.get("peak_memory_gib") or 0.0)
+                          ended.get("command"), ended.get("inputs") or {}, ended.get("outputs") or {}, ended.get("peak_memory_gib") or 0.0,
+                          ended.get("memory") or [])
         if outcome.end == "done" and job.group and outcome.engine:
             try:
                 self._group_check(caller, job)(outcome.engine)

@@ -783,3 +783,44 @@ def test_hash_is_a_command_line_action_and_a_tool():
     out = _io.StringIO()
     assert cli(["hash", "/no/such/place"], environ={}, out=out) == 2 and "no file or folder" in out.getvalue()
     assert "hash_path" in {t["name"] for t in mcp.TOOLS} and "hash" in {t["action"] for t in job_mcp.TOOLS}
+
+
+def test_each_attempt_keeps_its_own_peak_and_how_its_memory_grew(place, monkeypatch):
+    monkeypatch.setattr("fjotur.job.execute.TRACE_EVERY_S", 0.3)
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("grows", ["/usr/bin/python3", "-c",
+                                       "import time; a = bytearray(50 * 2**20); time.sleep(0.8); b = bytearray(150 * 2**20); time.sleep(0.8)"]))
+    state = drive(runner, folder, "owner", "grows")
+    assert state["state"] == "done", state
+    attempt = state["attempts"][-1]
+    assert attempt["peak_memory_gib"] == state["peak_memory_gib"] and attempt["peak_memory_gib"] > 0.15
+    trace = attempt["memory"]
+    assert len(trace) >= 3 and [at for at, _ in trace] == sorted(at for at, _ in trace)
+    assert trace[0][1] < 0.15 < max(gib for _, gib in trace)  # it grew part way, and the record shows when
+
+
+def test_an_attempt_the_runner_is_stopped_on_says_why(place):
+    folder, desk, runner, tools, tmp = place
+    runner.why_stopped = lambda: "its host stopped it (the host was restarted or stopped)"
+    desk.submit("owner", job("long", ["/bin/sleep", "30"]))
+    drive(runner, folder, "owner", "long", until=("running",))
+    (folder.root / "stopping-why").write_text("deploying abc123 (bin/deploy.sh): the host was restarted for it")
+    runner.stop()
+    attempt = folder.state("owner", "long")["attempts"][-1]
+    assert attempt["end"] == "runner stopped" and attempt["why"].startswith("deploying abc123")
+    assert "peak_memory_gib" in attempt
+
+
+def test_while_a_new_version_is_put_in_place_no_job_starts_and_says_why(place):
+    folder, desk, runner, tools, tmp = place
+    folder.root.mkdir(parents=True, exist_ok=True)
+    (folder.root / "not-starting").write_text("a new version of fjotur is being put in place; jobs start again once it is up")
+    desk.submit("owner", job("later", ["/usr/bin/true"]))
+    for _ in range(4):
+        runner.step()
+        time.sleep(0.05)
+    state = folder.state("owner", "later")
+    assert state["state"] == "queued" and "new version" in state["waiting"]
+    old = time.time() - 31 * 60  # one a deploy that died left behind is not heeded for ever
+    os.utime(folder.root / "not-starting", (old, old))
+    assert drive(runner, folder, "owner", "later")["state"] == "done"

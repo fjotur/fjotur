@@ -302,7 +302,7 @@ class ProgramUnit:
                         outputs[name] = {**out, "size": files[name].stat().st_size}
                 reply = {"op": "ended", "attempt": attempt["id"], "end": outcome.end, "reason": outcome.reason, "detail": outcome.detail,
                          "code": outcome.code, "engine": outcome.engine, "command": outcome.command, "inputs": outcome.inputs,
-                         "outputs": outputs, "peak_memory_gib": outcome.peak_memory_gib, "log": tail(log)}
+                         "outputs": outputs, "peak_memory_gib": outcome.peak_memory_gib, "memory": outcome.memory, "log": tail(log)}
                 handing = files
             except Exception as e:  # noqa: BLE001 - reported as the attempt's failure, in full
                 reason = e.reason if isinstance(e, Failed) else "runner"

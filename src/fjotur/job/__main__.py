@@ -146,13 +146,20 @@ def ending_on_input_or_signal(memory=None) -> threading.Event:
     """Set when standard input ends (the host closing it) or the process is told to stop. Each line before that is
     what the host says of this machine's memory, for ``memory`` (``host_memory.HostMemory``)."""
     ended = threading.Event()
+    ended.why = None  # how it was told: for the record of the attempts it stops
+
+    def told(number, _frame) -> None:
+        ended.why = ended.why or f"the runner was told to stop ({signal.Signals(number).name})"
+        ended.set()
+
     for number in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(number, lambda *_: ended.set())
+        signal.signal(number, told)
 
     def watch_input():
         for line in sys.stdin:
             if memory is not None:
                 memory.take(line)
+        ended.why = ended.why or "its host stopped it (the host was restarted or stopped)"
         ended.set()
 
     threading.Thread(target=watch_input, daemon=True).start()
@@ -192,7 +199,8 @@ def work(folder: Folder, args, environ) -> int:
         except FileNotFoundError:
             return None
 
-    runner = Runner(folder, lend, tools_here(args.machine, uv=args.uv), say=say, units=units, held=held, memory=memory)
+    runner = Runner(folder, lend, tools_here(args.machine, uv=args.uv), say=say, units=units, held=held, memory=memory,
+                    why_stopped=lambda: ended.why or "the runner was stopped")
     say(f"TAKING JOBS from {', '.join(lend.callers)} in {folder.root}: {lend.threads} threads, "
         + (f"{lend.memory_gib:g} GiB" if lend.memory_gib is not None else "the memory its host says is free"))
     try:
