@@ -120,12 +120,39 @@ def plain_of(tokenizer):
 WORDINGS = {"template": TemplateWording, "qwen4": Qwen4Wording}
 
 
+def end_tokens_of(tokenizer_end: int, generation: dict) -> frozenset[int]:
+    """The tokens that end what a model writes: its tokenizer's end-of-text token, and every one its generation
+    settings (the ``generation_config.json`` it ships with; ``{}`` where it ships none) name as ending it. The
+    settings name one token or a list: a chat model's turn ends at its end-of-turn mark as well as at the end of
+    text, and one that calls tools may stop where the tool's answer would begin."""
+    named = generation.get("eos_token_id")
+    named = [] if named is None else named if isinstance(named, list) else [named]
+    if not all(isinstance(token, int) and not isinstance(token, bool) and token >= 0 for token in named):
+        raise ValueError(f"the generation settings name end tokens that are not token numbers: {generation.get('eos_token_id')!r}")
+    return frozenset({tokenizer_end, *named})
+
+
+def generation_of(weights: str) -> dict:
+    """The generation settings a model ships with, from its folder or its repository; ``{}`` where it ships none."""
+    import json
+
+    from transformers.utils import cached_file  # only needed where a real model is used
+    path = cached_file(weights, "generation_config.json", _raise_exceptions_for_missing_entries=False)
+    if path is None:
+        return {}
+    with open(path, encoding="utf-8") as file:
+        settings = json.load(file)
+    if not isinstance(settings, dict):
+        raise ValueError(f"the generation settings of {weights} are not an object")
+    return settings
+
+
 class ChatCodec:
     """One user message, or a conversation as messages, in: the tokens the
     model should answer. Tokens out: text.
 
-    The end tokens are read from the tokenizer the model ships with, not
-    assumed. So is how the model marks its thinking (``format``, one of
+    The end tokens are read from the tokenizer and the generation settings the
+    model ships with, not assumed. So is how the model marks its thinking (``format``, one of
     ``thinking.FORMATS``, or ``None``), and whether it thinks before it
     answers (``thinking``): "optional" where its chat template can turn the
     thinking off, "always" where it thinks however it is asked, and ``None``
@@ -140,7 +167,7 @@ class ChatCodec:
         self._tokenizer = AutoTokenizer.from_pretrained(weights)
         if self._tokenizer.eos_token_id is None:
             raise ValueError(f"the tokenizer of {weights} names no end-of-text token")
-        self.end_tokens = frozenset({self._tokenizer.eos_token_id})
+        self.end_tokens = end_tokens_of(self._tokenizer.eos_token_id, generation_of(weights))
         template = self._tokenizer.chat_template
         template = " ".join(template.values()) if isinstance(template, dict) else (template or "")
         self._unspoken = unspoken(self._tokenizer.added_tokens_decoder, template)
