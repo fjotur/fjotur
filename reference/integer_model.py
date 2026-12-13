@@ -36,6 +36,7 @@ import json
 import math
 import pathlib
 import random
+import re
 import sys
 import time
 
@@ -122,19 +123,27 @@ class _AsTheyAre:
         return self.raw[key], None
 
 
+# The curve a feed-forward step puts its gate through, by the name a model's configuration gives it.
+CURVES = {"silu": lambda gate: gate * torch.sigmoid(gate), "gelu_pytorch_tanh": lambda gate: torch.nn.functional.gelu(gate, approximate="tanh")}
+
+
 class Dense:
     """A layer's feed-forward as one gate, one up and one down that every position goes through."""
+
+    def __init__(self, curve=CURVES["silu"]):
+        self.curve = curve
 
     def names(self, layer):
         """The tensors of a layer that this step reads."""
         return {f"layers.{layer}.mlp.{short}_proj.weight" for short in ("gate", "up", "down")}
 
-    def forward(self, model, layer, x, fx, how, w):
-        """What the step adds to the stream, and the grid of what went into its last product (or None)."""
+    def forward(self, model, layer, x, fx, how, w, stream=None):
+        """What the step makes of ``x`` (the stream as the step reads it: normalised, with the step's gains);
+        ``stream``: the stream itself, for a step that reads it otherwise as well."""
         name = f"layers.{layer}."
         gate, _ = model.site("gate", layer, model.product(x, fx, w[name + "mlp.gate_proj.weight"]), how.mlp)
         up, _ = model.site("up", layer, model.product(x, fx, w[name + "mlp.up_proj.weight"]), how.mlp)
-        curve = gate * torch.sigmoid(gate)
+        curve = self.curve(gate)
         # with the gate on a grid, this is a table read by the gate's whole number
         curve, _ = model.site("curve", layer, curve, 16 if how.silu == "table" else None)
         inner, fi = model.site("down_in", layer, curve * up, how.down_in)
@@ -288,7 +297,7 @@ class Mixture:
         """The chosen experts of each position, best first; of equal scores the lower-numbered."""
         return torch.argsort(-scores, dim=-1, stable=True)[:, :self.chosen]
 
-    def forward(self, model, layer, x, fx, how, w):
+    def forward(self, model, layer, x, fx, how, w, stream=None):
         if any(part is not None for part in (how.weights, how.mlp, how.down_in)) or how.silu != "real" or how.fold or how.groups:
             raise NotImplementedError("a mixture of experts is computed here as the library computes it, and no other way")
         raw, where = model.raw, self.where
@@ -323,10 +332,12 @@ def plainly(how):
     return all(getattr(how, field.name) in (None, False, "real") for field in dataclasses.fields(how) if field.name != "name")
 
 
-def turned(x, positions, theta, table):
-    """Every pair of columns of ``x`` (the first half against the second) turned by an angle that grows with the position."""
+def turned(x, positions, theta, table, span=None):
+    """Every pair of columns of ``x`` (the first half against the second) turned by an angle that grows with the
+    position: pair j by the position times theta^(-j/span), ``span`` being the number of pairs unless said (a model
+    that turns only some of a head's pairs may still count j against all of them)."""
     half = x.shape[-1] // 2
-    angles = positions[:, None].to(F) * (theta ** (-torch.arange(half, dtype=F) / half))[None]
+    angles = positions[:, None].to(F) * (theta ** (-torch.arange(half, dtype=F) / (half if span is None else span)))[None]
     cos, sin = torch.cos(angles), torch.sin(angles)
     if table:
         cos, sin = torch.floor(cos * 2.0**14 + 0.5) / 2.0**14, torch.floor(sin * 2.0**14 + 0.5) / 2.0**14
@@ -601,6 +612,167 @@ class GatedDelta:
         return model.product(out, None, w[name + "out_proj.weight"])
 
 
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """A layer's own numbers of attention, in a model whose layers differ in them: how many heads ask and how many
+    heads of keys and values answer, a head's width, how many of a head's pairs of columns are turned by the
+    position (``pairs``; as the model's files have a head, pair j is column j against column j + head/2, turned by
+    the position times theta^(-j / (head/2))), how many positions a position looks at, itself among them
+    (``window``; None: every one up to itself), and whether a head's value is the key's sum as the matrix gave it
+    (``v_from_k``: the layer has no matrix for values)."""
+
+    heads: int
+    head: int
+    kv_heads: int
+    pairs: int
+    theta: float
+    window: int | None
+    v_from_k: bool
+
+    def order(self):
+        """A head's columns with the turned pairs first: then the turned part is the head's first columns, column j
+        against column j + pairs, as a part-turned head is laid out everywhere here."""
+        half = self.head // 2
+        return [*range(self.pairs), *range(half, half + self.pairs), *range(self.pairs, half), *range(half + self.pairs, self.head)]
+
+
+def layouts_of(config):
+    """Each layer's numbers of attention in a model of Gemma 4's family, as the library takes them from the
+    configuration: a layer that looks at everything has heads of a width of its own, and (where a value is the
+    key's sum) a number of heads of keys of its own. A configuration the library itself saved says those two for
+    each such layer outright (``per_layer_config``), and is then taken at its word, as the library takes it; the
+    models as given out leave them to be worked out."""
+    eq, said, found, widths = config.get("attention_k_eq_v", True), config.get("per_layer_config"), [], {}
+    for layer, kind in enumerate(config["layer_types"]):
+        if kind not in ("sliding_attention", "full_attention"):
+            raise ValueError(f"the model's configuration names a kind of layer not computed here: {kind!r}")
+        everything = kind == "full_attention"
+        if said is None:
+            head = config.get("global_head_dim", 512) if everything else config["head_dim"]
+            fewer = config.get("num_global_key_value_heads") if everything and eq else None
+        else:
+            own = said.get(str(layer), said.get(layer)) or {}
+            other = sorted(set(own) - {"head_dim", "num_key_value_heads"})
+            if other:
+                raise ValueError(f"the model's configuration gives layer {layer} a {other[0]} of its own (per_layer_config): not computed here")
+            head, fewer = own.get("head_dim", config["head_dim"]), own.get("num_key_value_heads")
+        if widths.setdefault(kind, head) != head:  # (the library has one table of turnings to a kind of layer)
+            raise ValueError(f"the model's configuration gives layers of one kind ({kind}) heads of different widths: not computed here")
+        turning = config["rope_parameters"][kind]
+        how = turning.get("rope_type", "default")
+        if how not in ("default", "proportional"):
+            raise ValueError(f"the model's configuration says rope_type = {how!r}: not computed here")
+        pairs = head // 2 if how == "default" else int(turning.get("partial_rotary_factor", 1.0) * head // 2)
+        found.append(Layout(config["num_attention_heads"], head, config["num_key_value_heads"] if fewer is None else fewer, pairs,
+                            turning["rope_theta"], None if everything else config["sliding_window"], bool(config.get("attention_k_eq_v")) and everything))
+    return found
+
+
+class NormedAttention:
+    """Attention as Gemma 4 has it, a layer by its own numbers (``Layout``). Every head's query and key are divided
+    by the root of their mean square, with a gain, and turned by the position; a head's value is brought to length
+    one, with no gain, and is not turned; a score is the sum of a query against a key as it is (nothing divides
+    it); a position looks at the positions of its layer's window; and what attention gives goes through the last
+    matrix with no gate.
+
+    The library divides a value by the root of its mean square, which leaves it longer than one by the root of
+    the head's width. What the last matrix makes is normalised before it is added (``OneStreamNormedBack``), so
+    that length changes nothing but the small number under that root, which is divided by the width to match.
+
+    The model's files are read with every head's turned pairs first (``Folded``): what is turned here is a head's
+    first columns. Here it is only computed as the library computes it (and the values that pass are kept, for
+    the grids)."""
+
+    def __init__(self, layout):
+        self.at = layout
+
+    def names(self, layer):
+        name = f"layers.{layer}.self_attn."
+        return {name + f"{short}_proj.weight" for short in ("qko" if self.at.v_from_k else "qkvo")} | {name + "q_norm.weight", name + "k_norm.weight"}
+
+    def forward(self, model, layer, x, fx, how, w, positions):
+        if not plainly(how):
+            raise NotImplementedError("attention with every head normalised is computed here as the library computes it, and no other way")
+        at, name, count, small = self.at, f"layers.{layer}.self_attn.", len(positions), model.config["rms_norm_eps"]
+
+        def over_root(y):
+            return y * torch.rsqrt((y * y).mean(-1, keepdim=True) + small)
+
+        q, _ = model.site("q_sum", layer, model.product(x, fx, w[name + "q_proj.weight"]).reshape(count, at.heads, at.head), None)
+        k, _ = model.site("k_sum", layer, model.product(x, fx, w[name + "k_proj.weight"]).reshape(count, at.kv_heads, at.head), None)
+        v = k if at.v_from_k else model.site("v_sum", layer, model.product(x, fx, w[name + "v_proj.weight"]).reshape(count, at.kv_heads, at.head), None)[0]
+        q, _ = model.site("q", layer, over_root(q) * model.gain(name + "q_norm.weight"), None)
+        k, _ = model.site("k", layer, over_root(k) * model.gain(name + "k_norm.weight"), None)
+        v, _ = model.site("v", layer, over_root(v) / math.sqrt(at.head), None)
+        part = 2 * at.pairs
+        q, k = (torch.cat([turned(y[..., :part].transpose(0, 1), positions, at.theta, False, span=at.head // 2), y[..., part:].transpose(0, 1)], -1) for y in (q, k))
+        share = at.heads // at.kv_heads
+        back = positions[:, None] - positions[None, :]  # how far before the asking position the offering one is
+        seen = (back >= 0) if at.window is None else (back >= 0) & (back < at.window)
+        scores = q @ k.repeat_interleave(share, 0).transpose(1, 2)
+        mixed = torch.softmax(scores.masked_fill(~seen, -math.inf), -1) @ v.transpose(0, 1).repeat_interleave(share, 0)
+        mixed, _ = model.site("o_in", layer, mixed.transpose(0, 1).reshape(count, at.heads * at.head), None)
+        return model.product(mixed, None, w[name + "o_proj.weight"])
+
+
+class DenseBesideMixture:
+    """A layer's feed-forward as Gemma 4's models with experts have it: the one gate, up and down that every
+    position goes through, and beside them a mixture of experts. What each of the two makes is normalised with
+    gains of its own, and the two are added.
+
+    The router and the experts do not read what the dense step reads. Both read the stream itself, normalised:
+    the router with gains of its own (the stream at length one, times a number to each column), the experts with
+    another set of gains. A position goes through the ``chosen`` best experts (of equal scores the lower-numbered),
+    each a gate, an up and a down of its own, counted for its part of the softmax of the chosen ones' scores times
+    a number of that expert's own (so the weights do not add up to 1 exactly).
+
+    Here it is only computed as the library computes it (and the values that pass are kept, for the grids)."""
+
+    def __init__(self, shapes, chosen, curve):
+        self.dense, self.curve, self.chosen = Dense(curve), curve, chosen
+        self.experts, both, _ = shapes["layers.0.experts.gate_up_proj"]
+        self.inner = both // 2
+        self.picked = None  # with a list: every layer's choices (positions x chosen) are added to it, in the order computed
+
+    def names(self, layer):
+        name = f"layers.{layer}."
+        return self.dense.names(layer) | {name + short for short in (
+            "experts.gate_up_proj", "experts.down_proj", "router.proj.weight", "router.scale", "router.per_expert_scale",
+            "pre_feedforward_layernorm_2.weight", "post_feedforward_layernorm_1.weight", "post_feedforward_layernorm_2.weight")}
+
+    def forward(self, model, layer, x, fx, how, w, stream=None):
+        if not plainly(how):
+            raise NotImplementedError("a dense step beside a mixture of experts is computed here as the library computes it, and no other way")
+        raw, name, small = model.raw, f"layers.{layer}.", model.config["rms_norm_eps"]
+
+        def over_root(y):
+            return y * torch.rsqrt((y * y).mean(-1, keepdim=True) + small)
+
+        dense, _ = model.site("beside_dense, before the gain", layer, over_root(self.dense.forward(model, layer, x, fx, how, w)), None)
+        dense, _ = model.site("beside_dense", layer, dense * model.gain(name + "post_feedforward_layernorm_1.weight"), None)
+        bare = model.streams.bare(model, layer, stream)
+        asked, _ = model.site("route_in", layer, bare * raw[name + "router.scale"], None)
+        scores, _ = model.site("route", layer, asked @ raw[name + "router.proj.weight"].T, None)
+        picked = torch.argsort(-scores, dim=-1, stable=True)[:, :self.chosen]
+        if self.picked is not None:
+            self.picked.append(picked)
+        weights = torch.softmax(torch.gather(scores, 1, picked), -1) * raw[name + "router.per_expert_scale"][picked]
+        read, _ = model.site("norm_experts", layer, bare * model.gain(name + "pre_feedforward_layernorm_2.weight"), None)
+        total = torch.zeros_like(x)
+        for expert in torch.unique(picked).tolist():
+            rows, slots = torch.where(picked == expert)
+            both = read[rows] @ raw[name + "experts.gate_up_proj"][expert].T
+            gate, _ = model.site("expert_gate", layer, both[:, :self.inner], None)
+            up, _ = model.site("expert_up", layer, both[:, self.inner:], None)
+            curve, _ = model.site("expert_curve", layer, self.curve(gate), None)
+            inner, _ = model.site("expert_down_in", layer, curve * up, None)
+            made, _ = model.site("expert", layer, inner @ raw[name + "experts.down_proj"][expert].T, None)
+            total[rows] += weights[rows, slots, None] * made
+        experts, _ = model.site("beside_experts, before the gain", layer, over_root(total), None)
+        experts, _ = model.site("beside_experts", layer, experts * model.gain(name + "post_feedforward_layernorm_2.weight"), None)
+        return dense + experts
+
+
 class OneStream:
     """A position's stream as one row of numbers. Before a step it is normalised (a gain to each layer and step);
     what the step makes is added to it; before the scores it is normalised once more."""
@@ -622,6 +794,49 @@ class OneStream:
 
     def ended(self, model, h, fh, how):
         return model.norm(h, fh, model.gain("norm.weight"), dataclasses.replace(how, fold=False), "norm_last", 0, 2 * model.layers)
+
+
+class OneStreamNormedBack:
+    """A position's stream as one row of numbers, in the models that normalise what a step makes before adding it
+    (Gemma 4). Before a step the stream is normalised, with a gain to each layer and step; what the step makes is
+    divided by the root of its own mean square and multiplied by a gain of its own, and that is added.
+
+    ``small``: the small number under the root where the stream is read, layer by layer and once more for the
+    scores: the stream is kept here without the constants the model multiplies it by (``Folded``), so the model's
+    small number is smaller or larger by them. ``small_back``: the one under the root of what a layer's attention
+    makes (which is shorter here than the library has it: ``NormedAttention``); what the feed-forward step makes
+    has the model's own."""
+
+    def __init__(self, small, small_back, own):
+        self.small, self.small_back, self.own = small, small_back, own
+
+    def names(self, layers):
+        return {"norm.weight"} | {f"layers.{layer}.{which}_layernorm.weight" for layer in range(layers)
+                                  for which in ("input", "post_attention", "pre_feedforward", "post_feedforward")}
+
+    def begun(self, model, entering, how):
+        return model.site("resid", 0, entering, how.resid)
+
+    def bare(self, model, layer, h):
+        """The stream as a layer reads it before any gain: over the root of its mean square."""
+        return h * torch.rsqrt((h * h).mean(-1, keepdim=True) + self.small[layer])
+
+    def before(self, model, layer, step, h, fh, how):
+        if not plainly(how):
+            raise NotImplementedError("a stream whose steps are normalised before they are added is computed here as the library computes it, and no other way")
+        first = step == "attn"
+        gain = model.gain(f"layers.{layer}." + ("input_layernorm.weight" if first else "pre_feedforward_layernorm.weight"))
+        return (*model.norm(h, fh, gain, how, "norm_" + step, layer, 2 * layer + (0 if first else 1), small=self.small[layer]), h)
+
+    def after(self, model, layer, step, kept, added, how):
+        first = step == "attn"
+        small = self.small_back[layer] if first else self.own
+        back, _ = model.site(f"back_{step}, before the gain", layer, added * torch.rsqrt((added * added).mean(-1, keepdim=True) + small), None)
+        back, _ = model.site(f"back_{step}", layer, back * model.gain(f"layers.{layer}." + ("post_attention_layernorm.weight" if first else "post_feedforward_layernorm.weight")), None)
+        return model.site("resid", 2 * layer + (1 if first else 2), kept + back, how.resid)
+
+    def ended(self, model, h, fh, how):
+        return model.norm(h, fh, model.gain("norm.weight"), how, "norm_last", 0, 2 * model.layers, small=self.small[model.layers])
 
 
 class SeveralStreams:
@@ -823,7 +1038,25 @@ def tables_of(config, shapes):
     return [TableByTokens(config, shapes, layer) if layer in before else None for layer in range(config["num_hidden_layers"])]
 
 
-class AttentionThroughout:
+class ReadAsFiled:
+    """What the families whose files are computed just as they lie have in common: the tensors are taken as the
+    files hold them, the stream and the feed-forward step are told from the configuration's keys and the files'
+    shapes, and the scores are the last sums as they are."""
+
+    left_out = ("visual.", "mtp.")  # the parts of a model's files that a text never goes through, or the library itself does not load
+    cap = staticmethod(lambda config: None)  # the scores are not bent towards a limit
+
+    def read(self, source):
+        return source
+
+    def feed(self, config, shapes):
+        return feed_of(config, shapes, self)
+
+    def streams(self, config, source):
+        return streams_of(config)
+
+
+class AttentionThroughout(ReadAsFiled):
     """The families whose every layer is attention and a feed-forward step. A normalisation's gains are kept as they
     are; where the feed-forward step is a mixture of experts and the configuration does not say whether the chosen
     experts' weights are made to add up to 1, they are not (the softmax over all the experts, as it is)."""
@@ -838,7 +1071,7 @@ class AttentionThroughout:
         return [Attention()] * config["num_hidden_layers"]
 
 
-class LayersOfTwoKinds:
+class LayersOfTwoKinds(ReadAsFiled):
     """The families whose layers are of two kinds, named layer by layer (``layer_types``): attention with a gate, and
     a layer that keeps a matrix. A normalisation's gains are kept as what they are over 1; the chosen experts'
     weights add up to 1 unless the configuration says otherwise (as given out, it says nothing)."""
@@ -861,6 +1094,106 @@ class LayersOfTwoKinds:
         return [made[kind](config) for kind in kinds]
 
 
+STORED = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F64": torch.float64}  # how a file says a tensor's numbers are kept
+
+
+class Folded:
+    """A Gemma 4 model's tensors (from ``source``) as they are computed here, which is not as the files hold them.
+    Three things the model does at every position are done to the weights instead, once:
+
+    - The model multiplies a token's row by a constant as it enters the stream, and the whole stream by a number
+      of each layer's own at the layer's end (``layer_scalar``). Every reading of the stream divides it by the root
+      of its mean square first, so how large the stream is matters only against what is added to it. The stream is
+      kept here without those constants (the model's stream over ``scales[layer]``, their product so far), and what
+      a layer adds is made smaller by the same: the gains of the two normalisations after a layer's steps are
+      divided by it. A layer's number must be above 0 for that (0 would empty the stream, a number below 0 turn it
+      round), or the model is refused.
+    - The router reads the stream at length one, times a number to each column: its gains here are those numbers
+      over the root of the width, for the stream over the root of its mean square as every step has it.
+    - A layer that turns only some of a head's pairs of columns has every head's columns put in the order
+      ``Layout.order`` gives (the rows of the query's and the key's matrices, their gains), and, where a value is
+      the key's sum, the columns of the last matrix in the same order, head by head of those that ask.
+
+    The constant a token's row is multiplied by is the root of the width as the library has it: a 32-bit number
+    brought to the kind of number the weights are kept in (for 5,376 in bfloat16 that is 73.5, not 73.32...)."""
+
+    def __init__(self, source, config, layouts):
+        kinds = getattr(source, "kinds", None)
+        if kinds is None:
+            raise ValueError("a model of this family is read from its own files: how the weights are kept decides a constant of the model")
+        self.source, self.said, self.heads_out, self.layouts, self.width = source, source.said, source.heads_out, layouts, config["hidden_size"]
+        self.scales = [float(torch.tensor(self.width ** 0.5, dtype=torch.float32).to(STORED[kinds["embed_tokens.weight"]]))]
+        for layer in range(config["num_hidden_layers"]):
+            own = source.read(f"layers.{layer}.layer_scalar")
+            if own.numel() != 1 or not float(own) > 0:
+                raise ValueError(f"layer {layer} multiplies the stream by {own.reshape(-1).tolist()}: one number above 0 is what is computed here")
+            self.scales.append(self.scales[-1] * float(own))
+        self.shapes = {name: shape for name, shape in source.shapes.items() if not name.endswith(".layer_scalar")}
+
+    def read(self, name):
+        held, found = self.source.read(name), re.fullmatch(r"layers\.(\d+)\.(.+)", name)
+        if not found:
+            return held
+        layer, short = int(found[1]), found[2]
+        at = self.layouts[layer]
+        order = at.order()
+        if short in ("post_attention_layernorm.weight", "post_feedforward_layernorm.weight"):
+            return held / self.scales[layer]
+        if short == "router.scale":
+            return held * self.width ** -0.5
+        if order != list(range(at.head)):
+            if short in ("self_attn.q_proj.weight", "self_attn.k_proj.weight"):
+                return held.reshape(-1, at.head, held.shape[1])[:, order].reshape(held.shape)
+            if short in ("self_attn.q_norm.weight", "self_attn.k_norm.weight"):
+                return held[order]
+            if short == "self_attn.o_proj.weight" and at.v_from_k:
+                return held.reshape(held.shape[0], at.heads, at.head)[:, :, order].reshape(held.shape)
+        return held
+
+    def rows(self, name, which):
+        return self.source.rows(name, which)  # (only ever a table of tokens' rows, which is read as it is)
+
+    def blocks(self, name):
+        return None  # read as numbers: a tensor changed here is no longer the runs the file kept
+
+
+class StepsNormedBack:
+    """Gemma 4's family: every layer attention with every head normalised (``NormedAttention``) and a feed-forward
+    step, dense or dense beside a mixture of experts; what a step makes is normalised before it is added
+    (``OneStreamNormedBack``); the model's constants are taken into the weights as they are read (``Folded``);
+    and the scores are bent towards a limit (``cap``: a score s is given as cap * tanh(s / cap)). A normalisation's
+    gains are kept as they are."""
+
+    gains_over_one = False
+    left_out = ("vision_tower.", "embed_vision.")  # what reads pictures, which a text never goes through
+    cap = staticmethod(lambda config: config.get("final_logit_softcapping"))
+
+    def checked(self, config):
+        for switch, plain in (("hidden_size_per_layer_input", 0), ("num_kv_shared_layers", 0), ("use_double_wide_mlp", False), ("attention_bias", False)):
+            if config.get(switch, plain) not in (plain, None):
+                raise ValueError(f"the model's configuration says {switch} = {config[switch]!r}: not computed here")
+        if config.get("use_bidirectional_attention") == "all":
+            raise ValueError("the model's configuration says use_bidirectional_attention = 'all': a text read both ways is not computed here")
+        if config.get("hidden_activation") not in CURVES:
+            raise ValueError(f"the model's configuration says hidden_activation = {config.get('hidden_activation')!r}: not computed here")
+        return config
+
+    def read(self, source):
+        config = self.checked(source.said.get("text_config", source.said))
+        return Folded(source, config, layouts_of(config))
+
+    def mixers(self, config):
+        return [NormedAttention(layout) for layout in layouts_of(self.checked(config))]
+
+    def feed(self, config, shapes):
+        curve = CURVES[config["hidden_activation"]]
+        return DenseBesideMixture(shapes, config["top_k_experts"], curve) if config.get("enable_moe_block") else Dense(curve)
+
+    def streams(self, config, source):
+        small = config["rms_norm_eps"]
+        return OneStreamNormedBack([small / scale ** 2 for scale in source.scales], [small / layout.head for layout in source.layouts], small)
+
+
 # A model's configuration names its family (``model_type``; a model that also takes pictures names the family of the
 # part that reads text, apart or at the top), and the family says what the configuration's other keys mean: two
 # families use one key for different things ("full_attention" is attention with a gate in one, attention with nothing
@@ -869,6 +1202,7 @@ FAMILIES = {
     "qwen2": AttentionThroughout(), "qwen2_moe": AttentionThroughout(), "granitemoe": AttentionThroughout(),
     "qwen3_5": LayersOfTwoKinds(), "qwen3_5_text": LayersOfTwoKinds(), "qwen3_5_moe": LayersOfTwoKinds(), "qwen3_5_moe_text": LayersOfTwoKinds(),
     "qwen4_moe": LayersOfTwoKinds(), "qwen4_moe_text": LayersOfTwoKinds(),
+    "gemma4": StepsNormedBack(), "gemma4_text": StepsNormedBack(),
 }
 
 
@@ -937,13 +1271,13 @@ class Files:
 
         self.open = safe_open
         self.said = json.loads((pathlib.Path(directory) / "config.json").read_text(encoding="utf-8"))
-        self.where, self.shapes = {}, {}
+        self.where, self.shapes, self.kinds = {}, {}, {}  # (``kinds``: how the file keeps each tensor's numbers, as the file names it: "BF16", "F32" ...)
         for path in sorted(pathlib.Path(directory).glob("*.safetensors")):
             with safe_open(path, "pt") as opened:
                 for key in opened.keys():
                     name = key.removeprefix("model.").removeprefix("language_model.")
                     self.where[name] = (path, key)
-                    self.shapes[name] = tuple(opened.get_slice(key).get_shape())
+                    self.shapes[name], self.kinds[name] = tuple(opened.get_slice(key).get_shape()), opened.get_slice(key).get_dtype()
 
     def read(self, name):
         with self.open(self.where[name][0], "pt") as opened:
@@ -970,13 +1304,14 @@ class Model:
         is only ever read a few rows at a time); a folder is taken as the model's own files. ``room``: with a number of
         bytes, the weights are read as they are asked for and no more than that many bytes of them are kept at
         once (for a model that is not to be held whole)."""
-        self.source = source if hasattr(source, "read") else Files(source)
-        self.heads_out = self.source.heads_out
-        said, self.shapes = self.source.said, dict(self.source.shapes)
+        filed = source if hasattr(source, "read") else Files(source)
+        said = filed.said
         self.config = said.get("text_config", said)  # a model that also takes pictures says what reads text apart
         self.family = family_of(said)
-        self.mix, self.feed = self.family.mixers(self.config), feed_of(self.config, self.shapes, self.family)
-        self.streams, self.tables = streams_of(self.config), tables_of(self.config, self.shapes)
+        self.source = self.family.read(filed)  # the tensors as this family's are computed here
+        self.heads_out, self.shapes = self.source.heads_out, dict(self.source.shapes)
+        self.mix, self.feed = self.family.mixers(self.config), self.family.feed(self.config, self.shapes)
+        self.streams, self.tables = self.family.streams(self.config, self.source), tables_of(self.config, self.shapes)
         by_rows = {piece for table in self.tables if table for piece in table.pieces}  # read a few rows at a time, never whole: such a table can be larger than memory
         whole = {name: shape for name, shape in self.shapes.items() if name not in by_rows}
         self.raw = {name: self.source.read(name) for name in whole} if room is None else Kept(whole, self.source.read, room)
@@ -993,6 +1328,7 @@ class Model:
         # what a step adds to the stream, and the final scores (which such a model divides).
         self.embed_by, self.attend_by, self.back_by = c.get("embedding_multiplier"), c.get("attention_multiplier"), c.get("residual_multiplier")
         self.scores_over = c.get("logits_scaling")
+        self.cap = self.family.cap(c)  # the limit the scores are bent towards (None: they are not)
         self.read_or_refuse()
         self.samples, self.grids, self._made = {}, {}, (None, None)
         # How many of a site's samples are kept at most (None: all that are drawn), and of what was drawn there so
@@ -1015,7 +1351,7 @@ class Model:
         # Two parts of a model are left out knowingly, and said (``left_out``: the part -> how many tensors): what
         # reads pictures, which a text never goes through; and the extra layers some models carry for guessing
         # more than one token at a time, which the library itself does not load.
-        self.left_out = {part: sum(key.startswith(part) for key in self.shapes) for part in ("visual.", "mtp.")}
+        self.left_out = {part: sum(key.startswith(part) for key in self.shapes) for part in self.family.left_out}
         unread = sorted(key for key in set(self.shapes) - read if not key.startswith(tuple(self.left_out)))
         if unread:
             raise ValueError(f"the model's files hold {len(unread)} tensor(s) that are not read here, the first {unread[0]!r}: a part of the model this does not compute")
@@ -1146,9 +1482,10 @@ class Model:
                 bias = torch.floor(bias * 2.0 ** (fw + fx) + 0.5) / 2.0 ** (fw + fx)
         return out if bias is None else out + bias
 
-    def norm(self, h, fh, gain, how, kind, number, stream):
+    def norm(self, h, fh, gain, how, kind, number, stream, small=None):
+        """``small``: the small number under the root, where it is not the model's own."""
         if how.norm == "real":
-            y = h * torch.rsqrt((h * h).mean(-1, keepdim=True) + self.config["rms_norm_eps"])
+            y = h * torch.rsqrt((h * h).mean(-1, keepdim=True) + (self.config["rms_norm_eps"] if small is None else small))
         else:
             bits = how.resid
             if fh is None:  # the stream is not on a grid: put it on its 24-bit one for this step
@@ -1251,12 +1588,13 @@ class Model:
             if self.tables[layer]:  # (the stream is on the same grid before and after: that grid is chosen on both)
                 h, fh = self.site("resid", 2 * layer, h + self.tables[layer].forward(self, layer, h, tokens, how, self.streams), None)
             h, fh = self.step(layer, "attn", h, fh, how, lambda x, fx: self.mix[layer].forward(self, layer, x, fx, how, w, positions))
-            h, fh = self.step(layer, "mlp", h, fh, how, lambda x, fx: self.feed.forward(self, layer, x, fx, how, w))
+            h, fh = self.step(layer, "mlp", h, fh, how, lambda x, fx: self.feed.forward(self, layer, x, fx, how, w, h))
             yield
         at = [len(tokens) - 1] if at is None else at
         x, fx = self.streams.ended(self, h[at], fh, how)
         scores = self.product(x, fx, w[self.head_name])
-        return scores if self.scores_over is None else scores / self.scores_over
+        scores = scores if self.scores_over is None else scores / self.scores_over
+        return scores if self.cap is None else torch.tanh(scores / self.cap) * self.cap
 
 
 # --- measuring ---------------------------------------------------------------------------------

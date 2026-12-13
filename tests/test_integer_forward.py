@@ -1141,8 +1141,8 @@ def test_a_model_is_recognised_by_the_family_it_names_and_by_nothing_else(tmp_pa
     assert isinstance(integer_model.Model(tmp_path).family, integer_model.AttentionThroughout)
     kinds = ["sliding_attention", "full_attention"] * (LAYERS // 2) + ["full_attention"] * (LAYERS % 2)
     for change, refused in (({"model_type": None}, "does not say what kind of model"),
-                            ({"model_type": "gemma4_text"}, "a kind not computed here: 'gemma4_text'"),
-                            ({"model_type": "gemma4", "text_config": {**said, "model_type": "gemma4_text", "layer_types": kinds}}, "not computed here: 'gemma4_text'"),
+                            ({"model_type": "gemma4_unified_text"}, "a kind not computed here: 'gemma4_unified_text'"),
+                            ({"model_type": "gemma4_unified", "text_config": {**said, "model_type": "gemma4_unified_text", "layer_types": kinds}}, "not computed here: 'gemma4_unified_text'"),
                             ({"model_type": "qwen3_5", "text_config": {**said, "model_type": "glm4_moe_lite"}}, "not computed here: 'glm4_moe_lite'"),
                             ({"layer_types": ["full_attention"] * LAYERS}, "which its family has none of"),
                             ({"model_type": "qwen3_5_text"}, "does not name its layers' kinds")):
