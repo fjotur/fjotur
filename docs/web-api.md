@@ -191,6 +191,22 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 用戶端中途離開時,前台停掉那份工作,包括還在讀長提示、一個字都沒寫的時候。串流超過 10 秒沒東西送時送一行 SSE 註解 `: keep-alive`;Anthropic 格式的串流等了一秒還沒有第一段時,先送出標頭與 `message_start`。寫程式的工具怎麼設定,`fjotur connect <工具>` 會印出來(見 app.md)。
 
+## OpenAI 的 Responses 格式
+
+前台也收 OpenAI 的 Responses 格式,這是 Codex CLI 唯一會講的格式(程式在 `entry_responses.py`,每一欄怎麼處理寫在它開頭的說明)。
+
+| 介面 | 內容 |
+| --- | --- |
+| `POST /v1/responses` | 一個請求,`stream: true` 時用事件串流回(`response.created`、`response.in_progress`、每個項目的 `response.output_item.added`/`.done` 與中間的 `response.output_text.delta`、`response.reasoning_text.delta`、`response.function_call_arguments.delta`,最後是 `response.completed` 或 `response.incomplete`;每個事件都有 `sequence_number`),否則整份回 |
+| `POST /v1/responses/input_tokens` | 同樣的請求 → `{"object": "response.input_tokens", "input_tokens": N}`,連工具一起算 |
+
+- 這裡不保存回應:`store` 收下但不影響什麼;`previous_response_id`、`conversation`、`background` 需要存著的回應，所以拒絕。用戶端每次送完整的對話(Codex 就是這樣)。
+- `input`:一段文字(使用者說的),或項目：訊息(`system` 與 `developer` 都當成系統提示，照出現的位置)、`function_call`、`function_call_output`、`reasoning`(交回來的思考，接在下一個回答前面)。圖片與檔案模型讀不了，會在文字裡註明那裡有一張圖或一個檔案。
+- `tools`:`function`,以及 `namespace`(一組 function)。namespace 裡的工具對模型列成 `<群組>.<名字>`,模型呼叫時再拆回 `name` 與 `namespace` 兩欄。`web_search` 這類 OpenAI 自己的工具不給模型，名字列在回覆的 `tools_not_run`;`custom`(用自由文字呼叫的)工具目前拒絕。
+- `reasoning.effort` 是 low 以上時，讓能思考的模型思考;沒給、`none` 或 `minimal` 時不思考。思考的內容用 `reasoning` 項目回(`reasoning_text`),不是摘要。
+- usage:`input_tokens` 是整個提示,`input_tokens_details.cached_tokens` 是沒有重讀的部分(Codex 把輸入加輸出當成對話長度來決定何時壓縮，所以提示不能少報)。
+- 錯誤照 OpenAI 的樣子回 `{"error": {"message", "type", "param", "code"}}`。提示超過上下文時 `code` 是 `context_length_exceeded`;池子現在接不了工作或回答中途斷掉時是 `server_is_overloaded`(整份回是 503,串流裡是 `response.failed`),用戶端會再試。
+
 ## Ollama 的格式
 
 同一個入口也收 Ollama 的格式,讓 Open WebUI、n8n 這類原本接本機 Ollama 的工具直接用池子的模型(程式在 `entry_ollama.py`,每一欄怎麼處理寫在它開頭的說明)。工具裡的位址填入口本身(例如 `http://127.0.0.1:47312`,不加 `/v1`)。

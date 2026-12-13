@@ -72,14 +72,35 @@ window `connect` takes the `fjotur` agent out again.
 
 `opencode run` waits for input on stdin when it is not a terminal: from a script, give it `< /dev/null`.
 
-## Not yet
+## Codex CLI
 
-- **Codex CLI** needs OpenAI's `/v1/responses`, which the endpoint doesn't serve yet.
-- **Checked so far:** with the model served for 8,192 tokens, both tools ran four turns of one conversation on a real
+```bash
+fjotur connect codex --write --check
+codex --profile fjotur
+```
+
+Codex speaks only OpenAI's Responses format (`/v1/responses`), which the endpoint serves. `connect` writes a profile of
+its own, `fjotur.config.toml` beside Codex's `config.toml` (in `~/.codex`, or `$CODEX_HOME`), and leaves `config.toml`
+as it is: Codex uses the pool only when started with `--profile fjotur`. The profile names a provider `fjotur` (the
+endpoint's address with `/v1`, the Responses format, the endpoint's key; the file is readable by you alone), the
+model, the length it is served for, and where Codex compacts the conversation: before the prompt reaches the window
+less one eighth of it, and at least 1,024.
+
+When the model is served for 40,960 tokens or fewer, the profile also replaces Codex's own prompt with a short one
+(`fjotur-instructions.md`, beside the profile) and turns off its subagents, goals, web search, apps, plugins, image
+tools, browser and computer use. Codex 0.177.4's first request is otherwise about 10,000 tokens; with them off it is
+about 3,000, its tools `exec_command` and `write_stdin` and its question to the user.
+
+`codex exec` takes `--profile` and `--sandbox` before `resume`, not after it:
+`codex exec --profile fjotur --sandbox workspace-write resume --last "..."`.
+
+## How it went
+
+- **Checked so far:** with the model served for 8,192 tokens, the three tools ran four turns of one conversation on a real
   pool: create `hello.py`, run it, change it to print the date, run it again. On Qwen4-35B-A3B (3-bit) Claude Code
   2.1.337 (`CLAUDE_CODE_SIMPLE=1`, its compaction off) got all four right in 26.3, 6.4, 25.3 and 7.3 seconds, and
   OpenCode 1.19.6 (the `fjotur` agent) in 58.6, 11.0, 33.8 and 9.7 seconds, its first turn including the request that
-  names the conversation. On Qwen2.5 1.5B Claude Code's turns took 0.9 to 5.3 seconds, but the model is too small to
+  names the conversation, and Codex 0.177.4 (`--profile fjotur`) in 34.4, 5.5, 10.9 and 5.6 seconds. On Qwen2.5 1.5B Claude Code's turns took 0.9 to 5.3 seconds, but the model is too small to
   write code: it called a tool that does not exist, said it had no permission to write, and wrote no file.
 - **Speed decides how usable it is.** An agent sends many turns, each one reading what is new and then writing, so a
   turn takes as long as your machines take to write its answer; a model that thinks before it answers takes longer per
