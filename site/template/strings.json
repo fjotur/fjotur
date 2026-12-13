@@ -35,7 +35,14 @@
   "teamTitle": "團隊與公司",
   "team": "用公司裡現有的 Mac 和 PC 一起跑工作,資料留在公司自己的機器上。",
   "teamAsk": "想在團隊裡用,寫信跟我們聊聊。",
-  "teamCta": "寫信給我們"
+  "teamCta": "寫信給我們",
+  "teamPays": "要收費的是團隊一起用的部分:",
+  "teamF1": "整個團隊共用的工作佇列和紀錄",
+  "teamF2": "固定模型和設定,大家用的都一樣",
+  "teamF3": "一鍵換另一台機器重跑",
+  "teamF4": "用不同裝置互相核對結果,當成流程裡的一道檢查",
+  "teamF5": "團隊的用量",
+  "teamNow": "還沒開始賣,價錢也還沒定;我們正在找第一批團隊一起做。"
  },
  "zh-Hans": {
   "title": "把你的设备连起来,跑一台跑不动的模型。",
@@ -73,7 +80,14 @@
   "teamTitle": "团队与公司",
   "team": "用公司里现有的 Mac 和 PC 一起跑工作,数据留在公司自己的机器上。",
   "teamAsk": "想在团队里用,写信跟我们聊聊。",
-  "teamCta": "写信给我们"
+  "teamCta": "写信给我们",
+  "teamPays": "要收费的是团队一起用的部分:",
+  "teamF1": "整个团队共用的任务队列和记录",
+  "teamF2": "固定模型和设置,大家用的都一样",
+  "teamF3": "一键换另一台机器重跑",
+  "teamF4": "用不同设备互相核对结果,作为流程里的一道检查",
+  "teamF5": "团队的用量",
+  "teamNow": "还没开始卖,价格也还没定;我们正在找第一批团队一起做。"
  },
  "en": {
   "title": "Connect your devices. Run models none of them can run alone.",
@@ -111,7 +125,14 @@
   "teamTitle": "Teams and companies",
   "team": "Run work on the Macs and PCs your company already has, with the data staying on your own machines.",
   "teamAsk": "If you'd like to use it in your team, write to us.",
-  "teamCta": "Email us"
+  "teamCta": "Email us",
+  "teamPays": "Teams will pay for what they use together:",
+  "teamF1": "A job queue and history the whole team shares",
+  "teamF2": "Pinned models and settings, so everyone uses the same ones",
+  "teamF3": "Rerunning a job on another machine in one click",
+  "teamF4": "Checking results against each other on different devices, as a step in your workflow",
+  "teamF5": "Usage across the team",
+  "teamNow": "It isn't on sale yet and has no price yet; we're building it with our first teams."
  },
  "ja": {
   "title": "手元のデバイスをつないで、一台では動かないモデルを動かす。",
@@ -149,6 +170,13 @@
   "teamAsk": "チームで使いたい方は、メールでご連絡ください。",
   "teamCta": "メールする",
   "source": "ソースコード",
-  "catalog": "マシン図鑑"
+  "catalog": "マシン図鑑",
+  "teamPays": "有料になるのは、チームで一緒に使う部分です:",
+  "teamF1": "チーム全員で共有するジョブのキューと履歴",
+  "teamF2": "モデルと設定を固定して、全員が同じものを使う",
+  "teamF3": "別のマシンでワンクリック再実行",
+  "teamF4": "異なるデバイスで結果を照合し、ワークフローのチェックとして使う",
+  "teamF5": "チーム全体の使用量",
+  "teamNow": "まだ販売しておらず、価格も決まっていません。最初のチームと一緒に作っているところです。"
  }
 }

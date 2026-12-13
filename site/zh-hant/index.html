@@ -130,6 +130,9 @@
   .plans { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
   .plans h3 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
   .plans p { color: var(--muted); }
+  .plans .pays { color: var(--ink); margin-bottom: 8px; }
+  .plans .feats { margin: 0 0 16px; padding-left: 20px; color: var(--muted); }
+  .plans .feats li { margin: 4px 0; }
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
   @media (max-width: 800px) {
@@ -243,7 +246,7 @@
     <h2 class="big" data-t="priceTitle">價格</h2>
     <div class="plans">
       <div><h3 data-t="freeTitle">個人:免費</h3><p data-t="free">把自己的機器合起來,一直都是免費的:運算池、本機網頁、OpenAI 相容的入口和 MCP,不會被拿出免費版再賣回給你。引擎與個人版一直是 Apache 2.0,也不用註冊帳號。</p></div>
-      <div><h3 data-t="teamTitle">團隊與公司</h3><p data-t="team">用公司裡現有的 Mac 和 PC 一起跑工作,資料留在公司自己的機器上。</p><p data-contact hidden data-t="teamAsk">想在團隊裡用,寫信跟我們聊聊。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">寫信給我們</a></div>
+      <div><h3 data-t="teamTitle">團隊與公司</h3><p data-t="team">用公司裡現有的 Mac 和 PC 一起跑工作,資料留在公司自己的機器上。</p><p class="pays" data-t="teamPays">要收費的是團隊一起用的部分:</p><ul class="feats"><li data-t="teamF1">整個團隊共用的工作佇列和紀錄</li><li data-t="teamF2">固定模型和設定,大家用的都一樣</li><li data-t="teamF3">一鍵換另一台機器重跑</li><li data-t="teamF4">用不同裝置互相核對結果,當成流程裡的一道檢查</li><li data-t="teamF5">團隊的用量</li></ul><p data-t="teamNow">還沒開始賣,價錢也還沒定;我們正在找第一批團隊一起做。</p><p data-contact hidden data-t="teamAsk">想在團隊裡用,寫信跟我們聊聊。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">寫信給我們</a></div>
     </div>
   </section>
   </div>

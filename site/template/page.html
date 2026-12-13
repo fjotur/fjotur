@@ -112,6 +112,9 @@
   .plans { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
   .plans h3 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
   .plans p { color: var(--muted); }
+  .plans .pays { color: var(--ink); margin-bottom: 8px; }
+  .plans .feats { margin: 0 0 16px; padding-left: 20px; color: var(--muted); }
+  .plans .feats li { margin: 4px 0; }
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
   @media (max-width: 800px) {
@@ -225,7 +228,7 @@
     <h2 class="big" data-t="priceTitle"></h2>
     <div class="plans">
       <div><h3 data-t="freeTitle"></h3><p data-t="free"></p></div>
-      <div><h3 data-t="teamTitle"></h3><p data-t="team"></p><p data-contact data-t="teamAsk"></p><a class="btn primary" data-contact data-link="contact" data-t="teamCta"></a></div>
+      <div><h3 data-t="teamTitle"></h3><p data-t="team"></p><p class="pays" data-t="teamPays"></p><ul class="feats"><li data-t="teamF1"></li><li data-t="teamF2"></li><li data-t="teamF3"></li><li data-t="teamF4"></li><li data-t="teamF5"></li></ul><p data-t="teamNow"></p><p data-contact data-t="teamAsk"></p><a class="btn primary" data-contact data-link="contact" data-t="teamCta"></a></div>
     </div>
   </section>
   </div>

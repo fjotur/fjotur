@@ -130,6 +130,9 @@
   .plans { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; }
   .plans h3 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
   .plans p { color: var(--muted); }
+  .plans .pays { color: var(--ink); margin-bottom: 8px; }
+  .plans .feats { margin: 0 0 16px; padding-left: 20px; color: var(--muted); }
+  .plans .feats li { margin: 4px 0; }
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
   @media (max-width: 800px) {
@@ -243,7 +246,7 @@
     <h2 class="big" data-t="priceTitle">Pricing</h2>
     <div class="plans">
       <div><h3 data-t="freeTitle">Personal: free</h3><p data-t="free">Pooling your own machines stays free: the pool, the local page, the OpenAI-compatible endpoint and the MCP server will not be taken out of the free edition and sold back to you. The engine and the personal pool stay Apache 2.0, with no account to sign up for.</p></div>
-      <div><h3 data-t="teamTitle">Teams and companies</h3><p data-t="team">Run work on the Macs and PCs your company already has, with the data staying on your own machines.</p><p data-contact hidden data-t="teamAsk">If you'd like to use it in your team, write to us.</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">Email us</a></div>
+      <div><h3 data-t="teamTitle">Teams and companies</h3><p data-t="team">Run work on the Macs and PCs your company already has, with the data staying on your own machines.</p><p class="pays" data-t="teamPays">Teams will pay for what they use together:</p><ul class="feats"><li data-t="teamF1">A job queue and history the whole team shares</li><li data-t="teamF2">Pinned models and settings, so everyone uses the same ones</li><li data-t="teamF3">Rerunning a job on another machine in one click</li><li data-t="teamF4">Checking results against each other on different devices, as a step in your workflow</li><li data-t="teamF5">Usage across the team</li></ul><p data-t="teamNow">It isn't on sale yet and has no price yet; we're building it with our first teams.</p><p data-contact hidden data-t="teamAsk">If you'd like to use it in your team, write to us.</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">Email us</a></div>
     </div>
   </section>
   </div>
