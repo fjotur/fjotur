@@ -431,6 +431,8 @@ def main(argv=None) -> None:
                                  **{k: hardware[name][k] for k in ("kind", "model") if hardware.get(name, {}).get(k)}}
                           for name, lent in lending.items() if (p := processes.get(process_of[name]))}}
 
+    pool_soon = threading.Event()  # set when the pool is to be asked before the next round: a machine was renamed here
+
     def ask_pool() -> None:
         told = None
         while True:
@@ -468,7 +470,9 @@ def main(argv=None) -> None:
                         if not worker.unit.weights:
                             for name in names:
                                 keeper.want_whole(name)
-            if ended.wait(15.0):  # often enough for the pool's page to be current
+            pool_soon.wait(15.0)  # often enough for the pool's page to be current, and at once after a rename
+            pool_soon.clear()
+            if ended.is_set():
                 return
 
     def place_models() -> None:
@@ -630,7 +634,7 @@ def main(argv=None) -> None:
 
             invite_with = lambda name, role="owner": members.invite(pathlib.Path(settings.pool.folder), name, settings.pool.address, role=role)  # noqa: E731
         actions = HostActions(settings_path, settings, pause_file=pause_file, yielding=yielding, restart=restart, invite=invite_with,
-                              role=lambda: role[0], usage_state=usage_state, record_state=record_state,
+                              role=lambda: role[0], usage_state=usage_state, record_state=record_state, renamed=pool_soon.set,
                               lendable={u.name: u for u in propose(stock)},
                               catalog_text=lambda: resources.files(model_catalog.__package__).joinpath("catalog.json").read_text(encoding="utf-8"))
         actions.memory = lending_memory

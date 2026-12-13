@@ -373,3 +373,27 @@ def test_the_driver_is_listed_with_the_machines_by_what_its_front_hands_on_and_a
         assert point.reports["mini"]["display_name"] == "客廳的 mini"
     finally:
         point.close()
+
+
+def test_a_name_given_reaches_the_members_pool_at_once_not_at_the_fronts_next_say(tmp_path):
+    from fjotur.members import Members
+    from fjotur.transport import MeetingPoint
+
+    folder = tmp_path / "pool"
+    members.create(folder)
+    point = MeetingPoint(None, members=Members(folder))
+    try:
+        at = f"127.0.0.1:{point.address[1]}"
+        mbp, _ = members.take_invite(members.invite(folder, "mbp", at))
+        members.ask_pool(at, mbp, report={"units": {}})
+        point.say_pool({"models": {}, "machines": {"mbp": dict(point.reports["mbp"]), "mini": {"role": "owner"}}}, "mini")
+        members.name_machine(at, mbp, "mbp", "書房的 Mac")  # the front has not said the pool again since
+        shown = members.ask_pool(at, mbp)["pool"]["machines"]
+        assert shown["mbp"]["display_name"] == "書房的 Mac" and "display_name" not in shown["mini"]
+        Members(folder).name_by_owner("mini", "客廳的 mini", "mini")  # the driver's owner, from the driver's page
+        assert members.ask_pool(at, mbp)["pool"]["machines"]["mini"]["display_name"] == "客廳的 mini"
+        members.name_machine(at, mbp, "mbp", "")  # taken away: shown by its own name again, at once
+        assert "display_name" not in members.ask_pool(at, mbp)["pool"]["machines"]["mbp"]
+        assert point.pool_summary["machines"]["mini"] == {"role": "owner"}  # what the front said is left as it said it
+    finally:
+        point.close()

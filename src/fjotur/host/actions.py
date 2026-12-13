@@ -93,7 +93,7 @@ class HostActions:
                  yielding=None, restart: Callable[[str], None], invite: Callable[[str], str] | None = None,
                  lendable: dict | None = None, role: Callable[[], str | None] = lambda: "owner", asks=None,
                  clock: Callable[[], float] = time.time, usage_state=None, record_state=None, system: str | None = None,
-                 usage_to: str | None = None):
+                 usage_to: str | None = None, renamed: Callable[[], None] = lambda: None):
         """``lendable``: the units this machine could lend that are not in its settings yet, by name (``plan.Unit``s as
         ``plan.propose`` makes them), for the page to lend one it does not yet."""
         self.lendable, self._role = dict(lendable or {}), role
@@ -114,6 +114,7 @@ class HostActions:
         self.usage_to = usage_to
         self._system = system
         self.record_state = record_state  # the pool's record (``record_state.RecordState``): on the driver only
+        self._renamed = renamed  # a machine was given a name: the pool as this machine keeps it is to be asked again now
 
     # reading
 
@@ -592,6 +593,7 @@ class HostActions:
                 kept = members.Members(self.path.parent / self.settings.pool.folder).name_by_owner(machine, shown, self.settings.machine)
             except ValueError as e:
                 raise PageError("refused", str(e), 403) from None
+            self._renamed()
             return {"machine": machine, "display_name": kept}
         if not self.settings.credential_file or not self.settings.join:
             raise PageError("not_member", "this machine has no credential in a pool", 409)
@@ -605,6 +607,7 @@ class HostActions:
             raise PageError("unreachable", f"the pool's driver at {self.settings.join} could not be reached: {type(e).__name__}", 502) from None
         if "refused" in answer:
             raise PageError("refused", str(answer["refused"]), 403)
+        self._renamed()
         return {"machine": answer.get("machine", machine), "display_name": answer.get("display_name")}
 
     def leave(self, purge: bool) -> dict:

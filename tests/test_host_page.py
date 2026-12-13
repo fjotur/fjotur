@@ -576,8 +576,10 @@ def test_a_machine_is_renamed_from_its_own_page_by_way_of_the_pools_meeting_poin
         (tmp_path / "credential.json").write_text(json.dumps(credential.to_json()))
         actions, _ = actions_on(tmp_path, [])
         actions.settings = dataclasses.replace(actions.settings, join=at, credential_file="credential.json")
+        renamed = []
+        actions._renamed = lambda: renamed.append(True)
         assert actions.rename("mbp", {"display_name": "書房的 Mac"}) == {"machine": "mbp", "display_name": "書房的 Mac"}
-        assert Members(folder).names() == {"mbp": "書房的 Mac"}
+        assert Members(folder).names() == {"mbp": "書房的 Mac"} and renamed == [True]  # the pool is asked again at once
         for body, code in (({"name": "x"}, "bad_request"), ({"display_name": "a\tb"}, "bad_request")):
             with pytest.raises(PageError) as raised:
                 actions.rename("mbp", body)

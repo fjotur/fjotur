@@ -763,7 +763,7 @@ class MeetingPoint:
                 sees = self._members.may(identity, "sees_pool")
                 carries = self._members.may(identity, "sees_content")  # one that runs none of it keeps no model
                 link.send({"models": self.serving if carries else [], "role": role, "driver": self.driver,
-                           **({"pool": self.pool_summary} if sees and self.pool_summary is not None else {})})
+                           **({"pool": self._named(self.pool_summary)} if sees and self.pool_summary is not None else {})})
             elif identity.startswith("m:") and "display_name" in hello:  # a name to show a machine by
                 machine = hello.get("machine")
                 shown = self._members.name(identity, machine, hello["display_name"], driver=self.driver)
@@ -833,7 +833,7 @@ class MeetingPoint:
             elif ask == "here":
                 link.send({"here": self.here(str(hello["name"]), float(hello.get("wait", 1.0)))})
             elif ask == "reports":  # what each machine's host last said of itself
-                link.send({"reports": self.reports})
+                link.send({"reports": self._named({"machines": self.reports})["machines"]})
             elif ask == "pool":  # the front says how the pool stands, for the members that may see it
                 self.say_pool(dict(hello["pool"]), hello.get("driver"), hello.get("report"))
                 link.send({"pool": True})
@@ -846,6 +846,22 @@ class MeetingPoint:
             pass
         finally:
             link.close()
+
+    def _named(self, summary: dict) -> dict:
+        """``summary`` with each machine shown by the name it has now. The front says the pool every few seconds and a
+        member asks for it every few more, so a name given in between would otherwise reach the members' pages only
+        some twenty seconds later; the names are kept here (``names.json``), so they are put in as it is sent."""
+        machines = summary.get("machines")
+        if self._members is None or not isinstance(machines, dict):
+            return summary
+        names = self._members.names()
+        now = {}
+        for machine, report in machines.items():
+            if isinstance(report, dict):
+                report = {k: v for k, v in report.items() if k != "display_name"}
+                report = {**report, **({"display_name": names[machine]} if machine in names else {})}
+            now[machine] = report
+        return {**summary, "machines": now}
 
     def say_pool(self, summary: dict, driver: str | None, report: dict | None = None) -> None:
         """How the pool stands, as its front says it, for the members whose role may see it; and what the driver's host
