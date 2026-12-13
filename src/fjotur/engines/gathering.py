@@ -14,7 +14,10 @@ for ``quiet_seconds``, those still missing miss the pass. They are in the next o
 waited for again until they have been in one.
 
 What computes is given: ``compute(key, wants)`` takes what each job asked with and gives, for each, its answer
-or the error that is its own. Nothing here knows what a pass is made of.
+or the error that is its own. Nothing here knows what a pass is made of. Where a pass is carried out is given
+too: ``carry(key, a_pass)`` has it done, the wait for its jobs included; not said, the job that leads does it in
+its own thread. (An engine whose chunks are each computed by one thread of their own hands it to that thread:
+done by the leader, every pass would cost two more turns from thread to thread.)
 """
 
 from __future__ import annotations
@@ -25,8 +28,9 @@ from concurrent.futures import Future
 
 
 class Gathering:
-    def __init__(self, compute, quiet_seconds: float = 0.002) -> None:
+    def __init__(self, compute, quiet_seconds: float = 0.002, carry=None) -> None:
         self._compute, self._quiet = compute, quiet_seconds
+        self._carry = carry if carry is not None else (lambda key, a_pass: a_pass())
         self._asked = threading.Condition()
         self._wants: dict = {}  # key -> job -> (what it asked with, where its answer goes)
         self._open: dict = {}  # key -> jobs that are writing
@@ -55,7 +59,7 @@ class Gathering:
             if leads:
                 self._led.add(key)
         if leads:
-            self._pass(key)
+            self._carry(key, lambda: self._pass(key))
         return answer.result()
 
     def _pass(self, key) -> None:

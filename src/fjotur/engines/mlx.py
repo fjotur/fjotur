@@ -164,7 +164,8 @@ class MlxEngine:
         self._unread: dict[tuple, _Model] = {}  # opened to look at sizes, nothing read
         self._stay_warm, self._last_work, self._closed = stay_warm, 0.0, threading.Event()
         self._lock = threading.RLock()  # guards the lanes and the count of those computing
-        self._shared = Gathering(self._shared_pass, gather_seconds)  # which jobs share a pass
+        # which jobs share a pass; the pass, and its wait for them, in the chunk's lane
+        self._shared = Gathering(self._written_together, gather_seconds, carry=lambda ref, a_pass: self._submit(ref, None, a_pass))
         self.pass_sizes = self._shared.pass_sizes  # how many jobs each shared pass served -> passes
         if stay_warm > 0:  # last: the thread reads what was set up above
             threading.Thread(target=self._keep_warm, name="mlx-warm", daemon=True).start()
@@ -540,12 +541,9 @@ class MlxEngine:
 
     # -- passes shared by several jobs
 
-    def _shared_pass(self, ref: ChunkRef, wants: dict[str, tuple[int, Sampling]]) -> dict:
-        """One more token for each of the jobs that asked together (or the
-        error that is a job's own), computed in the chunk's lane."""
-        return self._submit(ref, None, self._written_together, ref, wants).result()
-
     def _written_together(self, ref: ChunkRef, wants: dict[str, tuple[int, Sampling]]) -> dict:
+        """One more token for each of the jobs that asked together, or the
+        error that is a job's own. In the chunk's lane."""
         # A job this chunk no longer remembers fails by itself, not the pass.
         known = self._chunks[ref].read if ref in self._chunks else {}
         answers: dict = {job: EngineError(f"nothing remembered for {job}") for job in wants if not known.get(job)}
