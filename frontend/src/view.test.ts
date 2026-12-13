@@ -375,3 +375,21 @@ describe("hardware and given names", () => {
     expect(view.withGivenNames(list, given, 100 + view.GIVEN_NAME_HOLD_S + 1).map((m) => m.label)).toEqual(["舊名字", "pc"]);
   });
 });
+
+describe("making a pool from the page", () => {
+  const memory = { keep_free_default_gib: 4, keep_free_gib: null, lend_at_most_gib: null, lendable_now_gib: 3.2 };
+
+  it("moves what can be lent by what the owner keeps instead", () => {
+    expect(view.setupLendable(memory, null)).toBe(3.2);
+    expect(view.setupLendable(memory, 2)).toBe(5.2);
+    expect(view.setupLendable(memory, 10)).toBe(0);
+    expect(view.setupLendable({ ...memory, keep_free_gib: 6 }, 4)).toBe(5.2);
+    expect(view.setupLendable({ ...memory, lend_at_most_gib: 4 }, 1)).toBe(4);
+  });
+
+  it("calls a restart lost only after half a minute without an answer", () => {
+    expect(view.setupLost(true, 100, 120)).toBe(false);
+    expect(view.setupLost(true, 100, 131)).toBe(true);
+    expect(view.setupLost(false, 100, 500)).toBe(false);
+  });
+});

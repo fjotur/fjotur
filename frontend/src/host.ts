@@ -356,3 +356,40 @@ export interface Plan {
   state?: "proposed" | "approved" | "superseded";
   at?: number;
 }
+
+// A machine with no pool yet, and the pool being made from the page (docs/web-api.md, "還沒有池子時").
+export type SetupStage = "no_pool" | "creating" | "ready" | "member" | "driver";
+export interface SetupModel {
+  name: string;
+  short: string;
+  size_gib: number; // the download
+  needs_gib: number; // in memory
+  fits_here: boolean; // on this machine alone, as it lends now
+  downloaded: boolean;
+  default: boolean;
+}
+export interface SetupProblem {
+  code: "no_address" | "port_taken" | "local_network_denied" | string;
+  message: string;
+}
+export interface Creating {
+  model: string;
+  step: "starting" | "downloading" | "measuring";
+  done_bytes?: number;
+  total_bytes?: number;
+  error: { code: string; error: string; needs_gib?: number; free_gib?: number } | null;
+  started_at: number;
+}
+export interface Setup {
+  stage: SetupStage;
+  machine: { name: string; system: string; memory_total_gib: number; available_gib: number };
+  memory: { keep_free_default_gib: number; keep_free_gib: number | null; lend_at_most_gib: number | null; lendable_now_gib: number };
+  network: { ready: boolean; problems: SetupProblem[] };
+  models: SetupModel[];
+  creating: Creating | null;
+}
+export interface NewPool {
+  model: string;
+  keep_free_gib?: number | null;
+  lend_at_most_gib?: number | null;
+}

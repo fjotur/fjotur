@@ -1,8 +1,9 @@
 // The frame: the header, a banner when the host cannot be reached, and whichever screen the address names.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "./api";
-import { useBatches, useNotice, usePoolView, useRecord, useUsage } from "./data";
+import { useBatches, useNotice, usePoolView, useRecord, useSetup, useUsage } from "./data";
 import { LANGS } from "./i18n";
 import { Overview } from "./pages/Overview";
 import { Models } from "./pages/Models";
@@ -16,6 +17,7 @@ import { RecordScreen } from "./pages/Record";
 import { BatchNew } from "./pages/BatchNew";
 import { BatchDetail } from "./pages/BatchDetail";
 import { Work } from "./pages/Work";
+import { Setup } from "./pages/Setup";
 import { Mark } from "./parts";
 import { asksUsage } from "./view";
 
@@ -40,6 +42,18 @@ export function App() {
   const { record, error: recordError, loading: recordLoading } = useRecord();
   // A host that takes no batches has no work screen.
   const { batches, loading: batchesLoading } = useBatches();
+  // A machine with no pool yet shows only the screen that makes one; once it is made, every report is read afresh.
+  const { setup, loading: setupLoading } = useSetup();
+  const settingUp = setup?.stage === "no_pool" || setup?.stage === "creating";
+  const client = useQueryClient();
+  const wasSettingUp = useRef(false);
+  useEffect(() => {
+    if (wasSettingUp.current && !settingUp) {
+      location.hash = "#/overview";
+      client.invalidateQueries();
+    }
+    wasSettingUp.current = settingUp;
+  }, [settingUp, client]);
   // The page is drawn once what decides its frame is known (which screens there are, whether to ask about usage), so a
   // reload does not draw a half page and then redraw it; a host slower than WAIT_MS gets the page as it stands.
   const [waited, setWaited] = useState(false);
@@ -47,7 +61,7 @@ export function App() {
     const id = setTimeout(() => setWaited(true), WAIT_MS);
     return () => clearTimeout(id);
   }, []);
-  const settled = !statusLoading && !usageLoading && !recordLoading && !batchesLoading;
+  const settled = !setupLoading && (settingUp || (!statusLoading && !usageLoading && !recordLoading && !batchesLoading));
   const hasRecord = record !== null || (recordError instanceof ApiError && !["unreachable", "not_allowed"].includes(recordError.code));
   // A restart is over once a host started after it was asked writes its status (the old one writes until it stops).
   useEffect(() => {
@@ -66,6 +80,22 @@ export function App() {
   const Screen = SCREENS[screen];
   const unreachable = error instanceof ApiError && error.code === "unreachable";
   if (!settled && !waited) return null;
+  const languages = (
+    <>
+      <label className="sr" htmlFor="lang">{t("language")}</label>
+      <select id="lang" value={i18n.language} onChange={(e) => changeLanguage(e.target.value)}>
+        {LANGS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+    </>
+  );
+  if (settingUp) {
+    return (
+      <>
+        <header className="top"><span className="brand"><Mark />Fjotur</span>{languages}</header>
+        <Setup />
+      </>
+    );
+  }
   return (
     <>
       <header className="top">
@@ -75,10 +105,7 @@ export function App() {
             <a key={id} href={`#/${id}`} aria-current={screen === id || (id === "work" && (screen === "batch" || screen === "batch-new")) ? "page" : undefined}>{t(key)}</a>
           ))}
         </nav>
-        <label className="sr" htmlFor="lang">{t("language")}</label>
-        <select id="lang" value={i18n.language} onChange={(e) => changeLanguage(e.target.value)}>
-          {LANGS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select>
+        {languages}
       </header>
       {error ? <p className="banner" role="alert">{unreachable ? t("offlineHost") : t("errorGeneric", { msg: (error as Error).message })}</p> : null}
       {notice ? <p className="banner" role="status">{t(notice.key, notice.vars ?? {})}</p> : null}

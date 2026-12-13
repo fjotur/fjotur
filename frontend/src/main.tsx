@@ -15,7 +15,7 @@ async function start() {
   const query = new URLSearchParams(location.search);
   const useMock = query.has("mock");
   const token = document.querySelector<HTMLMetaElement>('meta[name="fjotur-token"]')?.content || "";
-  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked" }) : hostApi({ token });
+  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup") }) : hostApi({ token });
   // Made-up chats stay in memory, apart from the real ones.
   const chats = useMock ? memoryChats() : storageChats(localStorage);
   const lang = pickLanguage(localStorage.getItem("fjotur.lang"), navigator.language);

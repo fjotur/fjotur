@@ -1,7 +1,8 @@
 // Where the page reads and changes things. One interface, two ways: the host's local interface (docs/web-api.md)
 // and made-up data for working on the page without a pool. main.tsx picks one; nothing else knows which.
 import { mockBatches } from "./mockBatches";
-import type { Batch, BatchPiece, Plan, PlanDraft, Catalog, CatalogReport, Endpoint, NewBatch, NoPool, Pool, PoolGone, PoolRecord, ReplyExtra, Status, Usage, UsageReport, YieldRules, Reading } from "./host";
+import { mockSetup } from "./mockSetup";
+import type { Batch, BatchPiece, Plan, PlanDraft, Catalog, CatalogReport, Endpoint, NewBatch, NewPool, NoPool, Pool, Setup, PoolGone, PoolRecord, ReplyExtra, Status, Usage, UsageReport, YieldRules, Reading } from "./host";
 
 export class ApiError extends Error {
   constructor(public code: string, message: string, public data: Record<string, unknown> = {}, public status?: number) {
@@ -71,6 +72,9 @@ export interface Api {
   plan(id: string): Promise<Plan>;
   cancelBatch(id: string): Promise<Batch>;
   exportUrl(id: string): string;
+  // null: a host from before the page could make a pool, which always has one (or is a member) when it runs.
+  setup(): Promise<Setup | null>;
+  createPool(pool: NewPool): Promise<{ stage: string }>;
 }
 
 export function isNoPool(p: Pool | NoPool | null | undefined): p is NoPool {
@@ -150,6 +154,15 @@ export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl
     cancelBatch: (id) => call("POST", `/api/batches/${encodeURIComponent(id)}/cancel`),
     // A plain link cannot carry the token header, so the export alone takes it in the address.
     exportUrl: (id) => `/api/batches/${encodeURIComponent(id)}/export?token=${encodeURIComponent(token)}`,
+    setup: async () => {
+      try {
+        return await call<Setup>("GET", "/api/setup");
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "not_found") return null;
+        throw e;
+      }
+    },
+    createPool: (pool) => call("POST", "/api/pool/create", pool),
     record: async () => {
       try {
         return await call<PoolRecord>("GET", "/api/record");
@@ -233,12 +246,14 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
 }
 
 // Made-up data from ./mock/, changed in memory, for working on the page without a pool.
-// `usageChoice` "no" starts past the usage question, for looking at the other screens (?mock&usage=no).
-export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () => Date.now() / 1000, usageChoice = "unasked" as "unasked" | "no" } = {}): Promise<Api> {
+// `usageChoice` "no" starts past the usage question, for looking at the other screens (?mock&usage=no); `setup` starts
+// on a machine with no pool yet, at one of mockSetup's cases (?mock&setup=no_pool).
+export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () => Date.now() / 1000, usageChoice = "unasked" as "unasked" | "no", setup = null as string | null } = {}): Promise<Api> {
   const load = async <T,>(name: string): Promise<T> => (await fetchImpl(`${base}/${name}.json`)).json();
   const [status, pool, catalog, record] = await Promise.all([load<Status>("status"), load<Pool & { machines: Record<string, any> }>("pool"), load<Catalog>("catalog"), load<PoolRecord>("record")]);
   const opened = clock();
   const batches = mockBatches(clock);
+  const machineSetup = mockSetup(clock, setup);
   let idleMinutes = 5;
   const fresh = () => {
     const since = clock() - opened;
@@ -334,6 +349,8 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
     plan: (id) => batches.plan(id),
     cancelBatch: (id) => batches.cancel(id),
     exportUrl: () => "#",
+    setup: () => machineSetup.read(),
+    createPool: (p) => machineSetup.create(p),
     catalogReport: async () => {
       await new Promise((r) => setTimeout(r, 1500));
       return {

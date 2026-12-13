@@ -1,7 +1,7 @@
 // What the pages show, worked out from what the host reports. No I/O and no React here: given this machine's status,
 // the driver's pool view (or null on a member), the catalog and the time, it returns plain objects the pages draw.
 // Fields the host does not report yet come out null, and the pages leave them out.
-import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, HeldFor, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan } from "./host";
+import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, HeldFor, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan, Setup } from "./host";
 
 export const STALE_SECONDS = 45; // a machine that has not reported for longer is shown as last known
 
@@ -573,4 +573,22 @@ const WHY: Record<string, string> = {
 };
 export function reasonKey(code: string | null | undefined): string | null {
   return code ? (WHY[code] ?? null) : null;
+}
+
+// Making a pool from the page (docs/web-api.md, "還沒有池子時"). How much this machine would lend if it kept `keepFree`
+// for its owner instead of what it keeps now: the host's figure for now, moved by the difference, capped by the most it
+// may lend. An estimate until the host applies it; empty keeps the host's default.
+export function setupLendable(memory: Setup["memory"], keepFree: number | null): number {
+  const keptNow = memory.keep_free_gib ?? memory.keep_free_default_gib;
+  const kept = keepFree ?? memory.keep_free_default_gib;
+  let lend = memory.lendable_now_gib + keptNow - kept;
+  if (memory.lend_at_most_gib !== null) lend = Math.min(lend, memory.lend_at_most_gib);
+  return Math.max(0, Math.round(lend * 10) / 10);
+}
+
+// While a pool is being made the host restarts as its driver and cannot be reached for a few seconds; only this long
+// without an answer is a failure.
+export const SETUP_UNREACHABLE_S = 30;
+export function setupLost(creating: boolean, lastAnswerAt: number, now: number): boolean {
+  return creating && now - lastAnswerAt > SETUP_UNREACHABLE_S;
 }

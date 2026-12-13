@@ -1,0 +1,143 @@
+// A machine with no pool yet: pick a model, say how much memory to keep, and make the pool, without a terminal.
+// Then the same screen follows the host through starting, downloading and measuring (docs/web-api.md, "還沒有池子時").
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { ApiError } from "../api";
+import { useApi, useSetup } from "../data";
+import type { Creating, NewPool, Setup as SetupData } from "../host";
+import { setupLendable, setupLost } from "../view";
+
+const STEPS: Creating["step"][] = ["starting", "downloading", "measuring"];
+const GIB = 2 ** 30;
+const gib = (n: number) => (Math.round(n * 10) / 10).toString();
+
+export function Setup() {
+  const { setup, answeredAt } = useSetup();
+  if (!setup) return null;
+  return setup.stage === "creating" ? <Making setup={setup} answeredAt={answeredAt} /> : <Choose setup={setup} />;
+}
+
+function useCreate() {
+  const api = useApi();
+  const client = useQueryClient();
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const create = async (pool: NewPool) => {
+    setBusy(true);
+    setFailed(null);
+    try {
+      await api.createPool(pool);
+      await client.invalidateQueries({ queryKey: ["setup"] });
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : "";
+      setFailed(code === "network_not_ready" ? t("setup.net.title") : t("errorGeneric", { msg: (e as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { create, busy, failed };
+}
+
+function Choose({ setup }: { setup: SetupData }) {
+  const { t } = useTranslation();
+  const { create, busy, failed } = useCreate();
+  const fallback = setup.models.find((m) => m.default) ?? setup.models[0];
+  const [model, setModel] = useState(fallback?.name ?? "");
+  const [keepText, setKeepText] = useState(setup.memory.keep_free_gib === null ? "" : String(setup.memory.keep_free_gib));
+  const keep = keepText.trim() === "" ? null : Number(keepText);
+  const keepOk = keep === null || (Number.isFinite(keep) && keep >= 0 && keep <= setup.machine.memory_total_gib);
+  const lendable = setupLendable(setup.memory, keepOk ? keep : null);
+  const ready = setup.network.ready && keepOk && Boolean(model) && !busy;
+  return (
+    <main className="page setup">
+      <section className="stack">
+        <h1>{t("setup.title")}</h1>
+        <span className="muted">{setup.machine.name} · {gib(setup.machine.memory_total_gib)} GB</span>
+      </section>
+      {setup.network.problems.length ? (
+        <section className="stack" role="alert">
+          {setup.network.problems.map((p) => (
+            <p key={p.code} className="key-text">{t(`setup.net.${p.code}`, { msg: p.message, defaultValue: p.message })}</p>
+          ))}
+        </section>
+      ) : null}
+      <section className="stack">
+        <h2>{t("setup.model")}</h2>
+        <div className="picks" role="radiogroup" aria-label={t("setup.model")}>
+          {setup.models.map((m) => (
+            <label key={m.name} className="pick">
+              <input type="radio" name="model" value={m.name} checked={model === m.name} onChange={() => setModel(m.name)} />
+              <span className="name">{m.short}</span>
+              <span className="muted small">{m.downloaded ? t("setup.downloaded") : t("setup.size", { gib: gib(m.size_gib) })}</span>
+              <span className={m.needs_gib <= lendable ? "small" : "small muted"}>{t(m.needs_gib <= lendable ? "setup.fits" : "setup.needsMore")}</span>
+            </label>
+          ))}
+        </div>
+      </section>
+      <section className="stack">
+        <h2>{t("memoryTitle")}</h2>
+        <label className="keep">
+          <span className="name">{t("keepFree")}</span>
+          <input className="field" type="number" min={0} max={setup.machine.memory_total_gib} step={1} inputMode="decimal"
+            value={keepText} placeholder={gib(setup.memory.keep_free_default_gib)} aria-invalid={!keepOk}
+            onChange={(e) => setKeepText(e.target.value)} />
+          <span className="small">GB</span>
+        </label>
+        <span>{t("setup.lend", { gib: gib(lendable) })}</span>
+      </section>
+      <div className="row">
+        <button className="primary" disabled={!ready} onClick={() => create({ model, keep_free_gib: keep, lend_at_most_gib: setup.memory.lend_at_most_gib })}>
+          {t("setup.create")}
+        </button>
+        {failed ? <span className="key-text" role="alert">{failed}</span> : null}
+      </div>
+    </main>
+  );
+}
+
+function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number }) {
+  const { t } = useTranslation();
+  const { create, busy, failed } = useCreate();
+  const making = setup.creating;
+  const current = making ? STEPS.indexOf(making.step) : 0;
+  const short = setup.models.find((m) => m.name === making?.model)?.short ?? making?.model ?? "";
+  const lost = setupLost(true, answeredAt, Date.now() / 1000);
+  const error = making?.error;
+  const retry = () => making && create({ model: making.model });
+  return (
+    <main className="page setup">
+      <h1>{t("setup.making")}</h1>
+      <ol className="making" aria-live="polite">
+        {STEPS.map((step, i) => (
+          <li key={step} className={i < current ? "done" : i === current ? (error ? "stuck" : "on") : ""}>
+            <span className="dot" />
+            <div className="stack grow">
+              <span>{t(`setup.step.${step}`, { model: short })}</span>
+              {step === "downloading" && i === current && making?.total_bytes ? (
+                <>
+                  <div className="bar"><div className="fill key" style={{ width: `${Math.round((100 * (making.done_bytes ?? 0)) / making.total_bytes)}%` }} /></div>
+                  <span className="muted small">{t("setup.downloadedOf", { done: gib((making.done_bytes ?? 0) / GIB), total: gib(making.total_bytes / GIB) })}</span>
+                </>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {error || lost ? (
+        <div className="stack" role="alert">
+          <p className="key-text">
+            {lost ? t("setup.err.lost") : t(`setup.err.${error!.code}`, { msg: error!.error, needs: error!.needs_gib, free: error!.free_gib, defaultValue: error!.error })}
+          </p>
+          {error ? (
+            <div className="row">
+              <button className="primary" disabled={busy} onClick={retry}>{t("retry")}</button>
+              {failed ? <span className="key-text">{failed}</span> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </main>
+  );
+}

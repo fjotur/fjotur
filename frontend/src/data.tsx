@@ -137,3 +137,18 @@ export function usePlan(id: string | null | undefined) {
   const q = useQuery({ queryKey: ["plan", id], queryFn: () => api.plan(id!), enabled: Boolean(id), staleTime: 60_000 });
   return q.data ?? null;
 }
+
+// A machine with no pool yet: what the setup screen draws. Read often while a pool is being made, now and then while
+// none is, and once otherwise. Its last answer is kept while the host restarts as the pool's driver.
+export function useSetup() {
+  const api = useApi();
+  const q = useQuery({
+    queryKey: ["setup"],
+    queryFn: () => api.setup(),
+    refetchInterval: (query) => {
+      const stage = query.state.data?.stage;
+      return stage === "creating" ? POLL_MS / 2 : stage === "no_pool" ? POLL_MS : false;
+    },
+  });
+  return { setup: q.data ?? null, loading: q.isLoading, error: q.error, answeredAt: q.dataUpdatedAt / 1000 };
+}
