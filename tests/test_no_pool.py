@@ -35,7 +35,7 @@ class Reach:
         self.opened.append(port)
 
 
-def no_pool(tmp_path, *, reach=None, port_free=True, blocked=False, make=None, stock=None, clock=None):
+def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, clock=None, stocked=True):
     restarts, made, looked = [], [], []
 
     def making(settings, **given):
@@ -49,7 +49,8 @@ def no_pool(tmp_path, *, reach=None, port_free=True, blocked=False, make=None, s
     actions = NoPool(tmp_path / "host.toml", machine=lambda: "mbp", system="Darwin", reach=reach or Reach(), meet_port=47311,
                      models=catalog.shipped(), shelf=catalog.Shelf(tmp_path / "models"), default_model="Qwen/Qwen2.5-1.5B-Instruct",
                      memory_now=lambda: Reading(16 * GIB, int(7.2 * GIB)),
-                     stock=stock or (lambda: {"cpu": "a processor"}), make_pool=making, port_free=free, blocked=lambda: blocked,
+                     stock=stock or (lambda: {"cpu": "a processor"}), stocked=lambda: {"cpu": "a processor"} if stocked else None,
+                     make_pool=making, port_free=free,
                      restart=restarts.append, clock=clock or (lambda: 1000.0), start=lambda work: work())
     return actions, restarts, made, looked
 
@@ -64,7 +65,8 @@ def test_a_machine_in_no_pool_says_what_making_one_here_would_be(tmp_path):
     said = actions.setup()
     assert said["stage"] == "no_pool" and said["creating"] is None
     assert said["machine"] == {"name": "mbp", "system": "Darwin", "memory_total_gib": 16.0, "available_gib": 7.2}
-    assert said["memory"] == {"keep_free_default_gib": 4.0, "keep_free_gib": None, "lend_at_most_gib": None, "lendable_now_gib": 3.2}
+    assert said["memory"] == {"keep_free_default_gib": 4.0, "keep_free_gib": None, "lend_at_most_gib": None, "lendable_now_gib": 3.2,
+                              "cards_gib": 0.0}
     assert said["network"] == {"ready": True, "problems": []}
     models = {m["name"]: m for m in said["models"]}
     small, large = models["Qwen/Qwen2.5-1.5B-Instruct"], models["Qwen/Qwen2.5-32B-Instruct"]
@@ -76,11 +78,10 @@ def test_a_machine_in_no_pool_says_what_making_one_here_would_be(tmp_path):
 
 def test_the_network_is_looked_at_once_in_a_while_and_each_problem_has_its_code(tmp_path):
     now = [1000.0]
-    actions, _, _, looked = no_pool(tmp_path, reach=Reach(["on no home network"]), port_free=False, blocked=True,
-                                    clock=lambda: now[0])
+    actions, _, _, looked = no_pool(tmp_path, reach=Reach(["on no home network"]), port_free=False, clock=lambda: now[0])
     said = actions.setup()["network"]
-    assert not said["ready"] and [p["code"] for p in said["problems"]] == ["no_address", "local_network_denied", "port_taken"]
-    assert "47311" in said["problems"][2]["message"]
+    assert not said["ready"] and [p["code"] for p in said["problems"]] == ["no_address", "port_taken"]
+    assert "47311" in said["problems"][1]["message"]
     actions.setup()
     assert looked == [47311]  # asked again a moment later: as it was
     now[0] += 6
@@ -96,6 +97,7 @@ def test_making_a_pool_writes_it_keeps_what_was_asked_and_starts_the_host_again_
     settings = read_settings((tmp_path / "host.toml").read_text())
     assert settings.machine == "mbp" and settings.front.model == "Qwen/Qwen2.5-1.5B-Instruct"
     assert settings.pool.address == "Mac-mini.local:47311" and [u.name for u in settings.units] == ["cpu"]
+    assert settings.units[0].memory_gib == 1.2  # 7.2 GiB free, 6 kept: what the page said may be lent, not a guess
     assert settings.keep_free_gib == 6.0 and settings.lend_at_most_gib is None
     assert (tmp_path / "secrets" / "key").exists() and (tmp_path / "secrets" / "credential.json").exists()
     assert creating.asked(tmp_path) == {"model": "Qwen/Qwen2.5-1.5B-Instruct", "started_at": 1000}
@@ -223,5 +225,64 @@ def test_the_driver_goes_on_saying_where_the_making_stands_and_tries_it_again_on
     snapshot.write(tmp_path / "status.json", {"processes": RUNNING, "models": {MODEL: {"whole": {"state": "failed", "error": "x"}}}})
     assert actions.create_pool({"model": MODEL}) == {"stage": "creating"} and restarts
     snapshot.write(tmp_path / "pool.json", {"models": {MODEL: {"layout": "all on mbp.cpu"}}})
-    assert actions.setup() == {"stage": "ready", "machine": {"name": "mbp"}, "creating": None}
+    assert actions.setup() == {"stage": "ready", "machine": {"name": "mbp"}, "models": [], "creating": None}
     assert creating.asked(tmp_path) is None
+
+
+def test_a_pool_made_that_is_short_of_memory_is_left_to_the_overview_which_says_by_how_much(tmp_path):
+    from fjotur import snapshot
+    from fjotur.host.actions import HostActions
+
+    make_pool(tmp_path / "host.toml", machine="mbp", model=catalog.shipped()[MODEL], address="a", network="home network")
+    actions = HostActions(tmp_path / "host.toml", read_settings((tmp_path / "host.toml").read_text()), catalog_text=lambda: "{}",
+                          pause_file=tmp_path / "pause", restart=lambda why: None)
+    creating.begin(tmp_path, MODEL, 5)
+    snapshot.write(tmp_path / "status.json", {"processes": RUNNING, "models": {MODEL: {"whole": {"state": "ready"}}}})
+    snapshot.write(tmp_path / "pool.json", {"models": {MODEL: {"why_not": "short", "missing": {"another_machine": 2**30}}}})
+    assert actions.setup()["stage"] == "driver" and creating.asked(tmp_path) is None
+
+
+def test_a_machine_with_nothing_to_lend_makes_no_pool(tmp_path, monkeypatch):
+    monkeypatch.setattr("fjotur.host.no_pool.propose", lambda stock: ())
+    actions, restarts, made, _ = no_pool(tmp_path)
+    with pytest.raises(PageError) as raised:  # known before: said at once
+        actions.create_pool({"model": MODEL})
+    assert raised.value.code == "nothing_to_lend"
+    actions, restarts, made, _ = no_pool(tmp_path, stocked=False)  # found out only once the stock is taken
+    actions.create_pool({"model": MODEL})
+    assert actions.setup()["creating"]["error"]["code"] == "nothing_to_lend" and not made and not restarts
+    assert creating.asked(tmp_path) is None and not (tmp_path / "host.toml").exists()
+
+
+def test_what_the_page_asks_for_is_kept_before_the_settings_are_there_and_not_left_when_they_never_are(tmp_path):
+    seen = []
+
+    def make(settings, **given):
+        seen.append(creating.asked(settings.parent))  # the host may start again the moment the settings are there
+        raise OSError("the disk said no")
+    actions, restarts, _, _ = no_pool(tmp_path, make=make)
+    actions.create_pool({"model": MODEL})
+    assert seen == [{"model": MODEL, "started_at": 1000}] and not restarts
+    assert creating.asked(tmp_path) is None and actions.setup()["creating"]["error"]["code"] == "failed"
+
+
+def test_a_machine_that_lends_its_card_counts_it_with_its_own_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr("fjotur.host.no_pool.propose", lambda stock: (Unit("card", "whole", device="cuda", memory_gib=11.0),
+                                                                    Unit("cpu", "whole", memory_gib=4.0)))
+    actions, _, made, _ = no_pool(tmp_path)
+    said = actions.setup()
+    assert said["memory"]["cards_gib"] == 11.0 and said["memory"]["lendable_now_gib"] == 3.2
+    assert {m["short"]: m["fits_here"] for m in said["models"]}["Qwen2.5-14B"] is False  # 15 GiB and more: not in 14.2
+    actions.create_pool({"model": MODEL})
+    lent = {u.name: u.memory_gib for u in made[0]["units"]}
+    assert lent == {"card": 11.0, "cpu": 3.2}
+
+
+def test_the_icon_of_a_machine_in_no_pool_opens_its_page_and_has_nothing_to_pause(tmp_path):
+    from fjotur.tray.host import LocalHost
+
+    host = LocalHost(tmp_path / "host.toml")
+    assert host.page() == "http://127.0.0.1:47315/" and host.entry() is None and host.status() == (None, None)
+    host.pause()
+    host.resume()
+    assert list(tmp_path.iterdir()) == []

@@ -6,6 +6,7 @@ import pathlib
 import time
 
 from .. import snapshot
+from ..host.page import PAGE_PORT
 from ..host.plan import entry_url, pause_file_of, read_settings
 
 
@@ -16,7 +17,11 @@ class LocalHost:
         self.path, self.clock = settings_path, clock
 
     def _settings(self):
-        return read_settings(self.path.read_text(encoding="utf-8-sig"))
+        """None on a machine in no pool yet: its host runs only the page then, on its usual port."""
+        try:
+            return read_settings(self.path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return None
 
     def status(self):
         return snapshot.read(self.path.parent / "status.json", self.clock)
@@ -25,13 +30,17 @@ class LocalHost:
         return snapshot.read(self.path.parent / "pool.json", self.clock)
 
     def page(self) -> str:
-        return f"http://127.0.0.1:{self._settings().page_port}/"
+        settings = self._settings()
+        return f"http://127.0.0.1:{settings.page_port if settings else PAGE_PORT}/"
 
     def entry(self) -> str | None:
-        return entry_url(self._settings())
+        settings = self._settings()
+        return entry_url(settings) if settings else None
 
     def pause(self) -> None:
-        pause_file_of(self.path, self._settings()).touch()
+        if settings := self._settings():  # in no pool, nothing is lent to pause
+            pause_file_of(self.path, settings).touch()
 
     def resume(self) -> None:
-        pause_file_of(self.path, self._settings()).unlink(missing_ok=True)
+        if settings := self._settings():
+            pause_file_of(self.path, settings).unlink(missing_ok=True)

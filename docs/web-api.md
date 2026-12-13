@@ -349,7 +349,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 {
   "stage": "no_pool",
   "machine": {"name": "mbp", "system": "Darwin", "memory_total_gib": 16.0, "available_gib": 7.2},
-  "memory": {"keep_free_default_gib": 4.0, "keep_free_gib": null, "lend_at_most_gib": null, "lendable_now_gib": 3.2},
+  "memory": {"keep_free_default_gib": 4.0, "keep_free_gib": null, "lend_at_most_gib": null, "lendable_now_gib": 3.2, "cards_gib": 0.0},
   "network": {"ready": true, "problems": []},
   "models": [
     {"name": "Qwen/Qwen2.5-1.5B-Instruct", "short": "Qwen2.5-1.5B", "size_gib": 1.6, "needs_gib": 2.1,
@@ -361,11 +361,11 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 - `stage`:`no_pool`(還沒有池子，畫建立的畫面)、`creating`(按下建立之後，看 `creating`)、`ready`(池子好了，可以問了，網頁轉到總覽)、`member`(這台已經加入別人的池子，不畫建立)、`driver`(這台已經是主控，但模型還沒排好;例如重開機後，網頁照一般的總覽畫)。
 - `machine`:這台的名字(池子裡用的名字，之後可以在網頁另外取顯示名稱)、系統、總記憶體、現在可用的記憶體。
-- `memory`:跟 `PUT /api/yield` 同一組設定。`keep_free_default_gib` 是這台的預設留量;`keep_free_gib`、`lend_at_most_gib` 沒設時是 null;`lendable_now_gib` 是照現在的空閒，扣掉留給主人的之後能借多少(會一直變，網頁每 2 秒重讀)。
-- `network.ready` 為 false 時，`problems` 是 `[{"code": "...", "message": "..."}]`,網頁照代號顯示四種語言，建立的按鈕先不能按。代號:`no_address`(這台在網路上還沒有位址，例如 Wi-Fi 還沒連上)、`port_taken`(交會點要用的埠被別的程式佔住，`message` 會說可能是哪種程式)、`local_network_denied`(macOS 不讓 Fjotur 找區網裡的裝置，要到系統設定打開)。
-- `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是只用這台時，這台要借出多少才放得下，網頁直接跟能借的量比。它是估的：權重的大小除以 0.9(排模型時每台只填借出量的九成)。每份工作要的記憶體要等第一次啟動量過才知道，所以估得放得下、量完還是可能不夠，這時建立會停在 `not_enough_memory`;`fits_here` 是只靠這台、照 `lendable_now_gib` 放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
+- `memory`:跟 `PUT /api/yield` 同一組設定。`keep_free_default_gib` 是這台的預設留量;`keep_free_gib`、`lend_at_most_gib` 沒設時是 null;`lendable_now_gib` 是照現在的空閒，扣掉留給主人的之後能借多少(會一直變，網頁每 2 秒重讀);建立時，處理器(或 Apple 晶片)的單位就照這時的這個量借出，不是另外猜的。`cards_gib` 是顯示卡借出的量，跟留給主人的無關(顯示卡的記憶體是它自己的);主機還在盤點這台時是 null,幾秒到幾分鐘後才有。放不放得下要拿 `needs_gib` 跟「`lendable_now_gib` + `cards_gib`」比。
+- `network.ready` 為 false 時，`problems` 是 `[{"code": "...", "message": "..."}]`,網頁照代號顯示四種語言，建立的按鈕先不能按。代號:`no_address`(這台在網路上還沒有位址，例如 Wi-Fi 還沒連上)、`port_taken`(交會點要用的埠被別的程式佔住，`message` 會說可能是哪種程式)。建立時不查 macOS 的區域網路權限：主控是別台連進來，它自己不用找區網裡的裝置(docs/connect-design.md),而且一查，macOS 會在網頁一打開時就跳出詢問。這個權限留到加入別人的池子時才用得到。
+- `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是只用這台時，這台要借出多少才放得下，網頁直接跟能借的量比。它是估的：權重的大小除以 0.9(排模型時每台只填借出量的九成)。每份工作要的記憶體要等第一次啟動量過才知道，所以估得放得下、量完還是可能不夠，這時建立會停在 `not_enough_memory`;`fits_here` 是只靠這台、照「`lendable_now_gib` + `cards_gib`」放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
 - `creating`:`stage` 是 `creating` 時才有，見下。
-- 這台已經在池子裡(`stage` 是 `creating`、`ready`、`driver`、`member`)時，只回 `stage`、`machine.name` 與 `creating`,其他欄位不帶。
+- 這台已經在池子裡(`stage` 是 `creating`、`ready`、`driver`、`member`)時，只回 `stage`、`machine.name`、`models`(空的清單)與 `creating`,其他欄位不帶。
 - 還沒有池子時，除了這兩個介面和 `GET /api/status`(回 `{"machine", "system", "stage", "processes": {}}`),其他介面都回 409 `no_pool`。
 
 ### `POST /api/pool/create`(寫，要本機權杖)
@@ -391,7 +391,8 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
 - `step` 依序是:`starting`(主機換成主控重開，約 5 到 20 秒)→ `downloading`(有 `done_bytes`、`total_bytes`;已經下載過就跳過)→ `measuring`(第一次啟動時量這台的速度，約 1 到 2 分鐘，沒有百分比，網頁顯示「第一次啟動，正在測速度」)→ 然後 `stage` 變 `ready`,`creating` 變 null。
-- 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠;要多少、剩多少寫在 `error` 裡)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)、`not_enough_memory`(這台借出的量放不下這個模型，而池子裡還沒有別台;網頁建議先加機器或調留量)。
+- 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠;要多少、剩多少寫在 `error` 裡)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)。`not_enough_memory`(量過之後，這台借出的量放不下這個模型)不停在 `creating`:池子已經建好，再試一次也不會變，要加機器或多借一點，所以 `stage` 直接變成 `driver`,網頁跳到總覽，由總覽說還差多少(`pool.models[...].missing`)。
+- 202 之前就知道這台沒有東西可借(引擎在這台都不能跑)時回 409 `nothing_to_lend`;盤點還沒做完、要等到之後才知道時，`creating.error` 的代號是 `nothing_to_lend`。兩種都不會建立池子。
 - 沒有預估剩幾秒的欄位，因為還算不準。
 - 舊版的主機沒有 `GET /api/setup`,回 404;網頁照一般的總覽畫。
 

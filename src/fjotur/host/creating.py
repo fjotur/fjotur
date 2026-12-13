@@ -13,6 +13,9 @@ import pathlib
 
 MARKER = "creating.json"
 FRONT_PARTS = ("meet", "front")  # the driver's processes without which nothing is laid out
+# What stops the making that trying again does not mend, but another machine or lending more does: the pool is made,
+# and the overview says what is short (``missing``); the making is not followed past it.
+FOR_THE_OVERVIEW = ("not_enough_memory",)
 
 
 def begin(folder: pathlib.Path, model: str, now: float) -> None:

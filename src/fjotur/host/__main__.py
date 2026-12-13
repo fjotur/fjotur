@@ -815,7 +815,7 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
 
     def take():  # at once, so that the pool is not kept waiting for it; kept, so that the host after this one has it
         try:
-            stock.append(take_stock(args.build, kept_stock_file(settings_path.parent, args.build)))
+            stock.append(take_stock(True, kept_stock_file(settings_path.parent, True)))  # as `fjotur pool create`: built
         finally:
             stocked.set()
     threading.Thread(target=take, daemon=True).start()
@@ -835,7 +835,7 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
     actions = NoPool(settings_path, machine=lambda: name, system=system, reach=reach_for("home network", system), meet_port=MEET_PORT,
                      models=catalog.shipped(), shelf=catalog.Shelf(cache_folder(system, os.environ, pathlib.Path.home()) / "models"),
                      default_model=DEFAULT_MODEL, memory_now=reader.now if reader is not None else lambda: None,
-                     stock=stock_now, make_pool=make_pool, port_free=_port_free, blocked=_local_network_blocked(),
+                     stock=stock_now, stocked=lambda: stock[0] if stock else None, make_pool=make_pool, port_free=_port_free,
                      restart=restart, clock=time.time)
     files = pathlib.Path(__file__).resolve().parent.parent / "web"
     port = page_module.PAGE_PORT

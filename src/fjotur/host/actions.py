@@ -153,16 +153,17 @@ class HostActions:
 
         folder = self.path.parent
         if self.settings.front is None:
-            return {"stage": "member", "machine": {"name": self.settings.machine}, "creating": None}
+            return {"stage": "member", "machine": {"name": self.settings.machine}, "models": [], "creating": None}
         status, _ = snapshot.read(folder / "status.json", self._clock)
         pool, _ = snapshot.read(folder / "pool.json", self._clock)
         marker = creating.asked(folder)
         now = creating.progress(marker, status, pool) if marker else None
-        if marker and now is None:
-            creating.done(folder)  # its model is laid out: made
+        if marker and (now is None or (now.get("error") or {}).get("code") in creating.FOR_THE_OVERVIEW):
+            creating.done(folder)  # laid out: made; or what is short is the overview's to say (it says by how much)
+            now = None
         served = any(m.get("layout") for m in ((pool or {}).get("models") or {}).values())
         stage = "creating" if now else "ready" if served else "driver"
-        return {"stage": stage, "machine": {"name": self.settings.machine}, "creating": now}
+        return {"stage": stage, "machine": {"name": self.settings.machine}, "models": [], "creating": now}
 
     def create_pool(self, body: dict) -> dict:
         """On a machine in a pool already: only trying again a pool its page made that stopped on an error, by starting

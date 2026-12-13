@@ -8,15 +8,16 @@ memory, the network, what it could lend) is handed in, so that the page can be t
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import threading
 from typing import Callable, Mapping
 
 from ..models import catalog
 from ..models.fetch import verified
-from .creating import begin
+from .creating import begin, done
 from .page import PageError
-from .plan import keep_free_default, propose
+from .plan import Unit, keep_free_default, propose
 
 GIB = 2**30
 HEADROOM = 0.9  # what placement may fill of what a device lends (``place._usable``): a model needs its size over this
@@ -27,6 +28,19 @@ def short_name(name: str) -> str:
     return name.split("/")[-1].removesuffix("-Instruct")
 
 
+def shares_memory(unit: Unit) -> bool:
+    """A unit lending the machine's own memory (the processor, an Apple chip), not a card's."""
+    return not (unit.device or "").startswith("cuda")
+
+
+def sized(units: tuple[Unit, ...], share_gib: float) -> tuple[Unit, ...]:
+    """``units`` as ``propose`` gives them, those lending the machine's own memory given ``share_gib`` together (what
+    its owner lets go of now) in place of the quarter it guesses; a card's as it is."""
+    mine = [u for u in units if shares_memory(u)]
+    each = round(max(share_gib, 0.0) / len(mine), 1) if mine else 0.0
+    return tuple(dataclasses.replace(u, memory_gib=each) if shares_memory(u) else u for u in units)
+
+
 class NoPool:
     """What the page may read and do on a machine in no pool. Anything else it asks for is not there yet (409
     ``no_pool``): the page shows only the making of a pool then."""
@@ -35,12 +49,12 @@ class NoPool:
 
     def __init__(self, settings: pathlib.Path, *, machine: Callable[[], str], system: str, reach, meet_port: int,
                  models: Mapping[str, catalog.Model], shelf: catalog.Shelf, default_model: str, memory_now: Callable,
-                 stock: Callable[[], dict], make_pool: Callable, port_free: Callable[[int], bool],
-                 blocked: Callable[[], bool], restart: Callable[[str], None], clock: Callable[[], float],
+                 stock: Callable[[], dict], stocked: Callable[[], dict | None], make_pool: Callable,
+                 port_free: Callable[[int], bool], restart: Callable[[str], None], clock: Callable[[], float],
                  start: Callable[[Callable[[], None]], None] = lambda work: threading.Thread(target=work, daemon=True).start()):
         self.path, self._machine, self._system, self._reach, self._meet_port = settings, machine, system, reach, meet_port
         self._models, self._shelf, self._default, self._memory_now = models, shelf, default_model, memory_now
-        self._stock, self._make_pool, self._port_free, self._blocked = stock, make_pool, port_free, blocked
+        self._stock, self._stocked, self._make_pool, self._port_free = stock, stocked, make_pool, port_free
         self._restart, self._clock, self._start = restart, clock, start
         self._network: tuple[float, dict] | None = None
         self._creating: dict | None = None
@@ -68,7 +82,10 @@ class NoPool:
         total = reading.total_bytes if reading else None
         available = reading.available_bytes if reading else None
         keep_default = keep_free_default(total) if total else None
-        lendable = max(0.0, available / GIB - keep_default) if available is not None and keep_default is not None else None
+        lendable = self._share(reading, None, None)
+        stock = self._stocked()
+        units = propose(stock) if stock is not None else None
+        cards = sum(u.memory_gib or 0 for u in units if not shares_memory(u)) if units is not None else None
         with self._lock:
             creating = dict(self._creating) if self._creating else None
         return {
@@ -78,9 +95,11 @@ class NoPool:
                         "available_gib": round(available / GIB, 1) if available is not None else None},
             "memory": {"keep_free_default_gib": round(keep_default, 1) if keep_default is not None else None,
                        "keep_free_gib": None, "lend_at_most_gib": None,
-                       "lendable_now_gib": round(lendable, 1) if lendable is not None else None},
+                       "lendable_now_gib": round(lendable, 1) if lendable is not None else None,
+                       "cards_gib": round(cards, 1) if cards is not None else None},
             "network": self.network(),
-            "models": [self._model(name, model, lendable) for name, model in self._models.items()],
+            "models": [self._model(name, model, None if lendable is None else lendable + (cards or 0), units)
+                       for name, model in self._models.items()],
             "creating": creating,
         }
 
@@ -89,9 +108,9 @@ class NoPool:
         now = self._clock()
         if self._network is not None and now - self._network[0] < LOOKED_FOR_S:
             return self._network[1]
+        # Whether macOS lets Fjotur onto the local network is not asked here: a driver is reached, it reaches nothing
+        # there (its own units come in over loopback), and asking would raise the system's question as the page opens.
         problems = [{"code": "no_address", "message": text} for text in self._reach.problems()]
-        if self._blocked():
-            problems.append({"code": "local_network_denied", "message": "the system keeps Fjotur off the local network"})
         if not self._port_free(self._meet_port):
             from ..meet import port_taken
 
@@ -106,24 +125,39 @@ class NoPool:
         except (OSError, ValueError, AttributeError):
             return None
 
-    def _model(self, name: str, model: catalog.Model, lendable: float | None) -> dict:
-        wanted = self._wanted(model)
-        needs = model.whole.size / HEADROOM / GIB if model.whole else None
+    @staticmethod
+    def _share(reading, keep_free_gib: float | None, lend_at_most_gib: float | None) -> float | None:
+        """What the units lending this machine's own memory may have together now: what is free, less what the owner
+        keeps, no more than the most the owner lends."""
+        if reading is None:
+            return None
+        keep = keep_free_gib if keep_free_gib is not None else keep_free_default(reading.total_bytes)
+        share = max(0.0, reading.available_bytes / GIB - keep)
+        return share if lend_at_most_gib is None else min(share, lend_at_most_gib)
+
+    def _model(self, name: str, model: catalog.Model, lendable: float | None, units) -> dict:
+        front, runs = self._wanted(model, units)
+        wanted = front + runs
+        # Its weights as the units hold them, over what placement fills of a unit: an estimate, until the first start
+        # measures what each job adds.
+        needs = sum(w.file.size for w in runs) / HEADROOM / GIB if runs else None
         return {"name": name, "short": short_name(name), "size_gib": round(sum(w.file.size for w in wanted) / GIB, 1),
                 "needs_gib": round(needs, 1) if needs is not None else None,
                 "fits_here": needs is not None and lendable is not None and needs <= lendable,
                 "downloaded": bool(wanted) and all(verified(w.into, w.file) for w in wanted),
                 "default": name == self._default}
 
-    def _wanted(self, model: catalog.Model) -> list:
-        """The files a driver lending its own processor downloads of ``model``: the front's, and the whole-number model."""
-        found = []
-        for role in (catalog.FRONT, catalog.WHOLE):
+    def _wanted(self, model: catalog.Model, units) -> tuple[list, list]:
+        """The files this machine downloads of ``model`` as the driver: the front's, and what its units run (the
+        whole-number model, or the original weights for MLX; the whole-number one until what it lends is known)."""
+        mlx_only = bool(units) and all(u.engine == "mlx" for u in units)
+
+        def files(role: str) -> list:
             try:
-                found += catalog.needs(model, role, self._shelf, lambda origin: ())
-            except ValueError:
-                pass
-        return found
+                return catalog.needs(model, role, self._shelf, lambda origin: ())
+            except ValueError:  # this catalog has none for that role
+                return []
+        return files(catalog.FRONT), files(catalog.WEIGHTS if mlx_only else catalog.WHOLE)
 
     # -- making a pool -------------------------------------------------------------------------------------------------
 
@@ -147,6 +181,9 @@ class NoPool:
                 raise PageError("pool_exists", "a pool is being made here already", 409, stage="creating")
             if self.path.exists():
                 raise PageError("pool_exists", "this machine has its settings already", 409, stage="driver")
+            stock = self._stocked()
+            if stock is not None and not propose(stock):
+                raise PageError("nothing_to_lend", "this machine has nothing the pool's engines can use", 409)
             self._network = None  # looked at again now, not as it was a moment ago
             network = self.network()
             if not network["ready"]:
@@ -163,10 +200,16 @@ class NoPool:
             return self._failed("firewall", str(e))
         try:
             units = propose(self._stock())
+            if not units:
+                return self._failed("nothing_to_lend", "this machine has nothing the pool's engines can use (`fjotur lend` says why)")
+            units = sized(units, self._share(self._reading(), given["keep_free_gib"], given["lend_at_most_gib"]) or 0.0)
+            # Said before the settings are there: the host starts again as soon as they are, and goes on from this.
+            begin(self.path.parent, name, self._clock())
             self._make_pool(self.path, machine=self._machine(), model=self._models[name], address=self._reach.address(),
                             network=getattr(self._reach, "setting", "home network"), units=units, **given)
-            begin(self.path.parent, name, self._clock())
         except Exception as e:  # noqa: BLE001 - said on the page, where its owner can try again
+            if not self.path.exists():
+                done(self.path.parent)
             return self._failed("failed", f"{type(e).__name__}: {e}")
         self._restart("a pool was made here: this machine is its driver now")
 
