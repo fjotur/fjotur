@@ -218,7 +218,8 @@ function render() {
     n.hidden = !link;
     if (link) n.href = link;
   }
-  for (const a of document.querySelectorAll('a[href="index.html"]')) a.href = `index.html?lang=${lang}`;
+  const HOME = { en: "/", "zh-Hant": "/zh-hant/", "zh-Hans": "/zh-hans/", ja: "/ja/" };
+  for (const a of document.querySelectorAll('a.brand, a[data-t="home"]')) a.href = HOME[lang] || "/";
   renderCards(t);
   renderWanted();
 }

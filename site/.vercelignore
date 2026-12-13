@@ -2,3 +2,4 @@
 *.py
 post.html
 .vercel
+template/
