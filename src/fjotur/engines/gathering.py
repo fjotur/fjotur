@@ -1,10 +1,17 @@
 """Jobs that ask for their next step at about the same time are answered by one pass.
 
 Each job writing on a chunk asks for its next token when its reader has taken the last one. The first to ask
-leads the next pass: it waits until every job of the pass before has asked again (or a short while, for those
-whose readers are slow: they simply miss the pass), then has all that have asked computed together and hands
-each its answer. One pass of a chunk at a time, so that a pass still being computed is not taken for jobs that
-have stopped asking.
+leads the next pass: it waits until every job of the pass before has asked again, then has all that have asked
+computed together and hands each its answer. One pass of a chunk at a time, so that a pass still being computed
+is not taken for jobs that have stopped asking.
+
+The jobs of a pass ask again one after another, a fraction of a millisecond apart, as their threads wake: the
+more jobs, and the busier the machine, the longer until the last has (measured with 32 jobs: 2 to 3 ms, 5 to 13
+on a busy machine). A job whose reader is slow asks much later than that, and waiting for it holds every other
+job to its pace: where one reader of four took 17 ms, a wait of up to 50 ms left the other three a third of
+their tokens a second. So the leader waits for as long as jobs keep asking, and no longer: once none has asked
+for ``quiet_seconds``, those still missing miss the pass. They are in the next one they ask in time for, and not
+waited for again until they have been in one.
 
 What computes is given: ``compute(key, wants)`` takes what each job asked with and gives, for each, its answer
 or the error that is its own. Nothing here knows what a pass is made of.
@@ -18,8 +25,8 @@ from concurrent.futures import Future
 
 
 class Gathering:
-    def __init__(self, compute, wait_seconds: float = 0.05) -> None:
-        self._compute, self._wait = compute, wait_seconds
+    def __init__(self, compute, quiet_seconds: float = 0.002) -> None:
+        self._compute, self._quiet = compute, quiet_seconds
         self._asked = threading.Condition()
         self._wants: dict = {}  # key -> job -> (what it asked with, where its answer goes)
         self._open: dict = {}  # key -> jobs that are writing
@@ -55,7 +62,11 @@ class Gathering:
         with self._turns[key]:
             with self._asked:
                 wants = self._wants[key]
-                self._asked.wait_for(lambda: (self._expected.get(key, set()) & self._open.get(key, set())) <= wants.keys(), self._wait)
+                missing = lambda: (self._expected.get(key, set()) & self._open.get(key, set())) - wants.keys()  # noqa: E731
+                while missing():  # for as long as jobs keep asking
+                    asked = len(wants)
+                    if not self._asked.wait_for(lambda: len(wants) > asked or not missing(), self._quiet):
+                        break
                 self._wants[key] = {}
                 self._led.discard(key)
                 self._expected[key] = set(wants)

@@ -475,7 +475,7 @@ def test_jobs_writing_at_once_share_passes_and_write_what_each_writes_alone(held
     writing = [f"shared {at}" for at in range(len(prompts))] + ["one more"]
     for job in writing:
         engine._gathering.open(ref, job)
-    engine._gathering._expected[ref], engine._gathering._wait = set(writing), 30
+    engine._gathering._expected[ref], engine._gathering._quiet = set(writing), 30
 
     def write(at, job, prompt):
         try:
