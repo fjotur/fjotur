@@ -25,9 +25,9 @@ lets a cut be moved while work is running.
 
 Jobs writing on a chunk may share their passes (``generate(shared=True)``).
 The engine then keeps one batched state for the jobs that wrote together
-last time and changes it only when a job joins or leaves. A pass starts as
-soon as every job of the previous pass has asked for its next token, or
-after a short wait for those that have not; a job whose reader is slow
+last time and changes it only when a job joins or leaves. Which jobs a pass
+serves is ``gathering.Gathering``'s to say: those of the previous pass that
+ask again in time, and whoever else has asked; a job whose reader is slow
 simply misses that pass. A job alone in a pass is computed exactly as an
 unshared one.
 """
@@ -37,7 +37,6 @@ from __future__ import annotations
 import gc
 import threading
 import time
-from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -46,6 +45,7 @@ from typing import Any
 
 from ..contract import Array, ChunkRef, JobState, LayerState, Output, Sampling
 from ..engine import EngineError, by_a_temperature_alone
+from .gathering import Gathering
 from .layout import pieces, same_weights
 
 
@@ -142,8 +142,9 @@ def _own_stream() -> None:
 
 class MlxEngine:
     def __init__(self, gather_seconds: float = 0.002, stay_warm: float = 0.0) -> None:
-        """``gather_seconds`` is the longest a shared pass waits for a job
-        that took part in the previous one and has not asked again yet.
+        """``gather_seconds``: a shared pass waits for the jobs of the previous
+        one for as long as they keep asking, until none has asked for so long
+        (``Gathering``).
 
         ``stay_warm`` is for how many seconds after a computation ends the
         graphics chip is kept busy with a trifle while nothing else computes
@@ -161,14 +162,10 @@ class MlxEngine:
         self._chunks: dict[ChunkRef, _Chunk] = {}
         self._models: dict[tuple, _Model] = {}  # with at least one chunk loaded
         self._unread: dict[tuple, _Model] = {}  # opened to look at sizes, nothing read
-        self._gather_seconds = gather_seconds
         self._stay_warm, self._last_work, self._closed = stay_warm, 0.0, threading.Event()
-        self._asked = threading.Condition()  # guards the four below
-        self._wants: dict[ChunkRef, dict[str, tuple[int, Sampling, Future]]] = {}  # next tokens asked for
-        self._writing: dict[ChunkRef, set[str]] = {}  # jobs with shared writing open
-        self._expected: dict[ChunkRef, set[str]] = {}  # jobs of the previous shared pass
-        self._gathering: set[ChunkRef] = set()  # chunks with a shared pass already scheduled
-        self.pass_sizes: Counter[int] = Counter()  # how many jobs each shared pass served -> passes
+        self._lock = threading.RLock()  # guards the lanes and the count of those computing
+        self._shared = Gathering(self._shared_pass, gather_seconds)  # which jobs share a pass
+        self.pass_sizes = self._shared.pass_sizes  # how many jobs each shared pass served -> passes
         if stay_warm > 0:  # last: the thread reads what was set up above
             threading.Thread(target=self._keep_warm, name="mlx-warm", daemon=True).start()
 
@@ -178,7 +175,7 @@ class MlxEngine:
         _own_stream()
         trifle = mx.random.normal((64, 64))
         while not self._closed.is_set():
-            with self._asked:
+            with self._lock:
                 idle = self._now_computing == 0
             if idle and time.monotonic() - self._last_work < self._stay_warm:
                 mx.eval(trifle @ trifle)  # without pause: a pause of a few milliseconds is enough for the chip to slow
@@ -200,7 +197,7 @@ class MlxEngine:
             return self._on_worker(fn, *args)
 
     def _lane(self, name: str) -> ThreadPoolExecutor:
-        with self._asked:
+        with self._lock:
             if name not in self._lanes:
                 self._lanes[name] = ThreadPoolExecutor(
                     max_workers=1, thread_name_prefix=f"mlx-lane-{name}", initializer=_own_stream
@@ -226,7 +223,7 @@ class MlxEngine:
             with self._gate.computing():
                 now = self._where(ref, job)
                 if now == queued_in:
-                    with self._asked:
+                    with self._lock:
                         self._now_computing += 1
                         self.most_at_once = max(self.most_at_once, self._now_computing)
                     try:
@@ -234,7 +231,7 @@ class MlxEngine:
                     except BaseException as error:
                         done.set_exception(error)
                     finally:
-                        with self._asked:
+                        with self._lock:
                             self._now_computing -= 1
                             self._last_work = time.monotonic()
                     return
@@ -291,7 +288,7 @@ class MlxEngine:
     def _retire(self, keep: Collection[str] = ()) -> None:
         """Close lanes that no chunk is in."""
         in_use = {lane for ref in self._chunks for lane in self._lanes_of.get(ref, ("",))} | set(keep)
-        with self._asked:
+        with self._lock:
             closing = [self._lanes.pop(name) for name in list(self._lanes) if name not in in_use]
         for lane in closing:
             lane.shutdown()  # what is still queued there runs first, and moves itself on
@@ -527,64 +524,35 @@ class MlxEngine:
         token = self.run(ref, job, tokens=list(tokens), sampling=sampling).tokens[0]
         yield token
         if shared:
-            with self._asked:
-                self._writing.setdefault(ref, set()).add(job)
+            self._shared.open(ref, job)
         try:
             for _ in range(max_tokens - 1):
                 if token in stop:
                     return
                 if shared:
-                    token = self._ask(ref, job, token, sampling)
+                    token = self._shared.ask(ref, job, (token, sampling))
                 else:
                     token = self.run(ref, job, tokens=[token], sampling=sampling).tokens[0]
                 yield token
         finally:
             if shared:
-                with self._asked:
-                    self._writing[ref].discard(job)
-                    self._asked.notify_all()  # a pass waiting for this job need not wait any more
+                self._shared.close(ref, job)  # a pass waiting for this job need not wait any more
 
     # -- passes shared by several jobs
 
-    def _ask(self, ref: ChunkRef, job: str, token: int, sampling: Sampling) -> int:
-        """The job's next token, from a pass it may share with others."""
-        answer: Future = Future()
-        with self._asked:
-            self._wants.setdefault(ref, {})[job] = (token, sampling, answer)
-            self._asked.notify_all()
-            if ref not in self._gathering:
-                self._gathering.add(ref)
-                self._submit(ref, None, self._shared_pass, ref)
-        return answer.result()
+    def _shared_pass(self, ref: ChunkRef, wants: dict[str, tuple[int, Sampling]]) -> dict:
+        """One more token for each of the jobs that asked together (or the
+        error that is a job's own), computed in the chunk's lane."""
+        return self._submit(ref, None, self._written_together, ref, wants).result()
 
-    def _shared_pass(self, ref: ChunkRef) -> None:
-        """One pass for every job that has asked by the time it starts."""
-        with self._asked:
-            wants = self._wants[ref]
-            # Jobs of the previous pass ask again as soon as their reader has
-            # taken the token; starting before they do would split the batch.
-            self._asked.wait_for(
-                lambda: (self._expected.get(ref, set()) & self._writing.get(ref, set())) <= wants.keys(),
-                self._gather_seconds,
-            )
-            self._wants[ref] = {}
-            self._gathering.discard(ref)
-            self._expected[ref] = set(wants)
+    def _written_together(self, ref: ChunkRef, wants: dict[str, tuple[int, Sampling]]) -> dict:
         # A job this chunk no longer remembers fails by itself, not the pass.
         known = self._chunks[ref].read if ref in self._chunks else {}
-        for job in [job for job in wants if not known.get(job)]:
-            wants.pop(job)[2].set_exception(EngineError(f"nothing remembered for {job}"))
-        if not wants:
-            return
-        try:
-            chosen = self._write_together(ref, {job: (token, sampling) for job, (token, sampling, _) in wants.items()})
-        except BaseException as error:
-            for _, _, answer in wants.values():
-                answer.set_exception(error)
-            return
-        self.pass_sizes[len(wants)] += 1
-        for job, (_, _, answer) in wants.items():
-            answer.set_result(chosen[job])
+        answers: dict = {job: EngineError(f"nothing remembered for {job}") for job in wants if not known.get(job)}
+        rest = {job: want for job, want in wants.items() if job not in answers}
+        if rest:
+            answers.update(self._write_together(ref, rest))
+        return answers
 
     def _apart(self, chunk: _Chunk, job: str, keep: bool = True) -> None:
         """Take a job out of the batched state, back into a state of its own

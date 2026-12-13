@@ -62,10 +62,13 @@ class Gathering:
         with self._turns[key]:
             with self._asked:
                 wants = self._wants[key]
-                missing = lambda: (self._expected.get(key, set()) & self._open.get(key, set())) - wants.keys()  # noqa: E731
+
+                def missing() -> set:  # jobs of the pass before that are still writing and have not asked again
+                    return (self._expected.get(key, set()) & self._open.get(key, set())) - wants.keys()
+
                 while missing():  # for as long as jobs keep asking
                     asked = len(wants)
-                    if not self._asked.wait_for(lambda: len(wants) > asked or not missing(), self._quiet):
+                    if not self._asked.wait_for(lambda asked=asked: len(wants) > asked or not missing(), self._quiet):
                         break
                 self._wants[key] = {}
                 self._led.discard(key)
