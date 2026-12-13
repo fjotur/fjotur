@@ -56,6 +56,13 @@ def progress(marker: dict, status: dict | None, pool: dict | None) -> dict | Non
         return {**said, "step": "downloading", **_bytes(roles)}
     if not status or any((processes.get(name) or {}).get("state") != "running" for name in FRONT_PARTS) or not pool:
         return {**said, "step": "starting"}
+    held = (status or {}).get("yielding") or {}
+    if held.get("held"):  # this machine's units stepped aside: nothing is measured until they are back
+        why = held.get("why") or "this machine is held for its owner"
+        if held.get("for") == "memory":
+            why += ("; it waits until more is free than the owner keeps: lower \"Keep for myself\" under Memory on this "
+                    "machine's page, or keep_free_gib under [yield] in its settings")
+        return {**said, "step": "measuring", "error": {"code": "held", "error": why}}
     if placed.get("missing") and not placed.get("measuring"):
         return {**said, "step": "measuring", "error": {"code": "not_enough_memory", "error": placed.get("why_not") or ""}}
     return {**said, "step": "measuring"}

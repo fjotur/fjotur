@@ -9,6 +9,7 @@ memory, the network, what it could lend) is handed in, so that the page can be t
 from __future__ import annotations
 
 import dataclasses
+import math
 import pathlib
 import threading
 from typing import Callable, Mapping
@@ -33,11 +34,14 @@ def shares_memory(unit: Unit) -> bool:
     return not (unit.device or "").startswith("cuda")
 
 
-def sized(units: tuple[Unit, ...], share_gib: float) -> tuple[Unit, ...]:
+def sized(units: tuple[Unit, ...], share_gib: float, needs_gib: float | None = None) -> tuple[Unit, ...]:
     """``units`` as ``propose`` gives them, those lending the machine's own memory given ``share_gib`` together (what
-    its owner lets go of now) in place of the quarter it guesses; a card's as it is."""
+    its owner lets go of now) in place of the quarter it guesses, each no more than the model ``needs_gib``: what is left
+    stays free for the front, the meeting point and the owner, so a small machine is not short the moment they start.
+    A card's as it is."""
     mine = [u for u in units if shares_memory(u)]
-    each = round(max(share_gib, 0.0) / len(mine), 1) if mine else 0.0
+    each = max(share_gib, 0.0) / len(mine) if mine else 0.0
+    each = round(each, 1) if needs_gib is None else min(round(each, 1), math.ceil(needs_gib * 10) / 10)  # never under it
     return tuple(dataclasses.replace(u, memory_gib=each) if shares_memory(u) else u for u in units)
 
 
@@ -135,12 +139,18 @@ class NoPool:
         share = max(0.0, reading.available_bytes / GIB - keep)
         return share if lend_at_most_gib is None else min(share, lend_at_most_gib)
 
+    def _needs(self, model: catalog.Model, units) -> float | None:
+        """Its weights as the units hold them, over what placement fills of a unit: an estimate, until the first start
+        measures what each job adds; None when this catalog says nothing of them."""
+        runs = self._wanted(model, units)[1]
+        return sum(w.file.size for w in runs) / HEADROOM / GIB if runs else None
+
     def _model(self, name: str, model: catalog.Model, lendable: float | None, units) -> dict:
         front, runs = self._wanted(model, units)
         wanted = front + runs
         # Its weights as the units hold them, over what placement fills of a unit: an estimate, until the first start
         # measures what each job adds.
-        needs = sum(w.file.size for w in runs) / HEADROOM / GIB if runs else None
+        needs = self._needs(model, units)
         return {"name": name, "short": short_name(name), "size_gib": round(sum(w.file.size for w in wanted) / GIB, 1),
                 "needs_gib": round(needs, 1) if needs is not None else None,
                 "fits_here": needs is not None and lendable is not None and needs <= lendable,
@@ -202,7 +212,8 @@ class NoPool:
             units = propose(self._stock())
             if not units:
                 return self._failed("nothing_to_lend", "this machine has nothing the pool's engines can use (`fjotur lend` says why)")
-            units = sized(units, self._share(self._reading(), given["keep_free_gib"], given["lend_at_most_gib"]) or 0.0)
+            units = sized(units, self._share(self._reading(), given["keep_free_gib"], given["lend_at_most_gib"]) or 0.0,
+                          self._needs(self._models[name], units))
             # Said before the settings are there: the host starts again as soon as they are, and goes on from this.
             begin(self.path.parent, name, self._clock())
             self._make_pool(self.path, machine=self._machine(), model=self._models[name], address=self._reach.address(),

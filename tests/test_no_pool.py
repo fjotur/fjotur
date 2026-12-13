@@ -275,7 +275,7 @@ def test_a_machine_that_lends_its_card_counts_it_with_its_own_memory(tmp_path, m
     assert {m["short"]: m["fits_here"] for m in said["models"]}["Qwen2.5-14B"] is False  # 15 GiB and more: not in 14.2
     actions.create_pool({"model": MODEL})
     lent = {u.name: u.memory_gib for u in made[0]["units"]}
-    assert lent == {"card": 11.0, "cpu": 3.2}
+    assert lent["card"] == 11.0 and lent["cpu"] == 1.9  # 3.2 may be lent, but the model needs only its 1.9
 
 
 def test_the_icon_of_a_machine_in_no_pool_opens_its_page_and_has_nothing_to_pause(tmp_path):
@@ -286,3 +286,19 @@ def test_the_icon_of_a_machine_in_no_pool_opens_its_page_and_has_nothing_to_paus
     host.pause()
     host.resume()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_pool_made_on_a_machine_with_more_free_than_the_model_needs_lends_its_units_only_what_it_needs(tmp_path):
+    actions, _, made, _ = no_pool(tmp_path)
+    actions.create_pool({"model": "Qwen/Qwen2.5-0.5B-Instruct", "keep_free_gib": 0.5})
+    needs = actions._needs(catalog.shipped()["Qwen/Qwen2.5-0.5B-Instruct"], made[0]["units"])
+    lent = read_settings((tmp_path / "host.toml").read_text()).units[0].memory_gib
+    assert needs < lent < 6.7 and lent - needs < 0.1  # 7.2 free, 0.5 kept: not all 6.7, the rest left to the front and the owner
+
+
+def test_a_unit_held_while_the_pool_is_made_says_why_on_the_page():
+    have = {"processes": RUNNING, "models": {MODEL: {"whole": {"state": "ready"}}},
+            "yielding": {"held": True, "for": "memory", "why": "0.5 GiB short of what the owner keeps"}}
+    said = creating.progress(MARKER, have, {"models": {MODEL: {"measuring": {"since": 1}}}})
+    assert said["step"] == "measuring" and said["error"]["code"] == "held"
+    assert said["error"]["error"].startswith("0.5 GiB short of what the owner keeps") and "Keep for myself" in said["error"]["error"]
