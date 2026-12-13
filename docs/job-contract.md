@@ -158,7 +158,7 @@ A failure always carries a reason, chosen from a fixed few, plus a description:
 A `key` identifies the whole content (the whole JSON, including `resources`). Handing in the same `key` again with not a single character changed doesn't redo it; you get back the current status of the original job, and one that already failed is still that failure.
 If the content changed (for example `memory_gib` raised) while reusing the same `key`, it is rejected: `was handed in before with other content: a new job needs a new key`.
 So to redo after a failure, always use a new `key` (for example add `-b`, `-c`). Jobs interrupted through no fault of their own (the machine dropped off, the owner took it back, memory was taken by another program,
-the runner restarted) are retried by the service itself with the same `key`, with no need to resubmit; the record's `attempts` gains one entry, and the waiting message also says the previous attempt was stopped halfway.
+the runner restarted) are retried by the service itself with the same `key`, with no need to resubmit; the attempt in which the runner was stopped has a `why` saying who stopped it and why (for example a restart to deploy a new version), and no new job starts while a new version is being deployed; the record's `attempts` gains one entry, and the waiting message also says the previous attempt was stopped halfway.
 
 ### How memory is measured
 
@@ -174,7 +174,7 @@ the runner restarted) are retried by the service itself with the same `key`, wit
 Measuring beforehand: run a scaled-down version or a whole one on the same kind of machine, and measure the peak of the whole process group. On a Mac the closest is the "Memory" column in Activity Monitor,
 or `footprint -p <pid>` (adding child processes too); on Linux, the Maximum resident set size of `/usr/bin/time -v` (counts only one process;
 with child processes, add them up). When handing in, leave at least **20%** more, and no less than **2 GiB**; when the data grows with the input, measure with the largest input.
-The record's `peak_memory_gib` is the peak measured in the last attempt (an attempt that was stopped has one too: what was measured when it stopped), and the next batch can be adjusted by it.
+Each of the `attempts` has its own `peak_memory_gib` (the peak measured), and `memory`: one point every 30 seconds, `[seconds since the start, the highest GiB in those 30 seconds]`, which shows when memory grew (since 2026-12-13; earlier records don't have it). The `peak_memory_gib` on the record as a whole is the last attempt's. The next batch can be adjusted by it.
 
 ## The record you get back
 
