@@ -123,7 +123,8 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 
 The installer needs no administrator rights. It downloads a fixed version of `uv` (Python's installer) and checks its SHA-256, then sets up a fixed Python, Fjotur
 and what this machine's
-engine needs, waits for this machine to have an address on the network, and ends by saying what this machine can lend. The step-by-step guide,
+engine needs, waits for this machine to have an address on the network, and ends by keeping Fjotur running and opening
+its local page in the browser (over ssh, it prints the page's address instead). The step-by-step guide,
 with what to do when stuck, is [docs/install-guide.md](docs/install-guide.md).
 
 To take Fjotur off a machine, `fjotur uninstall` stops it running. `fjotur uninstall --purge` also removes everything
@@ -134,8 +135,9 @@ cache.
 
 ## Quick start
 
-On the machine that stays on most, create the pool. The first time, it downloads a model (Qwen2.5 1.5B by default,
-about 2 GB):
+On the machine that stays on most, create the pool: on the page the installer opened, pick a model and how much memory
+to keep for yourself, or in a terminal run the command below. The first time, it downloads a model (Qwen2.5 1.5B by
+default, about 2 GB):
 
 ```bash
 fjotur pool create
