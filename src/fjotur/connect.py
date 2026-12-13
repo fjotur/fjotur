@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import time
 import tomllib
@@ -81,6 +82,10 @@ class Target:
 
 class Tool(Protocol):
     name: str
+    # How the tool is started to use the pool; and whether that is how it was started before (its own default changed,
+    # so the owner is told how to go back), or another way (a profile of its own, its default left as it was).
+    command: str
+    takes_over: bool
 
     def output(self, target: Target) -> int:
         """The longest answer this tool is let ask for on this window."""
@@ -193,6 +198,8 @@ class ClaudeCode:
     ``/v1/messages`` to the address itself."""
 
     name = "claude-code"
+    command = "claude"
+    takes_over = True
 
     @staticmethod
     def compacts(target: Target) -> bool:
@@ -321,6 +328,8 @@ class OpenCode:
     also an agent of its own, with a short prompt and the tools that edit and run files only, made the default."""
 
     name = "opencode"
+    command = "opencode"
+    takes_over = True
     PROVIDER = "fjotur"
     AGENT = "fjotur"
     # Left out on a small window, about 2,200 positions together (1.19.6): subagents, the to-do list, fetching web pages,
@@ -428,6 +437,8 @@ class Codex:
     with ``codex --profile fjotur``. It sends OpenAI's Responses format, and adds ``/responses`` to the address."""
 
     name = "codex"
+    command = "codex --profile fjotur"
+    takes_over = False
     PROVIDER = "fjotur"
     PROFILE = "fjotur"
     INSTRUCTIONS = "fjotur-instructions.md"  # beside the profile; a relative path is read from the profile's folder
@@ -571,6 +582,9 @@ def run(tool: Tool, target: Target, say: Callable[[str], None], *, do_write: boo
             say(f"not written: {error}")
             return 2
         say(f"written to {path}" + (f" (the file as it was: {backup})" if backup else ""))
+        if tool.takes_over:
+            undo = f"cp {shlex.quote(str(backup))} {shlex.quote(str(path))}" if backup else f"rm {shlex.quote(str(path))}"
+            say(f"From now on `{tool.command}` uses the pool. To go back to your own settings: {undo}")
     else:
         say("nothing written; add --write to put these into the file")
     failed = False

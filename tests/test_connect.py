@@ -143,6 +143,25 @@ def test_codex_gets_a_profile_of_its_own_and_its_own_settings_are_not_touched(tm
     assert any("codex --profile fjotur" in line for line in tool.notes(target))
 
 
+def test_after_writing_it_says_how_to_go_back_where_the_tools_own_default_changed(tmp_path):
+    said = []
+    post = lambda path, body, headers: (500, b"not sent")  # noqa: E731
+    settings = tmp_path / ".claude" / "settings.json"
+    assert run(ClaudeCode(), Target("u", "k", "m", 65536), said.append, do_write=True, do_check=False, post=post,
+               home=tmp_path, environ={}) == 0
+    assert f"From now on `claude` uses the pool. To go back to your own settings: rm {settings}" in said
+    said.clear()
+    assert run(ClaudeCode(), Target("u", "k", "m", 65536), said.append, do_write=True, do_check=False, post=post,
+               home=tmp_path, environ={}, clock=lambda: 0) == 0
+    [back] = [line for line in said if line.startswith("From now on")]
+    kept = next(tmp_path.glob(".claude/settings.json.before-fjotur-*"))
+    assert back.endswith(f"cp {kept} {settings}")
+    said.clear()
+    assert run(Codex(), Target("u", "k", "m", 65536), said.append, do_write=True, do_check=False, post=post,
+               home=tmp_path, environ={}) == 0
+    assert not any(line.startswith("From now on") for line in said)  # its own profile: its default is as it was
+
+
 def test_settings_written_as_toml_read_back_the_same():
     settings = {"a": "say \"hi\"\n", "b": 3, "c": True, "t": {"x": "y", "inner": {"z": False}}, "only": {"in": {"k": 1}}}
     assert tomllib.loads(_toml_render(settings)) == settings
