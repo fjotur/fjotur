@@ -17,6 +17,7 @@
     fjotur pause | resume      stop lending / lend again
     fjotur jobs …              submit, status, result, cancel (the same as the MCP tools)
     fjotur install | uninstall keep this machine's host running, with this system's own way / stop doing so
+    fjotur uninstall --purge   also take Fjotur off this machine whole: its settings, models and program (asks first)
     fjotur catalog             run the device catalog's standard test on the pool and print the report it would share
     fjotur version
     fjotur upgrade             the newest release, checked against its owner's signature, installed beside this one
@@ -201,7 +202,7 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
          run_host: Callable[[list[str]], object] | None = None, run_jobs: Callable[[list[str]], int] | None = None,
          clock=time.time, reach=None, stock: Callable[[], dict] | None = None, ask: Callable[[str], str] = input,
          node: str | None = None, sleep: Callable[[float], None] = time.sleep, host=None, post=None,
-         languages: Callable[[], list[str]] | None = None) -> int:
+         languages: Callable[[], list[str]] | None = None, rmtree: Callable[[pathlib.Path], None] | None = None) -> int:
     import platform
 
     words = list(sys.argv[1:] if argv is None else argv)
@@ -254,6 +255,13 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
     if args.what == "lend":
         run_host(["plan", "--settings", str(settings)])
         return 0
+    if args.what == "uninstall" and "--purge" in args.rest:
+        import shutil
+
+        run_host(["uninstall-service", "--settings", str(settings)])
+        found = shutil.which("fjotur", path=environ.get("PATH", ""))
+        return purge(system or platform.system(), environ, home or pathlib.Path.home(), folder,
+                     pathlib.Path(found) if found else None, say, ask, yes="--yes" in args.rest, rmtree=rmtree or shutil.rmtree)
     if args.what in ("install", "uninstall"):
         run_host([f"{args.what}-service", "--settings", str(settings), *args.rest])
         if args.what == "install":
@@ -459,6 +467,39 @@ def _write_secret_text(path: pathlib.Path, text: str) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, command: pathlib.Path | None, say, ask, *,
+          yes: bool, rmtree) -> int:
+    """Take Fjotur off this machine whole, once its owner says yes: what is there is listed first, with its size,
+    because the settings of a machine that made a pool hold the pool's keys, which nothing gives back."""
+    from . import purge as places_of
+
+    found = places_of.places(system, environ, home, folder, command)
+    if not found:
+        say("nothing of Fjotur is left on this machine")
+        return 0
+    say("this removes, for good:")
+    for place in found:
+        say(f"  {place.path}  ({places_of.size(place.path) / 2**30:.1f} GiB): {place.what}")
+    if not yes:
+        try:
+            answer = ask("remove all of these? [y/N] ").strip().lower()
+        except EOFError:  # no one to ask: nothing is removed without a yes
+            answer = ""
+        if answer not in ("y", "yes"):
+            say("nothing removed")
+            return 1
+    left = []
+    for place in found:
+        why = places_of.remove(place, rmtree, pathlib.Path.unlink)
+        if why:
+            left.append((place, why))
+    for place, why in left:
+        say(f"left {place.path}: {why}; remove it once this has ended")
+    say("removed" + (" the rest" if left else "") + ". Python and uv's cache are uv's, which other programs may use: "
+        "`uv cache clean` empties the cache")
+    return 0 if not left else 1
 
 
 def _keep_running(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path) -> bool:

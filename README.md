@@ -86,6 +86,12 @@ and what this machine's
 engine needs, waits for this machine to have an address on the network, and ends by saying what this machine can lend. The step-by-step guide,
 with what to do when stuck, is [docs/install-guide.md](docs/install-guide.md).
 
+To take Fjotur off a machine, `fjotur uninstall` stops it running. `fjotur uninstall --purge` also removes everything
+else it put there: its settings (on the machine that made the pool, the pool's keys too), the downloaded models, the
+installed program, the `fjotur` command and, on a Mac, Fjotur.app. It lists each with its size and asks first. The
+Python and the download cache that `uv` keeps are left, as other programs may use them: `uv cache clean` empties the
+cache.
+
 ## Quick start
 
 On the machine that stays on most, create the pool. The first time, it downloads a model (Qwen2.5 1.5B by default,

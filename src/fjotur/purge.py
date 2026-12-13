@@ -1,0 +1,83 @@
+"""Taking Fjotur off a machine whole (``fjotur uninstall --purge``).
+
+The installer and the host leave files in each system's own places: the settings folder (with the pool's keys and
+members on the machine that made the pool), the cache of downloaded models, the folder the program and its
+environments are installed in, the ``fjotur`` command, and on macOS the app the host runs inside. This says which of
+them are on this machine and how big each is; removing them is the caller's, once its owner has said yes. Folders this
+did not make are left, even when Fjotur used them: uv's own cache and the Pythons uv keeps may serve other programs.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import pathlib
+from typing import Callable, Mapping
+
+from .host.keep import cache_folder
+
+
+@dataclasses.dataclass(frozen=True)
+class Place:
+    path: pathlib.Path
+    what: str
+
+
+def data_folder(system: str, environ: Mapping[str, str], home: pathlib.Path) -> pathlib.Path:
+    """Where the installer puts the program: its uv, and one environment for each release installed."""
+    if system == "Windows":
+        return pathlib.Path(environ.get("LOCALAPPDATA", home / "AppData" / "Local")) / "fjotur"
+    return pathlib.Path(environ.get("XDG_DATA_HOME", home / ".local" / "share")) / "fjotur"
+
+
+def is_ours(command: pathlib.Path, data: pathlib.Path, windows: bool) -> bool:
+    """Whether the ``fjotur`` command found is the one the installer made, not another program of that name: a link
+    into the installed environments, or on Windows the copy the installer keeps beside a note of it."""
+    if command.is_symlink():
+        return pathlib.Path(os.readlink(command)).is_relative_to(data)
+    return windows and command.name.lower() == "fjotur.exe" and (data / "envs" / "command").exists()
+
+
+def places(system: str, environ: Mapping[str, str], home: pathlib.Path, settings_folder: pathlib.Path,
+           command: pathlib.Path | None) -> list[Place]:
+    """What Fjotur keeps on this machine, those that are there."""
+    data = data_folder(system, environ, home)
+    found = [Place(settings_folder, "settings, and the pool's keys and members if this machine made the pool"),
+             Place(cache_folder(system, environ, home), "downloaded models"),
+             Place(data, "the installed program and its environments")]
+    if system == "Darwin":
+        found.append(Place(home / "Applications" / "Fjotur.app", "the app the host runs inside"))
+    if command is not None and is_ours(command, data, system == "Windows"):
+        found.append(Place(command, "the fjotur command"))
+    seen, kept = set(), []
+    for place in found:  # on Windows the models and the program share one folder
+        if place.path not in seen and (place.path.exists() or place.path.is_symlink()):
+            seen.add(place.path)
+            kept.append(place)
+    return kept
+
+
+def size(path: pathlib.Path) -> int:
+    """Bytes under ``path`` (a link counted as itself), what cannot be read left out."""
+    if path.is_symlink() or path.is_file():
+        return path.lstat().st_size
+    total = 0
+    for folder, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += (pathlib.Path(folder) / name).lstat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def remove(place: Place, rmtree: Callable, unlink: Callable) -> str | None:
+    """Remove one place; why not, where it could not be (on Windows, the command that is running now)."""
+    try:
+        if place.path.is_dir() and not place.path.is_symlink():
+            rmtree(place.path)
+        else:
+            unlink(place.path)
+    except OSError as error:
+        return str(error)
+    return None
