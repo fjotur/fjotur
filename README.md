@@ -1,35 +1,36 @@
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mark-animated-dark.svg">
-  <img alt="" src="docs/images/mark-animated-light.svg" width="64" height="64">
+  <img alt="" src="docs/images/mark-animated-light.svg" width="96" height="96">
 </picture>
 
-# Fjotur
+<h1>Fjotur</h1>
 
-**Connect your devices. Run models none of them can run alone.** Fjotur joins the machines you already have, a Mac
+<h3>Connect your devices. Run models none of them can run alone.</h3>
+
+[![Release](https://img.shields.io/github/v/release/fjotur/fjotur)](https://github.com/fjotur/fjotur/releases/latest)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
+[Install](#install) · [Quick start](#quick-start) · [How it works](#how-it-works) ·
+[Limitations](#status-and-known-limitations) · [Docs](#documentation) · [Contributing](CONTRIBUTING.md)
+
+</div>
+
+---
+
+Fjotur joins the machines you already have, a Mac
 and a Windows PC with an NVIDIA card for example, into one AI machine behind one OpenAI-compatible endpoint, so a model
 too large for any one of them, or a big batch of work, is shared across all of them. Whichever device does the work, it
 writes the same text for the same request, and if one is switched off mid-answer while another has room for its part,
 the answer carries on with the same text, after a pause (seconds for a small model, about a minute for Qwen4, whose
 missing layers have to load).
 
-[Install](#install) · [How it works](#how-it-works) · [Limitations](#known-limitations) ·
-[Device catalog](#device-catalog) · [Docs](#read-more) · [Contributing](CONTRIBUTING.md)
+<p align="center">
+<img alt="The local page: two devices, 58 GB shared, Qwen2.5-14B loaded with its 48 layers split between a Mac mini and a PC's NVIDIA card; a batch is under way, and while the PC's owner is using it, the Mac mini carries on alone" src="docs/images/overview.png" width="800">
+</p>
 
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-
-<img alt="The local page: two devices, 58 GB shared, Qwen2.5-14B loaded and ready, its 48 layers split between a Mac mini's GPU and a PC's NVIDIA card" src="docs/images/overview.png" width="800">
-
-## Status
-
-What works today: pooling Macs with Apple silicon and Windows PCs with NVIDIA cards on one home network, or over
-Tailscale; Qwen2.5 Instruct
-0.5B, 1.5B and 14B split across them, and 32B (so far run on one machine's processor); Qwen4-35B-A3B, a mixture-of-
-experts model, run across machines; the OpenAI-compatible
-endpoint, streaming included, an Anthropic-compatible one for coding tools and an Ollama-compatible one; the local
-page; an MCP server; inviting, joining and leaving; a machine stepping aside for its owner. Not yet: other model
-families, machines of people you don't know. See [Known limitations](#known-limitations).
-
-## What it does
+## Features
 
 - **Pools your machines.** A Mac with Apple silicon, a Windows PC with an NVIDIA card, and their processors join one
   pool. The model is split by its layers across the devices that have room, and the local page shows where each layer
@@ -46,7 +47,7 @@ families, machines of people you don't know. See [Known limitations](#known-limi
 - **Your machine comes first.** A machine steps aside while something fills its screen, and comes back when it
   is free.
 
-### Same text, measured
+## Same text, measured
 
 For the same model and the same request, these devices gave identical hashes of the scores, of the text written, of
 its scores and of the saved state (— means not recorded):
@@ -153,7 +154,15 @@ an NVIDIA card and a processor write the same text and can check each other.
   <img alt="Your app talks to one endpoint; layers 1 to 24 of a 48-layer model run on a Mac mini's GPU, layers 25 to 48 on a PC's NVIDIA card, connected over your own network" src="docs/images/pool-light.svg" width="800">
 </picture>
 
-## Known limitations
+## Status and known limitations
+
+What works today: pooling Macs with Apple silicon and Windows PCs with NVIDIA cards on one home network, or over
+Tailscale; Qwen2.5 Instruct
+0.5B, 1.5B and 14B split across them, and 32B (so far run on one machine's processor); Qwen4-35B-A3B, a mixture-of-
+experts model, run across machines; the OpenAI-compatible
+endpoint, streaming included, an Anthropic-compatible one for coding tools and an Ollama-compatible one; the local
+page; an MCP server; inviting, joining and leaving; a machine stepping aside for its owner. Not yet: other model
+families, machines of people you don't know.
 
 - **Models:** Qwen2.5 Instruct 0.5B, 1.5B, 14B and 32B. 32B has been compared with the original model and run on one
   machine's processor, but not yet split across machines or checked to give the same text on every kind of device.
@@ -180,15 +189,6 @@ an NVIDIA card and a processor write the same text and can check each other.
   not yet checked on a real card; older drivers stop the install with a request to update the driver first.
 - **Outside the home:** reaching the pool from outside the home needs Tailscale for now.
 
-## Device catalog
-
-The device catalog is to show which machines, pooled, run which model, and how fast. From the local page, *Share to
-the device catalog* runs one standard test (about a minute) and shows the report it would share: each device's kind,
-model and memory, the system's major version, the speed and the hash of the answer; never machine names, addresses,
-keys or anything you asked. In this release the report stays with you: you can copy it, and nothing sends it anywhere.
-Sending opens once the catalog's terms say what is collected, who keeps it, what it is used for and how to have an
-entry removed.
-
 ## What it connects to
 
 Nothing is sent to us: this release collects no usage statistics. Besides your own machines, it connects only to these
@@ -200,18 +200,16 @@ services:
   (its coordination server learns which machines are yours; it does not see what they send each other). A command job
   also fetches the inputs you give it from where you say.
 
-## With brunna
+## Device catalog
 
-Fjotur is one of the projects in the [brunna](https://github.com/imaknas/brunna) ecosystem. brunna is a self-hosted
-platform that lets coding agents work on their own under rules you set.
+The device catalog is to show which machines, pooled, run which model, and how fast. From the local page, *Share to
+the device catalog* runs one standard test (about a minute) and shows the report it would share: each device's kind,
+model and memory, the system's major version, the speed and the hash of the answer; never machine names, addresses,
+keys or anything you asked. In this release the report stays with you: you can copy it, and nothing sends it anywhere.
+Sending opens once the catalog's terms say what is collected, who keeps it, what it is used for and how to have an
+entry removed.
 
-Fjotur works on its own; you don't need brunna to use it. Under brunna it is a service: a project's agents call its
-MCP tools to ask the pool's models and to hand command jobs to the pool, the owner decides which projects may call it,
-and each call is recorded against the project that made it. [brunna-service.yaml](brunna-service.yaml) is how brunna runs
-it (its CLI and MCP server, run in brunna's sandbox). Other projects in the same ecosystem include [The Crucible](https://github.com/imaknas/the-crucible), which asks
-models from several families the same question side by side.
-
-## Read more
+## Documentation
 
 Most design documents are written in Traditional Chinese for now.
 
@@ -228,7 +226,14 @@ Most design documents are written in Traditional Chinese for now.
 | [docs/web-api.md](docs/web-api.md) | The local page and the API behind it |
 | [docs/privacy.md](docs/privacy.md) | What stays on your machines, and what another member's machine can see |
 
-## License, what stays free, and what is separate
+## Contributing and security
+
+Contributions are welcome under the same license; sign off each commit with `git commit -s`. See
+[CONTRIBUTING.md](CONTRIBUTING.md). Questions and ideas go in this repository's issues. To report a security problem,
+use GitHub's private vulnerability reporting on this repository rather than a public issue; [SECURITY.md](SECURITY.md)
+says what to send and what counts.
+
+## License
 
 The code and documentation in this repository are licensed under the [Apache License 2.0](LICENSE): the engine, the
 pool that runs one model across your own machines, the local web page, the API and MCP endpoints, and the meeting
@@ -255,12 +260,7 @@ What is separate:
   machines, or a network for lending and borrowing idle machines), are separate products with their own terms. They
   may build on this code; pooling your own machines never needs them.
 
-## Contributing and security
-
-Contributions are welcome under the same license; sign off each commit with `git commit -s`. See
-[CONTRIBUTING.md](CONTRIBUTING.md). Questions and ideas go in this repository's issues. To report a security problem,
-use GitHub's private vulnerability reporting on this repository rather than a public issue; [SECURITY.md](SECURITY.md)
-says what to send and what counts.
+See [NOTICE](NOTICE) for attributions.
 
 ## The name
 
@@ -269,8 +269,13 @@ Gleipnir, the ribbon the dwarves made from six things that do not exist, the sou
 of a mountain among them. It was thin as silk, and nothing could break it. Many machines that were never meant to work
 together, bound into one.
 
-## License
+## With brunna
 
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attributions.
+Fjotur is one of the projects in the [brunna](https://github.com/imaknas/brunna) ecosystem. brunna is a self-hosted
+platform that lets coding agents work on their own under rules you set.
 
-<sub>Fjotur is part of the [brunna](https://github.com/imaknas/brunna) ecosystem.</sub>
+Fjotur works on its own; you don't need brunna to use it. Under brunna it is a service: a project's agents call its
+MCP tools to ask the pool's models and to hand command jobs to the pool, the owner decides which projects may call it,
+and each call is recorded against the project that made it. [brunna-service.yaml](brunna-service.yaml) is how brunna runs
+it (its CLI and MCP server, run in brunna's sandbox). Other projects in the same ecosystem include [The Crucible](https://github.com/imaknas/the-crucible), which asks
+models from several families the same question side by side.
