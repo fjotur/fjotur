@@ -159,3 +159,48 @@ def test_take_stock_names_what_could_not_be_asked(tmp_path):
 def test_a_failing_tool_is_not_an_answer():
     run = canned({"/usr/sbin/sysctl": subprocess.CalledProcessError(1, "/usr/sbin/sysctl")})
     assert inv.MacProber(run, "arm64").processor().physical_cores is None
+
+
+def ticking(step=1.0):
+    now = [0.0]
+
+    def clock():
+        now[0] += step
+        return now[0]
+
+    return clock
+
+
+def test_a_chip_query_that_does_not_answer_in_time_is_said_and_the_rest_is_still_asked(tmp_path):
+    run = canned({**MAC, "/usr/sbin/system_profiler -json SPDisplaysDataType": subprocess.TimeoutExpired("system_profiler", 60)})
+    stock = inv.take_stock(inv.MacProber(run, "arm64"), looks(set()), str(tmp_path), clock=ticking())
+    assert stock.cards == () and stock.incomplete == ("cards",)
+    assert any("cards could not be asked" in p and "60" in p for p in stock.problems)
+    assert stock.processor.memory_bytes == 64 * 2**30 and len(stock.engines) == 6
+    assert stock.took_s["cards"] == 1.0 and "engine:mlx" in stock.took_s
+
+
+def test_a_sysctl_that_does_not_answer_in_time_leaves_its_field_out():
+    run = canned({**MAC, "/usr/sbin/sysctl -n hw.memsize": subprocess.TimeoutExpired("sysctl", 60)})
+    assert inv.MacProber(run, "arm64").processor().memory_bytes is None
+
+
+def test_a_missing_processor_field_makes_the_stock_incomplete(tmp_path):
+    prober = inv.MacProber(canned({k: v for k, v in MAC.items() if "memsize" not in k}), "arm64")
+    assert inv.take_stock(prober, looks(set()), str(tmp_path)).incomplete == ("processor",)
+
+
+def test_an_engine_check_that_fails_is_said_and_the_others_still_answer(tmp_path):
+    def broken(name):
+        raise RuntimeError("the engine's library would not load")
+
+    stock = inv.take_stock(inv.MacProber(canned(MAC), "arm64"),
+                           inv.Looks(lambda name: object() if name == "numpy" else None, broken), str(tmp_path))
+    checks = {c.engine: c for c in stock.engines}
+    assert checks["whole-cpu"].usable is False and "would not load" in checks["whole-cpu"].reason
+    assert "engine:whole-cpu" in stock.incomplete and checks["mlx"].reason == "the mlx package is not installed in this environment (uv sync --group mlx)"
+
+
+def test_a_whole_stock_is_not_incomplete(tmp_path):
+    stock = inv.take_stock(inv.MacProber(canned(MAC), "arm64"), looks(set()), str(tmp_path))
+    assert stock.incomplete == () and json.loads(stock.to_json())["incomplete"] == []

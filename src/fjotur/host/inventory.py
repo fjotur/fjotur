@@ -22,9 +22,11 @@ import platform
 import re
 import shutil
 import subprocess
+import time
 from typing import Callable, Protocol
 
-Run = Callable[[list[str]], str]  # a command's words -> what it printed; raises OSError or CalledProcessError when it cannot
+Run = Callable[[list[str]], str]  # a command's words -> what it printed; raises OSError or CalledProcessError when it
+# cannot, TimeoutExpired when it does not answer in time (a busy machine: system_profiler under launchd took minutes)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -64,6 +66,10 @@ class Inventory:
     disk_free_bytes: int | None
     engines: tuple[EngineCheck, ...]
     problems: tuple[str, ...]  # what could not be asked, and why
+    # The parts whose answer is missing or partial because asking failed or took too long ("processor", "cards",
+    # "engine:<name>"): a host that kept a whole stock from before starts from that instead.
+    incomplete: tuple[str, ...] = ()
+    took_s: dict = dataclasses.field(default_factory=dict)  # how long each part took to ask, so a slow one is seen
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=1, ensure_ascii=False)
@@ -90,7 +96,7 @@ class MacProber:
     def _sysctl(self, name):
         try:
             return self.run(["/usr/sbin/sysctl", "-n", name]).strip()  # by its full path: a service's PATH may not have /usr/sbin
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.SubprocessError):  # the field is then missing, and take_stock says so
             return None
 
     def processor(self) -> Processor:
@@ -98,6 +104,7 @@ class MacProber:
                          _int(self._sysctl("hw.logicalcpu")), _int(self._sysctl("hw.memsize")))
 
     def cards(self) -> list[Card]:
+        """The graphics chip. A system_profiler that does not answer in time is not "no chip": that is raised."""
         try:
             shown = json.loads(self.run(["/usr/sbin/system_profiler", "-json", "SPDisplaysDataType"]))
         except (OSError, subprocess.CalledProcessError, ValueError):
@@ -111,7 +118,8 @@ class MacProber:
 
 
 def nvidia_cards(run: Run) -> list[Card]:
-    """NVIDIA cards as ``nvidia-smi`` sees them (no administrator rights needed); none where it is not there."""
+    """NVIDIA cards as ``nvidia-smi`` sees them (no administrator rights needed); none where it is not there. One
+    that does not answer in time is not "no card": that is raised."""
     try:
         listed = run(["nvidia-smi", "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap",
                       "--format=csv,noheader,nounits"])
@@ -140,7 +148,7 @@ class WindowsProber:
     def _cim(self, query):
         try:
             return json.loads(self.run(["powershell", "-NoProfile", "-Command", f"{query} | ConvertTo-Json -Compress"]))
-        except (OSError, subprocess.CalledProcessError, ValueError):
+        except (OSError, subprocess.SubprocessError, ValueError):  # the fields are then missing, and take_stock says so
             return None
 
     def processor(self) -> Processor:
@@ -259,23 +267,65 @@ def check_whole_card(looks: Looks) -> EngineCheck:
     return EngineCheck("whole-card", True, "usable, with the card's library for products of bytes", said)
 
 
+def _engine_checks(processor: Processor, looks: Looks, build: bool):
+    """Each engine's check by name, as a way to ask it: each is asked on its own, so one that fails does not take the
+    others with it."""
+    torch_checks = {}
+
+    def torch_check(name):
+        if not torch_checks:
+            torch_checks.update({c.engine: c for c in check_torch(*_torch(looks))})
+        return torch_checks[name]
+
+    return [("mlx", lambda: check_mlx(processor, looks)),
+            *[(name, lambda name=name: torch_check(name)) for name in ("torch-cuda", "torch-mps", "torch-cpu")],
+            ("whole-cpu", lambda: check_whole_processor(looks, build)), ("whole-card", lambda: check_whole_card(looks))]
+
+
 def engines(processor: Processor, looks: Looks, build: bool = False) -> list[EngineCheck]:
-    torch, why = _torch(looks)
-    return [check_mlx(processor, looks), *check_torch(torch, why), check_whole_processor(looks, build), check_whole_card(looks)]
+    return [ask() for _, ask in _engine_checks(processor, looks, build)]
 
 
-def take_stock(prober: Prober, looks: Looks, disk_path: str, build: bool = False) -> Inventory:
-    problems = []
-    processor = prober.processor()
-    for field in ("model", "physical_cores", "logical_cores", "memory_bytes"):
-        if getattr(processor, field) is None:
-            problems.append(f"the processor's {field} could not be asked of the system")
+def take_stock(prober: Prober, looks: Looks, disk_path: str, build: bool = False,
+               clock: Callable[[], float] = time.monotonic) -> Inventory:
+    """What the machine has, each part asked on its own and timed: a part that fails or does not answer in time is
+    said (``problems``, ``incomplete``) and the others are still asked."""
+    problems, incomplete, took = [], [], {}
+
+    def timed(part, ask):
+        start = clock()
+        try:
+            return ask(), None
+        except Exception as error:  # noqa: BLE001 - whatever stopped this part is its reason; the rest go on
+            return None, error
+        finally:
+            took[part] = round(clock() - start, 3)
+
+    processor, error = timed("processor", prober.processor)
+    if processor is None:
+        processor = Processor(platform.system(), platform.machine().lower(), None, None, None, None)
+        problems.append(f"the processor could not be asked of the system: {error}")
+    missing = [f for f in ("model", "physical_cores", "logical_cores", "memory_bytes") if getattr(processor, f) is None]
+    problems += [f"the processor's {field} could not be asked of the system" for field in missing if error is None]
+    if missing:
+        incomplete.append("processor")
+    cards, error = timed("cards", prober.cards)
+    if error is not None:
+        problems.append(f"the cards could not be asked of the system: {error}")
+        incomplete.append("cards")
     disk = None
     try:
         disk = shutil.disk_usage(disk_path).free
     except OSError as error:
         problems.append(f"free disk space at {disk_path} could not be read: {error}")
-    return Inventory(processor, tuple(prober.cards()), disk, tuple(engines(processor, looks, build)), tuple(problems))
+    checks = []
+    for name, ask in _engine_checks(processor, looks, build):
+        check, error = timed(f"engine:{name}", ask)
+        if error is not None:
+            check = EngineCheck(name, False, f"checking it failed: {error}")
+            incomplete.append(f"engine:{name}")
+        checks.append(check)
+    return Inventory(processor, tuple(cards or ()), disk, tuple(checks), tuple(problems), tuple(incomplete), took)
 
 
 def system_run(words: list[str]) -> str:

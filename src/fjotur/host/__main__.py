@@ -75,13 +75,50 @@ def links_here():
 LINK_EVERY_S = 300.0  # a laptop is plugged in or taken off its cable now and then, not from one minute to the next
 
 
-def take_stock(build: bool) -> dict:
+STOCK_TIMEOUT_S = 600.0
+
+
+def kept_stock_file(folder: pathlib.Path, build: bool) -> pathlib.Path:
+    """Where a host keeps the last whole stock it took (beside its settings), one for each way of taking it."""
+    return folder / ("stock-built.json" if build else "stock.json")
+
+
+def take_stock(build: bool, kept: pathlib.Path | None = None, say=lambda line: print(line, flush=True),
+               run=subprocess.run) -> dict:
+    """What this machine has, asked in a process of its own. A whole stock is kept in ``kept``; when asking fails, does
+    not end in time, or leaves a part out (a busy machine: system_profiler under launchd once took minutes), the
+    host starts from the one kept before rather than not at all. With none kept, a partial stock is used as it is,
+    and only a stock not taken at all stops the host."""
     words = [sys.executable, "-m", "fjotur.host.inventory"] + (["--build"] if build else [])
-    done = subprocess.run(words, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                          env={**os.environ, **PYTHON_UTF8}, **NO_WINDOW)
-    if done.returncode:
-        raise SystemExit(f"taking stock failed: {done.stderr.strip()[-2000:]}")
-    return json.loads(done.stdout)
+    stock, why = None, None
+    try:
+        done = run(words, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STOCK_TIMEOUT_S,
+                   env={**os.environ, **PYTHON_UTF8}, **NO_WINDOW)
+        if done.returncode:
+            why = done.stderr.strip()[-2000:]
+        else:
+            stock = json.loads(done.stdout)
+    except subprocess.TimeoutExpired:
+        why = f"it did not end in {STOCK_TIMEOUT_S:.0f} s"
+    except ValueError as error:
+        why = f"what it printed is not a stock: {error}"
+    if stock is not None and not stock.get("incomplete"):
+        if kept is not None:
+            try:
+                snapshot.write(kept, stock)
+            except OSError as error:
+                say(f"STOCK: could not keep it in {kept}: {error}")
+        return stock
+    if stock is not None:
+        why = "these parts could not be asked: " + ", ".join(stock["incomplete"]) + " (" + "; ".join(stock.get("problems") or ()) + ")"
+    before, age = snapshot.read(kept) if kept is not None else (None, None)
+    if before is not None:
+        say(f"STOCK: taking stock failed ({why}); starting from the stock kept in {kept}, taken {age / 3600:.1f} h ago")
+        return {k: v for k, v in before.items() if k not in ("at", "pid")}
+    if stock is not None:
+        say(f"STOCK: {why}; no whole stock was kept before, so the host starts from this one")
+        return stock
+    raise SystemExit(f"taking stock failed: {why}")
 
 
 def free_port() -> int:
@@ -220,7 +257,7 @@ def main(argv=None) -> None:
         return service(args, settings_path)
     # Each unit keeps the port chosen here for as long as this host runs, so a worker started again is where its
     # peers were told it is.
-    stock = take_stock(args.build)
+    stock = take_stock(args.build, kept_stock_file(settings_path.parent, args.build))
     planned = plan(settings, stock, {unit.name: free_port() for unit in settings.units})
     lendable_here = lendable(stock)
     if planned.proposed:
