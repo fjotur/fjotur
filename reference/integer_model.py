@@ -823,31 +823,76 @@ def tables_of(config, shapes):
     return [TableByTokens(config, shapes, layer) if layer in before else None for layer in range(config["num_hidden_layers"])]
 
 
-def mixers_of(config):
-    """How each of this model's layers mixes its positions, from what its configuration says."""
-    kinds = config.get("layer_types")
-    if kinds is None:
+class AttentionThroughout:
+    """The families whose every layer is attention and a feed-forward step. A normalisation's gains are kept as they
+    are; where the feed-forward step is a mixture of experts and the configuration does not say whether the chosen
+    experts' weights are made to add up to 1, they are not (the softmax over all the experts, as it is)."""
+
+    gains_over_one = False
+    chosen_add_up = False
+
+    def mixers(self, config):
+        """How each of the model's layers mixes its positions."""
+        if config.get("layer_types") is not None:
+            raise ValueError("the model's configuration names kinds of layers (layer_types), which its family has none of: not computed here")
         return [Attention()] * config["num_hidden_layers"]
-    # ("indexed_attention" is what the library, saving a model whose attention looks at chosen positions, calls
-    # what the models given out call "full_attention": whether positions are chosen is told by the budget for it.)
-    made = {"full_attention": GatedAttention, "indexed_attention": GatedAttention, "linear_attention": GatedDelta}
-    if "indexed_attention" in kinds and not config.get("indexer_budget"):
-        raise ValueError("the model's configuration names attention over chosen positions and gives no budget for it (indexer_budget)")
-    unknown = sorted(set(kinds) - set(made))
-    if unknown:
-        raise ValueError(f"the model's configuration names a kind of layer not computed here: {unknown[0]!r}")
-    return [made[kind](config) for kind in kinds]
 
 
-def feed_of(config, shapes):
+class LayersOfTwoKinds:
+    """The families whose layers are of two kinds, named layer by layer (``layer_types``): attention with a gate, and
+    a layer that keeps a matrix. A normalisation's gains are kept as what they are over 1; the chosen experts'
+    weights add up to 1 unless the configuration says otherwise (as given out, it says nothing)."""
+
+    gains_over_one = True
+    chosen_add_up = True
+
+    def mixers(self, config):
+        kinds = config.get("layer_types")
+        if kinds is None:
+            raise ValueError("the model's configuration does not name its layers' kinds (layer_types), which its family always does")
+        # ("indexed_attention" is what the library, saving a model whose attention looks at chosen positions, calls
+        # what the models given out call "full_attention": whether positions are chosen is told by the budget for it.)
+        made = {"full_attention": GatedAttention, "indexed_attention": GatedAttention, "linear_attention": GatedDelta}
+        if "indexed_attention" in kinds and not config.get("indexer_budget"):
+            raise ValueError("the model's configuration names attention over chosen positions and gives no budget for it (indexer_budget)")
+        unknown = sorted(set(kinds) - set(made))
+        if unknown:
+            raise ValueError(f"the model's configuration names a kind of layer not computed here: {unknown[0]!r}")
+        return [made[kind](config) for kind in kinds]
+
+
+# A model's configuration names its family (``model_type``; a model that also takes pictures names the family of the
+# part that reads text, apart or at the top), and the family says what the configuration's other keys mean: two
+# families use one key for different things ("full_attention" is attention with a gate in one, attention with nothing
+# of the sort in another), so a model is never recognised by which keys it happens to have.
+FAMILIES = {
+    "qwen2": AttentionThroughout(), "qwen2_moe": AttentionThroughout(), "granitemoe": AttentionThroughout(),
+    "qwen3_5": LayersOfTwoKinds(), "qwen3_5_text": LayersOfTwoKinds(), "qwen3_5_moe": LayersOfTwoKinds(), "qwen3_5_moe_text": LayersOfTwoKinds(),
+    "qwen4_moe": LayersOfTwoKinds(), "qwen4_moe_text": LayersOfTwoKinds(),
+}
+
+
+def family_of(said, families=FAMILIES):
+    """The family of a model, from what it says of itself; a model that names none, or one not among ``families``,
+    is refused."""
+    text = said.get("text_config")
+    named = (text.get("model_type") if isinstance(text, dict) else None) or said.get("model_type")
+    if named is None:
+        raise ValueError("the model's configuration does not say what kind of model it is (model_type)")
+    if named not in families:
+        raise ValueError(f"a model of a kind not computed here: {named!r} (computed: {', '.join(sorted(families))})")
+    return families[named]
+
+
+def feed_of(config, shapes, family):
     """How this model's layers do their feed-forward step, from what its files hold."""
     if Stacked.fits(shapes):
         return Mixture(Stacked(shapes), config["num_experts_per_tok"], SoftmaxOfChosen())
     # A model with an expert every position goes through says whether the chosen experts' weights are made to add
-    # up to 1 ("norm_topk_prob"); the models with layers of two kinds, as they are given out, say nothing, and
-    # theirs are (the chosen ones' part of the softmax over all, over its sum: the softmax of the chosen).
+    # up to 1 ("norm_topk_prob"); where it says nothing, its family does (``chosen_add_up``). Made to add up, they
+    # are the chosen ones' part of the softmax over all, over its sum: the softmax of the chosen.
     said = config.get("norm_topk_prob")
-    add_up = "layer_types" in config if said is None else bool(said)
+    add_up = family.chosen_add_up if said is None else bool(said)
     for where in (StackedWithShared, PerExpert):
         if where.fits(shapes):
             return Mixture(where(shapes), config["num_experts_per_tok"], SoftmaxOfChosen() if add_up else SoftmaxOfAll())
@@ -929,7 +974,8 @@ class Model:
         self.heads_out = self.source.heads_out
         said, self.shapes = self.source.said, dict(self.source.shapes)
         self.config = said.get("text_config", said)  # a model that also takes pictures says what reads text apart
-        self.mix, self.feed = mixers_of(self.config), feed_of(self.config, self.shapes)
+        self.family = family_of(said)
+        self.mix, self.feed = self.family.mixers(self.config), feed_of(self.config, self.shapes, self.family)
         self.streams, self.tables = streams_of(self.config), tables_of(self.config, self.shapes)
         by_rows = {piece for table in self.tables if table for piece in table.pieces}  # read a few rows at a time, never whole: such a table can be larger than memory
         whole = {name: shape for name, shape in self.shapes.items() if name not in by_rows}
@@ -941,8 +987,7 @@ class Model:
         c = self.config
         self.layers, self.width, self.heads, self.kv_heads = c["num_hidden_layers"], c["hidden_size"], c["num_attention_heads"], c["num_key_value_heads"]
         self.head = c.get("head_dim") or self.width // self.heads  # a head's width, where the model gives it one of its own
-        # Gains kept as what they are over 1 (the models with layers of two kinds): the gain is that and 1.
-        self.gains_over_one = "layer_types" in c
+        self.gains_over_one = self.family.gains_over_one  # gains kept as what they are over 1: the gain is that and 1
         # Constants some models multiply by; None where the model has none (then nothing is multiplied): a token's
         # row as it enters the stream, attention's scores (in place of dividing by the root of a head's width),
         # what a step adds to the stream, and the final scores (which such a model divides).

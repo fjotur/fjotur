@@ -72,7 +72,7 @@ def random_weights(directory, inner=INNER, heads=HEADS, kv_heads=KV_HEADS, own_s
         raw["lm_head.weight"] = drawn(VOCAB, width, scale=0.05)
     save_file(raw, str(directory / "model.safetensors"))
     (directory / "config.json").write_text(json.dumps({
-        "num_hidden_layers": LAYERS, "hidden_size": width, "num_attention_heads": heads, "num_key_value_heads": kv_heads,
+        "model_type": "qwen2", "num_hidden_layers": LAYERS, "hidden_size": width, "num_attention_heads": heads, "num_key_value_heads": kv_heads,
         "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "tie_word_embeddings": not own_scores}))
 
 
@@ -119,12 +119,12 @@ def random_mixture(directory, constants=True, inner=EXPERT_INNER, named=False):
         raw[name + "input_layernorm.weight"] = 1 + drawn(WIDTH, scale=0.1)
         raw[name + "post_attention_layernorm.weight"] = 1 + drawn(WIDTH, scale=0.1)
     save_file(raw, str(directory / "model.safetensors"))
-    config = {"num_hidden_layers": LAYERS, "hidden_size": WIDTH, "num_attention_heads": HEADS, "num_key_value_heads": KV_HEADS, "rope_theta": 10000.0,
-              "rms_norm_eps": 1e-6, "tie_word_embeddings": True, "num_local_experts": EXPERTS, "num_experts_per_tok": CHOSEN}
+    config = {"model_type": "granitemoe", "num_hidden_layers": LAYERS, "hidden_size": WIDTH, "num_attention_heads": HEADS, "num_key_value_heads": KV_HEADS,
+              "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "tie_word_embeddings": True, "num_local_experts": EXPERTS, "num_experts_per_tok": CHOSEN}
     if named:
         raw["lm_head.weight"] = drawn(VOCAB, WIDTH, scale=0.05)
-        config = {"num_hidden_layers": LAYERS, "hidden_size": WIDTH, "num_attention_heads": HEADS, "num_key_value_heads": KV_HEADS, "rope_theta": 10000.0,
-                  "rms_norm_eps": 1e-6, "tie_word_embeddings": False, "num_experts": EXPERTS, "num_experts_per_tok": CHOSEN, "norm_topk_prob": False}
+        config = {"model_type": "qwen2_moe", "num_hidden_layers": LAYERS, "hidden_size": WIDTH, "num_attention_heads": HEADS, "num_key_value_heads": KV_HEADS,
+                  "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "tie_word_embeddings": False, "num_experts": EXPERTS, "num_experts_per_tok": CHOSEN, "norm_topk_prob": False}
         save_file(raw, str(directory / "model.safetensors"))
     elif constants:
         config.update({"embedding_multiplier": 12.0, "attention_multiplier": 0.015625, "residual_multiplier": 0.22, "logits_scaling": 6.0})
@@ -1130,6 +1130,29 @@ def test_what_a_model_with_layers_of_two_kinds_is_not_read_for_is_said_or_refuse
         (tmp_path / "config.json").write_text(json.dumps({**said, **change}), encoding="utf-8")
         with pytest.raises(ValueError, match=refused):
             integer_model.Model(tmp_path)
+
+
+def test_a_model_is_recognised_by_the_family_it_names_and_by_nothing_else(tmp_path):
+    """Which keys a configuration happens to have decides nothing: a family this does not compute is refused by its
+    name, even where its configuration reads like one that is computed (another family's ``layer_types`` names
+    "full_attention" too, and means attention with no gate by it)."""
+    random_weights(tmp_path)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert isinstance(integer_model.Model(tmp_path).family, integer_model.AttentionThroughout)
+    kinds = ["sliding_attention", "full_attention"] * (LAYERS // 2) + ["full_attention"] * (LAYERS % 2)
+    for change, refused in (({"model_type": None}, "does not say what kind of model"),
+                            ({"model_type": "gemma4_text"}, "a kind not computed here: 'gemma4_text'"),
+                            ({"model_type": "gemma4", "text_config": {**said, "model_type": "gemma4_text", "layer_types": kinds}}, "not computed here: 'gemma4_text'"),
+                            ({"model_type": "qwen3_5", "text_config": {**said, "model_type": "glm4_moe_lite"}}, "not computed here: 'glm4_moe_lite'"),
+                            ({"layer_types": ["full_attention"] * LAYERS}, "which its family has none of"),
+                            ({"model_type": "qwen3_5_text"}, "does not name its layers' kinds")):
+        (tmp_path / "config.json").write_text(json.dumps({key: value for key, value in {**said, **change}.items() if value is not None}), encoding="utf-8")
+        with pytest.raises(ValueError, match=refused):
+            integer_model.Model(tmp_path)
+    two, plain = integer_model.FAMILIES["qwen3_5_text"], integer_model.FAMILIES["qwen2"]
+    assert integer_model.family_of({"model_type": "qwen3_5", "text_config": {"model_type": "qwen3_5_text"}}) is two
+    assert integer_model.family_of({"model_type": "qwen3_5", "text_config": {"hidden_size": 8}}) is integer_model.FAMILIES["qwen3_5"]  # a text part that names none: the top's
+    assert integer_model.family_of({"model_type": "qwen2"}) is plain and plain.gains_over_one is False and two.gains_over_one is True
 
 
 # A small random model of the kind after the one with layers of two kinds (Qwen4-35B-A3B's and
