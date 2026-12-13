@@ -393,7 +393,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
 - `step` 依序是:`starting`(主機換成主控重開，約 5 到 20 秒)→ `downloading`(有 `done_bytes`、`total_bytes`;已經下載過就跳過)→ `measuring`(第一次啟動時量這台的速度，約 1 到 2 分鐘，沒有百分比，網頁顯示「第一次啟動，正在測速度」)→ 然後 `stage` 變 `ready`,`creating` 變 null。
-- 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠;要多少、剩多少寫在 `error` 裡)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)、`held`(2026-12-13 起：量的時候這台的單位讓出了，`error` 是讓出的原因，跟 `fjotur` 指令印的一樣;為了記憶體讓出時，還會說去哪裡調低「留給自己」。等原因消失就會自己接著量，不用再試一次)。`not_enough_memory`(量過之後，這台借出的量放不下這個模型)不停在 `creating`:池子已經建好，再試一次也不會變，要加機器或多借一點，所以 `stage` 直接變成 `driver`,網頁跳到總覽，由總覽說還差多少(`pool.models[...].missing`)。
+- 出錯時 `step` 停在出錯的那一步，`error` 是 `{"code": "...", "error": "..."}`,按「再試一次」就是再送一次 `POST /api/pool/create`(同樣的內容)。代號:`download_failed`(下載失敗，`error` 說原因，例如連不到 Hugging Face)、`disk_full`(磁碟空間不夠;要多少、剩多少寫在 `error` 裡)、`gave_up`(主機放棄了交會點或前台，`error` 說是哪個與原因，例如埠被佔住)、`held`(2026-12-13 起：量的時候這台的單位讓出了，`for` 是讓出原因的代號，跟 `status` 的 `yielding.for` 一樣(`pause`、`full_screen`、`on_battery`、`input`、`memory`;舊版主機沒有這個欄位),`error` 是讓出原因的英文說明，跟 `fjotur` 指令印的一樣;為了記憶體讓出時，還會說去哪裡調低「留給自己」。等原因消失就會自己接著量，不用再試一次)。`not_enough_memory`(量過之後，這台借出的量放不下這個模型)不停在 `creating`:池子已經建好，再試一次也不會變，要加機器或多借一點，所以 `stage` 直接變成 `driver`,網頁跳到總覽，由總覽說還差多少(`pool.models[...].missing`)。
 - 202 之前就知道這台沒有東西可借(引擎在這台都不能跑)時回 409 `nothing_to_lend`;盤點還沒做完、要等到之後才知道時，`creating.error` 的代號是 `nothing_to_lend`。兩種都不會建立池子。
 - 沒有預估剩幾秒的欄位，因為還算不準。
 - 舊版的主機沒有 `GET /api/setup`,回 404;網頁照一般的總覽畫。

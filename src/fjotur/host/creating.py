@@ -62,7 +62,8 @@ def progress(marker: dict, status: dict | None, pool: dict | None) -> dict | Non
         if held.get("for") == "memory":
             why += ("; it waits until more is free than the owner keeps: lower \"Keep for myself\" under Memory on this "
                     "machine's page, or keep_free_gib under [yield] in its settings")
-        return {**said, "step": "measuring", "error": {"code": "held", "error": why}}
+        # for: the same code as status's yielding.for (pause, full_screen, on_battery, input, memory), for the page to say
+        return {**said, "step": "measuring", "error": {"code": "held", "for": held.get("for"), "error": why}}
     if placed.get("missing") and not placed.get("measuring"):
         return {**said, "step": "measuring", "error": {"code": "not_enough_memory", "error": placed.get("why_not") or ""}}
     return {**said, "step": "measuring"}

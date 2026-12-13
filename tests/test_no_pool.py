@@ -300,5 +300,5 @@ def test_a_unit_held_while_the_pool_is_made_says_why_on_the_page():
     have = {"processes": RUNNING, "models": {MODEL: {"whole": {"state": "ready"}}},
             "yielding": {"held": True, "for": "memory", "why": "0.5 GiB short of what the owner keeps"}}
     said = creating.progress(MARKER, have, {"models": {MODEL: {"measuring": {"since": 1}}}})
-    assert said["step"] == "measuring" and said["error"]["code"] == "held"
+    assert said["step"] == "measuring" and said["error"]["code"] == "held" and said["error"]["for"] == "memory"
     assert said["error"]["error"].startswith("0.5 GiB short of what the owner keeps") and "Keep for myself" in said["error"]["error"]
