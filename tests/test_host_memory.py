@@ -237,3 +237,14 @@ def test_no_job_to_stop_moves_on_at_once_and_short_clears_as_soon_as_there_is_ro
     clock.t += 1
     lent.look()
     assert lent.status()["short"] is None and lent.status()["taking_jobs"] is False
+
+
+def test_a_process_family_is_the_process_and_all_it_started():
+    from fjotur.host.memory_now import family
+
+    # 0 is its own parent (the idle process); 10 is a launcher whose child 11 started 12; 20 is not of the family.
+    parents = {0: 0, 4: 0, 10: 4, 11: 10, 12: 11, 20: 4, 21: 20}
+    assert sorted(family(10, parents)) == [10, 11, 12]
+    assert family(10, parents)[0] == 10
+    assert family(99, parents) == [99]
+    assert sorted(family(0, parents)) == [0, 4, 10, 11, 12, 20, 21]

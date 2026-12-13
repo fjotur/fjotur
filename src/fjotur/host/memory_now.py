@@ -89,6 +89,29 @@ class _PerformanceInformation(ctypes.Structure):
         (name, ctypes.c_uint32) for name in ("HandleCount", "ProcessCount", "ThreadCount")]
 
 
+class _ProcessEntry32W(ctypes.Structure):  # <tlhelp32.h> PROCESSENTRY32W
+    _fields_ = [("dwSize", ctypes.c_uint32), ("cntUsage", ctypes.c_uint32), ("th32ProcessID", ctypes.c_uint32),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", ctypes.c_uint32), ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32), ("pcPriClassBase", ctypes.c_long), ("dwFlags", ctypes.c_uint32),
+                ("szExeFile", ctypes.c_wchar * 260)]
+
+
+def family(pid: int, parents: dict[int, int]) -> list[int]:
+    """``pid`` and every process it started, and they started, from each process's parent (``parents``: child to
+    parent). A process whose parent is itself (the idle process) is not its own child."""
+    children: dict[int, list[int]] = {}
+    for child, parent in parents.items():
+        if child != parent:
+            children.setdefault(parent, []).append(child)
+    found, waiting = [], [pid]
+    while waiting:
+        one = waiting.pop()
+        if one not in found:
+            found.append(one)
+            waiting += children.get(one, [])
+    return found
+
+
 class WindowsMemory:
     """Available is what Task Manager shows as available: the standby list (file cache) counts as free. Commit left is
     what can still be promised, for the whole system (``GetPerformanceInfo``; ``GlobalMemoryStatusEx`` says it of the
@@ -108,6 +131,11 @@ class WindowsMemory:
         self._psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
         self._psapi.GetPerformanceInfo.argtypes = [ctypes.POINTER(_PerformanceInformation), wintypes.DWORD]
         self._psapi.GetPerformanceInfo.restype = wintypes.BOOL
+        self._kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        self._kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        for walk in (self._kernel.Process32FirstW, self._kernel.Process32NextW):
+            walk.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+            walk.restype = wintypes.BOOL
 
     def now(self) -> Reading:
         status = _MemoryStatusEx()
@@ -121,6 +149,31 @@ class WindowsMemory:
         return Reading(status.ullTotalPhys, status.ullAvailPhys, None, (info.CommitLimit - info.CommitTotal) * info.PageSize)
 
     def holds(self, pid: int) -> int | None:
+        """What ``pid`` and the processes it started have in memory. The Python of a virtual environment on Windows is
+        a launcher that starts the real one as its child: the launcher's own pages are a few MiB, its child's the
+        model's. Counted alone, a loading model would seem to hold none of its share, and have it set aside for it
+        again on top of what it already takes from available."""
+        own = self._working_set(pid)
+        if own is None:
+            return None
+        return own + sum(self._working_set(child) or 0 for child in family(pid, self._parents())[1:])
+
+    def _parents(self) -> dict[int, int]:
+        snapshot = self._kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if snapshot in (None, ctypes.c_void_p(-1).value):
+            return {}
+        try:
+            entry = _ProcessEntry32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            parents, more = {}, self._kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+            while more:
+                parents[entry.th32ProcessID] = entry.th32ParentProcessID
+                more = self._kernel.Process32NextW(snapshot, ctypes.byref(entry))
+            return parents
+        finally:
+            self._kernel.CloseHandle(snapshot)
+
+    def _working_set(self, pid: int) -> int | None:
         handle = self._kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             return None
