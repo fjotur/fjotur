@@ -576,14 +576,15 @@ export function reasonKey(code: string | null | undefined): string | null {
 }
 
 // Making a pool from the page (docs/web-api.md, "還沒有池子時"). How much this machine would lend if it kept `keepFree`
-// for its owner instead of what it keeps now: the host's figure for now, moved by the difference, capped by the most it
-// may lend. An estimate until the host applies it; empty keeps the host's default.
+// for its owner instead of what it keeps now: the processor's share is the host's figure for now, moved by the
+// difference and capped by the most it may lend; the graphics cards lend on top of it, whatever the owner keeps. An
+// estimate until the host applies it; empty keeps the host's default.
 export function setupLendable(memory: Setup["memory"], keepFree: number | null): number {
   const keptNow = memory.keep_free_gib ?? memory.keep_free_default_gib;
   const kept = keepFree ?? memory.keep_free_default_gib;
-  let lend = memory.lendable_now_gib + keptNow - kept;
-  if (memory.lend_at_most_gib !== null) lend = Math.min(lend, memory.lend_at_most_gib);
-  return Math.max(0, Math.round(lend * 10) / 10);
+  let processor = memory.lendable_now_gib + keptNow - kept;
+  if (memory.lend_at_most_gib !== null) processor = Math.min(processor, memory.lend_at_most_gib);
+  return Math.round((Math.max(0, processor) + (memory.cards_gib ?? 0)) * 10) / 10;
 }
 
 // While a pool is being made the host restarts as its driver and cannot be reached for a few seconds; only this long

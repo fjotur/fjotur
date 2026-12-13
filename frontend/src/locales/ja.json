@@ -404,8 +404,10 @@
   "setup.step.measuring": "初回起動: 速度を測っています",
   "setup.downloadedOf": "{{done}} / {{total}} GB",
   "setup.err.download_failed": "ダウンロードに失敗しました: {{msg}}",
-  "setup.err.disk_full": "ディスクの空きが足りません。{{needs}} GB 必要で、空きは {{free}} GB です。",
+  "setup.err.disk_full": "ディスクの空きが足りません: {{msg}}",
   "setup.err.gave_up": "起動できませんでした: {{msg}}",
-  "setup.err.not_enough_memory": "このマシンが貸し出すメモリではこのモデルが収まりません。先にほかのマシンを追加するか、自分用に残す量を減らしてください。",
-  "setup.err.lost": "このマシンの Fjotur に接続できません。"
+  "setup.err.lost": "このマシンの Fjotur に接続できません。",
+  "setup.err.firewall": "Fjotur を許可するには、Windows ファイアウォールで管理者の承認が必要です: {{msg}}",
+  "setup.err.failed": "プールを作成できませんでした: {{msg}}",
+  "setup.err.nothing_to_lend": "このマシンのプロセッサでもグラフィックカードでもモデルを動かせないため、ここではプールを作成できません。"
 }

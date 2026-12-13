@@ -404,8 +404,10 @@
   "setup.step.measuring": "第一次启动,正在测速度",
   "setup.downloadedOf": "{{done}} / {{total}} GB",
   "setup.err.download_failed": "下载失败:{{msg}}",
-  "setup.err.disk_full": "磁盘空间不够:需要 {{needs}} GB,只剩 {{free}} GB。",
+  "setup.err.disk_full": "磁盘空间不够:{{msg}}",
   "setup.err.gave_up": "启动失败:{{msg}}",
-  "setup.err.not_enough_memory": "这台借出的内存放不下这个模型。先让别的机器加入,或少留一点给自己。",
-  "setup.err.lost": "连不上这台的 Fjotur。"
+  "setup.err.lost": "连不上这台的 Fjotur。",
+  "setup.err.firewall": "Windows 防火墙要管理员同意,才会放行 Fjotur:{{msg}}",
+  "setup.err.failed": "创建失败:{{msg}}",
+  "setup.err.nothing_to_lend": "这台的处理器和显卡都跑不了模型,没法在这台创建运算池。"
 }

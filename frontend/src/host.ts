@@ -363,7 +363,7 @@ export interface SetupModel {
   name: string;
   short: string;
   size_gib: number; // the download
-  needs_gib: number; // in memory
+  needs_gib: number; // what this machine must lend to hold it alone: an estimate (weights ÷ 0.9) until the first start measures it
   fits_here: boolean; // on this machine alone, as it lends now
   downloaded: boolean;
   default: boolean;
@@ -377,13 +377,14 @@ export interface Creating {
   step: "starting" | "downloading" | "measuring";
   done_bytes?: number;
   total_bytes?: number;
-  error: { code: string; error: string; needs_gib?: number; free_gib?: number } | null;
+  error: { code: string; error: string } | null;
   started_at: number;
 }
 export interface Setup {
   stage: SetupStage;
   machine: { name: string; system: string; memory_total_gib: number; available_gib: number };
-  memory: { keep_free_default_gib: number; keep_free_gib: number | null; lend_at_most_gib: number | null; lendable_now_gib: number };
+  // cards_gib: what the graphics cards lend, apart from what the owner keeps; null while the host still counts them.
+  memory: { keep_free_default_gib: number; keep_free_gib: number | null; lend_at_most_gib: number | null; lendable_now_gib: number; cards_gib: number | null };
   network: { ready: boolean; problems: SetupProblem[] };
   models: SetupModel[];
   creating: Creating | null;

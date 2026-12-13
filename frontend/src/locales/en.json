@@ -404,8 +404,10 @@
   "setup.step.measuring": "First start: measuring speed",
   "setup.downloadedOf": "{{done}} / {{total}} GB",
   "setup.err.download_failed": "The download failed: {{msg}}",
-  "setup.err.disk_full": "Not enough disk space: it needs {{needs}} GB and {{free}} GB is free.",
+  "setup.err.disk_full": "Not enough disk space: {{msg}}",
   "setup.err.gave_up": "It couldn't start: {{msg}}",
-  "setup.err.not_enough_memory": "This machine doesn't lend enough memory for this model. Add another machine first, or keep less for yourself.",
-  "setup.err.lost": "Can't reach Fjotur on this machine."
+  "setup.err.lost": "Can't reach Fjotur on this machine.",
+  "setup.err.firewall": "Windows Firewall needs an administrator to allow Fjotur: {{msg}}",
+  "setup.err.failed": "The pool couldn't be created: {{msg}}",
+  "setup.err.nothing_to_lend": "Neither this machine's processor nor its graphics card can run models, so a pool can't start here."
 }

@@ -32,7 +32,7 @@ function useCreate() {
       await client.invalidateQueries({ queryKey: ["setup"] });
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "";
-      setFailed(code === "network_not_ready" ? t("setup.net.title") : t("errorGeneric", { msg: (e as Error).message }));
+      setFailed(code === "network_not_ready" ? t("setup.net.title") : code === "nothing_to_lend" ? t("setup.err.nothing_to_lend") : t("errorGeneric", { msg: (e as Error).message }));
     } finally {
       setBusy(false);
     }
@@ -128,9 +128,9 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
       {error || lost ? (
         <div className="stack" role="alert">
           <p className="key-text">
-            {lost ? t("setup.err.lost") : t(`setup.err.${error!.code}`, { msg: error!.error, needs: error!.needs_gib, free: error!.free_gib, defaultValue: error!.error })}
+            {lost ? t("setup.err.lost") : t(`setup.err.${error!.code}`, { msg: error!.error, defaultValue: error!.error })}
           </p>
-          {error ? (
+          {error && error.code !== "nothing_to_lend" ? (
             <div className="row">
               <button className="primary" disabled={busy} onClick={retry}>{t("retry")}</button>
               {failed ? <span className="key-text">{failed}</span> : null}

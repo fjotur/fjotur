@@ -20,7 +20,7 @@ export function mockSetup(clock: () => number, start: string | null) {
   const base: Setup = {
     stage,
     machine: { name: "mbp", system: "Darwin", memory_total_gib: 16, available_gib: 7.2 },
-    memory: { keep_free_default_gib: 4, keep_free_gib: null, lend_at_most_gib: null, lendable_now_gib: 3.2 },
+    memory: { keep_free_default_gib: 4, keep_free_gib: null, lend_at_most_gib: null, lendable_now_gib: 3.2, cards_gib: 0 },
     network: start === "no_network"
       ? { ready: false, problems: [{ code: "local_network_denied", message: "macOS does not let Fjotur look for devices on the local network" }] }
       : { ready: true, problems: [] },

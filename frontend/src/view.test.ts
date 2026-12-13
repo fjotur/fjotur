@@ -377,7 +377,7 @@ describe("hardware and given names", () => {
 });
 
 describe("making a pool from the page", () => {
-  const memory = { keep_free_default_gib: 4, keep_free_gib: null, lend_at_most_gib: null, lendable_now_gib: 3.2 };
+  const memory = { keep_free_default_gib: 4, keep_free_gib: null, lend_at_most_gib: null, lendable_now_gib: 3.2, cards_gib: null };
 
   it("moves what can be lent by what the owner keeps instead", () => {
     expect(view.setupLendable(memory, null)).toBe(3.2);
@@ -385,6 +385,9 @@ describe("making a pool from the page", () => {
     expect(view.setupLendable(memory, 10)).toBe(0);
     expect(view.setupLendable({ ...memory, keep_free_gib: 6 }, 4)).toBe(5.2);
     expect(view.setupLendable({ ...memory, lend_at_most_gib: 4 }, 1)).toBe(4);
+    // A card lends on top of the processor's share, whatever the owner keeps and whatever caps the processor.
+    expect(view.setupLendable({ ...memory, cards_gib: 11 }, 10)).toBe(11);
+    expect(view.setupLendable({ ...memory, cards_gib: 11, lend_at_most_gib: 1 }, null)).toBe(12);
   });
 
   it("calls a restart lost only after half a minute without an answer", () => {
