@@ -1566,6 +1566,7 @@ def main(argv: list[str] | None = None) -> None:
     from .entry import Entry, Model
     from .entry_anthropic import AnthropicMessages
     from .entry_ollama import OllamaApi
+    from .entry_responses import ResponsesApi
     from .entry_http import EntryServer
     from .transport import MeetingPoint, MeetingPointClient
 
@@ -1863,7 +1864,9 @@ def main(argv: list[str] | None = None) -> None:
             formats=[AnthropicMessages(entry, list(pools), kind="interactive", equivalence="distribution", new_seed=new_seed,
                                        temperature=args.messages_temperature),
                      OllamaApi(entry, list(pools), kind="interactive", equivalence="distribution", new_seed=new_seed,
-                               clock=time.time)],
+                               clock=time.time),
+                     ResponsesApi(entry, list(pools), kind="interactive", equivalence="distribution", new_seed=new_seed,
+                                  clock=time.time)],
         )
         if tls is not None:
             print("ENTRY is HTTPS", flush=True)

@@ -2,6 +2,7 @@
 
     fjotur connect claude-code [--model M] [--write] [--check]
     fjotur connect opencode    [--model M] [--write] [--check]
+    fjotur connect codex       [--model M] [--write] [--check]
 
 It asks the entry on this machine how many positions the model is served
 for (``/v1/fjotur/count``), works out from that how long an answer a tool
@@ -13,8 +14,9 @@ by its owner only, as it then holds the entry's key. With ``--check`` it
 sends one question and one request that calls a tool, the way that tool
 sends them, and says what came back.
 
-Each tool is one ``Tool``: where its settings live, what they are, how they
-are merged, and how it sends a request. Another tool is another of them.
+Each tool is one ``Tool``: where its settings live, in what format, what they
+are, how they are merged, what other files go beside them, and how it sends a
+request. Another tool is another of them.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import os
 import pathlib
 import shutil
 import time
+import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -45,6 +48,10 @@ CLAUDE_CODE_STOPS_BEFORE = 3000
 # Under this the room left (window less 1,024 less 3,000) does not hold its own prompt and a turn: told 4096 it
 # refused the second request of the first turn; told 8192, compaction off, it held four turns on the pool.
 CLAUDE_CODE_LEAST_WINDOW = 8192
+
+# On a small window, what a tool is told instead of its own long prompt.
+AGENT_PROMPT = ("You are a coding agent working in the user's project. Use the tools to read, change and run files; "
+                "do the task rather than describe it. Keep answers short.")
 
 Post = Callable[[str, dict, dict], tuple[int, bytes]]  # (path, body, headers) -> (status, body)
 
@@ -85,8 +92,20 @@ class Tool(Protocol):
 
     def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path: ...
 
+    def parse(self, text: str) -> dict:
+        """The settings file's text as a dict; ``RuntimeError`` saying why where it cannot be read."""
+        ...
+
+    def render(self, settings: dict) -> str:
+        """Settings as the file's text."""
+        ...
+
     def merged(self, existing: dict, target: Target) -> dict:
         """The tool's settings file with ours put into it; everything else in it as it was."""
+        ...
+
+    def beside(self, target: Target) -> dict[str, str]:
+        """Other files written beside the settings file, by name: their text."""
         ...
 
     def notes(self, target: Target) -> list[str]:
@@ -102,6 +121,58 @@ WEATHER_TOOL = ("get_weather", "Gets the weather in a city.", {"type": "object",
                                                                 "required": ["city"]})
 QUESTION = "Reply with one word: ready."
 CALLING = "What is the weather in Taipei? Use the get_weather tool."
+
+
+def _json_parse(text: str) -> dict:
+    try:
+        found = json.loads(text) if text.strip() else {}
+    except ValueError:
+        raise RuntimeError("it is not JSON") from None
+    if not isinstance(found, dict):
+        raise RuntimeError("it is not a JSON object")
+    return found
+
+
+def _json_render(settings: dict) -> str:
+    return json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+
+
+def _toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)  # a TOML basic string: JSON's escapes are TOML's, and with ensure_ascii only those
+    raise TypeError(f"not written as TOML here: {value!r}")
+
+
+def _toml_render(settings: dict, within: str = "") -> str:
+    """Settings as TOML: a table's own keys, then each table in it under its header. Only what this module writes:
+    texts, whole numbers, true and false, and tables of them."""
+    lines = [f"{json.dumps(key) if not key.replace('_', '').replace('-', '').isalnum() else key} = {_toml_value(value)}"
+             for key, value in settings.items() if not isinstance(value, dict)]
+    text = "\n".join(lines) + ("\n" if lines else "")
+    for key, value in settings.items():
+        if isinstance(value, dict):
+            name = f"{within}.{key}" if within else key
+            inner = _toml_render(value, name)
+            has_own = any(not isinstance(v, dict) for v in value.values())
+            text += ("\n" if text else "") + (f"[{name}]\n" if has_own or not value else "") + inner
+    return text
+
+
+def _broken_response(status: int, raw: bytes, events: list[dict]) -> str | None:
+    """Why a Responses reply failed, or None: refused outright, a stream that ended in ``response.failed`` or an
+    ``error`` event, or one that never said it was done."""
+    if status != 200:
+        return f"{status} {raw[:300].decode(errors='replace')}"
+    failed = next((e for e in events if e.get("type") in ("response.failed", "error")), None)
+    if failed is not None:
+        return f"the stream ended in an error: {json.dumps(failed.get('response', {}).get('error') or failed)[:300]}"
+    if not any(e.get("type") in ("response.completed", "response.incomplete") for e in events):
+        return "the stream ended before the response did"
+    return None
 
 
 def _sse(raw: bytes) -> list[dict]:
@@ -168,6 +239,15 @@ class ClaudeCode:
     def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:
         folder = environ.get("CLAUDE_CONFIG_DIR")
         return (pathlib.Path(folder) if folder else home / ".claude") / "settings.json"
+
+    def parse(self, text: str) -> dict:
+        return _json_parse(text)
+
+    def render(self, settings: dict) -> str:
+        return _json_render(settings)
+
+    def beside(self, target: Target) -> dict[str, str]:
+        return {}
 
     def merged(self, existing: dict, target: Target) -> dict:
         env = existing.get("env") if isinstance(existing.get("env"), dict) else {}
@@ -243,9 +323,6 @@ class OpenCode:
     name = "opencode"
     PROVIDER = "fjotur"
     AGENT = "fjotur"
-    # Its own prompt for the model it does not know (8,700 characters) is replaced by this one.
-    AGENT_PROMPT = ("You are a coding agent working in the user's project. Use the tools to read, change and run files; "
-                    "do the task rather than describe it. Keep answers short.")
     # Left out on a small window, about 2,200 positions together (1.19.6): subagents, the to-do list, fetching web pages,
     # and the skill tool, which also lists in the prompt every skill OpenCode finds, Claude Code's under ~/.claude among
     # them. Left: bash, edit, glob, grep, read, write. The agent's prompt is then about 3,400 positions.
@@ -273,7 +350,7 @@ class OpenCode:
                 "model": f"{self.PROVIDER}/{target.model}"}
         if self.small(target):
             # Its full prompt alone is longer than a window of 8,192 holds: refused before the first answer.
-            made["agent"] = {self.AGENT: {"mode": "primary", "model": made["model"], "prompt": self.AGENT_PROMPT,
+            made["agent"] = {self.AGENT: {"mode": "primary", "model": made["model"], "prompt": AGENT_PROMPT,
                                           "description": "Works with the Fjotur pool's model in its short window.",
                                           "tools": {name: False for name in self.DROPPED_TOOLS}}}
             made["default_agent"] = self.AGENT
@@ -282,6 +359,15 @@ class OpenCode:
     def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:
         folder = environ.get("XDG_CONFIG_HOME")
         return (pathlib.Path(folder) if folder else home / ".config") / "opencode" / "opencode.json"
+
+    def parse(self, text: str) -> dict:
+        return _json_parse(text)
+
+    def render(self, settings: dict) -> str:
+        return _json_render(settings)
+
+    def beside(self, target: Target) -> dict[str, str]:
+        return {}
 
     def merged(self, existing: dict, target: Target) -> dict:
         """Ours put in; on a wide window, the agent an earlier small one wrote taken out, and the default agent with it
@@ -337,7 +423,99 @@ class OpenCode:
         return said
 
 
-TOOLS: dict[str, Tool] = {tool.name: tool for tool in (ClaudeCode(), OpenCode())}
+class Codex:
+    """Codex CLI: a profile of its own, ``fjotur.config.toml`` beside its ``config.toml`` (which is not touched), used
+    with ``codex --profile fjotur``. It sends OpenAI's Responses format, and adds ``/responses`` to the address."""
+
+    name = "codex"
+    PROVIDER = "fjotur"
+    PROFILE = "fjotur"
+    INSTRUCTIONS = "fjotur-instructions.md"  # beside the profile; a relative path is read from the profile's folder
+    # Turned off on a small window (0.177.4), with its prompt for models it does not know (17,700 characters) replaced:
+    # its first request was about 10,000 positions, and is then about 3,000 (exec_command, write_stdin and its question
+    # to the user left, and the list of its own skills).
+    FEATURES_OFF = ("goals", "apps", "plugins", "image_generation", "view_image", "browser_use", "computer_use",
+                    "tool_suggest", "sleep_tool")
+
+    @staticmethod
+    def small(target: Target) -> bool:
+        return target.context <= SMALL_WINDOW
+
+    def output(self, target: Target) -> int:
+        """The room it keeps for an answer: it compacts the conversation before the prompt reaches the rest of the
+        window. It sends no limit of its own; the entry fits an answer to the room its prompt leaves."""
+        if not self.small(target):
+            return target.output
+        return min(target.output, max(SHORT_OUTPUT, target.context // 8))
+
+    def settings(self, target: Target) -> dict:
+        made: dict = {"model": target.model, "model_provider": self.PROVIDER, "model_context_window": target.context,
+                      "model_auto_compact_token_limit": target.context - self.output(target)}
+        if self.small(target):
+            made |= {"model_instructions_file": self.INSTRUCTIONS, "web_search": "disabled",
+                     "features": {name: False for name in self.FEATURES_OFF}, "agents": {"enabled": False}}
+        made["model_providers"] = {self.PROVIDER: {"name": "Fjotur pool", "base_url": f"{target.url}/v1",
+                                                   "experimental_bearer_token": target.key, "wire_api": "responses"}}
+        return made
+
+    def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:
+        folder = environ.get("CODEX_HOME")
+        return (pathlib.Path(folder) if folder else home / ".codex") / f"{self.PROFILE}.config.toml"
+
+    def parse(self, text: str) -> dict:
+        try:
+            return tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            raise RuntimeError("it is not TOML") from None
+
+    def render(self, settings: dict) -> str:
+        return _toml_render(settings)
+
+    def merged(self, existing: dict, target: Target) -> dict:
+        """The profile is ours whole: written anew (the file as it was is kept beside it)."""
+        return self.settings(target)
+
+    def beside(self, target: Target) -> dict[str, str]:
+        return {self.INSTRUCTIONS: AGENT_PROMPT + "\n"} if self.small(target) else {}
+
+    def notes(self, target: Target) -> list[str]:
+        said = [f"Start it with `codex --profile {self.PROFILE}`; without it Codex uses its own settings, which stay as they were.",
+                f"It is told the window is {target.context} positions and compacts the conversation once it reaches "
+                f"{target.context - self.output(target)}.",
+                "The entry's key is in the profile, which is readable by its owner only."]
+        if self.small(target):
+            said.append(f"The window is small ({target.context}): its full first request is about 10,000 positions, so "
+                        f"its own prompt is replaced by a short one ({self.INSTRUCTIONS}) and its web search, subagents and "
+                        f"{', '.join(self.FEATURES_OFF)} are off; its first request is then about 3,000.")
+        return said
+
+    def check(self, target: Target, post: Post) -> list[str]:
+        headers = {"Authorization": f"Bearer {target.key}", "Content-Type": "application/json"}
+        said = []
+        status, raw = post("/v1/responses", {"model": target.model, "stream": True, "store": False,
+                                             "input": [{"type": "message", "role": "user",
+                                                        "content": [{"type": "input_text", "text": QUESTION}]}]}, headers)
+        events = _sse(raw) if status == 200 else []
+        text = "".join(e.get("delta", "") for e in events if e.get("type") == "response.output_text.delta")
+        broken = _broken_response(status, raw, events)
+        said.append(f"question: failed, {broken}" if broken else f"question: {status}, answered {text.strip()!r}")
+        name, description, schema = WEATHER_TOOL
+        status, raw = post("/v1/responses", {
+            "model": target.model, "stream": True, "store": False, "tool_choice": "auto",
+            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": CALLING}]}],
+            "tools": [{"type": "function", "name": name, "description": description, "parameters": schema}]}, headers)
+        events = _sse(raw) if status == 200 else []
+        calls = [e["item"] for e in events if e.get("type") == "response.output_item.done" and e["item"]["type"] == "function_call"]
+        if broken := _broken_response(status, raw, events):
+            said.append(f"tool call: failed, {broken}")
+        elif calls:
+            said.append(f"tool call: called {calls[0]['name']} with {calls[0]['arguments']}")
+        else:
+            said.append("tool call: answered without calling the tool (the model chose not to; the request itself went through)")
+        return said
+
+
+TOOLS: dict[str, Tool] = {tool.name: tool for tool in (ClaudeCode(), OpenCode(), Codex())}
 
 
 def context_of(model: str, key: str, post: Post) -> int:
@@ -357,13 +535,10 @@ def write(tool: Tool, target: Target, path: pathlib.Path, clock: Callable[[], fl
     there was none), then the merged file written whole, readable by its owner only."""
     existing, backup = {}, None
     if path.exists():
-        text = path.read_text(encoding="utf-8")
         try:
-            existing = json.loads(text) if text.strip() else {}
-        except ValueError:
-            raise RuntimeError(f"{path} is not JSON; it is left as it is") from None
-        if not isinstance(existing, dict):
-            raise RuntimeError(f"{path} is not a JSON object; it is left as it is")
+            existing = tool.parse(path.read_text(encoding="utf-8"))
+        except RuntimeError as why:
+            raise RuntimeError(f"{path}: {why}; it is left as it is") from None
         backup = path.with_name(f"{path.name}.before-fjotur-{time.strftime('%Y%m%d-%H%M%S', time.localtime(clock()))}")
         shutil.copy2(path, backup)
         os.chmod(backup, 0o600)  # the old file may hold keys of its own
@@ -371,10 +546,11 @@ def write(tool: Tool, target: Target, path: pathlib.Path, clock: Callable[[], fl
     fresh = path.with_name(f".{path.name}.fjotur-{os.getpid()}")
     descriptor = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as out:
-        json.dump(tool.merged(existing, target), out, ensure_ascii=False, indent=2)
-        out.write("\n")
+        out.write(tool.render(tool.merged(existing, target)))
     os.replace(fresh, path)
     os.chmod(path, 0o600)
+    for name, text in tool.beside(target).items():
+        (path.parent / name).write_text(text, encoding="utf-8")
     return backup
 
 
@@ -384,7 +560,7 @@ def run(tool: Tool, target: Target, say: Callable[[str], None], *, do_write: boo
     say(f"{tool.name} → {target.model} at {target.url} (window {target.context}, answers up to {tool.output(target)})")
     shown = json.loads(json.dumps(tool.settings(target)).replace(target.key, "<the entry's key>")) if target.key else tool.settings(target)
     say(f"settings for {path}:")
-    for line in json.dumps(shown, ensure_ascii=False, indent=2).splitlines():
+    for line in tool.render(shown).splitlines():
         say("  " + line)
     for note in tool.notes(target):
         say(f"- {note}")

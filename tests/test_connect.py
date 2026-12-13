@@ -4,13 +4,42 @@ without touching the rest of it, and checked by sending what the tool would, to 
 import json
 import os
 import stat
+import time
+import tomllib
+from contextlib import contextmanager
 
 import pytest
-from test_entry_anthropic import KEY, serving  # both formats, OpenAI's and Anthropic's
+from fake_engine import FakeEngine
+from test_entry_anthropic import KEY
 from test_entry_http import Scripted
 
 from fjotur import app
-from fjotur.connect import TOOLS, ClaudeCode, OpenCode, Target, context_of, post_to, run, write
+from fjotur.agent import DeviceAgent
+from fjotur.connect import TOOLS, ClaudeCode, Codex, OpenCode, Target, _toml_render, context_of, post_to, run, write
+from fjotur.contract import ChunkRef, Slot
+from fjotur.dispatch import HelpTheWaiting
+from fjotur.entry import Entry, Model
+from fjotur.entry_anthropic import AnthropicMessages
+from fjotur.entry_http import EntryServer
+from fjotur.entry_responses import ResponsesApi
+from fjotur.jobs import JobQueue
+
+
+@contextmanager
+def serving(codec, context):
+    """An entry that speaks each format a tool sends: OpenAI's chat completions and Responses, and Anthropic's."""
+    agent = DeviceAgent("m", FakeEngine(), 1000)
+    agent.assign([Slot("0", 1, None, frozenset({ChunkRef("m")}))])
+    line = JobQueue(HelpTheWaiting(), [(agent, ChunkRef("m"))], 1)
+    ids = iter(f"job-{n}" for n in range(1000))
+    entry = Entry({"m": Model(line, codec, context)}, lambda: next(ids), time.monotonic)
+    said = {"kind": "interactive", "equivalence": "distribution", "new_seed": lambda: 4242}
+    server = EntryServer(entry, ["m"], KEY, max_tokens=6, clock=time.time, **said,
+                         formats=[AnthropicMessages(entry, ["m"], **said), ResponsesApi(entry, ["m"], clock=time.time, **said)])
+    try:
+        yield server, entry, agent
+    finally:
+        server.close()
 
 CALL = '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Taipei"}}\n</tool_call>'
 
@@ -93,6 +122,32 @@ def test_opencode_keeps_the_owners_agents_and_takes_its_own_out_when_the_window_
     assert tool.merged({"default_agent": "plan"}, Target("u", "k", "qwen", 131072))["default_agent"] == "plan"
 
 
+def test_codex_gets_a_profile_of_its_own_and_its_own_settings_are_not_touched(tmp_path):
+    tool, target = Codex(), Target("http://127.0.0.1:1", "secret", "qwen", 8192)
+    own = tmp_path / "codex" / "config.toml"
+    own.parent.mkdir()
+    own.write_text('# mine\nmodel = "gpt-5"\n')
+    path = tool.path(tmp_path, {"CODEX_HOME": str(own.parent)})
+    assert path == own.parent / "fjotur.config.toml" and tool.path(tmp_path, {}) == tmp_path / ".codex" / "fjotur.config.toml"
+    assert write(tool, target, path) is None
+    made = tomllib.loads(path.read_text())
+    assert made == tool.settings(target) and own.read_text() == '# mine\nmodel = "gpt-5"\n'
+    assert made["model_providers"]["fjotur"] == {"name": "Fjotur pool", "base_url": "http://127.0.0.1:1/v1",
+                                                 "experimental_bearer_token": "secret", "wire_api": "responses"}
+    assert (made["model_context_window"], made["model_auto_compact_token_limit"]) == (8192, 7168)
+    assert made["agents"] == {"enabled": False} and made["features"]["goals"] is False and made["web_search"] == "disabled"
+    assert (path.parent / made["model_instructions_file"]).read_text().startswith("You are a coding agent")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    wide = tool.settings(Target("u", "k", "qwen", 131072))
+    assert {"features", "agents", "model_instructions_file", "web_search"}.isdisjoint(wide)
+    assert any("codex --profile fjotur" in line for line in tool.notes(target))
+
+
+def test_settings_written_as_toml_read_back_the_same():
+    settings = {"a": "say \"hi\"\n", "b": 3, "c": True, "t": {"x": "y", "inner": {"z": False}}, "only": {"in": {"k": 1}}}
+    assert tomllib.loads(_toml_render(settings)) == settings
+
+
 def test_a_file_that_is_not_json_is_left_as_it_is(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text("{ not json")
@@ -133,6 +188,9 @@ BROKEN = {  # a stream that began, wrote part of an answer, and ended in an erro
                    b'event: error\ndata: {"type":"error","error":{"type":"api_error","message":"interrupted"}}\n\n',
     "opencode": b'data: {"choices":[{"index":0,"delta":{"content":"rea"}}]}\n\n'
                 b'data: {"error":{"type":"interrupted","message":"interrupted"},"interrupted":true}\n\n',
+    "codex": b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"rea"}\n\n'
+             b'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed",'
+             b'"error":{"code":"server_error","message":"interrupted"}}}\n\n',
 }
 
 

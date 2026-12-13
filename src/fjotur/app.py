@@ -12,7 +12,7 @@
     fjotur pool remove <machine>  take a machine out (on the driver): it is dropped at once and kept out
     fjotur logs [unit] [-n N]  this machine's recent log, or one unit's lines
     fjotur endpoint            where the LLM entry is, which models it serves, where its key is
-    fjotur connect <tool> [--model M] [--write] [--check]   set a coding tool (claude-code, opencode) to use the pool
+    fjotur connect <tool> [--model M] [--write] [--check]   set a coding tool (claude-code, opencode, codex) to use the pool
     fjotur lend                what this machine lends, and what of it cannot run here and why
     fjotur pause | resume      stop lending / lend again
     fjotur jobs …              submit, status, result, cancel (the same as the MCP tools)
