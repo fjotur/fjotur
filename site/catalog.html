@@ -84,7 +84,8 @@
 </footer>
 <script>
 // Links a release fills in; the same ones as on the download page.
-const RELEASE = { links: { source: "https://github.com/fjotur/fjotur", privacy: "#" } };
+// A link with nowhere to go yet (empty) is left out, not pointed at a page that does not exist.
+const RELEASE = { links: { source: "https://github.com/fjotur/fjotur", privacy: "" } };
 
 // Totals only, one entry per combination, made from the shared reports by site/aggregate.py (the terms publish nothing else).
 // Every text field in it came from a stranger, so it is only ever put on the page as text.
@@ -212,7 +213,11 @@ function render() {
   document.title = `${t.title} · Fjotur`;
   document.getElementById("lang").value = lang;
   for (const n of document.querySelectorAll("[data-t]")) n.textContent = t[n.dataset.t] ?? "";
-  for (const n of document.querySelectorAll("[data-link]")) n.href = RELEASE.links[n.dataset.link];
+  for (const n of document.querySelectorAll("[data-link]")) {
+    const link = RELEASE.links[n.dataset.link];
+    n.hidden = !link;
+    if (link) n.href = link;
+  }
   for (const a of document.querySelectorAll('a[href="index.html"]')) a.href = `index.html?lang=${lang}`;
   renderCards(t);
   renderWanted();
