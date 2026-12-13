@@ -29,16 +29,19 @@ from dataclasses import dataclass
 from typing import Protocol
 
 LEAST_OUTPUT = 4096  # the longest answer a tool is let ask for, at least: a compaction summary is asked for at this length
-# At or below this, Claude Code's full prompt leaves too little room: about 12,000 positions with Qwen's tokenizers
-# (Claude Code 2.1.337, 11 tools listed), before the conversation itself.
+# At or below this, a tool's full prompt leaves too little room: before the conversation itself, about 12,000 positions
+# with Qwen's tokenizers for Claude Code (2.1.337, 11 tools listed) and 11,025 for OpenCode (1.19.6, 10 tools, the
+# skills it found under ~/.claude listed).
 SMALL_WINDOW = 40960
+# On a small window, the shortest answer a tool keeps room for: every position kept for an answer is taken from the
+# conversation.
+SHORT_OUTPUT = 1024
 # Where Claude Code (2.1.337) acts on its own, measured against an entry that reports a chosen prompt length: it
 # compacts the conversation once the prompt reaches the window less its longest answer less about 13,000, and refuses
 # to go on ("Prompt is too long") once it reaches the window less its longest answer less about 3,000. Its prompt with
 # its basic tools is about 1,100 positions before the conversation.
 CLAUDE_CODE_COMPACTS_BEFORE = 13000
 CLAUDE_CODE_STOPS_BEFORE = 3000
-CLAUDE_CODE_LEAST_OUTPUT = 1024
 # Under this the room left (window less 1,024 less 3,000) does not hold its own prompt and a turn: told 4096 it
 # refused the second request of the first turn; told 8192, compaction off, it held four turns on the pool.
 CLAUDE_CODE_LEAST_WINDOW = 8192
@@ -132,7 +135,7 @@ class ClaudeCode:
         since every position it keeps for an answer is taken from where the conversation stops."""
         if self.compacts(target):
             return target.output
-        return min(target.output, max(CLAUDE_CODE_LEAST_OUTPUT, target.context // 8))
+        return min(target.output, max(SHORT_OUTPUT, target.context // 8))
 
     def room(self, target: Target) -> int:
         """How long a prompt may grow before it stops the conversation itself."""
@@ -234,40 +237,81 @@ class ClaudeCode:
 
 
 class OpenCode:
-    """OpenCode: a provider of its own in its settings file, spoken to in the chat completions format."""
+    """OpenCode: a provider of its own in its settings file, spoken to in the chat completions format. On a small window
+    also an agent of its own, with a short prompt and the tools that edit and run files only, made the default."""
 
     name = "opencode"
     PROVIDER = "fjotur"
+    AGENT = "fjotur"
+    # Its own prompt for the model it does not know (8,700 characters) is replaced by this one.
+    AGENT_PROMPT = ("You are a coding agent working in the user's project. Use the tools to read, change and run files; "
+                    "do the task rather than describe it. Keep answers short.")
+    # Left out on a small window, about 2,200 positions together (1.19.6): subagents, the to-do list, fetching web pages,
+    # and the skill tool, which also lists in the prompt every skill OpenCode finds, Claude Code's under ~/.claude among
+    # them. Left: bash, edit, glob, grep, read, write. The agent's prompt is then about 3,400 positions.
+    DROPPED_TOOLS = ("task", "todowrite", "webfetch", "skill")
+
+    @staticmethod
+    def small(target: Target) -> bool:
+        return target.context <= SMALL_WINDOW
 
     def output(self, target: Target) -> int:
-        return target.output
+        """Its longest answer: the tool's usual one; on a small window, an eighth of the window and at least 1,024."""
+        if not self.small(target):
+            return target.output
+        return min(target.output, max(SHORT_OUTPUT, target.context // 8))
 
     def settings(self, target: Target) -> dict:
-        return {"provider": {self.PROVIDER: {
+        output = self.output(target)
+        made = {"provider": {self.PROVIDER: {
                     "npm": "@ai-sdk/openai-compatible", "name": "Fjotur pool",
                     "options": {"baseURL": f"{target.url}/v1", "apiKey": target.key},
                     "models": {target.model: {"name": f"{target.model} (Fjotur pool)", "tool_call": True,
                                               # without input it never compacts the conversation
-                                              "limit": {"context": target.context, "input": target.prompt_room,
-                                                        "output": target.output}}}}},
+                                              "limit": {"context": target.context, "input": target.context - output,
+                                                        "output": output}}}}},
                 "model": f"{self.PROVIDER}/{target.model}"}
+        if self.small(target):
+            # Its full prompt alone is longer than a window of 8,192 holds: refused before the first answer.
+            made["agent"] = {self.AGENT: {"mode": "primary", "model": made["model"], "prompt": self.AGENT_PROMPT,
+                                          "description": "Works with the Fjotur pool's model in its short window.",
+                                          "tools": {name: False for name in self.DROPPED_TOOLS}}}
+            made["default_agent"] = self.AGENT
+        return made
 
     def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:
         folder = environ.get("XDG_CONFIG_HOME")
         return (pathlib.Path(folder) if folder else home / ".config") / "opencode" / "opencode.json"
 
     def merged(self, existing: dict, target: Target) -> dict:
+        """Ours put in; on a wide window, the agent an earlier small one wrote taken out, and the default agent with it
+        where it was ours."""
         ours = self.settings(target)
         providers = existing.get("provider") if isinstance(existing.get("provider"), dict) else {}
-        return {"$schema": "https://opencode.ai/config.json", **existing, "provider": {**providers, **ours["provider"]},
-                "model": ours["model"]}
+        agents = {name: agent for name, agent in (existing.get("agent") if isinstance(existing.get("agent"), dict) else {}).items()
+                  if name != self.AGENT}
+        merged = {"$schema": "https://opencode.ai/config.json", **existing, "provider": {**providers, **ours["provider"]},
+                  "model": ours["model"], "agent": {**agents, **ours.get("agent", {})}}
+        if "default_agent" in ours:
+            merged["default_agent"] = ours["default_agent"]
+        elif merged.get("default_agent") == self.AGENT:
+            del merged["default_agent"]
+        if not merged["agent"]:
+            del merged["agent"]
+        return merged
 
     def notes(self, target: Target) -> list[str]:
-        return [f"It is told the window is {target.context} positions, that a prompt may fill {target.prompt_room} of them "
-                f"(it compacts the conversation before that), and that answers may be up to {target.output}.",
+        output = self.output(target)
+        said = [f"It is told the window is {target.context} positions, that a prompt may fill {target.context - output} "
+                f"of them (it compacts the conversation before that), and that answers may be up to {output}.",
                 f"The pool's model becomes OpenCode's default ({self.PROVIDER}/{target.model}); other providers stay as they were.",
-                "Its first start fetches the provider's package from npm, once.",
-                "This file's form follows OpenCode's documented settings and has not yet been tried with OpenCode itself."]
+                "Its first start fetches the provider's package from npm, once."]
+        if self.small(target):
+            said.append(f"The window is small ({target.context}): its full prompt is about 11,000 positions before the "
+                        f"conversation begins, so the agent '{self.AGENT}' is its default, with a short prompt and the tools "
+                        f"that read, edit and run files only (no {', '.join(self.DROPPED_TOOLS)}); its prompt is about 3,400. "
+                        "Its other agents (Tab) still send the full prompt.")
+        return said
 
     def check(self, target: Target, post: Post) -> list[str]:
         headers = {"Authorization": f"Bearer {target.key}", "Content-Type": "application/json"}

@@ -59,17 +59,28 @@ fjotur connect opencode --write --check
 
 This adds a provider named `fjotur` to `~/.config/opencode/opencode.json` (OpenAI-compatible, the endpoint's address
 with `/v1`, the endpoint's key), sets the model's context, input and output limits, and makes `fjotur/<model>` the
-default model.
+default model. The old file is kept beside it, as for Claude Code.
+
+When the model is served for 40,960 tokens or fewer, it also adds an agent named `fjotur` and makes it the default.
+OpenCode's own prompt is about 11,000 of Qwen's tokens before the conversation starts (OpenCode 1.19.6 with its ten
+tools, and the skills it finds under `~/.claude` listed), more than a window of 8,192 holds, so the endpoint refuses
+its first request. The `fjotur` agent has a short prompt of its own and only the tools that read, edit and run files
+(`bash`, `edit`, `glob`, `grep`, `read`, `write`); without subagents, the to-do list, fetching web pages and skills, its
+prompt is about 3,400 tokens. Answers are kept to one eighth of the window and at least 1,024, and OpenCode compacts the
+conversation before the prompt reaches the rest. OpenCode's other agents (Tab) still send its full prompt. On a wider
+window `connect` takes the `fjotur` agent out again.
+
+`opencode run` waits for input on stdin when it is not a terminal: from a script, give it `< /dev/null`.
 
 ## Not yet
 
 - **Codex CLI** needs OpenAI's `/v1/responses`, which the endpoint doesn't serve yet.
-- **Checked so far:** Claude Code 2.1.337 ran through a real pool (Qwen2.5 1.5B on one NVIDIA card, the model served
-  for 8,192 tokens, `CLAUDE_CODE_SIMPLE=1`, its compaction off): `--check` passed and four turns of one conversation
-  took 5.3, 3.9, 2.7 and 0.9 seconds from the command to the answer, Claude Code's own start included. Later turns read
-  almost all of their prompt from what the pool kept of the earlier ones. The 1.5B model is too small to write code:
-  it called a tool that does not exist, said it had no permission to write, and wrote no file. How usable it is with a larger model is not measured yet. The OpenCode settings have not yet been tried in
-  OpenCode.
+- **Checked so far:** with the model served for 8,192 tokens, both tools ran four turns of one conversation on a real
+  pool: create `hello.py`, run it, change it to print the date, run it again. On Qwen4-35B-A3B (3-bit) Claude Code
+  2.1.337 (`CLAUDE_CODE_SIMPLE=1`, its compaction off) got all four right in 26.3, 6.4, 25.3 and 7.3 seconds, and
+  OpenCode 1.19.6 (the `fjotur` agent) in 58.6, 11.0, 33.8 and 9.7 seconds, its first turn including the request that
+  names the conversation. On Qwen2.5 1.5B Claude Code's turns took 0.9 to 5.3 seconds, but the model is too small to
+  write code: it called a tool that does not exist, said it had no permission to write, and wrote no file.
 - **Speed decides how usable it is.** An agent sends many turns, each one reading what is new and then writing, so a
   turn takes as long as your machines take to write its answer; a model that thinks before it answers takes longer per
   turn.

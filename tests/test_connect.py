@@ -68,6 +68,31 @@ def test_writing_merges_into_what_is_there_keeps_the_file_as_it_was_and_is_for_i
     assert made["provider"]["fjotur"]["models"]["qwen"]["limit"] == {"context": 65536, "input": 65536 - 8192, "output": 8192}
 
 
+def test_opencode_on_a_small_window_gets_an_agent_of_its_own_with_a_short_prompt_and_few_tools_as_its_default():
+    tool, target = OpenCode(), Target("u", "k", "qwen", 8192)
+    made = tool.settings(target)
+    assert made["provider"]["fjotur"]["models"]["qwen"]["limit"] == {"context": 8192, "input": 7168, "output": 1024}
+    agent = made["agent"]["fjotur"]
+    assert made["default_agent"] == "fjotur" and agent["model"] == "fjotur/qwen" and agent["mode"] == "primary"
+    assert agent["tools"] == {"task": False, "todowrite": False, "webfetch": False, "skill": False}
+    assert len(agent["prompt"]) < 300
+    assert any("agent 'fjotur'" in line for line in tool.notes(target))
+    wide = tool.settings(Target("u", "k", "qwen", 65536))
+    assert "agent" not in wide and "default_agent" not in wide
+    assert not any("agent 'fjotur'" in line for line in tool.notes(Target("u", "k", "qwen", 65536)))
+
+
+def test_opencode_keeps_the_owners_agents_and_takes_its_own_out_when_the_window_grows():
+    tool = OpenCode()
+    mine = {"agent": {"review": {"mode": "subagent"}}, "default_agent": "build", "theme": "dark"}
+    small = tool.merged(mine, Target("u", "k", "qwen", 8192))
+    assert small["agent"].keys() == {"review", "fjotur"} and small["default_agent"] == "fjotur" and small["theme"] == "dark"
+    grown = tool.merged(small, Target("u", "k", "qwen", 131072))
+    assert grown["agent"] == {"review": {"mode": "subagent"}} and "default_agent" not in grown
+    assert "agent" not in tool.merged({"agent": {"fjotur": {}}}, Target("u", "k", "qwen", 131072))
+    assert tool.merged({"default_agent": "plan"}, Target("u", "k", "qwen", 131072))["default_agent"] == "plan"
+
+
 def test_a_file_that_is_not_json_is_left_as_it_is(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text("{ not json")
