@@ -692,10 +692,16 @@ def test_a_file_of_numbers_gives_its_arrays_where_they_lie(files, exported, tmp_
         # ... and what the file holds is said the same read there as read into memory
         from fjotur.engines.whole import holds
 
-        assert holds.of(opened, together) == holds.of(opened) == holds.of(exported[AS_USED])
+        with lying.read_through() as through:
+            assert all(b"".join(bytes(piece) for piece in through.pieces(name)) == np.ascontiguousarray(opened[name]).tobytes() for name in opened.files)
+            assert through.pieces("no such array") is None
+            assert holds.of(opened, through) == holds.of(opened) == holds.of(exported[AS_USED])
+        with lying.read_through() as through:  # ... in pieces smaller than an array, too
+            through.piece = bytearray(5)
+            assert holds.of(opened, through) == holds.of(opened)
         del weights, mapped, together
     np.savez(path, **{**exported[AS_USED], "one more": np.zeros(3)})
-    assert lying.get("0.q.w") is None and lying.together() is None
+    assert lying.get("0.q.w") is None and lying.together() is None and lying.read_through() is None
     assert stored.where_they_lie(tmp_path / "not there.npz") is None
     (tmp_path / "not one.npz").write_bytes(b"something else")
     assert stored.where_they_lie(tmp_path / "not one.npz") is None

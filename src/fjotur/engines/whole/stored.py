@@ -60,6 +60,19 @@ class Stored:
         return np.frombuffer(mapped, dtype=dtype, count=count, offset=start - page).reshape(shape, order="F" if by_columns else "C")
 
 
+    def read_through(self) -> "ReadThrough | None":
+        """Every one of them as the bytes it is in the file, to be read through once from first to last (for what
+        the file holds to be said, ``holds.of``). None where the file there now is not the one these places were
+        read from, or cannot be opened."""
+        try:
+            file = open(self.path, "rb", buffering=0)
+        except OSError:
+            return None
+        if _seen(file) != self.seen:
+            file.close()
+            return None
+        return ReadThrough(file, self.at)
+
     def together(self) -> "Together | None":
         """Every one of them in one mapping of the whole file: for whoever takes thousands (a processor's core
         keeps tens of thousands of a mixture's arrays; a mapping and an opening of the file to each is too many).
@@ -71,6 +84,46 @@ class Stored:
                 return Together(mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ), self.at)
         except (OSError, ValueError):
             return None
+
+
+class ReadThrough:
+    """A file's arrays as their bytes, read from the file a piece at a time as any reader of a file reads it.
+
+    Not mapped, though a mapping would give the same bytes: a mapped page that has been read is the process's own
+    to the system until the mapping goes, so a file read through that way is, for as long as the reading takes,
+    as much memory the machine counts as in use (a file of 28 GiB took a machine's free memory down by as much
+    for the quarter of a minute it was read, and what else ran on the machine was told to make room). Read as a
+    file, what has been read is the system's to keep or drop, and nothing of it is this process's but the one
+    piece in hand."""
+
+    def __init__(self, file, at: dict, piece: int = 8 << 20) -> None:
+        self.file, self.at, self.piece = file, at, bytearray(piece)
+
+    def __enter__(self) -> "ReadThrough":
+        return self
+
+    def __exit__(self, *raised) -> None:
+        self.file.close()
+
+    def pieces(self, name):
+        """The bytes of the array of that name, row after row, a piece at a time (each piece is only good until the
+        next is asked for). None if the array does not lie in the file so: whoever asks then reads it another way."""
+        if name not in self.at:
+            return None
+        start, kept_as, shape, by_columns = self.at[name]
+        if by_columns and len(shape) > 1:
+            return None
+        return self._read(start, int(np.prod(shape, dtype=np.int64)) * kept_as.itemsize)
+
+    def _read(self, start, left):
+        self.file.seek(start)
+        into = memoryview(self.piece)
+        while left:
+            got = self.file.readinto(into[:min(left, len(into))])
+            if not got:
+                raise OSError("the file ends before the array it was said to hold")
+            left -= got
+            yield into[:got]
 
 
 class Together:
@@ -102,32 +155,35 @@ def where_they_lie(path) -> Stored | None:
     everything is then read through the file."""
     path, at = pathlib.Path(path), {}
     try:
-        with open(path, "rb") as file, zipfile.ZipFile(file) as inside:
+        with open(path, "rb") as file, zipfile.ZipFile(file) as inside, open(path, "rb") as whole:
             seen = _seen(file)
             if not seen[0]:
                 return None
-            whole = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)  # only to read where each array starts
-            try:
-                for member in inside.infolist():
-                    if member.compress_type != zipfile.ZIP_STORED or member.flag_bits & 1 or not member.filename.endswith(".npy"):
-                        continue
-                    # What stands before the array is read where it stands: the list at the end of the file need
-                    # not say the same of it (a large file's list carries more).
-                    mark, name, more = LOCAL.unpack_from(whole, member.header_offset)
-                    if mark != b"PK\x03\x04":
-                        continue
-                    data = member.header_offset + LOCAL.size + name + more
-                    whole.seek(data)
-                    version = np.lib.format.read_magic(whole)
-                    if version not in ((1, 0), (2, 0)):
-                        continue
-                    shape, by_columns, dtype = (np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0)(whole)
-                    start = whole.tell()
-                    if dtype.hasobject or start - data + int(np.prod(shape, dtype=np.int64)) * dtype.itemsize != member.file_size:
-                        continue
-                    at[member.filename[:-len(".npy")]] = (start, dtype, shape, by_columns)
-            finally:
-                whole.close()
+            # Where each array starts is read from the file as a file (a reader of its own beside the zip's): mapped
+            # to be read, a file of a hundred thousand arrays has a page of each touched, and those are the
+            # process's own until the mapping goes (2 GiB of a 28 GiB file, for the seconds this takes).
+            for member in inside.infolist():
+                if member.compress_type != zipfile.ZIP_STORED or member.flag_bits & 1 or not member.filename.endswith(".npy"):
+                    continue
+                # What stands before the array is read where it stands: the list at the end of the file need
+                # not say the same of it (a large file's list carries more).
+                whole.seek(member.header_offset)
+                before = whole.read(LOCAL.size)
+                if len(before) != LOCAL.size:
+                    continue
+                mark, name, more = LOCAL.unpack(before)
+                if mark != b"PK\x03\x04":
+                    continue
+                data = member.header_offset + LOCAL.size + name + more
+                whole.seek(data)
+                version = np.lib.format.read_magic(whole)
+                if version not in ((1, 0), (2, 0)):
+                    continue
+                shape, by_columns, dtype = (np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0)(whole)
+                start = whole.tell()
+                if dtype.hasobject or start - data + int(np.prod(shape, dtype=np.int64)) * dtype.itemsize != member.file_size:
+                    continue
+                at[member.filename[:-len(".npy")]] = (start, dtype, shape, by_columns)
     except (OSError, ValueError, struct.error, zipfile.BadZipFile):
         return None
     return Stored(path, seen, at)

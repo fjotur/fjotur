@@ -125,8 +125,13 @@ def main():
     arrays = np.load(args.model)
     if not args.no_file_line:
         began = time.time()
-        lies = stored.where_they_lie(args.model)  # (read where it lies: the file is not brought into memory to be read through)
-        say("the file holds", holds.of(arrays, lies.together() if lies is not None else None), f"   ({time.time() - began:.0f} s to read it through)")
+        lies = stored.where_they_lie(args.model)
+        through = lies.read_through() if lies is not None else None  # (read from the file a piece at a time: neither brought into memory nor mapped)
+        try:
+            say("the file holds", holds.of(arrays, through), f"   ({time.time() - began:.0f} s to read it through)")
+        finally:
+            if through is not None:
+                through.file.close()
     began = time.time()
     processor = Processor(tuple(int(n) for n in args.threads.split(",")))
     models = {False: processor.open(arrays, mapped_from=args.model)}

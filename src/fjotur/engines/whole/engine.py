@@ -300,8 +300,13 @@ class WholeEngine:
                     run_of(arrays)  # a file no core computes any more is not said to be a model that is computed here
                 except ValueError as error:
                     raise EngineError(f"{ref.weights}: {error}") from None
-                found = stored.where_they_lie(path)  # (read where it lies, the file is not brought into memory to be read through)
-                self._digests[key] = holds.of(arrays, found.together() if found is not None else None)
+                found = stored.where_they_lie(path)
+                through = found.read_through() if found is not None else None  # (read from the file a piece at a time: neither brought into memory nor mapped)
+                if through is None:
+                    self._digests[key] = holds.of(arrays)
+                else:
+                    with through:
+                        self._digests[key] = holds.of(arrays, through)
             if opened is not None:
                 with self._one:
                     self._layer_is_its(opened, ref.weights)
