@@ -223,6 +223,9 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}, "key": {"type": "string"}}}},
     {"name": "list_jobs", "description": "Returns this caller's jobs, the newest first: job_id, state, kind (ask or command).",
      "inputSchema": {"type": "object", "properties": {"state": {"type": "string"}}}},
+    {"name": "job_format", "description": "Returns how a command job is written: every field (inputs, outputs, environment, "
+     "resources, requires), the states a job goes through and the record job_result gives (the job contract, in Traditional "
+     "Chinese). Read only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "submit_job", "description": "The former name of start_job with command: hands in one command job, or a list of them.",
      "inputSchema": {"type": "object", "properties": {"job": {"description": "the job as JSON: an object, or a list of objects"}}, "required": ["job"]}},
 ]
@@ -349,6 +352,11 @@ class Tools:
             if state is None or found.get("state") == state:
                 jobs.append({**found, "kind": "command"})
         return {"jobs": sorted(jobs, key=lambda j: j.get("created_at") or 0, reverse=True)}
+
+    def job_format(self, arguments: dict):
+        from .job.spec import format_text
+
+        return {"format": format_text()}
 
     def call(self, name: str, arguments: dict):
         if name not in {tool["name"] for tool in TOOLS}:

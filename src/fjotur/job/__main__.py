@@ -56,7 +56,7 @@ def handed_in(text: str):
 
 def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jobs handed in to fjotur.")
-    parser.add_argument("what", choices=["submit", "status", "result", "cancel", "work", "unit"])
+    parser.add_argument("what", choices=["submit", "status", "result", "cancel", "format", "work", "unit"])
     parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch; result, cancel: a key")
     parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else " + DEFAULT_FOLDER + ")")
     parser.add_argument("--output", default=None, help="result: send back this output's bytes instead of the record")
@@ -81,6 +81,11 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
         return work(folder, args, environ)
     if args.what == "unit":
         return unit(args, environ)
+    if args.what == "format":  # how a job is written: no caller or folder needed to read it
+        from .spec import format_text
+
+        out.write(format_text())
+        return 0
     caller = WAYS[args.caller_from](environ)
     desk = Desk(folder)
     try:

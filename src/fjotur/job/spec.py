@@ -169,7 +169,9 @@ def read(data: dict, now: datetime.datetime) -> Command:
         if not NAME.match(name):
             raise Refused("refused", f"input and output names: letters, digits, '.', '_', '-' ({name!r})")
     if sum(o.max_bytes for o in outputs.values() if o.returned) > RETURN_LIMIT:
-        raise Refused("refused", f"outputs to return may add up to {RETURN_LIMIT} bytes at most; larger ones stay here")
+        raise Refused("refused", f"outputs marked return may add up to {RETURN_LIMIT} bytes at most. Leave return off for a "
+                      "larger one: every output stays on the machine that ran the job, and job_result gives its path there "
+                      "(outputs.<name>.path), to read it where it is")
 
     command = top["command"]
     if not isinstance(command, list) or not command or not all(isinstance(w, str) for w in command):
@@ -220,3 +222,11 @@ def read(data: dict, now: datetime.datetime) -> Command:
     return Command(key, None if group is None else str(group), after, deadline, tuple(command), environment, inputs, outputs, threads,
                    float(r["memory_gib"]), float(r.get("disk_gib", 0)), float(r["max_minutes"]), q.get("platform"), q.get("engine"),
                    top.get("seed"), deterministic, notify, digest, None if batch is None else str(batch), workdir, platforms)
+
+
+def format_text() -> str:
+    """How a job is written: the job contract's fields, states and record (``format.md``, the part of
+    docs/job-contract.md a caller needs, kept alike by a test), for a caller that cannot read this project's docs."""
+    import pathlib
+
+    return (pathlib.Path(__file__).with_name("format.md")).read_text(encoding="utf-8")

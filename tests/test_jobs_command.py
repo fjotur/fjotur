@@ -357,7 +357,7 @@ def test_the_mcp_tools_are_the_command_lines_actions_one_for_one(place):
 
     folder, desk, runner, tools, tmp = place
     actions = {t["action"] for t in mcp.TOOLS}
-    assert actions == {"submit", "status", "result", "cancel"}
+    assert actions == {"submit", "status", "result", "cancel", "format"}
     for action in actions:  # every tool is a command line action
         assert cli([action, "x", "--folder", str(folder.root)], environ={}, out=_io.StringIO()) in (0, 2)
     lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
@@ -370,7 +370,7 @@ def test_the_mcp_tools_are_the_command_lines_actions_one_for_one(place):
     mcp.main(lines, out, environ={"BRUNNA_CALLER": "research-project"}, cwd=tmp, caller_from="brunna")
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3, 4]  # the notification is not answered
-    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"submit_job", "job_status", "job_result", "cancel_job"}
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"submit_job", "job_status", "job_result", "cancel_job", "job_format"}
     assert json.loads(replies[2]["result"]["content"][0]["text"])["job"] == "research-project/m"
     assert replies[3]["result"]["isError"] is True
 
