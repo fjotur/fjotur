@@ -8,7 +8,7 @@ Fjotur connects the devices you already have, a Mac and a PC with an NVIDIA card
 - Lose a machine, keep the answer: If a machine leaves halfway through an answer and another has room for its part, that one picks it up and finishes it, and not a single word changes.
 - Different vendors, same text: As long as the question, temperature and seed are the same, a Mac, an NVIDIA card and a processor all write exactly the same text.
 - Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps, code editors and your own programs can connect to it directly.
-- Steps aside when you need it: When you have a game or video in full screen, that machine steps aside for you, and once you leave full screen, it picks up again.
+- Steps aside when you need it: When you have a game or video in full screen, or unplug a laptop so it runs on its battery, that machine steps aside for you, and once you leave full screen or plug it back in, it picks up again.
 
 You need: You need two or more computers, which can be Macs with Apple silicon or Windows PCs with an NVIDIA card (Linux support is coming), on one network, with nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.
 
