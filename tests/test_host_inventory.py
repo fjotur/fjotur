@@ -1,0 +1,161 @@
+import json
+import subprocess
+import types
+
+import pytest
+
+from fjotur.host import inventory as inv
+
+
+def canned(answers):
+    """A ``run`` that answers from a table keyed by the command's words; anything else is a tool not found."""
+
+    def run(words):
+        key = " ".join(words)
+        for start, answer in answers.items():
+            if key.startswith(start):
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+        raise FileNotFoundError(words[0])
+
+    return run
+
+
+MAC = {
+    "/usr/sbin/sysctl -n machdep.cpu.brand_string": "Apple M4 Pro\n",
+    "/usr/sbin/sysctl -n hw.physicalcpu": "14\n",
+    "/usr/sbin/sysctl -n hw.logicalcpu": "14\n",
+    "/usr/sbin/sysctl -n hw.memsize": str(64 * 2**30) + "\n",
+    "/usr/sbin/system_profiler -json SPDisplaysDataType": json.dumps({"SPDisplaysDataType": [
+        {"_name": "Apple M4 Pro", "sppci_model": "Apple M4 Pro", "spdisplays_mtlgpufamilysupport": "spdisplays_metal3"}]}),
+}
+
+SMI_LIST = "NVIDIA GeForce RTX 4070 Ti, 12282, 11058, 576.88, 8.9\n"
+SMI_HEADER = "| NVIDIA-SMI 576.88   Driver Version: 576.88   CUDA Version: 12.9 |\n"
+
+
+def test_mac_processor_and_chip():
+    prober = inv.MacProber(canned(MAC), "arm64")
+    cpu = prober.processor()
+    assert (cpu.model, cpu.physical_cores, cpu.logical_cores, cpu.memory_bytes) == ("Apple M4 Pro", 14, 14, 64 * 2**30)
+    assert prober.cards() == [inv.Card("metal", "Apple M4 Pro", None, None)]
+
+
+def test_windows_processor_memory_and_card():
+    answers = {
+        "powershell -NoProfile -Command Get-CimInstance Win32_Processor": json.dumps(
+            {"Name": "12th Gen Intel(R) Core(TM) i7-12700K  ", "NumberOfCores": 12, "NumberOfLogicalProcessors": 20}),
+        "powershell -NoProfile -Command Get-CimInstance Win32_ComputerSystem": json.dumps({"TotalPhysicalMemory": 68_400_000_000}),
+        "nvidia-smi --query-gpu": SMI_LIST,
+        "nvidia-smi": SMI_HEADER,
+    }
+    prober = inv.WindowsProber(canned(answers), "x86_64")
+    cpu = prober.processor()
+    assert (cpu.model, cpu.physical_cores, cpu.logical_cores, cpu.memory_bytes) == ("12th Gen Intel(R) Core(TM) i7-12700K", 12, 20, 68_400_000_000)
+    (card,) = prober.cards()
+    assert (card.kind, card.name, card.memory_bytes, card.free_bytes) == ("cuda", "NVIDIA GeForce RTX 4070 Ti", 12282 * 2**20, 11058 * 2**20)
+    assert (card.driver, card.cuda, card.compute_capability) == ("576.88", "12.9", "8.9")
+
+
+def test_newer_drivers_say_cuda_umd_version():
+    header = "| NVIDIA-SMI 617.42      KMD Version: 617.42      CUDA UMD Version: 13.4     |\n"
+    (card,) = inv.nvidia_cards(canned({"nvidia-smi --query-gpu": SMI_LIST, "nvidia-smi": header}))
+    assert card.cuda == "13.4"
+
+
+def test_no_nvidia_smi_is_no_cards():
+    assert inv.nvidia_cards(canned({})) == []
+
+
+def test_a_platform_without_a_prober_is_said():
+    with pytest.raises(NotImplementedError, match="Linux"):
+        inv.prober_for("Linux", canned({}), "x86_64")
+
+
+def looks(installed, modules=None):
+    return inv.Looks(lambda name: object() if name in installed else None, lambda name: modules[name])
+
+
+def fake_torch(cuda=False, mps=False):
+    return types.SimpleNamespace(__version__="2.6", version=types.SimpleNamespace(cuda="12.6" if cuda else None),
+                                 cuda=types.SimpleNamespace(is_available=lambda: cuda),
+                                 backends=types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: mps)))
+
+
+MAC_CPU = inv.Processor("Darwin", "arm64", "Apple M4 Pro", 14, 14, 64 * 2**30)
+PC_CPU = inv.Processor("Windows", "x86_64", "i7", 12, 20, 2**36)
+
+
+def test_engines_not_installed_say_how_to_install():
+    checks = {c.engine: c for c in inv.engines(MAC_CPU, looks(set()))}
+    assert checks["mlx"].usable is False and "uv sync --group mlx" in checks["mlx"].reason
+    assert checks["torch-cuda"].usable is False and "uv sync --group torch" in checks["torch-cuda"].reason
+    assert checks["whole-cpu"].usable is False and "numpy" in checks["whole-cpu"].reason
+    assert checks["whole-card"].usable is False
+
+
+def test_mlx_only_on_apple_silicon():
+    assert inv.check_mlx(PC_CPU, looks({"mlx"})).reason == "MLX runs on Apple silicon only"
+    metal = types.SimpleNamespace(metal=types.SimpleNamespace(is_available=lambda: True))
+    assert inv.check_mlx(MAC_CPU, looks({"mlx"}, {"mlx.core": metal})).usable is True
+
+
+def test_torch_on_a_card_and_not():
+    by = {c.engine: c for c in inv.check_torch(fake_torch(cuda=True), "")}
+    assert by["torch-cuda"].usable and by["torch-cuda"].detail["cuda"] == "12.6"
+    by = {c.engine: c for c in inv.check_torch(fake_torch(mps=True), "")}
+    assert not by["torch-cuda"].usable and by["torch-mps"].usable and by["torch-cpu"].usable
+
+
+HERE = "fjotur.engines.whole.here"
+
+
+def fake_here(ways=None, features_why_not=None, cards=None):
+    asked = []
+
+    def processor(build=False):
+        asked.append(build)
+        return {"features_why_not": features_why_not,
+                "ways": ways(build) if callable(ways) else (ways or [{"name": "own", "usable": True, "why_not": None}])}
+
+    return types.SimpleNamespace(processor=processor, cards=lambda memory=True: cards or {"cards": [], "why_not": "no CUDA here"},
+                                 asked=asked)
+
+
+def test_whole_processor_goes_by_what_the_engine_says():
+    unbuilt = lambda build: [{"name": "own", "usable": True, "why_not": None},  # noqa: E731
+                             {"name": "sixteens, 8-bit", "usable": True if build else None, "why_not": None if build else "known once built"}]
+    here = fake_here(unbuilt)
+    check = inv.check_whole_processor(looks({"numpy"}, {HERE: here}), build=False)
+    assert check.usable is True and here.asked == [False]  # building is the engine's to do, and only when asked
+    assert "own" in check.reason and "sixteens" not in check.reason
+    check = inv.check_whole_processor(looks({"numpy"}, {HERE: here}), build=True)
+    assert "sixteens, 8-bit" in check.reason and check.detail["ways"][1]["usable"] is True
+
+
+def test_whole_processor_with_the_compiler_failing_says_the_engines_reason():
+    here = fake_here(features_why_not="the compiler would not say what this processor has")
+    check = inv.check_whole_processor(looks({"numpy"}, {HERE: here}), build=True)
+    assert check.usable is False and check.reason == "the compiler would not say what this processor has"
+
+
+def test_whole_card_with_and_without_the_byte_library():
+    for usable, slow in ((True, False), (False, True)):
+        said = {"cards": [{"name": "RTX", "byte_product": {"usable": usable, "why_not": None}}], "why_not": None}
+        check = inv.check_whole_card(looks({"numpy"}, {HERE: fake_here(cards=said)}))
+        assert check.usable is True and ("floating point" in check.reason) is slow
+    check = inv.check_whole_card(looks({"numpy"}, {HERE: fake_here()}))
+    assert check.usable is False and check.reason == "no CUDA here"
+
+
+def test_take_stock_names_what_could_not_be_asked(tmp_path):
+    prober = inv.MacProber(canned({k: v for k, v in MAC.items() if "brand_string" not in k}), "arm64")
+    stock = inv.take_stock(prober, looks(set()), str(tmp_path))
+    assert stock.processor.model is None and any("model" in p for p in stock.problems)
+    assert stock.disk_free_bytes and json.loads(stock.to_json())["processor"]["physical_cores"] == 14
+
+
+def test_a_failing_tool_is_not_an_answer():
+    run = canned({"/usr/sbin/sysctl": subprocess.CalledProcessError(1, "/usr/sbin/sysctl")})
+    assert inv.MacProber(run, "arm64").processor().physical_cores is None

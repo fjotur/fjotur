@@ -1,0 +1,368 @@
+// The page's view of the host's reports.
+import { describe, expect, it, test } from "vitest";
+import type { Batch, Catalog, Pool, Status } from "./host";
+import * as view from "./view";
+import { RESOURCES, pickLanguage } from "./i18n";
+
+const G = 2 ** 30;
+const NOW = 1000;
+const status: Status = { at: NOW, machine: "mini", paused: false, yielding: { held: false }, lent: { "mini.gpu": { state: "running", memory_bytes: 48 * G } }, models: {}, disk_free_bytes: 1 };
+const pool: Pool = {
+  models: { m14: { devices: ["mini.gpu", "pc.card"], why_not: null, layers: [{ device: "mini.gpu", first: 1, last: 26 }, { device: "pc.card", first: 27, last: 48 }] } },
+  machines: {
+    pc: { reported_at: NOW - 5, paused: false, held: "Steam fills the screen", units: { "pc.card": { state: "running", memory_bytes: 10 * G } }, models: {} },
+    old: { reported_at: NOW - 100, paused: false, held: null, units: { "old.gpu": { state: "running", memory_bytes: 10 * G } }, models: {} },
+  },
+};
+const catalog: Catalog = { models: { m14: { layers: 48, whole: { size: 15 * G } }, m72: { layers: 80, whole: { size: 70 * G } } } };
+
+describe("machines", () => {
+  test("each gets the state that tells most: offline over paused over yielded over loaded", () => {
+    const list = view.machines(status, pool, NOW);
+    expect(list.map((m) => [m.name, m.state])).toEqual([["mini", "loaded"], ["pc", "yielded"], ["old", "offline"]]);
+  });
+  test("a model let go (cold) leaves its devices idle; loading or loaded they hold it; only a request under way is computing", () => {
+    const withWarmth = (state: "cold" | "warming" | "warm", working = false) => ({ ...pool, models: { m14: { ...pool.models!.m14, warmth: { state }, working } } }) as Pool;
+    const mini = (p: Pool) => view.machines(status, p, NOW).find((m) => m.name === "mini")?.state;
+    expect(mini(withWarmth("cold"))).toBe("idle");
+    expect(mini(withWarmth("warming"))).toBe("loaded");
+    expect(mini(withWarmth("warm"))).toBe("loaded");
+    expect(mini(withWarmth("warm", true))).toBe("computing");
+  });
+  test("the machines that keep models from running are those lending but paused, yielded or gone", () => {
+    expect(view.holding(view.machines(status, pool, NOW))).toEqual(["pc", "old"]);
+  });
+});
+
+test("a held machine carries the code of why, which the page translates", () => {
+  const list = view.machines(status, { ...pool, machines: { ...pool.machines, pc: { ...pool.machines!.pc, held_for: "full_screen" } } }, NOW);
+  expect(list.find((m) => m.name === "pc")?.heldFor).toBe("full_screen");
+  expect(list.find((m) => m.name === "mini")?.heldFor).toBe(null);
+});
+
+test("a machine lent in by someone else is marked by the role the driver gave it", () => {
+  const list = view.machines(status, { ...pool, machines: { ...pool.machines, pc: { ...pool.machines!.pc, role: "supplier" } } }, NOW);
+  expect(list.find((m) => m.name === "pc")?.supplier).toBe(true);
+  expect(list.filter((m) => m.name !== "pc").every((m) => !m.supplier)).toBe(true);
+});
+
+test("what this machine can lend: lent amounts found by either name, and room kept for the system except on a card", () => {
+  const rows = view.lendRows({ ...status, lendable: {
+    gpu: { kind: "mac", memory_total_bytes: 64 * G },
+    card: { kind: "nvidia", memory_total_bytes: 12 * G },
+  } });
+  expect(rows).toEqual([
+    { unit: "gpu", kind: "mac", model: null, maxGib: 56, lentGib: 48 },
+    { unit: "card", kind: "nvidia", model: null, maxGib: 12, lentGib: 0 },
+  ]);
+  expect(view.lendRows({ ...status, lendable: undefined })).toEqual([]);
+});
+
+test("a loading device reads ready first, then its share of bytes, then nothing known", () => {
+  expect(view.unitLoad({ done: null, total: null, ready: true })).toEqual({ ready: true });
+  expect(view.unitLoad({ done: 5, total: 10, ready: true })).toEqual({ ready: true });
+  expect(view.unitLoad({ done: 5, total: 10, ready: false })).toEqual({ ready: false, pct: 50 });
+  expect(view.unitLoad({ done: 5, total: 10 })).toEqual({ ready: false, pct: 50 }); // a host from before ready was told
+  expect(view.unitLoad({ done: null, total: null, ready: false })).toEqual({ ready: false, pct: null });
+});
+
+describe("summary", () => {
+  test("counts only machines online and names the largest model that fits", () => {
+    const list = view.machines(status, pool, NOW);
+    const s = view.summary(list, view.models(catalog, list, pool));
+    expect(s.lentBytes).toBe(58 * G);
+    expect(s.largest).toBe("m14"); // 58 GB holds the 15 GB model, not the 70 GB one
+    expect(s.online).toBe(2);
+    expect(s.devices).toBe(3); // one row each for mini.gpu, pc.card and old.gpu
+    const twoUnits: Status = { ...status, lent: { ...status.lent, "mini.cpu": { state: "running", memory_bytes: 8 * G } } };
+    const both = view.machines(twoUnits, pool, NOW);
+    expect(view.summary(both, view.models(catalog, both, pool)).devices).toBe(4); // a card and a processor are two devices
+    const lendsNothing: Status = { ...status, lent: {} };
+    const none = view.machines(lendsNothing, pool, NOW);
+    expect(view.summary(none, view.models(catalog, none, pool)).devices).toBe(3); // a machine lending nothing is still one row
+    const roomy: Status = { ...status, lent: { "mini.gpu": { state: "running", memory_bytes: 64 * G } } };
+    const more = view.machines(roomy, pool, NOW);
+    expect(view.summary(more, view.models(catalog, more, pool)).largest).toBe("m72");
+  });
+
+  test("says nothing it does not know when memory is not reported", () => {
+    const bare: Status = { ...status, lent: { "mini.gpu": { state: "running" } } };
+    const list = view.machines(bare, null, NOW);
+    expect(view.summary(list, view.models(catalog, list, null)).lentBytes).toBeNull();
+  });
+});
+
+test("a device's cells are lit where it holds layers of the running model", () => {
+  const cells = view.layerCells(48, pool.models!.m14.layers!, "pc.card");
+  expect(cells.filter(Boolean).length).toBe(22);
+  expect(cells[26]).toBe(true);
+  expect(cells[25]).toBe(false);
+});
+
+test("a model on a machine is as far along as its least ready role", () => {
+  const s = view.modelState({ whole: { state: "ready", done_bytes: 10, total_bytes: 10 }, front: { state: "downloading", done_bytes: 5, total_bytes: 10 } });
+  expect(s.state).toBe("downloading");
+  expect(s.pct).toBe(75);
+  expect(view.modelState({ whole: { state: "failed", no_room: true, done_bytes: 2, total_bytes: 10 } }).missingBytes).toBe(8);
+});
+
+test("a reply's note says greedy decoding and who held the devices", () => {
+  expect(view.replyNote({ sampling: { temperature_asked: 0.7, temperature_used: 0 } }).greedy).toBe(true);
+  expect(view.replyNote({}).greedy).toBe(false);
+  expect(view.replyNote({ interrupted: { held: { mini: "the owner paused it" } } }).interrupted).toEqual({ kind: "held", machines: [{ machine: "mini", why: "the owner paused it" }] });
+  expect(view.replyNote({ interrupted: { held: {} } }).interrupted?.kind).toBe("offline");
+});
+
+describe("languages", () => {
+  test("every language has every word English has, with the same placeholders", () => {
+    const english = RESOURCES.en as Record<string, string>;
+    const holes = (s: string) => (s.match(/\{\{\w+\}\}/g) || []).sort().join();
+    for (const [lang, words] of Object.entries(RESOURCES) as [string, Record<string, string>][]) {
+      expect(Object.keys(english).filter((k) => !(k in words)), lang).toEqual([]);
+      for (const k of Object.keys(english)) expect(holes(words[k]), `${lang} ${k}`).toBe(holes(english[k]));
+    }
+  });
+
+  test("the first language follows the browser, and a saved choice wins", () => {
+    expect(pickLanguage(null, "zh-TW")).toBe("zh-Hant");
+    expect(pickLanguage(null, "zh-CN")).toBe("zh-Hans");
+    expect(pickLanguage(null, "ja-JP")).toBe("ja");
+    expect(pickLanguage(null, "fr")).toBe("en");
+    expect(pickLanguage("ja", "zh-TW")).toBe("ja");
+  });
+});
+
+test("warmth: progress over the devices that report, eta and cooling time", () => {
+  expect(view.warmthView(undefined, 0)).toBeNull();
+  const w = view.warmthView({ state: "warming", devices: { "a.gpu": { done: 18, total: 28 }, "b.cpu": { done: null, total: null }, "c.card": { done: 10, total: 20 } }, eta_s: 4.2 }, 0)!;
+  expect(w.progress).toBe(58); // (18 + 10) / (28 + 20)
+  expect(w.etaS).toBe(4.2);
+  expect(view.warmthView({ state: "warming", devices: { "b.cpu": { done: null, total: null } } }, 0)!.progress).toBeNull();
+  expect(view.warmthView({ state: "cooling", cold_at: 400 }, 100)!.coldInS).toBe(300);
+  expect(view.warmthView({ state: "warm" }, 100)!.coldInS).toBeNull();
+});
+
+describe("asking about usage statistics", () => {
+  test.each([
+    [null, false],
+    [{ version: 1, choice: "unasked", chosen_version: null }, true],
+    [{ version: 1, choice: "no", chosen_version: 1 }, false],
+    [{ version: 1, choice: "share", chosen_version: 1 }, false],
+    [{ version: 2, choice: "share", chosen_version: 1 }, true],
+    [{ version: 2, choice: "no", chosen_version: 1 }, true],
+  ])("%j asks: %s", (usage, asks) => {
+    expect(view.asksUsage(usage)).toBe(asks);
+  });
+});
+
+describe("the record", () => {
+  const record = {
+    since: 100,
+    level: { level: 8, reached: 13, from: 12, next: 14 },
+    kinds: { mac: 2 },
+    badges: [{ id: "three" as const, at: 300 }, { id: "combined" as const, at: 200 }],
+    events: [
+      { at: 100, code: "installed" as const },
+      { at: 100, code: "machine_joined" as const, kind: "mac" as const },
+      { at: 300, code: "badge" as const, badge: "three" as const },
+    ],
+    tokens_written: 0,
+  };
+  test("every badge in its order, earned ones with their time", () => {
+    expect(view.recordView(record).badges).toEqual([
+      { id: "combined", at: 200 }, { id: "three", at: 300 }, { id: "mac_nvidia", at: null }, { id: "big_model", at: null }, { id: "million", at: null },
+    ]);
+  });
+  test("the way to the next level, and the top", () => {
+    const v = view.recordView(record);
+    expect([v.level, v.toNext, v.progress]).toEqual([8, 1, 0.5]);
+    const top = view.recordView({ ...record, level: { level: 10, reached: 17, from: 17, next: null } });
+    expect([top.toNext, top.progress]).toEqual([null, 1]);
+  });
+  test("the timeline is newest first", () => {
+    expect(view.recordView(record).events.map((e) => e.code)).toEqual(["badge", "machine_joined", "installed"]);
+  });
+});
+
+describe("Wi-Fi in a running line", () => {
+  const m = (name: string, unit: string, kind?: "wired" | "wifi") =>
+    ({ name, units: [{ name: unit, state: "running", waitingFor: null, lentBytes: 1 }], network: kind ? { kind } : null }) as unknown as view.MachineView;
+  const running = (devices: string[]) => ({ devices }) as unknown as view.ModelView;
+  test("names the machines on Wi-Fi that a model is spread over", () => {
+    expect(view.wifiInLine([m("mini", "mini.cpu", "wired"), m("pc", "pc.card", "wifi"), m("mbp", "mbp.gpu", "wifi")], running(["mini.cpu", "pc.card"]))).toEqual(["pc"]);
+  });
+  test("says nothing for a model on one machine, or none running", () => {
+    expect(view.wifiInLine([m("pc", "pc.card", "wifi"), m("mini", "mini.cpu", "wifi")], running(["pc.card"]))).toEqual([]);
+    expect(view.wifiInLine([m("pc", "pc.card", "wifi")], null)).toEqual([]);
+  });
+});
+
+describe("a reply's thinking and answer", () => {
+  test("no thinking: all of it is the answer", () => {
+    expect(view.replyParts("", "Hi there")).toEqual({ thinking: null, answer: "Hi there", answering: true });
+  });
+  test("thinking sent apart, the answer not begun yet", () => {
+    expect(view.replyParts("let me see", "")).toEqual({ thinking: "let me see", answer: "", answering: false });
+  });
+  test("thinking in tags, still open, and while the tag itself is half written", () => {
+    expect(view.replyParts("", "<think>\nlet me")).toEqual({ thinking: "let me", answer: "", answering: false });
+    expect(view.replyParts("", "<thi")).toEqual({ thinking: "", answer: "", answering: false });
+  });
+  test("thinking in tags, closed, then the answer", () => {
+    expect(view.replyParts("", "<think>\nhm\n</think>\n\nBlue.")).toEqual({ thinking: "hm", answer: "Blue.", answering: true });
+  });
+  test("a template that opened the tag itself: only the closing tag is written", () => {
+    expect(view.replyParts("", "hm\n</think>\n\nBlue.")).toEqual({ thinking: "hm", answer: "Blue.", answering: true });
+  });
+  test("a text that only mentions a tag later is not thinking", () => {
+    expect(view.replyParts("", "Use <think> tags")).toEqual({ thinking: null, answer: "Use <think> tags", answering: true });
+  });
+});
+
+describe("batches", () => {
+  const base = {
+    id: "batch_1", model: "m", instruction: "從合約裡找出甲方、乙方、總金額(新台幣)和到期日。日期寫成 2026-12-31。", shape: { kind: "fields" as const, names: ["甲方", "到期日"] },
+    source: "web" as const, trial: false, created_at: 0, state: "running" as const,
+    counts: { total: 10, done: 4, failed: 1, waiting: 3, running: 1, unreadable: 1, too_long: 0 },
+  };
+  test("a machine taken back is named; the others are the machines that finished pieces lately", () => {
+    const v = view.batchView({ ...base, held: { pc: "taken back by its owner" }, machines: ["mini.gpu", "pc.card", "mini.cpu"], eta_s: 290 });
+    expect(v.held).toEqual(["pc"]);
+    expect(v.others).toEqual(["mini"]);
+    expect(v.etaMinutes).toBe(5);
+    expect(v.unusable).toBe(1);
+    expect(v.active).toBe(true);
+    expect(v.title.endsWith("…")).toBe(true);
+  });
+  test("when nothing can go on, it says who it waits for and gives no time", () => {
+    const v = view.batchView({ ...base, state: "waiting_for", waiting_for: { pc: "taken back" }, eta_s: 100 });
+    expect(v.waitingFor).toEqual(["pc"]);
+    expect(v.etaMinutes).toBeNull();
+  });
+  test("the newer host says why it waits as a reason; the older one named machines", () => {
+    const v = view.batchView({ ...base, state: "waiting_for", waiting_for: { reason: "capacity", what: null } });
+    expect(v.waitReason).toEqual({ reason: "capacity", what: null });
+    expect(v.waitingFor).toEqual([]);
+  });
+  test("an empty field is counted, not failed", () => {
+    const pieces = [
+      { n: 0, place: "a.pdf", state: "done" as const, value: { 甲方: "王", 到期日: null } },
+      { n: 1, place: "b.pdf", state: "done" as const, value: { 甲方: "林", 到期日: "2026-01-01" } },
+      { n: 2, place: "c.pdf", state: "failed" as const, value: null },
+    ];
+    expect(view.emptyFields(base.shape, pieces)).toEqual([["到期日", 1]]);
+    expect(view.emptyFields({ kind: "text" }, pieces)).toEqual([]);
+  });
+  test("tonight at 11 is today's if it has not passed, tomorrow's if it has", () => {
+    const at = (h: number) => { const d = new Date(2026, 11, 4, h, 0, 0); return d.getTime() / 1000; };
+    expect(view.nextAt(at(18), 23)).toBe(at(23));
+    expect(view.nextAt(at(23) + 60, 23)).toBe(at(23) + 86400);
+  });
+  test("a size in MB below a gigabyte", () => {
+    expect(view.size(5 * 2 ** 20)).toBe("5 MB");
+    expect(view.size(3 * 2 ** 30)).toBe("3.0 GB");
+    expect(view.size(24)).toBe("24 B");
+    expect(view.size(300 * 1024)).toBe("300 KB");
+  });
+});
+
+describe("why a piece failed", () => {
+  test("the host's code picks the page's words; an unknown code has none", () => {
+    expect(view.reasonKey("no_field")).toBe("batch.why.noField");
+    expect(view.reasonKey("wrong_fields")).toBe("batch.why.shape");
+    expect(view.reasonKey("cut_off")).toBe("batch.why.cutOff");
+    expect(view.reasonKey("something_new")).toBeNull();
+    expect(view.reasonKey(null)).toBeNull();
+  });
+});
+
+describe("command batches", () => {
+  const cmd = { id: "run-1", kind: "command", state: "done", created_at: 0, counts: { total: 4, waiting: 0, running: 0, done: 4, failed: 0, cancelled: 0 },
+    plan: { command: ["study-count", "{each}", "{out:result}"], platforms: ["macos-arm64"] }, waiting_for: [] } as unknown as Batch;
+  test("are told apart from batches of asks, and their plan is the command", () => {
+    expect(view.isCommand(cmd)).toBe(true);
+    expect(view.planId(cmd)).toBeNull();
+    expect(view.commandText(view.commandPlan(cmd)!)).toBe("study-count {each} {out:result}");
+    expect(view.batchView(cmd).done).toBe(4);
+  });
+  test("a code a command ended with reads in the page's words", () => {
+    expect(view.reasonKey("exit")).toBe("batch.why.exit");
+    expect(view.reasonKey("input_mismatch")).toBe("batch.why.inputChanged");
+  });
+});
+
+describe("a model that does not fit", () => {
+  test("says the machine with the least to add, rounded up to half a GB, or else one more machine", () => {
+    expect(view.shortOf({ lend_more: { "mbp.cpu": 0.69 * G, "pc.cpu": 3.2 * G }, another_machine: 1.0 * G })).toEqual({ machine: "mbp", bytes: 1 * G });
+    expect(view.shortOf({ lend_more: {}, another_machine: 1.01 * G })).toEqual({ machine: null, bytes: 1.5 * G });
+    expect(view.shortOf({ lend_more: { "mbp.cpu": 64 * 2 ** 20 } })).toEqual({ machine: "mbp", bytes: 0.5 * G });
+    // What the host worked out for the 3-bit Qwen4 on a Mac lending 10 GiB and a 12 GB card, 2026-12-07.
+    expect(view.shortOf({ lend_more: { "t.mac": 469762048 }, another_machine: 469762048 })).toEqual({ machine: "t", bytes: 0.5 * G });
+    expect(view.shortOf({ lend_more: { "t.mac": 1275068416 }, another_machine: 1409286144 })).toEqual({ machine: "t", bytes: 1.5 * G });
+    expect(view.shortOf(undefined)).toBeNull();
+  });
+  test("a running model has no shortfall, whatever the host still says", () => {
+    const p = { ...pool, models: { m14: { ...pool.models!.m14, missing: { another_machine: G } } } } as Pool;
+    expect(view.models(catalog, view.machines(status, p, NOW), p).find((m) => m.name === "m14")?.short).toBeNull();
+  });
+
+  test("while a first start measures, what the last front said of the model is not shown as now", () => {
+    const old = { ...pool.models!.m14, why_not: "does not fit", missing: { lend_more: { "pc.cpu": 3.87 * G } } };
+    const p = { ...pool, models: { m14: { ...old, measuring: { since: NOW - 60, step: "together", eta_s: 290 } } } } as Pool;
+    const m = view.models(catalog, view.machines(status, p, NOW), p).find((x) => x.name === "m14")!;
+    expect(m.measuring).toEqual({ etaS: 290 });
+    expect([m.running, m.short, m.whyNot]).toEqual([false, null, null]);
+    const q = { ...pool, models: { m14: { ...old, measuring: { since: NOW, step: "layers" } } } } as Pool;
+    expect(view.models(catalog, view.machines(status, q, NOW), q).find((x) => x.name === "m14")!.measuring).toEqual({ etaS: null });
+  });
+});
+
+describe("versions", () => {
+  test("machines on another version than the driver, and those too old to say", () => {
+    const pool = { version: "1.6.0", machines: { mini: { version: "1.6.0" }, pc: { version: "1.5.0" }, old: {} } } as Pool;
+    expect(view.otherVersions(pool)).toEqual([{ name: "old", version: null }, { name: "pc", version: "1.5.0" }]);
+  });
+  test("nothing when the driver does not say its own", () => {
+    expect(view.otherVersions({ machines: { pc: { version: "1.5.0" } } } as Pool)).toEqual([]);
+    expect(view.otherVersions(null)).toEqual([]);
+  });
+});
+
+describe("hardware and given names", () => {
+  it("writes a card or processor the short way", () => {
+    expect(view.shortModel("NVIDIA GeForce RTX 4070 Ti")).toBe("RTX 4070 Ti");
+    expect(view.shortModel("Apple M4 Pro")).toBe("M4 Pro");
+    expect(view.shortModel("12th Gen Intel(R) Core(TM) i7-12700K")).toBe("Intel Core i7-12700K");
+    expect(view.shortModel("AMD Ryzen 9 7950X 16-Core Processor")).toBe("AMD Ryzen 9 7950X");
+    expect(view.shortModel("Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz")).toBe("Intel Xeon Gold 6338");
+    expect(view.shortModel(undefined)).toBeNull();
+  });
+
+  it("numbers two of the same on one machine, and falls back to the kind", () => {
+    const u = (name: string, hardware: string | null, kind: string | null = "nvidia", commands = false) => ({ name, kind, hardware, commands, state: "running", waitingFor: null, lentBytes: null });
+    expect(view.unitLabels([u("pc.card0", "RTX 3060"), u("pc.card1", "RTX 3060"), u("pc.cpu", "Ryzen 9", "cpu")], (k) => k)).toEqual(["RTX 3060 #1", "RTX 3060 #2", "Ryzen 9"]);
+    expect(view.unitLabels([u("pc.card", null)], (k) => `kind:${k}`)).toEqual(["kind:nvidia"]);
+  });
+
+  it("calls a unit lent to command jobs by that use, not a second processor", () => {
+    const u = (name: string, commands: boolean) => ({ name, kind: "cpu", hardware: "Intel Core i7-12700K", commands, state: "running", waitingFor: null, lentBytes: null });
+    expect(view.unitLabels([u("pc.cpu", false), u("pc.programs", true)], (k) => `kind:${k}`)).toEqual(["Intel Core i7-12700K", "kind:commands"]);
+  });
+
+  it("counts only what models can use toward a machine's lending", () => {
+    const pool = { driver: "mini", machines: { pc: { reported_at: 100, units: {
+      "pc.cpu": { state: "running", kind: "cpu", does: "model", memory_bytes: 16 * 2 ** 30 },
+      "pc.programs": { state: "running", kind: "cpu", does: "commands", memory_bytes: 19 * 2 ** 30 } } } } } as unknown as Pool;
+    const pc = view.machines(null, pool, 100).find((m) => m.name === "pc");
+    expect(pc?.lentBytes).toBe(16 * 2 ** 30);
+  });
+
+  it("shows a machine by the name given to it, and its units by their hardware", () => {
+    const pool = { driver: "mini", machines: { pc: { display_name: "客廳的 PC", reported_at: 100, units: { "pc.card": { state: "running", kind: "nvidia", model: "NVIDIA GeForce RTX 4090" } } } } } as unknown as Pool;
+    const status = { at: 100, machine: "mini", lent: { "mini.cpu": { state: "running" } }, lendable: { cpu: { kind: "mac", model: "Apple M4", memory_total_bytes: 1 } } } as unknown as Status;
+    const list = view.machines(status, pool, 100);
+    expect(list.map((m) => m.label)).toEqual(["mini", "客廳的 PC"]);
+    expect(list[0].units[0].hardware).toBe("M4");
+    expect(list[1].units[0].hardware).toBe("RTX 4090");
+  });
+});

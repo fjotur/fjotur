@@ -1,0 +1,385 @@
+"""Every shift a model's steps take, worked out once from the grids its file gives.
+
+A model's file says, for each kind of value, the grid it is kept on (a whole number of 2^-f: the arrays named
+"….f"). A step that takes values on one grid and gives them on another shifts by the difference, and which
+grids a step lies between is the model's definition, not a core's business: a shift that is off by one gives
+wrong numbers with no word, on that core only. So the differences are taken here, by name, and a core reads
+them; none adds grids up for itself. The reference (``reference/integer_spec.py``) keeps its own sums of the
+same grids: it is what every core is set against, and what this is set against.
+
+Nothing here depends on what is being computed (how many positions, how many jobs): only on the file.
+
+What a mixture of experts adds (its router, its experts' finer sums, a shared expert's own grids) is here
+with the rest: ``OfMixture``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+# The arithmetic's number: it goes up whenever the same file of a model comes to give other whole numbers (a limit
+# moved, a step rounded another way). An engine says it with what a model's file holds (``numerics``), so that two
+# devices of different builds are not taken to compute the same thing. The C side says the same number (``arithmetic``).
+#   1: as first deployed.  2: an expert's sums cut off eight bits past the stream's limit, not at it.
+ARITHMETIC = 2
+SCORE, LOGIT = 10, 12  # attention's scores are kept to 2^-10 where a layer does not say otherwise ("score.f"); a token's score to 2^-12
+GATE, UNIT = 11, 15  # a gate is summed to 2^-11 (the grid its sigmoid's table is read by); a row brought to length one is kept to 2^-15
+ATTENTION, GATED, MATRIX = 0, 1, 2  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds")
+ORDERS = 2  # the orders known in which a layer that keeps a matrix gives its heads of values to its last product (``heads_at``)
+FINER = 6  # in a mixture of experts: an expert's sums are kept this many bits finer than the stream until they are added up (the spec's)
+REACH = 8  # ... and may be this many bits past the stream's limit before they are cut off: each counts for a share of itself (the spec's)
+SHARE = GATE  # the score a shared expert is counted by is on the grid its sigmoid's table is read by (the spec's)
+
+
+def kept_sizes(arrays) -> tuple[tuple[int, int, int, int], int]:
+    """What a model whose layers keep a matrix says of them ("kept"): heads of keys, heads of values, a key's width
+    and a value's; and the number of the order its heads of values are given to the last product in (0 where the
+    file says none). A file that says more, or an order no core here computes, is refused."""
+    said = [int(n) for n in arrays["kept"]]
+    if not 4 <= len(said) <= 5 or not 0 <= (said + [0])[4] < ORDERS:
+        raise ValueError("its layers that keep a matrix are said in a way this program does not know (the file's 'kept'): it was written by a later one")
+    return tuple(said[:4]), (said + [0])[4]
+
+
+def mixture_said(arrays) -> tuple[int, int, int, bool] | None:
+    """What a model whose feed-forward step is a mixture of experts says of it ("moe"): how many experts a layer
+    has, how many a position goes through, the number of the way those are weighted, and whether every position
+    goes through one expert more (three numbers: none). None for a model that is not one. Whether the way of
+    weighting is one it computes is each core's to say: it is the core that has the ways."""
+    if "moe" not in arrays.keys():
+        return None
+    said = [int(n) for n in arrays["moe"]]
+    experts, chosen, mixing, shared = (said + [0])[:4] if 3 <= len(said) <= 4 else (0, 0, 0, 0)
+    if not (0 < chosen <= experts and mixing >= 0 and shared in (0, 1)):
+        raise ValueError(f"its mixture of experts is said in a way this program does not know (the file's 'moe': {said}): it was written by a later one")
+    return experts, chosen, mixing, bool(shared)
+
+
+def heads_at(order: int, key_heads: int, heads: int) -> list[int]:
+    """Which head of values lies at each place: as they are (0); or a key apart (1): place r * Kh + g takes head
+    g * R + r, of Kh heads of keys and R heads of values to each, which is how a matrix's columns lie where they
+    could not be put in the model's own order."""
+    return list(range(heads)) if order == 0 else [place % key_heads * (heads // key_heads) + place // key_heads for place in range(heads)]
+FADE = 10  # in a layer that keeps a matrix: what a head's fading is made of is summed to 2^-10
+# ... and what it reads can be on a grid at most 26 bits finer than a value's: past that, a matrix's column summed
+# against a query and brought to that grid does not fit 64 bits (the reference's FINEST_READ, where it is worked out)
+FINEST_READ = -26
+
+
+@dataclass(frozen=True)
+class OfMatrix:
+    """The shifts of a layer that keeps a matrix, besides its products'. For the query's, the key's and the
+    value's columns in turn: ``by_taps`` is what is added to a column's own grid ("N.taps.f") to give the shift
+    after it is summed with the positions before; ``to_table`` brings that sum to the grid the sigmoid's table
+    is read by. ``by_value``: the value past the curve, onto the grid it is kept on. ``finer_read``: how many
+    bits finer a value's grid is than the grid of what is read. ``gate_to_table``: the gate, to the table's grid.
+    ``by_given``: what was read, brought to length one, times its gain and the gate past the curve, onto the grid
+    the last product takes. ``gate_alone``: the gate is summed on the table's own grid and goes through the
+    sigmoid alone, whose 16 bits multiply what was read (the file's "kept.gate"); else through the curve."""
+
+    by_taps: tuple
+    to_table: tuple
+    by_value: int
+    finer_read: int
+    gate_to_table: int
+    by_given: int
+    gate_alone: bool = False
+
+
+@dataclass(frozen=True)
+class OfShared:
+    """The shifts of the expert every position goes through. ``products``: its gate, up and down, as a layer's
+    (what is added to each row's own grid); its down's sums come ``FINER`` bits finer than the stream.
+    ``share``: the same for the row its score is summed against. ``by_inner``: its own curve times its up, on the
+    grid its down takes."""
+
+    products: dict
+    share: int
+    by_inner: int
+
+
+@dataclass(frozen=True)
+class OfMixture:
+    """The shifts of a feed-forward step that is a mixture of experts. ``route``: what is added to each of the
+    router's rows' own grids; ``fine``: the grid its scores are then on, which the experts' weights are read by.
+    ``products``: an expert's gate, up and down (on the layer's own grids: the curve between them shifts by the
+    layer's ``by_inner``), the down's sums ``FINER`` bits finer than the stream. ``joined``: what the experts
+    made, each times what it counts for (of 2^16), added up, onto the stream's grid. ``shared``: of the expert
+    every position goes through, where there is one. ``reach``: how many bits past the stream's limit (as finely
+    as its sums are kept) what an expert makes is cut off (``REACH``)."""
+
+    route: int
+    fine: int
+    products: dict
+    joined: int
+    shared: OfShared | None = None
+    reach: int = REACH
+
+
+@dataclass(frozen=True)
+class OfLayer:
+    """A layer's shifts. ``products``: for each product by name, what is added to each row's own grid (its
+    ".f") to give that row's shift: the grid its values come on less the grid its sums go to. Normalising a
+    row: ``bare`` puts the row over its root on its grid, ``by`` then takes the gains. ``by_scores``: a query
+    against a key; ``by_mixed``: the values weighed; ``by_inner``: the curve times the up, on the grid the
+    down takes. ``stream_in`` and ``stream_mid``: the stream, before each of the layer's two sums is added
+    to it. ``fine``: the grid of attention's scores in this layer."""
+
+    products: dict
+    bare_attn: int
+    by_attn: int
+    bare_mlp: int
+    by_mlp: int
+    by_scores: int
+    by_mixed: int
+    by_inner: int
+    stream_in: int
+    stream_mid: int
+    fine: int
+    # What mixes the layer's positions (``ATTENTION`` in a file that says nothing). With a gate (``GATED``): the
+    # shifts after the gains a head's query and key take once brought to length one, and after the gate multiplies
+    # what attention gave (which is then on the values' own grid: ``by_mixed`` only takes the weights' 16 bits off).
+    kind: int = ATTENTION
+    by_gain_q: int = 0
+    by_gain_k: int = 0
+    by_let: int = 0
+    # Of a layer that looks only at positions chosen for it (``chosen_said``, in a model whose file has the grids to
+    # choose by): the shifts after the gains a position's small queries and its small key take once brought to
+    # length one, and after a query's sum with a group's key. (``products`` then has "choose.q" and "choose.k".)
+    by_gain_cq: int = 0
+    by_gain_ck: int = 0
+    by_choose: int = 0
+    matrix: OfMatrix | None = None  # of a layer that keeps a matrix (``MATRIX``)
+    mixture: OfMixture | None = None  # of a feed-forward step that is a mixture of experts (``products``' gate, up and down are then an expert's without its finer sums: no step takes them)
+
+
+@dataclass(frozen=True)
+class OfMixing:
+    """The shifts where the several streams of a position are mixed into what a step reads (one of these to each
+    place: two to a layer, one before the scores). ``bare`` puts each stream over its root on its grid, ``by``
+    then takes its gains. ``products``: the narrow product ("down"), the wide one ("up", from the narrow one's
+    grid to the grid the sigmoid's table is read by) and, but for the last place, the one that says how much
+    goes back to each stream ("back", to the table's grid): what is added to each row's own grid. ``to_table``:
+    the narrow product, to the table's grid, for the curve it is put through (the number times its sigmoid,
+    of 2^16: taken off again by ``by_curve``). ``read``: each normalised number times its weight (of 2^16), the
+    streams added up, onto the grid of what the step reads; the division by the number of streams is in it."""
+
+    bare: int
+    by: int
+    products: dict
+    to_table: int
+    by_curve: int
+    read: int
+
+
+@dataclass(frozen=True)
+class OfTable:
+    """The shifts of what a model adds to its streams from a table read by its tokens, before the layer ``layer``.
+    ``products``: the key's and the value's sums of a position's rows (what is added to each row's own grid). For
+    the keys, the streams they are asked with, and what was added brought to length one again ("key", "asked",
+    "again"): ``bare`` puts each stream's worth over its root on its grid, ``by`` then takes its gains. ``told``:
+    a stream's sum of products with its key, times the 15-bit root of the width, onto 2^-22: its root with the
+    sign is then on the grid the sigmoid's table is read by. ``added``: the table's 16 bits times the value, onto
+    the grid of what is added. ``by_taps``: what is added to each column's own grid ("N.table.taps.f") to give the
+    shift after the column is summed over positions; ``to_table`` brings that sum to the table's grid for its
+    curve (the number times its sigmoid, of 2^16: ``by_curve``). ``to_stream``: what is added, and the curved
+    sums, each onto the stream's grid before that layer."""
+
+    layer: int
+    products: dict
+    bare: dict
+    by: dict
+    told: int
+    added: int
+    by_taps: int
+    to_table: int
+    by_curve: int
+    to_stream: tuple
+
+
+@dataclass(frozen=True)
+class Shifts:
+    """A model's shifts. ``first``: the grid the stream starts on, which a token's own grid ("embed.f") is taken
+    down to. ``bare_last`` and ``by_last``: normalising before the scores. ``scores``: what is added to each
+    token's grid (the scores' rows') to give that row's shift.
+
+    Of a model that keeps several streams to a position (``streams`` of them; 1 otherwise): ``mixings``, the
+    shifts of mixing them at each place (``OfMixing``), in place of every normalisation; ``finer``, how many bits
+    finer than the stream a step gives what it makes (its last product's shift, and a mixture's ``joined``, have
+    that taken off already); and ``back``, the shift after that is multiplied by what goes back to a stream (of
+    2^15), onto the stream's grid. ``table``: of what such a model reads from a table by its tokens (``OfTable``;
+    None where it reads none)."""
+
+    layers: tuple
+    first: int
+    bare_last: int
+    by_last: int
+    scores: int
+    streams: int = 1
+    mixings: tuple = ()
+    finer: int = 0
+    back: int = 0
+    table: OfTable | None = None
+
+
+def streams_said(arrays) -> int:
+    """How many streams a model keeps to a position ("streams"; 1 for a model that says nothing). A number that
+    is not a power of two, or said in more than one number, is refused: their mean is taken by a shift."""
+    if "streams" not in arrays.keys():
+        return 1
+    said = [int(n) for n in arrays["streams"]]
+    if len(said) != 1 or said[0] < 2 or said[0] & (said[0] - 1):
+        raise ValueError(f"its streams to a position are said in a way this program does not know (the file's 'streams': {said}): it was written by a later one")
+    return said[0]
+
+
+def gate_is_a_sigmoid(arrays) -> bool:
+    """Whether a layer that keeps a matrix puts its gate through a sigmoid ("kept.gate" 1) and not through the
+    curve (0, or nothing said). Another number is refused."""
+    said = [int(n) for n in arrays["kept.gate"]] if "kept.gate" in arrays.keys() else [0]
+    if said not in ([0], [1]):
+        raise ValueError(f"the gate of its layers that keep a matrix is put through something this program does not know (the file's 'kept.gate': {said}): it was written by a later one")
+    return said == [1]
+
+
+ENTERING = 1  # the way known of entering a layer a model carries for guessing at tokens to come (the file's "enter.kind"; the spec's)
+
+
+@dataclass(frozen=True)
+class OfEntering:
+    """The shifts of what enters a layer a model carries for guessing at tokens to come: a token's row and the
+    streams of the position before, each brought to length one with gains and summed by a matrix of its own.
+    ``first``: the grid a token's row is taken on (the one the model's streams begin on), which a token's own grid
+    ("embed.f") is taken down to. ``bare`` and ``by``, of the token's row and of the streams: the shift that puts
+    it over its root on its grid, and the one that then takes its gains. ``products``: what is added to each of
+    the two matrices' rows' own grids to give their shifts, onto the grid the layer's streams begin on."""
+
+    first: int
+    bare: tuple
+    by: tuple
+    products: dict
+
+
+def entering_said(arrays) -> OfEntering | None:
+    """Of the numbers of a layer a model carries for guessing at tokens to come: the shifts of what enters it
+    (``OfEntering``); None for a model. Entering said another way than the one known ("enter.kind"), or its own
+    streams read on another grid than the layer leaves them on, is refused."""
+    if "enter.kind" not in arrays.keys():
+        return None
+    kind = [int(n) for n in arrays["enter.kind"]]
+    if kind != [ENTERING]:
+        raise ValueError(f"what enters this layer for guessing is said in a way this program does not know (the file's 'enter.kind': {kind}): it was written by a later one")
+    comes, bare, gains, kept = ([int(n) for n in arrays["enter." + what]] for what in ("in.f", "x.f", "G.f", "g.f"))
+    begins, leaves = int(arrays["resid.f"][0]), int(arrays["resid.f"][2])
+    if len(comes) != 3 or comes[2] != leaves:
+        raise ValueError(f"the layer for guessing says its own streams enter on the grid {comes[2:]}, and it leaves them on {leaves}: the file was written by another program")
+    return OfEntering(comes[0], tuple(bare), tuple(x + gain - g for x, gain, g in zip(bare, gains, kept, strict=True)), {"token": kept[0] - begins, "stream": kept[1] - begins})
+
+
+GROUPS_MOST = 1 << 18  # groups of positions a text has at most, where positions are chosen (a group's score is told from the next by more than this)
+
+
+def chosen_said(arrays):
+    """Of a model whose attention looks only at positions chosen for it: at how many, in groups of how many, by how
+    many small queries, how wide, and whether its file has the grids to choose by (one written from texts too
+    short for anything to be chosen has none); None for any other model."""
+    if "chosen" not in arrays.keys():
+        return None
+    said = [int(n) for n in arrays["chosen"]]
+    if len(said) != 4 or min(said) < 1 or said[0] % said[1]:
+        raise ValueError(f"its attention looks at positions chosen as {said} says (the file's 'chosen'): a budget, in whole groups of so many, by so many small queries, so wide, is what is known")
+    return (*said, "choose.f" in arrays.keys())
+
+
+def positions_said(arrays, turnings: int, chooses: bool = False) -> int:
+    """How many positions a text can have at most: as many as the table of turnings has rows (``turnings``).
+    Where attention looks only at positions chosen for it, no more than what it always looks at, unless the core
+    asking chooses (``chooses``) and the file has the grids to choose by: up to there the choosing changes
+    nothing, and past it a core that does not choose would compute another model. A core that chooses reads as
+    many groups as their scores can be told apart."""
+    said = chosen_said(arrays)
+    if said is None:
+        return turnings
+    budget, group, _, _, has_grids = said
+    return min(turnings, GROUPS_MOST * group) if chooses and has_grids else min(turnings, budget + group - 1)
+
+
+def of(arrays) -> Shifts:
+    """``arrays``: a model's file opened (name -> numbers)."""
+    def grid(kind, at=0):
+        return int(arrays[kind + ".f"][at])
+
+    count = int(arrays["shape"][0])
+    kinds = [int(kind) for kind in arrays["kinds"]] if "kinds" in arrays else [ATTENTION] * count
+    if any(kind not in (ATTENTION, GATED, MATRIX) for kind in kinds):
+        raise ValueError("its layers mix their positions in ways this program does not know (the file's 'kinds'): it was written by a later one")
+    fine = [int(n) for n in arrays["score.f"]] if "score.f" in arrays else [SCORE] * count
+    mixed = mixture_said(arrays)
+    streams = streams_said(arrays)
+    finer = FINER if streams > 1 else 0  # what a step makes comes that much finer where it goes back to several streams
+    a_sigmoid = gate_is_a_sigmoid(arrays)
+    chosen = chosen_said(arrays)
+    normalised = ("x_attn", "x_mlp", "G_attn", "G_mlp") if streams == 1 else ()  # (several streams are mixed where one is normalised: ``OfMixing``)
+    layers = []
+    for n in range(count):
+        before, middle, after = (grid("resid", 2 * n + i) for i in range(3))
+        g = {kind: grid(kind, n) for kind in ("g_attn", "g_mlp", "q", "k", "v", "o_in", "gate", "up", "curve", "down_in", *normalised)}
+        g.update({kind: 0 for kind in ("x_attn", "x_mlp", "G_attn", "G_mlp") if kind not in g})
+        products = {"q": g["g_attn"] - g["q"], "k": g["g_attn"] - g["k"], "v": g["g_attn"] - g["v"], "o": g["o_in"] - middle - finer,
+                    "gate": g["g_mlp"] - g["gate"], "up": g["g_mlp"] - g["up"], "down": g["down_in"] - after - finer}
+        own = {"by_mixed": 16 + g["v"] - g["o_in"]}
+        if kinds[n] == GATED:  # queries and keys are summed onto grids of their own and reach "q.f" and "k.f" only with their gains
+            products.update(q=g["g_attn"] - grid("q_sum", n), k=g["g_attn"] - grid("k_sum", n), let=g["g_attn"] - GATE)
+            own = {"by_mixed": 16, "kind": GATED, "by_gain_q": UNIT + int(arrays[f"{n}.q.gain.f"][0]) - g["q"], "by_gain_k": UNIT + int(arrays[f"{n}.k.gain.f"][0]) - g["k"],
+                   "by_let": 16 + g["v"] - g["o_in"]}
+            if chosen is not None and chosen[4]:  # the small queries and the small key, likewise; and a query against a group's key
+                small = {short: grid("choose_" + short, n) for short in "qk"}
+                products.update({"choose.q": g["g_attn"] - grid("choose_q_sum", n), "choose.k": g["g_attn"] - grid("choose_k_sum", n)})
+                own.update(by_gain_cq=UNIT + int(arrays[f"{n}.choose.q.gain.f"][0]) - small["q"], by_gain_ck=UNIT + int(arrays[f"{n}.choose.k.gain.f"][0]) - small["k"],
+                           by_choose=small["q"] + small["k"] - grid("choose", n))
+        if kinds[n] == MATRIX:
+            sums = [(grid(short, n), grid(short + "_sum", n)) for short in "qkv"]
+            products.update(z=g["g_attn"] - grid("z", n), write=g["g_attn"] - GATE, fade=g["g_attn"] - FADE)
+            finer_read = grid("value", n) - grid("read", n)
+            if finer_read < FINEST_READ:
+                raise ValueError(f"layer {n}: what it reads is kept {-finer_read} bits finer than its values; past {-FINEST_READ} the sums it is read by do not fit 64 bits")
+            if a_sigmoid:  # the gate is summed onto the table's own grid, and the table's 16 bits multiply what was read
+                products.update(z=g["g_attn"] - GATE)
+            own = {"by_mixed": 0, "kind": MATRIX, "matrix": OfMatrix(
+                tuple(entering - summed for entering, summed in sums), tuple(summed - GATE for _, summed in sums),
+                16 + grid("v_sum", n) - grid("value", n), finer_read, 0 if a_sigmoid else grid("z", n) - GATE,
+                UNIT + int(arrays[f"{n}.read.gain.f"][0]) + (16 if a_sigmoid else grid("z", n)) - g["o_in"], a_sigmoid)}
+        by_mixed = own.pop("by_mixed")
+        if mixed is not None:
+            shared = None
+            if mixed[3]:  # on grids of its own
+                mine = {kind: grid("shared_" + kind, n) for kind in ("gate", "up", "curve", "down_in")}
+                shared = OfShared({"gate": g["g_mlp"] - mine["gate"], "up": g["g_mlp"] - mine["up"], "down": mine["down_in"] - after - FINER},
+                                  g["g_mlp"] - SHARE, mine["curve"] + mine["up"] - mine["down_in"])
+            own["mixture"] = OfMixture(g["g_mlp"] - grid("route", n), grid("route", n),
+                                       {"gate": products["gate"], "up": products["up"], "down": g["down_in"] - after - FINER}, 16 + FINER - finer, shared)
+        layers.append(OfLayer(
+            products,
+            g["x_attn"], g["x_attn"] + g["G_attn"] - g["g_attn"], g["x_mlp"], g["x_mlp"] + g["G_mlp"] - g["g_mlp"],
+            g["q"] + g["k"] + 3 - fine[n], by_mixed, g["curve"] + g["up"] - g["down_in"],
+            before - middle, middle - after, fine[n], **own))
+    if streams == 1:
+        return Shifts(tuple(layers), grid("resid"), grid("x_last"), grid("x_last") + grid("G_last") - grid("g_last"), grid("g_last") - LOGIT)
+    halvings = streams.bit_length() - 1
+    mixings = []
+    for place in range(2 * count + 1):
+        bare, kept, low = (grid("hc." + kind, place) for kind in ("x", "g", "low"))
+        read = grid("g_last") if place == 2 * count else grid(("g_attn", "g_mlp")[place % 2], place // 2)
+        mixings.append(OfMixing(bare, bare + grid("hc.G", place) - kept, {"down": kept - low, "up": low - GATE, **({"back": kept - GATE} if place < 2 * count else {})},
+                                low - GATE, 16, 16 + halvings + kept - read))
+    table = None
+    if "table" in arrays.keys():
+        at = int(arrays["table"][0])
+        t = {kind: grid(f"table.{kind}") for kind in ("key_sum", "key_x", "key", "value", "asked_x", "asked", "added", "again_x", "again", "summed")}
+        gains = {kind: int(arrays[f"{at}.table.{kind}.G.f"][0]) for kind in ("key", "asked", "again")}
+        stream = grid("resid", 2 * at)
+        table = OfTable(at, {"key": grid("table") - t["key_sum"], "value": grid("table") - t["value"]},
+                        {kind: t[kind + "_x"] for kind in gains}, {kind: t[kind + "_x"] + gains[kind] - t[kind] for kind in gains},
+                        t["key"] + t["asked"] + 15 - 2 * SHARE, 16 + t["value"] - t["added"], t["again"] - t["summed"], t["summed"] - SHARE, 16,
+                        (t["added"] - stream, t["summed"] - stream))
+    return Shifts(tuple(layers), grid("resid"), 0, 0, grid("g_last") - LOGIT, streams, tuple(mixings), finer, 15 + finer, table)

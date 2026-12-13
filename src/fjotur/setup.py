@@ -1,0 +1,78 @@
+"""The settings a first-time owner never writes by hand: a new pool's driver (``fjotur pool create``), and what a machine
+lends (``fjotur pool create`` and ``fjotur join``), as TOML text the host reads back like any it is given.
+
+Nothing here asks the machine or the network: what it needs (the catalog's model, the address the other machines
+reach, the units the machine could lend) is handed in.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from .models.catalog import Model
+
+DEFAULT_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"  # small enough for two 8 GB machines, large enough to be worth asking
+MEET_PORT, HTTP_PORT = 47311, 47312
+
+
+def machine_name(node: str) -> str:
+    """A machine's name in the pool from what the system calls it: letters, digits, '-' and '_' only (a '.' parts a
+    machine from its units, so a dotted host name keeps its first part)."""
+    name = re.sub(r"\.local$", "", node.strip(), flags=re.IGNORECASE).split(".")[0]
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-_").lower()[:64]
+    return name or "machine"
+
+
+def driver_settings(machine: str, model: Model, address: str, key_file: str = "secrets/key", pool_folder: str = "secrets/pool",
+                    credential_file: str = "secrets/credential.json",
+                    network: str = "home network") -> str:
+    """A new pool's driver: it runs the meeting point as its own program (reached at ``address``, over ``network``), the
+    front with ``model``, and keeps the pool's members; machines come in only with their own credentials, this one
+    too (``credential_file``), for the units it lends."""
+    return "\n".join([
+        "# This machine is the driver of its pool (written by `fjotur pool create`). Its units are below; `fjotur lend` shows them.",
+        f"machine = {json.dumps(machine)}",
+        f"key_file = {json.dumps(key_file)}",
+        f"credential_file = {json.dumps(credential_file)}",
+        *([f"context = {model.context}   # positions one request may fill: the prompt, any thinking and the answer"]
+          if model.context is not None else []),
+        "",
+        "[front]",
+        f"model = {json.dumps(model.name)}",
+        f"layers = {model.layers}",
+        f"meet_port = {MEET_PORT}",
+        f"http_port = {HTTP_PORT}",
+        'args = ["--anyone"]   # every machine that comes with its own credential is taken',
+        "",
+        "[pool]",
+        f"folder = {json.dumps(pool_folder)}",
+        f"address = {json.dumps(address)}",
+        "accept_shared_secret = false",
+        'meeting_point = "its own"',
+        f"network = {json.dumps(network)}   # how the others reach it: \"tailnet\", or \"home network\" (the same Wi-Fi or cable)",
+        "",
+    ])
+
+
+def units_text(units) -> str:
+    """``[[unit]]`` sections for what a machine lends (``host.plan.Unit``s)."""
+    sections = []
+    for unit in units:
+        lines = ["[[unit]]", f"name = {json.dumps(unit.name)}", f"engine = {json.dumps(unit.engine)}"]
+        if unit.device:
+            lines.append(f"device = {json.dumps(unit.device)}")
+        if unit.memory_gib is not None:
+            lines.append(f"memory_gib = {unit.memory_gib:g}")
+        if unit.threads:
+            lines.append(f"threads = {json.dumps(unit.threads)}")
+        if unit.node is not None:
+            lines.append(f"node = {unit.node}")
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections) + ("\n" if sections else "")
+
+
+def lent_lines(units) -> list[str]:
+    """What a machine would lend, one line a unit, for its owner to look at before saying yes."""
+    return [f"  {unit.name}: the {'card' if (unit.device or '').startswith('cuda') else 'processor' if unit.engine == 'whole' else unit.engine}, "
+            f"{unit.memory_gib:g} GiB of its memory" for unit in units]

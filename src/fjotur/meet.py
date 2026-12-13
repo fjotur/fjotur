@@ -1,0 +1,104 @@
+"""The pool's meeting point as a program of its own, on the driver: the one place every machine's units, and the
+driver's front and job service, connect to.
+
+    FJOTUR_COORDINATOR=… [FJOTUR_SECRET=…] python -m fjotur.meet --port 47311 \
+        [--members DIR [--accept-shared-secret]]
+
+It knows who is here, on which machine, and puts one through to another by name; it computes nothing and decides
+nothing. The coordinators (the front, ``c:front``, and the job service, ``c:jobs``) come in with the secret the host
+gives them for this run; machines with their credentials (``--members``), or the pool's shared secret while it is
+still taken. It runs until its standard input ends (the host closing it) or it is told to stop. Every few seconds it
+drops what machines taken out of the pool still have open.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import signal
+import sys
+import threading
+
+from .transport import MeetingPoint
+
+COORDINATOR_VARIABLE = "FJOTUR_COORDINATOR"
+SECRET_VARIABLE = "FJOTUR_SECRET"
+
+
+def page_relay(token_file: pathlib.Path, timeout: float = 90.0):
+    """Hand a member's ask to this machine's host (its page interface), under the caller the meeting point gives it."""
+    import http.client
+    import json
+
+    def relay(caller: str, method: str, path: str, body):
+        try:
+            data = json.loads(token_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 503, {"error": "the driver's host is not running", "code": "busy"}
+        link = http.client.HTTPConnection("127.0.0.1", int(data["port"]), timeout=timeout)
+        try:
+            link.request(method, path, None if body is None else json.dumps(body).encode(),
+                         {"Host": f"127.0.0.1:{data['port']}", "X-Fjotur-Token": data["token"], "X-Fjotur-Caller": caller,
+                          "Content-Type": "application/json"})
+            answer = link.getresponse()
+            return answer.status, json.loads(answer.read() or b"{}")
+        except (OSError, ValueError) as e:
+            return 502, {"error": f"the driver's host did not answer: {e}", "code": "failed"}
+        finally:
+            link.close()
+
+    return relay
+
+
+def main(argv=None, environ=os.environ) -> None:
+    parser = argparse.ArgumentParser(description="The pool's meeting point.")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--allow-non-loopback", action="store_true")
+    parser.add_argument("--members", default=None, help="the pool's members folder: each machine comes in by its own credential")
+    parser.add_argument("--accept-shared-secret", action="store_true", help="with --members: still take machines on the shared secret")
+    parser.add_argument("--every", type=float, default=5.0, help="seconds between drops of machines taken out")
+    parser.add_argument("--page-token", default=None, help="the driver host's page token file: members' asks are handed to its interface")
+    parser.add_argument("--home-network", action="store_true",
+                        help="listen on every address of this machine, for the machines on its home network to come to without a tailnet; "
+                             "connections from beyond it are closed before anything is read from them")
+    args = parser.parse_args(argv)
+    coordinator = environ.get(COORDINATOR_VARIABLE, "").encode()
+    if not coordinator:
+        raise SystemExit(f"{COORDINATOR_VARIABLE} is not set: the front and the job service could not come in")
+    secret = environ.get(SECRET_VARIABLE, "").encode() or None
+    members = None
+    if args.members:
+        from .members import Members
+
+        members = Members(pathlib.Path(args.members), shared=secret if args.accept_shared_secret else None)
+    elif not secret:
+        raise SystemExit(f"{SECRET_VARIABLE} or --members must be given: no machine could come in")
+    only_from = None
+    if args.home_network:  # every address, not one: the one the router gives this machine may change
+        from .reach import on_home_network
+
+        args.bind, args.allow_non_loopback, only_from = "0.0.0.0", True, on_home_network
+    point = MeetingPoint(secret if not members else None, bind=args.bind, port=args.port, allow_non_loopback=args.allow_non_loopback,
+                         only_from=only_from,
+                         reserved={"front"}, members=members, coordinators={"c:front": coordinator, "c:jobs": coordinator},
+                         relay_asks=page_relay(pathlib.Path(args.page_token)) if args.page_token else None)
+    print(f"MEETING {point.address[1]}", flush=True)
+    ended = threading.Event()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: ended.set())
+    threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()
+    told: set = set()
+    while not ended.wait(args.every):
+        for name in point.drop_revoked():
+            print(f"DROPPED {name}: its machine may no longer come in", flush=True)
+        for why in sorted(set(point.turned_away) - told):  # each reason once, when it first happens
+            told.add(why)
+            print(f"TURNED AWAY a connection: {why}", flush=True)
+    point.close()
+    print("STOPPED the meeting point", flush=True)
+
+
+if __name__ == "__main__":
+    main()

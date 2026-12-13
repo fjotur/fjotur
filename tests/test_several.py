@@ -1,0 +1,322 @@
+"""Several models over the same devices: each laid out as if alone, on what the ones before it left."""
+
+import threading
+import time
+
+import pytest
+from fake_engine import FakeEngine
+
+from fjotur.agent import DeviceAgent
+from fjotur.contract import ChunkRef, Slot
+from fjotur.coordinate import generate
+from fjotur.dispatch import HelpTheWaiting
+from fjotur.front import Pool, Several
+from fjotur.share import Book
+from fjotur.transport import AgentServer, MeetingPoint
+
+if not hasattr(__import__("ssl").SSLContext, "set_psk_server_callback"):
+    pytest.skip("this Python cannot do pre-shared-key TLS", allow_module_level=True)
+
+SECRET, PROMPT = b"a secret only these tests know", [5, 6, 7]
+
+
+class Slow(FakeEngine):
+    def run(self, *args, **kwargs):
+        time.sleep(0.03)
+        return super().run(*args, **kwargs)
+
+
+def alone(weights, n=5, prompt=PROMPT):
+    reference, whole = DeviceAgent("ref", FakeEngine(), 1000), ChunkRef(weights)
+    reference.assign([Slot("0", 1, None, frozenset({whole}))])
+    return list(generate([(reference, whole)], "r", prompt, n))
+
+
+class Devices:
+    def __init__(self, rooms, allowed=None, models=("m", "n"), engine=FakeEngine, **options):
+        self.point, self.book = MeetingPoint(SECRET), Book()
+        self.allowed = {name: set((allowed or {}).get(name, models)) for name in rooms}
+        self.agents = {name: DeviceAgent(name, engine(), room) for name, room in rooms.items()}
+        self.servers = {name: AgentServer(agent, SECRET, allowed_weights=self.allowed[name], join=self.point.address)
+                        for name, agent in self.agents.items()}
+        self.several = Several({model: Pool(model, 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now",
+                                            context_tokens=8, book=self.book, **options) for model in models}, self.book)
+        self.pools = self.several.pools
+        for name in rooms:
+            assert self.point.came(name, 5)
+        self.first = self.look()
+
+    def look(self, take_new=True):
+        return self.several.look(lambda name: self.point.agent(name, wait=2) if self.point.came(name, 0.5) else None,
+                                 lambda: [*sorted(self.point.waiting()), *self.several.devices()], self.point.id_of, self.point.here, take_new)
+
+    def line(self, model):
+        return [stage.device for stage in self.pools[model].made.serving.plan.chosen.stages]
+
+    def holds(self, name):
+        return sorted({ref.weights for slot in self.agents[name].table for ref in slot.chunks})
+
+    def restart(self, name, room=1000):
+        self.agents[name] = DeviceAgent(name, FakeEngine(), room)
+        self.servers[name] = AgentServer(self.agents[name], SECRET, allowed_weights=self.allowed[name], join=self.point.address)
+        assert self.point.came(name, 5)
+
+    def close(self):
+        for server in self.servers.values():
+            server.close()
+        self.point.close()
+
+
+def test_two_models_are_both_answered_and_a_device_holds_the_rows_of_both():
+    there = Devices({"a": 1000, "b": 1000})
+    try:
+        # Each model takes each device in; each is placed, and the first once more if the second's line took its helper.
+        assert sum(line.endswith("CAME a") for line in there.first) == 2 and sum("PLACED" in line for line in there.first) in (2, 3)
+        for model in ("m", "n"):
+            assert [token for token, _ in there.pools[model].submit(f"job-{model}", PROMPT, 5)] == alone(model)
+        # Which device is found faster varies from run to run, so the two may be written on the same device or not;
+        # either way each device holds exactly what the two layouts put there (a main line or a helper's copy of each).
+        for name in there.agents:
+            assert there.holds(name) == sorted(model for model in ("m", "n")
+                                               if name in there.line(model) or name in there.pools[model].made.serving.helpers)
+        assert {weights for name in there.agents for weights in there.holds(name)} == {"m", "n"}
+        # A device on one model's main line is not a helper of the other.
+        assert not set(there.pools["n"].made.serving.helpers) & set(there.line("m"))
+    finally:
+        there.close()
+
+
+def test_laying_one_model_out_again_leaves_the_other_and_its_answer_under_way_alone():
+    there = Devices({"a": 1000, "b": 1000, "only-m": 1000}, allowed={"only-m": {"m"}}, engine=Slow)
+    try:
+        assert any("COULD NOT TAKE only-m" in line and line.startswith("[n]") for line in there.first)
+        assert "only-m" in there.pools["m"].devices() and "only-m" not in there.pools["n"].devices()
+        standing, answer = there.pools["n"].queue, there.pools["n"].submit("long", PROMPT, 5)
+        got = [next(answer)[0]]
+        there.servers["only-m"].close()  # a device that only the other model uses
+        time.sleep(0.2)
+        layout = there.pools["n"].made.serving.table
+        happened = there.look()
+        assert any(line.startswith("[m] LEFT only-m") for line in happened) and not any(line.startswith("[n] LEFT") for line in happened)
+        got += [token for token, _ in answer]
+        assert got == alone("n") and answer.carries == 0  # the answer under way was not disturbed
+        # The other model is laid out anew only if the first one's line moved onto one of its helpers; otherwise its queue stands.
+        if there.pools["n"].made.serving.table == layout:
+            assert there.pools["n"].queue is standing and not any(line.startswith("[n]") for line in happened)
+        assert [token for token, _ in there.pools["m"].submit("after", PROMPT, 5)] == alone("m")
+        assert all(set(there.holds(name)) <= {"m", "n"} and "n" in there.holds(name) for name in there.line("n"))
+    finally:
+        there.close()
+
+
+def test_a_device_on_two_models_lines_goes_silent_and_each_job_is_carried_once():
+    """The first model's turn of the look gives the device up, and the other model's job learns of it there and then:
+    before its own model has been laid out without the device. It waits for that, and is not put on the lost line again."""
+    import threading
+
+    class Gated(Slow):
+        """Can be made to hold every pass until let go: a device that is there and does not get on with it."""
+
+        def __init__(self):
+            super().__init__()
+            self.go = threading.Event()
+            self.go.set()
+            engines.append(self)
+
+        def run(self, *args, **kwargs):
+            self.go.wait(20)
+            return super().run(*args, **kwargs)
+
+    for _ in range(8):  # which devices a line takes varies from run to run: until one is on both
+        engines: list = []
+        there = Devices({name: 300 for name in "abcd"}, engine=Gated, peers=True, probe=2, carry_wait=15.0)
+        on_both = sorted(set(there.line("m")) & set(there.line("n")))
+        if on_both:
+            break
+        there.close()
+    try:
+        assert on_both, (there.line("m"), there.line("n"))
+        silent, carried = {on_both[0]}, []
+        look = lambda: there.several.look(  # noqa: E731
+            lambda name: None, there.several.devices, there.point.id_of, lambda name: name not in silent, take_new=False)
+        for pool in there.pools.values():
+            lay_out = pool.lay_out
+            pool.lay_out = lambda *args, lay_out=lay_out, **kwargs: (time.sleep(0.4), lay_out(*args, **kwargs))[1]  # the layout that follows takes a while
+            pool.on_loss = look
+            pool.on_carried = lambda job, carries, took, why: carried.append((job, carries))
+        answers = {model: there.pools[model].submit(f"job-{model}", PROMPT, 12) for model in ("m", "n")}
+        got: dict = {model: [] for model in answers}
+
+        def read(model):
+            for token, _ in answers[model]:
+                got[model].append(token)
+                if model == "m" and len(got[model]) == 3:
+                    engines["abcd".index(on_both[0])].go.clear()  # it stops in the middle of a pass
+                    threading.Timer(0.3, look).start()  # and a look finds it gone
+
+        readers = [threading.Thread(target=read, args=(model,)) for model in answers]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(60)
+        assert got == {model: alone(model, 12) for model in answers}
+        assert sorted(carried) == [("job-m", 1), ("job-n", 1)] and all(on_both[0] not in there.line(model) for model in answers)
+    finally:
+        for engine in engines:
+            engine.go.set()
+        there.close()
+
+
+def test_a_later_model_gets_what_the_earlier_left_and_says_so_when_that_is_not_enough():
+    there = Devices({"a": 400}, peers=False)  # one device with room for one model and what its job remembers, not two
+    try:
+        assert there.pools["m"].made is not None and there.pools["n"].made is None
+        assert any(line.startswith("[n] CANNOT SERVE") and "does not fit" in line for line in there.first)
+        assert there.holds("a") == ["m"]  # the model that is not served holds nothing
+        there.servers["b"] = None
+        there.allowed["b"] = {"m", "n"}
+        there.restart("b")  # a device with room comes: the later model goes there
+        happened = there.look()
+        assert there.pools["n"].made is not None and there.line("n") == ["b"], happened
+        for model in ("m", "n"):
+            assert [token for token, _ in there.pools[model].submit(f"job-{model}", PROMPT, 5)] == alone(model)
+    finally:
+        there.servers = {name: server for name, server in there.servers.items() if server is not None}
+        there.close()
+
+
+def test_a_device_that_comes_back_as_a_new_process_gets_both_models_again():
+    there = Devices({"a": 1000})
+    try:
+        assert there.holds("a") == ["m", "n"]
+        there.servers["a"].close()
+        there.restart("a")
+        deadline = time.monotonic() + 5
+        while there.point.id_of("a") != there.servers["a"].instance and time.monotonic() < deadline:
+            time.sleep(0.05)
+        happened = there.look()
+        assert sum("LEFT a" in line for line in happened) == 2 and sum("PLACED" in line for line in happened) == 2, happened
+        assert there.holds("a") == ["m", "n"]
+        for model in ("m", "n"):
+            assert [token for token, _ in there.pools[model].submit(f"again-{model}", PROMPT, 5)] == alone(model)
+    finally:
+        there.close()
+
+
+def test_every_seat_of_both_models_at_full_context_stays_within_each_devices_memory():
+    there = Devices({"a": 700, "b": 700}, engine=Slow)
+    try:
+        answers = [there.pools[model].submit(f"full-{model}", PROMPT, 5) for model in ("m", "n")]  # 3 read and 5 written: the context
+        firsts = [next(answer) for answer in answers]  # both under way at once
+        for name, agent in there.agents.items():
+            live = agent.live()
+            assert live["free_memory_bytes"] >= 0 and not live["waiting_for_memory"] and not live["failed_to_load"], (name, live)
+        assert [[firsts[i][0], *(token for token, _ in answers[i])] for i in range(2)] == [alone("m"), alone("n")]
+        for name, agent in there.agents.items():
+            assert agent.live()["free_memory_bytes"] >= 0
+    finally:
+        there.close()
+
+
+def test_devices_reached_directly_are_shared_the_same_way():
+    book = Book()
+    agents = {name: DeviceAgent(name, FakeEngine(), 1000) for name in "ab"}
+    pools = {model: Pool(model, 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, book=book)
+             for model in ("m", "n")}
+    for model, pool in pools.items():
+        for name, agent in agents.items():
+            pool.add(name, book.share(name, agent, model))  # a survey through a share leaves the other model's rows alone
+    for model, pool in pools.items():
+        pool.lay_out()
+        assert [token for token, _ in pool.submit(f"job-{model}", PROMPT, 5)] == alone(model)
+    assert {ref.weights for agent in agents.values() for slot in agent.table for ref in slot.chunks} == {"m", "n"}
+    assert [token for token, _ in pools["m"].submit("still", PROMPT, 5)] == alone("m")
+
+
+def test_no_device_on_one_models_main_line_helps_or_guesses_for_another_in_either_order():
+    for _ in range(4):  # which device is found faster varies; whichever way the lines fall, the rule holds
+        there = Devices({"a": 1000, "b": 1000, "c": 1000})
+        try:
+            for model, other in (("m", "n"), ("n", "m")):
+                serving = there.pools[model].made.serving
+                assert not set(serving.helpers) & set(there.line(other)), (model, dict(serving.helpers), there.line(other))
+                assert [token for token, _ in there.pools[model].submit(f"job-{model}", PROMPT, 5)] == alone(model)
+        finally:
+            there.close()
+
+
+def test_a_guesser_for_the_first_model_keeps_off_the_other_models_main_line():
+    point, book = MeetingPoint(SECRET), Book()
+    agents = {name: DeviceAgent(name, FakeEngine(), 1000) for name in "abc"}
+    servers = [AgentServer(agent, SECRET, allowed_weights={"m", "n", "small"}, join=point.address) for agent in agents.values()]
+    common = dict(coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, book=book)
+    several = Several({"m": Pool("m", 4, [PROMPT] * 2, guesser=("small", 2), **common), "n": Pool("n", 4, [PROMPT] * 2, **common)}, book)
+    try:
+        for name in agents:
+            assert point.came(name, 5)
+        several.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None,
+                     lambda: [*sorted(point.waiting()), *several.devices()], point.id_of, point.here)
+        first, second = several.pools["m"].made.serving, several.pools["n"].made.serving
+        assert first.guesser is not None and first.guesser_apart
+        line_of_second = [stage.device for stage in second.plan.chosen.stages]
+        assert first.guesser[0] not in line_of_second and not set(first.helpers) & set(line_of_second)
+        assert [token for token, _ in several.pools["m"].submit("fast", PROMPT, 5, kind="batch")] == alone("m")
+        assert [token for token, _ in several.pools["n"].submit("other", PROMPT, 5)] == alone("n")
+        held = {name: sorted({ref.weights for slot in agent.table for ref in slot.chunks}) for name, agent in agents.items()}
+        assert "small" in held[first.guesser[0]] and {"m", "n"} <= {weights for names in held.values() for weights in names}
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_model_laid_out_again_where_it_stands_still_finds_its_own_weights_on_a_tight_device():
+    there = Devices({"a": 640}, peers=False)  # through the meeting point: room for both models and little more
+    try:
+        assert there.pools["m"].made is not None and there.pools["n"].made is not None, there.first
+        for _ in range(2):  # what is loaded comes back over the connection; each model must know its own chunks among it
+            for model in ("m", "n"):
+                assert there.pools[model].again() == [] and there.pools[model].made is not None
+        for model in ("m", "n"):
+            assert [token for token, _ in there.pools[model].submit(f"job-{model}", PROMPT, 5)] == alone(model)
+    finally:
+        there.close()
+
+
+def test_a_device_given_up_that_comes_back_as_the_same_process_is_not_left_holding_rows_nobody_counts():
+    there = Devices({"a": 322}, models=("m",), peers=False)  # just room for the model: 320 is the least it fits in
+    try:
+        assert there.line("m") == ["a"] and there.holds("a") == ["m"]
+        gone = there.several.look(lambda name: None, lambda: [], there.point.id_of, lambda name: False)  # it does not answer: frozen, say
+        assert any("LEFT a" in line for line in gone) and there.several.devices() == []
+        assert there.holds("a") == ["m"]  # the same process: it still holds what it was given
+        back = there.look()
+        # What it held was nobody's any more and counted as room that was not there; the model did not fit again.
+        assert any(line.endswith("CAME a") for line in back) and any("PLACED" in line for line in back), back
+        assert there.line("m") == ["a"] and there.holds("a") == ["m"]
+        assert list(generate_for(there, "m")) == alone("m")
+    finally:
+        there.close()
+
+
+def generate_for(there, model):
+    return [token for token, _ in there.pools[model].submit("again", PROMPT, 5)]
+
+
+def test_a_device_shared_by_two_models_gives_each_only_what_its_own_room_leaves_after_the_other():
+    book = Book()
+    engine = FakeEngine({ChunkRef("a"): 30, ChunkRef("b"): 20})
+    agent = DeviceAgent("card", engine, 1000)
+    first, second = book.share("card", agent, "a"), book.share("card", agent, "b")
+    first.assign([Slot("a0", 1, None, frozenset({ChunkRef("a")}))])
+    book.laid_out("a", {"card": 30}, ["card"])
+    book.laid_out("b", {"card": 50}, ["card"])  # b's layout counts on 50 here, none of it loaded yet
+    engine.room = 100  # what the card holds at all, whatever is lent
+    # a's own room: the card's 100 less what b counts on (50, none of it loaded)
+    assert first.live()["device_room_bytes"] == 100 - 50
+    second.assign([Slot("b0", 1, None, frozenset({ChunkRef("b")}))])
+    # b's own room: less a's 30 that are loaded, and b's 30 more it counts on beyond its 20 in memory are its own
+    assert second.live()["device_room_bytes"] == 100 - 30
+    assert first.live()["device_room_bytes"] == 100 - 20 - 30  # b's 20 in memory and the 30 more it counts on
+    engine.room = None
+    assert first.live()["device_room_bytes"] is None

@@ -1,0 +1,242 @@
+import json
+import threading
+import time
+
+import pytest
+
+from fjotur.host.asks import AskFailed, Asks
+
+
+def chunks(text, *, last=None, every=0.0, gate=None):
+    """A fake entry's stream: one chunk a character, then a last chunk with what the entry adds at the end."""
+    def stream(body, stopped):
+        for ch in text:
+            if gate is not None:
+                gate.wait(5)
+            if every:
+                time.sleep(every)
+            if stopped():
+                return
+            yield {"id": "job-1", "model": body["model"], "choices": [{"index": 0, "delta": {"content": ch}, "finish_reason": None}]}
+        yield {"id": "job-1", "model": body["model"], "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+               **(last or {})}
+    return stream
+
+
+SERVED = {"layers": [{"device": "pc.card", "first": 1, "last": 28}], "helpers": ["pc.cpu"], "by_helper": False, "carries": 0}
+USAGE = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+
+
+def wait_done(asks, caller, job_id):
+    for _ in range(100):
+        if asks.status(caller, job_id, wait=0.5)["state"] in ("done", "failed", "cancelled", "lost"):
+            return
+    raise AssertionError("never ended")
+
+
+def test_an_ask_runs_in_the_host_and_its_answer_has_one_shape(tmp_path):
+    asks = Asks(tmp_path, chunks("Paris", last={"served_by": SERVED, "usage": USAGE}), revision_of=lambda m: "3680d0ca4103")
+    started = asks.start("research-project", {"model": "o/m", "prompt": "Capital of France?", "system": "One word."}, client="claude-code")
+    assert started["state"] == "queued" and started["job_id"].startswith("ask-")
+    wait_done(asks, "research-project", started["job_id"])
+    answer = asks.result("research-project", started["job_id"])
+    assert answer["text"] == "Paris" and answer["finish_reason"] == "stop" and answer["model_revision"] == "3680d0ca4103"
+    assert answer["deterministic"] and answer["served_by"] == SERVED and answer["interrupted"] is None and answer["warnings"] == []
+    metrics = answer["metrics"]
+    assert metrics["queue_ms"] is None and metrics["input_tokens"] == 12 and metrics["output_tokens"] == 5 and metrics["total_ms"] >= 0
+    record = json.loads((tmp_path / "research-project" / f"{started['job_id']}.json").read_text())
+    assert record["request"]["messages"][0] == {"role": "system", "content": "One word."} and record["client"] == "claude-code"
+    assert (tmp_path / "research-project" / f"{started['job_id']}.json").stat().st_mode & 0o777 == 0o600  # it holds the prompt
+
+
+def test_what_was_asked_and_what_was_used_are_said(tmp_path):
+    used = {"temperature_asked": 0.7, "temperature_used": 0, "why": "this engine takes the best-scoring token"}
+    asks = Asks(tmp_path, chunks("Paris", last={"sampling": used, "usage": USAGE}))
+    job = asks.start("owner", {"model": "o/m", "prompt": "Capital of France?", "temperature": 0.7})["job_id"]
+    wait_done(asks, "owner", job)
+    answer = asks.result("owner", job)
+    assert answer["text"] == "Paris" and answer["sampling"] == used and answer["deterministic"] and answer["temperature"] == 0
+    assert answer["interrupted"] is None and len(answer["warnings"]) == 1
+
+
+def test_an_answer_the_entry_cut_short_is_kept_as_written_and_says_why_not_failed(tmp_path):
+    from test_entry_http import KEY, CutShort, serving
+
+    from fjotur.host.asks import entry_stream
+
+    with serving(CutShort()) as (server, _, _):
+        asks = Asks(tmp_path, entry_stream(server.address[1], lambda: KEY.decode()))
+        job = asks.start("owner", {"model": "m", "prompt": "hello", "temperature": 0})["job_id"]
+        wait_done(asks, "owner", job)
+        answer = asks.result("owner", job)
+    assert asks.status("owner", job)["state"] == "done" and answer["finish_reason"] == "interrupted"
+    assert answer["interrupted"]["held"] == {"mini": "the owner paused it"} and answer["metrics"]["output_tokens"] == 3
+    assert len(answer["text"]) > 0 and any("cut short" in w for w in answer["warnings"])
+    assert not any("max_tokens" in w for w in answer["warnings"])
+
+
+def test_an_ask_is_cancelled_where_it_runs_and_keeps_what_it_wrote(tmp_path):
+    gate = threading.Event()
+    asks = Asks(tmp_path, chunks("a long answer", gate=gate, every=0.05))
+    job = asks.start("owner", {"model": "o/m", "prompt": "write"})["job_id"]
+    gate.set()
+    time.sleep(0.2)
+    with pytest.raises(AskFailed) as raised:
+        asks.result("owner", job)
+    assert raised.value.code == "not_finished"
+    assert asks.cancel("owner", job)["state"] == "cancelled"
+    answer = asks.result("owner", job)
+    assert answer["finish_reason"] == "cancelled" and 0 < len(answer["text"]) < len("a long answer")
+
+
+def test_a_caller_sees_only_its_own_asks_and_a_wrong_id_is_not_a_new_one(tmp_path):
+    asks = Asks(tmp_path, chunks("ok"))
+    job = asks.start("research-project", {"model": "o/m", "prompt": "hi"})["job_id"]
+    wait_done(asks, "research-project", job)
+    for caller, job_id in (("someone-else", job), ("research-project", "ask-000000000000"), ("research-project", "../../etc")):
+        with pytest.raises(AskFailed) as raised:
+            asks.status(caller, job_id)
+        assert raised.value.code == "not_found"
+    assert [j["job_id"] for j in asks.list("research-project")] == [job] and asks.list("someone-else") == []
+
+
+def test_what_cannot_be_asked_is_refused_before_anything_runs(tmp_path):
+    ran = []
+    asks = Asks(tmp_path, lambda body, stopped: ran.append(body) or iter(()))
+    for bad in ({"model": "o/m"}, {"model": "o/m", "prompt": "x", "messages": []}, {"model": "o/m", "prompt": "x", "max_tokens": 0},
+                {"model": "o/m", "prompt": "x", "temperature": -1}, {"model": "o/m", "prompt": "x", "logprobs": True},
+                {"model": "o/m", "prompt": "x", "seed": -1}, {"model": "o/m", "prompt": "x", "kind": "training"},
+                {"model": "o/m", "messages": [{"role": "user"}]}):
+        with pytest.raises(AskFailed) as raised:
+            asks.start("owner", bad)
+        assert raised.value.code == "bad_request"
+    assert ran == [] and list(tmp_path.glob("*/*.json")) == []
+
+
+def test_a_host_that_starts_again_marks_what_it_was_running_lost_and_forgets_old_asks(tmp_path):
+    gate = threading.Event()
+    asks = Asks(tmp_path, chunks("abc", gate=gate))
+    job = asks.start("owner", {"model": "o/m", "prompt": "x"})["job_id"]
+    old = tmp_path / "owner" / "ask-aaaaaaaaaaaa.json"
+    old.write_text(json.dumps({"job_id": "ask-aaaaaaaaaaaa", "caller": "owner", "state": "done", "created_at": time.time() - 8 * 86400}))
+    again = Asks(tmp_path, chunks(""))
+    assert again.recover() == [job] and not old.exists()
+    assert again.status("owner", job)["state"] == "lost"
+    gate.set()
+
+
+def test_a_seed_goes_to_the_entry_and_the_one_used_comes_back_and_makes_the_answer_one_that_repeats(tmp_path):
+    sent = []
+
+    def stream(body, stopped):
+        sent.append(body)
+        yield {"seed": body.get("seed", 4242), "choices": [{"delta": {"content": "Rome"}, "finish_reason": None}]}
+        yield {"seed": body.get("seed", 4242), "choices": [{"delta": {}, "finish_reason": "stop"}], "usage": USAGE}
+
+    asks = Asks(tmp_path, stream)
+    job = asks.start("owner", {"model": "o/m", "prompt": "Capital of Italy?", "temperature": 0.7, "seed": 11})["job_id"]
+    wait_done(asks, "owner", job)
+    answer = asks.result("owner", job)
+    assert sent[0]["seed"] == 11 and sent[0]["temperature"] == 0.7
+    assert (answer["temperature"], answer["seed"], answer["sampling"], answer["deterministic"]) == (0.7, 11, None, True)
+    job = asks.start("owner", {"model": "o/m", "prompt": "again", "temperature": 0.7})["job_id"]  # no seed: the entry's comes back
+    wait_done(asks, "owner", job)
+    assert asks.result("owner", job)["seed"] == 4242 and "seed" not in sent[1]
+
+
+def test_the_text_written_so_far_can_be_had_from_any_point(tmp_path):
+    gate = threading.Event()
+    asks = Asks(tmp_path, chunks("abcdef", gate=gate))
+    job = asks.start("owner", {"model": "o/m", "prompt": "x"})["job_id"]
+    gate.set()
+    wait_done(asks, "owner", job)
+    assert asks.status("owner", job, from_char=2)["text"] == "cdef" and "text" not in asks.status("owner", job)
+
+
+def test_a_wait_for_the_model_to_load_is_said_apart_and_not_counted_as_reading_the_prompt(tmp_path):
+    def stream(body, stopped):
+        time.sleep(0.3)  # the model loading before the first token
+        yield {"id": "job-1", "model": body["model"], "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": None}]}
+        yield {"id": "job-1", "model": body["model"], "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+               "served_by": {**SERVED, "load_ms": 250}, "usage": USAGE}
+
+    asks = Asks(tmp_path, stream)
+    job = asks.start("owner", {"model": "o/m", "prompt": "hi"})["job_id"]
+    wait_done(asks, "owner", job)
+    metrics = asks.result("owner", job)["metrics"]
+    assert metrics["load_ms"] == 250 and metrics["first_token_ms"] < 200  # 300 ms in all, 250 of them loading
+
+
+def test_a_batch_ask_says_so_to_the_entry_and_an_interactive_one_says_nothing(tmp_path):
+    sent = []
+
+    def stream(body, stopped):
+        sent.append(body)
+        yield {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}], "usage": USAGE}
+
+    asks = Asks(tmp_path, stream)
+    for ask in ({"model": "o/m", "prompt": "one of many", "kind": "batch"}, {"model": "o/m", "prompt": "now", "kind": "interactive"},
+                {"model": "o/m", "prompt": "now"}):
+        wait_done(asks, "owner", asks.start("owner", ask)["job_id"])
+    assert [body.get("kind") for body in sent] == ["batch", None, None]
+
+
+@pytest.mark.parametrize("written, said", [(5, "where the model's context ends (12 prompt tokens and 5 written), before max_tokens (1024)"),
+                                           (1024, "stopped at max_tokens (1024)")])
+def test_an_answer_cut_where_the_context_ends_is_not_said_to_have_stopped_at_max_tokens(tmp_path, written, said):
+    def stream(body, stopped):
+        yield {"choices": [{"delta": {"content": "x"}, "finish_reason": None}]}
+        yield {"choices": [{"delta": {}, "finish_reason": "length"}],
+               "usage": {"prompt_tokens": 12, "completion_tokens": written, "total_tokens": 12 + written}}
+    asks = Asks(tmp_path, stream)
+    job = asks.start("owner", {"model": "o/m", "prompt": "write"})["job_id"]
+    wait_done(asks, "owner", job)
+    assert [w for w in asks.result("owner", job)["warnings"] if said in w]
+
+
+def test_how_a_token_is_drawn_beyond_a_temperature_goes_on_to_the_entry_which_checks_it(tmp_path):
+    ran = []
+    asks = Asks(tmp_path, lambda body, stopped: ran.append(body) or iter(()))
+    drawn = {"top_k": 20, "top_p": 0.95, "presence_penalty": 1.5, "frequency_penalty": 0}
+    asks.start("owner", {"model": "o/m", "prompt": "x", "temperature": 1.0, **drawn})
+    deadline = time.monotonic() + 5
+    while not ran and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert {key: ran[0][key] for key in drawn} == drawn
+
+
+def _thinks(sent, answer="391", finish="stop", written=40):
+    def stream(body, stopped):
+        sent.append(body)
+        for piece in ("17 times 20 ", "is 340, ", "plus 51"):
+            yield {"choices": [{"delta": {"reasoning_content": piece}, "finish_reason": None}]}
+        if answer:
+            yield {"choices": [{"delta": {"content": answer}, "finish_reason": None}]}
+        yield {"choices": [{"delta": {}, "finish_reason": finish}],
+               "usage": {"prompt_tokens": 12, "completion_tokens": written, "total_tokens": 12 + written}}
+    return stream
+
+
+def test_the_thinking_switch_goes_to_the_entry_and_the_thinking_comes_back_apart_from_the_answer(tmp_path):
+    sent = []
+    asks = Asks(tmp_path, _thinks(sent))
+    jobs = [asks.start("owner", {"model": "o/m", "prompt": "17 x 23?", **given})["job_id"]
+            for given in ({"thinking": True}, {"thinking": False}, {})]
+    for job in jobs:
+        wait_done(asks, "owner", job)
+    assert [body.get("chat_template_kwargs") for body in sent] == [{"enable_thinking": True}, {"enable_thinking": False}, None]
+    answer = asks.result("owner", jobs[0])
+    assert answer["text"] == "391" and answer["thinking"] == "17 times 20 is 340, plus 51"
+    assert asks.status("owner", jobs[0], from_char=0, from_thought=9) == {
+        **asks.status("owner", jobs[0]), "text": "391", "thinking": "20 is 340, plus 51"}
+    with pytest.raises(AskFailed, match="thinking is true or false"):
+        asks.start("owner", {"model": "o/m", "prompt": "x", "thinking": "yes"})
+
+
+def test_an_answer_cut_while_the_model_was_still_thinking_says_so(tmp_path):
+    asks = Asks(tmp_path, _thinks([], answer="", finish="length", written=1024))
+    job = asks.start("owner", {"model": "o/m", "prompt": "a hard one"})["job_id"]
+    wait_done(asks, "owner", job)
+    answer = asks.result("owner", job)
+    assert answer["text"] == "" and answer["thinking"]
+    assert any("still thinking" in w for w in answer["warnings"])

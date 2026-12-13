@@ -1,0 +1,124 @@
+"""Beginnings of what was read, kept on a line so that a later request that begins the same reads only what is new.
+
+A request's prompt is often the last one with more after it (the next turn of a conversation, a coding tool's next
+step). When a job has been read, what each device of its line remembers of it can be kept (``Kept``), and a later
+request on the same line forks from it (``Engine.fork``) instead of reading from the start. This keeps the account of
+what is kept, finds the longest beginning a prompt shares with one of them, and says which to let go when memory is
+wanted. The forking and the reading are the line's; nothing here touches a device.
+
+A kept beginning is its caller's: another caller's request never starts from it, or how quickly an answer began
+would tell what someone else had asked. One that cannot be taken back part of the way (a model with layers that keep
+a matrix, or a table step) is of use only where a prompt shares all of it: a next turn that writes the last answer back
+otherwise than the model wrote it (a chat format that trims what it wrote) shares all of its prompt, not of its
+answer. So such a line also keeps each job as it stood when its prompt was read, but for its last token. At least one
+token of a prompt is always left to read: reading it is what gives the scores the answer begins from.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable, Hashable, Sequence
+
+LEAST = 256  # a shorter beginning is read again: forking it saves less than it costs
+MOST_ON_A_LINE = 8
+
+
+@dataclasses.dataclass
+class Kept:
+    key: str  # what it is kept as on each device of the line
+    caller: str
+    line: Hashable  # the line it is on: its devices and chunks, as the line says them
+    tokens: tuple[int, ...]
+    rewinds: bool  # it can be taken back part of the way
+    bytes: int  # what the line's devices hold for it
+    used: float  # when it was kept or last started from
+    job: str = ""  # the job it was kept of: a job keeps what it read of its prompt, and what it read of its answer
+
+
+@dataclasses.dataclass(frozen=True)
+class Found:
+    kept: Kept
+    upto: int  # how many of its tokens the new job begins with
+
+
+def shared(a: Sequence[int], b: Sequence[int]) -> int:
+    """How many tokens ``a`` and ``b`` begin with alike."""
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+class Starts:
+    def __init__(self, clock: Callable[[], float], least: int = LEAST, most_on_a_line: int = MOST_ON_A_LINE):
+        self._clock, self._least, self._most = clock, least, most_on_a_line
+        self._kept: dict[str, Kept] = {}
+
+    def __len__(self) -> int:
+        return len(self._kept)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._kept
+
+    def drop(self, key: str) -> Kept | None:
+        """No longer kept (its devices are to forget it, or already have)."""
+        return self._kept.pop(key, None)
+
+    def keep(self, key: str, caller: str, line: Hashable, tokens: Sequence[int], rewinds: bool, held: int,
+             job: str | None = None, replaces: str | None = None) -> list[Kept]:
+        """Keep a beginning, of ``job`` (``key`` where not said). Returned, to be let go (their devices are to forget
+        them): the caller's kept beginnings on the line that this one begins with all of, where this one can be taken
+        back part of the way (anything they would start, this starts as well: the turn before in the same
+        conversation), but never one of the same job; those of the job ``replaces`` (the one the job began from: the
+        conversation has moved on from it); then the least lately used while the line keeps more than its most."""
+        tokens, job = tuple(tokens), job or key
+        superseded = [k for k in self._kept.values() if k.caller == caller and k.line == line and k.key != key
+                      and (k.job == replaces or (rewinds and k.job != job and len(k.tokens) <= len(tokens)
+                                                 and tokens[:len(k.tokens)] == k.tokens))]
+        let_go = [self._kept.pop(k.key) for k in superseded]
+        self._kept[key] = Kept(key, caller, line, tokens, rewinds, held, self._clock(), job)
+        on_line = sorted((k for k in self._kept.values() if k.line == line), key=lambda k: k.used)
+        return let_go + [self._kept.pop(k.key) for k in on_line[:max(0, len(on_line) - self._most)]]
+
+    def find(self, caller: str, line: Hashable, tokens: Sequence[int]) -> Found | None:
+        """The kept beginning a prompt of ``tokens`` on ``line`` starts from best: the most tokens it need not read.
+        None where none of the caller's on that line shares at least ``least`` tokens that can be used."""
+        best: Found | None = None
+        for kept in self._kept.values():
+            if kept.caller != caller or kept.line != line:
+                continue
+            upto = min(shared(kept.tokens, tokens), len(tokens) - 1)  # the last token is read again, for its scores
+            if upto < len(kept.tokens) and not kept.rewinds:
+                continue  # only all of it, and all of it is not shared
+            if upto >= self._least and (best is None or upto > best.upto):
+                best = Found(kept, upto)
+        if best is not None:
+            best.kept.used = self._clock()
+        return best
+
+    def give_way(self, line: Hashable, wanted: int) -> list[Kept]:
+        """Those to let go on ``line`` so that ``wanted`` bytes are free for a job, the least lately used first, as
+        few as do it (all of them, where all of them do not)."""
+        let_go, freed = [], 0
+        for kept in sorted((k for k in self._kept.values() if k.line == line), key=lambda k: k.used):
+            if freed >= wanted:
+                break
+            let_go.append(self._kept.pop(kept.key))
+            freed += kept.bytes
+        return let_go
+
+    def least_used(self, line: Hashable) -> Kept | None:
+        """Let go of the one on ``line`` used least lately, for a job its devices had no room for; None if none is."""
+        on_line = [k for k in self._kept.values() if k.line == line]
+        if not on_line:
+            return None
+        return self._kept.pop(min(on_line, key=lambda k: k.used).key)
+
+    def forget_line(self, line: Hashable) -> list[Kept]:
+        """Every beginning on a line that is no more (laid out again, a device gone): of no use anywhere else."""
+        return [self._kept.pop(k) for k in [k for k, kept in self._kept.items() if kept.line == line]]
+
+    def held(self, line: Hashable) -> int:
+        return sum(k.bytes for k in self._kept.values() if k.line == line)

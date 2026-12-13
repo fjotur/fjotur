@@ -1,0 +1,519 @@
+"""The local page: the owner's browser on this machine talks to the host here, and to nothing else.
+
+A small HTTP server on 127.0.0.1 serves the page's files (``fjotur/web``, written apart from the host), a
+JSON interface (``/api/...``) and, on the driver, a relay to the front's OpenAI-compatible entry (``/v1/...``) that
+adds the entry's key, so the page never holds it.
+
+Any web site the owner has open can send requests to 127.0.0.1, so:
+
+- the ``Host`` a request names must be this server's (``127.0.0.1:<port>`` or ``localhost:<port>``): a site that
+  points its own name at 127.0.0.1 (DNS rebinding) is refused;
+- every request that changes something, reads the key, or goes to the entry carries this run's token
+  (``X-Fjotur-Token``), which is only in the page this server sends (its ``<meta name="fjotur-token">``), and
+  an ``Origin``, when the browser says one, that is this server's;
+- no response allows other origins (no CORS headers), so another site cannot read what comes back.
+
+What the interface does is the host's: it is handed in (``Actions``), and this module knows nothing of settings,
+files or processes. An action that cannot be done raises ``PageError`` with a fixed code the page translates.
+"""
+
+from __future__ import annotations
+
+import hmac
+import http.client
+import json
+from urllib.parse import parse_qs
+import mimetypes
+import pathlib
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Callable, Protocol
+
+from .asks import DRAWN
+
+PAGE_PORT = 47315
+TOKEN_HEADER = "X-Fjotur-Token"
+CALLER_HEADER = "X-Fjotur-Caller"  # who an ask is for, as the local program that holds the token says (the page: the owner)
+CLIENT_HEADER = "X-Fjotur-Client"
+MOST_BODY = 1 << 20
+MOST_UPLOAD = 256 << 20  # a batch's files, in base64, in one request
+
+
+class PageError(Exception):
+    def __init__(self, code: str, message: str, status: int = 400, **more) -> None:
+        super().__init__(message)
+        self.code, self.status, self.more = code, status, more  # ``more``: fields the page may use (the driver's name)
+
+
+class Actions(Protocol):
+    """What the page may read and do on this machine (the host implements it)."""
+
+    def status(self) -> dict: ...
+    def pool(self) -> dict: ...  # raises PageError("not_driver", ..., 404) off the driver
+    def catalog(self) -> dict: ...
+    def endpoint(self) -> dict: ...  # {"url", "key"}; PageError("not_driver") off the driver
+    def pause(self) -> None: ...
+    def resume(self) -> None: ...
+    def set_yield(self, given: dict) -> dict: ...
+    def set_lend(self, given: dict) -> dict: ...
+    def set_idle(self, given: dict) -> dict: ...  # {"minutes": n}: how long a model stays loaded after its last request
+    def invite(self, name: str) -> dict: ...
+    def add_model(self, name: str) -> dict: ...
+    def remove_model(self, name: str) -> dict: ...
+    def new_key(self) -> dict: ...
+    def leave(self, purge: bool) -> dict: ...
+    def entry(self) -> tuple[int, str] | None: ...  # where the front's entry is and its key (the driver only), else None
+    def start_ask(self, caller: str, ask: dict, client: str | None) -> dict: ...
+    def ask_status(self, caller: str, job_id: str, wait: float, from_char: int | None = None,
+                   from_thought: int | None = None) -> dict: ...
+    def ask_result(self, caller: str, job_id: str) -> dict: ...
+    def cancel_ask(self, caller: str, job_id: str) -> dict: ...
+    def list_asks(self, caller: str, state: str | None) -> list: ...
+    def device_report(self, caller: str) -> dict: ...
+    def hand_in_batch(self, caller: str, body: dict) -> dict: ...  # the batch's progress; on the driver only
+    def batch_list(self, caller: str) -> list: ...
+    def batch_progress(self, caller: str, batch: str) -> dict: ...
+    def batch_results(self, caller: str, batch: str) -> list: ...
+    def batch_export(self, caller: str, batch: str) -> tuple[str, str, bytes]: ...  # (file name, type, bytes)
+    def batch_retry(self, caller: str, batch: str, body: dict) -> dict: ...
+    def batch_cancel(self, caller: str, batch: str) -> dict: ...
+    def batch_delete(self, caller: str, batch: str) -> dict: ...
+    def plan_get(self, caller: str, plan: str) -> dict: ...
+    def plan_start(self, caller: str, plan: str, body: dict) -> dict: ...
+    def usage(self) -> dict: ...  # the usage statistics: the owner's choice, and what would be sent (docs/web-api.md)
+    def record(self) -> dict: ...  # the pool's record: level, kinds, badges, timeline (docs/web-api.md)
+    def set_usage(self, given: dict) -> dict: ...  # PageError("stale_version", ..., 409) when the page showed another version  # the device catalog's standard test, run now, and its report
+
+
+FALLBACK = (b'<!doctype html><html><head><meta charset="utf-8"><meta name="fjotur-token" content="">'
+            b"<title>Fjotur</title></head><body><p>This version has no page; its interface answers at /api/status.</p>"
+            b"</body></html>")
+
+
+def _token_page(html: bytes, token: str) -> bytes:
+    return re.sub(rb'(<meta\s+name="fjotur-token"\s+content=")[^"]*(")', lambda m: m.group(1) + token.encode() + m.group(2), html, count=1)
+
+
+class OpenWhenFree:
+    """The page's server, opened once its port is free. A host started again a moment after the one before it ended can
+    find the port still held (Windows says WinError 10013 until the old socket is gone), and another program may hold it
+    for a while: tried at once, then again each ``every`` seconds that ``look`` is called, said once and once opened."""
+
+    def __init__(self, open_: Callable[[], "PageServer"], clock: Callable[[], float], *, every: float = 10.0,
+                 say: Callable[[str], None] = print, port: int = PAGE_PORT):
+        self._open, self._clock, self._every, self._say, self._port = open_, clock, every, say, port
+        self._next, self._told = 0.0, False
+        self.server: PageServer | None = None
+
+    def look(self) -> "PageServer | None":
+        if self.server is None and self._clock() >= self._next:
+            try:
+                self.server = self._open()
+            except OSError as e:
+                self._next = self._clock() + self._every
+                if not self._told:
+                    self._say(f"PAGE not opened on port {self._port}: {e}; trying again every {self._every:g} s")
+                    self._told = True
+            else:
+                self._say(f"PAGE {self.server.url}")
+        return self.server
+
+
+class PageServer:
+    def __init__(self, actions: Actions, files: pathlib.Path, token: str, *, port: int = PAGE_PORT, say: Callable[[str], None] = print):
+        self.actions, self.files, self.token, self.say = actions, files.resolve(), token, say
+        handler = _handler(self)
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        self._server.daemon_threads = True
+        self.port = self._server.server_address[1]
+        self.hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        self.origins = {f"http://{host}" for host in self.hosts}
+        self._thread = threading.Thread(target=self._server.serve_forever, name="page", daemon=True)
+        self._thread.start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/"
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _collects_usage(page: PageServer) -> bool:
+    """Whether usage reports go anywhere: without a service that takes them, the usage routes are not there (404), and
+    the page does not ask whether to share."""
+    return getattr(page.actions, "usage_to", None) is not None
+
+
+def _handler(page: PageServer):
+    routes_get = {"/api/status": "status", "/api/pool": "pool", "/api/catalog": "catalog", "/api/usage": "usage", "/api/record": "record"}
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "fjotur-page"
+
+        def log_message(self, *args) -> None:  # the host's log is for what happens, not for every request
+            pass
+
+        def _json(self, status: int, body) -> None:
+            data = json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _error(self, error: PageError) -> None:
+            self._json(error.status, {"error": str(error), "code": error.code, **error.more})
+
+        def _checked(self, writes: bool) -> None:
+            if self.headers.get("Host", "") not in page.hosts:
+                raise PageError("bad_host", "this page answers only as 127.0.0.1 or localhost on its own port", 403)
+            if writes:
+                origin = self.headers.get("Origin")
+                if origin is not None and origin not in page.origins:
+                    raise PageError("bad_origin", "a request from another site is not taken", 403)
+                if self.headers.get(TOKEN_HEADER) != page.token:
+                    raise PageError("bad_token", "this request does not carry the page's token", 403)
+
+        def _body(self, most: int = MOST_BODY) -> dict:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > most:
+                raise PageError("bad_request", "the request is too large", 413)
+            raw = self.rfile.read(length) if length else b""
+            try:
+                body = json.loads(raw) if raw else {}
+            except ValueError:
+                raise PageError("bad_request", "the request's body is not JSON") from None
+            if not isinstance(body, dict):
+                raise PageError("bad_request", "the request's body is a JSON object")
+            return body
+
+        def _caller(self) -> str:
+            return self.headers.get(CALLER_HEADER) or "owner"
+
+        def _batch_api(self) -> bool:
+            """The OpenAI batch API, as the front's entry hands it here: the entry's key, not the page's token, is what
+            lets it in. Whether this request was one."""
+            path, _, query = self.path.partition("?")
+            if not path.startswith(("/v1/files", "/v1/batches")):
+                return False
+            try:
+                if self.headers.get("Host", "") not in page.hosts:
+                    raise PageError("bad_host", "this page answers only as 127.0.0.1 or localhost on its own port", 403)
+                found, api = page.actions.entry(), getattr(page.actions, "openai_batches", None)
+                given = (self.headers.get("Authorization") or "").encode()
+                if found is None or api is None or not hmac.compare_digest(given, b"Bearer " + found[1].encode()):
+                    raise PageError("not_found", "the batch API is the entry's, on the pool's driver", 404)
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > MOST_UPLOAD:
+                    raise PageError("bad_request", "the request is too large", 413)
+                body = self.rfile.read(length) if length else b""
+                status, kind, data = api.handle("api", self.command, path, query, self.headers.get("Content-Type", ""), body)
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except PageError as error:
+                self._error(error)
+            return True
+
+        def do_GET(self) -> None:
+            if self._batch_api():
+                return
+            path, _, query = self.path.partition("?")
+            try:
+                # An export is a download by an ordinary link, which carries no headers: its token is in the link instead.
+                linked = re.fullmatch(r"/api/batches/[A-Za-z0-9_-]+/export", path) and hmac.compare_digest(
+                    (parse_qs(query).get("token") or [""])[0].encode(), page.token.encode())
+                self._checked(writes=not linked and (path == "/api/endpoint" or path.startswith(("/api/asks", "/api/batches", "/api/plans"))))
+                if path == "/api/asks":
+                    state = (parse_qs(query).get("state") or [None])[0]
+                    return self._json(200, {"jobs": page.actions.list_asks(self._caller(), state)})
+                found = re.fullmatch(r"/api/asks/([^/]+)(/result)?", path)
+                if found:
+                    if found.group(2):
+                        return self._json(200, page.actions.ask_result(self._caller(), found.group(1)))
+                    asked = parse_qs(query)
+                    wait = float((asked.get("wait") or ["0"])[0])
+                    from_char = int(asked["from_char"][0]) if asked.get("from_char") else None
+                    from_thought = int(asked["from_thought"][0]) if asked.get("from_thought") else None
+                    return self._json(200, page.actions.ask_status(self._caller(), found.group(1), wait, from_char, from_thought))
+                if path == "/api/batches":
+                    return self._json(200, {"batches": page.actions.batch_list(self._caller())})
+                found_plan = re.fullmatch(r"/api/plans/([A-Za-z0-9_]+)", path)
+                if found_plan:
+                    return self._json(200, page.actions.plan_get(self._caller(), found_plan.group(1)))
+                batch = re.fullmatch(r"/api/batches/([A-Za-z0-9_-]+)(/results|/export)?", path)
+                if batch:
+                    if batch.group(2) == "/results":
+                        return self._json(200, {"pieces": page.actions.batch_results(self._caller(), batch.group(1))})
+                    if batch.group(2) == "/export":
+                        name, kind, data = page.actions.batch_export(self._caller(), batch.group(1))
+                        self.send_response(200)
+                        self.send_header("Content-Type", kind)
+                        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+                    return self._json(200, page.actions.batch_progress(self._caller(), batch.group(1)))
+                if path in routes_get and (path != "/api/usage" or _collects_usage(page)):
+                    return self._json(200, getattr(page.actions, routes_get[path])())
+                if path == "/api/endpoint":
+                    return self._json(200, page.actions.endpoint())
+                if path.startswith("/api/") or path.startswith("/v1/"):
+                    raise PageError("not_found", f"nothing at {path}", 404)
+                self._file(path)
+            except PageError as error:
+                self._error(error)
+            except Exception as error:  # noqa: BLE001 - said, and the server goes on
+                self._json(500, {"error": f"{type(error).__name__}: {error}", "code": "failed"})
+
+        def _write(self, method: str) -> None:
+            if self._batch_api():
+                return
+            path = self.path.split("?", 1)[0]
+            try:
+                self._checked(writes=True)
+                if path.startswith("/v1/") and method == "POST":
+                    return self._relay(path)
+                body = self._body(MOST_UPLOAD if method == "POST" and path == "/api/batches" else MOST_BODY)
+                actions = page.actions
+                if method == "POST" and path == "/api/batches":
+                    return self._json(200, actions.hand_in_batch(self._caller(), body))
+                batch = re.fullmatch(r"/api/batches/([A-Za-z0-9_-]+)(/retry|/cancel)?", path)
+                if batch and method == "POST" and batch.group(2) == "/retry":
+                    return self._json(200, actions.batch_retry(self._caller(), batch.group(1), body))
+                if batch and method == "POST" and batch.group(2) == "/cancel":
+                    return self._json(200, actions.batch_cancel(self._caller(), batch.group(1)))
+                if batch and method == "DELETE" and not batch.group(2):
+                    return self._json(200, actions.batch_delete(self._caller(), batch.group(1)))
+                started = re.fullmatch(r"/api/plans/([A-Za-z0-9_]+)/start", path)
+                if started and method == "POST":
+                    return self._json(200, actions.plan_start(self._caller(), started.group(1), body))
+                found = re.fullmatch(r"/api/models/(.+?)(/download)?", path)
+                if method == "POST" and path == "/api/asks":
+                    return self._json(200, actions.start_ask(self._caller(), body, self.headers.get(CLIENT_HEADER)))
+                asked = re.fullmatch(r"/api/asks/([^/]+)", path)
+                if asked and method == "DELETE":
+                    return self._json(200, actions.cancel_ask(self._caller(), asked.group(1)))
+                if method == "POST" and path == "/api/pause":
+                    actions.pause()
+                    return self._json(200, {"paused": True})
+                if method == "POST" and path == "/api/resume":
+                    actions.resume()
+                    return self._json(200, {"paused": False})
+                if method == "PUT" and path == "/api/yield":
+                    return self._json(200, actions.set_yield(body))
+                if method == "PUT" and path == "/api/usage" and _collects_usage(page):
+                    return self._json(200, actions.set_usage(body))
+                if method == "PUT" and path == "/api/idle":
+                    return self._json(200, actions.set_idle(body))
+                if method == "PUT" and path == "/api/lend":
+                    return self._json(200, actions.set_lend(body))
+                if method == "POST" and path == "/api/invite":
+                    name = body.get("name")
+                    if not isinstance(name, str) or not name:
+                        raise PageError("bad_request", "an invite names the machine it is for")
+                    return self._json(200, actions.invite(name, str(body.get("role", "owner"))))
+                if found and method == "POST" and found.group(2):
+                    return self._json(200, actions.add_model(_unquote(found.group(1))))
+                if found and method == "DELETE" and not found.group(2):
+                    return self._json(200, actions.remove_model(_unquote(found.group(1))))
+                if method == "POST" and path == "/api/endpoint/key":
+                    return self._json(200, actions.new_key())
+                if method == "POST" and path == "/api/catalog/report":
+                    return self._json(200, actions.device_report(self._caller()))
+                renamed = re.fullmatch(r"/api/machines/([A-Za-z0-9_-]{1,64})", path)
+                if renamed and method == "PUT":
+                    return self._json(200, actions.rename(renamed.group(1), body))
+                if method == "POST" and path == "/api/leave":
+                    return self._json(200, actions.leave(bool(body.get("purge", False))))
+                raise PageError("not_found", f"nothing to {method} at {path}", 404)
+            except PageError as error:
+                self._error(error)
+            except Exception as error:  # noqa: BLE001
+                self._json(500, {"error": f"{type(error).__name__}: {error}", "code": "failed"})
+
+        def do_POST(self) -> None:
+            self._write("POST")
+
+        def do_PUT(self) -> None:
+            self._write("PUT")
+
+        def do_DELETE(self) -> None:
+            self._write("DELETE")
+
+        def _file(self, path: str) -> None:
+            name = "index.html" if path in ("", "/") else path.lstrip("/")
+            target = (page.files / name).resolve()
+            if name == "index.html" and not target.is_file():  # a version without the page's files: the interface alone
+                data = _token_page(FALLBACK, page.token)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if page.files not in target.parents or not target.is_file():
+                raise PageError("not_found", f"nothing at {path}", 404)
+            data = target.read_bytes()
+            if target.name == "index.html":
+                data = _token_page(data, page.token)
+            self.send_response(200)
+            self.send_header("Content-Type", (mimetypes.guess_type(target.name)[0] or "application/octet-stream")
+                             + ("; charset=utf-8" if target.suffix in (".html", ".css", ".js", ".json", ".svg") else ""))
+            self.send_header("Content-Length", str(len(data)))
+            # index.html carries this run's token: never kept; a built page's assets/ are named by their content: kept
+            cache = "no-store" if target.name == "index.html" else (
+                "public, max-age=31536000, immutable" if name.startswith("assets/") else "max-age=60")
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _relay_by_asks(self) -> None:
+            """The entry is on the driver: the request becomes an ask there (by way of the meeting point), and what it
+            writes comes back as the entry's own answer would, streamed as it grows when asked to stream."""
+            body = self._body()
+            ask = {k: body[k] for k in ("model", "messages", "temperature", "max_tokens", "seed", *DRAWN) if k in body}
+            thinking = (body.get("chat_template_kwargs") or {}).get("enable_thinking")
+            if thinking is not None:  # the page's switch, as the entry takes it
+                ask["thinking"] = thinking
+            caller = self._caller()
+            started = page.actions.start_ask(caller, ask, self.headers.get(CLIENT_HEADER))
+            job_id = started["job_id"]
+            if not body.get("stream"):
+                while page.actions.ask_status(caller, job_id, 30.0)["state"] not in ("done", "failed", "cancelled", "lost"):
+                    pass
+                answer = page.actions.ask_result(caller, job_id)
+                if answer.get("interrupted"):  # as the entry says it: an error, with what was written
+                    return self._json(503, {**_cut_short(answer, job_id),
+                                            **({"written": {"content": answer["text"]}} if answer.get("text") else {})})
+                return self._json(200, _openai_answer(answer, job_id))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+
+            def event(data: str) -> None:
+                piece = f"data: {data}\n\n".encode()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                self.wfile.flush()
+
+            sent, thought = 0, 0
+            try:
+                while True:
+                    status = page.actions.ask_status(caller, job_id, 10.0, sent, thought)
+                    if status.get("thinking"):  # as the entry streams it: apart from the answer
+                        event(json.dumps({"id": job_id, "object": "chat.completion.chunk", "model": ask.get("model"),
+                                          "choices": [{"index": 0, "delta": {"reasoning_content": status["thinking"]},
+                                                       "finish_reason": None}]}, ensure_ascii=False))
+                        thought += len(status["thinking"])
+                    if status.get("text"):
+                        event(json.dumps({"id": job_id, "object": "chat.completion.chunk", "model": ask.get("model"),
+                                          "choices": [{"index": 0, "delta": {"content": status["text"]}, "finish_reason": None}]}, ensure_ascii=False))
+                        sent += len(status["text"])
+                    if status["state"] in ("done", "failed", "cancelled", "lost"):
+                        break
+                try:
+                    answer = page.actions.ask_result(caller, job_id)
+                    if answer.get("interrupted"):  # as the entry says it: an error event, and no "[DONE]"
+                        event(json.dumps(_cut_short(answer, job_id), ensure_ascii=False))
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.close_connection = True
+                        return
+                    whole = _openai_answer(answer, job_id)
+                    last = {k: v for k, v in whole.items() if k not in ("choices", "object")}
+                    event(json.dumps({**last, "object": "chat.completion.chunk",
+                                      "choices": [{"index": 0, "delta": {}, "finish_reason": whole["choices"][0]["finish_reason"]}]}, ensure_ascii=False))
+                    event("[DONE]")
+                except PageError as error:
+                    event(json.dumps({"error": {"message": str(error), "type": "server_error", "code": error.code}}))
+                self.wfile.write(b"0\r\n\r\n")
+            except OSError:  # the page went away: the ask is cancelled there too
+                try:
+                    page.actions.cancel_ask(caller, job_id)
+                except PageError:
+                    pass
+            self.close_connection = True
+
+        def _relay(self, path: str) -> None:
+            """The request, as it came, to the front's entry with its key; the answer back as it comes (a stream
+            piece by piece)."""
+            found = page.actions.entry()
+            if found is None and getattr(page.actions, "asks", None) is not None:
+                return self._relay_by_asks()
+            if found is None:
+                raise PageError("not_driver", "this machine runs no entry: ask on the pool's driver", 404)
+            port, key = found
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MOST_BODY:
+                raise PageError("bad_request", "the request is too large", 413)
+            body = self.rfile.read(length) if length else b""
+            link = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+            try:
+                link.request("POST", path, body, {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+                answer = link.getresponse()
+                self.send_response(answer.status)
+                kind = answer.getheader("Content-Type", "application/json")
+                self.send_header("Content-Type", kind)
+                streamed = "event-stream" in kind
+                if streamed:
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    while chunk := answer.read1(65536) if hasattr(answer, "read1") else answer.read(65536):
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.close_connection = True
+                else:
+                    data = answer.read()
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+            except OSError as error:
+                raise PageError("failed", f"the entry did not answer: {error}", 502) from error
+            finally:
+                link.close()
+
+    return Handler
+
+
+def _openai_answer(answer: dict, job_id: str) -> dict:
+    """An ask's answer in the shape of the entry's own (OpenAI's chat completion, with this pool's fields)."""
+    out = {"id": job_id, "object": "chat.completion", "model": answer.get("model"),
+           "choices": [{"index": 0, "message": {"role": "assistant", "content": answer.get("text", ""),
+                                                **({"reasoning_content": answer["thinking"]} if answer.get("thinking") else {})},
+                        "finish_reason": answer.get("finish_reason")}],
+           "usage": {"prompt_tokens": (answer.get("metrics") or {}).get("input_tokens"),
+                     "completion_tokens": (answer.get("metrics") or {}).get("output_tokens")}}
+    for key in ("served_by", "sampling", "seed"):
+        if answer.get(key) is not None:
+            out[key] = answer[key]
+    return out
+
+
+def _cut_short(answer: dict, job_id: str) -> dict:
+    """An ask that was cut short, as the entry says one: an error (code "interrupted") with why, and what was used."""
+    metrics = answer.get("metrics") or {}
+    return {"id": job_id, "model": answer.get("model"),
+            "error": {"message": f"request {job_id}: {answer['interrupted'].get('why', 'the answer was cut short')}",
+                      "type": "server_error", "code": "interrupted"},
+            "interrupted": answer["interrupted"],
+            "usage": {"prompt_tokens": metrics.get("input_tokens"), "completion_tokens": metrics.get("output_tokens")},
+            **({"served_by": answer["served_by"]} if answer.get("served_by") else {})}
+
+
+def _unquote(text: str) -> str:
+    from urllib.parse import unquote
+
+    return unquote(text)

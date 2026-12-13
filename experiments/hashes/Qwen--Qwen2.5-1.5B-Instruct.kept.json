@@ -1,0 +1,14 @@
+{
+ "the file holds": "c6811309e945a35f",
+ "24 tokens to read": "d16c4d494a90c93d",
+ "after reading them, the scores": "5cfc4b155fd178eb",
+ "the 48 tokens written": "1e55c9d517eb685d",
+ "the written tokens' scores": "cfca7956996c3d6a",
+ "what the layers remember": "c8df80f20223e4d1",
+ "the 48 tokens drawn at 0.7, seed 5": "d8fa6b294b645bc9",
+ "the drawn tokens' scores": "048f2fe24af06d8b",
+ "1500 tokens of a long text": "b65023d5d8b2b1f4",
+ "read at once, the scores at its last 16 positions": "7008dbdeb406cc54",
+ "read 512 at a time, the same": "7008dbdeb406cc54",
+ "what the layers remember of it": "f07315f7d6bb28cd"
+}

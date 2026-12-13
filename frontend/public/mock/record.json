@@ -1,0 +1,92 @@
+{
+ "since": 1795006800,
+ "level": {
+  "level": 7,
+  "reached": 10,
+  "from": 10,
+  "next": 11
+ },
+ "kinds": {
+  "mac": 2,
+  "nvidia": 1,
+  "cpu": 1
+ },
+ "badges": [
+  {
+   "id": "combined",
+   "at": 1795176000
+  },
+  {
+   "id": "three",
+   "at": 1795867200
+  },
+  {
+   "id": "mac_nvidia",
+   "at": 1795867200
+  },
+  {
+   "id": "big_model",
+   "at": 1796299200
+  }
+ ],
+ "events": [
+  {
+   "at": 1795006800,
+   "code": "installed"
+  },
+  {
+   "at": 1795006800,
+   "code": "machine_joined",
+   "kind": "mac"
+  },
+  {
+   "at": 1795010400,
+   "code": "model_first",
+   "model": "Qwen/Qwen2.5-1.5B-Instruct",
+   "machines": 1
+  },
+  {
+   "at": 1795176000,
+   "code": "machine_joined",
+   "kind": "mac"
+  },
+  {
+   "at": 1795179600,
+   "code": "badge",
+   "badge": "combined",
+   "model": "Qwen/Qwen2.5-14B-Instruct",
+   "machines": 2,
+   "write_per_s": 11.4
+  },
+  {
+   "at": 1795867200,
+   "code": "machine_joined",
+   "kind": "nvidia"
+  },
+  {
+   "at": 1795870800,
+   "code": "badge",
+   "badge": "mac_nvidia",
+   "model": "Qwen/Qwen2.5-14B-Instruct",
+   "machines": 3,
+   "write_per_s": 19.8
+  },
+  {
+   "at": 1795870800,
+   "code": "badge",
+   "badge": "three",
+   "model": "Qwen/Qwen2.5-14B-Instruct",
+   "machines": 3,
+   "write_per_s": 19.8
+  },
+  {
+   "at": 1796310000,
+   "code": "badge",
+   "badge": "big_model",
+   "model": "Qwen/Qwen3.5-122B-A10B",
+   "machines": 3,
+   "write_per_s": 9.1
+  }
+ ],
+ "tokens_written": 84000
+}

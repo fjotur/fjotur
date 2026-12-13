@@ -1,0 +1,88 @@
+"""``fjotur upgrade``: the newest release, checked as the installer checks one, then installed beside this one.
+
+Once a machine has installed Fjotur, its upgrades no longer trust GitHub alone: the newest release's manifest must be
+signed by the owner's key written in this code, newer than what this machine has, and not expired, and every file it
+installs is the one the manifest lists (``install_release``, the same code the installer carries). Only a Fjotur that
+an installer put in place can upgrade itself; one installed another way (from a checkout, by ``uv tool``) is told to
+run the installer.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from typing import Callable
+
+from . import install_release, release_manifest, signed
+
+REPOSITORY = "https://github.com/fjotur/fjotur"
+TIMEOUT_S = 120
+
+
+def fetch(opener: Callable, url: str, into: pathlib.Path) -> None:
+    with opener(url, timeout=TIMEOUT_S) as answer, open(into, "wb") as f:
+        while chunk := answer.read(1 << 20):
+            f.write(chunk)
+
+
+def uv_beside(envs: pathlib.Path, windows: bool) -> str | None:
+    """The uv the installer put beside the environments (the newest, if there are several)."""
+    found = sorted((envs.parent / "uv").glob("*/uv.exe" if windows else "*/uv"),
+                   key=lambda p: tuple(int(x) for x in p.parent.name.split(".") if x.isdigit()))
+    return str(found[-1]) if found else None
+
+
+def bin_of(uv: str) -> pathlib.Path:
+    """Where the installer put the ``fjotur`` command: uv's folder for commands."""
+    return pathlib.Path(subprocess.run([uv, "tool", "dir", "--bin"], capture_output=True, text=True, check=True).stdout.strip())
+
+
+def upgrade(say, *, version: str, settings_folder: pathlib.Path, prefix: pathlib.Path = pathlib.Path(sys.prefix),
+            opener: Callable = urllib.request.urlopen, run: Callable = None, said_by_card=install_release.nvidia_smi,
+            listed=install_release.tools, which=None, bin_dir=bin_of, trusted=None, now=time.time, windows=sys.platform == "win32",
+            repository: str = REPOSITORY) -> int:
+    import shutil
+
+    run = run or (lambda words: subprocess.run(words, check=True))
+    which = which or shutil.which
+    env = prefix.resolve()
+    envs = env.parent
+    uv = uv_beside(envs, windows)
+    if envs.name != "envs" or not (envs / "command").exists() or uv is None:
+        say("this Fjotur was not put here by its installer (it runs from a checkout, or uv installed it), so it cannot "
+            "check an upgrade itself: run the installer from Fjotur's download page, which checks it")
+        return 2
+    keys = [signed.public_key(line) for line in (release_manifest.TRUSTED if trusted is None else trusted)]
+    seen = release_manifest.Seen(settings_folder / "release-seen.json")
+    with tempfile.TemporaryDirectory(prefix="fjotur-upgrade-") as folder:
+        files = pathlib.Path(folder)
+        try:
+            for name in (install_release.MANIFEST, install_release.MANIFEST + ".sig"):
+                fetch(opener, f"{repository}/releases/latest/download/{name}", files / name)
+            release = release_manifest.check((files / install_release.MANIFEST).read_bytes(),
+                                             (files / (install_release.MANIFEST + ".sig")).read_text(encoding="ascii"),
+                                             keys, seen)
+            if release.expired(now()):
+                say(f"not upgraded: the newest release's signature ({release.version}) has expired, so a newer one may "
+                    "be kept from this machine; try again later")
+                return 2
+            if release_manifest.version_key(release.version) <= release_manifest.version_key(version):
+                say(f"Fjotur {version} is the newest release")
+                return 0
+            say(f"Fjotur {release.version} is out (this is {version}), signed by its owner")
+            for name in release.files:
+                if name.endswith(".whl") or name.startswith("pylock."):
+                    fetch(opener, f"{repository}/releases/download/v{release.version}/{name}", files / name)
+            places = install_release.Places(envs, bin_dir(uv), settings_folder, windows=windows)
+            install_release.put_in_place(release, files, places, uv=uv, run=run, said_by_card=said_by_card(),
+                                         listed=listed, which=which, say=say)
+            seen.accept(release)
+        except (OSError, signed.Bad, subprocess.CalledProcessError) as e:
+            say(f"not upgraded: {e}")
+            return 2
+    say(f"upgraded to {release.version}; the one before is kept beside it")
+    return 0

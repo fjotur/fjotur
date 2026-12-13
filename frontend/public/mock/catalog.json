@@ -1,0 +1,28 @@
+{
+ "models": {
+  "Qwen/Qwen2.5-0.5B-Instruct": {
+   "layers": 24,
+   "whole": {
+    "size": 639072040
+   }
+  },
+  "Qwen/Qwen2.5-1.5B-Instruct": {
+   "layers": 28,
+   "whole": {
+    "size": 1790043158
+   }
+  },
+  "Qwen/Qwen2.5-14B-Instruct": {
+   "layers": 48,
+   "whole": {
+    "size": 14802728892
+   }
+  },
+  "Qwen/Qwen4-35B-A3B": {
+   "layers": 40,
+   "whole": {
+    "size": 30397631037
+   }
+  }
+ }
+}

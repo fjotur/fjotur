@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+dist/
+deploy.env
+host.toml
+host.log
+secrets/
+CLAUDE.local.md
+.agent-memory/
+jobs.toml
+jobs/
+node_modules/
+*.tsbuildinfo
+mcp.local.toml
+
+# a private repository nested in the project folder: business, research notes, experiments (tests/test_public_tree.py)
+/internal/

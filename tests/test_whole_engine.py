@@ -1,0 +1,4551 @@
+"""The whole-number model as an engine of the pool (``fjotur.engines.whole.engine``), on the small
+model that ``test_integer_forward.py`` makes: everything here is required to be the same whole numbers, not
+close ones.
+
+Skipped only where torch or numpy is missing.
+"""
+
+import gc
+from dataclasses import replace
+import pathlib
+import pytest
+
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+pytest.importorskip("safetensors")
+
+from test_integer_forward import LAYERS, LONG, SHORT, VOCAB, WIDTH, exported, exported_choosing, exported_in_runs, exported_mixture, exported_other_heads, exported_several_streams, exported_two_kinds, exported_with_a_table, its_text, its_tokens, random_mixture, random_weights, tokens  # noqa: E402, F401  (it puts the spec's folder on the path)
+
+import integer_model  # noqa: E402, I001
+import integer_spec  # noqa: E402
+
+from fjotur.contract import Allowed, Array, ChunkRef, JobState, LayerState, MatrixState, Part, Sampling  # noqa: E402
+from fjotur.engine import CannotTakeBack, EngineError, NoRoom  # noqa: E402
+from fjotur.engines.whole.engine import WholeEngine  # noqa: E402
+from fjotur.engines.whole import card, chance, image  # noqa: E402
+from fjotur.engines.whole.forward import Processor  # noqa: E402
+
+SHORT_RUNS, AS_USED, UNEVEN = "runs of 16", "one run, mixed by 32", "runs of 24"  # the last: runs that are not a whole number of the pieces bytes are read in
+NAMES = [SHORT_RUNS, AS_USED, UNEVEN]
+MIXTURE = "a mixture, one run, mixed by 32"  # a model whose feed-forward step is a mixture of experts
+SHARED = "a mixture named apart with a shared expert, one run, mixed by 32"  # the other family: an expert every position goes through as well
+MIXTURES = (MIXTURE, SHARED)
+RETIRED = "sums of 16-bit values"  # a file as the first form of the model was written: no 'values.run'
+# What computes. The card's core runs wherever PyTorch does, so here it is checked on the processor: step by step,
+# and with its passes kept at fixed sizes as a card's recordings are; on a machine with a card, recorded too.
+def where_memory_lies(**said):
+    """A card's core on the processor whose passes are told where each job's memory lies and read and write it
+    there: by the card's own kernels, their text run on this processor (``kernels_on_a_processor``). What a card
+    with those kernels does with what jobs remember, without a card."""
+    import kernels_on_a_processor
+
+    return said.pop("card", card.Card)("cpu", **{"kept": card.computed_again, **said}, own=kernels_on_a_processor.here(torch))
+
+
+def with_its_own_kernels(**said):
+    """A card's core whose passes read what jobs remember where it lies, by the card's own kernels: on a card where
+    this machine has one; else as ``where_memory_lies`` has it, their text run on this processor."""
+    return card.Card("cuda", **said) if torch.cuda.is_available() else where_memory_lies(**said)
+
+
+CORES = {"processor": lambda: Processor((2, 3), laid=None),  # every model loaded from its numbers
+         "processor, model mapped": lambda: Processor((2, 3)),  # from the file laid out beside them (``files`` writes one for each)
+         "card, step by step": lambda: card.Card("cpu", kept=None),
+         "card, passes kept": lambda: card.Card("cpu", kept=card.computed_again),
+         "card, weights as bytes": lambda: card.Card("cpu", kept=card.computed_again, weights="bytes")}
+if not torch.cuda.is_available():  # (where there is a card, its own kernels run on it below: the same path, many times faster than their text on a processor)
+    CORES["card, memory where it lies"] = where_memory_lies
+    CORES["card, memory where it lies, step by step"] = lambda: where_memory_lies(kept=None)
+if torch.cuda.is_available():
+    CORES["card, recorded"] = lambda: card.Card("cuda")  # with its runs of small steps made one kernel each, on weights kept as bytes
+    CORES["card, recorded, weights both ways"] = lambda: card.Card("cuda", weights="both")
+    CORES["card, recorded, separate steps"] = lambda: card.Card("cuda", fused=False)
+    CORES["card, recorded, no product of bytes"] = lambda: card.Card("cuda", products=None)  # sums of several positions in floating point
+    CORES["card, recorded, no kernel of its own"] = lambda: card.Card("cuda", own=None)  # one position's sums by the kernels of single steps
+
+
+WHOLE = Part.whole()
+FRONT, BACK = Part(0, 1, reads_tokens=True, gives_scores=False), Part(1, None, reads_tokens=False, gives_scores=True)
+
+
+@pytest.fixture(scope="module")
+def files(exported, exported_mixture, tmp_path_factory):  # noqa: F811
+    """Each format saved as a file, under the name of a model."""
+    directory = tmp_path_factory.mktemp("whole")
+    for name in NAMES:
+        np.savez(directory / (name.replace(" ", "_").replace(",", "") + ".npz"), **exported[name])
+    for name in MIXTURES:
+        np.savez(directory / (name.replace(" ", "_").replace(",", "") + ".npz"), **exported_mixture[name])
+    np.savez(directory / (RETIRED.replace(" ", "_") + ".npz"), **{key: value for key, value in exported[SHORT_RUNS].items() if key != "values.run"})
+    core = Processor((1, 1))
+    for name in NAMES:  # and laid out beside it, for a processor's core that maps such files
+        image.lay(core, directory / (name.replace(" ", "_").replace(",", "") + ".npz"))
+    core.close()
+    return directory
+
+
+def locate_in(directory):
+    return lambda weights: directory / (weights.replace(" ", "_").replace(",", "") + ".npz")
+
+
+# (the mixtures of experts on the processor's core and on one of the card's: every core is set beside them as the other device, below)
+@pytest.fixture(params=[(core, name) for core in CORES for name in NAMES] + [(core, name) for core in ("processor", "card, passes kept") for name in MIXTURES],
+                ids=lambda param: " / ".join(param))
+def held(request, files, exported, exported_mixture):  # noqa: F811
+    core, name = request.param
+    engine = WholeEngine(locate_in(files), CORES[core](), room=128)
+    yield engine, name, integer_spec.Reference(exported_mixture[name] if name in MIXTURES else exported[name])
+    engine.close()
+
+
+def scores(out):
+    return np.frombuffer(out.scores.data, dtype=np.float32).reshape(out.scores.shape)
+
+
+def wanted(reference, tokens, at):
+    with torch.no_grad():
+        return reference.forward(tokens, at=at).numpy().astype(np.float32) / 4096.0
+
+
+def test_a_whole_model_reads_and_writes_what_the_reference_does(held):
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    out = engine.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+    want = wanted(reference, SHORT, list(range(len(SHORT))))
+    assert np.array_equal(scores(out), want) and list(out.tokens) == [int(row.argmax()) for row in want] and out.read == len(SHORT)
+    text, feed = list(SHORT), [out.tokens[-1]]
+    for _ in range(6):  # one at a time after it
+        text += feed
+        out = engine.run(ref, "a", tokens=feed, with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, text, [len(text) - 1])) and out.read == len(text)
+        feed = [out.tokens[0]]
+    assert engine.tokens_read(ref, "a") == len(text) and engine.tokens_read(ref, "nobody") == 0
+
+
+def test_cutting_between_layers_changes_nothing_at_all(held):
+    engine, name, reference = held
+    whole, front, back = ChunkRef(name, WHOLE), ChunkRef(name, FRONT), ChunkRef(name, BACK)
+    for ref in (whole, front, back):
+        engine.load(ref)
+    feed = list(LONG[:30])
+    for _ in range(5):
+        one = engine.run(whole, "whole", tokens=feed, with_scores=True)
+        hidden = engine.run(front, "cut", tokens=feed).hidden
+        two = engine.run(back, "cut", hidden=hidden, with_scores=True)
+        assert hidden.dtype == "int32" and hidden.shape == (1, len(feed), WIDTH)
+        assert np.array_equal(scores(one), scores(two)) and one.tokens == two.tokens and one.read == two.read
+        feed = list(one.tokens)
+
+
+def test_the_ends_of_a_model_can_be_parts_of_their_own(held):
+    """The table alone, the layers alone, the scores alone: as a device is asked for them when it is measured."""
+    engine, name, reference = held
+    table, layers, last = (ChunkRef(name, part) for part in (Part(0, 0, reads_tokens=True, gives_scores=False),
+                                                             Part(0, None, reads_tokens=False, gives_scores=False),
+                                                             Part(LAYERS, None, reads_tokens=False, gives_scores=True)))
+    for ref in (table, layers, last):
+        engine.load(ref)
+    text, feed = [], list(LONG[:70])
+    for _ in range(3):
+        text += feed
+        hidden = engine.run(layers, "cut", hidden=engine.run(table, "cut", tokens=feed).hidden).hidden
+        out = engine.run(last, "cut", hidden=hidden, last=min(len(feed), 2), with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, text, list(range(len(text) - min(len(feed), 2), len(text)))))
+        feed = [out.tokens[-1]]
+    assert engine.job_bytes(table, "cut") < engine.job_bytes(layers, "cut") > engine.job_bytes(last, "cut")
+
+
+def test_jobs_do_not_touch_each_other_and_taking_tokens_back_leaves_no_trace(held):
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    alone = engine.run(ref, "alone", tokens=LONG[:20], with_scores=True)
+    engine.run(ref, "b", tokens=LONG[40:55])
+    one = engine.run(ref, "a", tokens=LONG[:12])
+    engine.run(ref, "b", tokens=LONG[55:60])
+    engine.run(ref, "a", tokens=LONG[60:70])  # read on, the wrong way
+    engine.rewind(ref, "a", 4)
+    back = engine.run(ref, "a", tokens=LONG[12:20], rewind=6, with_scores=True)  # the rest of the ten taken back with the pass
+    assert np.array_equal(scores(back), scores(alone)) and back.read == alone.read == 20 and one.read == 12
+    with pytest.raises(EngineError):
+        engine.rewind(ref, "a", 21)
+    assert engine.tokens_read(ref, "a") == 20
+
+
+@pytest.mark.parametrize("other", list(CORES))
+def test_a_job_handed_over_goes_on_exactly_where_it_stood(held, files, other):
+    engine, name, reference = held
+    there = WholeEngine(locate_in(files), CORES[other](), room=128)  # as another device would be, whatever computes there
+    try:
+        ref = ChunkRef(name)
+        engine.load(ref)
+        there.load(ref)
+        first = engine.run(ref, "here", tokens=SHORT).tokens
+        state = engine.export_state(ref, "here")
+        kv = int(exported_kv(engine, ref))
+        assert state.tokens_read == len(SHORT) and state.nbytes == len(SHORT) * LAYERS * 2 * kv * 2
+        there.import_state(ref, "moved", state)
+        feed = list(first)
+        for _ in range(5):
+            mine, theirs = engine.run(ref, "here", tokens=feed, with_scores=True), there.run(ref, "moved", tokens=feed, with_scores=True)
+            assert np.array_equal(scores(mine), scores(theirs)) and mine.read == theirs.read
+            feed = list(mine.tokens)
+        stranger = ChunkRef(SHORT_RUNS if name != SHORT_RUNS else AS_USED)
+        there.load(stranger)
+        with pytest.raises(EngineError):
+            there.import_state(stranger, "stranger", state)  # another model's
+        short = type(state)(state.tokens_read, {0: state.layers[0]}, state.weights, state.quantization, state.compute_dtype, state.version)
+        with pytest.raises(EngineError):
+            there.import_state(ref, "half", short)
+        with pytest.raises(EngineError):
+            engine.export_state(ref, "nobody")
+    finally:
+        there.close()
+
+
+@pytest.mark.parametrize("other", list(CORES))
+def test_a_model_cut_between_two_devices_gives_what_one_gives(held, files, other):
+    engine, name, reference = held
+    there = WholeEngine(locate_in(files), CORES[other](), room=128)
+    try:
+        whole, front, back = ChunkRef(name, WHOLE), ChunkRef(name, FRONT), ChunkRef(name, BACK)
+        engine.load(whole)
+        engine.load(front)
+        there.load(back)
+        assert engine.numerics(front) == there.numerics(back)
+        feed = list(LONG[:70])  # more than a kept pass is filled out to, and not a whole number of them
+        for _ in range(4):
+            one = engine.run(whole, "whole", tokens=feed, last=min(len(feed), 3), with_scores=True)
+            two = there.run(back, "cut", hidden=engine.run(front, "cut", tokens=feed).hidden, last=min(len(feed), 3), with_scores=True)
+            assert np.array_equal(scores(one), scores(two)) and one.tokens == two.tokens and one.read == two.read
+            feed = [one.tokens[-1]]
+    finally:
+        there.close()
+
+
+class Unwilling:
+    """A core whose model cannot hold one of its pieces (no room on the card, or it will not serve it), while told so."""
+
+    def __init__(self, core, piece):
+        self.core, self.piece, self.fails = core, piece, True
+
+    def open(self, arrays, beside=None):
+        model, hold = self.core.open(arrays, beside=beside), None
+        hold = model.hold
+
+        def unwilling(piece):
+            if self.fails and piece == self.piece:
+                raise RuntimeError("no")
+            hold(piece)
+
+        model.hold = unwilling
+        return model
+
+    def close(self):
+        self.core.close()
+
+
+@pytest.mark.parametrize("core", list(CORES))
+def test_loading_says_how_far_it_has_come(files, core):
+    """Whoever loads a chunk can be told, piece by piece, how many of its bytes are in memory out of how many: it
+    rises to the whole, and a chunk whose pieces another already holds says so at once."""
+    name = AS_USED
+    engine = WholeEngine(locate_in(files), CORES[core](), room=128)
+    try:
+        whole, front = ChunkRef(name, WHOLE), ChunkRef(name, FRONT)
+        said = []
+        engine.load(front, progress=lambda held, in_all: said.append((held, in_all)))
+        assert said and said[-1][0] == said[-1][1] > 0 and len({in_all for _, in_all in said}) == 1
+        assert [held for held, _ in said] == sorted(held for held, _ in said) and said[0][0] > 0
+        again = []
+        added = engine.load(whole, progress=lambda held, in_all: again.append((held, in_all)))
+        assert again[-1][0] == again[-1][1] and again[-1][1] > said[-1][1] and len(again) > len(said)
+        assert added == again[-1][1] - said[-1][1]  # what the second chunk added is what the first did not hold
+        engine.unload(whole)
+        assert engine.load(whole) == added  # and no one has to listen
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("piece", [0, 1, "scores"])
+def test_a_chunk_that_cannot_be_loaded_leaves_nothing_behind(files, exported, piece):  # noqa: F811
+    name = AS_USED
+    core = Unwilling(card.Card("cpu"), piece)
+    engine = WholeEngine(locate_in(files), core, room=128)
+    try:
+        whole, front = ChunkRef(name, WHOLE), ChunkRef(name, FRONT)
+        with pytest.raises(EngineError, match="could not be loaded"):
+            engine.load(whole)
+        assert engine.used_bytes() == 0 and not engine._models
+        with pytest.raises(EngineError):
+            engine.run(whole, "a", tokens=SHORT)  # it is not loaded
+        if piece != 0:
+            alone = engine.load(front)  # a chunk that does not need the piece is served, and stays when the other fails again
+            with pytest.raises(EngineError, match="could not be loaded"):
+                engine.load(whole)
+            assert engine.used_bytes() == alone and engine.run(front, "a", tokens=SHORT).read == len(SHORT)
+            assert set(next(iter(engine._models.values())).whole.kept) == {"table", 0}  # what the other had begun to hold was let go
+            engine.unload(front)
+        core.fails = False
+        engine.load(whole)
+        reference = integer_spec.Reference(exported[name])
+        assert list(engine.run(whole, "a", tokens=SHORT).tokens) == [int(wanted(reference, SHORT, [len(SHORT) - 1])[0].argmax())]
+    finally:
+        engine.close()
+
+
+def test_a_weight_no_export_writes_is_refused_by_the_processor(exported, tmp_path):  # noqa: F811
+    """Weights are within 127 either way, and some of the processor's instructions count on it: a file with a -128
+    is not computed from at all, rather than differently on different processors."""
+    arrays = dict(exported[AS_USED])
+    arrays["1.gate.w"] = arrays["1.gate.w"].copy()
+    arrays["1.gate.w"][3, 5] = -128
+    np.savez(tmp_path / "odd.npz", **arrays)
+    engine = WholeEngine(lambda weights: tmp_path / "odd.npz", Processor((1, 2)), room=128)
+    try:
+        with pytest.raises(EngineError, match="-128"):
+            engine.load(ChunkRef("odd"))
+        assert engine.used_bytes() == 0
+        engine.load(ChunkRef("odd", FRONT))  # the layer before it is as any other
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("core", list(CORES))
+def test_the_scores_are_taken_against_a_table_of_their_own(core, tmp_path):
+    """A model with its own table for the scores and values that are not mixed: the scores' weights are not the token
+    table's, and are counted as memory of their own."""
+    random_weights(tmp_path, own_scores=True)
+    torch.manual_seed(0)
+    arrays = integer_spec.whole_numbers(integer_model.Model(tmp_path), [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+    np.savez(tmp_path / "own.npz", **arrays)
+    reference = integer_spec.Reference(arrays)
+    engine = WholeEngine(lambda weights: tmp_path / "own.npz", CORES[core](), room=128)
+    try:
+        ref = ChunkRef("own")
+        worked_out = engine.bytes_together([ref])
+        assert engine.load(ref) == worked_out == engine.used_bytes()
+        out = engine.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, SHORT, list(range(len(SHORT)))))
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("kept", [None, card.computed_again], ids=["step by step", "passes kept"])
+@pytest.mark.parametrize("name", NAMES)
+def test_jobs_sharing_a_pass_get_what_each_gets_alone(exported, kept, name, monkeypatch):  # noqa: F811
+    """One position of each of several jobs in one pass: every job's token and every one of its scores are what
+    its own pass gives, whatever it shares the pass with, however many do, and after jobs come and go."""
+    monkeypatch.setattr(card, "LOOKS_OVER", (32, 64))
+    arrays = exported[name]
+
+    def opened(together=1 << 30):
+        model = card.Card("cpu", kept=kept, together=together).open(arrays)
+        for piece in ["table", "scores", *range(model.layers)]:
+            model.hold(piece)
+        return model
+
+    prompts = [LONG[start:start + length] for start, length in ((0, 3), (5, 30), (40, 12), (9, 1), (60, 25), (20, 7))]
+    alone = opened()
+    apart = [alone.job(128) for _ in prompts]
+    shared_by = opened()
+    sharing = [shared_by.job(128) for _ in prompts]
+    grown = shared_by.job(128)
+    grown.hold(128)
+    few = opened(together=3 * grown.nbytes)  # room for three jobs side by side: the others take turns
+    crowded = [few.job(128) for _ in prompts]
+    for job in crowded:
+        job.hold(128)  # of their full size from the start: places are of one size of memory
+    feeds = []
+    for model, jobs in ((alone, apart), (shared_by, sharing), (few, crowded)):
+        feeds.append([model.part(job, tokens=list(prompt))[0] for job, prompt in zip(jobs, prompts)])
+    assert feeds[0] == feeds[1] == feeds[2]
+    feed = feeds[0]
+    for round_ in range(40):  # every job written on past where a pass has to look over more places
+        want = [alone.part(job, tokens=[token], scores=True) for job, token in zip(apart, feed)]
+        who = [at for at in range(len(prompts)) if (round_ + at) % 5]  # who shares this pass changes from one to the next
+        chosen, rows = shared_by.together([sharing[at] for at in who], [feed[at] for at in who], scores=True)
+        for at in set(range(len(prompts))) - set(who):  # the rest each alone, on the same model
+            assert shared_by.part(sharing[at], tokens=[feed[at]], scores=True)[1].tolist() == want[at][1].tolist()
+        assert chosen == [want[at][0][0] for at in who] and all(np.array_equal(row, want[at][1][0]) for row, at in zip(rows, who))
+        for group in (range(0, 3), range(3, 6)):  # three at a time where only three fit: each group puts the other out
+            assert few.together([crowded[at] for at in group], [feed[at] for at in group]) == [want[at][0][0] for at in group]
+        feed = [given[0][0] for given in want]
+    for at in (1, 4):  # and what a job remembers after sharing is what it remembers alone
+        for layer in (0, alone.layers - 1):
+            for one, other, third in zip(apart[at].layer(layer), sharing[at].layer(layer), crowded[at].layer(layer)):
+                assert np.array_equal(one, other) and np.array_equal(one, third)
+    with pytest.raises(ValueError):
+        shared_by.together([sharing[0]], [1])
+    with pytest.raises(ValueError):
+        shared_by.together([sharing[0], sharing[0]], [1, 2])
+    with pytest.raises(MemoryError):
+        few.together(crowded[:4], [1, 2, 3, 4])  # four do not fit side by side
+    assert [job.read for job in crowded] == [job.read for job in apart]  # and nothing was read by what was refused
+
+
+def laid_out_on(core, arrays, way_name):
+    """A model on this processor's core, its products going the way named whenever that way takes them (the
+    core's own sums if none)."""
+    from fjotur.engines.whole import forward
+
+    ways = {way.name: (way, handle) for way, handle in forward.ways_here(core.lib, forward.run_of(arrays))}
+    way, handle = ways[way_name] if way_name else (None, None)
+    whole = forward.Whole(arrays, core.lib, core.threads, room=1, way=way, handle=handle, from_=1 if way else None, pool=core.pool)
+    whole.model.least = 0  # these models are small: every step is handed out to the threads there are, or they are never used
+    return whole
+
+
+@pytest.mark.parametrize("threads", [(1, 1), (2, 3)], ids=["one thread", "several threads"])
+@pytest.mark.parametrize("name", NAMES)
+def test_jobs_sharing_a_processors_pass_get_what_each_gets_alone(exported, name, threads):  # noqa: F811
+    """The same of the processor's core, every way it has of summing here: a job's token, every one of its
+    scores and what it remembers are what its own pass gives, whoever shares the pass, however many do (every
+    count from two to the most a pass takes), however far each has read, and with memories of different sizes.
+    A pass that cannot be for one of them is for none."""
+    arrays = exported[name]
+    core = Processor(threads)
+    try:
+        from fjotur.engines.whole import forward
+
+        ways = [None] + [found.name for found, _ in forward.ways_here(core.lib, forward.run_of(arrays))]
+        assert forward.TOGETHER == 16
+        prompts = [LONG[(7 * at) % 40:(7 * at) % 40 + length] for at, length in enumerate((3, 30, 12, 1, 25, 7, 50, 2, 18, 41, 5, 9, 33, 1, 14, 22, 6))]
+        for way in dict.fromkeys(ways):
+            def opened():
+                model = laid_out_on(core, arrays, way)
+                return model, [model.job(96 + 8 * at) for at in range(len(prompts))]
+
+            (alone, apart), (shared_by, sharing) = opened(), opened()
+            feed = [alone.part(job, tokens=list(prompt))[0] for job, prompt in zip(apart, prompts)]
+            assert feed == [shared_by.part(job, tokens=list(prompt))[0] for job, prompt in zip(sharing, prompts)]
+            for round_ in range(30):
+                want = [alone.part(job, tokens=[token], scores=True) for job, token in zip(apart, feed)]
+                count = 2 + round_ % 15  # 2 jobs, 3, ... 16, and round again
+                who = sorted((5 * round_ + 3 * at) % len(prompts) for at in range(count))  # who shares this pass changes from one to the next
+                assert len(set(who)) == count
+                chosen, rows = shared_by.together([sharing[at] for at in who], [feed[at] for at in who], scores=True)
+                assert chosen == [want[at][0][0] for at in who], (way, round_)
+                assert all(np.array_equal(row, want[at][1][0]) for row, at in zip(rows, who)), (way, round_)
+                for at in set(range(len(prompts))) - set(who):  # the rest each alone, on the same model
+                    assert shared_by.part(sharing[at], tokens=[feed[at]], scores=True)[1].tolist() == want[at][1].tolist()
+                feed = [given[0][0] for given in want]
+            for one, other in zip(apart, sharing):  # what each remembers after sharing is what it remembers alone
+                assert one.read == other.read
+                for layer in range(alone.layers):
+                    assert all(np.array_equal(mine, theirs) for mine, theirs in zip(one.layer(layer), other.layer(layer)))
+            # what cannot be: nothing is read by anyone, and nothing a job remembers is touched
+            full = shared_by.job(4)
+            shared_by.part(full, tokens=list(LONG[:4]))
+            before = [(job.read, job.keys.copy(), job.values.copy()) for job in sharing]
+            for jobs, given in (([sharing[0]], [1]), ([sharing[0], sharing[0]], [1, 2]), ([sharing[0], sharing[1], full], [1, 2, 3]), (sharing, [1] * 17),
+                                ([sharing[0], sharing[1]], [1, VOCAB]), ([sharing[0], sharing[1]], [-1, 2]), ([sharing[0], sharing[1]], [1]),
+                                ([sharing[0], shared_by.job(64, 0, 1, gives_scores=False)], [1, 2])):
+                with pytest.raises(ValueError):
+                    shared_by.together(jobs, given)
+            for job, (read, keys, values) in zip(sharing, before):
+                assert job.read == read and np.array_equal(job.keys, keys) and np.array_equal(job.values, values)
+            assert full.read == 4
+            # the C side's own entry (what a device without Python calls) refuses a job that is there twice
+            import ctypes
+
+            twice, given, best = (ctypes.c_void_p * 2)(*[ctypes.addressof(sharing[0].state)] * 2), np.array([1, 2], dtype=np.int64), np.zeros(2, dtype=np.int64)
+            assert core.lib.step_together(ctypes.byref(shared_by.model), twice, given.ctypes.data, 2, None, best.ctypes.data) == -1
+            assert sharing[0].read == before[0][0]
+    finally:
+        core.close()
+
+
+def test_jobs_writing_at_once_share_passes_and_write_what_each_writes_alone(held):
+    """Jobs asked to write at the same time, sharing: each writes exactly what it writes alone, one stops at its
+    stop token while the others go on, and a job that is forgotten meanwhile fails by itself."""
+    import threading
+
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    prompts = [LONG[start:start + length] for start, length in ((0, 3), (5, 30), (40, 12), (9, 1), (60, 25))]
+    alone = [list(engine.generate(ref, f"alone {at}", prompt, 14)) for at, prompt in enumerate(prompts)]
+    stops = {2: {alone[2][5]}}  # the third job stops early
+    written, failed, together = {}, {}, threading.Barrier(len(prompts) + 1)
+    # That they are answered together is not left to how soon each thread gets to run (on a busy machine one job
+    # writes all it has before the next has asked once): the first pass waits for all of them, as every pass after
+    # it waits for the jobs of the one before, and for as long as a thread that is held up takes to ask.
+    writing = [f"shared {at}" for at in range(len(prompts))] + ["one more"]
+    for job in writing:
+        engine._gathering.open(ref, job)
+    engine._gathering._expected[ref], engine._gathering._wait = set(writing), 30
+
+    def write(at, job, prompt):
+        try:
+            taken = []
+            for token in engine.generate(ref, job, prompt, 14, stop=stops.get(at, ()), shared=True):
+                taken.append(token)
+                if len(taken) == 1:
+                    together.wait(10)  # every prompt has been read: from here they ask side by side
+            written[at] = taken
+        except EngineError as error:
+            failed[at] = error
+
+    threads = [threading.Thread(target=write, args=(at, f"shared {at}", prompt)) for at, prompt in enumerate(prompts)]
+    threads.append(threading.Thread(target=write, args=(5, "one more", LONG[70:80])))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    for at, want in enumerate(alone):
+        assert written[at] == (want[:want.index(alone[2][5]) + 1] if at == 2 else want), at
+    assert sum(count for size, count in engine.pass_sizes.items() if size >= 3) >= 5  # they asked together
+    one_pass = sum(count for size, count in engine.together_sizes.items() if size >= 3)
+    assert one_pass >= 5 and engine.apart == 0  # and were computed together, in one pass
+    engine.pass_sizes.clear()
+    stuck = engine.generate(ref, "gone", LONG[:6], 5, shared=True)
+    next(stuck)
+    engine.drop(ref, "gone")
+    with pytest.raises(EngineError, match="nothing remembered"):
+        next(stuck)
+    full = engine.generate(ref, "full", LONG[:127], 5, shared=True)
+    assert len([next(full), next(full)]) == 2  # the 128th place is the last there is room for
+    with pytest.raises(EngineError, match="no room"):
+        next(full)
+
+
+def test_where_the_card_makers_product_of_bytes_cannot_be_called_the_card_goes_without():
+    """It needs the card maker's library: where there is none, nothing is offered (and nothing fails)."""
+    from fjotur.engines.whole import card_bytes
+
+    if torch.cuda.is_available():
+        pytest.skip("this machine has a card")
+    assert card_bytes.ByteProducts.here(torch) is None
+    with pytest.warns(UserWarning, match="product of bytes cannot be called"):  # and it is said, where it was looked for
+        core = card.Card("cpu", kept=card.computed_again, fused=True)
+        assert core.products is ...
+        with pytest.raises(Exception):  # (the kernels themselves are a card's: nothing is opened here)
+            core.open({})
+    assert core.products is None
+
+
+class TakesSome:
+    """A product of bytes that takes only every other product asked of it (the card maker's own gives those), or none."""
+
+    def __init__(self, real) -> None:
+        self.real, self.given, self.left = real, 0, 0
+
+    def of(self, weights, values):
+        if self.real is not None and (self.given + self.left) % 2 == 0:
+            self.given += 1
+            return self.real.of(weights, values)
+        self.left += 1
+        return None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the card's own kernels are made on a card")
+@pytest.mark.parametrize("takes", ["nothing", "every other one"])
+def test_a_product_of_bytes_the_library_does_not_take_is_summed_the_other_way(files, exported, takes):  # noqa: F811
+    """What the card maker's product does not take goes in floating point, product by product, and comes out the same."""
+    from fjotur.engines.whole import card_bytes
+
+    name = UNEVEN
+    reference = integer_spec.Reference(exported[name])
+    real = card_bytes.ByteProducts.here(torch)
+    assert real is not None
+    products = TakesSome(None if takes == "nothing" else real)
+    engine = WholeEngine(locate_in(files), card.Card("cuda", products=products), room=128)
+    try:
+        whole = ChunkRef(name, WHOLE)
+        engine.load(whole)
+        read = 0
+        for more in (1, 3, 5, 6, 17, 64, 2, 9):  # one position goes by a kernel; more are asked of the product
+            out = engine.run(whole, "a", tokens=LONG[read:read + more], with_scores=True)
+            read += more
+            assert np.array_equal(scores(out), wanted(reference, LONG[:read], [read - 1]))
+        assert products.left > 0 and (takes == "nothing" or products.given > 0)
+    finally:
+        engine.close()
+
+
+def alike(one, other) -> bool:
+    """Whether two pieces a card holds are the same tensors by name: type, shape and every number."""
+    if isinstance(one, dict):
+        return isinstance(other, dict) and one.keys() == other.keys() and all(alike(one[key], other[key]) for key in one)
+    if isinstance(one, torch.Tensor):
+        return isinstance(other, torch.Tensor) and one.dtype == other.dtype and one.is_contiguous() and other.is_contiguous() and torch.equal(one, other)
+    return one == other
+
+
+class CardWithJustTheRoom(card.Card):
+    """A card that says it has free exactly what it is told: for a piece that fits and no more."""
+
+    says = None
+
+    def free(self, settled: bool = False):
+        return self.says
+
+
+@pytest.mark.parametrize("weights", card.WEIGHTS)
+@pytest.mark.parametrize("name", NAMES)
+def test_a_cards_weights_are_the_same_however_they_come_to_it(files, exported, name, weights):  # noqa: F811
+    """A model's weights go to a card as they lie in its file, mapped, and are laid out there; where the file's
+    arrays cannot be had so (numbers handed over by name; a core told to read through the file) they are read
+    first; and where the card has room for a piece but not for a product's weights twice, each run is sent by
+    itself. Whichever way, a piece is the same tensors, and they are the weights run by run, each row filled
+    out with nothing: as bytes runs x rows x columns, as floating point runs x columns x rows."""
+    path = locate_in(files)(name)
+    pieces = ["table", "scores", *range(LAYERS)]
+    cores = {"mapped": card.Card("cpu", kept=None, weights=weights), "read through": card.Card("cpu", kept=None, weights=weights, stored=None),
+             "handed over": card.Card("cpu", kept=None, weights=weights), "a run at a time": CardWithJustTheRoom("cpu", kept=None, weights=weights)}
+    held, sent = {}, {}
+    with np.load(path) as opened:
+        for way, core in cores.items():
+            model = core.open(exported[name], beside=None) if way == "handed over" else core.open(opened, beside=path)
+            assert (model.stored is not None) == (way in ("mapped", "a run at a time")), way
+            there, sent[way] = model._there, 0
+
+            def counted(numbers, there=there, way=way):
+                sent[way] += 1
+                return there(numbers)
+
+            model._there = counted
+            for piece in pieces:
+                if way == "a run at a time":
+                    core.says = model.room_for(piece) + card.LEFT_FREE
+                model.hold(piece)
+                assert model.held(piece) == model.room_for(piece), (way, piece)
+            held[way] = model.kept
+            if model.stored is not None:
+                assert model.stored.get("0.q.w") is not None and np.array_equal(opened["embed.f"], exported[name]["embed.f"])  # (and the file is still read through as it was)
+    for way in cores:
+        assert alike(held["mapped"], held[way]), way
+    w, made = exported[name]["0.gate.w"], held["mapped"][0]["gate"]
+    rows, columns = w.shape
+    run = made["run"]
+    runs = -(-columns // run)
+    if runs > 1:
+        assert sent["a run at a time"] > sent["mapped"]  # (with one run there is one thing to send either way)
+    filled = np.zeros((rows, runs * (run + -run % card.PIECE)), dtype=np.int8).reshape(rows, runs, -1)
+    for r in range(runs):
+        part = w[:, r * run:(r + 1) * run]
+        filled[:, r, :part.shape[1]] = part
+    if weights != "floats":
+        assert np.array_equal(made["bytes"].numpy(), filled.transpose(1, 0, 2))
+    if weights != "bytes":
+        assert np.array_equal(made["w"].numpy(), filled[:, :, :run].transpose(1, 2, 0).astype(np.float32))
+
+
+def test_the_lines_a_device_is_held_to_are_said_from_a_models_file_and_kept(files, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """``experiments/device_hashes.py`` run as it is run: what the file holds and every other line, kept the first
+    time; the model cut in two the second time, every line it shares the same."""
+    import json
+    import sys
+
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "experiments"))
+    import device_hashes
+
+    texts, kept = tmp_path / "texts.json", tmp_path / "kept.json"
+    texts.write_text(json.dumps({"short": [int(token) for token in LONG[:9]], "long": [int(token) for token in LONG[:40]]}), encoding="utf-8")
+    said = ["device_hashes.py", str(locate_in(files)(AS_USED)), "--texts", str(texts), "--long", "long", "--write", "4", "--pieces", "16", "--threads", "1,2", "--kept", str(kept)]
+    monkeypatch.setattr(sys, "argv", said)
+    device_hashes.main()
+    first = json.loads(kept.read_text(encoding="utf-8"))
+    assert len(first["the file holds"]) == 16 and "what the layers remember of it" in first
+    monkeypatch.setattr(sys, "argv", [*said, "--no-file-line", "--cuts", "1"])
+    device_hashes.main()
+    assert f"{len(first) - 1} lines the same" in capsys.readouterr().out and json.loads(kept.read_text(encoding="utf-8")) == first
+
+
+def test_a_file_of_numbers_gives_its_arrays_where_they_lie(files, exported, tmp_path):  # noqa: F811
+    """Every array of a model's file is given mapped, the numbers the file read through gives, and whoever reads
+    through the file meanwhile reads on as before; one written to changes nothing in the file. Once the file is
+    another, none is given from the places read in the old one. A file whose arrays are compressed gives none so
+    (a card computes from it all the same, reading through it), and what is no such file gives nothing to ask."""
+    import shutil
+
+    from fjotur.engines.whole import stored
+
+    path = tmp_path / "model.npz"
+    shutil.copy(locate_in(files)(AS_USED), path)
+    with np.load(path) as opened:
+        first = opened[opened.files[0]]
+        lying = stored.where_they_lie(path)
+        assert set(lying.at) == set(opened.files) and lying.get("no such array") is None
+        for name in opened.files:
+            mapped, read = lying.get(name), opened[name]
+            assert mapped.dtype == read.dtype and mapped.shape == read.shape and np.array_equal(mapped, read), name
+        assert np.array_equal(opened[opened.files[0]], first)
+        mapped = lying.get("0.q.w")
+        mapped[0, 0] += 1
+        del mapped
+        assert np.array_equal(lying.get("0.q.w"), opened["0.q.w"])
+        # all of them in one mapping of the file, which nothing writes through: for whoever takes thousands
+        together = lying.together()
+        for name in opened.files:
+            mapped, read = together.get(name), opened[name]
+            assert mapped.dtype == read.dtype and mapped.shape == read.shape and np.array_equal(mapped, read) and not mapped.flags.writeable, name
+        weights = together.get("0.q.w", np.int8)
+        assert np.array_equal(weights, opened["0.q.w"]) and together.get("0.q.w", np.int16) is None and together.get("no such array") is None
+        with pytest.raises(ValueError):
+            weights[0, 0] = 1
+        wide = next(name for name in opened.files if opened[name].dtype.itemsize > 1 and opened[name].size)
+        start = lying.at[wide][0]
+        assert (together.get(wide, opened[wide].dtype) is None) == bool(start % opened[wide].dtype.itemsize)  # (only where such a number may start)
+        # ... and what the file holds is said the same read there as read into memory
+        from fjotur.engines.whole import holds
+
+        assert holds.of(opened, together) == holds.of(opened) == holds.of(exported[AS_USED])
+        del weights, mapped, together
+    np.savez(path, **{**exported[AS_USED], "one more": np.zeros(3)})
+    assert lying.get("0.q.w") is None and lying.together() is None
+    assert stored.where_they_lie(tmp_path / "not there.npz") is None
+    (tmp_path / "not one.npz").write_bytes(b"something else")
+    assert stored.where_they_lie(tmp_path / "not one.npz") is None
+    np.savez_compressed(tmp_path / "pressed.npz", **exported[AS_USED])
+    assert not stored.where_they_lie(tmp_path / "pressed.npz").at
+    with np.load(tmp_path / "pressed.npz") as pressed, np.load(locate_in(files)(AS_USED)) as plain:
+        held = []
+        for arrays, beside in ((pressed, tmp_path / "pressed.npz"), (plain, locate_in(files)(AS_USED))):
+            model = card.Card("cpu", kept=None).open(arrays, beside=beside)
+            model.hold(0)
+            held.append(model.kept)
+        assert alike(*held)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="what a card's memory goes back to is seen on a card")
+def test_a_model_let_go_leaves_the_card_its_memory(files):
+    """A unit that lets its model go while idle is there to free the card: once the last piece is let go, PyTorch
+    keeps nothing of the card to use again (what it holds is what is still in use: the core's own few tables,
+    which stay till it is closed), and letting go a second time leaves no more than the first (and the model
+    comes again as it was)."""
+    name = AS_USED
+    engine = WholeEngine(locate_in(files), card.Card("cuda"), room=128)
+    try:
+        whole = ChunkRef(name, WHOLE)
+        left = []
+        for _ in range(2):
+            gc.collect()
+            torch.cuda.empty_cache()
+            before = torch.cuda.memory_reserved()  # (whatever else in this process holds of the card: not this model's)
+            engine.load(whole)
+            first = engine.run(whole, "a", tokens=SHORT, with_scores=True)
+            assert engine.used_bytes() > 0
+            engine.drop(whole, "a")
+            engine.unload(whole)
+            assert engine.used_bytes() == 0
+            assert torch.cuda.memory_reserved() - torch.cuda.memory_allocated() <= 32 << 20  # nothing kept to use again
+            left.append(torch.cuda.memory_reserved() - before)
+        assert left[0] <= 64 << 20 and left[1] <= 2 << 20, left
+        engine.load(whole)
+        assert np.array_equal(scores(engine.run(whole, "a", tokens=SHORT, with_scores=True)), scores(first))
+    finally:
+        engine.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the card maker's library is where a card is")
+@pytest.mark.parametrize("name", NAMES)
+def test_the_card_makers_product_takes_every_product_of_these_models(files, exported, name):  # noqa: F811
+    """Their scores are 301 rows, which the library does not take as they are for many positions: none is left to
+    floating point all the same (and it would be said if one were)."""
+    import warnings
+
+    reference = integer_spec.Reference(exported[name])
+    core = card.Card("cuda")
+    engine = WholeEngine(locate_in(files), core, room=128)
+    try:
+        whole = ChunkRef(name, WHOLE)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            engine.load(whole)
+            out = engine.run(whole, "a", tokens=LONG[:100], last=100, with_scores=True)  # a hundred positions' scores at once
+        assert np.array_equal(scores(out), wanted(reference, LONG[:100], list(range(100))))
+        assert core.products.described and core.products.refused == []
+    finally:
+        engine.close()
+
+
+class WrongFor:
+    """The card maker's product of bytes, but one off wherever the weights have so many rows."""
+
+    def __init__(self, real, rows) -> None:
+        self.real, self.rows, self.wrong = real, rows, 0
+
+    def of(self, weights, values):
+        sums = self.real.of(weights, values)
+        if weights.shape[1] != self.rows or sums is None:
+            return sums
+        self.wrong += 1
+        return sums + 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the card's own kernels are made on a card")
+@pytest.mark.parametrize("rows", [VOCAB, WIDTH], ids=["the scores'", "a layer's"])
+@pytest.mark.parametrize("first", ["layers first", "scores first", "all at once"])
+def test_a_card_whose_products_come_out_wrong_for_one_kind_serves_none_of_the_model(files, rows, first):
+    """A layer's products and the scores' are each compared with the separate steps before they are served, whichever
+    is held first: a product that is right for one and wrong for the other is found."""
+    from fjotur.engines.whole import card_bytes
+
+    name = SHORT_RUNS
+    products = WrongFor(card_bytes.ByteProducts.here(torch), rows)
+    engine = WholeEngine(locate_in(files), card.Card("cuda", products=products), room=128)
+    try:
+        pieces = {"layers first": [FRONT, BACK], "scores first": [BACK, FRONT], "all at once": [WHOLE]}[first]
+        with pytest.raises(EngineError, match="could not be loaded"):
+            for part in pieces:
+                engine.load(ChunkRef(name, part))
+        assert products.wrong > 0
+    finally:
+        engine.close()
+
+
+def test_what_rounds_is_written_once_for_the_processor_and_for_a_cards_kernels():
+    """The rules that round are functions in one file: halves upward, the cutting off at a limit, and what is worked
+    out once a row (how far it is shifted to be squared, the root's reciprocal, what attention's weights are
+    divided by, a run's scale). The processor's core includes the file; every kernel of a card that goes by one of
+    them carries its text, word for word, and has no such line of its own. One kernel is named as still having its
+    own. (Only that the text is the same: how a card's compiler reads it is checked on a card, before a model is
+    served. And what each value is divided by when a run is narrowed is still each core's own way.)"""
+    import re
+
+    from fjotur.engines.whole import card_fused, forward
+
+    text = forward.ROUNDING.read_text()
+    source = forward.ROUNDING.with_name("forward.c").read_text()
+    assert '#include "rounding.h"' in source and not re.search(r"static inline int64_t (shift|clamp)\(", source)
+    assert text.startswith(card_fused.ON_A_CARD) and "ROUNDS whole summed(" in card_fused.ON_A_CARD  # the file's first part
+    carried = card_fused.ON_A_CARD.replace("ROUNDS", "static")
+    assert "static whole shift(" in carried and "static whole clamp(" in carried
+    own_rounding = re.compile(r"<< \((by|after) - 1\)|\+ 8192\) >> 14|> (32767|8388607|top) \?")
+    own_rows = re.compile(r"fits \*= [24]|fits /= 4|4194304 /|8388608 /|\+ 126\) / 127")
+    rounds = {"summed", "normed", "turned", "scored", "under", "mixed", "squared", "step", "weighed", "narrow",
+              "squared_of", "over", "squares", "rooted", "shifted", "shifted_by"}
+    still_its_own = set()  # every kernel that works a row's or a run's scale out does it by the shared text
+    for name, (_, _, code) in card_fused.KERNELS.items():
+        assert (carried in code) == (name in rounds), name
+        assert not own_rounding.search(code.replace(carried, "")), name
+        assert bool(own_rows.search(code.replace(carried, ""))) == (name in still_its_own), name
+
+
+# -- a model laid out beforehand as one file, for a device that has no Python -------------------------------
+
+def laid_out(exported, name, way_name=None):  # noqa: F811
+    """A test model loaded on the processor the way named (the own sums if none), and the C side it is loaded for."""
+    from fjotur.engines.whole import forward
+
+    lib = forward.build()
+    arrays = exported[name]
+    ways = {way.name: (way, handle) for way, handle in forward.ways_here(lib, forward.run_of(arrays))}
+    way, handle = ways[way_name] if way_name else (None, None)
+    return forward.Whole(arrays, lib, (1, 2), room=400, way=way, handle=handle, from_=1 if way else None), lib, sorted(ways)
+
+
+def read_by(lib, model, state, tokens, vocab):
+    """Tokens read through the C side's own entry: the scores after the last, and the best token."""
+    import ctypes
+
+    lib.read_tokens.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_int64] * 2 + [ctypes.c_void_p] * 3
+    feed, best, rows = np.array(tokens, dtype=np.int64), np.zeros(1, dtype=np.int64), np.zeros(vocab, dtype=np.int32)
+    assert lib.read_tokens(model, state, feed.ctypes.data, len(feed), len(feed) - 1, rows.ctypes.data, best.ctypes.data, None) == 0
+    return rows, int(best[0])
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_model_written_as_one_file_computes_what_the_loaded_one_does(exported, name, tmp_path):  # noqa: F811
+    """Whatever way its products were laid out for: the file is that layout, and the C side opens it without the loader."""
+    import ctypes
+
+    from fjotur.engines.whole import image
+
+    _, lib, ways = laid_out(exported, name)
+    lib.state_new.argtypes, lib.state_new.restype = [ctypes.c_void_p, ctypes.c_int64], ctypes.c_void_p
+    lib.state_free.argtypes = [ctypes.c_void_p]
+    for way_name in [None, *ways]:
+        whole, _, _ = laid_out(exported, name, way_name)
+        path = tmp_path / "model.img"
+        assert image.write(whole, path) == path.stat().st_size
+        want, best = read_by(lib, ctypes.addressof(whole.model), ctypes.addressof(whole.state), LONG[:40], whole.vocab)
+        with torch.no_grad():
+            assert np.array_equal(want, integer_spec.Reference(exported[name]).forward(LONG[:40]).numpy()[0])  # and that is the reference's
+        opened = image.opened(lib, path, (1, 2))
+        try:
+            model, state = lib.image_model(opened), lib.state_new(lib.image_model(opened), 64)
+            got, best_there = read_by(lib, model, state, LONG[:40], whole.vocab)
+            lib.state_free(state)
+        finally:
+            lib.image_close(opened)
+        assert np.array_equal(got, want) and best_there == best, way_name
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_calls_of_fewer_positions_go_the_way_below_and_give_the_same(exported, name, tmp_path):  # noqa: F811
+    """A model whose products go one way from six positions and another from two: a call of one position is this
+    program's own sums, of two to five the way below, of six and more the way above; every one gives the
+    reference's scores, alone and in a pass several jobs share, and the model written as one file goes the same."""
+    import ctypes
+
+    from fjotur.engines.whole import forward, image
+
+    arrays, reference = exported[name], integer_spec.Reference(exported[name])
+    core = Processor((2, 3))
+    try:
+        here = forward.ways_here(core.lib, forward.run_of(arrays))
+        lower = [(way, handle) for way, handle in here if way.from_ < 6]
+        if not lower:
+            pytest.skip("this processor has no way that is worth it from fewer than six positions")
+        with torch.no_grad():
+            want = reference.forward(LONG[:23], at=list(range(23))).numpy()  # the whole numbers themselves, after each token
+        for (above, handle), (below, below_handle) in [(one, other) for one in here for other in lower]:
+            whole = forward.Whole(arrays, core.lib, core.threads, room=64, way=above, handle=handle, from_=6, pool=core.pool, below=(below, below_handle))
+            assert whole.below is below and f"of {below.from_} or more by {below.label}" in whole.went()
+            marked = sum(how != "own" for how in whole.goes.values()) > 0
+            at = {found: whole.names.index(found) for found in ("own", above.name, below.name)}
+            read = 0
+            # one position goes the way below too where that way is worth it from one (then nothing is left to the own sums)
+            for count, goes in ((1, below.name if below.from_ <= 1 else "own"), (2, below.name), (5, below.name), (6, above.name), (9, above.name)):
+                before = whole.done.copy()
+                rows = whole.part(whole.own, tokens=list(LONG[read:read + count]), wanted=count, scores=True)[1]
+                assert np.array_equal(rows, want[read:read + count]), (above.name, below.name, count)
+                gained = whole.done - before
+                if marked:
+                    assert gained[at[goes]] > 0 and all(gained[number] == 0 for number in set(at.values()) - {at[goes]} if number != at["own"]), (above.name, below.name, count)
+                read += count
+            jobs = [whole.job(48) for _ in range(5)]
+            feed = [whole.part(job, tokens=list(LONG[start:start + 8]))[0] for start, job in enumerate(jobs)]
+            alone = [whole.part(job, tokens=[token], scores=True) for job, token in zip(jobs, feed)]
+            for job in jobs:
+                job.take_back(1)
+            before = whole.done.copy()
+            chosen, rows = whole.together(jobs, feed, scores=True)  # five jobs: the way below
+            assert chosen == [given[0][0] for given in alone] and all(np.array_equal(row, given[1][0]) for row, given in zip(rows, alone))
+            assert not marked or (whole.done - before)[at[below.name]] > 0
+            # written as one file, it goes the same ways
+            path = tmp_path / "model.img"
+            image.write(whole, path)
+            opened = image.opened(core.lib, path, (1, 2))
+            core.lib.state_new.argtypes, core.lib.state_new.restype = [ctypes.c_void_p, ctypes.c_int64], ctypes.c_void_p
+            core.lib.state_free.argtypes = [ctypes.c_void_p]
+            try:
+                there = forward.Model.from_address(core.lib.image_model(opened))
+                assert there.from_ == 6 and there.from_below == below.from_ and there.below == below_handle
+                state = core.lib.state_new(core.lib.image_model(opened), 64)
+                got, _ = read_by(core.lib, core.lib.image_model(opened), state, LONG[:4], whole.vocab)
+                core.lib.state_free(state)
+            finally:
+                core.lib.image_close(opened)
+            assert np.array_equal(got, want[3])  # the scores after four tokens: a call of four positions
+        opened_usual = core.open(arrays)  # and where nobody says, the loader finds the way below by itself
+        usual = forward.preferred(core.lib, arrays)
+        found = forward.below_of(core.lib, arrays, usual)
+        assert opened_usual.below is (found[0] if found else None)
+        assert found is None or (found[0].from_ < usual.from_ and found[0].lay is usual.lay)
+    finally:
+        core.close()
+
+
+def test_a_file_that_is_not_a_whole_model_is_refused_with_the_reason(exported, tmp_path):  # noqa: F811
+    from fjotur.engines.whole import image, image_format
+
+    whole, lib, _ = laid_out(exported, AS_USED)
+    path = tmp_path / "model.img"
+    image.write(whole, path)
+    written = path.read_bytes()
+    for changed, why in ((b"something" + written[9:], "not a model laid out for this engine"), (written[:-100], "the file is not whole"),
+                         (written[:16] + bytes(8) + written[24:], "records are not this one's"), (written[:8] + bytes([image_format.VERSION + 1]) + written[9:], "another version"),
+                         (b"short", "not a model laid out for this engine")):
+        path.write_bytes(changed)
+        with pytest.raises(ValueError, match=why):
+            image.opened(lib, path)
+    with pytest.raises(ValueError, match="could not be opened"):
+        image.opened(lib, tmp_path / "none.img")
+    with pytest.raises(ValueError, match="held whole"):
+        partly, _, _ = laid_out(exported, AS_USED)
+        partly.let_go(0)
+        image.write(partly, path)
+
+
+def test_the_check_a_phone_runs_gives_the_hashes_every_device_gives(exported, tmp_path):  # noqa: F811
+    """A program with no Python in it: the file, the C side, and a few lines that read a fixed text, write after it
+    and hash what came out. The hashes are the ones worked out here from the loaded model, as the engine hands
+    scores out (32-bit floating point, the whole number over 2^12)."""
+    import ctypes
+    import hashlib
+    import subprocess
+
+    from fjotur.engines.whole import forward, image
+
+    whole, lib, ways = laid_out(exported, AS_USED, "sixteens, 8-bit" if "sixteens, 8-bit" in laid_out(exported, AS_USED)[2] else None)
+    path = tmp_path / "model.img"
+    image.write(whole, path)
+    text = [(7919 * n + 13) % whole.vocab for n in range(300)]
+    lib.step.argtypes, lib.step.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int64
+    model, state = ctypes.addressof(whole.model), ctypes.addressof(whole.state)
+    rows, token = read_by(lib, model, state, text, whole.vocab)
+    said = lambda numbers: (numbers.astype(np.float32) / 4096.0).tobytes()  # noqa: E731
+    after, written, theirs = hashlib.sha256(said(rows)).hexdigest()[:12], [], hashlib.sha256()
+    for _ in range(48):
+        written.append(token)
+        token = lib.step(model, state, token, rows.ctypes.data, None)
+        theirs.update(said(rows))
+    want = f"scores after 300: {after}\n48 written: {hashlib.sha256(np.array(written, dtype=np.int64).tobytes()).hexdigest()[:12]} their scores: {theirs.hexdigest()[:12]}\n"
+
+    compiler, native, system, _ = forward.compiling()
+    root = pathlib.Path(__file__).resolve().parent.parent
+    program = tmp_path / "check"
+    subprocess.run(compiler + ["-O1", "-DCHECK_MAIN", "-o", str(program), str(root / "phone" / "check.c"), str(forward.ROUNDING.with_name("forward.c")), "-lm", "-lpthread"]
+                   + native + system, check=True)
+    ran = subprocess.run([str(program), str(path), "1", "3"], capture_output=True, text=True, timeout=300)
+    assert ran.returncode == 0 and ran.stdout.startswith(want), ran.stdout + ran.stderr
+    assert f"(the same: {want.split()[3]} " in ran.stdout and "3 thread(s): read 300 in" in ran.stdout  # and with another count of threads
+    bad = subprocess.run([str(program), str(tmp_path / "none.img")], capture_output=True, text=True, timeout=60)
+    assert bad.returncode == 1 and "could not be opened" in bad.stdout
+
+
+class Told(card.Card):
+    """A card that is told how much of its own memory is free (where there is none to ask)."""
+
+    left = 1 << 40
+
+    def free(self, settled=False):
+        return self.left
+
+
+class Driver:
+    """What PyTorch says of a card's memory, for a test: the card's own total, what other programs use of it, what this
+    process holds and what its tensors take. Once more is held than the card has, the driver lends the system's
+    memory and goes on calling a little free."""
+
+    def __init__(self, total, others, held, used):
+        self.total, self.others, self.held, self.used, self.handed_back = total, others, held, used, 0
+        self.put_aside = 0  # of what others use: what the system has put aside, which is not shown until there is no room for it
+        self.cuda = self
+
+    def mem_get_info(self, device):
+        if self.put_aside and self.held + self.others >= self.total:
+            return 0, self.total  # (what was put aside is there after all: nothing is free, at once)
+        return max(self.total - (self.others - self.put_aside) - self.held, 8 << 20), self.total
+
+    def memory_reserved(self, device):
+        return self.held
+
+    def memory_allocated(self, device):
+        return self.used
+
+    def empty_cache(self):
+        self.handed_back += 1
+        self.held = self.used + (64 << 20)  # what it holds in pieces partly in use stays
+
+
+def test_what_a_card_has_free_is_of_its_own_memory_not_what_the_driver_lends():
+    """A card's free memory is its own total less what others and this process use: what PyTorch holds unused
+    counts as free (it is given out again), except for something large, before which it is handed back. Once
+    the driver lends the system's memory it goes on saying a little is free; the card says how far past its own
+    it is."""
+    gib = 1 << 30
+    core = card.Card.__new__(card.Card)
+    core.device, core.others, core.unshown = torch.device("cuda"), None, 0
+    core.t = driver = Driver(total=12 * gib, others=gib // 2, held=6 * gib, used=4 * gib)
+    assert core.free() == 12 * gib - gib // 2 - 4 * gib and core.others == gib // 2 and driver.handed_back == 0
+    assert core.free(settled=True) == 12 * gib - gib // 2 - 4 * gib - (64 << 20) and driver.handed_back == 1
+    driver.held, driver.used = 13 * gib, 10 * gib  # more than the card has: the driver lends, and still calls 8 MB free
+    assert driver.mem_get_info(None)[0] == 8 << 20
+    assert core.others == gib // 2 and core.free() == 12 * gib - gib // 2 - 10 * gib  # what it holds unused it can give out again
+    driver.used = 12 * gib
+    assert core.free() == -gib // 2 and core.free(settled=True) == -gib // 2 - (64 << 20)
+    driver.held, driver.used, driver.others = 3 * gib, 2 * gib, gib  # another program takes more, the card not lent: that is seen
+    assert core.free() == 12 * gib - gib - 2 * gib and core.others == gib
+    # what PyTorch holds unused fills the card as tensors do: where that leaves it nearly full, it is handed back, whoever asks
+    back = driver.handed_back
+    driver.held, driver.used = int(10.9 * gib), 5 * gib
+    assert core.free() == 12 * gib - gib - 5 * gib and driver.handed_back == back + 1 and driver.held == 5 * gib + (64 << 20)
+    assert core.free() == 12 * gib - gib - 5 * gib and driver.handed_back == back + 1  # nothing worth handing back now
+    # Another program's memory that the system has put aside is not shown: the driver calls it free until this
+    # process has filled the rest, then calls nothing free at once. From there on others are taken to use what
+    # that came to, also when some is given back and the driver calls it free again.
+    driver.others, driver.put_aside = 3 * gib, 2 * gib
+    driver.held, driver.used = 8 * gib, 8 * gib - (32 << 20)
+    assert core.free() == 12 * gib - gib - driver.used and core.others == gib  # (as the driver has it: 3 GiB free)
+    driver.held, driver.used = 9 * gib, 9 * gib - (32 << 20)  # the card is full, by what is really there
+    assert driver.mem_get_info(None)[0] == 0
+    assert core.free() == 12 * gib - 3 * gib - driver.used and (core.others, core.unshown) == (3 * gib, 3 * gib)
+    assert core.free(settled=True) < card.LEFT_FREE  # nothing large is to be put there now
+    driver.held, driver.used = 7 * gib, 7 * gib - (32 << 20)  # some is given back: the driver calls 4 GiB free again
+    assert driver.mem_get_info(None)[0] == 4 * gib
+    assert core.free() == 12 * gib - 3 * gib - driver.used and core.others == 3 * gib  # there are 2
+    # once the driver shows it (the other program is at work again), its word is followed again: down as well
+    driver.put_aside = 0
+    assert core.free() == 12 * gib - 3 * gib - driver.used and core.unshown == 0
+    driver.others = gib
+    assert core.free() == 12 * gib - gib - driver.used and core.others == gib
+
+
+def test_a_card_takes_no_more_than_its_own_memory(files, exported):  # noqa: F811
+    """A driver may lend the system's memory when the card's runs out, without a word. So the card is asked what is
+    free before a piece is held and after a pass is kept: past it, the piece is refused and the pass not kept."""
+    name = AS_USED
+    reference = integer_spec.Reference(exported[name])
+    core = Told("cpu", kept=card.computed_again)
+    engine = WholeEngine(locate_in(files), core, room=128)
+    try:
+        whole, front = ChunkRef(name, WHOLE), ChunkRef(name, FRONT)
+        alone = engine.load(front)
+        core.left = card.LEFT_FREE + 1000  # room for next to nothing
+        with pytest.raises(EngineError, match="its own memory free"):
+            engine.load(whole)
+        assert engine.used_bytes() == alone
+        core.left = 1 << 40
+        engine.load(whole)
+        engine.run(whole, "a", tokens=LONG[:10])
+        core.left = 0  # whatever is kept now has gone past the card
+        with pytest.raises(NoRoom, match="memory"):
+            engine.run(whole, "a", tokens=LONG[10:90])  # a pass of a size not kept yet
+        assert engine.tokens_read(whole, "a") == 10
+        core.left = 1 << 40
+        out = engine.run(whole, "a", tokens=LONG[10:40], with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, LONG[:40], [39]))
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("core", list(CORES))
+def test_a_model_whose_sums_took_16_bit_values_is_refused_by_every_core(files, core):
+    """The first form of the model: no core computes it any more, and each says so where the model is opened, before
+    anything of it is laid out."""
+    engine = WholeEngine(locate_in(files), CORES[core](), room=128)
+    try:
+        with pytest.raises(EngineError, match="16-bit values.*no longer computed"):
+            engine.load(ChunkRef(RETIRED))
+        with pytest.raises(EngineError, match="16-bit values.*no longer computed"):
+            engine.numerics(ChunkRef(RETIRED))  # nor does it say which model that is: a front would count on a device that cannot load it
+        assert engine.used_bytes() == 0
+        engine.load(ChunkRef(SHORT_RUNS))  # and goes on serving what it does
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("core", [core for core in CORES if core.startswith("card")])
+def test_a_mixture_a_cards_core_does_not_compute_is_refused_where_it_is_opened(core, files, exported_mixture, tmp_path):  # noqa: F811
+    """A card's core computes mixtures of experts weighted the ways it has. One weighted another way it refuses
+    where the model is opened (to be loaded, or to say what it holds), in words a person can act on, and goes on
+    serving the others."""
+    np.savez(tmp_path / "another_way.npz", **{**exported_mixture[MIXTURE], "moe": np.array([*exported_mixture[MIXTURE]["moe"][:2], 2])})
+    engine = WholeEngine(lambda weights: locate_in(tmp_path if weights == "another way" else files)(weights), CORES[core](), room=128)
+    try:
+        for ask in (engine.load, engine.numerics):
+            with pytest.raises(EngineError, match="weighted the way numbered 2: a card's core does not compute that"):
+                ask(ChunkRef("another way"))
+        assert engine.used_bytes() == 0
+        engine.load(ChunkRef(MIXTURE))
+    finally:
+        engine.close()
+
+
+def test_a_model_of_several_streams_hands_all_of_them_on(exported_several_streams, tmp_path):  # noqa: F811
+    """A model that keeps four streams to a position, through the engine on the processor's core: the whole model
+    gives the reference's scores; cut between layers, what one part hands the next is a position's four streams
+    side by side, and the two parts give what the whole gives; a stream of one stream's width is refused in words;
+    and a job fills no more positions than the model's attention always looks at. A card's core takes the streams
+    the processor's hands it and gives the same scores."""
+    np.savez(tmp_path / "several_streams.npz", **exported_several_streams)
+    reference, text = integer_spec.Reference(exported_several_streams), its_tokens(30, 7)
+    whole, front, back = ChunkRef("several streams", WHOLE), ChunkRef("several streams", FRONT), ChunkRef("several streams", BACK)
+    engine = WholeEngine(locate_in(tmp_path), CORES["processor"](), room=128)
+    try:
+        for ref in (whole, front, back):
+            engine.load(ref)
+        one = engine.run(whole, "whole", tokens=text, last=len(text), with_scores=True)
+        assert np.array_equal(scores(one), wanted(reference, text, list(range(len(text)))))
+        hidden = engine.run(front, "cut", tokens=text).hidden
+        assert hidden.dtype == "int32" and hidden.shape == (1, len(text), 4 * 64)
+        two = engine.run(back, "cut", hidden=hidden, last=len(text), with_scores=True)
+        assert np.array_equal(scores(one), scores(two)) and one.tokens == two.tokens
+        of_one_stream = Array((1, len(text), 64), "int32", np.zeros((len(text), 64), dtype=np.int32).tobytes())
+        with pytest.raises(EngineError, match=r"this engine's is \(1, positions, 256\)"):
+            engine.run(back, "narrow", hidden=of_one_stream)
+        assert engine.positions(whole) == 515
+    finally:
+        engine.close()
+    on_card = WholeEngine(locate_in(tmp_path), CORES["card, recorded" if torch.cuda.is_available() else "card, memory where it lies"](), room=128)
+    try:
+        for ref in (whole, back):
+            on_card.load(ref)
+        assert np.array_equal(scores(on_card.run(back, "cut", hidden=hidden, last=len(text), with_scores=True)), scores(one))
+        assert np.array_equal(scores(on_card.run(whole, "whole", tokens=text, last=len(text), with_scores=True)), scores(one))
+        assert on_card.positions(whole) == 515
+    finally:
+        on_card.close()
+
+
+def test_a_model_that_reads_a_table_through_the_engine(exported_with_a_table, tmp_path):  # noqa: F811
+    """A model that adds to its streams what it reads from a table by its tokens, through the engine: on the
+    processor's core a prompt read in several passes and tokens read one at a time after it give the reference's
+    scores (the job remembers the last tokens and what the table's step keeps); the engine says before which layer
+    the table is read and that it computes it. An engine on a card's core says it does not, holds the layers after
+    that one, and gives the same scores from the streams the processor's hands it; the layer itself it refuses."""
+    np.savez(tmp_path / "with_a_table.npz", **exported_with_a_table)
+    reference, text = integer_spec.Reference(exported_with_a_table), its_text(40, 71, ends=(5, 22))
+    whole, first, rest = ChunkRef("with a table", WHOLE), ChunkRef("with a table", Part(0, 2, reads_tokens=True, gives_scores=False)), ChunkRef("with a table", Part(2, None, reads_tokens=False, gives_scores=True))
+    engine = WholeEngine(locate_in(tmp_path), CORES["processor"](), room=128)
+    on_card = WholeEngine(locate_in(tmp_path), CORES["card, recorded" if torch.cuda.is_available() else "card, memory where it lies"](), room=128)
+    try:
+        for ref in (whole, first):
+            engine.load(ref)
+        assert engine.table_before(whole) == 1 and engine.computes_table(whole) and engine.positions(whole) == 515
+        want = wanted(reference, text, list(range(len(text))))
+        got = [scores(engine.run(whole, "a", tokens=text[start:end], last=end - start, with_scores=True)) for start, end in ((0, 7), (7, 30))]
+        got += [scores(engine.run(whole, "a", tokens=[token], with_scores=True)) for token in text[30:]]
+        assert np.array_equal(np.concatenate(got), want)
+        on_card.load(rest)
+        assert on_card.table_before(rest) == 1 and not on_card.computes_table(rest)
+        got = []
+        for start, end in ((0, 9), (9, 40)):
+            hidden = engine.run(first, "cut", tokens=text[start:end]).hidden
+            got.append(scores(on_card.run(rest, "cut", hidden=hidden, last=end - start, with_scores=True)))
+        assert np.array_equal(np.concatenate(got), want)
+        with pytest.raises(EngineError, match="a card's core does not compute that step yet"):
+            on_card.load(whole)
+    finally:
+        engine.close()
+        on_card.close()
+
+
+def test_a_job_on_a_model_with_a_table_moves_to_another_engine_with_what_the_table_step_keeps(exported_with_a_table, tmp_path):  # noqa: F811
+    """Read part way on one engine, its state across the wire to another, the rest read there: the reference's scores.
+    The table step's own (the last positions it read, the last tokens) goes with the layer before it; a state
+    without it is refused, not taken as if the job began there."""
+    import dataclasses
+
+    from fjotur import wire
+
+    np.savez(tmp_path / "with_a_table.npz", **exported_with_a_table)
+    reference, text = integer_spec.Reference(exported_with_a_table), its_text(40, 71, ends=(5, 22))
+    whole = ChunkRef("with a table", WHOLE)
+    here, there = (WholeEngine(locate_in(tmp_path), CORES["processor"](), room=128) for _ in range(2))
+    try:
+        for engine in (here, there):
+            engine.load(whole)
+        want = wanted(reference, text, list(range(len(text))))
+        here.run(whole, "a", tokens=text[:23])
+        state = here.export_state(whole, "a")
+        assert set(state.tables) == {1} and state.tables[1].last.dtype == "int64"
+        moved = wire.decode(wire.encode({"state": state}))["state"]
+        there.import_state(whole, "b", moved)
+        got = [scores(there.run(whole, "b", tokens=[token], with_scores=True)) for token in text[23:]]
+        assert np.array_equal(np.concatenate(got), want[23:])
+        with pytest.raises(EngineError, match="lacks what layer 1 keeps for the table step"):
+            there.import_state(whole, "c", dataclasses.replace(state, tables={}))
+    finally:
+        here.close()
+        there.close()
+
+
+def test_a_job_forked_reads_on_by_itself(held):
+    """A job forked on the same engine has read what the first had, and from there on each has memory of its own:
+    two different continuations give what the reference gives for each whole text, whichever is read first, and
+    the first job taken back and read anew leaves the fork as it was. A job nobody knows cannot be forked, nor one
+    into itself; forking onto a name in use replaces what was there."""
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    begun, one, other = list(LONG[:40]), list(LONG[40:52]), list(SHORT[:9])
+    engine.run(ref, "first", tokens=begun)
+    engine.fork(ref, "first", "second")
+    assert engine.tokens_read(ref, "second") == 40 and engine.job_bytes(ref, "second") > 0
+    mine = engine.run(ref, "first", tokens=one, last=len(one), with_scores=True)
+    theirs = engine.run(ref, "second", tokens=other, last=len(other), with_scores=True)
+    assert np.array_equal(scores(mine), wanted(reference, begun + one, list(range(40, 52))))
+    assert np.array_equal(scores(theirs), wanted(reference, begun + other, list(range(40, 49))))
+    engine.rewind(ref, "first", len(one))
+    engine.run(ref, "first", tokens=other)  # (the first now reads what the second read: the second is not touched by it)
+    more = engine.run(ref, "second", tokens=one[:3], last=3, with_scores=True)
+    assert np.array_equal(scores(more), wanted(reference, begun + other + one[:3], list(range(49, 52))))
+    engine.fork(ref, "second", "first")
+    assert engine.tokens_read(ref, "first") == 52
+    # as it stood after the first 40: what the second went on to read is not the fork's
+    engine.fork(ref, "second", "early", upto=40)
+    assert engine.tokens_read(ref, "early") == 40 and engine.tokens_read(ref, "second") == 52
+    again = engine.run(ref, "early", tokens=one, last=len(one), with_scores=True)
+    assert np.array_equal(scores(again), scores(mine))
+    with pytest.raises(EngineError):
+        engine.fork(ref, "second", "later", upto=53)
+    for unknown, into in (("nobody", "third"), ("first", "first")):
+        with pytest.raises(EngineError):
+            engine.fork(ref, unknown, into)
+
+
+def test_a_job_of_a_model_with_a_table_forked_reads_on_by_itself(exported_with_a_table, tmp_path):  # noqa: F811
+    """The same for a model whose layers keep a matrix and that reads a table by its tokens (what such a job
+    remembers cannot be taken back a token at a time, so a prompt's beginning read before is kept as a job to fork)."""
+    np.savez(tmp_path / "with_a_table.npz", **exported_with_a_table)
+    reference, ref = integer_spec.Reference(exported_with_a_table), ChunkRef("with a table")
+    begun, one, other = its_text(30, 5, ends=(4, 28)), its_text(8, 6), its_text(11, 7, ends=(0,))
+    engine = WholeEngine(locate_in(tmp_path), CORES["processor"](), room=128)
+    try:
+        engine.load(ref)
+        engine.run(ref, "kept", tokens=begun)
+        for job, text in (("a", one), ("b", other), ("c", one)):
+            engine.fork(ref, "kept", job)
+            out = engine.run(ref, job, tokens=text, last=len(text), with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, begun + text, list(range(30, 30 + len(text))))), job
+        assert engine.tokens_read(ref, "kept") == 30
+        engine.fork(ref, "kept", "all of it", upto=30)
+        with pytest.raises(CannotTakeBack):
+            engine.fork(ref, "kept", "part of it", upto=12)  # (a matrix is not kept as it stood at each token)
+        assert engine.tokens_read(ref, "all of it") == 30 and engine.tokens_read(ref, "part of it") == 0 and engine.job_bytes(ref, "part of it") == 0
+    finally:
+        engine.close()
+
+
+def test_a_mixture_of_experts_is_not_written_as_one_file_yet(files, exported_mixture):  # noqa: F811
+    """Laying such a model out as a file is not done yet, and says so; a device loads it from its numbers."""
+    core = Processor((1, 2))
+    whole = core.open(exported_mixture[MIXTURE])
+    for piece in [*range(whole.layers), "table", "scores"]:
+        whole.hold(piece)
+    with pytest.raises(ValueError, match="mixture of experts.*not written as one file yet"):
+        image.write(whole, files / "never.img")
+    assert not (files / "never.img").exists()
+    core.close()
+
+
+def test_a_model_that_is_not_written_as_one_file_is_refused_before_any_of_it_is_held(files, monkeypatch):
+    """Laying a model out brings the whole of it into memory. One that cannot be written says so once it is opened:
+    none of its pieces is held for that, and nothing is left where the file would be."""
+    numbers = files / (MIXTURE.replace(" ", "_").replace(",", "") + ".npz")
+    held = []
+    monkeypatch.setattr("fjotur.engines.whole.forward.Whole.hold", lambda self, piece: held.append(piece))
+    its_core = Processor((1, 1))
+    try:
+        with pytest.raises(ValueError, match="mixture of experts.*not written as one file yet"):
+            image.lay(its_core, numbers, to=files / "never.img")
+    finally:
+        its_core.close()
+    assert held == [] and not list(files.glob("never.img*"))
+
+
+def test_the_reference_refuses_it_too(exported):  # noqa: F811
+    with pytest.raises(ValueError, match="16-bit values"):
+        integer_spec.Reference({key: value for key, value in exported[SHORT_RUNS].items() if key != "values.run"})
+
+
+@pytest.mark.parametrize("kept", [None, card.computed_again], ids=["step by step", "passes kept"])
+def test_what_is_read_in_several_passes_is_what_one_pass_reads(files, exported, monkeypatch, kept):  # noqa: F811
+    """A long read is several passes, and where many positions' scores are wanted, shorter ones still; jobs take
+    turns on the memory kept passes are made on, with only one pass kept at a time."""
+    monkeypatch.setattr(card, "FILLED_TO", 4)
+    monkeypatch.setattr(card, "AT_ONCE", 8)
+    monkeypatch.setattr(card, "ALL_SCORES_UP_TO", 4)
+    monkeypatch.setattr(card, "LOOKS_OVER", (32, 64))
+    monkeypatch.setattr(card, "KEPT", 1)
+    passes, one_pass = [], card.OnCard._pass
+    monkeypatch.setattr(card.OnCard, "_pass", lambda self, job, given, n, wanted: (passes.append((n, wanted)), one_pass(self, job, given, n, wanted))[1])
+    name = AS_USED
+    reference = integer_spec.Reference(exported[name])
+    engine = WholeEngine(locate_in(files), card.Card("cpu", kept=kept), room=128)
+    try:
+        ref = ChunkRef(name)
+        engine.load(ref)
+        text = list(LONG[:40])
+        engine.run(ref, "other", tokens=LONG[50:60])
+        out = engine.run(ref, "a", tokens=text[:9], with_scores=True)  # two passes, the scores from the second
+        assert np.array_equal(scores(out), wanted(reference, text[:9], [8]))
+        out = engine.run(ref, "a", tokens=text[9:30], last=20, with_scores=True)  # one position, then two passes of scores
+        assert np.array_equal(scores(out), wanted(reference, text[:30], list(range(10, 30))))
+        engine.run(ref, "other", tokens=LONG[60:63], last=3)  # another job's turn
+        out = engine.run(ref, "a", tokens=text[30:40], last=10, with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, text, list(range(30, 40))))
+        state = engine.export_state(ref, "a")
+        engine.import_state(ref, "b", state)
+        one, two = (engine.run(ref, job, tokens=[7], with_scores=True) for job in ("a", "b"))
+        assert np.array_equal(scores(one), scores(two)) and np.array_equal(scores(one), wanted(reference, text + [7], [40]))
+        assert max(n for n, several in passes if several <= 1) == 8 and max(n for n, several in passes if several > 1) == 4  # no pass larger than said
+        long = list(LONG[:70])  # written on, a token at a time, past where a kept pass has to look over more places
+        engine.run(ref, "c", tokens=long[:29])
+        for read in range(29, 70):
+            out = engine.run(ref, "c", tokens=long[read:read + 1], with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, long[:read + 1], [read])), read
+    finally:
+        engine.close()
+
+
+@pytest.fixture(scope="module")
+def several_heads(tmp_path_factory):
+    """A model whose layers remember more than one head's keys and values, as a file."""
+    directory = tmp_path_factory.mktemp("several_heads")
+    random_weights(directory, heads=8, kv_heads=4)
+    torch.manual_seed(0)
+    arrays = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16, mix=32)[0]
+    np.savez(directory / "several.npz", **arrays)
+    return directory / "several.npz", arrays
+
+
+@pytest.mark.parametrize("here", list(CORES))
+@pytest.mark.parametrize("there", list(CORES))
+def test_what_several_heads_remember_crosses_in_one_order(several_heads, here, there):
+    path, arrays = several_heads
+    reference = integer_spec.Reference(arrays)
+    one, two = (WholeEngine(lambda weights: path, CORES[core](), room=128) for core in (here, there))
+    try:
+        ref = ChunkRef("several")
+        one.load(ref)
+        two.load(ref)
+        text = list(LONG[:21])
+        feed = one.run(ref, "job", tokens=text).tokens
+        state = one.export_state(ref, "job")
+        assert state.layers[0].keys.shape == (1, 21, 4, 16)
+        two.import_state(ref, "job", state)
+        out = two.run(ref, "job", tokens=list(feed), with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, text + list(feed), [21]))
+    finally:
+        one.close()
+        two.close()
+
+
+def test_a_run_of_nothing_is_narrowed_as_the_reference_narrows_it(exported):  # noqa: F811
+    """Rows of nothing, of the most there is, and of anything, through the card's narrowing, mixed or not."""
+    generator = torch.Generator().manual_seed(5)
+    for name in NAMES:
+        arrays = exported[name]
+        model = card.Card("cpu", kept=None).open(arrays)
+        x = torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (12, WIDTH), generator=generator)
+        x[0], x[1], x[2, : WIDTH // 2], x[3] = 0, integer_spec.TOP, 0, -integer_spec.TOP
+        want = x
+        if model.mix:
+            want = integer_spec.mixed(x, model.mix, torch.from_numpy(np.asarray(arrays["mix.signs"]))).to(torch.int64)
+        narrow, step = integer_spec.narrowed(want, model.run)
+        got, by = model._narrowed(x)
+        got = got.swapaxes(0, 1).reshape(12, -1)[:, :WIDTH].long()
+        by = by.swapaxes(0, 1).expand(-1, -1, model.run).reshape(12, -1)[:, :WIDTH]
+        assert torch.equal(got, narrow) and torch.equal(by, step), name
+
+
+def test_a_large_product_on_weights_kept_as_bytes_is_taken_some_rows_at_a_time(files, exported, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(card, "FLOATS_AT_ONCE", 4 * 128 * 7)  # seven rows of the widest product at a time
+    name = AS_USED
+    reference = integer_spec.Reference(exported[name])
+    engine = WholeEngine(locate_in(files), card.Card("cpu", kept=None, weights="bytes"), room=128)
+    try:
+        ref = ChunkRef(name)
+        engine.load(ref)
+        out = engine.run(ref, "a", tokens=LONG[:20], last=20, with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, LONG[:20], list(range(20))))
+    finally:
+        engine.close()
+
+
+class OneOff:
+    """PyTorch, but for whole parts that come out one off, up or down: as on a card whose division or square root
+    does not round as a processor's does."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __getattr__(self, name):
+        return getattr(torch, name)
+
+    def floor(self, x):
+        self.calls += 1
+        off = (torch.arange(x.numel(), device=x.device).reshape(x.shape) + self.calls) % 3 - 1  # one up, right, one down
+        return torch.floor(x) + off.to(x.dtype)
+
+
+@pytest.mark.parametrize("kept", [None, card.computed_again], ids=["step by step", "passes kept"])
+def test_a_card_whose_division_and_roots_come_out_one_off_gives_the_same(files, exported, kept):  # noqa: F811
+    """Where the model mixes its values the card takes nothing from floating point but sums that are exact: what it
+    divides, and the root it takes, are set right in whole numbers."""
+    name = AS_USED
+    reference = integer_spec.Reference(exported[name])
+    core = card.Card("cpu", kept=kept)
+    core.t = OneOff()
+    engine = WholeEngine(locate_in(files), core, room=128)
+    try:
+        ref = ChunkRef(name)
+        engine.load(ref)
+        out = engine.run(ref, "a", tokens=LONG[:40], last=40, with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, LONG[:40], list(range(40)))) and core.t.calls > 20
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("fails", [1, 2])
+def test_a_card_out_of_memory_says_so_and_the_job_stands_where_it_stood(files, exported, monkeypatch, fails):  # noqa: F811
+    """Keeping a pass can find the card full. It is tried once more with nothing else kept; if that fails too the
+    request fails, nothing of it counts as read (what was taken back with it is gone, if a pass before the one
+    that failed read on over it), and the next request is served."""
+    monkeypatch.setattr(card, "AT_ONCE", 16)
+    monkeypatch.setattr(card, "FILLED_TO", 16)
+    monkeypatch.setattr(card, "LOOKS_OVER", (64,))
+    name = AS_USED
+    reference = integer_spec.Reference(exported[name])
+    left = {"to fail": 0}
+
+    def kept(compute):
+        if left["to fail"]:
+            left["to fail"] -= 1
+            raise torch.OutOfMemoryError("full")
+        return card.computed_again(compute)
+
+    engine = WholeEngine(locate_in(files), card.Card("cpu", kept=kept), room=128)
+    try:
+        ref = ChunkRef(name)
+        engine.load(ref)
+        engine.run(ref, "a", tokens=LONG[:42])
+        left["to fail"] = fails  # the first pass of the next read is of a kind kept already; the second looks over more places
+        if fails == 1:
+            out = engine.run(ref, "a", tokens=LONG[42:72], rewind=2, with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, LONG[:40] + LONG[42:72], [69])) and left["to fail"] == 0
+        else:
+            with pytest.raises(NoRoom, match="memory"):
+                engine.run(ref, "a", tokens=LONG[42:72], rewind=2)
+            # The first pass had read on over the two taken back: the job stands where they began, and says so.
+            assert engine.tokens_read(ref, "a") == 40 and left["to fail"] == 0
+            out = engine.run(ref, "a", tokens=LONG[40:72], with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, LONG[:72], [71]))
+    finally:
+        engine.close()
+
+
+def exported_kv(engine, ref):
+    whole = engine._chunks[ref].source.whole
+    return whole.kv_heads * whole.head
+
+
+def test_generating_writes_what_single_passes_write_and_stops(held):
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    written = list(engine.generate(ref, "gen", SHORT, 9))
+    feed, single = list(SHORT), []
+    for _ in range(9):
+        single.append(engine.run(ref, "single", tokens=feed).tokens[0])
+        feed = [single[-1]]
+    assert written == single
+    stopped = list(engine.generate(ref, "stop", SHORT, 9, stop={written[3]}))
+    assert stopped == written[:written.index(written[3]) + 1]
+    taken = []
+    for token in engine.generate(ref, "cancel", SHORT, 9):
+        taken.append(token)
+        if len(taken) == 2:
+            break
+    assert engine.tokens_read(ref, "cancel") == len(SHORT) + 1  # the token written last has not been read back
+
+
+class ToldTheAnswer:
+    """Guesses for a test: it is told the answer, and guesses it right except for every ``wrong``-th guess."""
+
+    def __init__(self, prompt, answer, wrong, many=5):
+        self.prompt, self.answer, self.wrong, self.many, self.made = len(prompt), list(answer), wrong, many, 0
+
+    def of(self, tokens, costs):
+        self.text = list(tokens)
+        return self
+
+    def add(self, tokens):
+        self.text.extend(tokens)
+
+    def offer(self, room):
+        at = len(self.text) - self.prompt
+        guessed = self.answer[at:at + min(self.many, room)]
+        for i in range(len(guessed)):
+            self.made += 1
+            if self.wrong and self.made % self.wrong == 0:
+                guessed[i] = (guessed[i] + 1) % VOCAB
+        return guessed, 1.0 + len(guessed)  # (and how many tokens it expects the pass to write for a pass of one's time: all of them)
+
+    def held(self, guessed, held):
+        pass
+
+
+def until_refused(writing):
+    """What a job writes until the engine refuses to go on for want of room."""
+    written = []
+    with pytest.raises(EngineError, match="no room"):
+        for token in writing:
+            written.append(token)
+    return written
+
+
+@pytest.mark.parametrize("core", CORES)
+def test_a_job_whose_next_tokens_are_guessed_writes_what_it_writes_without(core, files):
+    """Guesses read along with the last token: whatever is guessed (all right, all wrong, some of each), what is
+    written is what single passes write; fewer passes are taken where guesses hold; and wherever the writing
+    ends (a stop token, the most asked for, a caller that stops listening) the job has read all but the last
+    token written, as if it had been written a token at a time."""
+    name, prompt = AS_USED, LONG[:9]
+    ref = ChunkRef(name)
+    plain = WholeEngine(locate_in(files), CORES[core](), room=128, guesses=None)
+    try:
+        plain.load(ref)
+        answer = list(plain.generate(ref, "a", prompt, 40))
+        assert plain.guessed == {}
+        to_the_end = until_refused(plain.generate(ref, "full", LONG[:100], 60))
+        assert len(to_the_end) == 29  # the 128th place is the last there is room for
+    finally:
+        plain.close()
+    for wrong in (0, 1, 3):
+        engine = WholeEngine(locate_in(files), CORES[core](), room=128, guesses=ToldTheAnswer(prompt, answer, wrong))
+        try:
+            engine.load(ref)
+            assert list(engine.generate(ref, "a", prompt, 40)) == answer, wrong
+            assert engine.tokens_read(ref, "a") == len(prompt) + 39
+            assert engine.guessed["tokens"] == 39 and engine.guessed["passes"] == (39 if wrong == 1 else engine.guessed["passes"])
+            if wrong == 0:
+                assert engine.guessed["passes"] <= 8 and engine.guessed["held"] == engine.guessed["guessed"] > 0
+            if wrong == 3:
+                assert 8 < engine.guessed["passes"] < 39 and 0 < engine.guessed["held"] < engine.guessed["guessed"]
+            # a token it stops at, in the middle of what a pass would have written
+            stop = answer[7]
+            first = answer.index(stop)
+            assert list(engine.generate(ref, "b", prompt, 40, stop={stop})) == answer[:first + 1]
+            assert engine.tokens_read(ref, "b") == len(prompt) + first
+            # no more than asked for
+            assert list(engine.generate(ref, "c", prompt, 10)) == answer[:10]
+            assert engine.tokens_read(ref, "c") == len(prompt) + 9
+            # a caller that stops listening: the job stands where a token at a time would have left it, and goes on from there
+            writing = engine.generate(ref, "d", prompt, 40)
+            assert [next(writing) for _ in range(6)] == answer[:6]
+            writing.close()
+            assert engine.tokens_read(ref, "d") == len(prompt) + 5 and not engine._ahead  # taken back there and then, not when someone next looks
+            assert engine.run(ref, "d", tokens=[answer[5]]).tokens[0] == answer[6]
+            # someone else looks at the job in the middle of what a pass wrote: it stands where a token at a time
+            # would have left it, what is handed over goes on from there, and the writing itself goes on to the same end
+            writing = engine.generate(ref, "f", prompt, 40)
+            assert [next(writing) for _ in range(4)] == answer[:4]
+            assert engine.tokens_read(ref, "f") == len(prompt) + 3
+            engine.import_state(ref, "g", engine.export_state(ref, "f"))
+            assert engine.tokens_read(ref, "g") == len(prompt) + 3
+            assert engine.run(ref, "g", tokens=[answer[3]]).tokens[0] == answer[4]
+            assert list(writing) == answer[4:]
+            assert engine.tokens_read(ref, "f") == len(prompt) + 39
+            # a job forgotten in the middle of what a pass wrote: nothing is left of it, and ending the writing says nothing
+            writing = engine.generate(ref, "h", prompt, 40)
+            assert [next(writing) for _ in range(4)] == answer[:4]
+            engine.drop(ref, "h")
+            assert not engine._ahead
+            writing.close()
+            assert engine.tokens_read(ref, "h") == 0 and "h" not in engine._chunks[ref].jobs
+            # tokens taken back by someone else in the middle: the job stands where they left it
+            writing = engine.generate(ref, "i", prompt, 40)
+            assert [next(writing) for _ in range(4)] == answer[:4]
+            engine.rewind(ref, "i", 2)
+            assert engine.tokens_read(ref, "i") == len(prompt) + 1
+            writing.close()
+            assert engine.tokens_read(ref, "i") == len(prompt) + 1
+            assert engine.run(ref, "i", tokens=answer[1:4]).tokens[0] == answer[4]
+            # room for only so many: it guesses no further than can be read, and is refused where a token at a time is
+            engine._guesses = ToldTheAnswer(LONG[:100], to_the_end, wrong)
+            assert until_refused(engine.generate(ref, "e", LONG[:100], 60)) == to_the_end
+            assert engine.tokens_read(ref, "e") == 128
+        finally:
+            engine.close()
+
+
+def test_weights_a_way_takes_however_few_the_positions_are_kept_once(exported):  # noqa: F811
+    """Where the way a product is laid out for takes calls of one position too, nothing reads the weights as they
+    come, a row after another, and they are not kept: a layer takes about half the room. Where the own sums are
+    still asked (the way starts at more positions), both are kept. Both read what the reference reads."""
+    from fjotur.engines.whole import forward
+
+    arrays, reference = exported[AS_USED], integer_spec.Reference(exported[AS_USED])
+    core = Processor((2, 3))
+    try:
+        once = core.open(arrays)
+        if once.way is None:
+            pytest.skip("this processor has no way of summing that takes these weights laid out")
+        twice = forward.Whole(arrays, core.lib, core.threads, room=1, way=once.way, handle=once.handle, from_=4, pool=core.pool, pieces=[])
+        for whole in (once, twice):
+            for piece in ["table", "scores", *range(whole.layers)]:
+                whole.hold(piece)
+                assert whole.held(piece) == whole.room_for(piece)
+        assert once.laid_only and not twice.laid_only
+        for short in ("q", "k", "v", "o", "gate", "up", "down"):
+            assert getattr(once.made[0], short).laid and not getattr(once.made[0], short).w, short
+            assert getattr(twice.made[0], short).laid and getattr(twice.made[0], short).w, short
+        assert not once.model.scores.w and twice.model.scores.w  # these models' scores have weights of their own
+        weights = sum(int(np.prod(once.shapes[f"0.{short}.w"])) for short in ("q", "k", "v", "o", "gate", "up", "down"))
+        assert twice.held(0) - once.held(0) == weights  # a byte a weight less: the copy as they come
+        assert twice.held("scores") - once.held("scores") == int(np.prod(once.shapes["head.w"]))
+        with torch.no_grad():
+            want = reference.forward(LONG[:12], at=list(range(12))).numpy()
+        for whole in (once, twice):
+            job, rows = whole.job(16), []
+            for size in (1, 1, 2, 3, 5):  # one position, and several
+                rows += list(whole.part(job, tokens=list(LONG[len(rows):len(rows) + size]), wanted=size, scores=True)[1])
+            assert np.array_equal(np.stack(rows), want)
+    finally:
+        core.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="a card's own kernels are made on a card")
+def test_a_card_has_its_own_kernel_for_one_positions_sums(exported):  # noqa: F811
+    """Where there is a card, one position's sums go by the kernel written by hand unless that is said not to be
+    wanted: if it could not be made (it is compiled by a function PyTorch keeps private), this says so, and
+    the sums do not quietly go the slower way."""
+    from fjotur.engines.whole.card_own import OwnKernels
+
+    core = card.Card("cuda")
+    model = core.open(exported[AS_USED])
+    assert isinstance(model.own, OwnKernels) and card.Card("cuda", own=None).open(exported[AS_USED]).own is None
+
+
+@pytest.mark.parametrize("laid", [None, ...], ids=["models loaded", "models mapped"])
+def test_a_processor_can_time_itself_for_its_threads(files, exported, laid):  # noqa: F811
+    """A core told the most threads it may use, and not how many: with the first model it holds whole it times
+    itself and takes what was fastest, for that model and every one after; what it computes is the same. A core
+    given its threads keeps them, and a model held in part settles nothing."""
+    name = AS_USED
+    reference = integer_spec.Reference(exported[name])
+    core = Processor(most=3, **({} if laid is ... else {"laid": laid}))
+    engine = WholeEngine(locate_in(files), core, room=128, guesses=None)
+    try:
+        engine.load(ChunkRef(SHORT_RUNS, FRONT))
+        assert core.timed is None and core.threads == (6, 8)  # a part of a model: nothing to time itself on
+        ref = ChunkRef(name)
+        engine.load(ref)
+        one, several = core.threads
+        assert core.timed is not None and {one, several} <= {2, 3} and set(core.timed[0]) == {2, 3}
+        for model in engine._models.values():  # the model it timed itself on, and the one opened before
+            assert (model.whole.model.threads_one, model.whole.model.threads) == (one, several)
+        out = engine.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, SHORT, list(range(len(SHORT)))))
+        timed = core.timed
+        engine.load(ChunkRef(UNEVEN))
+        assert core.timed is timed  # once
+        assert engine._models[next(key for key in engine._models if "24" in str(key))].whole.model.threads == several
+    finally:
+        engine.close()
+    given = Processor((2, 3))
+    engine = WholeEngine(locate_in(files), given, room=128)
+    try:
+        engine.load(ChunkRef(name))
+        assert given.timed is None and given.threads == (2, 3)
+    finally:
+        engine.close()
+
+
+def test_a_device_can_be_started_to_write_one_token_a_pass(files):
+    """The device's entry: where nothing is said its engine guesses, and --one-token-a-pass turns that off."""
+    import argparse
+
+    from fjotur import serve
+    from fjotur.engines.guessing import FromTheText
+
+    def started(**said):
+        asked = {"engine": "whole", "dtype": None, "whole_models": str(files), "device": None, "card_weights": None, "card_separate_steps": False,
+                 "threads": "2,3", "node": None, "one_token_a_pass": False, "context": 2048, **said}
+        return serve._engine(argparse.Namespace(**asked))
+
+    for said, guesses in (({}, True), ({"one_token_a_pass": True}, False)):
+        engine = started(**said)
+        try:
+            assert isinstance(engine._guesses, FromTheText) if guesses else engine._guesses is None
+            ref = ChunkRef(AS_USED.replace(" ", "_").replace(",", ""))  # the entry finds a model's file by its name alone
+            engine.load(ref)
+            list(engine.generate(ref, "a", LONG[:9], 12))
+            assert bool(engine.guessed) == guesses
+        finally:
+            engine.close()
+
+
+@pytest.mark.parametrize("core", CORES)
+@pytest.mark.parametrize("name", [SHORT_RUNS, AS_USED])
+def test_of_tokens_that_score_alike_the_first_is_the_best(core, name, exported, tmp_path):  # noqa: F811
+    """Two tokens whose rows of the table are the same always score the same. Where they score best, the one
+    with the lower number is the token chosen: with scores asked for and without, alone and in a shared pass."""
+    arrays = dict(exported[name])
+    table, shifts = ("head.w", "head.f") if "head.w" in arrays else ("embed.w", "embed.f")
+    reference = integer_spec.Reference(exported[name])
+    for length in range(6, 40):  # a text after which the best token is not the lowest one that the text leaves alone
+        prompt = LONG[:length]
+        with torch.no_grad():
+            best = int(reference.forward(prompt).argmax())
+        lower = next(token for token in range(VOCAB) if token not in prompt)
+        if lower < best:
+            break
+    else:
+        pytest.skip("no such text among these")
+    for key in (table, shifts):
+        arrays[key] = arrays[key].copy()
+        arrays[key][lower] = arrays[key][best]
+    np.savez(tmp_path / "alike.npz", **arrays)
+    engine = WholeEngine(lambda weights: tmp_path / "alike.npz", CORES[core](), room=64, guesses=None)
+    try:
+        ref = ChunkRef("alike")
+        engine.load(ref)
+        out = engine.run(ref, "a", tokens=prompt, with_scores=True)
+        row = scores(out)[0]
+        assert row[lower] == row[best] == row.max()
+        assert out.tokens[0] == lower
+        assert engine.run(ref, "b", tokens=prompt).tokens[0] == lower
+        whole = engine._chunks[ref].source.whole
+        if hasattr(whole, "together"):  # and in a pass two jobs share
+            jobs = [whole.job(64), whole.job(64)]
+            for job in jobs:
+                whole.part(job, tokens=list(prompt[:-1]))
+            assert whole.together(jobs, [prompt[-1], prompt[-1]]) == [lower, lower]
+    finally:
+        engine.close()
+
+
+def the_best(tokens):
+    """What jobs ask a shared pass for when each takes its best-scoring token: by job, the token it read last and that."""
+    return {job: (token, Sampling()) for job, token in tokens.items()}
+
+
+def drawn_by_the_reference(reference, text, sampling):
+    """The token the reference draws after ``text``: from its scores at the last position, by the number for it."""
+    with torch.no_grad():
+        row = reference.forward(text)
+    return integer_spec.sampled([int(score) for score in row.reshape(-1).tolist()], integer_spec.temperature_of(sampling.temperature),
+                                integer_spec.drawn(sampling.seed, len(text) - 1))
+
+
+def test_a_token_drawn_by_chance_is_the_one_the_reference_draws_however_it_is_asked_for(held, files):
+    """With a temperature and a seed, the token after a position is drawn: from that position's scores, by a number
+    that depends on the seed and the position alone. Every core's engine draws the reference's token: a token at a
+    time; when the text is read again in one pass (as a device checking an answer does); by passes that guess
+    ahead; and in passes several jobs share, each with a seed and a temperature of its own, beside one that
+    takes the best. Another seed draws another text; taking the best is as it was."""
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    sampling, prompt = Sampling(1.3, seed=987654321012), list(LONG[:9])
+    text, wrote = list(prompt), []
+    out = engine.run(ref, "a token at a time", tokens=prompt, sampling=sampling)
+    for _ in range(10):
+        assert out.tokens[0] == drawn_by_the_reference(reference, text, sampling), len(text)
+        wrote.append(out.tokens[0])
+        text.append(out.tokens[0])
+        out = engine.run(ref, "a token at a time", tokens=[text[-1]], sampling=sampling)
+    best = [engine.run(ref, "the best", tokens=prompt).tokens[0]]
+    for _ in range(9):
+        best.append(engine.run(ref, "the best", tokens=[best[-1]]).tokens[0])
+    other = list(engine.generate(ref, "another seed", prompt, 10, Sampling(1.3, seed=5)))
+    assert wrote != best and wrote != other  # (ten draws at a temperature above 1: the same ten by another way would be a wonder)
+    # read again in one pass: the same token at every position, and at the last ones alone
+    assert list(engine.run(ref, "read again", tokens=text[:-1], last=10, sampling=sampling).tokens) == wrote
+    assert list(engine.run(ref, "the end of it", tokens=text[:-1], last=3, sampling=sampling).tokens) == wrote[-3:]
+    # by passes that guess ahead (the engine's own guessing, where it has any), and gathered into shared passes
+    assert list(engine.generate(ref, "guessing", prompt, 10, sampling)) == wrote
+    assert list(engine.generate(ref, "gathered", prompt, 10, sampling, shared=True)) == wrote
+    # several jobs in one pass, each choosing its own way: what each is given is what it is given alone
+    ways = [sampling, Sampling(0.4, seed=1), None, Sampling(2.5, seed=2**53 - 1), None, Sampling(1.3, seed=987654321012)]
+    prompts = [list(LONG[at:at + 4 + 3 * at]) for at in range(len(ways))]
+    alone = []
+    for at, (way, start) in enumerate(zip(ways, prompts)):
+        tokens = [engine.run(ref, f"alone {at}", tokens=start, sampling=way or Sampling()).tokens[0]]
+        for _ in range(5):
+            tokens.append(engine.run(ref, f"alone {at}", tokens=[tokens[-1]], sampling=way or Sampling()).tokens[0])
+        alone.append(tokens)
+    together = [[engine.run(ref, f"together {at}", tokens=start, sampling=way or Sampling()).tokens[0]] for at, (way, start) in enumerate(zip(ways, prompts))]
+    for _ in range(5):
+        answers = engine._write_together(ref, {f"together {at}": (tokens[-1], way or Sampling()) for at, (way, tokens) in enumerate(zip(ways, together))})
+        for at, tokens in enumerate(together):
+            assert not isinstance(answers[f"together {at}"], Exception), answers[f"together {at}"]
+            tokens.append(answers[f"together {at}"])
+    assert together == alone
+    # the scores given with a drawn token are the scores it was drawn from
+    out = engine.run(ref, "with scores", tokens=prompt, sampling=sampling, with_scores=True)
+    assert out.tokens[0] == wrote[0] and np.array_equal(scores(out), wanted(reference, prompt, [len(prompt) - 1]))
+
+
+def test_the_engines_chooser_is_the_references_on_rows_of_every_kind():
+    """``chance``: the number drawn, the table of weights, the temperature taken and the token chosen, each against
+    the reference's own words: rows with equal best scores, rows spread far past what weighs anything, temperatures
+    from next to nothing to hundreds, seeds and positions at their ends."""
+    assert chance.weights().tolist() == integer_spec.weights()
+    assert all(chance.drawn(seed, position) == integer_spec.drawn(seed, position)
+               for seed in (0, 1, 2**53 - 1, 123456789012, 2**64 - 1) for position in (0, 1, 2047, 2**32 + 5, 2**64 - 1))
+    for seed, position in ((-1, 0), (2**64, 0), (0, -1), (0, 2**64)):
+        with pytest.raises(ValueError):
+            chance.drawn(seed, position)
+    made, differ = np.random.default_rng(4), 0
+    for vocab, spread in ((50, 40000), (301, 3000), (2000, 200000), (301, 8), (64, 2**23 - 1)):
+        for trial in range(12):
+            row = made.integers(-spread, spread, vocab).astype(np.int32)
+            if trial % 3 == 0:
+                row[made.integers(0, vocab, 3)] = row.max()  # several best scores
+            for given in (0.7, 1.0, 0.01, 5.0, 1e-9, 300.0, 1023.9, 1e30):
+                temperature, seed, position = integer_spec.temperature_of(given), int(made.integers(0, 2**53)), int(made.integers(0, 4096))
+                assert chance.temperature_of(given) == temperature
+                differ += chance.chosen(row[None], temperature, seed, [position])[0] != integer_spec.sampled([int(score) for score in row], temperature,
+                                                                                                               integer_spec.drawn(seed, position))
+    assert differ == 0
+    rows = made.integers(-3000, 3000, (5, 301)).astype(np.int32)  # several rows at once: each by its own position's number
+    assert chance.chosen(rows, 1024, 7, [3, 4, 5, 6, 7]) == [chance.chosen(row[None], 1024, 7, [3 + at])[0] for at, row in enumerate(rows)]
+    for bad in (0, -1.0, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            chance.temperature_of(bad)
+    # a card draws on the card, by sums of its own: the same tokens, many rows at once, each row its own way
+    for vocab, spread in ((301, 3000), (2000, 200000), (64, 2**23 - 1), (50, 2**31 - 1)):
+        rows = made.integers(-spread, spread, (3 * card.DRAWN_AT_ONCE + 5, vocab)).astype(np.int32)
+        rows[::4, made.integers(0, vocab, 3)] = rows.max()  # several best scores in some rows
+        how = [(integer_spec.temperature_of((0.7, 1.0, 0.01, 5.0, 1e-9, 300.0, 1e30)[at % 7]), int(made.integers(0, 2**53))) for at in range(len(rows))]
+        positions = [int(made.integers(0, 4096)) for _ in rows]
+        want = [integer_spec.sampled([int(score) for score in row], temperature, integer_spec.drawn(seed, position))
+                for row, (temperature, seed), position in zip(rows, how, positions)]
+        for device in ("cpu", *(["cuda"] if torch.cuda.is_available() else [])):  # (a card's sums are the card's own program)
+            on_card = card.Card(device)
+            assert on_card.drawn(torch.from_numpy(rows).to(device), how, positions) == want, device
+            assert on_card.drawn(torch.from_numpy(rows).to(device, torch.int64)[:1], how[:1], positions[:1]) == want[:1]
+    hot = [1023.0, 1023.9995, 1023.9996, 1024.0, 1e30, 1.7e308]  # up to the most, and no further
+    assert [chance.temperature_of(given) for given in hot] == [integer_spec.temperature_of(given) for given in hot] == [1047552, 1048575, 2**20, 2**20, 2**20, 2**20]
+
+
+def test_what_it_does_not_do_it_refuses(held, files):
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    with pytest.raises(EngineError):
+        engine.run(ref, "early", tokens=SHORT)  # not loaded
+    engine.load(ref)
+    with pytest.raises(EngineError):
+        engine.load(ref)
+    for bad in (dict(), dict(tokens=SHORT, last=len(SHORT) + 1), dict(tokens=[VOCAB]),
+                dict(hidden=Array((1, 2, WIDTH), "int32", bytes(8 * WIDTH))), dict(tokens=LONG[:129])):
+        with pytest.raises(EngineError):
+            engine.run(ref, "refused", **bad)
+    assert engine.tokens_read(ref, "refused") == 0
+    back = ChunkRef(name, BACK)
+    engine.load(back)
+    for bad in (Array((1, 2, WIDTH), "float32", bytes(8 * WIDTH)), Array((1, 2, WIDTH + 1), "int32", bytes(8 * (WIDTH + 1))),
+                Array((1, 1, WIDTH), "int32", np.full(WIDTH, 2**24, dtype=np.int32).tobytes())):
+        with pytest.raises(EngineError):
+            engine.run(back, "refused", hidden=bad)
+    for other in (ChunkRef("no such model"), ChunkRef(name, quantization="4bit"), ChunkRef(name, compute_dtype="float32"), ChunkRef(name, version="trained")):
+        with pytest.raises(EngineError):
+            engine.load(other)
+    engine.run(ref, "full", tokens=LONG[:128])
+    with pytest.raises(EngineError):
+        engine.run(ref, "full", tokens=[1])  # no room left
+    assert engine.tokens_read(ref, "full") == 128
+
+
+def test_memory_is_what_is_held_and_shared_pieces_count_once(held):
+    engine, name, reference = held
+    whole, front, back = ChunkRef(name, WHOLE), ChunkRef(name, FRONT), ChunkRef(name, BACK)
+    assert engine.used_bytes() == 0
+    alone = {ref: engine.bytes_together([ref]) for ref in (whole, front, back)}  # asked before anything is loaded
+    assert engine.used_bytes() == 0 and alone[front] < alone[whole] and alone[back] < alone[whole]
+    assert engine.load(front) == alone[front] == engine.used_bytes()
+    added = engine.load(back)
+    assert engine.used_bytes() == alone[front] + added == engine.bytes_together([front, back]) == alone[whole]
+    assert engine.load(whole) == 0 and engine.used_bytes() == alone[whole]  # nothing it needs is new
+    engine.run(whole, "job", tokens=SHORT)
+    assert engine.job_bytes(whole, "job") > 0 and engine.job_bytes(whole, "nobody") == 0
+    assert engine.take_back_bytes(whole, "job") == 0  # (layers that look back keep every position anyway)
+    engine.drop(whole, "job")
+    engine.drop(whole, "nobody")
+    assert engine.job_bytes(whole, "job") == 0 and engine.tokens_read(whole, "job") == 0
+    engine.unload(whole)
+    assert engine.used_bytes() == alone[whole]  # the two parts still need every piece
+    engine.unload(back)
+    assert engine.used_bytes() == alone[front]
+    engine.unload(front)
+    assert engine.used_bytes() == 0
+    with pytest.raises(EngineError):
+        engine.unload(front)
+    engine.load(whole)  # and it reads again after everything was let go
+    assert list(engine.run(whole, "again", tokens=SHORT).tokens) == [int(wanted(reference, SHORT, [len(SHORT) - 1])[0].argmax())]
+
+
+def test_what_it_says_it_computes_goes_by_what_the_file_holds(files, exported, tmp_path):  # noqa: F811
+    one, two = (WholeEngine(locate, card.Card("cpu")) for locate in (locate_in(files), lambda weights: tmp_path / "again.npz"))  # whatever computes
+    try:
+        np.savez(tmp_path / "again.npz", **dict(reversed(list(exported[SHORT_RUNS].items()))))  # the same numbers, written another way
+        said = one.numerics(ChunkRef(SHORT_RUNS))
+        assert said == two.numerics(ChunkRef("whatever it is called there")) and said[0] == "whole numbers"
+        assert said != one.numerics(ChunkRef(AS_USED)) and one.used_bytes() == 0  # and nothing was loaded to say so
+        with pytest.raises(EngineError):
+            one.numerics(ChunkRef("no such model"))
+    finally:
+        one.close()
+        two.close()
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_model_laid_out_beside_its_file_is_mapped_and_not_loaded(files, exported, name):  # noqa: F811
+    """A processor's core finds the model laid out next to the file of its numbers and maps it: what it computes,
+    what it says the numbers hold and how the pieces are counted are as when it is loaded; nothing is laid out."""
+    from fjotur.engines.whole import forward
+
+    reference = integer_spec.Reference(exported[name])
+    ref, front = ChunkRef(name), ChunkRef(name, FRONT)
+    mapped, loaded = (WholeEngine(locate_in(files), core, room=128) for core in (Processor((2, 3)), Processor((2, 3), laid=None)))
+    try:
+        assert mapped.bytes_together([ref]) > mapped.bytes_together([front]) > 0 and mapped.used_bytes() == 0
+        whole = mapped._models[(name, "", "", "base")].whole
+        assert isinstance(whole, forward.Mapped) and not whole.kept
+        assert mapped.numerics(ref) == loaded.numerics(ref)  # said by the file laid out, and the same as the numbers read through
+        took = mapped.load(front)
+        assert took == mapped.used_bytes() == mapped.bytes_together([front]) and whole.kept == {0, "table"}
+        assert mapped.load(ref) == mapped.used_bytes() - took and mapped.used_bytes() == mapped.bytes_together([ref, front])
+        assert mapped.used_bytes() <= forward.beside(locate_in(files)(name)).stat().st_size  # the pieces are parts of the file
+        loaded.load(ref)
+        assert isinstance(loaded._models[(name, "", "", "base")].whole, forward.Whole)
+        for engine in (mapped, loaded):
+            out = engine.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, SHORT, list(range(len(SHORT)))))
+        assert whole.went() == loaded._models[(name, "", "", "base")].whole.went()
+        mapped.unload(ref)
+        assert mapped.used_bytes() == took and whole.kept == {0, "table"}
+        mapped.unload(front)
+        assert mapped.used_bytes() == 0 and not whole.kept
+        mapped.load(ref)  # and it reads again after everything was let go
+        assert list(mapped.run(ref, "b", tokens=SHORT).tokens) == [int(wanted(reference, SHORT, [len(SHORT) - 1])[0].argmax())]
+    finally:
+        mapped.close()
+        loaded.close()
+
+
+def older(path, than):
+    import os
+
+    os.utime(path, ns=(than.stat().st_mtime_ns - 10**9,) * 2)
+
+
+def not_a_model(folder, core, numbers, exported):  # noqa: F811
+    forward_beside(numbers).write_bytes(b"something else" * 1000)
+
+
+def laid_out_before_the_numbers(folder, core, numbers, exported):  # noqa: F811
+    older(forward_beside(numbers), numbers)
+
+
+def laid_out_to_start_elsewhere(folder, core, numbers, exported):  # noqa: F811
+    from fjotur.engines.whole import holds
+
+    from fjotur.engines.whole import forward
+
+    arrays = exported[AS_USED]
+    usual = core.open(arrays)
+    handle = dict((found.name, handle) for found, handle in forward.ways_here(core.lib, forward.run_of(arrays)))[usual.way.name]
+    whole = forward.Whole(arrays, core.lib, core.threads, way=usual.way, handle=handle, from_=usual.way.from_ + 7, pool=core.pool,
+                          below=forward.below_of(core.lib, arrays, usual.way))  # as a loader that starts the way at more positions would
+    image.write(whole, forward_beside(numbers), holds.of(arrays))
+
+
+def not_saying_what_it_holds(folder, core, numbers, exported):  # noqa: F811
+    whole = core.open(exported[AS_USED])
+    for piece in [*range(whole.layers), "table", "scores"]:
+        whole.hold(piece)
+    image.write(whole, forward_beside(numbers))
+
+
+def forward_beside(numbers):
+    from fjotur.engines.whole import forward
+
+    return forward.beside(numbers)
+
+
+@pytest.mark.parametrize("spoiled, said", [(not_a_model, "not a model laid out"), (laid_out_before_the_numbers, "older than"),
+                                            (laid_out_to_start_elsewhere, "laid out here now it would say"), (not_saying_what_it_holds, "does not say what")],
+                         ids=lambda value: value.__name__.replace("_", " ") if callable(value) else None)
+def test_a_laid_out_file_that_is_not_what_would_be_laid_out_now_is_said_and_not_used(exported, tmp_path, spoiled, said):  # noqa: F811
+    """What lies beside a model's numbers may be anything: a file of something else, one laid out before the
+    numbers were written again, one a loader with other settings wrote, one that cannot say which numbers it
+    is of. None is computed from: the reason is said and the model is loaded from its numbers, as if no such
+    file were there."""
+    from fjotur.engines.whole import forward
+
+    name, numbers = AS_USED, tmp_path / "model.npz"
+    np.savez(numbers, **exported[name])
+    core = Processor((2, 3))
+    if core.open(exported[name]).way is None:
+        pytest.skip("this processor's products go no way that weights are laid out for")
+    image.lay(core, numbers)
+    engine, ref = WholeEngine(lambda weights: numbers, core, room=128), ChunkRef(name)
+    try:
+        engine.load(ref)
+        assert isinstance(engine._models[(name, "", "", "base")].whole, forward.Mapped)  # as it was written, it is used
+        engine.unload(ref)
+        engine._forget((name, "", "", "base"))
+        spoiled(tmp_path, core, numbers, exported)
+        with pytest.warns(UserWarning, match=said):
+            engine.load(ref)
+        assert isinstance(engine._models[(name, "", "", "base")].whole, forward.Whole)
+        out = engine.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(out), wanted(integer_spec.Reference(exported[name]), SHORT, list(range(len(SHORT)))))
+    finally:
+        engine.close()
+
+
+def test_a_file_laid_out_from_other_numbers_is_not_passed_off_as_the_models(exported, tmp_path):  # noqa: F811
+    """A file laid out from other numbers of the same shape cannot be told from the right one by looking at it.
+    What a device says it computes is therefore what the file it computes from says: with such a file beside
+    the model, it says the other numbers, and whoever sets devices against each other sees it. And where the
+    model's own numbers were read through before the file came to lie there, it is found out and not used."""
+    from fjotur.engines.whole import forward
+
+    name, numbers, other = AS_USED, tmp_path / "model.npz", tmp_path / "other.npz"
+    changed = dict(exported[name])
+    changed["0.q.w"] = changed["0.q.w"].copy()
+    changed["0.q.w"][0, 0] += 1 if changed["0.q.w"][0, 0] < 127 else -1
+    np.savez(other, **changed)
+    np.savez(numbers, **exported[name])
+    ref, key = ChunkRef(name), (name, "", "", "base")
+    core = Processor((2, 3))
+    plain = WholeEngine(lambda weights: numbers, Processor((2, 3), laid=None), room=128)
+    theirs = WholeEngine(lambda weights: other, Processor((2, 3), laid=None), room=128)
+    asked, first = (WholeEngine(lambda weights: numbers, core, room=128) for _ in range(2))
+    try:
+        assert asked.numerics(ref) == plain.numerics(ref) != theirs.numerics(ref)  # nothing laid out yet: the numbers are read through
+        asked._forget(key)
+        image.lay(core, other, to=forward.beside(numbers))  # the other numbers, laid out beside this model's
+        with pytest.warns(UserWarning, match="other numbers"):
+            asked.load(ref)
+        assert isinstance(asked._models[key].whole, forward.Whole) and asked.numerics(ref) == plain.numerics(ref)
+        out = asked.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(out), wanted(integer_spec.Reference(exported[name]), SHORT, list(range(len(SHORT)))))
+        assert first.numerics(ref) == theirs.numerics(ref)  # one that never read the numbers says what it computes from
+        assert isinstance(first._models[key].whole, forward.Mapped)
+    finally:
+        for engine in (asked, first):  # the two share a core, which the others' closing does not touch
+            engine._chunks.clear()
+            for model in engine._models.values():
+                model.close()
+            engine._models.clear()
+        plain.close()
+        theirs.close()
+        core.close()
+
+
+def test_what_a_laid_out_model_holds_is_said_without_reading_its_numbers_through(files, monkeypatch):
+    """A device is asked what it computes before it is asked to load anything. With the model laid out, the file
+    says it: the numbers (as large as the model) are not read through to answer."""
+    from fjotur.engines.whole import forward, holds
+
+    ref = ChunkRef(AS_USED)
+    plain = WholeEngine(locate_in(files), Processor((2, 3), laid=None), room=128)
+    engine = WholeEngine(locate_in(files), Processor((2, 3)), room=128)
+    try:
+        read_through = plain.numerics(ref)
+
+        def never(arrays):
+            raise AssertionError("the model's numbers were read through")
+
+        monkeypatch.setattr(holds, "of", never)
+        assert engine.numerics(ref) == read_through and engine.used_bytes() == 0
+        assert isinstance(engine._models[(AS_USED, "", "", "base")].whole, forward.Mapped)
+        engine.load(ref)
+        assert engine.numerics(ref) == read_through
+    finally:
+        plain.close()
+        engine.close()
+
+
+def test_a_model_is_laid_out_again_while_a_device_computes_from_the_old_file(exported, tmp_path):  # noqa: F811
+    """Where the system lets a mapped file be replaced, the device goes on with the one it has and the next to
+    open finds the new one; where it does not (Windows), the old file stays and laying out says what to do. The
+    folder's name is not ASCII: a path is a path."""
+    import sys
+
+    from fjotur.engines.whole import forward
+
+    folder = tmp_path / "模型"
+    folder.mkdir()
+    name, numbers = AS_USED, folder / "model.npz"
+    np.savez(numbers, **exported[name])
+    core, ref = Processor((2, 3)), ChunkRef(name)
+    image.lay(core, numbers)
+    engine = WholeEngine(lambda weights: numbers, core, room=128)
+    try:
+        engine.load(ref)
+        assert isinstance(engine._models[(name, "", "", "base")].whole, forward.Mapped)
+        if sys.platform == "win32":
+            with pytest.raises(OSError, match="stop the device"):
+                image.lay(core, numbers)
+        else:
+            image.lay(core, numbers)
+        assert [path.name for path in sorted(folder.iterdir())] == ["model.img", "model.npz"]  # nothing half written is left
+        out = engine.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(out), wanted(integer_spec.Reference(exported[name]), SHORT, list(range(len(SHORT)))))
+    finally:
+        engine.close()
+
+
+def test_a_mixture_as_a_device_opens_it_goes_the_ways_a_device_goes(exported_mixture):  # noqa: F811
+    """Opened as a device opens a model (the way this processor is best at for many positions, another below it
+    where it has one): an expert given one position and an expert given many go different ways, and the whole
+    numbers are the reference's either way."""
+    arrays = exported_mixture[MIXTURE]
+    core = Processor((2, 3))
+    whole = core.open(arrays)
+    for piece in [*range(whole.layers), "table", "scores"]:
+        whole.hold(piece)
+    reference = integer_spec.Reference(arrays)
+    with torch.no_grad():
+        want = reference.forward(LONG[:140], at=list(range(140))).numpy()
+    whole.tally()
+    job = whole.job(160)
+    one = np.concatenate([whole.part(job, tokens=[token], scores=True)[1] for token in LONG[:20]])
+    _, many = whole.part(job, tokens=LONG[20:140], wanted=120, scores=True)
+    assert np.array_equal(one, want[:20]) and np.array_equal(many, want[20:])
+    done = {how for how, count in whole.tally().items() if count}
+    assert done == {found.name for found in (whole.way, whole.below) if found} or (not whole.way and done == {"own"})
+    core.close()
+
+
+def written_together(engine, ref, prompts, rounds):
+    """Each job's prompt read, then ``rounds`` tokens of each, every round asked for in one go: by job, what it wrote."""
+    token = {f"job {at}": engine.run(ref, f"job {at}", tokens=list(prompt)).tokens[0] for at, prompt in enumerate(prompts)}
+    written = {job: [first] for job, first in token.items()}
+    for _ in range(rounds):
+        answers = engine._write_together(ref, the_best(token))
+        for job, answer in answers.items():
+            assert not isinstance(answer, Exception), answer
+            written[job].append(answer)
+        token = answers
+    return written
+
+
+def written_alone(engine, ref, prompts, rounds):
+    written = {}
+    for at, prompt in enumerate(prompts):
+        token = engine.run(ref, f"job {at}", tokens=list(prompt)).tokens[0]
+        written[f"job {at}"] = [token]
+        for _ in range(rounds):
+            token = engine.run(ref, f"job {at}", tokens=[token]).tokens[0]
+            written[f"job {at}"].append(token)
+    return written
+
+
+MANY = [LONG[start % 200:start % 200 + 1 + (7 * start) % 30] for start in range(0, 40 * 5, 5)]  # forty prompts of 1 to 30 tokens
+
+
+@pytest.mark.parametrize("kept", [None, card.computed_again], ids=["step by step", "passes kept"])
+def test_many_more_jobs_than_sixteen_share_a_pass_and_keep_their_places(files, kept):
+    """Forty jobs of different lengths writing at once on a card's core: one pass for all of them, each job's
+    tokens what it writes alone, and none put out of its place for another."""
+    ref = ChunkRef(AS_USED)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=kept), room=128, guesses=None)
+    shared = WholeEngine(locate_in(files), card.Card("cpu", kept=kept), room=128, guesses=None)
+    try:
+        alone.load(ref)
+        shared.load(ref)
+        want = written_alone(alone, ref, MANY, 6)
+        assert written_together(shared, ref, MANY, 6) == want
+        assert shared.together_sizes == {40: 6} and shared.apart == 0 and shared.halved == 0 and shared.reseated == 0
+    finally:
+        alone.close()
+        shared.close()
+
+
+def test_jobs_with_fewer_places_than_there_are_jobs_take_turns_and_it_shows(files):
+    """A card that keeps room for ten jobs side by side, and twenty-five writing: passes of ten, jobs put out of
+    their places for others (counted), and each job's tokens still what it writes alone."""
+    ref = ChunkRef(AS_USED)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    try:
+        alone.load(ref)
+        each = alone._models[(AS_USED, "", "", "base")].whole.job(128, 0, LAYERS, True, True).nbytes  # as a job starts: memory for 64 positions
+        want = written_alone(alone, ref, MANY[:25], 5)
+        shared = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again, together=10 * each), room=128, guesses=None)
+        try:
+            shared.load(ref)
+            assert written_together(shared, ref, MANY[:25], 5) == want
+            assert set(shared.together_sizes) == {10, 5} and shared.apart == 0 and shared.reseated > 0
+        finally:
+            shared.close()
+    finally:
+        alone.close()
+
+
+def test_a_pass_the_core_has_no_memory_for_is_computed_as_smaller_ones(files):
+    """Where a core says it has no memory for a pass of so many jobs, the jobs are computed in two passes of half
+    as many, and those in halves again if need be: counted, never each alone, and the tokens are the same."""
+    ref, key = ChunkRef(AS_USED), (AS_USED, "", "", "base")
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    shared = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    try:
+        alone.load(ref)
+        shared.load(ref)
+        whole = shared._models[key].whole
+        together = whole.together
+
+        def short_of_memory(jobs, tokens, **more):
+            if len(jobs) > 6:
+                raise MemoryError("the card has no memory of its own left for a pass of so many")
+            return together(jobs, tokens, **more)
+
+        whole.together = short_of_memory
+        assert written_together(shared, ref, MANY[:20], 4) == written_alone(alone, ref, MANY[:20], 4)
+        assert shared.together_sizes == {5: 16} and shared.halved == 12 and shared.apart == 0
+    finally:
+        alone.close()
+        shared.close()
+
+
+def test_a_card_says_in_words_that_a_pass_is_too_large_for_what_it_has_free(files, exported):  # noqa: F811
+    """A pass's own working memory (what every job looks back over, and every job's scores) is asked of the card
+    before the pass is made: one that does not fit is refused, saying so, with nothing read; the engine then
+    computes it as smaller passes. A pass that is kept works in memory it holds already, and plays."""
+    ref, key = ChunkRef(AS_USED), (AS_USED, "", "", "base")
+    core = Told("cpu", kept=card.computed_again)
+    engine = WholeEngine(locate_in(files), core, room=128, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    try:
+        engine.load(ref)
+        alone.load(ref)
+        whole = engine._models[key].whole
+        jobs = [whole.job(128, 0, LAYERS, True, True) for _ in range(24)]
+        for job, prompt in zip(jobs, MANY):
+            whole.part(job, tokens=list(prompt))
+        assert whole.seated(jobs[0]) == card.SEATED and whole.fits_together(jobs[0]) == card.TOGETHER[-1]
+        whole.together(jobs, [1] * 24)  # with memory to spare, one pass
+        core.left = card.LEFT_FREE + working(whole, 8, 64)  # room for a pass of eight that looks back a little, no more
+        assert whole._choosing(32) < working(whole, 8, 64) < working(whole, 32, 64)
+        assert whole.together(jobs, [1] * 24) is not None  # the pass that is kept: all it needs is room to choose the tokens
+        core.left = card.LEFT_FREE + whole._choosing(32) - 1
+        with pytest.raises(MemoryError, match="no memory of its own left for a pass of 32 jobs"):
+            whole.together(jobs, [1] * 24)
+        core.left = card.LEFT_FREE + working(whole, 8, 64)
+        whole.recorded.clear()  # with nothing kept of it, it is to be made
+        read = [job.read for job in jobs]
+        with pytest.raises(MemoryError, match="no memory of its own left for a pass of 32 jobs looking back over 64 places"):
+            whole.together(jobs, [1] * 24)
+        assert [job.read for job in jobs] == read
+        core.left -= 1  # a pass to be made needs all of it: what it and its scores take to be made, and choosing the tokens
+        with pytest.raises(MemoryError, match="no memory of its own left for a pass of 8 jobs"):
+            whole.together(jobs[:8], [1] * 8)
+        core.left += 1
+        assert whole.together(jobs[:8], [1] * 8) is not None
+        for job in jobs:
+            job.forget()
+        core.left = 1 << 40
+        want = written_alone(alone, ref, MANY[:24], 3)
+        # The jobs come while the card has memory (one that came to a card this full would be turned away); then
+        # something else takes it, and what is left is room for a pass of eight.
+        token = {f"job {at}": engine.run(ref, f"job {at}", tokens=list(prompt)).tokens[0] for at, prompt in enumerate(MANY[:24])}
+        written = {job: [first] for job, first in token.items()}
+        core.left = card.LEFT_FREE + working(whole, 8, 64)
+        engine.halved = 0
+        for _ in range(3):
+            token = engine._write_together(ref, the_best(token))
+            assert not any(isinstance(answer, Exception) for answer in token.values()), token
+            for job, answer in token.items():
+                written[job].append(answer)
+        assert written == want
+        assert engine.halved > 0 and engine.apart == 0 and set(engine.together_sizes) <= {6, 8, 12}
+        with pytest.raises(NoRoom, match="no memory of its own left for another job"):  # and one that comes now is turned away
+            engine.run(ref, "late", tokens=list(MANY[0]))
+    finally:
+        engine.close()
+        alone.close()
+
+
+def test_a_pass_the_card_had_no_memory_for_is_not_tried_again_until_it_has_more(files):
+    """A pass of many jobs that the card ran out of memory making costs the pass several times over and everything
+    that was kept. So it is refused from then on without being tried, while the card has no more free than it had
+    then; the engine goes by smaller passes meanwhile, which stay kept, and every job writes what it writes alone."""
+    ref, key = ChunkRef(AS_USED), (AS_USED, "", "", "base")
+    core = Told("cpu", kept=card.computed_again)
+    core.left = 1 << 30
+    engine = WholeEngine(locate_in(files), core, room=128, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    try:
+        engine.load(ref)
+        alone.load(ref)
+        whole = engine._models[key].whole
+        through, tried = whole.through, []
+
+        def no_more_than_eight(first, last, reads_tokens, given, rows):
+            if isinstance(rows, card._OfSeveralJobs):  # a pass several jobs share
+                tried.append(len(given))
+                if len(given) > 8:
+                    raise torch.OutOfMemoryError("no memory for a pass of so many")
+            return through(first, last, reads_tokens, given, rows)
+
+        whole.through = no_more_than_eight
+        want = written_alone(alone, ref, MANY[:24], 6)
+        assert written_together(engine, ref, MANY[:24], 6) == want
+        large = [n for n in tried if n > 8]
+        assert len(large) == 2 and set(large) == {32, 16}  # each tried once: twenty-four jobs, then the halves of twelve
+        assert set(engine.together_sizes) == {6} and engine.halved > 6 and engine.apart == 0
+        dropped = whole.forgot
+        assert dropped == 2  # what was kept went with each pass that could not be made
+        assert written_together(engine, ref, MANY[:24], 3) == written_alone(alone, ref, MANY[:24], 3)
+        assert [n for n in tried if n > 8] == large and whole.forgot == dropped  # not tried, and what is kept stays
+        core.left = 2 << 30  # more free than when they failed: they are tried again
+        assert written_together(engine, ref, MANY[:24], 2) == written_alone(alone, ref, MANY[:24], 2)
+        assert len([n for n in tried if n > 8]) > len(large)
+    finally:
+        engine.close()
+        alone.close()
+
+
+def test_a_core_that_reads_memory_where_it_lies_takes_jobs_of_every_size_in_one_pass(files):
+    """Which jobs share a pass is the core's to say. A card's core that gathers what its jobs remember takes those of
+    one size of memory together. One that is told where each job's memory lies takes them all in one pass: no job
+    is moved anywhere or given more memory for it, and each looks back as far as it has read. Either way every
+    job writes what it writes alone."""
+    ref, key = ChunkRef(AS_USED), (AS_USED, "", "", "base")
+    engine = WholeEngine(locate_in(files), where_memory_lies(), room=128, guesses=None)
+    by_size = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    prompts = [LONG[at:at + length] for at, length in enumerate((3, 20, 50, 62, 70, 90, 100, 110))]  # some of 64 places, some of 128, some growing
+    try:
+        for each in (engine, by_size, alone):
+            each.load(ref)
+        whole = engine._models[key].whole
+        want = written_alone(alone, ref, prompts, 6)
+        assert written_together(by_size, ref, prompts, 6) == want
+        assert max(by_size.together_sizes) < 8
+        assert written_together(engine, ref, prompts, 6) == want
+        assert set(engine.together_sizes) == {8} and engine.halved == 0 and engine.apart == 0
+        assert not whole.seats.side_by_side and whole.moved == 0 and whole.aside == 0  # nobody sat anywhere
+        sizes = sorted(memory.size for memory in engine._chunks[ref].jobs.values())
+        assert sizes == [64, 64, 64, 128, 128, 128, 128, 128]  # each as much as it has read, none brought to the largest
+        jobs = [whole.job(128) for _ in prompts] + [whole.job(100)]  # (one with room for less than the others have)
+        for job, prompt in zip(jobs, [*prompts, prompts[0]]):
+            whole.part(job, tokens=list(prompt))
+        assert whole.in_passes(jobs) == [jobs] and whole.fits_together(jobs[0], len(jobs)) == card.TOGETHER[-1]
+    finally:
+        engine.close()
+        by_size.close()
+        alone.close()
+
+
+def test_memory_read_where_it_lies_is_each_jobs_own_whatever_its_heads_and_wherever_it_has_moved(exported_other_heads):  # noqa: F811
+    """A pass that is told where each job's memory lies: for a model whose heads remember in several rows (or in
+    one), jobs of different lengths sharing passes and taking some alone, two of them growing past a size of
+    memory on the way (their memory then lies somewhere else). Every job's scores at every position are what a
+    core that gathers gives; and in the end each job's own memory holds, layer by layer, what that core's job
+    remembers: nothing was written anywhere else."""
+    arrays = exported_other_heads
+    gathers, lies = card.Card("cpu", kept=card.computed_again).open(arrays), where_memory_lies().open(arrays)
+    for model in (gathers, lies):
+        for piece in ["table", "scores", *range(model.layers)]:
+            model.hold(piece)
+    prompts = [list(LONG[at:at + length]) for at, length in enumerate((3, 40, 58, 61))]
+    theirs, mine = [gathers.job(200) for _ in prompts], [lies.job(200) for _ in prompts]
+    feed = []
+    for there, here, prompt in zip(theirs, mine, prompts):
+        (token,), rows = gathers.part(there, tokens=prompt, scores=True)
+        assert np.array_equal(lies.part(here, tokens=prompt, scores=True)[1], rows)
+        feed.append(token)
+    for round_ in range(9):
+        want = [gathers.part(there, tokens=[token], scores=True) for there, token in zip(theirs, feed)]
+        alone = round_ % 3  # one of them in a pass of its own this time, the others together
+        chosen, rows = lies.together([here for at, here in enumerate(mine) if at != alone], [token for at, token in enumerate(feed) if at != alone], scores=True)
+        got = dict(zip([at for at in range(len(mine)) if at != alone], zip(chosen, rows)))
+        (token,), row = lies.part(mine[alone], tokens=[feed[alone]], scores=True)
+        got[alone] = (token, row[0])
+        for at, ((token,), row) in enumerate(want):
+            assert got[at][0] == token and np.array_equal(got[at][1], row[0]), (round_, at)
+        feed = [token for (token,), _ in want]
+    assert [job.size for job in mine] == [64, 64, 128, 128] and not lies.seats.side_by_side
+    # what a job leaves when it grows is given back at once, not held until its next pass (its addresses had been noted)
+    import weakref
+
+    job = lies.job(200)
+    lies.part(job, tokens=prompts[2])
+    left, where = weakref.ref(job.kept[0][0]), job.lies()[0].copy()
+    job.hold(100)
+    assert job.size == 128 and left() is None and not np.array_equal(job.lies()[0], where)
+    for there, here in zip(theirs, mine):
+        for layer in range(lies.layers):
+            assert all(np.array_equal(one, other) for one, other in zip(here.layer(layer), there.layer(layer)))
+
+
+def working(whole, size, looks_over, memory=64):
+    """Bytes a pass of ``size`` jobs takes of a card while nothing of it is kept: to make it and its scores' pass,
+    and to choose the tokens."""
+    return whole._to_make(whole._of_several(memory, size, looks_over)) + whole._to_make(("scores", size)) + whole._choosing(size)
+
+
+class Counted(card.Card):
+    """A card for a test that has so many bytes of its own and counts what is taken of them: what the jobs of its
+    model remember, and what every pass that is kept holds. Where there is no card a pass kept is only computed
+    again and holds nothing, so this one tells what each holds: the model's own sum for it times ``holds``, and
+    that making it took ``making`` times as much."""
+
+    total = 1 << 40
+    model = None
+    holds = making = 1.0
+
+    def free(self, settled=False):
+        if self.model is None:
+            return self.total
+        return self.total - sum(job.nbytes for job in self.model.jobs) - sum(held["bytes"] for held in self.model.recorded.values())
+
+    def open(self, arrays, beside=None):
+        self.model = super().open(arrays, beside)
+        usual = self.model._kept
+
+        def kept(key, made, compute, **said):
+            if key not in self.model.recorded:  # (said before it is kept: keeping it is what may take the card past its memory)
+                told = int(self.model._said(key) * self.holds)
+                plain = self.kept
+                self.kept = lambda compute: (plain(compute)[0], told, int(told * self.making))
+                try:
+                    return usual(key, made, compute, **said)
+                finally:
+                    self.kept = plain
+            return usual(key, made, compute, **said)
+
+        self.model._kept = kept
+        return self.model
+
+
+def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported):  # noqa: F811
+    """After long prompts a card may be full of passes kept to be played again. A job that comes then, or one that
+    reads on past the memory it has, is given its memory: the passes the jobs do not need next go, the ones used
+    longest ago first, and are made again when they are wanted. Only where all of them together would not be
+    enough is the job refused, and then none of them has gone. What is written is the same throughout."""
+    core = Counted("cpu", kept=card.computed_again)
+    whole = core.open(exported[AS_USED])
+    plain = card.Card("cpu", kept=card.computed_again).open(exported[AS_USED])
+    for model in (whole, plain):
+        for piece in ["table", "scores", *range(model.layers)]:
+            model.hold(piece)
+    core.holds = 3.0
+    taken = lambda: sum(held["bytes"] for held in whole.recorded.values())  # noqa: E731
+
+    def a_long_prompt_read_and_gone():
+        core.total = 1 << 40
+        gone = whole.job(256)
+        for at, upto in ((0, 40), (40, 100), (100, 200)):  # passes that look back over 64, 128 and 256 places are kept, and stay when the job is gone
+            whole.part(gone, tokens=LONG[at:upto])
+        gone.forget()
+
+    # a job that comes
+    a_long_prompt_read_and_gone()
+    start = card.LOOKS_OVER[0]
+    remembered, (wanted, choosing) = whole.remembers(0, whole.layers, start), whole._passes_wanted(0, whole.layers, start, coming=1)
+    kept, to_make = taken(), sum(whole._to_make(name) for name in wanted if name not in whole.recorded)
+    in_turn = [name for name in whole.recorded if name not in wanted]  # (the one used longest ago first)
+    others = sum(whole.recorded[name]["bytes"] for name in in_turn)
+    assert not whole.jobs and others > to_make > 0 and len(in_turn) > 1
+    core.total = kept + card.LEFT_FREE + remembered + choosing - 1  # one byte short of a job's memory, with all that is kept
+    forgot = whole.forgot
+    job, other = whole.job(256), plain.job(256)  # (it was turned away: "no memory of its own left for another job")
+    left = [name for name in whole.recorded if name not in wanted]
+    assert whole.forgot > forgot and left and left == in_turn[-len(left):] != in_turn, "of what was kept, the ones used longest ago went, and no more than had to"
+    assert np.array_equal(whole.part(job, tokens=LONG[:40], scores=True)[1], plain.part(other, tokens=LONG[:40], scores=True)[1])
+
+    # a job that reads on past the memory it has: twice the positions
+    a_long_prompt_read_and_gone()
+    assert job.size == start and job.read == 40
+    each, (wanted, choosing) = job._bytes_for(2 * start), whole._passes_wanted(0, whole.layers, 2 * start)
+    to_make = sum(whole._to_make(name) for name in wanted if name not in whole.recorded)
+    in_turn = [name for name in whole.recorded if name not in wanted]
+    names, others = set(whole.recorded), sum(whole.recorded[name]["bytes"] for name in in_turn)
+    assert others > to_make > 0 and len(in_turn) > 1
+    held_now = sum(mine.nbytes for mine in whole.jobs) + taken()
+    # not with all of them gone: the job is as it was, and so is everything that was kept
+    core.total = held_now + card.LEFT_FREE + each + to_make + choosing - others - 1
+    forgot = whole.forgot
+    with pytest.raises(MemoryError, match=f"no memory of its own left for a job to remember {2 * start} positions"):
+        job.hold(start + 1)
+    assert set(whole.recorded) == names and whole.forgot == forgot and job.size == start and job.read == 40
+    # one byte short with all that is kept, and room once some of it goes
+    core.total = held_now + card.LEFT_FREE + each + choosing - 1
+    job.hold(start + 1)
+    left = [name for name in whole.recorded if name not in wanted]
+    assert job.size == 2 * start and whole.forgot > forgot and left and left == in_turn[-len(left):] != in_turn
+    core.total = 1 << 40
+    assert np.array_equal(whole.part(job, tokens=LONG[40:100], scores=True)[1], plain.part(other, tokens=LONG[40:100], scores=True)[1])
+    assert job.read == 100
+    # a job that comes is counted among those that will share a pass: it is given memory only where there is room for that pass too
+    whole._forget_recordings()
+    remembered = whole.remembers(0, whole.layers, start)
+    alone, shared = whole._room_to_work(0, whole.layers, start), whole._room_to_work(0, whole.layers, start, coming=1)
+    assert shared > alone
+    core.total = sum(mine.nbytes for mine in whole.jobs) + card.LEFT_FREE + remembered + shared - 1
+    with pytest.raises(MemoryError, match="no memory of its own left for another job"):
+        whole.job(256)
+    core.total += 1
+    assert whole.job(256) in whole.jobs
+
+
+class Stepping:
+    """A clock that is ``step`` seconds further each time it is read: a part that makes no pass reads it at its
+    beginning and at its end, and so does the making of a pass, so each takes ``step``."""
+
+    def __init__(self) -> None:
+        self.now, self.step = 0.0, 0.0
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+@pytest.mark.parametrize("core", [lambda **said: card.Card("cpu", kept=card.computed_again, **said), where_memory_lies],
+                         ids=["memory in seats", "memory where it lies"])
+def test_a_few_positions_get_a_pass_of_their_own_once_filling_them_out_has_cost_what_making_it_takes(exported, monkeypatch, core):  # noqa: F811
+    """A few positions are filled out to a larger pass until the parts so read have together taken as much longer
+    than a part of one position as a pass takes to make. From then on they have a pass of their own, and fewer
+    positions that have none ride the smallest pass kept that holds them: which costs them little, so theirs is
+    not made. What is written is the same whichever pass read it."""
+    monkeypatch.setattr(card, "LOOKS_OVER", (64,))  # one length to look over, so that a size is one pass
+    clock = Stepping()
+    whole, plain = core(clock=clock).open(exported[AS_USED]), card.Card("cpu", kept=None).open(exported[AS_USED])
+    for model in (whole, plain):
+        for piece in ["table", "scores", *range(model.layers)]:
+            model.hold(piece)
+    job, other, read = whole.job(64), plain.job(64), [0]
+    sizes = lambda: sorted(name[4] for name in whole.recorded if name[0] != "scores")  # noqa: E731
+    lost = lambda: sorted((name[4], seconds) for name, seconds in whole.lost.items())  # noqa: E731
+
+    def reads(count, took):
+        clock.step = took
+        tokens = list(LONG[read[0]:read[0] + count])
+        read[0] += count
+        assert np.array_equal(whole.part(job, tokens=tokens, scores=True)[1], plain.part(other, tokens=tokens, scores=True)[1])
+
+    reads(1, 1 / 2)  # the pass of one is made: half a second
+    reads(1, 1 / 16)  # and what a part of one position takes is known
+    reads(3, 3 / 16)  # (the pass they are filled out to is made: a part that says nothing of what a pass takes)
+    assert sizes() == [1, card.FILLED_TO] and lost() == []
+    for _ in range(4):
+        reads(3, 3 / 16)  # an eighth of a second longer than one position, each time
+    assert sizes() == [1, card.FILLED_TO] and lost() == [(4, 1 / 2)], "filled out, until that has cost what making a pass takes"
+    reads(3, 1 / 2)
+    assert sizes() == [1, 4, card.FILLED_TO] and lost() == [], "then a pass of four is made"
+    made = whole.made
+    for _ in range(3):
+        reads(2, 5 / 64)  # two have no pass of their own: the pass of four holds them, a sixty-fourth longer than one
+    reads(4, 5 / 64)
+    reads(5, 3 / 16)  # nor have five, and no pass kept holds them but the one filled out
+    assert sizes() == [1, 4, card.FILLED_TO] and whole.made == made and lost() == [(2, 3 / 64), (8, 1 / 8)]
+    reads(card.FILLED_TO - read[0], 3 / 16)  # more than the few have sizes for: filled out as before, whatever it takes
+    assert sizes() == [1, 4, card.FILLED_TO] and whole.made == made and lost() == [(2, 3 / 64), (8, 1 / 8)]
+
+
+def test_passes_of_a_few_positions_give_way_before_the_others(exported, monkeypatch):  # noqa: F811
+    """Of the passes kept, as many as may be: one of a few positions goes before any other, since a larger pass
+    reads what it read; a new one takes another kind's place only while fewer than ``KEPT_FEW`` of them are kept,
+    and after that the place of one of its own kind."""
+    monkeypatch.setattr(card, "LOOKS_OVER", (64,))
+    monkeypatch.setattr(card, "KEPT", 4)
+    monkeypatch.setattr(card, "KEPT_FEW", 1)
+    clock = Stepping()
+    whole = card.Card("cpu", kept=card.computed_again, clock=clock).open(exported[AS_USED])
+    for piece in ["table", "scores", *range(whole.layers)]:
+        whole.hold(piece)
+    job, read = whole.job(64), [0]
+    kept = lambda: sorted(name[1] if name[0] == "scores" else name[4] for name in whole.recorded)  # noqa: E731  (the scores' pass of one, then the layers' by size)
+    few = lambda: sorted(name[4] for name, held in whole.recorded.items() if held["few"])  # noqa: E731
+
+    def reads(count, took, wanted=1):
+        clock.step = took
+        whole.part(job, tokens=list(LONG[read[0]:read[0] + count]), wanted=wanted, scores=True)
+        read[0] += count
+
+    reads(1, 1 / 4)
+    reads(1, 1 / 16)
+    reads(3, 1)
+    reads(3, 1)  # one part filled out has cost more than a pass takes to make
+    assert kept() == [1, 1, card.FILLED_TO] and few() == []
+    reads(3, 1 / 4)  # the pass of four: there is room for it
+    assert kept() == [1, 1, 4, card.FILLED_TO] and few() == [4]
+    reads(7, 1)
+    reads(7, 1 / 4)  # the pass of eight: one of a few is kept already, so it takes that one's place
+    assert kept() == [1, 1, 8, card.FILLED_TO] and few() == [8]
+    reads(4, 1, wanted=4)  # the scores of four positions: a pass that nothing stands in for, so the pass of eight goes
+    assert kept() == [1, 1, 4, card.FILLED_TO] and few() == [] and sorted(name[0] == "scores" for name in whole.recorded) == [False, False, True, True]
+    reads(2, 1)
+    reads(2, 1 / 4)  # none of a few is kept now: the pass of two takes the place of the pass used longest ago
+    assert few() == [2] and len(whole.recorded) == 4
+
+
+def test_what_a_pass_took_when_it_was_kept_is_what_room_is_kept_by(exported, monkeypatch):  # noqa: F811
+    """The core's own sums of what a pass takes were set by one model on one card; on others they are off, both
+    ways. So the card's word is taken where there is one. A pass that has been kept is reckoned at what it held
+    and at what making it took, and still is when it has been let go. A pass not made yet is reckoned over its
+    sum by as much as the worst of its kind made so far was over its own, and takes as much more to make as the
+    worst did: never under its sum, whatever a pass held less than its own."""
+    core = Counted("cpu", kept=card.computed_again)
+    whole = core.open(exported[AS_USED])
+    for piece in ["table", "scores", *range(whole.layers)]:
+        whole.hold(piece)
+    one, few, many = (whole._of_one(0, whole.layers, True, 64, positions, 64) for positions in (1, card.FILLED_TO, card.AT_ONCE))
+    scores, said, several = ("scores", 1), whole._said, whole._of_several(64, 16, 64)
+    # (the model of the test is small: what any pass holds at the least is set as low for it, so that only its
+    # pass of one position is of the smallest, as on a model of a real size)
+    monkeypatch.setattr(card, "HOLDS_AT_LEAST", said(one) - card.HOLDS_AT_LEAST + 1)
+    assert said(one) < 2 * card.HOLDS_AT_LEAST <= said(few) < said(many) and 2 * card.HOLDS_AT_LEAST <= said(several)
+    # before any pass is made: the sums, and to make one no more than it will hold
+    assert not whole.took and all(whole._takes(name) == whole._to_make(name) == said(name) for name in (one, few, many, scores))
+    assert whole._room_to_work(0, whole.layers, 64) == said(many) + said(scores) + whole._choosing(1)
+    core.holds, core.making = 3.0, 2.0
+    job = whole.job(64)
+    whole.part(job, tokens=[LONG[0]])  # makes the pass of one position and the scores of one
+    held = int(said(one) * 3.0)
+    assert whole.took[one] == (held, held * 2) and (whole._takes(one), whole._to_make(one)) == whole.took[one]
+    # the smallest passes hold what any pass does at the least: what they are over their sums raises nothing else
+    assert not whole.over and all(whole._takes(name) == whole._to_make(name) == said(name) for name in (few, many, several))
+    core.holds, core.making = 1.75, 1.25  # (as the widest model was over the sums on the card they were set on)
+    whole.part(job, tokens=LONG[1:41])  # makes the pass of a few positions
+    assert whole.took[few] == (int(said(few) * 1.75), int(int(said(few) * 1.75) * 1.25))
+    # passes not made yet: over their sums by as much in what they hold, and by as much in what making them takes
+    holding, to_make = whole.over["layers"]
+    assert holding == pytest.approx(1.75, rel=1e-6) and to_make == pytest.approx(1.75 * 1.25, rel=1e-6) and "scores" not in whole.over
+    for name in (many, several):
+        assert said(name) * 1.74 < whole._takes(name) <= said(name) * 1.75 + 1 and said(name) * 2.18 < whole._to_make(name) <= said(name) * 2.1875 + 1
+    assert whole._takes(("scores", 16)) == said(("scores", 16))  # (the scores' passes are a kind of their own)
+    # the room kept for the job's passes: the scores' pass is kept, so nothing for it; the pass that reads a prompt
+    # is still to be made, and what is kept of the others gives way to it
+    assert whole._room_to_work(0, whole.layers, 64) == max(whole._to_make(many) - held - whole.took[few][0], 0) + whole._choosing(1)
+    # one that holds less than its sum says is reckoned at that, and lowers nothing else
+    core.holds, core.making = 0.5, 1.0
+    job.forget()  # (a job alone: two would have room kept for the pass they share as well)
+    other = whole.job(128)
+    whole.part(other, tokens=LONG[:100])  # makes the pass of many positions, looking back over 128
+    read = whole._of_one(0, whole.layers, True, 128, card.AT_ONCE, 128)
+    assert whole.took[read] == (int(said(read) * 0.5),) * 2 and whole._takes(read) < said(read)
+    assert whole.over["layers"] == (holding, to_make) and whole._takes(many) > said(many) * 1.74
+    # and with the pass that reads a prompt kept, and the scores', there is nothing left to keep room for but choosing
+    assert whole._room_to_work(0, whole.layers, 128) == whole._choosing(1)
+    other.forget()
+    # let go, they are still known: what is to be made again takes what it took
+    told = dict(whole.took)
+    whole._forget_recordings()
+    assert not whole.recorded and whole.took == told and whole._to_make(one) == held * 2
+    assert whole._room_to_work(0, whole.layers, 64) == whole._to_make(many) + whole._to_make(scores) + whole._choosing(1)
+    # a pass that is only computed again tells nothing: nothing is taken for the card's word
+    plain = card.Card("cpu", kept=card.computed_again).open(exported[AS_USED])
+    for piece in ["table", "scores", *range(plain.layers)]:
+        plain.hold(piece)
+    plain.part(plain.job(64), tokens=[LONG[0]])
+    assert plain.recorded and not plain.took and not plain.over
+
+
+@pytest.mark.parametrize("lies", [False, True], ids=["jobs side by side", "memory where it lies"])
+def test_what_jobs_remember_leaves_a_card_room_to_make_the_pass_they_share(files, lies):
+    """Jobs read their prompts one after another until the card is nearly full, before any pass of several has been
+    made. What they remember leaves room for that pass: the jobs past it are turned away as they come or read (no
+    room: nothing wrong with them), and the others' first pass together is made, for all of them at once, and so
+    are their later ones. One that comes while they write and has room joins them, reading its prompt by a pass
+    that had not been kept; one that has none is turned away; neither costs the others their pass. They write
+    what each writes alone. (Filled to the last, the card could make them no pass of that size: they would fall
+    to passes of fewer, or of one.)"""
+    ref, key = ChunkRef(AS_USED), (AS_USED, "", "", "base")
+    core = where_memory_lies(card=Counted) if lies else Counted("cpu", kept=card.computed_again)
+    engine = WholeEngine(locate_in(files), core, room=200, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=200, guesses=None)
+    prompts = [LONG[at:at + 100 + at % 3] for at in range(12)]  # each remembers 128 positions once it has read its prompt
+    late = [LONG[30:33], LONG[40:140]]  # two that come later: one with a few tokens (read by a pass of another size), one like the rest
+    try:
+        engine.load(ref)
+        alone.load(ref)
+        whole = engine._models[key].whole
+        probe = whole.job(200)
+        small, large = probe.nbytes, probe._bytes_for(128)
+        probe.forget()
+        del probe
+        # room for ten of them to remember 128 positions, for the passes they need to be made and played, and a little over
+        core.total = card.LEFT_FREE + 10 * large + whole._room_to_work(0, whole.layers, 128, coming=10) + small + large // 2
+        assert working(whole, 16, 128) > 2 * large  # (so that without the room kept, more of them would get in)
+        token, turned_away = {}, []
+        for at, prompt in enumerate(prompts[:9]):
+            token[f"job {at}"] = engine.run(ref, f"job {at}", tokens=list(prompt)).tokens[0]
+        want = written_alone(alone, ref, [*prompts[:9], *late], 8)
+        written = {job: [first] for job, first in token.items()}
+
+        def a_round(sharing):
+            nonlocal token
+            engine.together_sizes.clear()
+            token = engine._write_together(ref, the_best(token))
+            assert not any(isinstance(answer, Exception) for answer in token.values()), token
+            assert dict(engine.together_sizes) == {sharing: 1}, dict(engine.together_sizes)  # one pass, all of them
+            for job, answer in token.items():
+                written.setdefault(job, []).append(answer)
+
+        for _ in range(2):
+            a_round(9)
+        # one more comes, with a prompt of a few tokens: there is room for it, and for the pass that reads it
+        token["job 9"] = engine.run(ref, "job 9", tokens=list(late[0])).tokens[0]
+        written["job 9"] = [token["job 9"]]
+        all_ten = 10 if lies else 9  # (side by side, a job whose memory is of another size has passes of its own)
+        a_round(all_ten)
+        made = whole.made
+        # and the rest come: the card has no room for another (as they come, or when one reads past what a job starts with)
+        for at, prompt in enumerate([late[1], *prompts[9:]], 10):
+            with pytest.raises(NoRoom, match="no memory of its own left"):
+                engine.run(ref, f"job {at}", tokens=list(prompt))
+        for _ in range(5):
+            a_round(all_ten)
+        assert engine.halved == 0 and engine.apart == 0 and core.free() >= card.LEFT_FREE
+        assert whole.made == made  # no pass had to be made again: none was put out for another
+        assert len(engine._chunks[ref].jobs) == 12  # of the four turned away, two were given nothing at all (the other two what a job starts with, and no more)
+        # once every pass they need is kept, what is still left free is room to choose their tokens each time
+        kept, whole.recorded = whole.recorded, {"all of them": {"bytes": 1 << 40}}
+        assert whole._room_to_work(0, whole.layers, 128) == whole._choosing(16) > 0 and whole._room_to_work(1, whole.layers - 1, 128) == 0
+        whole.recorded = kept
+        assert all(tokens_ == want[job][:len(tokens_)] for job, tokens_ in written.items()) and len(written["job 0"]) == 9 and len(written["job 9"]) == 7
+        # a job of a part of the model shares no pass and gives no scores: room is kept for its own passes, no more
+        assert whole._room_to_work(1, whole.layers - 1, 128, coming=5) == max(
+            whole._to_make(whole._of_one(1, whole.layers - 1, False, 128, card.AT_ONCE, 128)) - sum(held["bytes"] for held in whole.recorded.values()), 0)
+    finally:
+        engine.close()
+        alone.close()
+
+
+class NoMorePlacesThan:
+    """PyTorch, but for places side by side for more than so many jobs: the card has no memory for those."""
+
+    def __init__(self, most):
+        self.most = most
+
+    def __getattr__(self, name):
+        return getattr(torch, name)
+
+    def zeros(self, shape, *more, **said):
+        if isinstance(shape, tuple) and len(shape) == 4 and shape[0] > self.most + 1:
+            raise torch.OutOfMemoryError("no memory for these places")
+        return torch.zeros(shape, *more, **said)
+
+
+def test_a_job_sitting_beside_others_has_what_it_remembers_in_its_place_and_nowhere_else(exported):  # noqa: F811
+    """Jobs that sit side by side take the card's memory once: what each remembers moves into its place, and out
+    again into tensors of its own when it leaves (looked at from outside, computing alone, growing). Where the
+    card does not hold more places beside what is to go into them, that waits in the machine's memory meanwhile;
+    where the places cannot be made at all, every job is as it was and those there are places for go on."""
+    arrays = exported[AS_USED]
+    core = Told("cpu", kept=card.computed_again)
+    model, alone = core.open(arrays), card.Card("cpu", kept=card.computed_again).open(arrays)
+    for each in (model, alone):
+        for piece in ["table", "scores", *range(each.layers)]:
+            each.hold(piece)
+    prompts = [list(prompt) for prompt in MANY[:40]]
+    jobs, apart = [model.job(128) for _ in prompts], [alone.job(128) for _ in prompts]
+    feed = [model.part(job, tokens=prompt)[0] for job, prompt in zip(jobs, prompts)]
+    assert feed == [alone.part(job, tokens=prompt)[0] for job, prompt in zip(apart, prompts)]
+    each = jobs[0].nbytes
+
+    def held():  # bytes of what the jobs remember, wherever it lies
+        return model.seats.taken() + sum(k.numel() * 2 + v.numel() * 2 for job in jobs if job.kept is not None for k, v in job.kept)
+
+    def written(some):
+        nonlocal feed
+        want = [alone.part(apart[at], tokens=[feed[at]])[0] for at in some]
+        assert model.together([jobs[at] for at in some], [feed[at] for at in some]) == want
+        for at, token in zip(some, want):
+            feed[at] = token
+
+    assert held() == 40 * each and all(job.kept is not None for job in jobs)
+    first = list(range(20))
+    written(first)
+    assert all(jobs[at].kept is None for at in first) and model.seats.taken() == 33 * each and held() == (33 + 20) * each
+    assert jobs[0].nbytes == each  # what it takes is said the same wherever it lies
+    # looked at from outside, a job moves out; at its next pass with the others it moves in again
+    remembered = jobs[3].layer(0)
+    assert jobs[3].kept is not None and held() == (33 + 21) * each
+    assert [np.array_equal(mine, theirs) for mine, theirs in zip(remembered, apart[3].layer(0))] == [True, True]
+    written(first)
+    assert jobs[3].kept is None and held() == (33 + 20) * each
+    # more jobs than the places there are, and the card with nothing to spare: the places are made anew with
+    # what goes into them waiting in the machine's memory
+    core.left = card.LEFT_FREE
+    model._without_recordings_of(64)  # (as a pass does before its places are made anew: what is kept is of the old ones)
+    model.seats.together(jobs, 64)
+    core.left = 1 << 40
+    assert model.aside == 1 and all(job.kept is None for job in jobs) and held() == model.seats.taken() == 65 * each
+    everyone = list(range(40))
+    for at in range(20, 40):  # those that had not written yet catch up with the first twenty, each alone
+        for _ in range(2):
+            want = alone.part(apart[at], tokens=[feed[at]])[0]
+            assert model.part(jobs[at], tokens=[feed[at]])[0] == want
+            feed[at] = want
+    assert all(jobs[at].kept is not None for at in range(20, 40)) and all(jobs[at].kept is None for at in first)
+    written(everyone)
+    assert all(job.kept is None for job in jobs) and held() == 65 * each and model.moved == 0
+    # places that cannot be made: every job as it was, and it is said; no more than there are places for go on
+    core.t = NoMorePlacesThan(64)
+    late = [model.job(128) for _ in range(30)]
+    for job, prompt in zip(late, prompts):
+        model.part(job, tokens=prompt)
+    with pytest.raises(MemoryError, match="no memory left for 128 jobs to sit side by side"):
+        model.seats.together(jobs + late, 128)
+    assert all(job.kept is None for job in jobs) and all(job.kept is not None for job in late) and len(model.seats.side_by_side[(0, model.layers, 64)][1]) == 64
+    written(everyone)
+    core.t = torch
+
+
+def test_a_card_with_no_memory_to_draw_in_leaves_the_jobs_where_they_stood(exported):  # noqa: F811
+    """Drawing a token takes memory of the card too. Where there is none, the pass is refused as any pass the card
+    has no memory for is: its jobs stand where they stood, and read the same positions again to the same tokens."""
+    core = card.Card("cpu")
+    model = core.open(exported[AS_USED])
+    for piece in ["table", "scores", *range(model.layers)]:
+        model.hold(piece)
+    how, job, other = (integer_spec.temperature_of(1.3), 77), model.job(64), model.job(64)
+    for each in (job, other):
+        model.part(each, tokens=LONG[:5])
+    drawn = core.drawn
+
+    def none_left(*given):
+        raise MemoryError("nothing left to add the weights up in")
+
+    core.drawn = none_left
+    try:
+        with pytest.raises(MemoryError):
+            model.part(job, tokens=LONG[5:8], wanted=3, chance=how)
+        with pytest.raises(MemoryError):
+            model.together([job, other], [LONG[5], LONG[5]], chance=[how, None])
+        assert (job.read, other.read) == (5, 5)
+        best = model.together([job, other], [LONG[5], LONG[5]], chance=[None, None])  # (nothing to draw: nothing asked of it)
+        assert best[0] == best[1] and (job.read, other.read) == (6, 6)
+    finally:
+        core.drawn = drawn
+    job.take_back(1), other.take_back(1)
+    mine, theirs = model.part(job, tokens=LONG[5:8], wanted=3, chance=how), model.part(other, tokens=LONG[5:8], wanted=3, chance=how)
+    assert mine == theirs and len(mine) == 3
+
+
+@pytest.mark.parametrize("kept", [None, card.computed_again], ids=["step by step", "passes kept"])
+def test_what_a_job_remembers_on_a_card_grows_as_it_reads_and_changes_nothing(exported, kept):  # noqa: F811
+    """A job on a card starts with memory for 64 positions and has twice as much each time it reads past what it
+    has, up to the room it was given. What it computes at every position (just under each size, at it, and past
+    it) is what a job given all its memory at the start computes, and what the reference does."""
+    arrays = exported[AS_USED]
+    model = card.Card("cpu", kept=kept).open(arrays)
+    for piece in ["table", "scores", *range(model.layers)]:
+        model.hold(piece)
+    grows, whole = model.job(200), model.job(200)
+    whole.hold(200)
+    assert (grows.size, whole.size) == (64, 200) and grows.nbytes * 201 == whole.nbytes * 65
+    sizes = []
+    for at, token in enumerate(LONG[:150]):
+        mine, theirs = model.part(grows, tokens=[token], scores=True), model.part(whole, tokens=[token], scores=True)
+        assert mine[0] == theirs[0] and np.array_equal(mine[1], theirs[1]), at
+        sizes.append(grows.size)
+    assert sizes[62:66] == [64, 64, 128, 128] and sizes[126:130] == [128, 128, 200, 200] and grows.nbytes == whole.nbytes
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(LONG[:150], at=[63, 64, 127, 128, 149]).numpy()
+    again = model.job(200)
+    got = model.part(again, tokens=LONG[:150], wanted=150, scores=True)[1]  # and read in one call, which grows it at once
+    assert again.size == 200 and np.array_equal(got[[63, 64, 127, 128, 149]], want)
+    for one, other in zip(grows.layer(1), whole.layer(1)):
+        assert np.array_equal(one, other)
+
+
+@pytest.mark.parametrize("core", CORES)
+def test_a_job_may_fill_as_many_positions_as_the_lanes_it_starts_on_say(files, core):
+    """How many positions a job may fill comes with the lanes an engine is placed with, so that every device of a
+    pool goes by the pool's one number: the most that the lanes its chunk lies in say; the engine's own number
+    where none says; what it started with, once a job has started; and where a lane says more than the model's
+    file has positions for, no job starts, and why is said."""
+    ref = ChunkRef(AS_USED)
+    engine = WholeEngine(locate_in(files), CORES[core](), room=64, guesses=None)
+    try:
+        engine.load(ref)
+        positions = engine._chunks[ref].source.whole.positions
+        assert positions >= 128
+        engine.run(ref, "own", tokens=LONG[:60])
+        with pytest.raises(EngineError, match="it has read 60 of the 64 it has room for"):
+            engine.run(ref, "own", tokens=LONG[60:70])
+        engine.place({"main": [ref], "helper": [ref], "another": [ChunkRef("another model")]}, rooms={"main": 96, "helper": 128, "another": 16})
+        engine.run(ref, "placed", tokens=LONG[:120])
+        assert engine.tokens_read(ref, "placed") == 120
+        with pytest.raises(EngineError, match="it has read 120 of the 128 it has room for"):
+            engine.run(ref, "placed", tokens=LONG[120:130])
+        with pytest.raises(EngineError, match="it has read 60 of the 64 it has room for"):  # a job that had started keeps its own
+            engine.run(ref, "own", tokens=LONG[60:70])
+        engine.place({"main": [ref], "another": [ChunkRef("another model")]}, rooms={"another": 16})  # its lanes say nothing now
+        engine.run(ref, "later", tokens=LONG[:60])
+        with pytest.raises(EngineError, match="it has read 60 of the 64 it has room for"):
+            engine.run(ref, "later", tokens=LONG[60:70])
+        engine.place({"main": [ref]}, rooms={"main": positions + 1})
+        with pytest.raises(EngineError, match=f"may fill {positions + 1} positions, and this model's file has {positions}"):
+            engine.run(ref, "too far", tokens=LONG[:4])
+        assert engine.tokens_read(ref, "too far") == 0
+        engine.place({"main": [ref]}, rooms={"main": positions})
+        engine.run(ref, "as far as the file", tokens=LONG[:4])
+        assert engine.tokens_read(ref, "as far as the file") == 4
+    finally:
+        engine.close()
+
+
+def test_a_job_that_cannot_grow_on_a_card_stays_as_it_was_and_says_so(files):
+    """The card has no memory for a job to remember more: the pass that needed it fails in words, the job has read
+    what it had read, and goes on when there is memory again."""
+    ref, key = ChunkRef(AS_USED), (AS_USED, "", "", "base")
+    core = Told("cpu", kept=card.computed_again)
+    engine = WholeEngine(locate_in(files), core, room=128, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    try:
+        engine.load(ref)
+        alone.load(ref)
+        want = [alone.run(ref, "a", tokens=LONG[:64]).tokens[0]]
+        want.append(alone.run(ref, "a", tokens=[want[0]]).tokens[0])
+        assert list(engine.run(ref, "a", tokens=LONG[:64]).tokens) == [want[0]]
+        before = engine.job_bytes(ref, "a")
+        core.left = card.LEFT_FREE  # nothing to spare
+        # no room on this device now is its own kind of refusal: nothing is wrong with the job, which can go on elsewhere or later
+        with pytest.raises(NoRoom, match="no memory of its own left for a job to remember 128 positions"):
+            engine.run(ref, "a", tokens=[want[0]])
+        refused = engine._write_together(ref, the_best({"a": want[0]}))["a"]
+        assert isinstance(refused, NoRoom) and "no memory of its own left" in str(refused)
+        from fjotur import transport
+
+        assert transport._ERRORS[type(refused).__name__] is NoRoom  # and it is that on the far side of a connection, not a connection that failed
+        assert engine.tokens_read(ref, "a") == 64 and engine.job_bytes(ref, "a") == before
+        # a job that has read all it may is refused as ever: that is the job's own limit, and more room would not help
+        # A job's state brought to a card with room to make the job but not for what it remembers: no room, as its own
+        # kind of refusal (that is how a job comes that was turned away elsewhere), and nothing of it is kept here.
+        whole = engine._models[key].whole
+        moved = alone.export_state(ref, "a")
+        small = engine._chunks[ref].jobs["a"]._bytes_for(64)  # what a job starts with
+        core.left = card.LEFT_FREE + whole._room_to_work(0, whole.layers, 128, coming=1) + small + 1
+        with pytest.raises(NoRoom, match="state for moved: the card has no memory of its own left for a job to remember 128 positions"):
+            engine.import_state(ref, "moved", moved)
+        assert "moved" not in engine._chunks[ref].jobs and len(whole.jobs) == 1
+        core.left = 1 << 40
+        engine.import_state(ref, "moved", moved)
+        assert engine.tokens_read(ref, "moved") == 65 and list(engine.run(ref, "moved", tokens=[want[1]]).tokens) == list(alone.run(ref, "a", tokens=[want[1]]).tokens)
+        engine.run(ref, "full", tokens=LONG[:128])
+        for refused in (engine._write_together(ref, the_best({"full": 1}))["full"], pytest.raises(EngineError, engine.run, ref, "full", tokens=[1]).value):
+            assert isinstance(refused, EngineError) and not isinstance(refused, NoRoom)
+        core.left = card.LEFT_FREE
+        core.left = 1 << 40
+        assert list(engine.run(ref, "a", tokens=[want[0]]).tokens) == [want[1]] and engine.job_bytes(ref, "a") > before
+    finally:
+        engine.close()
+        alone.close()
+
+
+def test_a_grown_jobs_state_crosses_to_a_job_that_has_not_grown(files):
+    """What a job remembers after it has grown, handed to another engine: the job there is given the memory it
+    needs as the state arrives, and goes on with the same tokens."""
+    ref = ChunkRef(AS_USED)
+    here, there = (WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None) for _ in range(2))
+    try:
+        here.load(ref)
+        there.load(ref)
+        token = here.run(ref, "a", tokens=LONG[:90]).tokens[0]
+        there.import_state(ref, "b", here.export_state(ref, "a"))
+        assert there.tokens_read(ref, "b") == 90 and there.job_bytes(ref, "b") == here.job_bytes(ref, "a")
+        for _ in range(5):
+            mine, theirs = here.run(ref, "a", tokens=[token]).tokens[0], there.run(ref, "b", tokens=[token]).tokens[0]
+            assert mine == theirs
+            token = mine
+        here.rewind(ref, "a", 60)  # and taken back to under its first size, it keeps the memory it has
+        assert here.tokens_read(ref, "a") == 35 and here.job_bytes(ref, "a") == there.job_bytes(ref, "b")
+    finally:
+        here.close()
+        there.close()
+
+
+def test_jobs_of_different_sizes_of_memory_are_shared_passes_with_their_like(files):
+    """Twelve jobs that have read some forty tokens and twelve that have read past the first size of memory, all asking
+    at once: two passes, one for each size, none computed alone; and when the short ones have all grown, the
+    places they sat in are given back for the larger ones."""
+    ref, key = ChunkRef(AS_USED), (AS_USED, "", "", "base")
+    prompts = [LONG[at:at + 40 + at % 4] for at in range(12)] + [LONG[at:at + 70 + at % 9] for at in range(12)]
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again), room=128, guesses=None)
+    try:
+        alone.load(ref)
+        probe = alone._models[key].whole.job(128, 0, LAYERS, True, True)
+        probe.hold(128)
+        shared = WholeEngine(locate_in(files), card.Card("cpu", kept=card.computed_again, together=26 * probe.nbytes), room=128, guesses=None)
+        try:
+            shared.load(ref)
+            assert written_together(shared, ref, prompts, 4) == written_alone(alone, ref, prompts, 4)
+            assert shared.together_sizes == {12: 8} and shared.apart == 0 and shared.halved == 0 and shared.reseated == 0
+            whole = shared._models[key].whole
+            assert sorted(size for _, _, size in whole.seats.side_by_side) == [64, 128]
+            token = {f"job {at}": 1 for at in range(24)}
+            for _ in range(25):  # the short ones read past 64 as well
+                token = shared._write_together(ref, the_best(token))
+                assert not any(isinstance(answer, Exception) for answer in token.values())
+            assert shared.apart == 0 and shared.together_sizes[24] > 0  # all of one size now, and one pass
+            assert [size for _, _, size in whole.seats.side_by_side] == [128] or whole.seats.taken() <= whole.share + 2 * probe.nbytes
+        finally:
+            shared.close()
+    finally:
+        alone.close()
+
+
+@pytest.fixture(scope="module")
+def own_on_a_processor():
+    """The card's own kernels, their text compiled for this processor and run there (``kernels_on_a_processor``)."""
+    import kernels_on_a_processor
+
+    return kernels_on_a_processor.here(torch)
+
+
+def test_the_cards_kernel_that_ends_several_positions_sums_gives_what_the_separate_steps_give(own_on_a_processor):
+    """``card_own``'s ``ended``: each run's 32-bit sums times that run's step, the runs added, the bias joined, the
+    shift and the limit. Set against the same in the reference's words, for sums and shifts at their limits, with
+    a bias and without, and for counts that do not fill a block of threads."""
+    made = torch.Generator().manual_seed(5)
+    for runs, positions, rows, biased, limit in ((1, 1, 7, True, 2**15 - 1), (3, 5, 37, False, 2**23 - 1), (9, 17, 300, True, 2**62), (2, 64, 256, True, 2**15 - 1)):
+        sums = torch.randint(-2**24, 2**24, (runs, positions, rows), generator=made, dtype=torch.int32)
+        sums[:, 0, :], sums[:, -1, 0] = 2**24, -2**24  # as large as a run of 1024 columns of bytes comes, each way
+        steps = torch.randint(1, 259, (runs, positions), generator=made)
+        held = {"by": torch.randint(-3, 21, (rows,), generator=made)}
+        held["by"][:3] = torch.tensor([0, 1, 20])
+        if biased:
+            held["b"] = torch.randint(-2**30, 2**30, (rows,), generator=made)
+        total = (sums.long() * steps[:, :, None]).sum(0) + held.get("b", 0)
+        want = integer_spec.shift(total, held["by"][None, :].expand(positions, rows)).clamp(-limit, limit)
+        assert torch.equal(own_on_a_processor.ended(held, sums, steps, limit), want), (runs, positions, rows)
+
+
+def test_the_cards_kernel_for_one_positions_sums_gives_what_the_separate_steps_give(own_on_a_processor):
+    """``card_own``'s ``product_of_one``: 32 threads to a row, each taking every 32nd four bytes of it, their sums
+    handed along and ended by the first. Set against the sums of products taken plainly, for rows that do not
+    fill a block and widths that leave some threads nothing."""
+    made = torch.Generator().manual_seed(6)
+    for runs, rows, wide, biased, limit in ((1, 5, 64, True, 2**15 - 1), (3, 37, 1024, False, 2**23 - 1), (2, 300, 160, True, 2**62)):
+        weights = torch.randint(-127, 128, (runs, rows, wide), generator=made, dtype=torch.int8)
+        values = torch.randint(-127, 128, (runs, 1, wide), generator=made, dtype=torch.int8)
+        weights[:, 0], values[0] = 127, 127  # a row's sum as large as it comes
+        steps = torch.randint(1, 259, (runs,), generator=made)
+        held = {"bytes": weights, "by": torch.randint(-3, 21, (rows,), generator=made)}
+        if biased:
+            held["b"] = torch.randint(-2**30, 2**30, (rows,), generator=made)
+        total = ((weights.long() * values.long()).sum(-1) * steps[:, None]).sum(0) + held.get("b", 0)
+        want = integer_spec.shift(total, held["by"]).clamp(-limit, limit)[None, :]
+        assert torch.equal(own_on_a_processor.product_of_one(held, values, steps, limit), want), (runs, rows, wide)
+
+
+def test_the_cards_kernel_for_looking_back_gives_what_it_is_written_out_as(own_on_a_processor, exported):  # noqa: F811
+    """``card_own``'s ``looked_back``, its own text run a block of threads at a time, against the same written out
+    line for line below (which another test sets against the card's other way of looking back): heads that
+    share what one remembers, positions that look as far as they have read, rows read in another order than they
+    lie, and what is remembered at its limits."""
+    made = torch.Generator().manual_seed(7)
+    exps = torch.from_numpy(np.asarray(exported[AS_USED]["exp"])).to(torch.int32)
+    for heads, share, positions, head, row in ((2, 3, 5, 16, 41), (4, 1, 1, 32, 9), (3, 2, 2, 48, 130), (2, 18, 3, 16, 70)):  # (the last: more heads sharing than are taken at once)
+        q = torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (heads, share, positions, head), generator=made)
+        keys, values = (torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (heads + 2, row, head), generator=made, dtype=torch.int16) for _ in range(2))
+        keys[0, :2], values[0, :2] = integer_spec.TOP, -integer_spec.TOP
+        rows = torch.randperm(heads + 2, generator=made)[:heads]
+        last = torch.randint(0, row, (heads * positions,), generator=made)
+        last[0], last[-1] = 0, row - 1
+        for by_scores, fine, by_mixed in ((14, 10, 16), (9, 7, 18)):
+            want = looked_back_as_the_cards_kernel_does(q, keys, values, rows, last, exps.long(), row, by_scores, fine, by_mixed)
+            at = own_on_a_processor.at
+            got = own_on_a_processor.looked_back(q, at(keys, rows, row), at(values, rows, row), last, exps, row, by_scores, fine, by_mixed)
+            assert torch.equal(got, want), (heads, share, positions, head, row, by_scores)
+            # ... and told which places each looks at, in an order of their own: the first so many of each list
+            looks = torch.stack([torch.randperm(row, generator=made) for _ in range(heads * positions)]).to(torch.int32)
+            want = looked_back_as_the_cards_kernel_does(q, keys, values, rows, last, exps.long(), row, by_scores, fine, by_mixed, looks)
+            got = own_on_a_processor.looked_back(q, at(keys, rows, row), at(values, rows, row), last, exps, row, by_scores, fine, by_mixed, looks)
+            assert torch.equal(got, want), (heads, share, positions, head, row, by_scores, "listed")
+            in_order = torch.arange(row, dtype=torch.int32).repeat(heads * positions, 1)  # (the places as they lie, listed: what no list gives)
+            assert torch.equal(own_on_a_processor.looked_back(q, at(keys, rows, row), at(values, rows, row), last, exps, row, by_scores, fine, by_mixed, in_order),
+                               own_on_a_processor.looked_back(q, at(keys, rows, row), at(values, rows, row), last, exps, row, by_scores, fine, by_mixed))
+
+
+def test_the_cards_kernel_that_writes_what_is_remembered_writes_each_place_it_is_told_and_no_other(own_on_a_processor):
+    """``card_own``'s ``remembered``: each unit's keys and values, 16-bit, at the address given for that unit: in
+    memory of different jobs, of different sizes, lying apart. Nothing else in any of them changes."""
+    made = torch.Generator().manual_seed(8)
+    head, units = 24, 37
+    memories = [torch.full((2, size + 1, head), -5, dtype=torch.int16) for size in (4, 9, 64)]  # three jobs': keys (0) and values (1) of each
+    where = [(int(torch.randint(0, 3, (1,), generator=made)), int(torch.randint(0, 5, (1,), generator=made))) for _ in range(units)]
+    where = list(dict.fromkeys(where))  # (two units writing one place: only where neither is real)
+    k, v = (torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (len(where), head), generator=made) for _ in range(2))
+    k[0], v[0] = integer_spec.TOP, -integer_spec.TOP
+    to = lambda which: torch.tensor([memories[job][which].data_ptr() + place * head * 2 for job, place in where])  # noqa: E731
+    own_on_a_processor.remembered(k, v, to(0), to(1))
+    want = [torch.full_like(memory, -5) for memory in memories]
+    for unit, (job, place) in enumerate(where):
+        want[job][0, place], want[job][1, place] = k[unit].to(torch.int16), v[unit].to(torch.int16)
+    assert all(torch.equal(memory, wanted) for memory, wanted in zip(memories, want))
+
+
+def looked_back_as_the_cards_kernel_does(q, keys, values, rows, last, exps, row, by_scores, fine, by_mixed, looks=None):
+    """``card_own``'s ``looked_back`` kernel, written out again here line for line (a unit at a time, with no
+    threads): what it reads where, and the steps it takes. So that where the kernel reads, how far it looks and
+    how it rounds can be set against the card's other way of looking back on a machine without a card."""
+    heads, share, positions, head = q.shape
+    k, v = (kept.reshape(-1, row, head).to(torch.int64) for kept in (keys, values))
+    mixed = torch.zeros_like(q)
+    shift = integer_spec.shift
+    for r in range(heads):
+        for s in range(share):
+            for p in range(positions):
+                asks, count = q[r, s, p], int(last[r * positions + p]) + 1
+                places = torch.arange(count) if looks is None else looks[r * positions + p, :count].long()  # (the places it looks at: as they lie, or the ones it is told)
+                mine = (k[int(rows[r])][places] * asks).sum(-1)
+                mine = shift(mine, by_scores).clamp(-integer_spec.STREAM, integer_spec.STREAM)
+                mine = exps[shift(mine.max() - mine, fine - 7).clamp(max=2560)].to(torch.int64)
+                total = int(mine.sum())
+                past = sum(total >= 2 ** (12 + i) for i in range(30))
+                mine = (mine * (2**23 // (total >> past))) >> (past + 7)
+                mixed[r, s, p] = shift((mine[:, None] * v[int(rows[r])][places]).sum(0), by_mixed).clamp(-integer_spec.TOP, integer_spec.TOP)
+    return mixed
+
+
+@pytest.fixture(scope="module")
+def two_kinds(exported_two_kinds, tmp_path_factory):  # noqa: F811
+    """The model of three layers that keep a matrix to one of attention, saved as a file."""
+    directory = tmp_path_factory.mktemp("two_kinds_whole")
+    np.savez(directory / "two_kinds.npz", **exported_two_kinds)
+    return directory
+
+
+def test_a_job_on_layers_that_keep_a_matrix_is_handed_over_and_goes_on_exactly_where_it_stood(two_kinds):
+    here, there = (WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128) for _ in range(2))
+    try:
+        ref = ChunkRef("two_kinds")
+        here.load(ref)
+        there.load(ref)
+        first = here.run(ref, "here", tokens=SHORT).tokens
+        state = here.export_state(ref, "here")
+        sorts = [type(state.layers[n]).__name__ for n in sorted(state.layers)]
+        assert sorts == ["MatrixState"] * 3 + ["LayerState"] + ["MatrixState"] * 3 + ["LayerState"]
+        matrix = state.layers[0]
+        assert (matrix.matrix.dtype, matrix.share.dtype, matrix.coarseness.dtype, matrix.last.dtype) == ("int32", "int64", "int64", "int16")
+        there.import_state(ref, "moved", state)
+        feed = list(first)
+        for _ in range(5):
+            mine, theirs = here.run(ref, "here", tokens=feed, with_scores=True), there.run(ref, "moved", tokens=feed, with_scores=True)
+            assert np.array_equal(scores(mine), scores(theirs)) and mine.read == theirs.read
+            feed = list(mine.tokens)
+        grown = here.export_state(ref, "here")
+        assert grown.layers[0].nbytes == matrix.nbytes and grown.layers[3].nbytes > state.layers[3].nbytes  # the same size however long
+
+        # A layer of the wrong sort, or a matrix of the wrong shape, is refused, and says which layer.
+        swapped = JobState(state.tokens_read, {**state.layers, 0: state.layers[3]}, state.weights)
+        with pytest.raises(EngineError, match="layer 0: keys and values, where this layer keeps a matrix"):
+            there.import_state(ref, "swapped", swapped)
+        narrow = Array((1, *matrix.matrix.shape[1:]), "int32", bytes(4 * int(np.prod(matrix.matrix.shape[1:]))))
+        with pytest.raises(EngineError, match="layer 0"):
+            there.import_state(ref, "narrow", JobState(state.tokens_read, {**state.layers, 0: replace(matrix, matrix=narrow)}, state.weights))
+        # Laid out otherwise (a core before or after this one): refused even where the shape is the same.
+        assert matrix.layout == "heads, values, keys"
+        with pytest.raises(EngineError, match="laid out as heads, keys, values"):
+            there.import_state(ref, "other", JobState(state.tokens_read, {**state.layers, 0: replace(matrix, layout="heads, keys, values")}, state.weights))
+    finally:
+        here.close()
+        there.close()
+
+
+def test_a_job_on_layers_that_keep_a_matrix_is_taken_back_whole_or_within_a_pass_asked_about_several_positions(two_kinds):
+    """A matrix is not kept as it stood at each token: a job on such layers is taken back whole, or not at all. But
+    a pass asked about more than its last position may have read guesses, so the processor's core keeps what gives
+    all but the first of those positions back, until the job reads on: taken back so, the job is the one that
+    never read them."""
+    engine = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128)
+    try:
+        ref = ChunkRef("two_kinds")
+        engine.load(ref)
+        first = engine.run(ref, "a", tokens=SHORT).tokens
+        read = engine.tokens_read(ref, "a")
+        with pytest.raises(CannotTakeBack, match="all of them or none"):
+            engine.rewind(ref, "a", 2)
+        with pytest.raises(CannotTakeBack):
+            engine.run(ref, "a", tokens=list(first), rewind=1)
+        assert engine.tokens_read(ref, "a") == read  # nothing was taken back by either
+        again = engine.run(ref, "a", tokens=SHORT, rewind=read).tokens  # all of it: read again from the start
+        assert again == first and engine.tokens_read(ref, "a") == read
+        # five more positions, the pass asked about the last four: three of them may go, the job then as one that read the other two only
+        more = [9, 10, 11, 12, 13]
+        engine.run(ref, "never", tokens=SHORT)
+        engine.run(ref, "never", tokens=more[:2], last=2)
+        for job in ("a", "by rewind"):
+            engine.run(ref, job, tokens=SHORT) if job != "a" else None
+            engine.run(ref, job, tokens=more, last=4)
+            with pytest.raises(CannotTakeBack, match="or the last positions of a pass read to be taken back"):
+                engine.rewind(ref, job, 4)  # (the first of the four is not a guess)
+        engine.rewind(ref, "by rewind", 3)
+        assert engine.export_state(ref, "by rewind") == engine.export_state(ref, "never")
+        with pytest.raises(EngineError):  # a pass that cannot be read (not a token) leaves what it would have taken back
+            engine.run(ref, "a", tokens=[10**9], rewind=3)
+        assert engine.tokens_read(ref, "a") == read + 5
+        want = engine.run(ref, "never", tokens=[14, 15], last=2, with_scores=True)
+        got = engine.run(ref, "a", tokens=[14, 15], rewind=3, last=2, with_scores=True)
+        assert got.tokens == want.tokens and np.array_equal(scores(got), scores(want)) and engine.export_state(ref, "a") == engine.export_state(ref, "never")
+        engine.run(ref, "a", tokens=[16])  # read on: what was kept is of the pass before
+        with pytest.raises(CannotTakeBack, match="all of them or none"):
+            engine.rewind(ref, "a", 2)
+        # what keeping that costs a job at most is said beforehand, for whoever counts how many jobs fit: a job that
+        # has given back as many positions as are ever kept holds that much more than one that read the same plainly
+        many = list(range(20, 20 + 65))
+        engine.run(ref, "plainly", tokens=SHORT + many)
+        most, plainly = engine.take_back_bytes(ref, "plainly"), engine.job_bytes(ref, "plainly")
+        assert most > 0 and engine.take_back_bytes(ref, "nobody") == 0
+        engine.run(ref, "kept", tokens=SHORT)
+        engine.run(ref, "kept", tokens=many, last=65)
+        assert engine.take_back_bytes(ref, "kept") == most and engine.job_bytes(ref, "kept") == plainly + most
+        assert engine.job_bytes(ref, "a") < engine.job_bytes(ref, "kept")  # (three positions kept: room for fewer)
+    finally:
+        engine.close()
+
+
+def test_a_line_of_two_chunks_on_layers_that_keep_a_matrix_gives_back_what_a_pass_was_asked_about(two_kinds):
+    """A model cut in two, each half on an engine of its own, as on two devices: a pass asked about its last four
+    positions goes through both with the same ``last``, and the next pass takes three of them back from both
+    (``rewind``), as whoever checks guesses does. Each half then stands, to the byte, where the same half stands in
+    a line that never read them; and each says beforehand how many it gives back."""
+    from fjotur.engines.whole.forward import MOST_TAKEN_BACK
+
+    front, back = ChunkRef("two_kinds", Part(0, 5, reads_tokens=True, gives_scores=False)), ChunkRef("two_kinds", Part(5, None, reads_tokens=False, gives_scores=True))
+    here, there = (WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128) for _ in range(2))
+    try:
+        here.load(front), there.load(back)
+        assert here.given_back(front) == there.given_back(back) == MOST_TAKEN_BACK
+
+        def through(job, tokens, **how):
+            return there.run(back, job, hidden=here.run(front, job, tokens=tokens, **how).hidden, **how, with_scores=True)
+
+        more = [9, 10, 11, 12, 13]
+        through("never", SHORT), through("never", more[:2], last=2)
+        through("line", SHORT), through("line", more, last=4)
+        want, got = through("never", [14, 15], last=2), through("line", [14, 15], rewind=3, last=2)
+        assert got.tokens == want.tokens and np.array_equal(scores(got), scores(want))
+        assert here.export_state(front, "line") == here.export_state(front, "never") and there.export_state(back, "line") == there.export_state(back, "never")
+        with pytest.raises(CannotTakeBack):  # (two positions were asked about: one may go, not both)
+            here.run(front, "line", tokens=[16], rewind=2)
+    finally:
+        here.close(), there.close()
+
+
+def test_guesses_checked_on_a_line_of_two_devices_whose_layers_keep_a_matrix_write_what_the_line_writes_alone(two_kinds):
+    """The way a line is driven, over two devices that each hold half of a model whose layers keep a matrix: guesses
+    checked a pass at a time and the misses taken back by the next pass (``guess_ahead``, guessing from the text)
+    write what the line writes token by token; and measuring what its passes cost with guesses goes through."""
+    from fjotur.agent import DeviceAgent
+    from fjotur.contract import Slot
+    from fjotur.coordinate import generate, guess_ahead, stop_and_forget
+    from fjotur.lookup import repeats
+    from fjotur.measure import time_checking
+
+    front, back = ChunkRef("two_kinds", Part(0, 5, reads_tokens=True, gives_scores=False)), ChunkRef("two_kinds", Part(5, None, reads_tokens=False, gives_scores=True))
+    engines = [WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128, guesses=None) for _ in range(2)]
+    try:
+        line = []
+        for name, engine, ref in zip("ab", engines, (front, back)):
+            agent = DeviceAgent(name, engine, 2**30)
+            agent.assign([Slot("0", 2, None, frozenset({ref}))])
+            line.append((agent, ref))
+        prompt = [5, 6, 7, 8] * 6
+        alone = list(generate(line, "alone", prompt, 20))
+        stop_and_forget(line, "alone")
+
+        def told(wrong):
+            """Guesses that know the answer, the ``wrong``-th of every pass's made wrong (None: none is)."""
+            def guess(text, many):
+                right = alone[len(text) - len(prompt):][:many]
+                return [t if i != wrong else (t + 1) % VOCAB for i, t in enumerate(right)]
+            return guess
+
+        # All right, the first wrong (none ever holds), the third wrong (two hold, the rest are taken back), and from
+        # the text itself (a small model's may give nothing to guess by).
+        for n, (source, holds) in enumerate([(told(None), True), (told(0), False), (told(2), True), (repeats, None)]):
+            kept_from = {}
+            guessed = [token for token, _ in guess_ahead(line, None, f"guessed-{n}", prompt, 20, most=4, otherwise=source, kept_from=kept_from)]
+            assert guessed == alone, n
+            assert holds is None or (kept_from.get("otherwise", 0) > 0) == holds, (n, kept_from)
+            stop_and_forget(line, f"guessed-{n}")
+        costs = time_checking(line, prompt, counts=(0, 1, 4), repeats=2)
+        assert set(costs) == {0, 1, 4}
+    finally:
+        for engine in engines:
+            engine.close()
+
+
+def test_on_layers_that_keep_a_matrix_what_is_guessed_writes_the_same_and_leaves_the_job_the_same(two_kinds):
+    """The processor's core gives back the guesses that did not hold where layers keep a matrix too: whatever is
+    guessed (all right, all wrong, some of each; or from the text itself), what is written is what single passes
+    write, and what the job remembers at the end is what they leave, to the byte."""
+    ref, prompt = ChunkRef("two_kinds"), [5, 6, 7, 8] * 6  # a text that repeats: one that is guessed from itself guesses here
+    plain = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128, guesses=None)
+    try:
+        plain.load(ref)
+        by_one = [plain.run(ref, "b", tokens=prompt).tokens[0]]
+        for _ in range(19):
+            by_one.append(plain.run(ref, "b", tokens=[by_one[-1]]).tokens[0])
+        left = plain.export_state(ref, "b")
+        assert list(plain.generate(ref, "a", prompt, 20)) == by_one and plain.guessed == {}
+    finally:
+        plain.close()
+    for wrong in (0, 1, 3, None):
+        said = {} if wrong is None else {"guesses": ToldTheAnswer(prompt, by_one, wrong)}  # (None: guessed from the text, as an engine does when nothing is said)
+        engine = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128, **said)
+        try:
+            engine.load(ref)
+            assert list(engine.generate(ref, "a", prompt, 20)) == by_one, wrong
+            assert engine.export_state(ref, "a") == left, wrong
+            guessed = engine.guessed
+            assert guessed["tokens"] == 19 and (guessed["guessed"] > 0 or wrong is None), wrong  # (what a small model writes may give the text nothing to guess by)
+            if wrong == 0:
+                assert guessed["held"] == guessed["guessed"] and guessed["passes"] <= 5
+            if wrong == 1:
+                assert guessed["held"] == 0 and guessed["passes"] == 19
+            if wrong == 3:
+                assert 0 < guessed["held"] < guessed["guessed"] and 5 < guessed["passes"] < 19
+            # a caller that stops listening in the middle of what a pass wrote: the job stands where a token at a time leaves it
+            writing = engine.generate(ref, "stops", prompt, 20)
+            heard = [next(writing) for _ in range(4)]
+            writing.close()
+            assert heard == by_one[:4] and engine.tokens_read(ref, "stops") == len(prompt) + 3
+            assert engine.run(ref, "stops", tokens=[heard[-1]]).tokens[0] == by_one[4], wrong
+        finally:
+            engine.close()
+    # more guessed at once than the core gives back: no more than that are read ahead, so every one that did not hold can go
+    plain = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128, guesses=None)
+    try:
+        plain.load(ref)
+        long = list(plain.generate(ref, "a", prompt, 100))
+    finally:
+        plain.close()
+    engine = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128, guesses=ToldTheAnswer(prompt, long, 70, many=120))
+    try:
+        engine.load(ref)
+        assert list(engine.generate(ref, "a", prompt, 100)) == long
+        assert engine.guessed["passes"] > 2 and 0 < engine.guessed["held"] < engine.guessed["guessed"]  # (99 guessed at once would have been one pass, or two)
+    finally:
+        engine.close()
+
+
+def test_on_a_cards_core_asked_to_give_guesses_back_what_is_guessed_writes_the_same_and_leaves_the_job_the_same(two_kinds):
+    """A card's core gives back the guesses that did not hold where layers keep a matrix. It does not say so of
+    itself yet (that waits for a run on a card), so an engine asks nothing of it: no pass is read to be taken
+    back, and a job comes to spend nothing on it. Told here that it gives positions back, the engine guesses on
+    it as on the processor's core: whatever is guessed (all right, all wrong, some of each; or from the text
+    itself), what is written is what single passes write, and what the job remembers at the end is what they
+    leave, to the byte."""
+    ref, prompt = ChunkRef("two_kinds"), [5, 6, 7, 8] * 6
+    plain = WholeEngine(locate_in(two_kinds), with_its_own_kernels(kept=None), room=128)
+    try:
+        plain.load(ref)
+        by_one = [plain.run(ref, "b", tokens=prompt).tokens[0]]
+        for _ in range(19):
+            by_one.append(plain.run(ref, "b", tokens=[by_one[-1]]).tokens[0])
+        left = plain.export_state(ref, "b")
+        assert plain.given_back(ref) == 0 and plain.take_back_bytes(ref, "b") == 0
+        assert list(plain.generate(ref, "a", prompt, 20)) == by_one and plain.guessed == {}  # (guessed from the text where it may: here it may not)
+        plainly = plain.job_bytes(ref, "b")
+        assert plain.job_bytes(ref, "a") == plainly
+        after = plain.run(ref, "b", tokens=[by_one[-1]]).tokens[0]  # (what is written after all of it)
+        to_the_end = until_refused(plain.generate(ref, "full", prompt * 4, 60))
+        assert len(to_the_end) == 33  # the 128th place is the last there is room for
+    finally:
+        plain.close()
+    for wrong in (0, 1, 3, None):
+        said = {} if wrong is None else {"guesses": ToldTheAnswer(prompt, by_one, wrong)}
+        engine = WholeEngine(locate_in(two_kinds), with_its_own_kernels(kept=None), room=128, **said)
+        try:
+            engine.load(ref)
+            engine._chunks[ref].source.whole.gives_back = 15  # (as it is to say once it has been run on a card)
+            assert engine.given_back(ref) == 15
+            assert list(engine.generate(ref, "a", prompt, 20)) == by_one, wrong
+            assert engine.export_state(ref, "a") == left, wrong
+            guessed = engine.guessed
+            assert guessed["tokens"] == 19 and (guessed["guessed"] > 0 or wrong is None), wrong
+            if wrong == 0:
+                assert guessed["held"] == guessed["guessed"] and guessed["passes"] <= 5
+            if wrong == 1:
+                assert guessed["held"] == 0 and guessed["passes"] == 19
+            if wrong == 3:
+                assert 0 < guessed["held"] < guessed["guessed"] and 5 < guessed["passes"] < 19
+            if guessed["guessed"]:  # the copy of what stands only as it is, once a pass was read to be taken back
+                assert engine.job_bytes(ref, "a") == plainly + engine.take_back_bytes(ref, "a") > plainly
+            # a caller that stops listening in the middle of what a pass wrote: the job stands where a token at a time leaves it
+            writing = engine.generate(ref, "stops", prompt, 20)
+            heard = [next(writing) for _ in range(4)]
+            writing.close()
+            assert heard == by_one[:4] and engine.tokens_read(ref, "stops") == len(prompt) + 3
+            assert engine.run(ref, "stops", tokens=[heard[-1]]).tokens[0] == by_one[4], wrong
+            # someone else looks at the job in the middle of what a pass wrote: it stands where a token at a time
+            # would have left it, what is handed over goes on from there, and the writing itself goes on to the same end
+            writing = engine.generate(ref, "looked at", prompt, 20)
+            assert [next(writing) for _ in range(4)] == by_one[:4]
+            assert engine.tokens_read(ref, "looked at") == len(prompt) + 3
+            engine.import_state(ref, "handed on", engine.export_state(ref, "looked at"))
+            assert engine.run(ref, "handed on", tokens=[by_one[3]]).tokens[0] == by_one[4], wrong
+            assert list(writing) == by_one[4:] and engine.tokens_read(ref, "looked at") == len(prompt) + 19
+            engine.fork(ref, "looked at", "forked")  # and forked at the end, both write the same next
+            assert engine.run(ref, "forked", tokens=[by_one[-1]]).tokens[0] == engine.run(ref, "looked at", tokens=[by_one[-1]]).tokens[0] == after, wrong
+            # tokens someone else takes back in the middle: given back where they are among those the last pass
+            # was read to give back (they are, where every guess held: one pass read all of them), else refused
+            # and the job stands where a token at a time would have left it; either way it goes on from there
+            writing = engine.generate(ref, "taken back", prompt, 20)
+            assert [next(writing) for _ in range(4)] == by_one[:4]
+            try:
+                engine.rewind(ref, "taken back", 2)
+                stands = 1
+            except CannotTakeBack:
+                stands = 3
+            writing.close()
+            assert engine.tokens_read(ref, "taken back") == len(prompt) + stands and (stands == 1 or wrong != 0), wrong
+            assert engine.run(ref, "taken back", tokens=by_one[stands:4]).tokens[0] == by_one[4], wrong
+            # a job forgotten in the middle of what a pass wrote: nothing is left of it, and ending the writing says nothing
+            writing = engine.generate(ref, "dropped", prompt, 20)
+            assert [next(writing) for _ in range(4)] == by_one[:4]
+            engine.drop(ref, "dropped")
+            assert not engine._ahead
+            writing.close()
+            assert engine.tokens_read(ref, "dropped") == 0 and "dropped" not in engine._chunks[ref].jobs
+            # room for only so many: it guesses no further than can be read, and is refused where a token at a time is
+            if wrong is not None:
+                engine._guesses = ToldTheAnswer(prompt * 4, to_the_end, wrong)
+            assert until_refused(engine.generate(ref, "full", prompt * 4, 60)) == to_the_end, wrong
+            assert engine.tokens_read(ref, "full") == 128
+        finally:
+            engine.close()
+
+
+def test_jobs_a_shared_pass_left_at_nothing_read_are_refused_and_not_read_on(two_kinds):
+    """A pass several jobs share that finds no memory half way has changed their matrices in some layers and not in
+    others: a card's core leaves such jobs at nothing read, and says so. The engine does not then give each a pass
+    of its own, as it does where the pass was only too large (they would read their next token as their first):
+    each is refused, and told where it stands."""
+    ref, prompts = ChunkRef("two_kinds"), ([5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4])
+    engine = WholeEngine(locate_in(two_kinds), with_its_own_kernels(kept=None), room=64, guesses=None)
+    try:
+        engine.load(ref)
+        last = {f"job {at}": engine.run(ref, f"job {at}", tokens=prompt).tokens[0] for at, prompt in enumerate(prompts)}
+        answers = engine._write_together(ref, {job: (token, Sampling()) for job, token in last.items()})
+        assert not any(isinstance(answer, Exception) for answer in answers.values()) and engine.together_sizes == {2: 1}
+        whole, failed = engine._chunks[ref].source.whole, []
+        scores_of = whole.scores_of
+
+        def once_without_memory(h):
+            if not failed:
+                failed.append(True)
+                raise MemoryError
+            return scores_of(h)
+
+        whole.scores_of = once_without_memory
+        try:
+            refused = engine._write_together(ref, {job: (answers[job], Sampling()) for job in last})
+        finally:
+            whole.scores_of = scores_of
+        assert failed and all(isinstance(answer, NoRoom) and "it stands at 0 tokens read" in str(answer) for answer in refused.values()), refused
+        assert all(engine.tokens_read(ref, job) == 0 for job in last) and engine.apart == 0
+        # read again from the start, each writes what it wrote
+        for at, prompt in enumerate(prompts):
+            assert engine.run(ref, f"job {at}", tokens=prompt).tokens[0] == last[f"job {at}"]
+    finally:
+        engine.close()
+
+
+def test_the_layer_probe_counts_what_a_matrix_holds_once_a_job_with_its_room_to_give_back_and_says_a_job_cannot_be_taken_back_partly(two_kinds):
+    from fjotur.agent import DeviceAgent
+    from fjotur.measure import time_layers
+
+    class Small:
+        """The device, with the probe's token numbers brought within this small model's words."""
+
+        def __init__(self, agent):
+            self.agent = agent
+
+        def __getattr__(self, name):
+            return getattr(self.agent, name)
+
+        def run(self, *args, tokens=None, **kwargs):
+            return self.agent.run(*args, tokens=None if tokens is None else [t % VOCAB for t in tokens], **kwargs)
+
+    engine = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128)
+    agent = Small(DeviceAgent("d", engine, 2**30))
+    try:
+        timing = time_layers(agent, "two_kinds", 8, layers=4, repeats=2, warmup=1)  # three that keep a matrix and one that looks back
+        probe = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128)
+        try:
+            ref = ChunkRef("two_kinds", Part(0, 4, reads_tokens=True, gives_scores=False))
+            probe.load(ref)
+            probe.run(ref, "j", tokens=[t % VOCAB for t in range(1000, 1016)])
+            state = probe.export_state(ref, "j")
+            room = probe.take_back_bytes(ref, "j")
+        finally:
+            probe.close()
+        assert not timing.takes_back
+        # The matrices, and the room a job comes to keep to give positions back (which the exported state leaves out):
+        # a line that guesses ahead holds both for every job it remembers.
+        assert room > 0
+        assert timing.job_bytes == -(-(sum(state.layers[n].nbytes for n in range(3)) + room) // 4)
+        assert timing.state_bytes == state.layers[3].nbytes // (16 * 4)  # what the one that looks back keeps of a token, over the four
+    finally:
+        engine.close()
+
+
+def test_a_job_taken_back_whole_and_handed_over_reads_as_a_fresh_one(two_kinds):
+    """Taking a job back whole leaves its matrices as they stood until it reads from the start again: handed over in
+    between, it must still read as a job that never read anything."""
+    here, there = (WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128) for _ in range(2))
+    try:
+        ref = ChunkRef("two_kinds")
+        here.load(ref)
+        there.load(ref)
+        here.run(ref, "a", tokens=LONG[:40])
+        here.rewind(ref, "a", here.tokens_read(ref, "a"))
+        there.import_state(ref, "moved", here.export_state(ref, "a"))
+        moved, fresh = there.run(ref, "moved", tokens=SHORT, with_scores=True), there.run(ref, "fresh", tokens=SHORT, with_scores=True)
+        assert np.array_equal(scores(moved), scores(fresh)) and moved.read == fresh.read == len(SHORT)
+    finally:
+        here.close()
+        there.close()
+
+
+@pytest.mark.parametrize("kept", ["passes kept", "step by step"])
+def test_a_job_on_layers_that_keep_a_matrix_goes_between_a_processor_and_a_card(two_kinds, kept):
+    """Through the engine, on a card's core whose passes read what jobs remember where it lies: a job handed from
+    the processor's core to the card's and back goes on exactly where it stood each time; taking back part of
+    what was read is refused there too; and the card writes what the processor writes, guessing nothing."""
+    here = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128)
+    there = WholeEngine(locate_in(two_kinds), where_memory_lies(**({} if kept == "passes kept" else {"kept": None})), room=128)
+    try:
+        ref = ChunkRef("two_kinds")
+        here.load(ref)
+        there.load(ref)
+        first = here.run(ref, "a", tokens=SHORT).tokens
+        there.import_state(ref, "a", here.export_state(ref, "a"))
+        feed = list(first)
+        for _ in range(3):
+            mine, theirs = here.run(ref, "a", tokens=feed, with_scores=True), there.run(ref, "a", tokens=feed, with_scores=True)
+            assert np.array_equal(scores(mine), scores(theirs)) and mine.read == theirs.read
+            feed = list(mine.tokens)
+        state = there.export_state(ref, "a")
+        assert [type(state.layers[n]).__name__ for n in sorted(state.layers)] == ["MatrixState"] * 3 + ["LayerState"] + ["MatrixState"] * 3 + ["LayerState"]
+        here.import_state(ref, "back", state)
+        for _ in range(3):
+            mine, theirs = here.run(ref, "back", tokens=feed, with_scores=True), there.run(ref, "a", tokens=feed, with_scores=True)
+            assert np.array_equal(scores(mine), scores(theirs)) and mine.read == theirs.read
+            feed = list(mine.tokens)
+        with pytest.raises(CannotTakeBack, match="all of them or none"):
+            there.rewind(ref, "a", 2)
+        prompt = [5, 6, 7, 8] * 6
+        assert list(there.generate(ref, "w", prompt, 12)) == list(here.generate(ref, "w", prompt, 12)) and not there.guessed.get("passes")
+    finally:
+        here.close()
+        there.close()
+
+
+@pytest.fixture(scope="module")
+def in_runs(exported_in_runs, tmp_path_factory):  # noqa: F811
+    """The model whose every matrix is kept in runs of small whole numbers, saved as a file."""
+    directory = tmp_path_factory.mktemp("in_runs_whole")
+    np.savez(directory / "in_runs.npz", **exported_in_runs)
+    return directory
+
+
+@pytest.mark.parametrize("there", ["card, step by step", "card, passes kept", "card, memory where it lies"])
+def test_a_model_kept_in_runs_goes_through_the_engine_on_a_processor_and_on_a_card(in_runs, there):
+    """Through the engine: a model whose weights are kept in runs is loaded from its numbers by the processor's
+    core and by a card's (neither has a file laid out for it), a job handed from one to the other goes on exactly
+    where it stood, both give the same scores, and both write the same tokens."""
+    cores = {**CORES, "card, memory where it lies": where_memory_lies}
+    here = WholeEngine(locate_in(in_runs), Processor((2, 3)), room=128)  # (told to map a file laid out beside the numbers: there is none, and none is written)
+    other = WholeEngine(locate_in(in_runs), cores[there](), room=128)
+    try:
+        ref = ChunkRef("in_runs")
+        here.load(ref)
+        other.load(ref)
+        assert not list(in_runs.glob("*.img"))
+        first = here.run(ref, "a", tokens=SHORT).tokens
+        other.import_state(ref, "a", here.export_state(ref, "a"))
+        feed = list(first)
+        for _ in range(3):
+            mine, theirs = here.run(ref, "a", tokens=feed, with_scores=True), other.run(ref, "a", tokens=feed, with_scores=True)
+            assert np.array_equal(scores(mine), scores(theirs)) and mine.read == theirs.read
+            feed = list(mine.tokens)
+        here.import_state(ref, "back", other.export_state(ref, "a"))
+        mine, theirs = here.run(ref, "back", tokens=feed, with_scores=True), other.run(ref, "a", tokens=feed, with_scores=True)
+        assert np.array_equal(scores(mine), scores(theirs)) and mine.read == theirs.read
+        prompt = [5, 6, 7, 8] * 6
+        assert list(other.generate(ref, "w", prompt, 12)) == list(here.generate(ref, "w", prompt, 12))
+    finally:
+        here.close()
+        other.close()
+
+
+def for_passes(total):
+    """Of a card's memory, what is said to be for its passes before any has been made."""
+    return total * card.FOR_PASSES[0] // card.FOR_PASSES[1]
+
+
+def test_what_a_card_can_hold_is_its_own_memory_less_what_others_use_what_is_never_taken_and_what_its_passes_take():
+    gib = 1 << 30
+    told = card.Card("cpu", kept=card.computed_again)
+    assert told.room_bytes() is None  # not a card: nothing to tell
+    told.memory_bytes, told.others = 12 * gib, gib  # a 12 GiB card, the desktop and this process's runtime using 1
+    assert told.room_bytes() == 11 * gib - card.LEFT_FREE - for_passes(12 * gib) > 6 * gib
+    told.others = 13 * gib
+    assert told.room_bytes() == 0
+    assert Processor((2, 3), laid=None).room_bytes() is None
+
+
+class ToldBeside(card.Card):
+    """A card that is told what the driver counts beside PyTorch's (where there is none to ask)."""
+
+    said = None
+
+    def beside_now(self):
+        return self.said
+
+
+def test_what_a_card_says_it_can_hold_does_not_fall_as_its_passes_are_kept():
+    """A layout is made by what a card says it can hold, before anything is on it. Passes that are kept go again
+    when their room is wanted, whatever they hold: they lower nothing. What the card takes beside each recording
+    does not go, and so much was said for beforehand for as many as are kept: the figure falls only where that
+    has come to more, or where others take more of the card, and does not rise again."""
+    gib, mib = 1 << 30, 1 << 20
+    core = ToldBeside("cpu", kept=card.computed_again)
+    core.memory_bytes, core.others, core.others_first, core.said = 12 * gib, gib, gib, gib
+    share, for_each = for_passes(12 * gib), card.BESIDE_A_PASS * card.KEPT
+    start = core.room_bytes()
+    assert start == 11 * gib - card.LEFT_FREE - share
+
+    def a_pass_kept(beside):
+        """As a model does: the driver's count beside PyTorch's is taken before, the pass is kept, and it says so."""
+        before = core.beside_now()
+        core.said += beside
+        core.others = core.said  # (as ``free`` finds it afterwards: the driver shows this process's with the others')
+        core.pass_kept(before)
+
+    a_pass_kept(47 * mib)
+    assert core.beside == core.beside_most == 47 * mib and core.room_bytes() == start
+    a_pass_kept(for_each - 47 * mib)  # as much as was said for, for all that are kept
+    assert core.beside == for_each and core.room_bytes() == start
+    a_pass_kept(20 * mib)  # and more than that
+    assert core.room_bytes() == start - 20 * mib
+    core.said -= 30 * mib  # some of it is seen to go (``free`` finds less beside PyTorch's count): no more room is said for that
+    core.others, core.beside = core.said, core.beside - 30 * mib
+    assert core.beside_most == for_each + 20 * mib and core.room_bytes() == start - 20 * mib
+    core.others += gib  # the desktop takes a gigabyte
+    assert core.room_bytes() == start - 20 * mib - gib
+    core.others -= gib
+    assert core.room_bytes() == start - 20 * mib
+
+
+def test_a_card_says_for_its_passes_what_the_model_on_it_says_its_passes_come_to(exported):
+    """Before a model has been on a card, three tenths of the card are said to be for its passes. A model opened
+    on it says what its own come to: the passes of a job that reads the longest text the model can, by the core's
+    sums (of as many positions as a pass computes at once, over every length the job comes to look back over;
+    and the pass of one), and what the card takes beside each recording, for as many as are kept. The card then
+    says that, where it is less (three tenths of a card kept for a mixture's passes was layers it could have
+    held). It goes on saying so when the model is gone: a layout is made after the device has tried the model
+    and let it go. Of several models the most any said; what a pass has really come to hold, where it has been
+    made; never more than the share; and no less for passes of other kinds being kept, which go when their room
+    is wanted."""
+    import gc
+
+    gib, mib = 1 << 30, 1 << 20
+    core = card.Card("cpu", kept=card.computed_again)
+    core.memory_bytes, core.others, core.others_first = 12 * gib, gib, gib
+    share = for_passes(12 * gib)
+    before = core.room_bytes()
+    assert before == 11 * gib - card.LEFT_FREE - share
+    model = core.open(exported[AS_USED])
+    size = model.positions
+    grown = [card.LOOKS_OVER[0]]
+    while grown[-1] < size:
+        grown.append(min(2 * grown[-1], size))
+    over = sorted({min(places, size) for places in (*card.LOOKS_OVER, *grown) if places >= min(card.AT_ONCE, size)})
+    names = [model._of_one(0, model.layers, True, size, min(card.AT_ONCE, size), places) for places in over] + [model._of_one(0, model.layers, True, size, 1, size)]
+    held = sum(model._said(name) for name in names)
+    said = held + card.BESIDE_A_PASS * card.KEPT
+    assert len(names) >= 2 and model.passes_to_come() == said and 0 < said < share
+    assert core.room_bytes() == 11 * gib - card.LEFT_FREE - said > before
+    part = core.open(exported[AS_USED])  # the same model again: no more is said for two than for the larger
+    assert core.room_bytes() == 11 * gib - card.LEFT_FREE - said
+    few = model._of_one(0, model.layers, True, size, card.FILLED_TO, size)
+    model.took[few] = (2 * gib, 0)  # a pass of another kind is kept, and holds much: it goes when its room is wanted
+    assert model.passes_to_come() == said and core.room_bytes() == 11 * gib - card.LEFT_FREE - said
+    model.took[names[0]] = (model._said(names[0]) + 300 * mib, 0)  # a pass that was made holds more than was summed for it
+    more = said + 300 * mib
+    assert model.passes_to_come() == more and core.room_bytes() == 11 * gib - card.LEFT_FREE - more
+    del model, part
+    gc.collect()
+    assert core.room_bytes() == 11 * gib - card.LEFT_FREE - more  # the model is gone, and what it said is what a layout for it goes by
+    wide = core.open(exported[AS_USED])
+    wide.took[names[0]] = (8 * gib, 0)  # a model whose passes come to more than the share: the share is the most that is said
+    assert core.room_bytes() == before
+    del wide
+    gc.collect()
+    assert core.room_bytes() == before
+    fresh = card.Card("cpu", kept=card.computed_again)  # (and another card knows nothing of it)
+    fresh.memory_bytes, fresh.others = 12 * gib, gib
+    assert fresh.room_bytes() == before
+
+
+def test_what_a_card_takes_beside_pytorchs_count_is_told_from_what_others_use():
+    """The driver shows what this process takes beside PyTorch's count together with what others use. What comes
+    while a pass is being kept is this process's; what goes is taken to be its own too, so that others are never
+    said to use less than they do; what comes at any other time is others'."""
+    gib, mib = 1 << 30, 1 << 20
+    core = card.Card.__new__(card.Card)
+    core.device, core.others, core.unshown = torch.device("cuda"), None, 0
+    core.t = driver = Driver(total=12 * gib, others=gib, held=6 * gib, used=6 * gib)
+    assert core.free() == 5 * gib and core.others == gib
+    core.others_first = core.others
+    start = core.room_bytes()
+    assert start == 11 * gib - card.LEFT_FREE - for_passes(12 * gib)
+    before = core.beside_now()
+    assert before == gib
+    driver.others += 100 * mib  # (a recording's memory beside PyTorch's count: the driver has it with the others')
+    core.pass_kept(before)
+    assert core.free() == 5 * gib - 100 * mib and core.others == gib + 100 * mib  # what is free is counted as ever
+    assert core.beside == 100 * mib and core.room_bytes() == start
+    driver.others -= 60 * mib  # some of it is given back
+    core.free()
+    assert core.beside == 40 * mib and core.room_bytes() == start
+    driver.others += 2 * gib  # the desktop, at some other time
+    core.free()
+    assert core.beside == 40 * mib and core.room_bytes() == start - 2 * gib
+    driver.others -= 2 * gib  # and it goes again: taken to be this process's own, so that no more room is said than there is
+    core.free()
+    assert core.beside == 0 and core.room_bytes() == start - 40 * mib
+    driver.others -= 500 * mib  # others give memory back that they had when this process came: no more room is said for that
+    core.free()
+    assert core.others == gib - 460 * mib and core.room_bytes() == start
+
+
+def test_the_engine_says_what_its_core_can_hold_without_waiting_for_what_it_computes(tmp_path):
+    import threading
+
+    core = card.Card("cpu", kept=card.computed_again)
+    core.memory_bytes, core.others = 12 << 30, 1 << 30
+    engine = WholeEngine(lambda weights: tmp_path / "none.npz", core, room=128)
+    answer = []
+    with engine._one:  # as while a pass computes
+        asking = threading.Thread(target=lambda: answer.append(engine.room_bytes()))
+        asking.start()
+        asking.join(timeout=5)
+    assert answer == [(11 << 30) - card.LEFT_FREE - for_passes(12 << 30)]
+
+
+def test_an_engine_says_by_which_arithmetic_it_computes(files):
+    """What an engine says of a model ends with the arithmetic's number, the same the C side has: the same file on a
+    build of another arithmetic is another thing to a front, which then neither counts what it recorded of the old
+    nor lets the two take each other's place."""
+    from fjotur.engines.whole import forward, shifts
+
+    engine = WholeEngine(locate_in(files), CORES["processor"](), room=8)
+    try:
+        kind, holds = engine.numerics(ChunkRef(SHORT_RUNS))
+        assert kind == "whole numbers" and holds.endswith(f"; arithmetic {shifts.ARITHMETIC}") and len(holds.split(";")[0]) == 16
+        assert forward.build().arithmetic() == shifts.ARITHMETIC >= 2
+        mapped = WholeEngine(locate_in(files), CORES["processor, model mapped"](), room=8)
+        try:
+            assert mapped.numerics(ChunkRef(SHORT_RUNS)) == (kind, holds)  # (a model mapped from a file laid out beforehand says the same)
+        finally:
+            mapped.close()
+    finally:
+        engine.close()
+
+
+def a_set(tokens, of=VOCAB):
+    """A set of allowed tokens as it is given to an engine: one bit to a token, the lowest of a byte first."""
+    bits = np.zeros(of, dtype=bool)
+    bits[list(tokens)] = True
+    return Array((-(-of // 8),), "uint8", np.packbits(bits, bitorder="little").tobytes())
+
+
+def test_keeping_to_the_best_few_and_to_a_share_of_the_chance_is_the_references_on_rows_of_every_kind():
+    """``chance`` asked for the best few tokens, for those that carry a share of the chance, for scores made lower
+    by what was written, alone and together and under a set of allowed tokens: the token the reference draws, on
+    rows with many equal scores, with scores far apart, at the ends of what a score and a penalty can be. Asked for
+    what leaves nothing out, it is the draw it was."""
+    made, differ, drew = np.random.default_rng(23), 0, 0
+    for vocab, spread in ((50, 40000), (301, 3000), (2000, 200000), (64, 2**23 - 1), (400, 3)):  # (the last: nearly all equal)
+        for trial in range(8):
+            row = made.integers(-spread, spread + 1, vocab).astype(np.int32)
+            if trial % 3 == 0:
+                row[made.integers(0, vocab, 5)] = row.max()
+            tokens = None if trial % 2 else sorted(int(n) for n in made.choice(vocab, int(made.integers(1, vocab)), replace=False))
+            some = None if tokens is None else chance.allowed_tokens(a_set(tokens, vocab).data, vocab)
+            theirs = None if tokens is None else integer_spec.allowed_by(a_set(tokens, vocab).data, vocab)
+            wrote = [int(n) for n in made.integers(0, vocab, int(made.integers(0, 40)))] + [int(row.argmax())] * int(made.integers(0, 4))
+            different, times = np.unique(np.array(wrote, dtype=np.int64), return_counts=True)
+            for presence, frequency in ((0, 0), (6144, 0), (0, 410), (6144, 4096), (-8192, 123), (2**15, -(2**15))):
+                lower, theirs_lower = chance.penalized(row, different, times, presence, frequency), integer_spec.penalized([int(s) for s in row], wrote, presence, frequency)
+                assert lower.dtype == np.int64 and lower.tolist() == theirs_lower
+                assert chance.best(lower, some) == integer_spec.best_of(theirs_lower, theirs)
+                for few, share in ((None, 0.95), (20, None), (20, 0.95), (20, 0.8), (1, None), (3, 0.5), (None, 1e-9), (vocab + 5, 1.0), (None, 0.999995), (2, 1.0)):
+                    part = None if share is None else chance.top_p_of(share)
+                    assert part is None or part == integer_spec.top_p_of(share)
+                    for given in (0.7, 1.0, 0.01, 300.0):
+                        temperature, seed, position = chance.temperature_of(given), int(made.integers(0, 2**53)), int(made.integers(0, 4096))
+                        token = chance.chosen(lower[None], temperature, seed, [position], None if some is None else [some], top_k=few, top_p=part)[0]
+                        differ += token != integer_spec.sampled(theirs_lower, temperature, integer_spec.drawn(seed, position), theirs, few, part)
+                        drew += 1
+                        if (few, share) == (vocab + 5, 1.0):  # nothing left out: the draw as it was
+                            assert token == chance.chosen(lower[None], temperature, seed, [position], None if some is None else [some])[0]
+                        if few == 1:
+                            assert token == chance.best(lower, some)
+    assert differ == 0 and drew > 9000
+    assert [chance.penalty_of(given) for given in (1.5, 1.0, -2.0, 0.1, -0.5 / 4096, 8, -8)] == [integer_spec.penalty_of(given) for given in (1.5, 1.0, -2.0, 0.1, -0.5 / 4096, 8, -8)] == [6144, 4096, -8192, 410, 0, 32768, -32768]
+    # the widest the sums come: a score at either end, a token written as often as a text is long, the greatest penalties
+    row = np.array([2**31 - 1, -(2**31), 0, 5], dtype=np.int32)
+    lower = chance.penalized(row, [1, 0], [2**18, 1], 2**15, 2**15)
+    assert lower.tolist() == [2**31 - 1 - 2**16, -(2**31) - 2**15 - 2**33, 0, 5] == integer_spec.penalized([int(s) for s in row], [1] * 2**18 + [0], 2**15, 2**15)
+    assert chance.chosen(lower[None], chance.HOTTEST, 1, [0], top_k=4, top_p=65535)[0] == integer_spec.sampled(lower.tolist(), chance.HOTTEST, integer_spec.drawn(1, 0), None, 4, 65535)
+    many = np.zeros(200000, dtype=np.int32)  # a row as long as a vocabulary, all equal: the share is of some 2^57
+    for part in (1, 52429, 65535):
+        assert chance.chosen(many[None], 1024, 9, [77], top_p=part)[0] == integer_spec.sampled([0] * 200000, 1024, integer_spec.drawn(9, 77), None, None, part)
+    # what a share comes to, where rounding it down and up differ (a draw meets such a total once in millions)
+    for total in [1, 65535, 65536, 65537, 2**40, 2**40 + 1, 2**58, 2**58 - 1, 250000 * 2**40] + [int(n) for n in made.integers(1, 2**58, 300)]:
+        for part in (1, 2, 52429, 62259, 65535, 65536, int(made.integers(1, 65537))):
+            assert chance.share_of(total, part) == -(-part * total // 65536) and 1 <= chance.share_of(total, part) <= total
+    for wrong in (dict(top_k=0), dict(top_p=0), dict(top_p=65537)):
+        with pytest.raises(ValueError):
+            chance.chosen(row[None], 1024, 1, [0], **wrong)
+    for wrong in (0, 1.5, -0.1, float("nan")):
+        with pytest.raises(ValueError):
+            chance.top_p_of(wrong)
+    for wrong in (8.5, -9, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            chance.penalty_of(wrong)
+
+
+def test_choosing_among_allowed_tokens_is_the_references_on_rows_of_every_kind():
+    """``chance`` with a set of allowed tokens against the reference's own words: the set read from its bytes, the
+    best of the allowed (the first of equals), the token drawn among them. A set that allows every token chooses
+    what no set chooses; one that allows a single token gives it whatever is drawn; a best token that is not
+    allowed leaves the rest weighing as if it were not there. Sets that do not fit are refused."""
+    made, differ = np.random.default_rng(11), 0
+    for vocab, spread in ((50, 40000), (301, 3000), (2000, 200000), (64, 2**23 - 1)):
+        for trial in range(10):
+            row = made.integers(-spread, spread, vocab).astype(np.int32)
+            if trial % 3 == 0:
+                row[made.integers(0, vocab, 3)] = row.max()  # several best scores
+            kept = {0: 1, 1: vocab, 2: 2}.get(trial, int(made.integers(1, vocab)))  # one token, all of them, two, some
+            tokens = sorted(int(n) for n in made.choice(vocab, kept, replace=False))
+            if trial == 4:
+                tokens = sorted(set(range(vocab)) - {int(row.argmax())})  # every token but the best
+            if trial == 5:
+                tokens = [0, vocab - 1]
+            mask = a_set(tokens, vocab).data
+            some, theirs = chance.allowed_tokens(mask, vocab), integer_spec.allowed_by(mask, vocab)
+            assert some.tolist() == tokens == [token for token, allowed in enumerate(theirs) if allowed]
+            scores = [int(score) for score in row]
+            assert chance.best(row, some) == integer_spec.best_of(scores, theirs) and chance.best(row) == integer_spec.best_of(scores) == int(row.argmax())
+            for given in (0.7, 1.0, 0.01, 300.0, 1e30):
+                temperature, seed, position = integer_spec.temperature_of(given), int(made.integers(0, 2**53)), int(made.integers(0, 4096))
+                token = chance.chosen(row[None], temperature, seed, [position], [some])[0]
+                differ += token != integer_spec.sampled(scores, temperature, integer_spec.drawn(seed, position), theirs)
+                assert token in tokens
+                if kept == vocab and trial != 4:
+                    assert token == chance.chosen(row[None], temperature, seed, [position])[0] == chance.chosen(row[None], temperature, seed, [position], [None])[0]
+                if len(tokens) == 1:
+                    assert token == tokens[0] == chance.best(row, some)
+    assert differ == 0
+    # a best token far above the rest: without a set nothing else is ever drawn; not allowed, the rest are drawn as if it were not there
+    row = np.array([5, 9, 400000, 7, 9, -3], dtype=np.int32)
+    others = chance.allowed_tokens(a_set([0, 1, 3, 4, 5], 6).data, 6)
+    drawn = {chance.chosen(row[None], 1024, 3, [position], [others])[0] for position in range(200)}
+    assert {chance.chosen(row[None], 1024, 3, [position])[0] for position in range(200)} == {2} and drawn == {0, 1, 3, 4, 5} and chance.best(row, others) == 1
+    rows = made.integers(-3000, 3000, (4, 301)).astype(np.int32)  # several rows at once: each under its own set, or none
+    sets = [chance.allowed_tokens(a_set(range(at, 301, at + 2), 301).data, 301) if at != 2 else None for at in range(4)]
+    assert chance.chosen(rows, 1024, 7, [3, 4, 5, 6], sets) == [chance.chosen(row[None], 1024, 7, [3 + at], [sets[at]])[0] for at, row in enumerate(rows)]
+    for wrong, why in ((bytes(6), "one bit to a token is 7 bytes"), (bytes(8), "one bit to a token is 7 bytes"), (bytes(7), "allows none"), (bytes(6) + b"\x08", "allows token 51")):
+        with pytest.raises(ValueError, match=why):
+            chance.allowed_tokens(wrong, 50)
+    assert chance.allowed_tokens(bytes(6) + b"\x02", 50).tolist() == [49]  # (the last token: the second bit of the seventh byte)
+    with pytest.raises(ValueError, match="where 2 are given"):
+        Allowed((a_set([1]), a_set([2])), (0, 2))
+
+
+def chosen_by_the_reference(reference, text, sampling, tokens):
+    """The token the reference chooses after ``text`` among ``tokens`` (None: any), and its three numbers where it
+    was chosen among some: the best of all, its score, the score of the one chosen."""
+    with torch.no_grad():
+        row = [int(score) for score in reference.forward(text).reshape(-1).tolist()]
+    among = None if tokens is None else integer_spec.allowed_by(a_set(tokens).data, VOCAB)
+    if sampling.temperature:
+        token = integer_spec.sampled(row, integer_spec.temperature_of(sampling.temperature), integer_spec.drawn(sampling.seed, len(text) - 1), among)
+    else:
+        token = integer_spec.best_of(row, among)
+    of_all = integer_spec.best_of(row)
+    return token, None if tokens is None else (of_all, row[of_all], row[token])
+
+
+@pytest.mark.parametrize("sampling", [Sampling(), Sampling(1.3, seed=987654321012)], ids=["the best", "by chance"])
+def test_a_token_chosen_among_allowed_ones_is_the_references_however_it_is_asked_for(held, sampling):
+    """A pass may be told, for each of its last positions, which tokens may be chosen. Every core's engine then
+    chooses the reference's token among them and says what the model would have chosen: a token at a time, read
+    again in one pass with the sets that occur given once, and with positions of any token among them. A token
+    that alone was allowed is the token read without asking; a job forked goes on the same; a pass whose sets do
+    not fit is refused with the job as it stood. The engine says how many tokens it scores."""
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    assert engine.scored_tokens(ref) == VOCAB
+    made = np.random.default_rng(5)
+    prompt = list(LONG[:9])
+    kinds = ["some", "one", None, "all but the best", "all", "some", "two", None, "some", "one"]  # what each written token is chosen among
+    text, wrote, sets, numbers = list(prompt), [], [], []
+    feed = prompt
+    for kind in kinds:
+        with torch.no_grad():
+            best = int(reference.forward(text).argmax())
+        tokens = {"some": sorted(int(n) for n in made.choice(VOCAB, 40, replace=False)), "one": [int(made.integers(0, VOCAB))], "all": list(range(VOCAB)),
+                  "two": [0, VOCAB - 1], "all but the best": sorted(set(range(VOCAB)) - {best}), None: None}[kind]
+        out = engine.run(ref, "a token at a time", tokens=feed, sampling=sampling, allowed=None if tokens is None else Allowed((a_set(tokens),), (0,)))
+        token, three = chosen_by_the_reference(reference, text, sampling, tokens)
+        assert out.tokens[0] == token and (out.unmasked is None if tokens is None else out.unmasked == (three,)), (kind, len(text))
+        assert tokens is None or token in tokens
+        wrote.append(token)
+        sets.append(tokens)
+        numbers.append(three)
+        text.append(token)
+        feed = [token]
+    assert out.read == len(text) - 1
+    # read again in one pass: each set that occurs given once, positions of any token among them
+    table = [a_set(tokens) for tokens in sets if tokens is not None]
+    at, given = [], 0
+    for tokens in sets:
+        at.append(None if tokens is None else given)
+        given += tokens is not None
+    again = engine.run(ref, "read again", tokens=text[:-1], last=len(kinds), sampling=sampling, allowed=Allowed(tuple(table), tuple(at)), with_scores=True)
+    assert list(again.tokens) == wrote and again.unmasked == tuple(numbers)
+    assert np.array_equal(scores(again), wanted(reference, text[:-1], list(range(len(prompt) - 1, len(text) - 1))))  # (the scores given are the model's, whatever was allowed)
+    shared = engine.run(ref, "the end of it", tokens=text[:-1], last=2, sampling=sampling, allowed=Allowed((a_set(sets[-2]), a_set(sets[-1])), (0, 1)))
+    assert list(shared.tokens) == wrote[-2:]
+    # a token that alone was allowed, read without asking: what comes after is the same
+    told = engine.run(ref, "read, not asked", tokens=[*prompt, wrote[0], wrote[1]], sampling=sampling)  # (the second written token was the one allowed)
+    assert told.tokens[0] == wrote[2]
+    # sets that do not fit: refused, and the job as it stood
+    engine.run(ref, "refused", tokens=prompt, sampling=sampling, allowed=Allowed((a_set(sets[0]),), (0,)))
+    stood = engine.tokens_read(ref, "refused")
+    for wrong, why in ((Allowed((a_set(sets[1]),), (0, 0)), "for 2 positions"), (Allowed((Array((7,), "uint8", bytes(7)),), (0,)), "where"),
+                       (Allowed((Array((VOCAB // 8 + 1,), "uint8", bytes(VOCAB // 8 + 1)),), (0,)), "allows none"),
+                       (Allowed((Array((2, 4), "uint8", bytes(8)),), (0,)), "one row of bytes"), (Allowed((), ()), "for 0 positions")):
+        if VOCAB % 8 == 0 and why == "allows none":
+            wrong = Allowed((Array((VOCAB // 8,), "uint8", bytes(VOCAB // 8)),), (0,))
+        with pytest.raises(EngineError, match=why):
+            engine.run(ref, "refused", tokens=[wrote[0]], sampling=sampling, allowed=wrong)
+        assert engine.tokens_read(ref, "refused") == stood
+    out = engine.run(ref, "refused", tokens=[wrote[0]], sampling=sampling, allowed=Allowed((a_set(sets[1]),), (0,)))
+    assert out.tokens[0] == wrote[1] and out.unmasked == (numbers[1],)
+    # a job forked goes on under the same sets as the one it was forked from would
+    engine.fork(ref, "refused", "forked")
+    for job in ("refused", "forked"):
+        assert engine.run(ref, job, tokens=[wrote[1]], sampling=sampling).tokens[0] == wrote[2]
+        assert engine.run(ref, job, tokens=[wrote[2]], sampling=sampling, allowed=Allowed((a_set(sets[3]),), (0,))).tokens[0] == wrote[3]
+
+
+def narrowed_by_the_reference(reference, text, sampling, tokens=None):
+    """The token the reference chooses after ``text`` (among ``tokens``, None: any) as ``sampling`` asks: by scores
+    lowered by what was written from where it counts, among the best few, among those that carry the share."""
+    with torch.no_grad():
+        row = [int(score) for score in reference.forward(text).reshape(-1).tolist()]
+    wrote = [] if sampling.counted_from is None else text[sampling.counted_from:]
+    row = integer_spec.penalized(row, wrote, sampling.presence, sampling.frequency)
+    among = None if tokens is None else integer_spec.allowed_by(a_set(tokens).data, VOCAB)
+    if not sampling.temperature:
+        return integer_spec.best_of(row, among)
+    return integer_spec.sampled(row, integer_spec.temperature_of(sampling.temperature), integer_spec.drawn(sampling.seed, len(text) - 1), among, sampling.top_k, sampling.top_p)
+
+
+BEGINS = 9  # the prompt of the test below: what is written counts from its end
+NARROWED = {
+    "the best few and a share": (Sampling(1.5, seed=31337, top_k=5, top_p=58982), True),
+    "a share alone": (Sampling(2.0, seed=4, top_p=32768), True),
+    "the best, less what was written": (Sampling(presence=6144, frequency=2048, counted_from=BEGINS), True),
+    "all of it": (Sampling(1.5, seed=77, top_k=3, top_p=52429, presence=6144, frequency=4096, counted_from=BEGINS), True),
+    "what was written made likelier": (Sampling(0.8, seed=5, top_k=4, presence=-8192, counted_from=BEGINS), True),
+    "oftener written, likelier still": (Sampling(frequency=-32768, counted_from=BEGINS), True),
+    "oftener written, less likely": (Sampling(1.2, seed=12, top_k=2, frequency=32768, counted_from=BEGINS), True),
+    "nothing left out": (Sampling(1.5, seed=31337, top_k=VOCAB + 3, top_p=65536, counted_from=BEGINS), False),
+    "the best, of however few": (Sampling(top_k=3, top_p=100), False),
+}
+
+
+@pytest.mark.parametrize("asked", list(NARROWED), ids=list(NARROWED))
+def test_a_token_chosen_among_the_best_few_or_by_penalties_is_the_references_however_it_is_asked_for(held, asked):
+    """A choice may keep to the best few tokens and to a share of the chance, and go by scores that what the job
+    has written made lower. Every core's engine then chooses the reference's token: a token at a time, with sets
+    of allowed tokens at some positions, read again in one pass, written by ``generate`` alone and sharing passes,
+    after being taken back, moved to another job by its state, and forked. Asked for what leaves nothing out, it
+    writes what it wrote unasked. A penalty that would begin in the middle of what a job wrote is refused."""
+    engine, name, reference = held
+    sampling, changes = NARROWED[asked]
+    ref, prompt, made = ChunkRef(name), list(LONG[:BEGINS]), np.random.default_rng(8)
+    engine.load(ref)
+    assert engine.draws_narrowed
+    plain = Sampling(sampling.temperature, sampling.seed)
+    sets = [None, None, sorted(int(n) for n in made.choice(VOCAB, 40, replace=False)), None, None, sorted(int(n) for n in made.choice(VOCAB, 12, replace=False)), None, None, None, None]
+    text, wrote, unasked, feed = list(prompt), [], list(prompt), prompt
+    for tokens in sets:
+        out = engine.run(ref, "a token at a time", tokens=feed, sampling=sampling, allowed=None if tokens is None else Allowed((a_set(tokens),), (0,)))
+        assert out.tokens[0] == narrowed_by_the_reference(reference, text, sampling, tokens), len(text)
+        unasked.append(narrowed_by_the_reference(reference, unasked, plain, tokens))
+        wrote.append(out.tokens[0])
+        text.append(out.tokens[0])
+        feed = [out.tokens[0]]
+    assert (text != unasked) == changes  # (what was asked for changed what was written: or the test would show nothing)
+    table = tuple(a_set(tokens) for tokens in sets if tokens is not None)
+    again = engine.run(ref, "read again", tokens=text[:-1], last=len(sets), sampling=sampling, allowed=Allowed(table, (None, None, 0, None, None, 1, None, None, None, None)), with_scores=True)
+    assert list(again.tokens) == wrote
+    assert np.array_equal(scores(again), wanted(reference, text[:-1], list(range(len(prompt) - 1, len(text) - 1))))  # (the scores given are the model's own)
+    # with no sets: what the reference writes, by passes of one's own, by ``generate``, and sharing passes
+    free = list(prompt)
+    for _ in range(10):
+        free.append(narrowed_by_the_reference(reference, free, sampling))
+    alone = free[len(prompt):]
+    assert list(engine.generate(ref, "written", prompt, 10, sampling)) == alone
+    assert list(engine.generate(ref, "written beside others", prompt, 10, sampling, shared=True)) == alone
+    assert list(engine.run(ref, "in one pass", tokens=free[:-1], last=10, sampling=sampling).tokens) == alone
+    assert list(engine.run(ref, "the end of it", tokens=free[:-1], last=3, sampling=sampling).tokens) == alone[-3:]
+    # taken back four tokens, it goes on as it did from there
+    engine.rewind(ref, "written", 4)
+    assert engine.tokens_read(ref, "written") == len(prompt) + 5
+    assert engine.run(ref, "written", tokens=[alone[5]], sampling=sampling).tokens[0] == alone[6]
+    assert engine.run(ref, "written", tokens=[alone[5], alone[6]], rewind=1, sampling=sampling).tokens[0] == alone[7]  # (taken back with the pass that reads again)
+    # its state taken to another job: what it wrote goes with it
+    state = engine.export_state(ref, "written")
+    counts = bool(sampling.presence or sampling.frequency) and changes
+    assert state.written == ((len(prompt), tuple(alone[:7])) if counts else None)
+    engine.import_state(ref, "moved", state)
+    for job in ("written", "moved"):
+        assert engine.run(ref, job, tokens=[alone[7]], sampling=sampling).tokens[0] == alone[8]
+    engine.fork(ref, "moved", "forked", upto=len(prompt) + 2)
+    assert engine.run(ref, "forked", tokens=[alone[2]], sampling=sampling).tokens[0] == alone[3]
+    engine.fork(ref, "moved", "forked in the prompt", upto=len(prompt) - 2)
+    assert engine.run(ref, "forked in the prompt", tokens=prompt[-2:], sampling=sampling).tokens[0] == alone[0]
+    # forked to answer another prompt, which begins as this text did: what the first job wrote lies before where the
+    # new answer's tokens count from, and is not counted
+    kept = len(prompt) + 4
+    engine.fork(ref, "moved", "another turn", upto=kept)
+    longer = [*prompt, *alone[:4], *LONG[20:25]]
+    later = replace(sampling, counted_from=len(longer)) if sampling.counted_from is not None else sampling
+    feed = longer[kept:]
+    for _ in range(4):
+        token = engine.run(ref, "another turn", tokens=feed, sampling=later).tokens[0]
+        assert token == narrowed_by_the_reference(reference, longer, later)
+        longer.append(token)
+        feed = [token]
+    assert engine.export_state(ref, "another turn").written == ((later.counted_from, tuple(longer[later.counted_from:-1])) if counts else None)
+    engine.drop(ref, "moved")
+    assert engine.run(ref, "moved", tokens=prompt, sampling=sampling).tokens[0] == alone[0]  # (a job of that name anew: nothing counted of the one before)
+    if counts:  # a job that wrote without being counted cannot be asked for a penalty in the middle of it
+        engine.run(ref, "late", tokens=[*prompt, *alone[:3]], sampling=plain)
+        with pytest.raises(EngineError, match="were not counted here"):
+            engine.run(ref, "late", tokens=[alone[3]], sampling=sampling)
+        assert engine.tokens_read(ref, "late") == len(prompt) + 3
+        assert engine.run(ref, "late", tokens=alone[:4], rewind=3, sampling=sampling).tokens[0] == alone[4]  # (read again from where it counts: counted)
+
+
+@pytest.mark.parametrize("wrong", [0, 1, 3])
+def test_a_job_that_guesses_its_next_tokens_writes_by_penalties_what_it_writes_without_guessing(files, wrong):
+    """A job that reads guessed tokens ahead and takes back the ones that did not hold counts, for its penalties,
+    only what it has really written: all guesses right, all wrong, or every third wrong, it writes what a token at
+    a time writes, and what it wrote stands counted as far as it has read."""
+    sampling = Sampling(1.5, seed=77, top_k=3, top_p=52429, presence=6144, frequency=4096, counted_from=BEGINS)
+    prompt, ref = list(LONG[:BEGINS]), ChunkRef(AS_USED)
+    plain = WholeEngine(locate_in(files), Processor((1, 1), laid=None), room=128, guesses=None)
+    try:
+        plain.load(ref)
+        answer = list(plain.generate(ref, "a", prompt, 30, sampling))
+        assert plain.guessed == {} and answer != list(plain.generate(ref, "b", prompt, 30, Sampling(1.5, seed=77)))
+    finally:
+        plain.close()
+    engine = WholeEngine(locate_in(files), Processor((1, 1), laid=None), room=128, guesses=ToldTheAnswer(prompt, answer, wrong))
+    try:
+        engine.load(ref)
+        assert list(engine.generate(ref, "a", prompt, 30, sampling)) == answer
+        assert engine.guessed["guessed"] > 0 and (engine.guessed["held"] > 0) == (wrong != 1) and (engine.guessed["held"] < engine.guessed["guessed"]) == (wrong != 0)
+        assert engine.tokens_read(ref, "a") == len(prompt) + 29 and engine.export_state(ref, "a").written == (BEGINS, tuple(answer[:29]))
+        partly = engine.generate(ref, "c", prompt, 30, sampling)  # a caller that stops listening in the middle of what a pass wrote
+        heard = [next(partly) for _ in range(7)]
+        partly.close()
+        assert heard == answer[:7] and engine.tokens_read(ref, "c") == len(prompt) + 6
+        assert engine.run(ref, "c", tokens=[answer[6]], sampling=sampling).tokens[0] == answer[7]
+    finally:
+        engine.close()
+
+
+def test_jobs_asked_for_more_of_their_choice_share_passes_and_write_the_references_tokens(held):
+    """Jobs that share passes may each be asked for something else of their choice: the best, a draw, the best few,
+    a share of the chance, penalties, any of them together. Each writes what the reference writes for it alone,
+    and they do share the passes (a job asked for more is not sent off to passes of its own)."""
+    engine, name, reference = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    ways = [Sampling(), Sampling(0.9, seed=3), *(sampling for sampling, _ in NARROWED.values()), Sampling(1.0, seed=6, top_k=20, top_p=62259, presence=6144, counted_from=BEGINS)]
+    jobs = {f"job {at}": ([*LONG[at:at + BEGINS - 1], LONG[40 + at]], way) for at, way in enumerate(ways)}  # every prompt as long as where the tokens count from
+    texts = {job: list(prompt) for job, (prompt, _) in jobs.items()}
+    last = {}
+    for job, (prompt, way) in jobs.items():
+        last[job] = engine.run(ref, job, tokens=prompt, sampling=way).tokens[0]
+        assert last[job] == narrowed_by_the_reference(reference, texts[job], way), job
+        texts[job].append(last[job])
+    engine.together_sizes.clear()
+    apart = engine.apart
+    for _ in range(7):
+        answers = engine._write_together(ref, {job: (token, jobs[job][1]) for job, token in last.items()})
+        for job, token in answers.items():
+            assert token == narrowed_by_the_reference(reference, texts[job], jobs[job][1]), (job, len(texts[job]))
+            texts[job].append(token)
+        last = answers
+    shares = getattr(next(iter(engine._models.values())).whole, "fits_together", None) is not None
+    if shares and engine.apart == apart:  # (a core that computes several jobs in a pass, and found room to)
+        assert set(engine.together_sizes) == {len(jobs)} and engine.together_sizes[len(jobs)] == 7
+    for job, (_, way) in jobs.items():  # and what each wrote stands counted, where it is counted
+        assert engine.export_state(ref, job).written == ((BEGINS, tuple(texts[job][BEGINS:-1])) if way.counts else None)
+
+
+def test_a_card_chooses_what_the_reference_chooses_when_asked_for_more(monkeypatch):
+    """``Card.drawn`` told more than a temperature and a seed: what was written taken off, the best few found on
+    the card (which of equals stays is the reference's), a share of them, the best token where there is no
+    temperature; rows asked for a share of the whole row, or for very many best few, by the processor's chooser.
+    Rows of every kind in one call, with plain draws among them: each the reference's token."""
+    on = card.Card("cuda" if torch.cuda.is_available() else "cpu")
+    made, vocab, differ, drew = np.random.default_rng(31), 700, 0, 0
+    for most in (card.FEW_ON_CARD, 3):  # (the second: more than three best few are too many for the card)
+        monkeypatch.setattr(card, "FEW_ON_CARD", most)
+        for spread in (30000, 5, 2**22):
+            rows = made.integers(-spread, spread + 1, (37, vocab)).astype(np.int32)
+            rows[::4, made.integers(0, vocab, 9)] = spread  # several best scores in some rows
+            how, positions, theirs = [], [], []
+            for at in range(len(rows)):
+                kind = at % 9
+                heat = chance.temperature_of((0.7, 1.0, 0.05, 40.0)[at % 4])
+                seed, position = int(made.integers(0, 2**53)), int(made.integers(0, 4096))
+                wrote = [int(n) for n in made.integers(0, vocab, int(made.integers(0, 30)))] + [int(rows[at].argmax())] * (at % 3)
+                different, times = np.unique(np.array(wrote, dtype=np.int64), return_counts=True)
+                presence, frequency = [(6144, 0), (0, 4096), (6144, 410), (-8192, 77), (2**15, -(2**15))][at % 5]
+                off = chance.costs(different, times, presence, frequency) if kind in (2, 4, 5, 6, 8) else None
+                few, share = {0: (20, None), 1: (20, 62259), 2: (5, 52429), 3: (1, None), 4: (None, None), 5: (None, None), 6: (None, 32768), 7: (None, 62259), 8: (vocab - 1, 65535)}[kind]
+                if kind == 5:
+                    heat = 0  # the best of what the penalties leave
+                positions.append(position)
+                if kind == 3 and at % 2:
+                    how.append((heat, seed))  # a plain draw among them
+                    theirs.append(integer_spec.sampled([int(s) for s in rows[at]], heat, integer_spec.drawn(seed, position)))
+                    continue
+                how.append(chance.narrowed(heat, seed, few, share, off))
+                scores = integer_spec.penalized([int(s) for s in rows[at]], wrote, presence, frequency) if off is not None else [int(s) for s in rows[at]]
+                theirs.append(integer_spec.best_of(scores) if not heat else integer_spec.sampled(scores, heat, integer_spec.drawn(seed, position), None, few, share))
+            ours = on.drawn(torch.from_numpy(rows).to(on.device), how, positions)
+            differ += sum(a != b for a, b in zip(ours, theirs))
+            drew += len(ours)
+            assert ours == [chance.one(rows[at], how[at], positions[at]) for at in range(len(rows))]  # (and the processor's chooser, told the same)
+    assert differ == 0 and drew == 222
+
+
+def test_what_is_asked_of_a_choice_is_checked_and_what_changes_nothing_is_as_not_asked():
+    """The engine's reading of what a choice is asked: what leaves nothing out is as nothing; what is no such
+    number is refused in words, as is a penalty that does not say from where it counts."""
+    import types
+
+    asks = lambda **given: types.SimpleNamespace(**{"temperature": 1.0, "top_k": None, "top_p": None, "presence": 0, "frequency": 0, "counted_from": None, **given})
+    for nothing in (asks(), asks(top_k=300), asks(top_k=10**9, top_p=65536), asks(counted_from=5), asks(top_p=65536, presence=0, frequency=0, counted_from=0),
+                    asks(temperature=0, top_k=20, top_p=62259)):  # (the last: the best token is among the best few, and carries any share)
+        assert WholeEngine._narrowed(nothing, 300) is None
+    assert WholeEngine._narrowed(asks(temperature=0, top_k=20, top_p=62259, presence=6144, counted_from=4), 300) == (None, None, 6144, 0, 4)
+    assert WholeEngine._narrowed(asks(top_k=299, top_p=65535), 300) == (299, 65535, 0, 0, None)
+    assert WholeEngine._narrowed(asks(top_k=500, presence=-32768, frequency=32768, counted_from=0), 300) == (None, None, -32768, 32768, 0)
+    for wrong, why in ((asks(top_k=0), "top_k is a whole number from 1"), (asks(top_k=2.0), "top_k"), (asks(top_k=True), "top_k"), (asks(top_p=0), "top_p is a whole number from 1 to 65536"),
+                       (asks(top_p=65537), "top_p"), (asks(top_p=0.95), "top_p"), (asks(presence=32769, counted_from=0), "presence"), (asks(frequency=-32769, counted_from=0), "frequency"),
+                       (asks(presence=1.5, counted_from=0), "presence"), (asks(presence=6144), "needs the position"), (asks(frequency=1), "needs the position"),
+                       (asks(presence=1, counted_from=-1), "counted_from")):
+        with pytest.raises(EngineError, match=why):
+            WholeEngine._narrowed(wrong, 300)
+
+
+def test_the_part_that_chooses_counts_the_tokens_that_come_with_its_stream(files):
+    """Where a model is on two devices, the one that chooses reads a stream, not tokens: with a penalty the tokens
+    of the pass's positions come along, to be counted. It then writes what one device with the whole model writes;
+    without them it refuses, and a part that only hands its stream on asks for nothing."""
+    sampling = Sampling(1.5, seed=77, top_k=3, top_p=52429, presence=6144, frequency=4096, counted_from=BEGINS)
+    prompt = list(LONG[:BEGINS])
+    engine = WholeEngine(locate_in(files), Processor((1, 1), laid=None), room=64)
+    try:
+        whole, front, back = ChunkRef(NAMES[1]), ChunkRef(NAMES[1], FRONT), ChunkRef(NAMES[1], BACK)
+        for ref in (whole, front, back):
+            engine.load(ref)
+        wrote = list(engine.generate(whole, "on one", prompt, 8, sampling))
+        feed, written = prompt, []
+        for _ in range(8):
+            stream = engine.run(front, "on two", tokens=feed, sampling=sampling).hidden
+            with pytest.raises(EngineError, match="needs the tokens"):
+                engine.run(back, "on two", hidden=stream, sampling=sampling)
+            assert engine.tokens_read(back, "on two") == len(prompt) + len(written) - len(feed)
+            written.append(engine.run(back, "on two", hidden=stream, tokens=feed, sampling=sampling).tokens[0])
+            feed = [written[-1]]
+        assert written == wrote
+        assert engine.export_state(back, "on two").written == (BEGINS, tuple(wrote[:-1])) and engine.export_state(front, "on two").written is None
+        with pytest.raises(EngineError, match="pass either tokens or a hidden state"):  # (tokens beside a stream only where they are counted)
+            engine.run(back, "plain", hidden=engine.run(front, "plain", tokens=prompt).hidden, tokens=prompt)
+    finally:
+        engine.close()
+
+
+def test_a_set_of_allowed_tokens_said_again_is_not_read_again_and_only_the_last_few_are_kept(files):
+    """A front that keeps what is written to a form says the same set at step after step (inside a string, nearly
+    every token, every time). The engine reads a set's bytes once and knows it again by them; it keeps only the
+    last few, the ones not said for longest going first; and what is chosen is what it was."""
+    from fjotur.engines.whole import engine as whole_engine
+
+    engine = WholeEngine(locate_in(files), Processor((1, 1), laid=None), room=64)
+    try:
+        ref = ChunkRef(NAMES[1])
+        engine.load(ref)
+        chunk = engine._chunk(ref)
+        wide, narrow = a_set(range(1, VOCAB)), a_set([3, 4, 5])
+        first = engine._allowed(chunk, Allowed((wide, narrow), (0, 1, 0)), 3)
+        assert first[0] is first[2] and first[0].tolist() == list(range(1, VOCAB)) and first[1].tolist() == [3, 4, 5]
+        again = engine._allowed(chunk, Allowed((a_set(range(1, VOCAB)),), (0,)), 1)  # (other bytes objects, the same bytes)
+        assert again[0] is first[0] and len(engine._sets) == 2
+        for token in range(whole_engine.SETS_KEPT - 1):  # as many others as push the one not said for longest out, and no more
+            engine._allowed(chunk, Allowed((a_set([token, token + 1]),), (0,)), 1)
+            engine._allowed(chunk, Allowed((wide,), (0,)), 1)
+        assert len(engine._sets) == whole_engine.SETS_KEPT and engine._allowed(chunk, Allowed((wide,), (0,)), 1)[0] is first[0]
+        assert engine._allowed(chunk, Allowed((narrow,), (0,)), 1)[0] is not first[1]  # (read anew: it had gone)
+        # the same tokens are chosen whether a set is known already or not, the best of all allowed or not
+        row = np.array([5, 90, 7, 90, -3, 60] + [0] * (VOCAB - 6), dtype=np.int32)
+        for tokens, wanted_token in ((range(VOCAB), 1), (range(2, VOCAB), 3), ([0, 2, 4, 5], 5), ([4], 4), (list(range(6, VOCAB)), 6), ([0, 4, VOCAB - 1], 0)):
+            some = chance.allowed_tokens(a_set(tokens).data, VOCAB)
+            assert chance.best(row, some) == wanted_token == integer_spec.best_of([int(s) for s in row], integer_spec.allowed_by(a_set(tokens).data, VOCAB))
+        text = list(LONG[:9])
+        once = engine.run(ref, "a", tokens=text, allowed=Allowed((wide,), (0,)))
+        twice = engine.run(ref, "b", tokens=text, allowed=Allowed((a_set(range(1, VOCAB)),), (0,)))
+        assert once.tokens == twice.tokens and once.unmasked == twice.unmasked
+    finally:
+        engine.close()
+
+
+def test_only_the_part_that_gives_scores_chooses_among_allowed_tokens_and_other_engines_say_they_do_not(files):
+    """A part of a model that hands its stream on chooses nothing: given allowed tokens it refuses, in words. So
+    does an engine that chooses among none, which also says it scores no tokens anyone could make a set for."""
+    from fake_engine import FakeEngine
+
+    engine = WholeEngine(locate_in(files), Processor((1, 1), laid=None), room=64)
+    try:
+        front = ChunkRef(NAMES[0], Part(0, 1, reads_tokens=True, gives_scores=False))
+        engine.load(front)
+        with pytest.raises(EngineError, match="by the part of a model that gives scores"):
+            engine.run(front, "a", tokens=SHORT, allowed=Allowed((a_set([1]),), (0,)))
+        assert engine.tokens_read(front, "a") == 0
+    finally:
+        engine.close()
+    fake = FakeEngine()
+    assert fake.scored_tokens(ChunkRef("any")) is None
+    with pytest.raises(EngineError, match="does not choose among allowed tokens"):
+        fake.run(ChunkRef("any"), "a", tokens=[1], allowed=Allowed((a_set([1]),), (0,)))
+    # nor do engines that draw by a temperature alone keep to the best few or go by penalties: asked, they say so
+    from fjotur.engine import NotOffered
+    from fjotur.engines.torch import TorchEngine
+
+    assert not getattr(FakeEngine, "draws_narrowed", False) and not getattr(TorchEngine, "draws_narrowed", False) and WholeEngine.draws_narrowed
+    floating = TorchEngine("cpu", "float32")
+    for sampling in (Sampling(1.0, seed=1, top_k=20), Sampling(1.0, seed=1, top_p=62259), Sampling(presence=6144, counted_from=0), Sampling(frequency=-1, counted_from=0)):
+        for other in (fake, floating):
+            with pytest.raises(NotOffered, match="by a temperature and a seed alone"):
+                other.run(ChunkRef("any"), "a", tokens=[1], sampling=sampling)
+    with pytest.raises(EngineError, match="not loaded"):  # (asked for nothing of the kind: as before)
+        fake.run(ChunkRef("any"), "a", tokens=[1], sampling=Sampling(1.0, seed=1, counted_from=3))
+    with pytest.raises(EngineError, match="not loaded"):  # (a part that only hands its stream on chooses nothing: it is not its to refuse)
+        fake.run(ChunkRef("any", FRONT), "a", tokens=[1], sampling=Sampling(1.0, seed=1, top_k=20))
+
+
+def test_a_job_of_a_model_that_chooses_is_handed_on_with_what_it_chooses_by(exported_choosing, tmp_path):  # noqa: F811
+    """Through the engine, a model whose attention looks only at chosen positions: on the processor's core a job
+    reads past what such a model always looks at; forked or handed on in the middle of a group it goes on to the
+    reference's scores, the groups' keys going with it; a state without them is refused, in words, and so is
+    taking back part of a job further than the last positions of the pass it read last. A card's core does not
+    choose: it says the text ends where choosing would begin, and what it hands on lacks the keys."""
+    import dataclasses
+
+    arrays = exported_choosing
+    np.savez(tmp_path / "chooses.npz", **arrays)
+    reference, text = integer_spec.Reference(arrays), its_text(90, 5, ends=(8, 61))
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy().astype(np.float32) / 4096.0
+    engine, ref = WholeEngine(lambda weights: tmp_path / "chooses.npz", Processor((2, 2), laid=None), room=128), ChunkRef("chooses")
+    try:
+        engine.load(ref)
+        assert engine.positions(ref) == 2048
+        assert np.array_equal(scores(engine.run(ref, "a", tokens=text[:50], last=50, with_scores=True)), want[:50])  # (50: two positions into a group)
+        engine.fork(ref, "a", "forked")
+        state = engine.export_state(ref, "a")
+        assert sorted(state.chosen) == [3] and state.chosen[3].keys.shape == (12, 32) and state.chosen[3].filling.shape == (32,) and state.nbytes > sum(layer.nbytes for layer in state.layers.values())
+        engine.import_state(ref, "handed on", state)
+        for job in ("forked", "handed on", "a"):
+            assert np.array_equal(scores(engine.run(ref, job, tokens=text[50:], last=40, with_scores=True)), want[50:]), job
+        with pytest.raises(EngineError, match="lacks what layer 3 chooses the positions it looks at by, and has read 50 tokens, past the 19"):
+            engine.import_state(ref, "without", dataclasses.replace(state, chosen={}))
+        short = dataclasses.replace(state.chosen[3], keys=Array((11, 32), "int16", state.chosen[3].keys.data[:11 * 32 * 2]))
+        with pytest.raises(EngineError, match="the groups' keys"):
+            engine.import_state(ref, "short", dataclasses.replace(state, chosen={3: short}))
+        with pytest.raises(CannotTakeBack):
+            engine.run(ref, "a", tokens=[text[0]], rewind=45)  # (further than the pass it read last)
+        assert engine.tokens_read(ref, "a") == 90
+        # ... but within the pass it read last, which was asked about every position: the last of them go, and are read again the same
+        assert np.array_equal(scores(engine.run(ref, "a", tokens=text[75:], rewind=15, last=15, with_scores=True)), want[75:])
+        # the layer that chooses alone, as a part of its own: what it remembers is handed on the same, and it too is taken back whole or not at all
+        front, last = ChunkRef("chooses", Part(0, 3, reads_tokens=True, gives_scores=False)), ChunkRef("chooses", Part(3, None, reads_tokens=False, gives_scores=True))
+        engine.load(front)
+        engine.load(last)
+        hidden = engine.run(front, "p", tokens=text[:50]).hidden
+        assert np.array_equal(scores(engine.run(last, "p", hidden=hidden, last=50, with_scores=True)), want[:50])
+        engine.import_state(last, "q", engine.export_state(last, "p"))
+        engine.fork(last, "p", "r")
+        more = engine.run(front, "p", tokens=text[50:]).hidden
+        for job in ("p", "q", "r"):
+            assert np.array_equal(scores(engine.run(last, job, hidden=more, last=40, with_scores=True)), want[50:]), job
+        with pytest.raises(CannotTakeBack, match="choose the positions they look at by keys kept as they stand only"):
+            engine.run(last, "p", hidden=more, rewind=45)
+        with pytest.raises(CannotTakeBack):
+            engine.fork(last, "p", "part of it", upto=60)
+        # written with what comes next guessed from the text (the core gives back what did not hold): what single
+        # passes choose, past where choosing begins, and the job left as they leave it
+        wrote = list(engine.generate(ref, "writes", text[:30], 12))
+        again = [engine.run(ref, "again", tokens=text[:30]).tokens[0]]
+        for _ in range(11):
+            again.append(engine.run(ref, "again", tokens=[again[-1]]).tokens[0])
+        assert wrote == again and engine.tokens_read(ref, "writes") == 41 and engine.guessed["passes"]
+        assert engine.export_state(ref, "writes") == engine.export_state(ref, "again")
+    finally:
+        engine.close()
+    # a job that comes without the keys (from a program that does not hand them on): it goes on as far as nothing is
+    # chosen and no further, hands on none of its own either, and begun again reads as far as any
+    processor = WholeEngine(lambda weights: tmp_path / "chooses.npz", Processor((1, 1), laid=None), room=64)
+    try:
+        processor.load(ref)
+        processor.run(ref, "p", tokens=text[:14])
+        processor.import_state(ref, "without", dataclasses.replace(processor.export_state(ref, "p"), chosen={}))
+        assert np.array_equal(scores(processor.run(ref, "without", tokens=text[14:19], last=5, with_scores=True)), want[14:19])
+        with pytest.raises(EngineError, match="brought here without the keys its positions are chosen by, so it reads 19 at most"):
+            processor.run(ref, "without", tokens=[text[19]])
+        assert processor.tokens_read(ref, "without") == 19 and not processor.export_state(ref, "without").chosen
+        processor.fork(ref, "without", "its fork")
+        with pytest.raises(EngineError, match="so it reads 19 at most"):
+            processor.run(ref, "its fork", tokens=[text[19]])
+        assert np.array_equal(scores(processor.run(ref, "without", tokens=text[:20], rewind=19, last=20, with_scores=True)), want[:20])
+        assert sorted(processor.export_state(ref, "without").chosen) == [3]
+    finally:
+        processor.close()
+
+
+@pytest.mark.parametrize("kept", ["passes kept", "step by step"])
+def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on(exported_choosing, tmp_path, kept):  # noqa: F811
+    """A card's core with its own kernels (on a card where there is one; else their text run on this processor), holding the layers after the one a
+    table is read before: a text several times as long as such a model always looks at gives the reference's
+    scores at every position, read whole, in pieces cut in the middle of a group, and a position at a time. What
+    its job remembers is what the processor's core remembers, to the byte: handed from either to the other in
+    the middle of a group, and forked, the job goes on to the same scores. Part of such a job is not taken back."""
+    arrays = exported_choosing
+    np.savez(tmp_path / "chooses.npz", **arrays)
+    reference, text = integer_spec.Reference(arrays), its_text(90, 5, ends=(8, 61))
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy().astype(np.float32) / 4096.0
+    locate = lambda weights: tmp_path / "chooses.npz"  # noqa: E731
+    on_card = WholeEngine(locate, with_its_own_kernels(**({} if kept == "passes kept" else {"kept": None})), room=128)
+    processor = WholeEngine(locate, Processor((2, 2), laid=None), room=128)
+    try:
+        front, last = ChunkRef("chooses", Part(0, 2, reads_tokens=True, gives_scores=False)), ChunkRef("chooses", Part(2, None, reads_tokens=False, gives_scores=True))
+        processor.load(front)
+        processor.load(last)
+        on_card.load(last)
+        assert on_card.positions(last) == processor.positions(last) == 2048
+        hidden = processor.run(front, "a", tokens=text).hidden
+        cut = lambda start, stop: Array((1, stop - start, hidden.shape[2]), "int32", hidden.data[start * hidden.shape[2] * 4:stop * hidden.shape[2] * 4])  # noqa: E731
+        assert np.array_equal(scores(on_card.run(last, "whole", hidden=hidden, last=90, with_scores=True)), want)
+        pieces = [scores(on_card.run(last, "pieces", hidden=cut(start, stop), last=stop - start, with_scores=True)) for start, stop in ((0, 5), (5, 6), (6, 30), (30, 67), (67, 90))]
+        assert np.array_equal(np.concatenate(pieces), want)
+        assert np.array_equal(np.concatenate([scores(on_card.run(last, "a position at a time", hidden=cut(at, at + 1), with_scores=True)) for at in range(90)]), want)
+        # what each core remembers of the same 50 positions is the same, to the byte; handed on either way, and forked, it goes on the same
+        for engine in (on_card, processor):
+            engine.run(last, "half", hidden=cut(0, 50))
+        theirs, mine = on_card.export_state(last, "half"), processor.export_state(last, "half")
+        assert sorted(theirs.chosen) == sorted(mine.chosen) == [3] and theirs.chosen[3] == mine.chosen[3] and theirs.layers.keys() == mine.layers.keys()
+        assert all(theirs.layers[n] == mine.layers[n] for n in mine.layers)
+        processor.import_state(last, "from the card", theirs)
+        on_card.import_state(last, "from the processor", mine)
+        on_card.fork(last, "half", "forked")
+        for engine, job in ((processor, "from the card"), (on_card, "from the processor"), (on_card, "forked"), (on_card, "half")):
+            assert np.array_equal(scores(engine.run(last, job, hidden=cut(50, 90), last=40, with_scores=True)), want[50:]), job
+        with pytest.raises(CannotTakeBack):
+            on_card.run(last, "half", hidden=cut(0, 1), rewind=2)
+        assert on_card.tokens_read(last, "half") == 90
+    finally:
+        on_card.close()
+        processor.close()
+
+
+def test_a_cards_core_chooses_for_jobs_that_share_passes(tmp_path):
+    """The model of several streams without its table, its attention looking at 16 chosen positions, whole on a
+    card's core (its own kernels, on a card where there is one): jobs of different lengths written a token at a
+    time in passes they share, each past what is always looked at, write what each writes alone and what the
+    reference chooses."""
+    from test_integer_forward import with_several_streams_and_no_table
+
+    (tmp_path / "model").mkdir()
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(with_several_streams_and_no_table(tmp_path / "model", indexer_budget=16)),
+                                            [its_tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+    assert "choose.f" in arrays and "table" not in arrays and arrays["chosen"].tolist()[:2] == [16, 4]
+    np.savez(tmp_path / "chooses.npz", **arrays)
+    reference = integer_spec.Reference(arrays)
+    engine, ref = WholeEngine(lambda weights: tmp_path / "chooses.npz", with_its_own_kernels(), room=96, guesses=None), ChunkRef("chooses")
+    try:
+        engine.load(ref)
+        assert engine.positions(ref) == 2048
+        prompts = [its_tokens(length, seed) for seed, length in ((31, 30), (32, 17), (33, 22))]
+        alone = [list(engine.generate(ref, f"alone {at}", prompt, 14)) for at, prompt in enumerate(prompts)]
+        for prompt, wrote in zip(prompts, alone):
+            text = [*prompt, *wrote]
+            with torch.no_grad():
+                best = reference.forward(text[:-1], at=list(range(len(prompt) - 1, len(text) - 1))).argmax(-1).tolist()
+            assert wrote == best
+        together = [[engine.run(ref, f"together {at}", tokens=prompt).tokens[0]] for at, prompt in enumerate(prompts)]
+        for _ in range(13):
+            answers = engine._write_together(ref, {f"together {at}": (wrote[-1], Sampling()) for at, wrote in enumerate(together)})
+            for at, wrote in enumerate(together):
+                assert not isinstance(answers[f"together {at}"], Exception), answers[f"together {at}"]
+                wrote.append(answers[f"together {at}"])
+        assert together == alone
+    finally:
+        engine.close()
+
+
+def test_the_cards_kernels_for_choosing_keep_each_groups_key_and_score_the_groups_as_the_reference_does(own_on_a_processor, exported_choosing):  # noqa: F811
+    """``card_own``'s ``group_keys``, its own text run a block of threads at a time: jobs whose positions begin in
+    the middle of a group, at its start and not at all, their memory lying apart; every group made whole gets the
+    key the reference makes of the same small keys (their sum brought to length one, with gains, turned as the
+    group's first position is), the sum of the group not yet whole is left for the next pass, and nothing else is
+    written. And ``groups_scored``: the whole number each position orders its job's groups by, for positions with
+    no group whole, some, and all."""
+    arrays = exported_choosing
+    reference = integer_spec.Reference(arrays)
+    budget, group, queries, wide = (int(n) for n in arrays["chosen"])
+    turned, made = int(arrays["head"][1]), torch.Generator().manual_seed(21)
+    gain, gain_f = torch.from_numpy(arrays["3.choose.k.gain"]).long(), int(arrays["3.choose.k.gain.f"][0])
+    by = integer_spec.UNIT + gain_f - int(arrays["choose_k.f"][3])
+    cos, sin = (torch.from_numpy(arrays[name]).long() for name in ("cos", "sin"))
+
+    def keys_of(small, first_group):
+        """The reference's key of each whole group of these small keys (groups x group x wide), the first of them the group numbered ``first_group``."""
+        f = {"choose_k": int(arrays["choose_k.f"][3])}
+        sums = small.sum(1)
+        unit = reference.bare(sums, integer_spec.UNIT, lifted=True, wide=True)
+        one = integer_spec.shift(unit * gain, integer_spec.UNIT + gain_f - f["choose_k"]).clamp(-integer_spec.TOP, integer_spec.TOP)
+        return reference.turn(one, len(sums), (first_group + torch.arange(len(sums))) * group)
+
+    texts = [torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (count, wide), generator=made) for count in (17, 5, 9)]
+    texts[0][8:12] = integer_spec.TOP  # (a group at its limits)
+    texts[1][:4] = torch.randint(-3, 4, (4, wide), generator=made)  # (and one of numbers next to nothing)
+    began = (6, 0, 9)  # how many tokens each job had read: the first two positions of a group, none, one; the last job has no position in the pass
+    reads = (11, 5, 0)
+    sums = [torch.full((wide + 2,), -5, dtype=torch.int64) for _ in texts]
+    keys = [torch.full((6, wide), -5, dtype=torch.int16) for _ in texts]
+    for own, text, start in zip(sums, texts, began):
+        own[:wide] = text[start - start % group:start].sum(0)  # what the positions of its group read before the pass left
+    want_sums, want_keys = [own.clone() for own in sums], [kept.clone() for kept in keys]
+    for job, (text, start, count) in enumerate(zip(texts, began, reads)):
+        end = start + count
+        for g in range(start // group, end // group):
+            if count and (g + 1) * group > start:
+                want_keys[job][g] = keys_of(text[g * group:(g + 1) * group][None], g)[0].to(torch.int16)
+        if count:
+            want_sums[job][:wide] = text[end - end % group:end].sum(0) if end % group else text[end - group:end].sum(0)
+    small = torch.cat([text[start:start + count] for text, start, count in zip(texts, began, reads)] + [torch.full((3, wide), 9999)])  # (and positions that only fill the pass out)
+    begins = torch.tensor([0, reads[0], reads[0] + reads[1]])
+    own_on_a_processor.group_keys(small, torch.tensor([own.data_ptr() for own in sums]), torch.tensor([kept.data_ptr() for kept in keys]), begins,
+                                  torch.tensor(reads), torch.tensor(began), gain, cos, sin, group, turned, by)
+    assert all(torch.equal(got, want) for got, want in zip(keys, want_keys)) and all(torch.equal(got, want) for got, want in zip(sums, want_sums))
+    assert int((want_keys[0] != -5).any(1).sum()) == 3 and int((want_keys[1] != -5).any(1).sum()) == 1 and not bool((want_keys[2] != -5).any())
+    # the groups scored
+    groups, by_choose, bits = 7, 9, 18
+    q = torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (6, queries, wide), generator=made)
+    kept = [torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (groups, wide), generator=made, dtype=torch.int16) for _ in range(2)]
+    kept[0][2] = kept[0][4]  # (two groups alike: scored alike, the earlier first)
+    q[3] = 0  # (a position whose every group scores nothing)
+    whose, full = [0, 1, 0, 1, 0, 1], torch.tensor([0, 1, 5, 7, 7, 3])
+    order = own_on_a_processor.groups_scored(q, torch.tensor([kept[job].data_ptr() for job in whose]), full, groups, by_choose, bits)
+    for p, job in enumerate(whose):
+        each = integer_spec.shift(q[p] @ kept[job].long().T, by_choose).clamp(-integer_spec.STREAM, integer_spec.STREAM).clamp(min=0).sum(0)
+        want = torch.where(torch.arange(groups) < full[p], each * 2**bits + (2**bits - 1 - torch.arange(groups)), torch.full((groups,), -1))
+        assert torch.equal(order[p], want), p
+    assert order[2, 2] > order[2, 4] and (order[2, 2] >> bits) == (order[2, 4] >> bits) and order[3].tolist() == [2**bits - 1 - g for g in range(groups)]

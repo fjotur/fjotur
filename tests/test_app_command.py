@@ -1,0 +1,562 @@
+import io
+import json
+import pathlib
+
+from fjotur import snapshot
+from fjotur.app import config_folder, main, settings_path
+from fjotur.host.supervise import Supervisor
+
+
+class FakeProcess:
+    def __init__(self, lines=()):
+        self.stdin, self.stdout, self.code, self.pid = io.StringIO(), iter(lines), None, 4242
+
+    def poll(self):
+        return self.code
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        pass
+
+
+NOTHING_TO_LEND = {"processor": {"system": "Darwin", "memory_bytes": 0}, "cards": [], "engines": []}
+A_MAC = {"processor": {"system": "Darwin", "memory_bytes": 16 * 2**30}, "cards": [],
+         "engines": [{"engine": "whole-cpu", "usable": True, "reason": "ok"}]}
+
+
+def run(argv, tmp, **more):
+    out = io.StringIO()
+    more.setdefault("stock", lambda: NOTHING_TO_LEND)  # never this machine's own
+    code = main(argv, environ={}, out=out, system="Darwin", home=tmp, run_host=more.pop("run_host", lambda words: None), **more)
+    return code, out.getvalue()
+
+
+def test_settings_are_found_where_install_noted_them(tmp_path):
+    folder = config_folder("Darwin", {}, tmp_path)
+    assert folder == tmp_path / "Library" / "Application Support" / "fjotur"
+    assert config_folder("Windows", {"APPDATA": "C:/Users/x/AppData/Roaming"}, tmp_path) == pathlib.Path("C:/Users/x/AppData/Roaming/fjotur")
+    assert config_folder("Linux", {}, tmp_path) == tmp_path / ".config" / "fjotur"
+    assert settings_path(None, {}, folder) == folder / "host.toml"
+    elsewhere = tmp_path / "dev" / "host-pc.toml"
+    calls = []
+    run(["install", "--settings", str(elsewhere)], tmp_path, run_host=calls.append)
+    assert calls == [["install-service", "--settings", str(elsewhere.resolve())]]
+    assert settings_path(None, {}, folder) == elsewhere.resolve()  # every later hc finds them
+    assert settings_path(None, {"FJOTUR_SETTINGS": "/x.toml"}, folder) == pathlib.Path("/x.toml")
+
+
+def test_status_shows_now_and_a_stale_state_as_the_last_known(tmp_path):
+    settings = tmp_path / "host.toml"
+    sup = Supervisor({"pc.card": ["a"]}, lambda c: FakeProcess(["loaded"]), lambda line: None, clock=lambda: 100.0)
+    sup.step()
+    sup.hold(["pc.card"], "the owner is using this machine (input 5 s ago)")
+    snapshot.write(tmp_path / "status.json", {"machine": "pc", "join": "100.0.0.1:47311", "driver": False, "takes_jobs": False,
+                                              "paused": False, "yielding": {"held": True, "why": "the owner is using this machine (input 5 s ago)"},
+                                              "lent": {"pc.card": {"engine": "whole", "device": "cuda", "memory_gib": 10, "threads": None}},
+                                              "refused": {"cpu": "with the units before it, lends more of the machine's memory than its 16.0 GiB"},
+                                              "processes": sup.snapshot()}, clock=lambda: 1000.0)
+    _, now = run(["status", "--settings", str(settings)], tmp_path, clock=lambda: 1003.0)
+    assert "pc: lends to the pool; joins 100.0.0.1:47311 (as of 3 s ago)" in now
+    assert "stepping aside: the owner is using this machine" in now  # this machine's owner sees why; the pool does not
+    assert "pc.card (whole on the cuda, 10 GiB): held" in now and "pc.cpu: cannot run here" in now
+    _, later = run(["status", "--settings", str(settings)], tmp_path, clock=lambda: 1000.0 + 600)
+    assert "LAST KNOWN, 10 min ago: the host is not running" in later
+    _, nothing = run(["status", "--settings", str(tmp_path / "none" / "host.toml")], tmp_path)
+    assert "no host has run" in nothing
+
+
+def test_the_pool_view_is_the_drivers_and_says_so_elsewhere(tmp_path):
+    settings = tmp_path / "host.toml"
+    snapshot.write(tmp_path / "status.json", {"machine": "mbp", "join": "100.0.0.1:47311", "driver": False}, clock=lambda: 1.0)
+    _, elsewhere = run(["pool", "--settings", str(settings)], tmp_path, clock=lambda: 2.0)
+    assert "kept on its driver" in elsewhere and "100.0.0.1:47311" in elsewhere
+    snapshot.write(tmp_path / "status.json", {"machine": "mini", "join": "127.0.0.1:47311", "driver": True, "takes_jobs": True}, clock=lambda: 1.0)
+    snapshot.write(tmp_path / "pool.json", {"devices": {"pc.card": {"machine": "pc"}, "mbp.cpu": {"machine": "mbp"}},
+                                            "models": {"Qwen/Qwen2.5-1.5B-Instruct": {"layout": "28 layers on pc.card; helpers ['mbp.cpu']"}}},
+                   clock=lambda: 1.0)
+    (tmp_path / "jobs" / "jobs" / "owner" / "k").mkdir(parents=True)
+    (tmp_path / "jobs" / "jobs" / "owner" / "k" / "state.json").write_text(json.dumps({"state": "done"}))
+    _, there = run(["pool", "--settings", str(settings)], tmp_path, clock=lambda: 3.0)
+    assert "2 units here" in there and "pc.card (machine pc)" in there and "28 layers on pc.card" in there and "1 done" in there
+
+
+def test_logs_endpoint_and_jobs_go_through_the_one_command(tmp_path):
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 47312\n')
+    (tmp_path / "host.log").write_text("STARTED front\n[front] READY 47312\n[jobs] JOB owner/k DONE\n")
+    _, logs = run(["logs", "jobs", "--settings", str(settings)], tmp_path)
+    assert logs.strip() == "[jobs] JOB owner/k DONE"
+    _, endpoint = run(["endpoint", "--settings", str(settings)], tmp_path)
+    assert "http://127.0.0.1:47312/v1" in endpoint and str(tmp_path / "secrets" / "key") in endpoint and "models: m" in endpoint
+    seen = []
+    code, _ = run(["jobs", "status", "k", "--folder", "/f"], tmp_path, run_jobs=lambda words, environ, out: seen.append(words) or 0)
+    assert code == 0 and seen == [["status", "k", "--folder", "/f"]]
+
+
+def test_the_supervisors_snapshot_says_each_process_as_it_is_now():
+    times = iter([10.0, 10.0, 25.0, 25.0])
+    sup = Supervisor({"a": ["x"]}, lambda c: FakeProcess(["hello", "ready"]), lambda line: None, clock=lambda: next(times))
+    sup.step()
+    import time as _t
+    _t.sleep(0.05)  # the lines are passed on in a thread of their own
+    state = sup.snapshot()["a"]
+    assert state["state"] == "running" and state["running_s"] == 15.0 and state["starts"] == 1 and state["last"] == ["hello", "ready"]
+
+
+class HostWaits(Exception):
+    pass
+
+
+def started_host(settings, installs):
+    """``run_host`` as installing the service starts the host: it trades the invite `fjotur join` kept, as it starts."""
+    from fjotur import joining
+
+    def waits(seconds):
+        raise HostWaits  # refused: a real host would wait for another invite
+
+    def host(words):
+        installs.append(words)
+        try:
+            joining.until_joined(settings.resolve(), lambda line: None, sleep=waits)
+        except HostWaits:
+            pass
+
+    return host
+
+
+def test_a_pool_is_made_a_machine_invited_and_joined_and_it_leaves(tmp_path):
+    import re
+
+    from fjotur.host.plan import read_settings
+    from fjotur.members import Members
+    from fjotur.transport import MeetingPoint
+
+    driver = tmp_path / "mini" / "host.toml"
+    driver.parent.mkdir()
+    driver.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n')
+    point = MeetingPoint(None, members=Members(driver.parent / "secrets" / "pool"))
+    try:
+        at = f"127.0.0.1:{point.address[1]}"
+        code, said = run(["pool", "create", "--address", at, "--settings", str(driver)], tmp_path)
+        assert code == 0 and read_settings(driver.read_text()).pool.address == at
+        code, said = run(["invite", "mbp", "--settings", str(driver)], tmp_path)
+        text = re.search(r"^  (fj1\.\S+)$", said, re.M).group(1)
+        joiner = tmp_path / "mbp" / "host.toml"
+        installs = []
+        host = started_host(joiner, installs)
+        code, said = run(["join", "--no-wait", "--settings", str(joiner)], tmp_path / "mbphome", run_host=host,
+                         ask=lambda prompt: text if "invite" in prompt else "")  # pasted where it asks, not on the command line
+        assert code == 0 and "joined pool" in said and installs == [["install-service", "--settings", str(joiner.resolve())]]
+        joined = read_settings(joiner.read_text())
+        assert (joined.machine, joined.join, joined.credential_file) == ("mbp", at, "secrets/credential.json")
+        assert (joiner.parent / "secrets" / "credential.json").stat().st_mode & 0o777 == 0o600
+        assert not (joiner.parent / "secrets" / "invite.json").exists()  # traded, then gone
+        before = (joiner.read_text(), (joiner.parent / "secrets" / "credential.json").read_text())
+        code, said = run(["join", text, "--settings", str(joiner)], tmp_path, run_host=started_host(joiner, []))
+        assert code == 2 and "did not take the invite" in said  # once
+        assert (joiner.read_text(), (joiner.parent / "secrets" / "credential.json").read_text()) == before  # still in its pool
+        code, said = run(["leave", "--no-uninstall", "--settings", str(joiner)], tmp_path)
+        assert "mbp left the pool" in said and (driver.parent / "secrets" / "pool" / "revoked" / "mbp").exists()
+        run(["pool", "remove", "pc", "--settings", str(driver)], tmp_path)
+        assert (driver.parent / "secrets" / "pool" / "revoked" / "pc").exists()
+    finally:
+        point.close()
+
+
+def test_hosts_pass_the_credential_and_the_drivers_members_on():
+    from fjotur.host.plan import plan, read_settings
+
+    stock = {"processor": {"system": "Darwin", "memory_bytes": 64 * 2**30}, "cards": [],
+             "engines": [{"engine": "whole-cpu", "usable": True, "reason": "ok"}]}
+    unit = read_settings('machine = "mbp"\njoin = "h:1"\nweights = ["w"]\nwhole_models = "m"\ncredential_file = "/c.json"\n'
+                         '[[unit]]\nname = "cpu"\nengine = "whole"\n')
+    assert ("--credential-file", "/c.json") == tuple(plan(unit, stock).workers[0].args[-4:-2]) or "--credential-file" in plan(unit, stock).workers[0].args
+    driver = read_settings('machine = "mini"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n'
+                           '[pool]\nfolder = "/p"\naddress = "h:1"\n')
+    assert plan(driver, stock).front[-3:] == ("--members", "/p", "--accept-shared-secret")
+
+
+class Reach:
+    def __init__(self, problems=(), refuse=None):
+        self._problems, self._refuse, self.opened_ports = list(problems), refuse, []
+
+    def problems(self):
+        return self._problems
+
+    def address(self):
+        return "100.64.0.7"
+
+    def open(self, port):
+        if self._refuse:
+            raise RuntimeError(self._refuse)
+        self.opened_ports.append(port)
+
+
+def test_a_pool_is_made_from_nothing_and_its_driver_lends_what_its_owner_says_yes_to(tmp_path):
+    from fjotur.host.plan import plan, read_settings
+
+    settings = tmp_path / "conf" / "host.toml"
+    settings.parent.mkdir()
+    code, said = run(["pool", "create", "--settings", str(settings)], tmp_path, reach=Reach(["Tailscale is not logged in: open it and log in"]))
+    assert code == 2 and "not yet: Tailscale is not logged in" in said and not settings.exists()
+    code, said = run(["pool", "create", "--settings", str(settings)], tmp_path, reach=Reach(refuse="serve is not enabled"))
+    assert code == 2 and "serve is not enabled" in said and not settings.exists()
+    reach, installs, asked = Reach(), [], []
+    code, said = run(["pool", "create", "--no-wait", "--settings", str(settings)], tmp_path, reach=reach, stock=lambda: A_MAC,
+                     run_host=installs.append, ask=lambda prompt: asked.append(prompt) or "", node="Someones-MacBook-Pro.local")
+    assert code == 0 and reach.opened_ports == [47311] and asked == ["lend these? [Y/n] "]
+    made = read_settings(settings.read_text())
+    assert made.machine == "someones-macbook-pro" and made.front.model == "Qwen/Qwen2.5-1.5B-Instruct" and made.front.layers == 28
+    assert made.pool.address == "100.64.0.7:47311" and not made.pool.accept_shared_secret and made.pool.own_meeting_point
+    assert [u.name for u in made.units] == ["cpu"] and made.units[0].memory_gib == 4.0
+    assert (settings.parent / "secrets" / "key").stat().st_mode & 0o777 == 0o600
+    assert (settings.parent / "secrets" / "pool").is_dir()
+    assert installs == [["install-service", "--settings", str(settings.resolve())]]
+    import dataclasses
+
+    planned = plan(dataclasses.replace(made, whole_models="/cache/whole"), A_MAC)  # the host gives it its models' folder
+    assert planned.meet and planned.front and [w.device for w in planned.workers] == ["someones-macbook-pro.cpu"]
+
+
+def test_a_new_pools_driver_lends_to_its_own_pool_under_a_credential_of_its_own(tmp_path):
+    """The driver takes only machines with credentials; its own units come in with one, as every other machine's do."""
+    import dataclasses
+    import json
+
+    from fjotur.host.__main__ import secrets_for, with_paths_from
+    from fjotur.host.plan import plan, read_settings
+    from fjotur.members import Credential, Members
+
+    settings = tmp_path / "conf" / "host.toml"
+    settings.parent.mkdir()
+    code, _ = run(["pool", "create", "--no-wait", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC,
+                  run_host=lambda words: None, ask=lambda prompt: "", node="Someones-MacBook-Pro.local")
+    assert code == 0
+    made = with_paths_from(read_settings(settings.read_text()), settings.parent)
+    path = settings.parent / "secrets" / "credential.json"
+    assert made.credential_file == str(path.resolve()) and path.stat().st_mode & 0o777 == 0o600
+    own = Credential.from_json(json.loads(path.read_text()))
+    members = Members(settings.parent / "secrets" / "pool")  # what the meeting point checks a handshake against
+    assert members.machine_of(own.identity()) == "someones-macbook-pro" and members.role_of(own.identity()) == "owner"
+    assert members.secret_for(own.identity()) == own.secret.encode()
+    assert "FJOTUR_SECRET" not in secrets_for(made, {}, read=lambda p: "k")  # no shared secret is needed, or made up
+    worker = plan(dataclasses.replace(made, whole_models="/cache/whole"), A_MAC).workers[0]
+    assert worker.args[worker.args.index("--credential-file") + 1] == str(path.resolve())
+
+
+def test_a_machine_that_joins_lends_what_its_owner_says_yes_to(tmp_path):
+    import re
+
+    from fjotur.host.plan import read_settings
+    from fjotur.members import Members
+    from fjotur.transport import MeetingPoint
+
+    driver = tmp_path / "mini" / "host.toml"
+    driver.parent.mkdir()
+    driver.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n')
+    point = MeetingPoint(None, members=Members(driver.parent / "secrets" / "pool"))
+    try:
+        at = f"127.0.0.1:{point.address[1]}"
+        run(["pool", "create", "--address", at, "--settings", str(driver)], tmp_path)
+        for machine, answer, lent in (("mbp", "", ["cpu"]), ("pc", "n", [])):
+            text = re.search(r"^  (fj1\.\S+)$", run(["invite", machine, "--settings", str(driver)], tmp_path)[1], re.M).group(1)
+            joiner = tmp_path / machine / "host.toml"
+            code, said = run(["join", text, "--no-install", "--settings", str(joiner)], tmp_path / f"{machine}home",
+                             stock=lambda: A_MAC, ask=lambda prompt: answer)
+            assert code == 0 and "this machine would lend:" in said
+            assert [u.name for u in read_settings(joiner.read_text()).units] == lent
+    finally:
+        point.close()
+
+
+def test_setup_waits_for_the_network_and_says_each_problem_once(tmp_path):
+    states = [["Tailscale is not installed: install it"], ["Tailscale is not installed: install it"], ["Tailscale is not logged in"], []]
+
+    class Changing(Reach):
+        def problems(self):
+            return states.pop(0) if len(states) > 1 else states[0]
+
+    slept = []
+    out = io.StringIO()
+    code = main(["setup", "--wait"], environ={}, out=out, system="Darwin", home=tmp_path, run_host=lambda w: None,
+                reach=Changing(), stock=lambda: A_MAC, sleep=slept.append)
+    said = out.getvalue()
+    assert code == 0 and said.count("waiting: Tailscale is not installed") == 1 and "waiting: Tailscale is not logged in" in said
+    assert slept == [5.0, 5.0, 5.0] and "this machine is 100.64.0.7" in said and "cpu: the processor, 4 GiB" in said
+    code, said = run(["setup"], tmp_path, reach=Reach(["Tailscale is not logged in"]))
+    assert code == 2 and "not yet: Tailscale is not logged in" in said
+
+
+def test_after_setting_up_the_owner_hears_what_it_is_doing_until_it_is_ready(tmp_path):
+    from fjotur import snapshot
+    from fjotur.app import follow
+
+    downloading = {"models": {"o/m": {"whole": {"state": "downloading", "done_bytes": 2**30, "total_bytes": 4 * 2**30}}},
+                   "processes": {"x.cpu": {"state": "waiting", "waiting_for": "no model to offer until o/m is downloaded"}}}
+    running = {"models": {"o/m": {"whole": {"state": "ready", "done_bytes": 4 * 2**30, "total_bytes": 4 * 2**30}}},
+               "processes": {"x.cpu": {"state": "running"}}}
+    states, said, now = [downloading, downloading, running], [], [1000.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        snapshot.write(tmp_path / "status.json", states.pop(0) if len(states) > 1 else states[0])
+
+    snapshot.write(tmp_path / "status.json", downloading)
+    assert follow(tmp_path, said.append, driver=False, clock=lambda: now[0], sleep=sleep)
+    assert said == ["  downloading o/m: 25% of 4.0 GiB", "  x.cpu waits: no model to offer until o/m is downloaded"]
+    said.clear()
+    assert not follow(tmp_path / "nothing", said.append, driver=True, clock=lambda: now[0], sleep=sleep, most_s=20)
+    assert said[-1].startswith("not ready yet")
+
+
+def test_a_join_with_no_one_to_ask_lends_what_is_proposed_and_one_stopped_at_the_question_keeps_its_invite(tmp_path):
+    import re
+
+    import pytest
+
+    from fjotur.host.plan import read_settings
+    from fjotur.members import Members
+    from fjotur.transport import MeetingPoint
+
+    driver = tmp_path / "mini" / "host.toml"
+    driver.parent.mkdir()
+    driver.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n')
+    point = MeetingPoint(None, members=Members(driver.parent / "secrets" / "pool"))
+    try:
+        run(["pool", "create", "--address", f"127.0.0.1:{point.address[1]}", "--settings", str(driver)], tmp_path)
+        text = re.search(r"^  (fj1\.\S+)$", run(["invite", "mbp", "--settings", str(driver)], tmp_path)[1], re.M).group(1)
+        joiner = tmp_path / "mbp" / "host.toml"
+
+        def stopped(prompt):
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            run(["join", text, "--no-install", "--settings", str(joiner)], tmp_path / "home", stock=lambda: A_MAC, ask=stopped)
+        assert not (joiner.parent / "secrets" / "credential.json").exists()
+
+        def nobody(prompt):
+            raise EOFError
+
+        code, said = run(["join", text, "--no-install", "--settings", str(joiner)], tmp_path / "home", stock=lambda: A_MAC, ask=nobody)
+        assert code == 0 and [u.name for u in read_settings(joiner.read_text()).units] == ["cpu"]  # the invite was still good
+    finally:
+        point.close()
+
+
+def test_a_settings_file_an_editor_began_with_a_byte_order_mark_is_read(tmp_path):
+    from fjotur.app import _settings_data
+
+    settings = tmp_path / "host.toml"
+    settings.write_text('page_port = 47395\nmachine = "pc"\n', encoding="utf-8-sig")
+    assert _settings_data(settings) == {"page_port": 47395, "machine": "pc"}
+
+
+def test_a_status_file_being_read_on_windows_is_replaced_a_moment_later(tmp_path):
+    import os
+
+    from fjotur import snapshot
+
+    refused = iter([PermissionError(5, "Access is denied"), PermissionError(5, "Access is denied")])
+
+    def replace(part, path):
+        error = next(refused, None)
+        if error:
+            raise error
+        os.replace(part, path)
+
+    waited = []
+    snapshot.write(tmp_path / "pool.json", {"ready": True}, clock=lambda: 1.0, sleep=waited.append, replace=replace)
+    assert snapshot.read(tmp_path / "pool.json", clock=lambda: 1.0)[0]["ready"] is True
+    assert len(waited) == 2 and [p.name for p in tmp_path.iterdir()] == ["pool.json"]
+
+
+def test_a_status_file_that_stays_refused_leaves_no_part_behind(tmp_path):
+    import pytest
+
+    from fjotur import snapshot
+
+    def replace(part, path):
+        raise PermissionError(5, "Access is denied")
+
+    with pytest.raises(PermissionError):
+        snapshot.write(tmp_path / "pool.json", {"ready": True}, sleep=lambda s: None, replace=replace)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_machine_says_the_version_of_the_code_it_runs_and_the_protocol_versions_it_speaks(tmp_path, monkeypatch):
+    import importlib.metadata
+    import tomllib
+
+    from fjotur import app
+    from fjotur.wire import NEWEST, OLDEST
+
+    root = pathlib.Path(app.__file__).resolve().parents[2]
+    source = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    # A deployed copy run beside an older install: the source's own version, not the install's.
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.0.1")
+    assert app._version() == source
+    assert app.versions() == {"version": app.VERSION, "wire_versions": [OLDEST, NEWEST]}
+
+
+def test_a_pool_is_on_the_home_network_unless_a_tailnet_is_asked_for(tmp_path, monkeypatch):
+    import fjotur.reach
+
+    asked = []
+
+    def reach_for(network, system):
+        asked.append(network)
+        return Reach(["stop here"])
+
+    monkeypatch.setattr(fjotur.reach, "reach_for", reach_for)
+    run(["setup"], tmp_path)
+    run(["setup", "--network", "tailnet"], tmp_path)
+    run(["pool", "create", "--settings", str(tmp_path / "host.toml")], tmp_path)
+    assert asked == ["home network", "tailnet", "home network"]
+
+
+def test_join_asks_for_the_invite_rather_than_taking_it_on_the_command_line(tmp_path):
+    asked = []
+    code, said = run(["join", "--no-wait", "--settings", str(tmp_path / "host.toml")], tmp_path,
+                     ask=lambda prompt: asked.append(prompt) or "not an invite")
+    assert code == 2 and asked and "invite" in asked[0] and "starts with fj1." in said
+
+    def nobody(prompt):
+        raise EOFError
+
+    code, said = run(["join", "--no-wait", "--settings", str(tmp_path / "host.toml")], tmp_path, ask=nobody)
+    assert code == 2 and "starts with fj1." in said
+
+
+def test_join_itself_reaches_for_no_other_machine_the_host_does(tmp_path, monkeypatch):
+    import socket
+
+    from fjotur import joining, members
+
+    def reached(*args, **kwargs):
+        raise AssertionError("fjotur join reached across the network itself")
+
+    monkeypatch.setattr(members, "take_invite", reached)
+    monkeypatch.setattr(socket, "create_connection", reached)
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    text = members.encode_invite({"a": "mini.local:47311", "c": "abc", "k": "key", "m": "mbp", "p": "pool"})
+    joiner = tmp_path / "mbp" / "host.toml"
+    code, said = run(["join", text, "--no-wait", "--settings", str(joiner)], tmp_path, clock=lambda: now[0], sleep=sleep)
+    assert code == 2 and "not joined yet" in said  # nothing traded it: no host ran
+    assert joining.pending(joiner.parent) == text and (joiner.parent / "secrets" / "invite.json").stat().st_mode & 0o777 == 0o600
+    from fjotur.host.plan import read_settings
+
+    assert (read_settings(joiner.read_text()).join, read_settings(joiner.read_text()).machine) == ("mini.local:47311", "mbp")
+
+
+def test_the_host_tries_again_while_the_pool_cannot_be_reached_and_says_why(tmp_path):
+    from fjotur import joining, members, snapshot
+
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "mbp"\njoin = "mini.local:47311"\ncredential_file = "secrets/credential.json"\n')
+    text = members.encode_invite({"a": "mini.local:47311", "c": "abc", "k": "key", "m": "mbp", "p": "pool"})
+    joining.keep(tmp_path, text)
+    tries, slept, said = [OSError(65, "No route to host"), OSError(65, "No route to host")], [], []
+
+    def take(given):
+        if tries:
+            raise tries.pop(0)
+        return members.Credential("id1", "mbp", "secret", "pool"), "mini.local:47311"
+
+    joining.until_joined(settings, said.append, take=take, sleep=slept.append)
+    assert slept == [3.0, 6.0] and len(said) == 2 and said[0].startswith("JOINING unreachable") and said[1] == "JOINED pool pool as mbp"
+    found, _ = snapshot.read(tmp_path / joining.RESULT)
+    assert found["state"] == "joined" and found["invite"] == "abc" and joining.pending(tmp_path) is None
+
+
+def test_a_host_already_in_a_pool_given_an_invite_it_refused_goes_on_in_its_pool(tmp_path):
+    from fjotur import joining, members, snapshot
+
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "mbp"\njoin = "mini.local:47311"\ncredential_file = "secrets/credential.json"\n')
+    members.write_private(tmp_path / "secrets" / "credential.json", members.Credential("id1", "mbp", "s", "pool").to_json())
+    text = members.encode_invite({"a": "mini.local:47311", "c": "spent", "k": "key", "m": "mbp", "p": "pool"})
+    joining.keep(tmp_path, text)
+
+    def take(given):
+        raise ValueError("the pool did not take the invite: it is used up")
+
+    def never(seconds):
+        raise AssertionError("waited for another invite")
+
+    said = []
+    joining.until_joined(settings, said.append, take=take, sleep=never)
+    assert "stays in the pool" in said[0] and snapshot.read(tmp_path / joining.RESULT)[0]["state"] == "refused"
+
+
+def test_kept_off_the_local_network_it_says_macos_is_asking_then_after_30_seconds_that_it_was_refused(tmp_path):
+    from fjotur import joining, members, snapshot
+
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "mbp"\njoin = "mini.local:47311"\ncredential_file = "secrets/credential.json"\n')
+    text = members.encode_invite({"a": "mini.local:47311", "c": "abc", "k": "key", "m": "mbp", "p": "pool"})
+    joining.keep(tmp_path, text)
+    now, reasons = [0.0], []
+    kept_off = [True, True, True, True, False, True]  # blocked; then on the network, the driver off; then blocked again
+
+    def take(given):
+        if kept_off:
+            raise OSError(65, "No route to host")
+        return members.Credential("id1", "mbp", "secret", "pool"), "mini.local:47311"
+
+    def sleep(seconds):
+        reasons.append(snapshot.read(tmp_path / joining.RESULT)[0]["reason"])
+        now[0] += 10.0
+        kept_off.pop(0)
+
+    joining.until_joined(settings, lambda line: None, take=take, sleep=sleep, clock=lambda: now[0],
+                         blocked=lambda: kept_off[0])
+    assert reasons == ["asking", "asking", "asking", "denied", "unreachable", "asking"]
+
+
+def test_join_says_why_it_waits_in_the_owners_language(tmp_path):
+    from fjotur import joining, members, snapshot
+    from fjotur.app import traded
+    from fjotur.tray.words import words_for
+
+    text = members.encode_invite({"a": "mini.local:47311", "c": "abc", "k": "key", "m": "mbp", "p": "pool"})
+    steps = [("trying", "asking"), ("trying", "asking"), ("trying", "denied"), ("joined", None)]
+    said, now = [], [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        state, reason = steps.pop(0)
+        joining.record(tmp_path, text, state, **({"reason": reason, "driver": "mini.local:47311"} if reason else {"pool": "p", "machine": "mbp"}))
+
+    found = traded(tmp_path, text, said.append, clock=lambda: now[0], sleep=sleep, words=words_for(["zh-TW"]))
+    assert found["state"] == "joined"
+    assert said[1:] == ["  macOS 正在問要不要讓 Fjotur 尋找區域網路上的裝置，請按「允許」",
+                        "  Fjotur 沒有區域網路的權限：到「系統設定 > 隱私權與安全性 > 區域網路」把 Fjotur 打開"]
+    from fjotur.app import machine_named
+
+    assert [machine_named(a) for a in ("Alexs-Mac-mini.local:47311", "100.64.0.7:47311", "[fd7a::1]:47311", "pc")] == \
+        ["Alexs-Mac-mini", "100.64.0.7", "fd7a::1", "pc"]
+
+
+def test_the_router_says_whether_macos_keeps_a_program_off_the_local_network():
+    import socket
+
+    from fjotur.host.macos_app import local_network_blocked
+
+    route = lambda words: "   route to: default\ndestination: default\n    gateway: 10.0.0.1\n  interface: en0\n"  # noqa: E731
+
+    def connect_failing(errno_):
+        def connect(address, timeout):
+            assert address == ("10.0.0.1", 9)
+            raise OSError(errno_, "said") if errno_ else socket.timeout("timed out")
+        return connect
+
+    assert local_network_blocked(route, connect_failing(65))  # no route to host, even to the router
+    assert not local_network_blocked(route, connect_failing(61))  # the router refused: reached
+    assert not local_network_blocked(route, connect_failing(None))  # it said nothing: not known to be kept off
+    assert not local_network_blocked(lambda words: "route: not in table\n", connect_failing(65))  # no router to ask

@@ -1,0 +1,204 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000001 /* WholeCheckApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* WholeCheckApp.swift */; };
+		A10000000000000000000002 /* check.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* check.c */; };
+		A10000000000000000000003 /* forward.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* forward.c */; };
+		A10000000000000000000010 /* Wire.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* Wire.swift */; };
+		A10000000000000000000011 /* Engine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* Engine.swift */; };
+		A10000000000000000000012 /* Device.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* Device.swift */; };
+		A10000000000000000000013 /* Answers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* Answers.swift */; };
+		A10000000000000000000014 /* Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* Link.swift */; };
+		A10000000000000000000015 /* Chance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* Chance.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A20000000000000000000000 /* WholeCheck.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WholeCheck.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000001 /* WholeCheckApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WholeCheckApp.swift; path = Sources/WholeCheckApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* Bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Bridge.h; path = Sources/Bridge.h; sourceTree = "<group>"; };
+		A20000000000000000000003 /* check.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = check.c; path = ../check.c; sourceTree = "<group>"; };
+		A20000000000000000000004 /* forward.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = forward.c; path = ../../src/fjotur/engines/whole/forward.c; sourceTree = "<group>"; };
+		A20000000000000000000005 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		A20000000000000000000010 /* Wire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Wire.swift; path = ../device/Wire.swift; sourceTree = "<group>"; };
+		A20000000000000000000011 /* Engine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Engine.swift; path = ../device/Engine.swift; sourceTree = "<group>"; };
+		A20000000000000000000012 /* Device.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Device.swift; path = ../device/Device.swift; sourceTree = "<group>"; };
+		A20000000000000000000013 /* Answers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Answers.swift; path = ../device/Answers.swift; sourceTree = "<group>"; };
+		A20000000000000000000014 /* Link.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Link.swift; path = ../device/Link.swift; sourceTree = "<group>"; };
+		A20000000000000000000015 /* Chance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Chance.swift; path = ../device/Chance.swift; sourceTree = "<group>"; };
+		A20000000000000000000019 /* Whole.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = Whole.h; path = ../device/Whole.h; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A30000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A40000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* WholeCheckApp.swift */,
+				A20000000000000000000002 /* Bridge.h */,
+				A20000000000000000000003 /* check.c */,
+				A20000000000000000000004 /* forward.c */,
+				A20000000000000000000010 /* Wire.swift */,
+				A20000000000000000000011 /* Engine.swift */,
+				A20000000000000000000012 /* Device.swift */,
+				A20000000000000000000013 /* Answers.swift */,
+				A20000000000000000000014 /* Link.swift */,
+				A20000000000000000000015 /* Chance.swift */,
+				A20000000000000000000019 /* Whole.h */,
+				A20000000000000000000005 /* Signing.xcconfig */,
+				A40000000000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A40000000000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000000 /* WholeCheck.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A50000000000000000000001 /* WholeCheck */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000000000000000000002 /* Build configuration list for PBXNativeTarget "WholeCheck" */;
+			buildPhases = (
+				A60000000000000000000001 /* Sources */,
+				A30000000000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = WholeCheck;
+			productName = WholeCheck;
+			productReference = A20000000000000000000000 /* WholeCheck.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A90000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 1500;
+			};
+			buildConfigurationList = A80000000000000000000001 /* Build configuration list for PBXProject "WholeCheck" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A40000000000000000000001;
+			productRefGroup = A40000000000000000000002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A50000000000000000000001 /* WholeCheck */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A60000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000001 /* WholeCheckApp.swift in Sources */,
+				A10000000000000000000002 /* check.c in Sources */,
+				A10000000000000000000003 /* forward.c in Sources */,
+				A10000000000000000000010 /* Wire.swift in Sources */,
+				A10000000000000000000011 /* Engine.swift in Sources */,
+				A10000000000000000000012 /* Device.swift in Sources */,
+				A10000000000000000000013 /* Answers.swift in Sources */,
+				A10000000000000000000014 /* Link.swift in Sources */,
+				A10000000000000000000015 /* Chance.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A70000000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_NS_ASSERTIONS = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = 3;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A70000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000005 /* Signing.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/../../src/fjotur/engines/whole";
+				INFOPLIST_KEY_CFBundleDisplayName = "Whole check";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To come to the pool's meeting point on this network and compute for it.";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				OTHER_CFLAGS = "-march=armv8.4-a+dotprod";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.fjotur.wholecheck";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = Sources/Bridge.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A80000000000000000000001 /* Build configuration list for PBXProject "WholeCheck" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70000000000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A80000000000000000000002 /* Build configuration list for PBXNativeTarget "WholeCheck" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A70000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A90000000000000000000001 /* Project object */;
+}

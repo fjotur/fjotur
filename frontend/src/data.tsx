@@ -1,0 +1,126 @@
+// The page's data: which Api is used (given from outside), and the host's reports kept fresh with TanStack Query.
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { Api } from "./api";
+import { ApiError, isNoPool } from "./api";
+import * as view from "./view";
+
+const POLL_MS = 2000;
+const ApiContext = createContext<Api | null>(null);
+
+// One line the page shows after a change: a key of the page's words, with what fills it.
+export interface Notice {
+  key: string;
+  vars?: Record<string, unknown>;
+  since?: number; // for a restart: when it was asked, in the host's seconds
+}
+const NoticeContext = createContext<{ notice: Notice | null; setNotice: (n: Notice | null) => void }>({ notice: null, setNotice: () => {} });
+
+export function ApiProvider({ api, children }: { api: Api; children: ReactNode }) {
+  const [notice, setNotice] = useState<Notice | null>(null);
+  return (
+    <ApiContext.Provider value={api}>
+      <NoticeContext.Provider value={{ notice, setNotice }}>{children}</NoticeContext.Provider>
+    </ApiContext.Provider>
+  );
+}
+
+export function useNotice() {
+  return useContext(NoticeContext);
+}
+
+export function useApi(): Api {
+  const api = useContext(ApiContext);
+  if (!api) throw new Error("no Api given");
+  return api;
+}
+
+// Everything the screens draw, worked out from the latest reports.
+export function usePoolView() {
+  const api = useApi();
+  const status = useQuery({ queryKey: ["status"], queryFn: () => api.status(), refetchInterval: POLL_MS });
+  const pool = useQuery({ queryKey: ["pool"], queryFn: () => api.pool(), refetchInterval: POLL_MS });
+  const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => api.catalog(), staleTime: Infinity });
+  const now = Date.now() / 1000;
+  const realPool = pool.data && !isNoPool(pool.data) ? pool.data : null;
+  const list = view.machines(status.data ?? null, realPool, now);
+  const modelList = view.models(catalog.data ?? null, list, realPool);
+  return {
+    status: status.data ?? null,
+    error: status.error || pool.error || catalog.error,
+    loading: status.isLoading,
+    machines: list,
+    // A machine as the person named it: everything else keeps using its own name.
+    labelOf: (name: string) => list.find((m) => m.name === name)?.label ?? name,
+    models: modelList,
+    summary: view.summary(list, modelList),
+    // Where the pool lives, and why this page may not have it: what the overview says above the list.
+    driver: (realPool?.driver ?? realPool?.via ?? (isNoPool(pool.data) ? pool.data.driver : null)) || null,
+    isDriver: status.data?.driver !== false,
+    noPool: isNoPool(pool.data) ? pool.data.noPool : null,
+    poolStale: realPool?.stale ? { via: realPool.via ?? "", age: realPool.age_s ?? 0 } : null,
+    otherVersions: view.otherVersions(realPool),
+    driverVersion: realPool?.version ?? null,
+  };
+}
+
+// Run a change, then read the reports again so the screen shows its effect. A change the host answers with
+// `restarting` says so until the host is back; one the host has not built yet, or one that fails, says why.
+export function useAct() {
+  const client = useQueryClient();
+  const { setNotice } = useNotice();
+  return async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+    try {
+      const result = await fn();
+      setNotice((result as { restarting?: boolean } | null)?.restarting ? { key: "restarting", since: Date.now() / 1000 } : null);
+      return result;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "not_built") setNotice({ key: "leaveInTerminal" });
+      else if (e instanceof ApiError && e.code === "not_driver") setNotice({ key: "onDriver", vars: { driver: String(e.data.driver || "") || "?" } });
+      else if (e instanceof ApiError && (e.code === "not_allowed" || e.code === "refused")) setNotice({ key: "notAllowed" });
+      else if (e instanceof ApiError && e.code === "unreachable") setNotice({ key: "unreachable" });
+      else setNotice({ key: "errorGeneric", vars: { msg: (e as Error).message } });
+      return null;
+    } finally {
+      await client.invalidateQueries();
+    }
+  };
+}
+
+// Usage statistics: whether this host collects them, what the person chose, and what it would send.
+export function useUsage() {
+  const api = useApi();
+  const usage = useQuery({ queryKey: ["usage"], queryFn: () => api.usage(), staleTime: 60_000 });
+  return { usage: usage.data ?? null, loading: usage.isLoading };
+}
+
+// The pool's record: null when the host keeps none, so the page shows no record screen.
+export function useRecord() {
+  const api = useApi();
+  const record = useQuery({ queryKey: ["record"], queryFn: () => api.record(), staleTime: 30_000 });
+  return { record: record.data ?? null, error: record.error, loading: record.isLoading };
+}
+
+// Batches: the list for the overview, one batch and its pieces for its own screen. A host without batches gives null.
+export function useBatches() {
+  const api = useApi();
+  const q = useQuery({ queryKey: ["batches"], queryFn: () => api.batches(), refetchInterval: POLL_MS });
+  return { batches: q.data ?? null, error: q.error };
+}
+
+export function useBatch(id: string) {
+  const api = useApi();
+  const batch = useQuery({ queryKey: ["batch", id], queryFn: () => api.batch(id), refetchInterval: POLL_MS, enabled: Boolean(id) });
+  const active = batch.data ? ["scheduled", "running", "waiting_for"].includes(batch.data.state) : true;
+  // The pieces are read again whenever the counts move, so the last ones done before the batch ends are not missed.
+  const c = batch.data?.counts;
+  const step = c ? `${batch.data!.state}/${c.done}/${c.failed}/${c.unreadable}/${c.too_long}` : "";
+  const pieces = useQuery({ queryKey: ["batch", id, "pieces", step], queryFn: () => api.batchResults(id), refetchInterval: active ? POLL_MS * 2 : false, enabled: Boolean(id), placeholderData: (previous) => previous });
+  return { batch: batch.data ?? null, pieces: pieces.data ?? null, error: batch.error };
+}
+
+export function usePlan(id: string | null | undefined) {
+  const api = useApi();
+  const q = useQuery({ queryKey: ["plan", id], queryFn: () => api.plan(id!), enabled: Boolean(id), staleTime: 60_000 });
+  return q.data ?? null;
+}

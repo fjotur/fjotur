@@ -1,0 +1,122 @@
+{
+ "at": 0,
+ "http_port": 47312,
+ "driver": "mini",
+ "version": "1.6.0",
+ "wire_versions": [1, 1],
+ "devices": {
+  "mini.gpu": {
+   "machine": "mini"
+  },
+  "pc.card": {
+   "machine": "pc"
+  },
+  "pc.cpu": {
+   "machine": "pc"
+  }
+ },
+ "models": {
+  "Qwen/Qwen2.5-14B-Instruct": {
+   "devices": [
+    "mini.gpu",
+    "pc.card"
+   ],
+   "layout": "26 layers on mini.gpu, 22 on pc.card",
+   "why_not": null,
+   "layers": [
+    {
+     "device": "mini.gpu",
+     "first": 1,
+     "last": 26
+    },
+    {
+     "device": "pc.card",
+     "first": 27,
+     "last": 48
+    }
+   ],
+   "thinking": "optional"
+  },
+  "Qwen/Qwen4-35B-A3B": {
+   "devices": [],
+   "why_not": "needs 9.57 GiB on mbp.cpu, 9.0 usable",
+   "missing": {
+    "lend_more": {
+     "mbp.cpu": 740881858
+    },
+    "another_machine": 1073741824
+   }
+  }
+ },
+ "machines": {
+  "pc": {
+   "version": "1.6.0",
+   "models": {
+    "Qwen/Qwen2.5-14B-Instruct": {
+     "whole": {
+      "state": "ready",
+      "done_bytes": 1,
+      "total_bytes": 1,
+      "error": null,
+      "no_room": false
+     }
+    },
+    "Qwen/Qwen2.5-0.5B-Instruct": {
+     "whole": {
+      "state": "downloading",
+      "done_bytes": 400000000,
+      "total_bytes": 639072040,
+      "error": null,
+      "no_room": false
+     }
+    }
+   },
+   "disk_free_bytes": 665000000000,
+   "paused": false,
+   "held": "Steam fills the screen",
+   "units": {
+    "pc.card": {
+     "state": "running",
+     "kind": "nvidia",
+     "model": "NVIDIA GeForce RTX 4070 Ti",
+     "waiting_for": null,
+     "memory_bytes": 10737418240
+    },
+    "pc.cpu": {
+     "state": "running",
+     "kind": "cpu",
+     "model": "12th Gen Intel(R) Core(TM) i7-12700K",
+     "waiting_for": null,
+     "memory_bytes": 17179869184
+    }
+   },
+   "reported_at": 0,
+   "network": {
+    "kind": "wifi",
+    "round_trip_ms": 9.4
+   }
+  },
+  "macbook": {
+   "display_name": "書房的筆電",
+   "version": "1.5.0",
+   "models": {},
+   "disk_free_bytes": 120000000000,
+   "paused": false,
+   "held": null,
+   "units": {
+    "macbook.gpu": {
+     "state": "running",
+     "kind": "mac",
+     "model": "Apple M3",
+     "waiting_for": null,
+     "memory_bytes": 10737418240
+    }
+   },
+   "reported_at": 0,
+   "offline_in_mock": true,
+   "network": {
+    "kind": "wifi"
+   }
+  }
+ }
+}

@@ -1,0 +1,191 @@
+// The host client reads each way a member's host can be without the pool, and what a change made off the driver says.
+import { describe, expect, test } from "vitest";
+import { ApiError, hostApi, streamChat } from "./api";
+
+function answering(status: number, body: unknown): typeof fetch {
+  return (async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+}
+
+describe("a member's pool", () => {
+  test("a copy from the driver comes as the pool, with where it came from", async () => {
+    const api = hostApi({ token: "t", fetchImpl: answering(200, { machines: {}, via: "mini", age_s: 50, stale: true, driver: "mini" }) });
+    expect(await api.pool()).toMatchObject({ via: "mini", stale: true });
+  });
+  test.each([
+    [404, "driver_unreachable", undefined, null],
+    [403, "not_allowed", undefined, null],
+    [409, "not_driver", "mini", "mini"],
+  ])("%i %s says why there is no pool", async (status, code, driver, named) => {
+    const api = hostApi({ token: "t", fetchImpl: answering(status, { error: "x", code, driver }) });
+    expect(await api.pool()).toEqual({ noPool: code, driver: named });
+  });
+  test("a pool-wide change made on a member names the driver", async () => {
+    const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "x", code: "not_driver", driver: "mini" }) });
+    const err = await api.invite("macbook").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect([err.code, err.data.driver]).toEqual(["not_driver", "mini"]);
+  });
+});
+
+describe("chat", () => {
+  test("asks with the temperature given and keeps the seed the reply was written with", async () => {
+    let sent: Record<string, unknown> = {};
+    const stream = 'data: {"choices":[{"delta":{"content":"Hi"}}],"seed":42}\n\ndata: [DONE]\n\n';
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return new Response(stream, { status: 200 });
+    }) as unknown as typeof fetch;
+    const api = hostApi({ token: "t", fetchImpl });
+    const got = await api.chat({ model: "m", messages: [], onToken: () => {}, temperature: 0.7 });
+    expect(sent.temperature).toBe(0.7);
+    expect(got.extra.seed).toBe(42);
+  });
+  test("the speed counts only the writing, not the wait for the model to load before the first token", async () => {
+    const piece = (t: string) => `data: {"choices":[{"delta":{"content":"${t}"}}]}\n\n`;
+    const stream = piece("a") + piece("b") + piece("c") + piece("d") + piece("e") + "data: [DONE]\n\n";
+    const fetchImpl = (async () => new Response(stream, { status: 200 })) as unknown as typeof fetch;
+    // 5 s pass before the first token (loading); the reading clock then says 0.5 s for the last four.
+    const times = [5000, 5500];
+    const got = await streamChat({ url: "/v1/chat/completions", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => times.shift()! });
+    expect(got.tokens).toBe(5);
+    expect(got.perSecond).toBe(8);
+  });
+  test("a reply of one token has no speed to tell", async () => {
+    const fetchImpl = (async () => new Response('data: {"choices":[{"delta":{"content":"a"}}]}\n\ndata: [DONE]\n\n', { status: 200 })) as unknown as typeof fetch;
+    const got = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => 1 });
+    expect(got.perSecond).toBeNull();
+  });
+});
+
+describe("batches", () => {
+  test("reading batches carries the page's token, since they hold what people handed in", async () => {
+    const seen: Record<string, string | undefined> = {};
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      seen[url] = (init.headers as Record<string, string>)["X-Fjotur-Token"];
+      return new Response(url.endsWith("/results") ? '{"pieces": []}' : url.endsWith("batches") ? '{"batches": [{"id": "b1"}]}' : "{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const api = hostApi({ token: "t", fetchImpl });
+    expect((await api.batches())?.map((b) => b.id)).toEqual(["b1"]); // the host wraps the list
+    await api.batch("b1");
+    await api.batchResults("b1");
+    expect(Object.values(seen)).toEqual(["t", "t", "t"]);
+    expect(api.exportUrl("b1")).toContain("token=t");
+  });
+});
+
+describe("redoing another way", () => {
+  test("a new instruction asks for a draft plan; the same way again asks for nothing more; a plan starts with its intent", async () => {
+    const sent: [string, unknown][] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      sent.push([url, JSON.parse(String(init.body))]);
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const api = hostApi({ token: "t", fetchImpl });
+    await api.retryBatch("b1");
+    await api.retryDraft("b1", "new way");
+    await api.startPlan("plan_1", "i1");
+    expect(sent).toEqual([
+      ["/api/batches/b1/retry", {}],
+      ["/api/batches/b1/retry", { instruction: "new way", draft: true }],
+      ["/api/plans/plan_1/start", { intent: "i1" }],
+    ]);
+  });
+});
+
+describe("thinking", () => {
+  test("thinking sent apart goes to onThinking and counts as written; the prompt's progress comes before", async () => {
+    const stream = 'data: {"choices":[],"reading":{"done":2000,"total":4022}}\n\n'
+      + 'data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}\n\n'
+      + 'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n';
+    const fetchImpl = (async () => new Response(stream, { status: 200 })) as unknown as typeof fetch;
+    const seen: string[] = [];
+    const got = await streamChat({
+      url: "/x", headers: {}, model: "m", messages: [], fetchImpl, clock: () => 1,
+      onToken: (t) => seen.push(`answer:${t}`), onThinking: (t) => seen.push(`think:${t}`), onReading: (r) => seen.push(`read:${r.done}/${r.total}`),
+    });
+    expect(seen).toEqual(["read:2000/4022", "think:hm", "answer:Hi"]);
+    expect(got.tokens).toBe(2);
+  });
+  test("turning thinking off asks for it; left alone, nothing is asked", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response("data: [DONE]\n\n", { status: 200 });
+    }) as unknown as typeof fetch;
+    await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, thinking: false });
+    await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl });
+    expect(bodies[0].chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect("chat_template_kwargs" in bodies[1]).toBe(false);
+  });
+});
+
+describe("usage statistics", () => {
+  test("a host without usage statistics has nothing to ask", async () => {
+    const api = hostApi({ token: "t", fetchImpl: answering(404, { error: "nothing at /api/usage", code: "not_found" }) });
+    expect(await api.usage()).toBeNull();
+  });
+  test("the choice is sent with the version the person was shown", async () => {
+    let sent: { method?: string; body?: unknown } = {};
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      sent = { method: init.method, body: JSON.parse(String(init.body)) };
+      return new Response(JSON.stringify({ version: 1, choice: "no", chosen_version: 1, preview: [], sent: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    await hostApi({ token: "t", fetchImpl }).setUsage("no", 1);
+    expect(sent).toEqual({ method: "PUT", body: { choice: "no", version: 1 } });
+  });
+});
+
+describe("the record", () => {
+  test("a host that keeps no record has none", async () => {
+    const api = hostApi({ token: "t", fetchImpl: answering(404, { error: "nothing at /api/record", code: "not_found" }) });
+    expect(await api.record()).toBeNull();
+  });
+  test("a member says where the record is", async () => {
+    const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "ask the driver", code: "not_driver", driver: "mini" }) });
+    expect(await api.record()).toEqual({ elsewhere: "mini" });
+  });
+});
+
+describe("stopping", () => {
+  test("stopped before the answer began: no error, nothing written", async () => {
+    const stop = new AbortController();
+    const fetchImpl = (async () => {
+      stop.abort();
+      throw new DOMException("aborted", "AbortError");
+    }) as unknown as typeof fetch;
+    const got = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, signal: stop.signal });
+    expect(got.stopped).toBe(true);
+    expect(got.tokens).toBe(0);
+  });
+  test("stopped while writing: what came before is kept", async () => {
+    const stop = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n'));
+      },
+      pull() {
+        return new Promise((_, reject) => stop.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+      },
+    });
+    const fetchImpl = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
+    const seen: string[] = [];
+    const going = streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: (t) => (seen.push(t), stop.abort()), fetchImpl, signal: stop.signal, clock: () => 1 });
+    const got = await going;
+    expect(seen).toEqual(["Hel"]);
+    expect(got.stopped).toBe(true);
+  });
+  test("a broken stream that was not stopped is still an error", async () => {
+    const body = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("reset")); } });
+    const fetchImpl = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
+    await expect(streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl })).rejects.toThrow("reset");
+  });
+});
+
+describe("running out", () => {
+  test("a reply that ended for want of positions says so", async () => {
+    const stream = 'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n';
+    const fetchImpl = (async () => new Response(stream, { status: 200 })) as unknown as typeof fetch;
+    const got = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => 1 });
+    expect(got.extra.cutShort).toBe(true);
+  });
+});

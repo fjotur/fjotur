@@ -1,0 +1,160 @@
+// The chat's state, above the screens: an answer being written goes on when the person looks at another screen, and
+// each answer is written into the conversation it was asked in, whichever one is open meanwhile.
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { ApiError } from "./api";
+import type { ChatMessage, ChatStore, Conversation, Failure } from "./chats";
+import { sentBack, trimmed } from "./chats";
+import { useApi } from "./data";
+import type { Reading } from "./host";
+import * as view from "./view";
+
+// Chat apps sample, so replies read naturally; the integer engine samples with a seed, so any device can write the
+// same reply again from it.
+const CHAT_TEMPERATURE = 0.7;
+
+export interface Ask {
+  model: string;
+  thinking?: boolean; // left out, the model's own default
+}
+
+interface Writing {
+  chatId: string;
+  stop: AbortController;
+}
+
+interface ChatState {
+  chats: Conversation[];
+  openId: string | null; // null: a new conversation, not kept until its first question
+  open: Conversation | null;
+  writing: Writing | null;
+  reading: Reading | null; // how far the prompt has been read, before anything is written
+  openChat(id: string | null): void;
+  removeChat(id: string): void;
+  send(text: string, ask: Ask): void;
+  again(ask: Ask): void; // the open conversation's last answer, written anew
+  stop(): void;
+}
+
+const Context = createContext<ChatState | null>(null);
+
+const answerOf = (m: ChatMessage) => view.replyParts(m.reasoning || "", m.content).answer;
+
+export function failureOf(err: unknown): Failure {
+  if (err instanceof ApiError && err.code === "not_driver") return { key: "chatOnDriver", vars: { driver: String(err.data.driver || "") || "?" } };
+  if (err instanceof ApiError && err.code === "not_allowed") return { key: "notAllowed" };
+  return { key: "errorGeneric", vars: { msg: (err as Error).message } };
+}
+
+export function ChatProvider({ store, children, newId = () => crypto.randomUUID(), now = () => Date.now() }: { store: ChatStore; children: ReactNode; newId?: () => string; now?: () => number }) {
+  const api = useApi();
+  const [chats, setChats] = useState<Conversation[]>(() => store.load());
+  const [openId, setOpenId] = useState<string | null>(() => chats[0]?.id ?? null);
+  const [writing, setWriting] = useState<Writing | null>(null);
+  const [reading, setReading] = useState<Reading | null>(null);
+  const writingRef = useRef<Writing | null>(null);
+  const dropped = useRef(new Set<string>()); // removed while being written: its last words are not kept
+
+  // Kept whenever nothing is being written: once when an answer ends or is stopped, not at every word.
+  useEffect(() => {
+    if (!writing) store.save(chats);
+  }, [chats, writing, store]);
+
+  const put = useCallback((id: string, messages: ChatMessage[], model?: string) => {
+    if (dropped.current.has(id)) return;
+    setChats((all) => {
+      const had = all.find((c) => c.id === id);
+      const chat: Conversation = { id, model: model ?? had?.model ?? "", at: had?.at ?? now(), messages };
+      return trimmed([chat, ...all.filter((c) => c.id !== id)]);
+    });
+  }, [now]);
+
+  const write = useCallback(async (chatId: string, history: ChatMessage[], ask: Ask) => {
+    const stop = new AbortController();
+    const w: Writing = { chatId, stop };
+    writingRef.current = w;
+    setWriting(w);
+    setChats((all) => all.map((c) => (c.id === chatId ? { ...c, at: now() } : c)));
+    let written = "";
+    let reasoning = "";
+    let thinkFrom: number | undefined;
+    let thinkTo: number | undefined;
+    const reply = (): ChatMessage => ({ role: "assistant", content: written, reasoning, thinkFrom, thinkTo });
+    const took = () => {
+      const t = now();
+      const parts = view.replyParts(reasoning, written);
+      if (parts.thinking !== null && thinkFrom === undefined) thinkFrom = t;
+      if (parts.thinking !== null && parts.answering && thinkTo === undefined) thinkTo = t;
+      if (writingRef.current === w) setReading(null);
+      put(chatId, [...history, reply()], ask.model);
+    };
+    // A reply that ended, or was stopped, while still thinking has thought until then.
+    const ended = (m: ChatMessage): ChatMessage => (m.thinkFrom !== undefined && m.thinkTo === undefined ? { ...m, thinkTo: now() } : m);
+    put(chatId, [...history, reply()], ask.model);
+    try {
+      const result = await api.chat({
+        model: ask.model,
+        temperature: CHAT_TEMPERATURE,
+        thinking: ask.thinking,
+        messages: sentBack(history, answerOf),
+        onToken: (piece) => ((written += piece), took()),
+        onThinking: (piece) => ((reasoning += piece), took()),
+        onReading: (r) => writingRef.current === w && setReading(r),
+        signal: stop.signal,
+      });
+      put(chatId, [...history, ended({ ...reply(), perSecond: result.stopped ? null : result.perSecond, extra: result.extra, ...(result.stopped ? { stopped: true } : {}) })]);
+    } catch (err) {
+      // Broken off after something was written: what was written stays, as a stopped reply.
+      put(chatId, [...history, ended({ ...reply(), ...(written || reasoning ? { stopped: true } : { failed: failureOf(err) }) })]);
+    }
+    if (writingRef.current === w) writingRef.current = null;
+    setReading(null);
+    setWriting((current) => (current === w ? null : current));
+  }, [api, now, put]);
+
+  const send = useCallback((text: string, ask: Ask) => {
+    if (writingRef.current) return;
+    const id = openId ?? newId();
+    if (!openId) setOpenId(id);
+    const had = chats.find((c) => c.id === id)?.messages ?? [];
+    void write(id, [...had, { role: "user", content: text }], ask);
+  }, [chats, openId, newId, write]);
+
+  const again = useCallback((ask: Ask) => {
+    if (writingRef.current || !openId) return;
+    const had = chats.find((c) => c.id === openId)?.messages ?? [];
+    const last = had.length - 1;
+    if (last < 1 || had[last].role !== "assistant") return;
+    void write(openId, had.slice(0, last), ask);
+  }, [chats, openId, write]);
+
+  const stop = useCallback(() => writingRef.current?.stop.abort(), []);
+
+  const removeChat = useCallback((id: string) => {
+    if (writingRef.current?.chatId === id) {
+      dropped.current.add(id);
+      writingRef.current.stop.abort();
+    }
+    setChats((all) => all.filter((c) => c.id !== id));
+    setOpenId((o) => (o === id ? null : o));
+  }, []);
+
+  const state: ChatState = {
+    chats,
+    openId,
+    open: chats.find((c) => c.id === openId) ?? null,
+    writing,
+    reading,
+    openChat: setOpenId,
+    removeChat,
+    send,
+    again,
+    stop,
+  };
+  return <Context.Provider value={state}>{children}</Context.Provider>;
+}
+
+export function useChats(): ChatState {
+  const state = useContext(Context);
+  if (!state) throw new Error("no ChatProvider");
+  return state;
+}

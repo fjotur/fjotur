@@ -1,0 +1,40 @@
+# A pushed tag v<version> becomes a draft GitHub release with the wheel and the installers that install it; once the
+# owner has signed and published it,
+#   curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
+# installs the latest release. The release's notes are the tag's message (docs/releases.md: tags are annotated).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Nothing by default; the one job says what it needs.
+permissions: {}
+
+jobs:
+  release:
+    if: github.repository == 'fjotur/fjotur'
+    runs-on: ubuntu-latest
+    # Waits for the owner to approve it in GitHub (the environment's required reviewer): a pushed tag alone publishes
+    # nothing. The approval says someone meant to publish, not that the files are right; the signed manifest does that.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      # Each action by the commit it is, not by a tag its owner can move.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6, 2026-12-09
+        with:
+          version: "0.13.13"  # the installers' uv (install.sh UV_VERSION): it writes the release's lists
+      - name: Build the wheel and the source archive
+        run: uv build
+      - name: Write the installers that install this wheel
+        run: python3 install/release.py --tag "$GITHUB_REF_NAME" --out dist
+      # A draft, which nobody can install: the owner builds the same tag again, compares, signs its manifest and
+      # publishes it (install/sign_release.py).
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --notes-from-tag --title "$GITHUB_REF_NAME"

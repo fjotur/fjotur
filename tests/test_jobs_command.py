@@ -1,0 +1,718 @@
+import datetime
+import hashlib
+import io
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import time
+
+import pytest
+
+from fjotur.job.__main__ import main
+from fjotur.job.here import MacTools
+from fjotur.job.run import Lend, Runner
+from fjotur.job.spec import Refused, read
+from fjotur.job.store import Desk, Folder
+
+NOW = datetime.datetime(2026, 11, 30, 3, 0, tzinfo=datetime.timezone.utc)
+
+
+class Tools(MacTools):
+    """The real processes and copies; the machine's facts and letters made up."""
+
+    def __init__(self, free=32.0):
+        super().__init__("test")
+        self.free, self.letters = free, []
+        self.loads = (0.0, 0.0, 16)  # made up: the machine running the tests may be busy
+
+    def load(self):
+        return self.loads
+
+    def platform(self):
+        return "macos-arm64"
+
+    def processor(self):
+        return "Test CPU"
+
+    def free_memory_gib(self):
+        return self.free
+
+    def notify(self, caller, kind, text):
+        self.letters.append((caller, kind, text))
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def job(key, command, **more):
+    return {"v": 1, "kind": "command", "key": key, "command": command,
+            "resources": {"threads": 2, "memory_gib": 1, "max_minutes": 1}, **more}
+
+
+@pytest.fixture
+def place(tmp_path):
+    folder = Folder(tmp_path / "jobs")
+    tools = Tools()
+    runner = Runner(folder, Lend(8, 16, ("research-project", "owner")), tools, say=lambda line: None, every=0.05)
+    return folder, Desk(folder), runner, tools, tmp_path
+
+
+def drive(runner, folder, caller, key, until=("done", "failed", "cancelled"), seconds=20.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        runner.step()
+        state = folder.state(caller, key)
+        if state and state.get("state") in until:
+            for attempt in list(runner.here.values()):
+                if attempt.thread:
+                    attempt.thread.join(5)
+            return folder.state(caller, key)
+        time.sleep(0.05)
+    raise AssertionError(f"{key} is still {folder.state(caller, key)}")
+
+
+def test_what_this_version_cannot_do_is_refused_not_left_out():
+    with pytest.raises(Refused, match="does not know: colour"):
+        read(job("a", ["x"], colour="red"), NOW)
+    with pytest.raises(Refused, match=r"\{out:dir\}"):
+        read(job("a", ["x", "{out:dir}"], outputs={"scores": {"max_bytes": 10}}), NOW)
+    with pytest.raises(Refused) as e:
+        read(job("a", ["x"], resources={"threads": 1, "memory_gib": 1, "max_minutes": 1, "gpu": "cuda"}), NOW)
+    assert e.value.reason == "cannot_meet"
+    with pytest.raises(Refused, match="HTTP entry"):
+        read({**job("a", ["x"]), "kind": "chat"}, NOW)
+    with pytest.raises(Refused, match="16000000"):
+        read(job("a", ["x"], outputs={"o": {"max_bytes": 20_000_000, "return": True}}), NOW)
+    with pytest.raises(Refused, match="sha256"):
+        read(job("a", ["x"], inputs={"d": {"path": "/x"}}), NOW)
+    with pytest.raises(Refused, match="deadline"):
+        read(job("a", ["x"], deadline="2026-11-30T03:00:30+00:00"), NOW)
+
+
+def test_a_job_runs_on_its_inputs_and_the_next_one_takes_its_output_without_it_leaving(place):
+    folder, desk, runner, tools, tmp = place
+    data = tmp / "mine.txt"
+    data.write_bytes(b"cells\n")
+    first = job("copy", ["/bin/cp", "{in:data}", "{out:copy}"], inputs={"data": {"path": str(data), "sha256": sha(b"cells\n")}},
+                outputs={"copy": {"max_bytes": 100}}, group="g")
+    second = job("count", ["/usr/bin/wc", "-c", "{in:copy}"], inputs={"copy": {"from": "copy", "output": "copy"}}, group="g",
+                 after=["copy"], outputs={})
+    assert desk.submit("research-project", first)["state"] == "received"
+    desk.submit("research-project", second)
+    state = drive(runner, folder, "research-project", "copy")
+    assert state["state"] == "done", state
+    out = state["outputs"]["copy"]
+    assert out["sha256"] == sha(b"cells\n") and pathlib.Path(out["path"]).read_bytes() == b"cells\n"
+    assert state["engine"]["threads"] == 2 and state["engine"]["thread_variables"]["OMP_NUM_THREADS"] == "2"
+    assert state["command"] == ["/bin/cp", "in/data", "out/copy"]  # relative to its work folder: the same wherever it ran
+    state = drive(runner, folder, "research-project", "count")
+    assert state["state"] == "done", state
+    assert "6" in state["log"]
+    assert [s["key"] for s in desk.status("research-project", "g")] == ["copy", "count"]
+    assert not (folder.job("research-project", "copy") / "work").exists()  # the work folder is cleared
+    assert tools.letters[0][:2] == ("research-project", "info") and "copy" in tools.letters[0][2]
+
+
+def test_the_same_key_is_the_same_job_and_other_content_under_it_is_refused(place):
+    folder, desk, runner, tools, tmp = place
+    j = job("k", ["/usr/bin/true"])
+    desk.submit("owner", j)
+    drive(runner, folder, "owner", "k")
+    assert desk.submit("owner", j)["state"] == "done"
+    with pytest.raises(Refused, match="other content"):
+        desk.submit("owner", {**j, "command": ["/usr/bin/false"]})
+
+
+def test_a_hash_that_does_not_match_fails_the_job(place):
+    folder, desk, runner, tools, tmp = place
+    (tmp / "f").write_bytes(b"changed")
+    desk.submit("owner", job("m", ["/usr/bin/true"], inputs={"f": {"path": str(tmp / "f"), "sha256": sha(b"original")}}))
+    state = drive(runner, folder, "owner", "m")
+    assert (state["state"], state["reason"]) == ("failed", "input_mismatch")
+
+
+def test_cancel_stops_the_running_command_and_nothing_is_left(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("slow", ["/bin/sh", "-c", "sleep 60 & sleep 60"]))
+    drive(runner, folder, "owner", "slow", until=("running",))
+    time.sleep(0.3)
+    desk.cancel("owner", "slow")
+    state = drive(runner, folder, "owner", "slow")
+    assert state["state"] == "cancelled" and state["attempts"][-1]["end"] == "cancelled"
+    left = subprocess.run(["pgrep", "-f", "sleep 60 & sleep 60"], capture_output=True, text=True).stdout
+    assert not left.strip()
+
+
+def test_a_command_past_its_minutes_is_stopped(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("t", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 1, "max_minutes": 0.01}))
+    state = drive(runner, folder, "owner", "t")
+    assert (state["state"], state["reason"]) == ("failed", "timeout")
+
+
+def test_a_runner_stopped_mid_job_starts_it_again_as_a_new_attempt(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("again", ["/bin/sleep", "30"]))
+    drive(runner, folder, "owner", "again", until=("running",))
+    runner.stop()
+    assert folder.state("owner", "again")["state"] == "queued"
+    fresh = Runner(folder, Lend(8, 16, ("owner",)), tools, say=lambda line: None, every=0.05)
+    drive(fresh, folder, "owner", "again", until=("running",))
+    attempts = folder.state("owner", "again")["attempts"]
+    assert [a["end"] for a in attempts] == ["runner stopped", None]
+    fresh.stop()
+
+
+def test_a_job_marked_running_when_the_runner_starts_is_started_again(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("killed", ["/usr/bin/true"]))
+    runner.take_requests()
+    runner._write("owner", "killed", state="running", attempts=[{"device": "test", "started": "x", "end": None}])
+    Runner(folder, Lend(8, 16, ("owner",)), tools, say=lambda line: None)
+    state = folder.state("owner", "killed")
+    assert state["state"] == "queued" and state["attempts"][0]["end"] == "runner stopped"
+
+
+def test_what_cannot_be_met_here_or_by_this_caller_fails_with_the_reason(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("win", ["/usr/bin/true"], requires={"platform": "windows-x86_64"}))
+    desk.submit("owner", job("big", ["/usr/bin/true"], resources={"threads": 1, "memory_gib": 40, "max_minutes": 1}))
+    desk.submit("stranger", job("s", ["/usr/bin/true"]))
+    runner.step()
+    assert folder.state("owner", "win")["waiting"] == "waiting for a windows-x86_64 machine to connect"  # another machine may come
+    assert "40 GiB asked" in folder.state("owner", "big")["detail"]
+    assert folder.state("stranger", "s")["reason"] == "refused"
+
+
+def test_a_job_waits_for_memory_to_be_free(place):
+    folder, desk, runner, tools, tmp = place
+    tools.free = 0.5
+    desk.submit("owner", job("w", ["/usr/bin/true"]))
+    runner.step()
+    assert "waiting for 1 GiB" in folder.state("owner", "w")["waiting"]
+    tools.free = 8
+    assert drive(runner, folder, "owner", "w")["state"] == "done"
+
+
+def test_an_output_larger_than_allowed_fails_and_a_group_keeps_its_threads(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("large", ["/bin/sh", "-c", "head -c 500 /dev/zero > \"$0\"", "{out:o}"], outputs={"o": {"max_bytes": 100}}))
+    assert drive(runner, folder, "owner", "large")["reason"] == "output_too_large"
+    desk.submit("owner", job("g1", ["/usr/bin/true"], group="grp"))
+    drive(runner, folder, "owner", "g1")
+    desk.submit("owner", job("g2", ["/usr/bin/true"], group="grp", resources={"threads": 4, "memory_gib": 1, "max_minutes": 1}))
+    state = drive(runner, folder, "owner", "g2")
+    assert state["reason"] == "cannot_meet" and "group grp" in state["detail"]
+
+
+def test_a_batch_is_looked_at_together_and_does_not_lock_what_its_jobs_run_with(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("b1", ["/usr/bin/true"], batch="scores"))
+    desk.submit("owner", job("b2", ["/usr/bin/true"], batch="scores", resources={"threads": 4, "memory_gib": 1, "max_minutes": 1}))
+    assert {s["key"] for s in desk.status("owner", "scores")} == {"b1", "b2"}  # handed in, not yet taken
+    assert drive(runner, folder, "owner", "b1")["state"] == "done"
+    assert drive(runner, folder, "owner", "b2")["state"] == "done"  # other threads: a batch is not a group
+    assert {(s["key"], s["state"], s["batch"]) for s in desk.status("owner", "scores")} == {("b1", "done", "scores"), ("b2", "done", "scores")}
+    assert {j["job_id"]: j["batch"] for j in desk.listed("owner")} == {"b1": "scores", "b2": "scores"}
+    with pytest.raises(Refused, match="batch"):
+        read(job("b3", ["x"], batch="no spaces"), NOW)
+
+
+def test_a_second_job_of_a_group_waits_until_the_first_has_settled_what_the_group_runs_with(place):
+    from fjotur.job.run import _Attempt
+
+    folder, desk, runner, tools, tmp = place
+    first = _Attempt("owner", "g1", read(job("g1", ["/usr/bin/true"], group="grp"), NOW))  # started, engine not yet told
+    runner.here[first.id] = first
+    desk.submit("owner", job("g2", ["/usr/bin/true"], group="grp"))
+    runner.take_requests()
+    assert runner._waiting("owner", "g2", read(job("g2", ["/usr/bin/true"], group="grp"), NOW)) == \
+        "waiting for the first job of group grp to settle what the group runs with"
+    runner._group_check("owner", first.job)({"platform": "macos-arm64", "processor": "Test CPU", "threads": 2, "named": None})
+    assert runner._waiting("owner", "g2", read(job("g2", ["/usr/bin/true"], group="grp"), NOW)) is None
+
+
+def test_several_jobs_run_here_at_once_as_the_threads_and_memory_lent_have_room_for(place):
+    folder, desk, runner, tools, tmp = place
+    seconds = f"20.{os.getpid()}"
+    for key, memory in (("m1", 6), ("m2", 6), ("m3", 6)):
+        desk.submit("owner", job(key, ["/bin/sleep", seconds], resources={"threads": 2, "memory_gib": memory, "max_minutes": 1}))
+    end = time.monotonic() + 30
+    while len(runner.here) < 2 and time.monotonic() < end:
+        runner.step()
+        time.sleep(0.05)
+    for _ in range(3):
+        runner.step()
+        time.sleep(0.05)
+    assert len(runner.here) == 2  # 16 GiB lent, 6 a job: the third waits
+    assert [folder.state("owner", k)["state"] for k in ("m1", "m2", "m3")] == ["running", "running", "queued"]
+    assert folder.state("owner", "m3")["waiting"] == "waiting for 6 GiB (4 of the 16 GiB lent are not given out)"
+    for key in ("m1", "m2", "m3"):
+        desk.cancel("owner", key)
+    for key in ("m1", "m2", "m3"):
+        assert drive(runner, folder, "owner", key)["state"] == "cancelled"
+
+
+def test_a_folder_output_and_an_unpacked_input(place):
+    folder, desk, runner, tools, tmp = place
+    (tmp / "code").mkdir()
+    (tmp / "code" / "a.txt").write_text("hi")
+    shutil.make_archive(str(tmp / "code"), "tar", tmp, "code")
+    blob = (tmp / "code.tar").read_bytes()
+    desk.submit("owner", job("dir", ["/bin/cp", "-R", "{in:code}/code", "{out:model}/copied"],
+                             inputs={"code": {"path": str(tmp / "code.tar"), "sha256": sha(blob), "unpack": True}},
+                             outputs={"model": {"max_bytes": 1000, "directory": True, "return": True}}))
+    state = drive(runner, folder, "owner", "dir")
+    assert state["state"] == "done", state
+    assert (pathlib.Path(state["outputs"]["model"]["path"]) / "copied" / "a.txt").read_text() == "hi"
+
+
+def test_the_command_line_answers_in_json_and_names_the_caller_brunna_gives(place, tmp_path):
+    folder, desk, runner, tools, tmp = place
+    spec = tmp / "j.json"
+    spec.write_text(json.dumps(job("cli", ["/usr/bin/true"])))
+    out = io.StringIO()
+    assert main(["submit", str(spec), "--folder", str(folder.root), "--caller-from", "brunna"], environ={"BRUNNA_CALLER": "research-project"}, out=out) == 0
+    assert json.loads(out.getvalue())["job"] == "research-project/cli"
+    out = io.StringIO()
+    assert main(["status", "nothing", "--folder", str(folder.root)], environ={}, out=out) == 2
+    assert json.loads(out.getvalue())["refused"] == "refused"
+    drive(runner, folder, "research-project", "cli")
+    out = io.StringIO()
+    main(["result", "cli", "--folder", str(folder.root), "--caller-from", "brunna"], environ={"BRUNNA_CALLER": "research-project"}, out=out)
+    assert json.loads(out.getvalue())["state"] == "done"
+
+
+def test_the_jobs_folder_comes_from_jobs_toml_where_it_runs(tmp_path):
+    from fjotur.job.__main__ import folder_from
+
+    assert folder_from(None, tmp_path) == pathlib.Path("~/services/fjotur/jobs").expanduser()
+    (tmp_path / "jobs.toml").write_text('folder = "/somewhere/jobs"\n')
+    assert folder_from(None, tmp_path) == pathlib.Path("/somewhere/jobs")
+    assert folder_from("/given", tmp_path) == pathlib.Path("/given")
+
+
+def test_names_that_would_leave_the_folder_are_refused_everywhere(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("mine", ["/usr/bin/true"]))
+    drive(runner, folder, "owner", "mine")
+    for which in ("..", ".", "../owner/mine", ".hidden"):
+        with pytest.raises(Refused):
+            desk.status("research-project", which)
+        with pytest.raises(Refused):
+            desk.result("research-project", which)
+        with pytest.raises(Refused):
+            desk.cancel("research-project", which)
+    with pytest.raises(Refused):
+        read(job("..", ["x"]), NOW)
+
+
+def test_two_jobs_under_one_key_in_one_batch_are_refused_not_one_dropped(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("twice", ["/usr/bin/true"]))
+    assert desk.submit("owner", job("twice", ["/usr/bin/true"]))["state"] == "received"  # the same job: one
+    with pytest.raises(Refused, match="other content"):
+        desk.submit("owner", job("twice", ["/usr/bin/false"]))
+
+
+def test_a_command_left_by_a_runner_that_was_killed_is_ended_before_the_job_starts_again(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("orphan", ["/usr/bin/true"]))
+    runner.take_requests()
+    left = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
+    try:
+        runner._write("owner", "orphan", state="running",
+                      attempts=[{"device": "test", "started": "x", "end": None, "pgid": left.pid, "began": tools.started_at(left.pid)}])
+        Runner(folder, Lend(8, 16, ("owner",)), tools, say=lambda line: None)
+        assert left.wait(timeout=10) is not None  # ended
+        assert folder.state("owner", "orphan")["state"] == "queued"
+    finally:
+        if left.poll() is None:
+            left.kill()
+
+
+def test_a_group_given_a_pid_again_is_not_ended(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("reused", ["/usr/bin/true"]))
+    runner.take_requests()
+    other = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True)
+    try:
+        runner._write("owner", "reused", state="running",
+                      attempts=[{"device": "test", "started": "x", "end": None, "pgid": other.pid, "began": "Mon Jan  1 00:00:00 2001"}])
+        Runner(folder, Lend(8, 16, ("owner",)), tools, say=lambda line: None)
+        assert other.poll() is None  # began at another time: not the attempt's
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_the_mcp_tools_are_the_command_lines_actions_one_for_one(place):
+    import io as _io
+
+    from fjotur.job import mcp
+    from fjotur.job.__main__ import main as cli
+
+    folder, desk, runner, tools, tmp = place
+    actions = {t["action"] for t in mcp.TOOLS}
+    assert actions == {"submit", "status", "result", "cancel"}
+    for action in actions:  # every tool is a command line action
+        assert cli([action, "x", "--folder", str(folder.root)], environ={}, out=_io.StringIO()) in (0, 2)
+    lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+             json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+             json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "submit_job", "arguments": {"job": job("m", ["/usr/bin/true"])}}}),
+             json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "job_status", "arguments": {"which": "nothing"}}})]
+    out = _io.StringIO()
+    (tmp / "jobs.toml").write_text(f'folder = "{folder.root}"\n')
+    mcp.main(lines, out, environ={"BRUNNA_CALLER": "research-project"}, cwd=tmp, caller_from="brunna")
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert [r["id"] for r in replies] == [1, 2, 3, 4]  # the notification is not answered
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"submit_job", "job_status", "job_result", "cancel_job"}
+    assert json.loads(replies[2]["result"]["content"][0]["text"])["job"] == "research-project/m"
+    assert replies[3]["result"]["isError"] is True
+
+
+def test_through_brunna_a_caller_it_does_not_name_is_refused_not_taken_for_the_owner(place):
+    folder, desk, runner, tools, tmp = place
+    spec = tmp / "j.json"
+    spec.write_text(json.dumps(job("nobody", ["/usr/bin/true"])))
+    out = io.StringIO()
+    assert main(["submit", str(spec), "--folder", str(folder.root), "--caller-from", "brunna"], environ={}, out=out) == 2
+    assert "not known" in json.loads(out.getvalue())["detail"]
+    assert not folder.pending()
+    out = io.StringIO()
+    assert main(["submit", str(spec), "--folder", str(folder.root)], environ={"BRUNNA_CALLER": "research-project"}, out=out) == 0
+    assert json.loads(out.getvalue())["job"] == "owner/nobody"  # by hand on this machine: its owner, whatever brunna would say
+
+
+def test_while_the_owner_uses_this_machine_no_job_starts_here_and_one_running_steps_aside_uncounted(place):
+    folder, desk, runner, tools, tmp = place
+    why = {"now": None}
+    runner.held = lambda: why["now"]
+    desk.submit("owner", job("busy", ["/bin/sleep", "30"]))
+    drive(runner, folder, "owner", "busy", until=("running",))
+    why["now"] = "the owner is using this machine (input 3 s ago)"
+    state = drive(runner, folder, "owner", "busy", until=("queued",))
+    assert state["attempts"][-1]["end"] == "yielded"
+    for _ in range(5):  # held: it stays in the line, saying why
+        runner.step()
+        time.sleep(0.05)
+    state = folder.state("owner", "busy")
+    assert state["state"] == "queued" and len(state["attempts"]) == 1
+    assert state["waiting"] == "waiting for this machine's owner to be done: the owner is using this machine (input 3 s ago)"
+    why["now"] = None
+    state = drive(runner, folder, "owner", "busy", until=("running",))
+    assert len(state["attempts"]) == 2  # started again once let go; the yield did not count against it
+    desk.cancel("owner", "busy")
+    drive(runner, folder, "owner", "busy")
+
+
+
+def test_a_job_starts_here_only_into_the_room_the_host_says_and_is_stopped_uncounted_when_the_host_asks(place):
+    from fjotur.job.host_memory import HostMemory
+
+    folder, desk, runner, tools, tmp = place
+    lines = []
+    runner.say = lines.append
+    runner.memory = memory = HostMemory()
+    memory.take(json.dumps({"seq": 1, "room_gib": 0.5, "take_new": True}))
+    desk.submit("owner", job("roomy", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 1, "max_minutes": 5}))
+    for _ in range(3):
+        runner.step()
+        time.sleep(0.05)
+    assert folder.state("owner", "roomy")["waiting"] == "waiting for 1 GiB of memory to be free (0.5 GiB is)"
+    memory.take(json.dumps({"seq": 2, "room_gib": 0, "take_new": False, "why": "the system says memory is warn"}))
+    runner.step()
+    assert folder.state("owner", "roomy")["waiting"] == "waiting: this machine is short of memory: the system says memory is warn"
+    memory.take(json.dumps({"seq": 3, "room_gib": 4, "take_new": True}))
+    drive(runner, folder, "owner", "roomy", until=("running",))
+    attempt = folder.state("owner", "roomy")["attempts"][-1]["id"]
+    memory.take(json.dumps({"seq": 4, "room_gib": 0, "take_new": False, "why": "x", "stop": {"id": 7, "all": False}}))
+    state = drive(runner, folder, "owner", "roomy", until=("queued",))
+    assert state["attempts"][-1]["end"] == "memory"  # back in the line: said as such, then as what it waits for
+    for _ in range(5):
+        runner.step()
+        time.sleep(0.05)
+    assert f"MEMORY STOPPED 7 {attempt}" in lines
+    memory.take(json.dumps({"seq": 5, "room_gib": 0, "take_new": False, "why": "x", "stop": {"id": 8, "all": False}}))
+    runner.step()
+    assert lines[-1] == "MEMORY STOPPED 8 none"  # nothing runs here now
+    memory.take(json.dumps({"seq": 6, "room_gib": 4, "take_new": True}))
+    state = drive(runner, folder, "owner", "roomy", until=("running",))
+    assert len(state["attempts"]) == 2  # started again; the stop did not count against it
+    desk.cancel("owner", "roomy")
+    drive(runner, folder, "owner", "roomy")
+
+
+def test_a_job_starts_here_only_where_its_threads_fit_beside_other_work(place):
+    folder, desk, runner, tools, tmp = place
+    tools.loads = (11.6, 11.0, 14)
+    desk.submit("owner", job("crowded", ["/usr/bin/true"], resources={"threads": 4, "memory_gib": 1, "max_minutes": 1}))
+    for _ in range(3):
+        runner.step()
+        time.sleep(0.05)
+    state = folder.state("owner", "crowded")
+    assert state["state"] == "queued"
+    assert state["waiting"] == "waiting for this machine to be less busy: other work keeps a load of 12, this job asks 4 threads, it has 14 cores"
+    tools.loads = (9.0, 11.0, 14)  # room for four threads now
+    assert drive(runner, folder, "owner", "crowded")["state"] == "done"
+
+
+def test_a_job_waiting_for_a_busy_machine_still_ends_at_its_deadline(place):
+    folder, desk, runner, tools, tmp = place
+    tools.loads = (14.0, 14.0, 14)
+    deadline = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=1, seconds=1)).isoformat()
+    desk.submit("owner", job("late", ["/usr/bin/true"], deadline=deadline))
+    state = drive(runner, folder, "owner", "late", seconds=10)
+    assert state["state"] == "failed" and state["reason"] == "cannot_meet" and "deadline" in state["detail"]
+
+
+def test_a_job_steps_aside_uncounted_when_other_work_fills_the_machine_for_long(place, monkeypatch):
+    import fjotur.job.run as run_module
+
+    folder, desk, runner, tools, tmp = place
+    monkeypatch.setattr(run_module, "BUSY_GRACE_S", 0.3)  # in place of five minutes
+    desk.submit("owner", job("crowded-out", ["/bin/sleep", "30"]))
+    drive(runner, folder, "owner", "crowded-out", until=("running",))
+    tools.loads = (20.0, 17.0, 14)  # without this job's two threads, 15 over five minutes: more than the 14 cores
+    state = drive(runner, folder, "owner", "crowded-out", until=("queued",))
+    assert state["attempts"][-1]["end"] == "busy"
+    runner.step()  # the job's own thread wrote "to start again" as it stopped; the runner's next look says why it waits
+    state = folder.state("owner", "crowded-out")
+    assert state["waiting"].startswith("waiting for this machine to be less busy")  # not started again while it is
+    tools.loads = (1.0, 15.0, 14)
+    state = drive(runner, folder, "owner", "crowded-out", until=("running",))
+    assert len(state["attempts"]) == 2  # back once there is room; the step aside did not count against it
+    desk.cancel("owner", "crowded-out")
+    drive(runner, folder, "owner", "crowded-out")
+
+
+def test_where_the_load_cannot_be_told_jobs_run_and_it_is_said_once(tmp_path):
+    lines = []
+    tools = Tools()
+    tools.load = lambda: None
+    folder = Folder(tmp_path / "jobs")
+    runner = Runner(folder, Lend(8, 16, ("owner",)), tools, say=lines.append, every=0.05)
+    Desk(folder).submit("owner", job("blind", ["/usr/bin/true"]))
+    assert drive(runner, folder, "owner", "blind")["state"] == "done"
+    assert sum(line.startswith("LOAD cannot be told") for line in lines) == 1
+
+
+def test_letters_about_jobs_are_sent_as_the_project_brunna_knows_and_the_manifest_says_the_same(monkeypatch):
+    import re
+
+    from fjotur.job import here
+    from fjotur.job.callers import BRUNNA_PROJECT
+
+    sent = []
+    monkeypatch.setattr(here, "_say", lambda words, **kw: sent.append(words) or "")
+    here.PosixTools("m").notify("research-project", "info", "done")
+    assert sent[0][sent[0].index("--from") + 1] == BRUNNA_PROJECT
+    manifest = (pathlib.Path(__file__).parents[1] / "brunna-service.yaml").read_text(encoding="utf-8")
+    assert re.search(r"^name:\s*(\S+)", manifest, re.M).group(1) == BRUNNA_PROJECT  # they move together, or letters go to no one
+
+
+def test_an_idle_runner_reads_only_the_jobs_still_open_not_every_job_ever_handed_in(place, monkeypatch):
+    import fjotur.job.run as run_module
+
+    folder, desk, runner, tools, tmp = place
+    for n in range(3):
+        desk.submit("owner", job(f"old-{n}", ["/usr/bin/true"]))
+        assert drive(runner, folder, "owner", f"old-{n}")["state"] == "done"
+    read = []
+    real = run_module.read_json
+    monkeypatch.setattr(run_module, "read_json", lambda path: read.append(path) or real(path))
+    for _ in range(5):
+        runner.step()
+    assert not [p for p in read if p.name == "state.json"]  # nothing open: no state is read again
+    desk.submit("owner", job("new", ["/usr/bin/true"]))
+    assert drive(runner, folder, "owner", "new")["state"] == "done"  # a job handed in now is still taken
+
+
+def _code(tmp, files: dict, name="code") -> tuple[pathlib.Path, str]:
+    """A tar of a project folder ``proj`` holding ``files``, unpacked by a job into in/<name>/proj."""
+    root = tmp / f"{name}-src"
+    shutil.rmtree(root, ignore_errors=True)
+    for path, text in files.items():
+        (root / "proj" / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / "proj" / path).write_text(text)
+    shutil.make_archive(str(tmp / name), "tar", root, "proj")
+    return tmp / f"{name}.tar", sha((tmp / f"{name}.tar").read_bytes())
+
+
+def test_a_command_runs_where_its_workdir_says_and_its_placeholders_are_paths_from_there(place):
+    folder, desk, runner, tools, tmp = place
+    tar, digest = _code(tmp, {"experiments/e1b/conf.txt": "threshold 3\n"})
+    desk.submit("owner", job("wd", ["/bin/sh", "-c", "cat conf.txt > \"$0\"; echo \"$0\" >> \"$0\"", "{out:o}"],
+                             inputs={"code": {"path": str(tar), "sha256": digest, "unpack": True}},
+                             workdir="in/code/proj/experiments/e1b", outputs={"o": {"max_bytes": 1000}}))
+    state = drive(runner, folder, "owner", "wd")
+    assert state["state"] == "done", state
+    assert pathlib.Path(state["outputs"]["o"]["path"]).read_text() == "threshold 3\n../../../../../out/o\n"
+    for bad in ("in/code/../x", "in/nope/x", "/abs", "in/plain/x", "in/code/proj//x"):
+        with pytest.raises(Refused, match="workdir"):
+            read(job("bad", ["x"], workdir=bad, inputs={"code": {"path": str(tar), "sha256": digest, "unpack": True},
+                                                       "plain": {"path": str(tar), "sha256": digest}}), NOW)
+
+
+class Building(Tools):
+    """The environments made up: what is built, and for which code, is what is looked at."""
+
+    def __init__(self):
+        super().__init__()
+        self.built = []
+
+    def build_environment(self, python, folder):
+        (folder / ".venv" / "bin").mkdir(parents=True)
+        self.built.append(("shared", folder.name))
+        return folder / ".venv" / "bin"
+
+    def build_project(self, shared, project, folder):
+        (folder / ".venv" / "bin").mkdir(parents=True)
+        self.built.append(("project", (project / "VERSION").read_text()))
+        return folder / ".venv" / "bin"
+
+    def packages(self, bin_folder):
+        return {"python_version": "3.12.0", "packages": {"proj" if "projects" in str(bin_folder) else "numpy": "1"}}
+
+
+def test_the_project_is_installed_in_a_layer_of_its_own_built_once_for_each_code(tmp_path):
+    folder = Folder(tmp_path / "jobs")
+    tools = Building()
+    runner = Runner(folder, Lend(8, 16, ("owner",)), tools, say=lambda line: None, every=0.05)
+    desk = Desk(folder)
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='proj'\n")
+    (tmp_path / "uv.lock").write_text("version = 1\n")
+    environment = {"python": "3.12", "project": "in/code/proj",
+                   "pyproject": {"path": str(tmp_path / "pyproject.toml"), "sha256": sha((tmp_path / "pyproject.toml").read_bytes())},
+                   "lock": {"path": str(tmp_path / "uv.lock"), "sha256": sha((tmp_path / "uv.lock").read_bytes())}}
+
+    def run(key, version):
+        tar, digest = _code(tmp_path, {"VERSION": version}, name=f"code-{version}") if not (tmp_path / f"code-{version}.tar").exists() \
+            else (tmp_path / f"code-{version}.tar", sha((tmp_path / f"code-{version}.tar").read_bytes()))  # the same tar: the same code
+        desk.submit("owner", job(key, ["/bin/sh", "-c", "echo \"$PATH\" > \"$0\"; echo \"$VIRTUAL_ENV\" >> \"$0\"", "{out:o}"],
+                                 inputs={"code": {"path": str(tar), "sha256": digest, "unpack": True}}, environment=environment,
+                                 outputs={"o": {"max_bytes": 4000}}))
+        return drive(runner, folder, "owner", key)
+
+    first = run("p1", "1")
+    assert first["state"] == "done", first
+    path, venv = pathlib.Path(first["outputs"]["o"]["path"]).read_text().splitlines()
+    bins = path.split(":")
+    assert "/projects/" in bins[0] and "/environments/" in bins[1] and venv.endswith("/.venv") and "/projects/" in venv
+    assert first["engine"]["environment"]["packages"] == {"numpy": "1", "proj": "1"}
+    assert run("p2", "1")["state"] == "done"  # the same code: nothing built again
+    assert run("p3", "2")["state"] == "done"  # other code, the same lock: its own layer, the shared one kept
+    assert tools.built == [("shared", tools.built[0][1]), ("project", "1"), ("project", "2")]
+
+
+def test_an_input_may_keep_its_own_file_name_and_its_placeholder_is_that_file(place):
+    folder, desk, runner, tools, tmp = place
+    (tmp / "s1.h5ad").write_bytes(b"cells")
+    desk.submit("owner", job("kept", ["/bin/sh", "-c", "basename \"$0\" > \"$1\"; cat \"$0\" >> \"$1\"", "{in:each}", "{out:o}"],
+                             inputs={"each": {"path": str(tmp / "s1.h5ad"), "sha256": sha(b"cells"), "file_name": "s1.h5ad"}},
+                             outputs={"o": {"max_bytes": 100}}))
+    state = drive(runner, folder, "owner", "kept")
+    assert state["state"] == "done", state
+    assert pathlib.Path(state["outputs"]["o"]["path"]).read_text() == "s1.h5ad\ncells"
+    assert state["command"][3] == "in/each/s1.h5ad"
+    for bad in ("../x", "a/b", ".hidden", ""):
+        with pytest.raises(Refused, match="file_name"):
+            read(job("b", ["x"], inputs={"each": {"path": "/x", "sha256": "0" * 64, "file_name": bad}}), NOW)
+
+
+def test_a_command_over_before_it_was_ever_measured_still_has_its_peak_memory(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("short", ["/usr/bin/python3", "-c", "x = bytearray(150 * 2**20)"]))
+    state = drive(runner, folder, "owner", "short")
+    assert state["state"] == "done", state
+    assert 0.14 < state["peak_memory_gib"] < 0.5
+
+
+@pytest.mark.skipif(os.uname().sysname != "Darwin", reason="macOS counts a process's memory its own way")
+def test_on_a_mac_a_commands_memory_counts_what_it_holds_in_every_process_of_its_group():
+    from fjotur.job.here import footprint
+
+    # A process that holds 300 MiB, and a child of it that holds 200 MiB more: both are the command's.
+    code = ("import subprocess, sys, time; held = bytearray(300 * 2**20); held[::4096] = b'x' * len(held[::4096]); "
+            "child = subprocess.Popen([sys.executable, '-c', \"import time; b = bytearray(200 * 2**20); b[::4096] = b'y' * len(b[::4096]); print('ok', flush=True); time.sleep(30)\"]); "
+            "time.sleep(30)")
+    process = subprocess.Popen([os.sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE)
+    tools = MacTools("test")
+    try:
+        assert process.stdout.readline().strip() == b"ok"
+        time.sleep(0.3)
+        assert len(tools.group(process.pid)) == 2
+        assert 0.45 < tools.memory_gib(process) < 0.7
+    finally:
+        tools.end(process)
+    assert footprint(process.pid) == 0  # gone: nothing held
+
+
+DAY = 24 * 3600
+
+
+def _pack(folder, text, age_s):
+    data = text.encode()
+    path = folder.blobs / f"{sha(data)}.tgz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.utime(path, (time.time() - age_s,) * 2)
+    return path, sha(data)
+
+
+def test_a_pack_is_let_go_a_day_after_no_open_job_names_it_and_nothing_outside_the_blobs_folder_is(place):
+    folder, desk, runner, tools, tmp = place
+    ended, ended_sha = _pack(folder, "ended", 0)
+    own = tmp / "own.txt"
+    own.write_text("the caller's own")
+    desk.submit("owner", job("ended", ["/usr/bin/true"], inputs={"a": {"path": str(ended), "sha256": ended_sha},
+                                                                 "b": {"path": str(own), "sha256": sha(b"the caller's own")}}))
+    assert drive(runner, folder, "owner", "ended")["state"] == "done"
+    for path in (ended, own):
+        os.utime(path, (time.time() - 2 * DAY,) * 2)
+    queued, queued_sha = _pack(folder, "queued", 2 * DAY)
+    tools.free = 0.5
+    desk.submit("owner", job("queued", ["/usr/bin/true"], inputs={"a": {"path": str(queued), "sha256": queued_sha}}))
+    runner.step()
+    assert folder.state("owner", "queued")["state"] == "queued"
+    waiting, waiting_sha = _pack(folder, "not taken in yet", 2 * DAY)
+    desk.submit("owner", job("waiting", ["/usr/bin/true"], inputs={"a": {"path": str(waiting), "sha256": waiting_sha}}))
+    fresh, _ = _pack(folder, "packed a minute ago, perhaps about to be handed in", 60)
+    stale = folder.blobs / ".packing-0000.tgz"  # left by a hand-in that was stopped while it packed
+    stale.write_bytes(b"half")
+    os.utime(stale, (time.time() - 2 * DAY,) * 2)
+    lines = []
+    runner.say = lines.append
+    runner.let_go_of_packs()
+    assert not ended.exists() and not stale.exists()
+    assert queued.exists() and waiting.exists() and fresh.exists() and own.exists()
+    assert sorted(p.name for p in folder.blobs.iterdir()) == sorted(p.name for p in (queued, waiting, fresh))
+    assert lines == ["PACKS let go: 2 no open job names (0 MiB)"]
+    tools.free = 8
+    assert drive(runner, folder, "owner", "queued")["state"] == "done"  # what an open job names is still there
+
+
+def test_the_packs_are_looked_at_when_the_runner_starts_and_then_once_an_hour(place):
+    folder, desk, runner, tools, tmp = place
+    now, looked = [1000.0], []
+    runner.tick = lambda: now[0]
+    runner.let_go_of_packs = lambda: looked.append(now[0])
+    runner.step()
+    now[0] += 3599
+    runner.step()
+    now[0] += 1
+    runner.step()
+    assert looked == [1000.0, 4600.0]
+
+
+def test_a_job_naming_a_pack_that_was_let_go_fails_and_says_to_hand_it_in_again(place):
+    folder, desk, runner, tools, tmp = place
+    gone = folder.blobs / f"{'0' * 64}.tgz"
+    desk.submit("owner", job("late", ["/usr/bin/true"], inputs={"a": {"path": str(gone), "sha256": "0" * 64, "unpack": True}}))
+    state = drive(runner, folder, "owner", "late")
+    assert state["state"] == "failed" and state["reason"] == "input_mismatch"
+    assert "hand it in again" in state["detail"]

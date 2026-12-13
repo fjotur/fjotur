@@ -1,0 +1,304 @@
+"""What a machine has to compute with, and which engines can use it.
+
+Taking stock is asked of the system in a different way on each platform
+(``sysctl`` and ``system_profiler`` on macOS, CIM queries and ``nvidia-smi`` on
+Windows), so each platform is one ``Prober``; which one runs is chosen where the
+program starts. A prober only asks: it is handed the way to run a command, so
+nothing here runs a system tool by itself and tests hand it canned answers.
+
+What an engine can do on this machine is asked of the engine: for the
+whole-number engine, ``engines.whole.here`` (which instructions its compiler
+names, which ways of products its library takes, what a card offers). Nothing
+here detects a processor's instructions a second way: the machine's own facts
+(its processor's name, cores, memory, cards' drivers) are asked here, what the
+engine will do is asked of it. Every "cannot" carries the reason.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import platform
+import re
+import shutil
+import subprocess
+from typing import Callable, Protocol
+
+Run = Callable[[list[str]], str]  # a command's words -> what it printed; raises OSError or CalledProcessError when it cannot
+
+
+@dataclasses.dataclass(frozen=True)
+class Processor:
+    system: str  # Darwin | Windows | Linux
+    arch: str  # arm64 | x86_64 ...
+    model: str | None
+    physical_cores: int | None
+    logical_cores: int | None
+    memory_bytes: int | None
+    nodes: tuple[int, ...] = ()  # logical processors in each NUMA node, where there are several (sockets); else empty
+
+
+@dataclasses.dataclass(frozen=True)
+class Card:
+    kind: str  # cuda | metal
+    name: str | None
+    memory_bytes: int | None  # None for metal: it shares the machine's memory
+    free_bytes: int | None
+    driver: str | None = None
+    cuda: str | None = None
+    compute_capability: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class EngineCheck:
+    engine: str
+    usable: bool | None  # None: not known without building (see ``detail``)
+    reason: str  # why not, or what it found
+    detail: dict = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True)
+class Inventory:
+    processor: Processor
+    cards: tuple[Card, ...]
+    disk_free_bytes: int | None
+    engines: tuple[EngineCheck, ...]
+    problems: tuple[str, ...]  # what could not be asked, and why
+
+    def to_json(self) -> str:
+        return json.dumps(dataclasses.asdict(self), indent=1, ensure_ascii=False)
+
+
+class Prober(Protocol):
+    def processor(self) -> Processor: ...
+    def cards(self) -> list[Card]: ...
+
+
+def _int(text):
+    try:
+        return int(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+class MacProber:
+    """macOS: ``sysctl`` for the processor and memory, ``system_profiler`` for the graphics chip."""
+
+    def __init__(self, run: Run, arch: str):
+        self.run, self.arch = run, arch
+
+    def _sysctl(self, name):
+        try:
+            return self.run(["/usr/sbin/sysctl", "-n", name]).strip()  # by its full path: a service's PATH may not have /usr/sbin
+        except (OSError, subprocess.CalledProcessError):
+            return None
+
+    def processor(self) -> Processor:
+        return Processor("Darwin", self.arch, self._sysctl("machdep.cpu.brand_string"), _int(self._sysctl("hw.physicalcpu")),
+                         _int(self._sysctl("hw.logicalcpu")), _int(self._sysctl("hw.memsize")))
+
+    def cards(self) -> list[Card]:
+        try:
+            shown = json.loads(self.run(["/usr/sbin/system_profiler", "-json", "SPDisplaysDataType"]))
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            return []
+        found = []
+        for chip in shown.get("SPDisplaysDataType", []):
+            metal = str(chip.get("spdisplays_mtlgpufamilysupport", "")) or str(chip.get("spdisplays_metal", ""))
+            if metal:
+                found.append(Card("metal", chip.get("sppci_model") or chip.get("_name"), None, None))
+        return found
+
+
+def nvidia_cards(run: Run) -> list[Card]:
+    """NVIDIA cards as ``nvidia-smi`` sees them (no administrator rights needed); none where it is not there."""
+    try:
+        listed = run(["nvidia-smi", "--query-gpu=name,memory.total,memory.free,driver_version,compute_cap",
+                      "--format=csv,noheader,nounits"])
+        header = run(["nvidia-smi"])
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    cuda = re.search(r"CUDA (?:UMD )?Version:\s*([\d.]+)", header)  # newer drivers print "CUDA UMD Version"
+    found = []
+    for line in listed.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 5:
+            continue
+        name, total, free, driver, capability = parts[:5]
+        mib = 1024 * 1024
+        found.append(Card("cuda", name, _int(total) * mib if _int(total) is not None else None,
+                          _int(free) * mib if _int(free) is not None else None, driver, cuda.group(1) if cuda else None, capability))
+    return found
+
+
+class WindowsProber:
+    """Windows: CIM queries through PowerShell for the processor and memory, ``nvidia-smi`` for cards."""
+
+    def __init__(self, run: Run, arch: str, nodes=None):
+        self.run, self.arch, self._nodes = run, arch, nodes
+
+    def _cim(self, query):
+        try:
+            return json.loads(self.run(["powershell", "-NoProfile", "-Command", f"{query} | ConvertTo-Json -Compress"]))
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            return None
+
+    def processor(self) -> Processor:
+        cpu = self._cim("Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors")
+        if isinstance(cpu, list):  # one entry a socket
+            cpu = {"Name": cpu[0].get("Name"), "NumberOfCores": sum(c.get("NumberOfCores") or 0 for c in cpu),
+                   "NumberOfLogicalProcessors": sum(c.get("NumberOfLogicalProcessors") or 0 for c in cpu)}
+        system = self._cim("Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory")
+        cpu = cpu or {}
+        nodes = ()
+        try:
+            from .numa import WindowsNodes
+
+            nodes = (self._nodes or WindowsNodes()).counts()
+        except (OSError, AttributeError, ValueError):  # a Windows without CPU sets (before 10) is taken as one node
+            nodes = ()
+        return Processor("Windows", self.arch, (cpu.get("Name") or "").strip() or None, _int(cpu.get("NumberOfCores")),
+                         _int(cpu.get("NumberOfLogicalProcessors")), _int((system or {}).get("TotalPhysicalMemory")), tuple(nodes))
+
+    def cards(self) -> list[Card]:
+        return nvidia_cards(self.run)
+
+
+def prober_for(system: str, run: Run, arch: str) -> Prober:
+    """The prober of a platform. One that has none is said, not guessed at."""
+    probers = {"Darwin": MacProber, "Windows": WindowsProber}
+    if system not in probers:
+        raise NotImplementedError(f"taking stock is not written for {system} yet (only macOS and Windows)")
+    return probers[system](run, arch)
+
+
+# --- engines ---------------------------------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Looks:
+    """How engine checks look at this Python environment: handed in, so a test can say what is installed."""
+    find_spec: Callable[[str], object]  # importlib.util.find_spec
+    import_module: Callable[[str], object]  # importlib.import_module
+
+
+def check_mlx(processor: Processor, looks: Looks) -> EngineCheck:
+    if processor.system != "Darwin" or processor.arch != "arm64":
+        return EngineCheck("mlx", False, "MLX runs on Apple silicon only")
+    if looks.find_spec("mlx") is None:
+        return EngineCheck("mlx", False, "the mlx package is not installed in this environment (uv sync --group mlx)")
+    try:
+        mx = looks.import_module("mlx.core")
+        if not mx.metal.is_available():
+            return EngineCheck("mlx", False, "mlx is installed but Metal is not available")
+    except Exception as error:  # noqa: BLE001 - any failure to load is the reason
+        return EngineCheck("mlx", False, f"mlx is installed but did not load: {error}")
+    return EngineCheck("mlx", True, "Metal is available")
+
+
+def _torch(looks: Looks):
+    if looks.find_spec("torch") is None:
+        return None, "the torch package is not installed in this environment (uv sync --group torch)"
+    try:
+        return looks.import_module("torch"), ""
+    except Exception as error:  # noqa: BLE001
+        return None, f"torch is installed but did not load: {error}"
+
+
+def check_torch(torch, why: str) -> list[EngineCheck]:
+    if torch is None:
+        return [EngineCheck("torch-cuda", False, why), EngineCheck("torch-mps", False, why), EngineCheck("torch-cpu", False, why)]
+    version = {"torch": str(getattr(torch, "__version__", "?"))}
+    cuda = torch.cuda.is_available()
+    mps = bool(getattr(getattr(torch, "backends", None), "mps", None) and torch.backends.mps.is_available())
+    return [
+        EngineCheck("torch-cuda", cuda, "a CUDA card is available" if cuda else
+                    f"torch {version['torch']} sees no CUDA card (a build without CUDA, or no NVIDIA card)",
+                    {**version, "cuda": getattr(torch.version, "cuda", None)}),
+        EngineCheck("torch-mps", mps, "Metal is available to torch" if mps else "torch sees no Metal device", version),
+        EngineCheck("torch-cpu", True, "torch computes on the processor", version),
+    ]
+
+
+def _here(looks: Looks):
+    if looks.find_spec("numpy") is None:
+        return None, "numpy is not installed in this environment (uv sync --group torch)"
+    return looks.import_module("fjotur.engines.whole.here"), ""
+
+
+def check_whole_processor(looks: Looks, build: bool) -> EngineCheck:
+    """The whole-number engine on the processor, as the engine says: usable when one of its ways is, unknown when
+    the ways are known only once built (asked without ``build``), and otherwise not, with the engine's reason."""
+    here, why = _here(looks)
+    if here is None:
+        return EngineCheck("whole-cpu", False, why)
+    said = here.processor(build=build)
+    usable = [way["usable"] for way in said["ways"]]
+    if said.get("features_why_not"):
+        return EngineCheck("whole-cpu", False, said["features_why_not"], said)
+    if True in usable:
+        return EngineCheck("whole-cpu", True, "ways it takes: " + ", ".join(w["name"] for w in said["ways"] if w["usable"]), said)
+    if None in usable:
+        return EngineCheck("whole-cpu", None, next(w["why_not"] for w in said["ways"] if w["usable"] is None), said)
+    return EngineCheck("whole-cpu", False, "; ".join(filter(None, (w["why_not"] for w in said["ways"]))) or "no way usable", said)
+
+
+def check_whole_card(looks: Looks) -> EngineCheck:
+    """The whole-number engine on a card, as the engine says. Asking opens the card (a few hundred MiB held until
+    the process ends): a resident host asks from a short-lived process (this module's command line is one)."""
+    here, why = _here(looks)
+    if here is None:
+        return EngineCheck("whole-card", False, why)
+    said = here.cards(memory=True)
+    if not said.get("cards"):
+        return EngineCheck("whole-card", False, said.get("why_not") or "no card the engine can use", said)
+    slow = [c["name"] for c in said["cards"] if not c["byte_product"]["usable"]]
+    if slow:
+        return EngineCheck("whole-card", True, "usable, but on " + ", ".join(slow) + " the card's library for products of bytes "
+                           "cannot be reached: those products go by floating point (the same sums, more slowly)", said)
+    return EngineCheck("whole-card", True, "usable, with the card's library for products of bytes", said)
+
+
+def engines(processor: Processor, looks: Looks, build: bool = False) -> list[EngineCheck]:
+    torch, why = _torch(looks)
+    return [check_mlx(processor, looks), *check_torch(torch, why), check_whole_processor(looks, build), check_whole_card(looks)]
+
+
+def take_stock(prober: Prober, looks: Looks, disk_path: str, build: bool = False) -> Inventory:
+    problems = []
+    processor = prober.processor()
+    for field in ("model", "physical_cores", "logical_cores", "memory_bytes"):
+        if getattr(processor, field) is None:
+            problems.append(f"the processor's {field} could not be asked of the system")
+    disk = None
+    try:
+        disk = shutil.disk_usage(disk_path).free
+    except OSError as error:
+        problems.append(f"free disk space at {disk_path} could not be read: {error}")
+    return Inventory(processor, tuple(prober.cards()), disk, tuple(engines(processor, looks, build)), tuple(problems))
+
+
+def system_run(words: list[str]) -> str:
+    """Run a system tool and give what it printed (the one place a command is really run)."""
+    return subprocess.run(words, capture_output=True, text=True, errors="replace", check=True, timeout=60).stdout
+
+
+def main(argv=None):
+    import argparse
+    import importlib
+    import importlib.util
+    import pathlib
+
+    parser = argparse.ArgumentParser(description="What this machine has to compute with, and which engines can use it.")
+    parser.add_argument("--build", action="store_true", help="also build the whole-number engine's C side to see which ways this processor takes")
+    # This command opens the card to ask what it offers (see check_whole_card): run it as a process of its own.
+    parser.add_argument("--disk", default=str(pathlib.Path.home()), help="where to read free disk space")
+    args = parser.parse_args(argv)
+    arch = platform.machine().lower().replace("amd64", "x86_64").replace("aarch64", "arm64")
+    prober = prober_for(platform.system(), system_run, arch)
+    looks = Looks(importlib.util.find_spec, importlib.import_module)
+    print(take_stock(prober, looks, args.disk, args.build).to_json())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,17 @@
+# What fjotur offers as a brunna service (service-manifest v3): the pool for agents (its models asked, its state),
+# and command jobs handed in, run on the pool, results kept.
+v: 3
+name: fjotur   # brunna's name for it: job/callers.py BRUNNA_PROJECT says the same
+what: "Ask the models of the owner's pool and see its state; run command jobs on the owner's machines and fetch their results"
+interface: 1
+drain: true   # told to drain, the MCP server takes no new call and ends once the ones it has are answered
+setup:
+- uv sync --frozen
+- uv run --no-sync python -m compileall -q src   # so that the MCP server answers initialize well within 20 s
+cli:
+  run: uv run --no-sync python -m fjotur.job --caller-from brunna
+mcp:
+  run: uv run --no-sync python -m fjotur.mcp --caller-from brunna
+data:
+- path: jobs
+  what: "jobs handed in, their records and outputs, fetched inputs and built environments"

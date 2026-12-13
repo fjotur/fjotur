@@ -1,0 +1,647 @@
+import http.client
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from fjotur.host.actions import HostActions, set_in_section
+from fjotur.host.page import PageError, PageServer
+from fjotur.host.plan import read_settings
+
+TOKEN = "t0ken"
+
+
+class Fake:
+    def __init__(self, entry=None):
+        self.done, self._entry = [], entry
+
+    def status(self):
+        return {"machine": "m"}
+
+    def pool(self):
+        raise PageError("not_driver", "h:1", 404)
+
+    def catalog(self):
+        return {"models": {}}
+
+    def endpoint(self):
+        return {"url": "u", "key": "k"}
+
+    def pause(self):
+        self.done.append("pause")
+
+    def resume(self):
+        self.done.append("resume")
+
+    def set_yield(self, given):
+        self.done.append(("yield", given))
+        return {"yield": given}
+
+    def set_lend(self, given):
+        return given
+
+    def invite(self, name):
+        return {"join": f"fjotur join for {name}", "expires_at": 1}
+
+    def add_model(self, name):
+        self.done.append(("add", name))
+        return {"models": [name]}
+
+    def remove_model(self, name):
+        return {"models": []}
+
+    def new_key(self):
+        return {}
+
+    def leave(self, purge):
+        return {}
+
+    def entry(self):
+        return self._entry
+
+    def device_report(self, caller):
+        self.done.append(("report", caller))
+        if caller == "busy":
+            raise PageError("yielded", "the test was cut short", 409, next="run it again")
+        return {"format": 1, "answer_sha256": "ab"}
+
+
+@pytest.fixture
+def page(tmp_path):
+    files = tmp_path / "web"
+    files.mkdir()
+    (files / "index.html").write_text('<html><meta name="fjotur-token" content=""><body>hi</body></html>')
+    (files / "app.js").write_text("ok()")
+    (tmp_path / "secret.txt").write_text("not for the page")
+    actions = Fake()
+    server = PageServer(actions, files, TOKEN, port=0)
+    yield server, actions
+    server.close()
+
+
+def ask(server, method, path, body=None, headers=None):
+    link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+    data = None if body is None else json.dumps(body).encode()
+    link.request(method, path, data, {"Host": f"127.0.0.1:{server.port}", **(headers or {})})
+    answer = link.getresponse()
+    raw = answer.read()
+    link.close()
+    return answer.status, raw
+
+
+def test_the_page_carries_this_runs_token_and_nothing_outside_its_folder_is_served(page):
+    server, _ = page
+    status, raw = ask(server, "GET", "/")
+    assert status == 200 and b'content="t0ken"' in raw
+    assert ask(server, "GET", "/app.js") == (200, b"ok()")
+    assert ask(server, "GET", "/../secret.txt")[0] == 404
+    assert ask(server, "GET", "/%2e%2e/secret.txt")[0] == 404
+
+
+def test_reads_answer_in_json_and_a_fixed_code_says_what_went_wrong(page):
+    server, _ = page
+    status, raw = ask(server, "GET", "/api/status")
+    assert status == 200 and json.loads(raw) == {"machine": "m"}
+    status, raw = ask(server, "GET", "/api/pool")
+    assert status == 404 and json.loads(raw) == {"error": "h:1", "code": "not_driver"}
+
+
+def test_another_site_can_neither_change_anything_nor_read_the_key(page):
+    server, actions = page
+    assert json.loads(ask(server, "POST", "/api/pause")[1])["code"] == "bad_token"
+    assert json.loads(ask(server, "GET", "/api/endpoint")[1])["code"] == "bad_token"
+    status, raw = ask(server, "POST", "/api/pause", headers={"X-Fjotur-Token": TOKEN, "Origin": "https://evil.example"})
+    assert status == 403 and json.loads(raw)["code"] == "bad_origin"
+    status, raw = ask(server, "GET", "/api/status", headers={"Host": "evil.example:47315"})  # a name pointed at 127.0.0.1
+    assert status == 403 and json.loads(raw)["code"] == "bad_host"
+    assert actions.done == []
+    status, raw = ask(server, "POST", "/api/pause", headers={"X-Fjotur-Token": TOKEN, "Origin": f"http://127.0.0.1:{server.port}"})
+    assert status == 200 and actions.done == ["pause"]
+    ask(server, "POST", "/api/models/Qwen%2FQwen2.5-0.5B-Instruct/download", {}, {"X-Fjotur-Token": TOKEN})
+    assert actions.done[-1] == ("add", "Qwen/Qwen2.5-0.5B-Instruct")
+    assert "access-control-allow-origin" not in str(ask(server, "GET", "/api/status")).lower()
+
+
+class Entry(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    seen = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        Entry.seen.append(self.headers["Authorization"])
+        if body.get("stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for piece in (b"data: {\"a\": 1}\n\n", b"data: [DONE]\n\n"):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+            self.wfile.write(b"0\r\n\r\n")
+        else:
+            data = json.dumps({"choices": [{"message": {"content": "Paris"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+
+def test_the_page_asks_the_entry_through_this_server_which_adds_the_key(tmp_path):
+    entry = ThreadingHTTPServer(("127.0.0.1", 0), Entry)
+    threading.Thread(target=entry.serve_forever, daemon=True).start()
+    (tmp_path / "web").mkdir()
+    server = PageServer(Fake(entry=(entry.server_address[1], "the-key")), tmp_path / "web", TOKEN, port=0)
+    try:
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"messages": []}, {"X-Fjotur-Token": TOKEN})
+        assert status == 200 and json.loads(raw)["choices"][0]["message"]["content"] == "Paris"
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"stream": True}, {"X-Fjotur-Token": TOKEN})
+        assert status == 200 and raw.endswith(b"data: [DONE]\n\n")
+        assert Entry.seen == ["Bearer the-key", "Bearer the-key"]
+        assert json.loads(ask(server, "POST", "/v1/chat/completions", {})[1])["code"] == "bad_token"
+    finally:
+        server.close()
+        entry.shutdown()
+
+
+SETTINGS = '''# the driver
+machine = "mini"
+key_file = "secrets/key"
+
+[front]
+model = "Qwen/Qwen2.5-1.5B-Instruct"
+layers = 28
+meet_port = 47311
+http_port = 47312
+args = ["--anyone"]   # everyone with a credential
+
+[[unit]]
+name = "cpu"
+engine = "whole"
+memory_gib = 4
+
+[[unit]]
+name = "card"
+engine = "whole"
+device = "cuda"
+memory_gib = 8
+'''
+
+
+def actions_on(tmp_path, restarts):
+    path = tmp_path / "host.toml"
+    path.write_text(SETTINGS)
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "key").write_text("k1\n")
+    catalog = json.dumps({"models": {"Qwen/Qwen2.5-0.5B-Instruct": {"layers": 24}, "Qwen/Qwen2.5-1.5B-Instruct": {"layers": 28}}})
+    return HostActions(path, read_settings(SETTINGS), catalog_text=lambda: catalog, pause_file=tmp_path / "pause", restart=restarts.append), path
+
+
+def test_a_change_from_the_page_is_written_into_the_settings_as_the_owner_would(tmp_path):
+    restarts = []
+    actions, path = actions_on(tmp_path, restarts)
+    actions.set_yield({"away_minutes": 5})
+    assert read_settings(path.read_text()).yield_away_s == 300 and restarts == []
+    actions.set_yield({"full_screen": False})
+    assert not read_settings(path.read_text()).yield_full_screen and restarts == ["how this machine yields changed"]
+    actions.set_lend({"units": {"card": {"memory_gib": 10}}})
+    units = {u.name: u.memory_gib for u in read_settings(path.read_text()).units}
+    assert units == {"cpu": 4.0, "card": 10.0} and "# the driver" in path.read_text()
+    with pytest.raises(PageError):
+        actions.set_lend({"units": {"phone": {"memory_gib": 1}}})
+    with pytest.raises(PageError):
+        actions.set_yield({"colour": "blue"})
+    actions.add_model("Qwen/Qwen2.5-0.5B-Instruct")
+    front = read_settings(path.read_text()).front
+    assert front.model == "Qwen/Qwen2.5-1.5B-Instruct" and front.args == ("--anyone", "--also", "Qwen/Qwen2.5-0.5B-Instruct:24")
+    actions.remove_model("Qwen/Qwen2.5-1.5B-Instruct")
+    front = read_settings(path.read_text()).front
+    assert (front.model, front.layers, front.args) == ("Qwen/Qwen2.5-0.5B-Instruct", 24, ("--anyone",))
+    with pytest.raises(PageError, match="at least one"):
+        actions.remove_model("Qwen/Qwen2.5-0.5B-Instruct")
+    old = actions.endpoint()["key"]
+    assert actions.new_key()["key"] != old and len(restarts) == 5
+    assert (tmp_path / "host.toml.before-page").exists()
+
+
+def test_a_table_is_added_where_it_is_not_and_keys_are_set_where_they_are():
+    text = set_in_section('machine = "m"\n', "[yield]", {"input": False, "away_minutes": 5})
+    assert text.endswith("[yield]\ninput = false\naway_minutes = 5\n")
+    assert set_in_section(text, "[yield]", {"input": True}).count("input") == 1
+
+
+def test_the_settings_files_are_found_beside_the_settings_wherever_the_host_starts(tmp_path):
+    from fjotur.host.__main__ import with_paths_from
+
+    settings = with_paths_from(read_settings(SETTINGS), tmp_path)
+    assert settings.key_file == str((tmp_path / "secrets" / "key").resolve())
+
+
+def test_the_page_lends_a_unit_the_machine_does_not_lend_yet_and_lends_nothing_of_one_set_to_zero(tmp_path):
+    from fjotur.host.plan import Unit
+
+    restarts = []
+    actions, path = actions_on(tmp_path, restarts)
+    actions.lendable = {"gpu": Unit("gpu", "whole", device="cuda", memory_gib=11.0)}
+    actions.set_lend({"units": {"gpu": {"memory_gib": 6}}})
+    units = {u.name: (u.engine, u.device, u.memory_gib) for u in read_settings(path.read_text()).units}
+    assert units["gpu"] == ("whole", "cuda", 6.0)
+    actions.set_lend({"units": {"cpu": {"memory_gib": 0}}})
+    assert [u.name for u in read_settings(path.read_text()).units] == ["card", "gpu"] and len(restarts) == 2
+    with pytest.raises(PageError):
+        actions.set_lend({"units": {"phone": {"memory_gib": 1}}})
+
+
+def test_a_member_shows_the_pool_its_host_keeps_and_says_when_it_is_old_or_not_allowed(tmp_path):
+    from fjotur import snapshot
+
+    path = tmp_path / "host.toml"
+    path.write_text('machine = "mbp"\njoin = "100.64.0.1:47311"\nweights = []\n')
+    role, now = ["owner"], [1000.0]
+    actions = HostActions(path, read_settings(path.read_text()), catalog_text=lambda: "{}", pause_file=tmp_path / "pause",
+                          restart=lambda why: None, role=lambda: role[0], clock=lambda: now[0])
+    with pytest.raises(PageError) as raised:
+        actions.pool()
+    assert raised.value.code == "driver_unreachable"
+    snapshot.write(tmp_path / "pool.json", {"models": {}, "via": "mini"})
+    now[0] = __import__("time").time()
+    assert actions.pool()["via"] == "mini" and actions.pool()["stale"] is False
+    now[0] += 60
+    assert actions.pool()["stale"] is True
+    with pytest.raises(PageError) as raised:
+        actions.invite("pc")
+    assert raised.value.code == "not_driver" and raised.value.more == {"driver": "mini"}
+    role[0] = "supplier"
+    with pytest.raises(PageError) as raised:
+        actions.pool()
+    assert raised.value.code == "not_allowed" and raised.value.status == 403
+
+
+def test_a_page_whose_port_is_held_is_opened_once_the_port_is_free_and_said_once():
+    from fjotur.host.page import OpenWhenFree
+
+    now, tries, said = [0.0], [], []
+
+    class Opened:
+        url = "http://127.0.0.1:47315/"
+
+    def open_():
+        tries.append(now[0])
+        if len(tries) < 3:
+            raise PermissionError(10013, "An attempt was made to access a socket in a way forbidden")
+        return Opened()
+
+    page = OpenWhenFree(open_, lambda: now[0], every=10.0, say=said.append)
+    assert page.look() is None and tries == [0.0]
+    now[0] = 5.0
+    assert page.look() is None and tries == [0.0]  # not before its time
+    now[0] = 10.0
+    assert page.look() is None and tries == [0.0, 10.0]
+    now[0] = 20.0
+    assert page.look() is not None and tries == [0.0, 10.0, 20.0]
+    now[0] = 30.0
+    assert page.look() is not None and len(tries) == 3  # opened: not tried again
+    assert len(said) == 2 and "trying again every 10 s" in said[0] and said[1] == "PAGE http://127.0.0.1:47315/"
+
+
+def test_the_device_catalogs_report_is_run_by_the_owner_and_a_test_cut_short_says_why(page):
+    server, actions = page
+    signed = {"X-Fjotur-Token": TOKEN}
+    status, raw = ask(server, "POST", "/api/catalog/report", {}, signed)
+    assert status == 200 and json.loads(raw)["answer_sha256"] == "ab" and ("report", "owner") in actions.done
+    assert ask(server, "POST", "/api/catalog/report", {})[0] == 403  # not this page's: it runs a test on the pool
+    status, raw = ask(server, "POST", "/api/catalog/report", {}, {**signed, "X-Fjotur-Caller": "busy"})
+    assert status == 409 and json.loads(raw)["code"] == "yielded" and json.loads(raw)["next"]
+
+
+def test_a_snapshot_is_written_when_it_changes_and_every_few_seconds_otherwise(tmp_path):
+    from fjotur.snapshot import WhenChanged
+
+    now, written = [0.0], []
+    status = WhenChanged(tmp_path / "status.json", stable=lambda d: {**d, "free": None}, heartbeat=10.0, clock=lambda: now[0],
+                         writer=lambda path, data: written.append(dict(data)))
+    assert status({"state": "running", "free": 1})
+    now[0] = 1.0
+    assert not status({"state": "running", "free": 2})  # only a figure that moves all the time changed
+    assert status({"state": "held", "free": 2})  # what it says changed
+    now[0] = 12.0
+    assert status({"state": "held", "free": 3})  # nothing changed, but it is time to say it is still current
+    assert [w["state"] for w in written] == ["running", "held", "held"]
+
+def test_how_long_a_model_stays_loaded_is_set_from_the_page_and_reaches_the_front(tmp_path):
+    from fjotur.host.plan import front_args
+
+    restarts = []
+    actions, path = actions_on(tmp_path, restarts)
+    assert read_settings(path.read_text()).front.idle_minutes is None  # the front's own default
+    assert actions.set_idle({"minutes": 15}) == {"idle_minutes": 15, "restarting": True} and len(restarts) == 1
+    front = read_settings(path.read_text()).front
+    assert front.idle_minutes == 15 and "--idle-after" in front_args(front) and "900" in front_args(front)
+    actions.set_idle({"minutes": 0})
+    words = front_args(read_settings(path.read_text()).front)
+    assert words[words.index("--idle-after") + 1] == "0"  # let go as soon as it has answered
+    for bad in ({"minutes": -1}, {"minutes": "five"}, {"minutes": True}, {}):
+        with pytest.raises(PageError):
+            actions.set_idle(bad)
+
+
+def test_a_batch_is_handed_in_followed_exported_retried_and_deleted_through_the_page(tmp_path):
+    import base64
+
+    from fjotur.batch.desk import Desk
+    from fjotur.batch.ledger import Ledger
+    from fjotur.batch.schedule import Scheduler, Seats, Sent
+
+    actions, _ = actions_on(tmp_path, [])
+    model = "Qwen/Qwen2.5-1.5B-Instruct"
+    status, raw = ask_page_as(actions, tmp_path, "GET", "/api/batches")
+    assert status == 409 and json.loads(raw)["code"] == "not_driver"  # a host that runs no batches says where they are
+
+    def send(body, behind, stopped):
+        ok = "王" in body["messages"][-1]["content"]
+        content = json.dumps({"甲方": "王", "金額": 1}, ensure_ascii=False) if ok else "?"
+        return Sent(200, {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}, ("pc.card",))
+
+    book = Ledger(str(tmp_path / "batches.db"), lambda: 1000.0)
+    runs = Scheduler(book, send, lambda: {model: Seats(8)}, clock=lambda: 1000.0, start=lambda run: run())
+    actions.batches = Desk(book, runs, lambda requests: None, lambda m: None)
+    csv_file = base64.b64encode("甲方,金額\n王,1\n李,2\n".encode()).decode()
+    hand = {"model": model, "instruction": "抽出", "shape": {"kind": "fields", "names": ["甲方", "金額"]},
+            "files": [{"name": "list.csv", "data": csv_file}]}
+    status, raw = ask_page_as(actions, tmp_path, "POST", "/api/batches", hand)
+    batch = json.loads(raw)["id"]
+    assert status == 200 and json.loads(raw)["counts"]["total"] == 2
+    runs.round()
+    status, raw = ask_page_as(actions, tmp_path, "GET", f"/api/batches/{batch}")
+    assert json.loads(raw)["counts"]["done"] == 1 and json.loads(raw)["counts"]["failed"] == 1
+    status, raw = ask_page_as(actions, tmp_path, "GET", f"/api/batches/{batch}/results")
+    assert [p["state"] for p in json.loads(raw)["pieces"]] == ["done", "failed"]
+    status, raw = ask_page_as(actions, tmp_path, "GET", f"/api/batches/{batch}/export")
+    assert status == 200 and raw.decode("utf-8-sig").splitlines()[1].startswith("\"list.csv, row 2\",done,王,1,,plan_")
+    pieces = json.loads(ask_page_as(actions, tmp_path, "GET", f"/api/batches/{batch}/results")[1])["pieces"]
+    assert [p["code"] for p in pieces] == [None, "not_json"]
+    files = tmp_path / "web"
+    server = PageServer(actions, files, TOKEN, port=0)
+    try:  # a download by an ordinary link: no headers, the token in the link; without it, refused
+        assert ask(server, "GET", f"/api/batches/{batch}/export?token={TOKEN}")[0] == 200
+        assert ask(server, "GET", f"/api/batches/{batch}/export?token=wrong")[0] == 403
+        assert ask(server, "GET", f"/api/batches/{batch}/export")[0] == 403
+        assert ask(server, "GET", f"/api/batches/{batch}?token={TOKEN}")[0] == 403  # only the export is taken by link
+    finally:
+        server.close()
+    assert ask_page_as(actions, tmp_path, "POST", f"/api/batches/{batch}/retry", {"instruction": "抽出,只回 JSON"})[0] == 400
+    status, raw = ask_page_as(actions, tmp_path, "POST", f"/api/batches/{batch}/retry", {"instruction": "抽出,只回 JSON", "draft": True})
+    draft = json.loads(raw)
+    assert status == 200 and draft["diff"]["instruction"] == ["抽出", "抽出,只回 JSON"]
+    assert ask_page_as(actions, tmp_path, "GET", f"/api/plans/{draft['plan']}")[0] == 200
+    status, raw = ask_page_as(actions, tmp_path, "POST", f"/api/plans/{draft['plan']}/start", {"intent": "redo-1"})
+    assert status == 200 and json.loads(raw)["counts"]["waiting"] == 1
+    assert json.loads(ask_page_as(actions, tmp_path, "GET", "/api/batches")[1])["batches"][0]["id"] == batch
+    assert ask_page_as(actions, tmp_path, "GET", f"/api/batches/{batch}", caller="someone")[0] == 404
+    assert ask_page_as(actions, tmp_path, "POST", "/api/batches", {**hand, "model": "other"})[0] == 404
+    assert ask_page_as(actions, tmp_path, "POST", "/api/batches", {**hand, "files": [{"name": "a", "data": "@@"}]})[0] == 400
+    assert json.loads(ask_page_as(actions, tmp_path, "POST", f"/api/batches/{batch}/cancel")[1])["state"] == "cancelled"
+    assert ask_page_as(actions, tmp_path, "DELETE", f"/api/batches/{batch}")[0] == 200
+    assert ask_page_as(actions, tmp_path, "GET", f"/api/batches/{batch}")[0] == 404
+
+
+def ask_page_as(actions, tmp_path, method, path, body=None, caller="owner"):
+    files = tmp_path / "web"
+    files.mkdir(exist_ok=True)
+    server = PageServer(actions, files, TOKEN, port=0)
+    try:
+        return ask(server, method, path, body, {"X-Fjotur-Token": TOKEN, "X-Fjotur-Caller": caller})
+    finally:
+        server.close()
+
+
+def test_command_batches_are_listed_beside_batches_of_asks_and_read_through_the_page(tmp_path):
+    from fjotur.batch.desk import Desk
+    from fjotur.batch.ledger import Ledger
+    from fjotur.batch.schedule import Scheduler, Seats
+
+    class Commands:
+        def listed(self, caller):
+            return [{"id": "run-abc", "kind": "command", "created_at": 2000.0, "state": "done"}]
+
+        def progress(self, caller, batch):
+            from fjotur.job.batches import NotFound
+            if batch != "run-abc":
+                raise NotFound(f"no batch {batch} of yours")
+            return {"id": batch, "kind": "command"}
+
+        def results(self, caller, batch):
+            return [{"n": 1, "label": "data/a.txt", "state": "done"}]
+
+    actions, _ = actions_on(tmp_path, [])
+    actions.command_batches = Commands()
+    status, raw = ask_page_as(actions, tmp_path, "GET", "/api/batches")  # a machine that runs command jobs but no asks
+    assert status == 200 and [b["id"] for b in json.loads(raw)["batches"]] == ["run-abc"]
+    book = Ledger(str(tmp_path / "batches.db"), lambda: 1000.0)
+    runs = Scheduler(book, lambda *a: None, lambda: {"m": Seats(1)}, clock=lambda: 1000.0, start=lambda run: None)
+    actions.batches = Desk(book, runs, lambda requests: None, lambda m: None)
+    book.create("owner", "m", "x", {"kind": "text"}, {}, [("a", "a")], source="web")
+    listed = json.loads(ask_page_as(actions, tmp_path, "GET", "/api/batches")[1])["batches"]
+    assert [b["kind"] for b in listed] == ["command", "ask"]  # the newest first
+    assert json.loads(ask_page_as(actions, tmp_path, "GET", "/api/batches/run-abc")[1])["kind"] == "command"
+    assert json.loads(ask_page_as(actions, tmp_path, "GET", "/api/batches/run-abc/results")[1])["pieces"][0]["label"] == "data/a.txt"
+    assert ask_page_as(actions, tmp_path, "GET", "/api/batches/run-nope")[0] == 404
+    status, raw = ask_page_as(actions, tmp_path, "POST", "/api/batches/run-abc/retry", {})
+    assert status == 400 and "command jobs" in json.loads(raw)["error"]
+
+
+class Asking(Fake):
+    """A machine that is not the driver: its page's questions become asks there, and this one is cut short."""
+
+    asks = object()
+    CUT = {"why": "no device that serves this model is here", "held": {"pc": "the owner paused it"}, "held_for": {"pc": "pause"}}
+
+    def start_ask(self, caller, ask, client):
+        return {"job_id": "ask-1", "state": "queued"}
+
+    def ask_status(self, caller, job_id, wait, from_char=None, from_thought=None):
+        return {"job_id": job_id, "state": "done", **({"text": "Par"[from_char:]} if from_char is not None else {})}
+
+    def ask_result(self, caller, job_id):
+        return {"text": "Par", "model": "m", "finish_reason": "interrupted", "interrupted": self.CUT,
+                "metrics": {"input_tokens": 7, "output_tokens": 3}}
+
+    def cancel_ask(self, caller, job_id):
+        return {}
+
+
+class Thinking(Asking):
+    """The same, and the model thought before it answered."""
+
+    def __init__(self):
+        super().__init__()
+        self.asked = []
+
+    def start_ask(self, caller, ask, client):
+        self.asked.append(ask)
+        return super().start_ask(caller, ask, client)
+
+    def ask_status(self, caller, job_id, wait, from_char=None, from_thought=None):
+        return {**super().ask_status(caller, job_id, wait, from_char),
+                **({"thinking": "Hmm"[from_thought:]} if from_thought is not None else {})}
+
+    def ask_result(self, caller, job_id):
+        return {"text": "Par", "thinking": "Hmm", "model": "m", "finish_reason": "stop", "metrics": {"input_tokens": 7, "output_tokens": 6}}
+
+
+def test_an_ask_cut_short_comes_back_through_the_page_as_the_entry_says_one(tmp_path):
+    (tmp_path / "web").mkdir()
+    server = PageServer(Asking(), tmp_path / "web", TOKEN, port=0)
+    try:
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"model": "m", "messages": []}, {"X-Fjotur-Token": TOKEN})
+        body = json.loads(raw)
+        assert status == 503 and body["error"]["code"] == "interrupted" and body["interrupted"] == Asking.CUT
+        assert body["written"] == {"content": "Par"} and body["usage"]["completion_tokens"] == 3
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"model": "m", "messages": [], "stream": True},
+                          {"X-Fjotur-Token": TOKEN})
+        events = [line[6:] for line in raw.decode().split("\n\n") if line.startswith("data: ")]
+        assert status == 200 and "[DONE]" not in events and json.loads(events[0])["choices"][0]["delta"]["content"] == "Par"
+        assert json.loads(events[-1])["error"]["code"] == "interrupted" and json.loads(events[-1])["interrupted"] == Asking.CUT
+    finally:
+        server.close()
+
+
+def test_a_page_that_is_not_on_the_driver_passes_the_thinking_switch_on_and_streams_the_thinking_apart(tmp_path):
+    (tmp_path / "web").mkdir()
+    actions = Thinking()
+    server = PageServer(actions, tmp_path / "web", TOKEN, port=0)
+    try:
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"model": "m", "messages": [], "stream": True,
+                                                                   "chat_template_kwargs": {"enable_thinking": True}},
+                          {"X-Fjotur-Token": TOKEN})
+        deltas = [json.loads(line[6:])["choices"][0]["delta"] for line in raw.decode().split("\n\n")
+                  if line.startswith("data: {") and "choices" in line]
+        assert status == 200 and deltas[:2] == [{"reasoning_content": "Hmm"}, {"content": "Par"}]
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"model": "m", "messages": []}, {"X-Fjotur-Token": TOKEN})
+        assert json.loads(raw)["choices"][0]["message"] == {"role": "assistant", "content": "Par", "reasoning_content": "Hmm"}
+        assert [a.get("thinking") for a in actions.asked] == [True, None]
+    finally:
+        server.close()
+
+
+class Writing(Asking):
+    """An ask on the driver that goes on writing until it is cancelled."""
+
+    def __init__(self):
+        super().__init__()
+        self.cancelled = threading.Event()
+
+    def ask_status(self, caller, job_id, wait, from_char=None, from_thought=None):
+        self.cancelled.wait(0.02)
+        return {"job_id": job_id, "state": "cancelled" if self.cancelled.is_set() else "running", "text": "x"}
+
+    def cancel_ask(self, caller, job_id):
+        self.cancelled.set()
+        return {}
+
+
+def test_a_page_that_is_not_on_the_driver_stops_the_ask_when_its_reader_goes_away(tmp_path):
+    (tmp_path / "web").mkdir()
+    actions = Writing()
+    server = PageServer(actions, tmp_path / "web", TOKEN, port=0)
+    try:
+        link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+        link.request("POST", "/v1/chat/completions", json.dumps({"model": "m", "messages": [], "stream": True}).encode(),
+                     {"Host": f"127.0.0.1:{server.port}", "X-Fjotur-Token": TOKEN})
+        answer = link.getresponse()
+        assert b"data: " in answer.read1(4096)  # it writes
+        link.close()  # the page's stop: it goes away
+        assert actions.cancelled.wait(10)
+    finally:
+        server.close()
+
+
+def test_a_machine_is_renamed_from_its_own_page_by_way_of_the_pools_meeting_point(tmp_path):
+    import dataclasses
+
+    from fjotur import members
+    from fjotur.host.page import PageError
+    from fjotur.members import Members
+    from fjotur.transport import MeetingPoint
+
+    folder = tmp_path / "pool"
+    members.create(folder)
+    point = MeetingPoint(None, members=Members(folder))
+    try:
+        at = f"127.0.0.1:{point.address[1]}"
+        credential, _ = members.take_invite(members.invite(folder, "mbp", at))
+        (tmp_path / "credential.json").write_text(json.dumps(credential.to_json()))
+        actions, _ = actions_on(tmp_path, [])
+        actions.settings = dataclasses.replace(actions.settings, join=at, credential_file="credential.json")
+        assert actions.rename("mbp", {"display_name": "書房的 Mac"}) == {"machine": "mbp", "display_name": "書房的 Mac"}
+        assert Members(folder).names() == {"mbp": "書房的 Mac"}
+        for body, code in (({"name": "x"}, "bad_request"), ({"display_name": "a\tb"}, "bad_request")):
+            with pytest.raises(PageError) as raised:
+                actions.rename("mbp", body)
+            assert raised.value.code == code
+        with pytest.raises(PageError) as raised:
+            actions.rename("nobody", {"display_name": "x"})
+        assert raised.value.code == "refused"
+    finally:
+        point.close()
+    with pytest.raises(PageError) as raised:  # the driver cannot be reached: said, and nothing changes
+        actions.rename("mbp", {"display_name": "y"})
+    assert raised.value.code == "unreachable" and Members(folder).names() == {"mbp": "書房的 Mac"}
+
+
+def test_the_drivers_owner_renames_any_machine_and_the_driver_itself_from_the_drivers_page(tmp_path):
+    import dataclasses
+
+    from fjotur import members
+    from fjotur.host.page import PageError
+    from fjotur.host.plan import PoolSettings
+    from fjotur.members import Members
+
+    members.create(tmp_path / "pool")
+    text = members.invite(tmp_path / "pool", "mbp", "127.0.0.1:1")
+    Members(tmp_path / "pool").join("j:" + members.decode_invite(text)["c"])  # mbp is a member; the driver has no credential
+    actions, _ = actions_on(tmp_path, [])
+    actions.settings = dataclasses.replace(actions.settings, machine="mini", pool=PoolSettings(folder="pool"))
+    assert actions.rename("mini", {"display_name": "客廳的 mini"}) == {"machine": "mini", "display_name": "客廳的 mini"}
+    assert actions.rename("mbp", {"display_name": "書房的 Mac"})["display_name"] == "書房的 Mac"
+    assert Members(tmp_path / "pool").names() == {"mini": "客廳的 mini", "mbp": "書房的 Mac"}
+    with pytest.raises(PageError) as raised:
+        actions.rename("nobody", {"display_name": "x"})
+    assert raised.value.code == "refused"
+
+
+def test_how_much_memory_the_owner_keeps_and_who_gives_way_first_are_set_from_the_page_at_once(tmp_path):
+    from fjotur.host.page import PageError
+
+    class Memory:
+        changed = {}
+
+        def change(self, **values):
+            self.changed.update(values)
+
+    restarts = []
+    actions, path = actions_on(tmp_path, restarts)
+    actions.memory = memory = Memory()
+    answer = actions.set_yield({"keep_free_gib": 8, "lend_at_most_gib": 30, "short_of_memory": "stop_commands"})
+    assert answer["restarting"] is False and restarts == []
+    settings = read_settings(path.read_text())
+    assert (settings.keep_free_gib, settings.lend_at_most_gib, settings.short_of_memory) == (8.0, 30.0, "stop_commands")
+    assert memory.changed == {"keep_free_gib": 8, "lend_at_most_gib": 30, "short_of_memory": "stop_commands"}
+    assert actions.set_yield({"lend_at_most_gib": None})["yield"] == {"lend_at_most_gib": None}
+    assert read_settings(path.read_text()).lend_at_most_gib is None and memory.changed["lend_at_most_gib"] is None
+    for body in ({"short_of_memory": "sometimes"}, {"keep_free_gib": -1}, {"keep_free_gib": "8"}):
+        with pytest.raises(PageError) as raised:
+            actions.set_yield(body)
+        assert raised.value.code == "bad_request"
+
+
+def test_settings_say_what_the_owner_keeps_or_leave_it_to_the_machine():
+    from fjotur.host.plan import keep_free_default
+
+    assert read_settings(SETTINGS).keep_free_gib is None and read_settings(SETTINGS).short_of_memory == "by_busy"
+    assert keep_free_default(16 * 2**30) == 4.0 and keep_free_default(64 * 2**30) == 12.8
+    with pytest.raises(ValueError):
+        read_settings(SETTINGS + '\n[yield]\nshort_of_memory = "never"\n')

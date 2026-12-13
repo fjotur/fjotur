@@ -1,0 +1,276 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mark-animated-dark.svg">
+  <img alt="" src="docs/images/mark-animated-light.svg" width="64" height="64">
+</picture>
+
+# Fjotur
+
+**Connect your devices. Run models none of them can run alone.** Fjotur joins the machines you already have, a Mac
+and a Windows PC with an NVIDIA card for example, into one AI machine behind one OpenAI-compatible endpoint, so a model
+too large for any one of them, or a big batch of work, is shared across all of them. Whichever device does the work, it
+writes the same text for the same request, and if one is switched off mid-answer while another has room for its part,
+the answer carries on with the same text, after a pause (seconds for a small model, about a minute for Qwen4, whose
+missing layers have to load).
+
+[Install](#install) · [How it works](#how-it-works) · [Limitations](#known-limitations) ·
+[Device catalog](#device-catalog) · [Docs](#read-more) · [Contributing](CONTRIBUTING.md)
+
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
+<img alt="The local page: two devices, 58 GB shared, Qwen2.5-14B loaded and ready, its 48 layers split between a Mac mini's GPU and a PC's NVIDIA card" src="docs/images/overview.png" width="800">
+
+## Status
+
+What works today: pooling Macs with Apple silicon and Windows PCs with NVIDIA cards on one home network, or over
+Tailscale; Qwen2.5 Instruct
+0.5B, 1.5B and 14B split across them, and 32B (so far run on one machine's processor); Qwen4-35B-A3B, a mixture-of-
+experts model, run across machines; the OpenAI-compatible
+endpoint, streaming included, an Anthropic-compatible one for coding tools and an Ollama-compatible one; the local
+page; an MCP server; inviting, joining and leaving; a machine stepping aside for its owner. Not yet: other model
+families, machines of people you don't know. See [Known limitations](#known-limitations).
+
+## What it does
+
+- **Pools your machines.** A Mac with Apple silicon, a Windows PC with an NVIDIA card, and their processors join one
+  pool. The model is split by its layers across the devices that have room, and the local page shows where each layer
+  runs.
+- **One endpoint.** Any app that speaks the OpenAI chat API can use the pool, and so can a tool made for Ollama that
+  lets you enter a key, such as Open WebUI. An MCP server for agents is included ([docs/mcp.md](docs/mcp.md)).
+- **The same text on every kind of device.** Fjotur's own engine computes in whole numbers, so the same request (the
+  same temperature and seed) writes the same text whichever devices run it. Another machine can recompute an answer and
+  compare it word for word.
+- **Your machines, your network.** Machines on the same Wi-Fi or cable reach each other directly: nothing else to
+  install, no account with us and no server of ours in between. To use the pool from outside the home, machines join
+  over your own [Tailscale](https://tailscale.com) network instead, which may pass their traffic through its relay
+  servers, still encrypted so that the relay can't read it.
+- **Your machine comes first.** A machine steps aside while something fills its screen, and comes back when it
+  is free.
+
+### Same text, measured
+
+For the same model and the same request, these devices gave identical hashes of the scores, of the text written, of
+its scores and of the saved state (— means not recorded):
+
+| Model | Apple M4 Pro, processor | x86 processor (Windows) | NVIDIA RTX 4070 Ti | Apple GPU (Metal) |
+| --- | --- | --- | --- | --- |
+| Qwen2.5 0.5B | same | same | same | same |
+| Qwen2.5 1.5B | same | same | same | — |
+| Qwen2.5 14B | same | same | same (24 layers on the card) | — |
+| Qwen4-35B-A3B | same | same | same (layers 2 to 39 on the card, in four parts; the rest on the x86 processor) | not supported yet |
+
+How the whole-number model is defined, step by step, is in [reference/integer_spec.py](reference/integer_spec.py);
+every engine core is checked against it bit for bit.
+
+## Install
+
+You need two or more computers (a Mac with Apple silicon, or Windows with an NVIDIA card) on the same network (the
+same Wi-Fi or cable). With only one computer, Fjotur can't help. On a Mac, macOS asks once whether Fjotur may find
+devices on the local network; allow it. Using the pool from outside the home still needs a free Tailscale account,
+signed in with the same account on each machine, and `fjotur pool create --network tailnet`.
+
+On each Mac (Terminal):
+
+```bash
+curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
+```
+
+On each Windows PC (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
+```
+
+The installer needs no administrator rights. It downloads a fixed version of `uv` (Python's installer) and checks its SHA-256, then sets up a fixed Python, Fjotur
+and what this machine's
+engine needs, waits for this machine to have an address on the network, and ends by saying what this machine can lend. The step-by-step guide,
+with what to do when stuck, is [docs/install-guide.md](docs/install-guide.md).
+
+## Quick start
+
+On the machine that stays on most, create the pool. The first time, it downloads a model (Qwen2.5 1.5B by default,
+about 2 GB):
+
+```bash
+fjotur pool create
+```
+
+For Qwen4-35B-A3B, a larger mixture-of-experts model, name it instead. It downloads about 30 GB once
+(keep about 31 GiB free) and needs about 20 GiB lent across your devices, for example a Mac lending 11 GiB and a PC
+with a 12 GB NVIDIA card. A fresh install may lend less than that: a Windows PC running it on its processor alone
+lent 15.9 GiB by default and had to be raised to 20 GiB, which you do under This device on the local page. The first
+start measures each device for a few minutes before it answers; if the model doesn't fit, the local page says how
+much more memory it needs.
+
+```bash
+fjotur pool create --model Qwen/Qwen4-35B-A3B
+```
+
+Invite each other machine from the first one. It prints an invite, a line starting with `fj1.`; on the other machine,
+run `fjotur join` and paste it when asked:
+
+```bash
+fjotur invite macbook
+```
+
+```bash
+fjotur join
+```
+
+Ask it something. `fjotur endpoint` prints the address and where the key is:
+
+```bash
+curl http://127.0.0.1:<port>/v1/chat/completions \
+  -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}],
+       "temperature": 0.8, "seed": 7}'
+```
+
+A tool made for Ollama, such as Open WebUI, takes the same address without `/v1` and the key in its API key field;
+the models are listed as `<model>:latest`. This has been tried with Open WebUI. n8n's Ollama credentials have an API
+key field too, but n8n hasn't been tried. A tool with nowhere to enter a key can't connect, and pulling models,
+embeddings and answers forced into JSON aren't supported ([docs/web-api.md](docs/web-api.md)).
+
+| Command | What it does |
+| --- | --- |
+| `fjotur open` | Opens the local page |
+| `fjotur status` | What this machine is doing now |
+| `fjotur pause` / `fjotur resume` | Stop lending this machine / lend it again |
+| `fjotur leave` | This machine leaves the pool |
+| `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does |
+
+## How it works
+
+One machine, the driver, takes requests and decides where each part of the model runs. A model is cut into ranges of
+layers; each device that has room holds one range, and a request flows through them in order, one token at a time. The
+other devices connect out to a meeting point on the driver over your home network or tailnet, so only the driver has
+to be reachable. On Windows, the first `fjotur pool create` asks once for an administrator's approval to let machines on
+the same network reach it.
+The engine on every device computes in whole numbers, following one written specification, which is why an Apple GPU,
+an NVIDIA card and a processor write the same text and can check each other.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pool-dark.svg">
+  <img alt="Your app talks to one endpoint; layers 1 to 24 of a 48-layer model run on a Mac mini's GPU, layers 25 to 48 on a PC's NVIDIA card, connected over your own network" src="docs/images/pool-light.svg" width="800">
+</picture>
+
+## Known limitations
+
+- **Models:** Qwen2.5 Instruct 0.5B, 1.5B, 14B and 32B. 32B has been compared with the original model and run on one
+  machine's processor, but not yet split across machines or checked to give the same text on every kind of device.
+  Qwen4-35B-A3B is the first mixture-of-experts model: it gives the same text on the three kinds of device in the table,
+  but a 12 GB card can't hold all of it, so the card's column was checked a part at a time; on a Mac it runs on the
+  processor, because the Mac GPU core doesn't compute its kinds of layer. Other mixture-of-experts models are in progress.
+- **Long thinking:** Qwen4-35B-A3B thinks before it answers, and the prompt, the thinking and the answer share 8,192
+  positions. Everyday questions fit; one hard counting problem used all of them thinking and gave no answer. The chat
+  says when a reply hit that limit; turning Think off there leaves the positions to the answer.
+- **Close to, not the same as, the original model.** The whole-number model differs a little from the floating-point
+  one it was made from, so for the same prompt it does not always choose the same tokens the original would.
+- **"Same text on every device" holds between Fjotur's whole-number engines,** not for floating-point engines such
+  as MLX or PyTorch, which a pool can also use.
+- **Sampling:** temperature, seed, `top_k`, `top_p`, `presence_penalty` and `frequency_penalty`. A device running an
+  older Fjotur than the driver turns away a request that asks for the last four.
+- **Speed** depends on your machines and the link between them. The numbers in the docs were measured on a few
+  machines and are not general results.
+- **Your own machines only.** Pools are for machines you own or trust; lending to and borrowing from strangers is not
+  part of this repository. Command jobs, too, take programs only from your own projects and run them only on your own
+  machines; they are not a way to run other people's work.
+- **Systems:** tested on macOS with Apple silicon and on Windows with NVIDIA cards.
+- **NVIDIA drivers:** the installer reads which CUDA the card's driver runs (`nvidia-smi`, top right). 13.2 or newer
+  gets PyTorch 2.15.0 built for CUDA 13.2, checked on a real card; 12.6 to 13.1 gets PyTorch 2.14.1 built for CUDA 12.6,
+  not yet checked on a real card; older drivers stop the install with a request to update the driver first.
+- **Outside the home:** reaching the pool from outside the home needs Tailscale for now.
+
+## Device catalog
+
+The device catalog is to show which machines, pooled, run which model, and how fast. From the local page, *Share to
+the device catalog* runs one standard test (about a minute) and shows the report it would share: each device's kind,
+model and memory, the system's major version, the speed and the hash of the answer; never machine names, addresses,
+keys or anything you asked. In this release the report stays with you: you can copy it, and nothing sends it anywhere.
+Sending opens once the catalog's terms say what is collected, who keeps it, what it is used for and how to have an
+entry removed.
+
+## What it connects to
+
+Nothing is sent to us: this release collects no usage statistics. Besides your own machines, it connects only to these
+services:
+
+- **While installing:** GitHub (the release, and fixed versions of `uv` and of Python), PyPI (Python packages), `download.pytorch.org` (PyTorch, on a
+  machine with an NVIDIA card only).
+- **While running:** Hugging Face, to download the models you choose; and, only if your pool uses it, Tailscale
+  (its coordination server learns which machines are yours; it does not see what they send each other). A command job
+  also fetches the inputs you give it from where you say.
+
+## With brunna
+
+Fjotur is one of the projects in the [brunna](https://github.com/imaknas/brunna) ecosystem. brunna is a self-hosted
+platform that lets coding agents work on their own under rules you set.
+
+Fjotur works on its own; you don't need brunna to use it. Under brunna it is a service: a project's agents call its
+MCP tools to ask the pool's models and to hand command jobs to the pool, the owner decides which projects may call it,
+and each call is recorded against the project that made it. [brunna-service.yaml](brunna-service.yaml) is how brunna runs
+it (its CLI and MCP server, run in brunna's sandbox). Other projects in the same ecosystem include [The Crucible](https://github.com/imaknas/the-crucible), which asks
+models from several families the same question side by side.
+
+## Read more
+
+Most design documents are written in Traditional Chinese for now.
+
+| | |
+| --- | --- |
+| [docs/install-guide.md](docs/install-guide.md) | Step-by-step install, and what to do when stuck |
+| [docs/ai-setup.md](docs/ai-setup.md) | For an AI assistant setting Fjotur up for someone: what to run, what to ask, how to tell it worked |
+| [docs/architecture.md](docs/architecture.md) | How the pool is built: units, placement, what is decided where |
+| [docs/wire.md](docs/wire.md) | The protocol between machines, frame by frame |
+| [docs/cores.md](docs/cores.md) | The whole-number engine on each kind of processor |
+| [reference/](reference/) | The whole-number model's specification and reference implementation |
+| [docs/mcp.md](docs/mcp.md) | The MCP tools for agents |
+| [docs/coding-tools.md](docs/coding-tools.md) | Claude Code or OpenCode with the pool as their model: `fjotur connect` |
+| [docs/web-api.md](docs/web-api.md) | The local page and the API behind it |
+| [docs/privacy.md](docs/privacy.md) | What stays on your machines, and what another member's machine can see |
+
+## License, what stays free, and what is separate
+
+The code and documentation in this repository are licensed under the [Apache License 2.0](LICENSE): the engine, the
+pool that runs one model across your own machines, the local web page, the API and MCP endpoints, and the meeting
+point you can host yourself. The Fjotur name and logo are not; see [NOTICE](NOTICE).
+
+What we promise:
+
+- **The engine and the personal pool stay Apache 2.0.** We will not relicense the code in this repository to a more
+  restrictive license. That is also why we ask contributors only for a [DCO sign-off](CONTRIBUTING.md), not a CLA.
+- **Pooling your own machines stays free.** What this release does for machines you own (the pool, the local page,
+  the OpenAI-compatible endpoint, the MCP server) will not be taken out of the free edition and sold back to you.
+- **Your machines, no account.** Pooling your own computers needs no account with us and no server of ours. Nothing is
+  sent to us automatically; sharing anything about your devices is something you choose to do, after seeing what it
+  contains.
+
+What is separate:
+
+- **Commercial use** of the code is allowed on Apache 2.0's terms. The license covers the code; it gives no rights to
+  the name or logo, to anyone's machines, or to any service we run.
+- **The name and logo.** "Fjotur" and its logo identify this project and are not licensed with the code. A modified
+  version, or a product or service built on this code, needs its own name and logo and must not suggest it is official
+  or endorsed by us. Saying in plain text that it is derived from Fjotur is fine.
+- **Paid offerings,** if and when they exist (for example tools for teams, device testing across many consumer
+  machines, or a network for lending and borrowing idle machines), are separate products with their own terms. They
+  may build on this code; pooling your own machines never needs them.
+
+## Contributing and security
+
+Contributions are welcome under the same license; sign off each commit with `git commit -s`. See
+[CONTRIBUTING.md](CONTRIBUTING.md). Questions and ideas go in this repository's issues. To report a security problem,
+use GitHub's private vulnerability reporting on this repository rather than a public issue; [SECURITY.md](SECURITY.md)
+says what to send and what counts.
+
+## The name
+
+Fjotur (say "FYO-tur") is Old Norse *fjötur*, a fetter. In Norse myth the gods bound the wolf Fenrir with one:
+Gleipnir, the ribbon the dwarves made from six things that do not exist, the sound of a cat's footsteps and the roots
+of a mountain among them. It was thin as silk, and nothing could break it. Many machines that were never meant to work
+together, bound into one.
+
+## License
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attributions.
+
+<sub>Fjotur is part of the [brunna](https://github.com/imaknas/brunna) ecosystem.</sub>

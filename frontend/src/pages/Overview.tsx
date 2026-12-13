@@ -1,0 +1,105 @@
+import { useTranslation } from "react-i18next";
+import { useBatches, usePoolView } from "../data";
+import { batchLine } from "./BatchDetail";
+import { Cells, ago, measuringText, unitLoadText, warmthText } from "../parts";
+import * as view from "../view";
+
+export function Overview() {
+  const { t } = useTranslation();
+  const { machines, models, summary, driver, noPool, poolStale, isDriver, otherVersions, driverVersion, labelOf } = usePoolView();
+  const { batches } = useBatches();
+  const running = models.find((m) => m.running) || null;
+  const measuring = models.find((m) => m.measuring) || null;
+  const title = summary.lentBytes != null && summary.largest
+    ? t("summary", { devices: summary.devices, lent: view.gib(summary.lentBytes), largest: view.shortName(summary.largest) })
+    : t("summaryShort", { devices: summary.devices });
+  const now = Date.now() / 1000;
+  const wifi = view.wifiInLine(machines, running);
+  // What the pool is doing: batches under way, and those that ended in the last hour.
+  const continuing = new Set((Array.isArray(batches) ? batches : []).flatMap((b) => b.continued_by ?? []));
+  const doing = (Array.isArray(batches) ? batches : []).filter((b) => !continuing.has(b.id)).filter((b) => !b.trial && (["scheduled", "running", "waiting_for"].includes(b.state) || (b.ended_at && now - b.ended_at < 3600)));
+  return (
+    <main className="page">
+      <section className="row spread">
+        <h1>{title}</h1>
+        <div className="row">
+          <a className={batches !== null && isDriver ? "button" : "button primary"} href="#/add">{t("addDevice")}</a>
+          {batches !== null && isDriver ? <a className="button primary" href="#/batch-new">{t("batch.new")}</a> : null}
+        </div>
+      </section>
+      {running?.warmth || measuring || wifi.length || poolStale || noPool || otherVersions.length ? (
+        <div className="notes">
+          {otherVersions.length ? (
+            <p>{t("otherVersions", { list: otherVersions.map((m) => `${labelOf(m.name)} ${m.version ?? t("versionUnknown")}`).join(t("listSep")), version: driverVersion, driver: driver ? labelOf(driver) : "?" })}</p>
+          ) : null}
+          {measuring?.measuring ? <p className="muted">{view.shortName(measuring.name)} · {measuringText(t, measuring.measuring)}</p> : null}
+          {running?.warmth ? <p className="muted">{view.shortName(running.name)} · {warmthText(t, running.warmth)}</p> : null}
+          {wifi.length ? <p className="muted">{t("wifiNotice", { names: wifi.map(labelOf).join(t("listSep")) })}</p> : null}
+          {poolStale ? <p className="muted">{t("poolStale", { driver: labelOf(poolStale.via), ago: ago(t, poolStale.age) })}</p> : null}
+          {noPool ? <p className="muted">{t(`noPool.${noPool}`, { driver: driver ? labelOf(driver) : "?" })}</p> : null}
+        </div>
+      ) : null}
+      {doing.length ? (
+        <section className="stack">
+          <div className="row spread"><h2>{t("batch.doing")}</h2><a className="small muted" href="#/work">{t("work.seeAll")}</a></div>
+          <div className="doing">
+            {doing.map((b) => {
+              const v = view.batchView(b);
+              const shown = v.total - v.unusable || 1;
+              return (
+                <a className="job" key={b.id} href={`#/batch?id=${encodeURIComponent(b.id)}`}>
+                  <span className="name">{v.title}</span>
+                  <span className={`small right state ${b.state === "running" && !v.held.length ? "computing" : ""}`}>{t(`batch.state.${b.state}`)}</span>
+                  <span className="bar" aria-hidden="true"><i className="done" style={{ width: `${(v.done / shown) * 100}%` }} /><i className="failed" style={{ width: `${(v.failed / shown) * 100}%` }} /></span>
+                  <span className="small muted line">{batchLine(t, v)}</span>
+                </a>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+      <section className="list" aria-label={t("devices")}>
+        {running?.layerRanges ? (
+          <div className="machine legend-row" aria-hidden="true">
+            <span /><span />
+            <div className="layer-scale small muted"><span>{t("layerN", { n: 1 })}</span><span>{t("layerN", { n: running.layers })}</span></div>
+            <span /><span />
+          </div>
+        ) : null}
+        {machines.flatMap((m) => {
+          const units = m.units.length ? m.units : [{ name: m.name, kind: null, hardware: null, commands: false, state: m.state, waitingFor: null, lentBytes: null }];
+          const names = view.unitLabels(units, (kind) => t(`kind.${kind}`, { defaultValue: kind }));
+          return units.map((u, i) => {
+            // A machine that lends nothing is in the pool but has nothing to be idle or busy with.
+            const state = m.stale && m.reportedAt ? t("lastKnown", { ago: ago(t, now - m.reportedAt) }) : m.units.length ? t(`state.${m.state}`) : t("notSharing");
+            const label = u.name === m.name ? m.label : `${m.label} · ${names[i]}`;
+            return (
+              <div className="machine" key={u.name}>
+                <span className={`dot ${m.state}`} aria-hidden="true" />
+                <div>
+                  <div className="name">{label}</div>
+                  {running?.warmth?.state === "warming" && running.warmth.devices[u.name] ? (
+                    <div className="muted small">{unitLoadText(t, view.unitLoad(running.warmth.devices[u.name]))}</div>
+                  ) : null}
+                  {m.state === "yielded" && m.heldFor ? <div className="muted small">{t(`heldFor.${m.heldFor}`)}</div> : null}
+                  {m.supplier ? <div className="muted small">{t("supplier.note")}</div> : null}
+                  {i === 0 && m.network ? (
+                    <div className="muted small">
+                      {t(`network.${m.network.kind}`)}{m.network.round_trip_ms != null ? ` · ${t("network.rtt", { ms: Math.round(m.network.round_trip_ms) })}` : ""}
+                    </div>
+                  ) : null}
+                </div>
+                {running?.layerRanges ? <Cells values={view.layerCells(running.layers, running.layerRanges, u.name)} label={u.name} working={m.state === "computing"} /> : <span />}
+                <span className="small right">{u.commands && u.lentBytes != null ? t("roomNow", { gib: view.gib(u.lentBytes) }) : view.gib(u.lentBytes) ?? ""}</span>
+                <span className={`small right state ${m.state}`}>{state}</span>
+              </div>
+            );
+          });
+        })}
+      </section>
+      <section className="links">
+        <a href="#/share">{t("share.link")}</a>
+      </section>
+    </main>
+  );
+}

@@ -1,0 +1,35 @@
+Fjotur
+Copyright 2026 the Fjotur authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The Philox4x32-10 counter-based random number generator used to draw tokens is
+implemented here from its published description and constants:
+  J. K. Salmon, M. A. Moraes, R. O. Dror, D. E. Shaw, "Parallel Random Numbers:
+  As Easy as 1, 2, 3", SC '11 (2011). The authors' reference implementation,
+  Random123, is distributed by D. E. Shaw Research under a BSD-style license; no
+  code from it is included. The test vectors in tests/test_integer_forward.py are
+  the authors' published known-answer values.
+
+The model loader reads the configuration keys and weight names of the Qwen2
+family of models (Qwen team, Alibaba Cloud), as published with those models
+under the Apache License 2.0. No model weights or tokenizers are included;
+they are downloaded at run time from where their owners publish them, under
+each model's own license.
+
+The local web page bundles third-party JavaScript libraries (React, TanStack Query,
+i18next and others, all under the MIT License); their notices are shipped beside
+the page, in src/fjotur/web/THIRD_PARTY_LICENSES.md.
+
+The name "Fjotur" and the Fjotur logo identify this project. They are not
+licensed under the Apache License (its section 6 grants no permission to use
+trade names or marks), and neither are the files that carry the logo:
+  docs/images/mark-*, site/mark.svg, site/apple-touch-icon.png,
+  frontend/public/mark.svg, frontend/public/apple-touch-icon.png,
+  src/fjotur/web/mark.svg, src/fjotur/web/apple-touch-icon.png,
+  docs/images/menubar-template*.png, docs/images/tray-*-taskbar.ico,
+  docs/images/app-icon*, src/fjotur/tray/Fjotur.icns,
+  and the shape src/fjotur/tray/mark.py draws.
+They may be passed on unchanged as part of an unmodified copy of this project.
+A modified version, or a product or service built on this code, needs its own
+name and logo. Saying in plain text that it is derived from Fjotur is fine.

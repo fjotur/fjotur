@@ -1,0 +1,358 @@
+// What the host reports, as the local interface returns it (docs/web-api.md). Only the fields the page reads.
+
+export type RoleState = "ready" | "waiting" | "downloading" | "failed" | "unknown" | "different";
+
+export interface ModelRole {
+  state: RoleState;
+  done_bytes?: number;
+  total_bytes?: number;
+  error?: string | null;
+  no_room?: boolean;
+}
+
+export type ModelRoles = Record<string, ModelRole>; // by role: whole, front, weights
+
+export interface Unit {
+  state: string;
+  waiting_for?: string | null;
+  memory_bytes?: number;
+  kind?: string; // nvidia, mac, cpu
+  model?: string; // as the system names it, e.g. "NVIDIA GeForce RTX 4070 Ti"
+  does?: "model" | "commands"; // what it is lent for: a model's layers (unsaid) or command jobs
+}
+
+export interface YieldRules {
+  full_screen: boolean;
+  on_battery: boolean;
+  input: boolean;
+  active_seconds?: number;
+  away_minutes?: number;
+  keep_free_gib?: number | null; // at least this much stays the owner's; null: the machine's default
+  lend_at_most_gib?: number | null; // models and command jobs together; null: no limit
+  short_of_memory?: ShortOfMemory;
+  memory?: MemoryState | null; // reported, not set; null when the host cannot read memory
+}
+
+// Who gives way first when memory runs short: as the model is busy or not, command jobs always, or the model always.
+export type ShortOfMemory = "by_busy" | "stop_commands" | "move_model";
+
+export type MemoryShort =
+  | { code: "pressure"; level: "warn" | "critical" }
+  | { code: "commit"; left_gib: number }
+  | { code: "below_keep"; short_gib: number };
+
+export interface MemoryState {
+  keep_free_gib: number | null;
+  keep_free_default_gib: number;
+  lend_at_most_gib: number | null;
+  short_of_memory: ShortOfMemory;
+  total_gib: number;
+  available_gib: number | null;
+  pressure: string | null;
+  models_gib: number;
+  room_gib: number | null; // what command jobs may still take
+  taking_jobs: boolean;
+  short: MemoryShort | null; // why memory is short now; null while there is enough
+  stepped_aside: Record<string, { for_s: number; back_after_s: number }> | string[]; // model units moved off for memory
+  last: { code: string; ago_s: number; units?: string[]; jobs?: string[] } | null;
+}
+
+// Why a machine is held, as a code the page translates (the host's sentence is for logs).
+export type HeldFor = "pause" | "full_screen" | "on_battery" | "input" | "memory";
+
+export interface Lendable {
+  kind: string; // mac, nvidia, cpu, …
+  model?: string;
+  memory_total_bytes: number;
+  threads?: number;
+}
+
+// How a machine reaches the others: by cable or Wi-Fi, and the round trip to the driver when measured.
+export interface NetworkLink {
+  kind: "wired" | "wifi";
+  round_trip_ms?: number;
+}
+
+export interface Status {
+  at: number;
+  age_s?: number; // how many seconds ago the host wrote it
+  machine: string;
+  driver?: boolean;
+  role?: "owner" | "supplier"; // what this machine may see; the driver decides, this is for showing
+  paused?: boolean;
+  yielding?: { held: boolean; why?: string; for?: HeldFor | null };
+  lendable?: Record<string, Lendable>; // by unit name as the settings call it (cpu, card), not machine.unit
+  yield?: YieldRules;
+  lent?: Record<string, Unit>;
+  models?: Record<string, ModelRoles>;
+  disk_free_bytes?: number;
+  network?: NetworkLink;
+  pool_network?: "home network" | "tailnet"; // on the driver: how the pool's machines reach it
+}
+
+export interface LayerRange {
+  device: string;
+  first: number; // 1-based, inclusive
+  last: number;
+}
+
+// Whether a model is loaded (docs/idle.md): idle pools keep nothing in memory and load on the first request.
+export type WarmthState = "cold" | "warming" | "warm" | "cooling";
+export interface Warmth {
+  state: WarmthState;
+  since?: number;
+  idle_after_s?: number;
+  // Bytes loaded, by unit, null where a unit cannot tell; ready once that unit has all of its share, which the front
+  // knows even when the sizes are not told.
+  devices?: Record<string, { done: number | null; total: number | null; ready?: boolean }>;
+  eta_s?: number | null;
+  cold_at?: number; // while cooling: when it lets go
+}
+
+export interface PlacedModel {
+  warmth?: Warmth;
+  devices?: string[];
+  why_not?: string | null;
+  // When it does not fit: how much more each device would have to lend, it alone, for it to fit, and how much one
+  // more machine as fast as the slowest would have to lend. Bytes, worked out by the same placing.
+  missing?: { lend_more?: Record<string, number>; another_machine?: number | null } | null;
+  layers?: LayerRange[];
+  working?: boolean; // a request is being answered right now; a host that does not say counts as not working
+  // Whether the model writes its thinking before the answer: "optional" when a request may turn it off
+  // (chat_template_kwargs.enable_thinking), "always" when it cannot be. A host that does not say: it does not think.
+  thinking?: "optional" | "always";
+  // The first start of a pool measures its devices before it takes requests; meanwhile nothing else said of the model
+  // is current. eta_s only where the host can tell (the same step took that long before).
+  measuring?: { since: number; step: "layers" | "together"; eta_s?: number | null } | null;
+}
+
+export interface MachineReport {
+  display_name?: string; // the name someone gave it; the key stays the machine's own name
+  models?: Record<string, ModelRoles>;
+  disk_free_bytes?: number;
+  paused?: boolean;
+  held?: string | null;
+  held_for?: HeldFor | null;
+  units?: Record<string, Unit>;
+  reported_at?: number;
+  role?: "owner" | "supplier"; // as the driver gave it: a supplier's machine runs nothing that holds what is asked
+  network?: NetworkLink;
+  version?: string; // the fjotur version that machine runs; an older host does not say
+  wire?: number; // the protocol version it and the driver agreed on
+  wire_versions?: [number, number]; // the protocol versions it speaks, oldest and newest
+}
+
+export interface Pool {
+  models?: Record<string, PlacedModel>;
+  machines?: Record<string, MachineReport>;
+  http_port?: number;
+  driver?: string; // the driver's machine name
+  via?: string; // on a member: the driver this copy came from
+  age_s?: number; // on a member: how long ago it came
+  stale?: boolean; // on a member: the driver has not answered for a while; this is the last copy
+  version?: string; // the driver's own fjotur version
+  wire_versions?: [number, number];
+}
+
+// Why this machine's host has no pool to give: it never reached the driver, its role may not see the pool, or it is
+// an older host that only the driver answers on. `driver` names the driver when the host knows it.
+export type PoolGone = "driver_unreachable" | "not_allowed" | "not_driver";
+export interface NoPool {
+  noPool: PoolGone;
+  driver: string | null;
+}
+
+export interface Catalog {
+  models: Record<string, { layers: number; whole?: { size: number } }>;
+}
+
+export interface Endpoint {
+  url: string;
+  key: string;
+}
+
+export interface ReplyExtra {
+  sampling?: { temperature_asked: number; temperature_used: number; why?: string };
+  interrupted?: { why?: string; held?: Record<string, string> };
+  served_by?: { layers: LayerRange[]; helpers?: string[]; by_helper?: boolean; carries?: number; load_ms?: number };
+  load_ms?: number; // how long this reply waited for the model to load
+  seed?: number; // a sampled reply: the seed it was written with; the same request and seed write the same text
+  cutShort?: boolean; // ended because the positions the model is served for ran out (finish_reason "length")
+}
+
+// How far the prompt has been read, sent while nothing is written yet (docs/web-api.md "對話的思考與讀提示").
+export interface Reading {
+  done: number;
+  total: number;
+}
+
+// What sharing to the device catalog would send (docs/web-api.md "機器圖鑑的報告"): only these fields, no names.
+export interface CatalogReport {
+  format: number;
+  fjotur: string;
+  test: { model: string; revision: string; temperature: number; max_tokens: number; prompt_sha256: string };
+  machines: number;
+  devices: { device: number; kind: string; model: string | null; memory_gb: number | null; threads?: number; os: string | null; layers: [number, number] | null; helper: boolean }[];
+  speed: { read_tokens_per_s: number; write_tokens_per_s: number; input_tokens: number; output_tokens: number };
+  answer_sha256: string;
+}
+
+// Usage statistics (docs/usage-data.md): asked once, before anything is sent, and asked again when what is collected
+// changes. "unasked" sends nothing, as "no" does.
+export type UsageChoice = "unasked" | "share" | "no";
+export type UsageTopic = "pool" | "use" | "models" | "problems";
+export interface UsageReport {
+  topic: UsageTopic;
+  body: Record<string, unknown>;
+}
+export interface Usage {
+  version: number; // the version of what is collected now
+  choice: UsageChoice;
+  chosen_version: number | null; // the version the choice was made for
+  preview: UsageReport[]; // what this machine would send this week, made by the host
+  sent: { at: number; report: UsageReport }[]; // the latest reports sent, newest first
+}
+
+// The pool's own record (docs/web-api.md "我的紀錄"): what it has done, kept by the driver, never smaller. The host
+// works out the level and the badges; the page only draws them.
+export type DeviceKind = "mac" | "nvidia" | "cpu";
+export type BadgeId = "combined" | "three" | "mac_nvidia" | "big_model" | "million";
+export type RecordEvent =
+  | { at: number; code: "installed" }
+  | { at: number; code: "machine_joined"; kind: DeviceKind }
+  | { at: number; code: "model_first"; model: string; machines: number }
+  | { at: number; code: "badge"; badge: BadgeId; model?: string; machines?: number; write_per_s?: number };
+export interface PoolRecord {
+  since: number;
+  level: { level: number; reached: number; from: number; next: number | null };
+  kinds: Partial<Record<DeviceKind, number>>;
+  badges: { id: BadgeId; at: number }[];
+  events: RecordEvent[]; // oldest first
+  tokens_written: number;
+}
+
+// A batch: many pieces of the same work, one instruction and one model (docs/web-api.md "批次"). Only the driver keeps
+// them; a member's host answers 409 not_driver.
+export type BatchState = "scheduled" | "running" | "waiting_for" | "done" | "done_with_failures" | "cancelled" | "expired";
+// Why nothing goes on: the newer host says it as a reason and what it waits for; the older one named machines.
+export type WaitReason = "device" | "capacity" | "consistency" | "approval" | "clock" | "pool" | "destination";
+export type BatchShape = { kind: "text" } | { kind: "fields"; names: string[] };
+export interface BatchCounts {
+  total: number;
+  done: number;
+  failed: number;
+  waiting: number;
+  running: number;
+  unreadable?: number; // asking batches only
+  too_long?: number;
+  cancelled?: number; // command batches
+}
+
+// A command batch's plan, fixed when it was handed in (docs/web-api.md "指令的批次"): the command with {each} for each
+// item's file and {out:name} for its outputs, and what it runs with.
+export interface CommandPlan {
+  command: string[];
+  workdir?: string;
+  code_sha256?: string;
+  python?: string;
+  project?: string;
+  lock_sha256?: string;
+  resources?: { threads?: number; memory_gib?: number; max_minutes?: number };
+  platforms?: string[];
+  same_conditions?: boolean;
+  outputs?: Record<string, boolean>;
+}
+export interface Attempt {
+  machine: string;
+  started: number;
+  ended?: number | null;
+  end?: string | null;
+}
+export interface PieceOutput {
+  name: string;
+  bytes: number;
+  sha256?: string;
+  directory?: boolean;
+  where?: string;
+  keep_until?: number | null;
+}
+export interface Batch {
+  id: string;
+  kind?: "ask" | "command" | null; // null from hosts before command batches: asking
+  model?: string; // asking batches
+  instruction?: string;
+  shape?: BatchShape;
+  source?: "web" | "openai";
+  trial: boolean;
+  trial_of?: number; // a trial: how many pieces the files make in all, unreadable ones included
+  created_at: number;
+  start_at?: number | null;
+  ended_at?: number | null;
+  state: BatchState;
+  counts: BatchCounts;
+  held?: Record<string, string>; // machines taken back while others go on: name -> why (English, for logs)
+  waiting_for?: Record<string, string> | { reason: WaitReason; what?: string | null } | unknown[]; // nothing can go on
+  machines?: string[]; // devices that finished pieces in the last few minutes
+  yielded?: number;
+  plan?: string | CommandPlan | null; // asking: the plan's id (null before plans); command: the plan itself
+  continued_by?: string[]; // batches that redo some of its pieces another way; their results are folded in here
+  rate_per_minute?: number | null;
+  eta_s?: number | null;
+}
+export type PieceState = "waiting" | "done" | "failed" | "unreadable" | "too_long";
+export interface BatchPiece {
+  n: number;
+  place?: string; // asking batches; command batches call it label // where it came from: "合約.pdf", "list.csv, row 3"
+  state: PieceState;
+  value: string | Record<string, string | null> | null;
+  plan?: string | null; // the plan whose way gave this piece its last result
+  key?: string;
+  label?: string; // command batches: the item's file
+  attempts?: Attempt[];
+  peak_memory_gib?: number | null;
+  outputs?: PieceOutput[];
+  batch?: string | null; // the batch it was done in, when a continuing batch did it
+  reason?: string | null; // English, for logs
+  code?: string | null; // why it did not get done, for the page's words; null when done
+  machines?: string[];
+}
+export interface NewBatch {
+  model: string;
+  instruction: string;
+  shape: BatchShape;
+  files: { name: string; data: string }[]; // base64, as the files are
+  trial?: boolean;
+  chosen?: number[];
+  start_at?: number;
+  // The same intent sent again gets the same batch back, so a second press or a resend after a lost answer does not
+  // make two. One per card as it stands: a change to the card is a new intent.
+  intent?: string;
+  // Where the work may go: left out, the machines in the pool when it is handed in; named, only those.
+  destination?: { scope: "own" } | { scope: "named"; machines: string[] };
+}
+
+// Doing some pieces another way is a new plan, started only when its owner says so (docs/web-api.md "批次").
+export interface PlanDraft {
+  plan: string;
+  replaces: string | null;
+  spec_hash: string;
+  items: { n: number; place: string; code?: string | null }[];
+  diff: { instruction?: [string, string] };
+}
+
+// A plan as the service fixed it: what the owner approved (docs/web-api.md "批次", work-ledger.md).
+export interface Plan {
+  id: string;
+  spec_hash: string;
+  spec: {
+    kind: "ask" | "command";
+    destination?: { machines?: string[] };
+    items?: { id: number }[];
+    method?: { instruction?: string; model?: string; shape?: BatchShape; command?: string[] };
+  };
+  labels?: Record<string, string>; // names for people; written by whoever proposed, not what was approved
+  proposed_by?: string;
+  replaces?: string | null;
+  state?: "proposed" | "approved" | "superseded";
+  at?: number;
+}

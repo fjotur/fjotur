@@ -1,0 +1,7 @@
+// Who signs the app is each owner's own, so it is not kept here: it is read from a file beside this one
+// that stays out of the repository.
+//
+//     Local.xcconfig:   DEVELOPMENT_TEAM = <the ten characters of your team>
+//
+// Without that file the app still builds; it is signing it for a phone that asks for the team.
+#include? "Local.xcconfig"

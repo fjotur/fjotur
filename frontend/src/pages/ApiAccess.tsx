@@ -1,0 +1,81 @@
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { ApiError } from "../api";
+import { useApi, useAct, usePoolView } from "../data";
+import { CopyButton } from "../parts";
+
+type Tab = "chat" | "editor" | "coding" | "ollama" | "sdk";
+const TABS: Tab[] = ["chat", "editor", "coding", "ollama", "sdk"];
+// The coding tools `fjotur connect` sets up and has tried (src/fjotur/connect.py).
+const CODING_TOOLS = ["claude-code", "opencode"];
+
+export function ApiAccess() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const client = useQueryClient();
+  const act = useAct();
+  const [tab, setTab] = useState<Tab>("chat");
+  const { models } = usePoolView();
+  const modelName = models.find((m) => m.running)?.name ?? models[0]?.name ?? "<model>";
+  // With one model, connect picks it; with more, the line names the one in use.
+  const named = models.length > 1 ? ` --model ${modelName}` : "";
+  const commands = CODING_TOOLS.map((tool) => `fjotur connect ${tool} --write --check${named}`);
+  const endpoint = useQuery({ queryKey: ["endpoint"], queryFn: () => api.endpoint(), retry: false });
+  const ep = endpoint.data;
+  const elsewhere = endpoint.error instanceof ApiError && endpoint.error.code === "not_driver" ? String(endpoint.error.data.driver || "") || "?" : null;
+  const masked = ep ? (ep.key.length > 8 ? `${ep.key.slice(0, 3)}••••••••${ep.key.slice(-4)}` : ep.key) : "";
+  const sample = ep ? {
+    chat: `URL    ${ep.url}\nKey    ${masked}\nModel  ${modelName}`,
+    editor: `{\n  "baseUrl": "${ep.url}",\n  "apiKey": "${masked}",\n  "model": "${modelName}"\n}`,
+    sdk: `from openai import OpenAI\n\nclient = OpenAI(base_url="${ep.url}", api_key="${masked}")`,
+    coding: "",
+    // Tools made for Ollama take the entry itself, without /v1, and its key in their key field.
+    ollama: `URL    ${ep.url.replace(/\/v1\/?$/, "")}\nKey    ${masked}\nModel  ${modelName}:latest`,
+  }[tab] : "";
+  const regenerate = async () => {
+    if (!window.confirm(t("regenConfirm"))) return;
+    const next = await act(() => api.newKey());
+    if (next) client.setQueryData(["endpoint"], next);
+  };
+  return (
+    <main className="page">
+      <h1>{t("navApi")}</h1>
+      {elsewhere ? <p className="muted">{t("apiOnDriver", { driver: elsewhere })}</p> : null}
+      {ep ? (
+        <div className="keyvals">
+          <span className="muted small">{t("endpoint")}</span>
+          <code>{ep.url}</code>
+          <CopyButton text={ep.url} />
+          <span className="muted small">{t("key")}</span>
+          <code>{masked}</code>
+          <div className="row">
+            <CopyButton text={ep.key} />
+            <button className="small-button" onClick={regenerate}>{t("regen")}</button>
+          </div>
+        </div>
+      ) : endpoint.error ? <p className="muted">{t("errorGeneric", { msg: (endpoint.error as Error).message })}</p> : null}
+      <section className="stack">
+        <div className="row">
+          <h2>{t("setup")}</h2>
+          <div className="tabs" role="tablist">
+            {TABS.map((id) => (
+              <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>{t(`tab.${id}`)}</button>
+            ))}
+          </div>
+        </div>
+        <ol>{t(`steps.${tab}`).split("|").map((s) => <li key={s}>{s}</li>)}</ol>
+        {tab === "coding" ? (
+          <div className="commands">
+            {commands.map((c) => (
+              <div className="command" key={c}>
+                <code>{c}</code>
+                <CopyButton text={c} />
+              </div>
+            ))}
+          </div>
+        ) : <pre className="code">{sample}</pre>}
+      </section>
+    </main>
+  );
+}

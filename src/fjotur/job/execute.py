@@ -1,0 +1,326 @@
+"""Carrying out one attempt of a command job in a work folder: wherever it runs (the machine that took the job in, or
+a program unit on another machine), the same steps.
+
+Put the inputs in place (checking each hash), build or reuse the environment, start the command in a process group
+of its own, watch its time and memory, stop it when asked, and leave its outputs in the work folder with their
+hashes. Where the inputs come from is the caller's (``InputSource``): the machine that took the job in finds them
+in its own folder; a program unit is handed them over the connection.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import io
+import os
+import pathlib
+import shutil
+import tarfile
+import threading
+import time
+from typing import Callable, Protocol
+
+from .spec import PLACEHOLDER, Command, Refused, Source
+
+THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+
+class Failed(Exception):
+    def __init__(self, reason: str, detail: str):
+        super().__init__(f"{reason}: {detail}")
+        self.reason, self.detail = reason, detail
+
+
+class EnvironmentFailed(Exception):
+    pass
+
+
+def sha256_of(path: pathlib.Path) -> str:
+    """A file's, or a folder's: the hash of every file's relative path and hash, in order."""
+    if path.is_dir():
+        lines = [f"{p.relative_to(path).as_posix()}\0{sha256_of(p)}\n" for p in sorted(path.rglob("*")) if p.is_file()]
+        return hashlib.sha256("".join(lines).encode()).hexdigest()
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def size_of(path: pathlib.Path) -> int:
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file()) if path.is_dir() else path.stat().st_size
+
+
+def packed(path: pathlib.Path) -> bytes:
+    """A file's bytes, or a folder as a tar (to send it whole)."""
+    if not path.is_dir():
+        return path.read_bytes()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for item in sorted(path.rglob("*")):
+            tar.add(item, arcname=item.relative_to(path).as_posix(), recursive=False)
+    return buffer.getvalue()
+
+
+def staged(path: pathlib.Path, spare: pathlib.Path) -> pathlib.Path:
+    """A file to send whole: the file itself, or a folder written as a tar into ``spare``."""
+    if not path.is_dir():
+        return path
+    with tarfile.open(spare, mode="w") as tar:
+        for item in sorted(path.rglob("*")):
+            tar.add(item, arcname=item.relative_to(path).as_posix(), recursive=False)
+    return spare
+
+
+def unstaged(received: pathlib.Path, into: pathlib.Path, directory: bool) -> None:
+    """What ``staged`` sent, put where it goes: the file moved there, or the tar unpacked into a folder there."""
+    if not directory:
+        os.replace(received, into)
+        return
+    into.mkdir()
+    with tarfile.open(received) as tar:
+        tar.extractall(into, filter="data")
+    received.unlink()
+
+
+def input_path(name: str, source: Source) -> str:
+    """Where an input is put, in the work folder: in/<name>, or in/<name>/<its own file name> when that is kept."""
+    return f"in/{name}/{source.file_name}" if source.file_name else f"in/{name}"
+
+
+def placed(workdir: str | None, path: str) -> str:
+    """What ``{in:name}`` or ``{out:name}`` becomes: the path from where the command runs, the same on every machine."""
+    return os.path.relpath(path, workdir or ".")
+
+
+def group_identity(engine: dict) -> dict:
+    """What a group's jobs must all share: the platform, processor, threads, the caller's engine name and the environment."""
+    identity = {k: engine.get(k) for k in ("platform", "processor", "threads", "named")}
+    identity["environment"] = {k: (engine.get("environment") or {}).get(k) for k in ("python", "lock_sha256", "pyproject_sha256")}
+    return identity
+
+
+class InputSource(Protocol):
+    def origin(self, name: str, source: Source) -> tuple[pathlib.Path, str]: ...  # a file holding the input, and its hash
+
+
+@dataclasses.dataclass
+class Outcome:
+    end: str  # done | failed | stopped
+    reason: str | None = None  # failed: the contract's reason; stopped: why (cancelled, runner stopped, yielded …)
+    detail: str | None = None
+    code: int | None = None
+    engine: dict | None = None
+    command: list | None = None
+    inputs: dict = dataclasses.field(default_factory=dict)  # name -> sha256
+    outputs: dict = dataclasses.field(default_factory=dict)  # name -> {sha256, bytes, directory, returned, deliver}, in work/out
+    peak_memory_gib: float = 0.0
+
+
+class Stopped(Exception):
+    """The attempt is to stop now (raised with why), for instance while its inputs are still on their way."""
+
+
+class Execution:
+    def __init__(self, tools, cache: pathlib.Path, tick: Callable[[], float] = time.monotonic, every: float = 1.0,
+                 clock=lambda: time.strftime("%Y-%m-%dT%H:%M:%S")):
+        self.tools, self.cache, self.tick, self.every, self.clock = tools, cache, tick, every, clock
+        self._locks: dict[str, threading.Lock] = {}  # several attempts at once: one builds an environment, one fetches a file
+        self._locks_lock = threading.Lock()
+
+    def _only_one(self, what: str) -> threading.Lock:
+        with self._locks_lock:
+            return self._locks.setdefault(what, threading.Lock())
+
+    def run(self, job: Command, work: pathlib.Path, inputs: InputSource, log: pathlib.Path,
+            stop: Callable[[], str | None], check_engine: Callable[[dict], None] = lambda engine: None,
+            started: Callable[[int, str | None], None] = lambda pid, began: None,
+            measured: Callable[[float], None] = lambda gib: None) -> Outcome:
+        """One attempt. ``stop`` says whether to stop now, and why; ``check_engine`` may raise ``Failed`` before the
+        command starts (a group that ran with something else); ``started`` is told the process group; ``measured`` the
+        memory it holds now, each time it is measured."""
+        outcome, process = Outcome("failed"), None
+        try:
+            shutil.rmtree(work, ignore_errors=True)
+            for part in ("in", "out", "home", "tmp"):
+                (work / part).mkdir(parents=True)
+            given = {name: self._input(inputs, name, source, work / input_path(name, source)) for name, source in job.sources.items()}
+            outcome.inputs = {n: g["sha256"] for n, g in given.items()}
+            if stop():
+                raise Stopped(stop())
+            bin_folder = self._environment(job, given) if job.environment else None
+            bins = [bin_folder] if bin_folder else []
+            if bin_folder and job.environment.get("project"):  # the project's own layer over the shared one
+                bins.insert(0, self._project_environment(job, given, bin_folder, work))
+            outcome.engine = self._engine(job, bins)
+            where = work / job.workdir if job.workdir else work
+            if not where.is_dir():
+                raise Failed("input_mismatch", f"workdir {job.workdir} is not a folder in what was unpacked")
+            check_engine(outcome.engine)
+            for name, out in job.outputs.items():
+                if out.directory:
+                    (work / "out" / name).mkdir()
+            # Relative to where the command runs: what a program writes of its own inputs' and outputs' paths into
+            # what it makes (a report, a config it keeps) is then the same wherever it ran.
+            def path_of(m) -> str:
+                side, name = m.group(1), m.group(2)
+                return placed(job.workdir, input_path(name, job.inputs[name]) if side == "in" else f"out/{name}")
+
+            argv = [PLACEHOLDER.sub(path_of, word) for word in job.command]
+            outcome.command = argv
+            process = self.tools.start(argv, where, self._variables(job, work, bins), log)
+            started(process.pid, self.tools.started_at(process.pid))
+            begun = self.tick()
+            while True:
+                code, most = self.tools.finished(process)
+                if code is not None:
+                    # What the system kept of the command's own peak: a command over before it was measured has one too.
+                    outcome.peak_memory_gib = max(outcome.peak_memory_gib, most or 0.0)
+                    break
+                why = stop()
+                if why:
+                    raise Stopped(why)
+                if self.tick() - begun > job.max_minutes * 60:
+                    raise Failed("timeout", f"still running after {job.max_minutes:g} minutes")
+                holding = self.tools.memory_gib(process)
+                measured(holding)
+                outcome.peak_memory_gib = max(outcome.peak_memory_gib, holding)
+                if outcome.peak_memory_gib > job.memory_gib:
+                    raise Failed("memory", f"used {outcome.peak_memory_gib:.1f} GiB, {job.memory_gib:g} GiB given")
+                time.sleep(min(self.every, 1.0))
+            process, outcome.code = None, code
+            if code != 0:
+                raise Failed("exit", f"the command ended with code {code}")
+            outcome.outputs = self._outputs(job, work)
+            outcome.end = "done"
+        except Stopped as e:
+            outcome.end, outcome.reason = "stopped", str(e)
+        except (Failed, Refused) as e:
+            outcome.end, outcome.reason, outcome.detail = "failed", e.reason, e.detail
+        except Exception as e:  # noqa: BLE001 - whatever went wrong is the attempt's failure, said in full
+            reason = "environment" if isinstance(e, EnvironmentFailed) else "exit" if outcome.command else "runner"
+            outcome.end, outcome.reason, outcome.detail = "failed", reason, f"{type(e).__name__}: {e}"
+        finally:
+            if process is not None:
+                self.tools.end(process)
+        return outcome
+
+    def _input(self, inputs: InputSource, name: str, source: Source, into: pathlib.Path) -> dict:
+        origin, expected = inputs.origin(name, source)
+        placed = into.with_name(into.name + ".placed") if source.unpack else into
+        placed.parent.mkdir(parents=True, exist_ok=True)
+        self.tools.place(origin, placed)
+        found = sha256_of(placed)  # the copy is what the command reads: a caller rewriting its file cannot slip past this
+        if found != expected:
+            raise Failed("input_mismatch", f"{name}: sha256 is {found}, not {expected}")
+        if source.unpack:
+            if not tarfile.is_tarfile(placed):
+                raise Failed("input_mismatch", f"{name}: unpack asked, but it is not a tar file")
+            into.mkdir()
+            with tarfile.open(placed) as tar:
+                tar.extractall(into, filter="data")
+            placed.unlink()
+        return {"sha256": found, "path": into}
+
+    def fetched(self, name: str, source: Source) -> pathlib.Path:
+        """A public input, from this machine's cache, fetched once by its hash."""
+        cached = self.cache / "inputs" / source.sha256
+        with self._only_one(f"input {source.sha256}"):
+            return self._fetch_once(name, source, cached)
+
+    def _fetch_once(self, name: str, source: Source, cached: pathlib.Path) -> pathlib.Path:
+        if not cached.exists():
+            part = cached.with_name(cached.name + ".part")
+            part.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                self.tools.fetch(source.url, part)
+            except Exception as e:  # noqa: BLE001
+                part.unlink(missing_ok=True)
+                raise Failed("input_mismatch", f"{name}: could not fetch {source.url}: {e}") from e
+            found = sha256_of(part)
+            if found != source.sha256:
+                part.unlink()
+                raise Failed("input_mismatch", f"{name}: {source.url} has sha256 {found}, not {source.sha256}")
+            os.replace(part, cached)
+        return cached
+
+    def _environment(self, job: Command, given: dict) -> pathlib.Path:
+        e = job.environment
+        identity = hashlib.sha256(f"{e['python']}\0{given['environment:pyproject']['sha256']}\0{given['environment:lock']['sha256']}".encode()).hexdigest()
+        folder = self.cache / "environments" / identity
+        with self._only_one(f"environment {identity}"):  # another attempt half way through building it is not half built
+            self._build_once(e, given, folder)
+        return folder / ".venv" / "bin"
+
+    def _build_once(self, e: dict, given: dict, folder: pathlib.Path) -> None:
+        if not (folder / ".built").exists():
+            shutil.rmtree(folder, ignore_errors=True)  # one left half built
+            folder.mkdir(parents=True)
+            shutil.copyfile(given["environment:pyproject"]["path"], folder / "pyproject.toml")
+            shutil.copyfile(given["environment:lock"]["path"], folder / "uv.lock")
+            try:
+                self.tools.build_environment(e["python"], folder)
+            except Exception as error:  # noqa: BLE001
+                raise EnvironmentFailed(f"could not build from the uv.lock given: {error}") from error
+            (folder / ".built").write_text(self.clock())
+
+    def _project_environment(self, job: Command, given: dict, shared: pathlib.Path, work: pathlib.Path) -> pathlib.Path:
+        """The project installed (not editable) in a thin environment that sees the shared one's packages: one for
+        each shared environment, code and folder, built once on a machine. Code changed under the same lock is another
+        one, so a command never imports an older copy of its own project."""
+        project = job.environment["project"]
+        code = given[project.split("/")[1]]["sha256"]
+        identity = hashlib.sha256(f"{shared}\0{code}\0{project}".encode()).hexdigest()
+        folder = self.cache / "projects" / identity
+        with self._only_one(f"project {identity}"):
+            if not (folder / ".built").exists():
+                shutil.rmtree(folder, ignore_errors=True)
+                folder.mkdir(parents=True)
+                try:
+                    self.tools.build_project(shared, work / project, folder)
+                except Exception as error:  # noqa: BLE001
+                    raise EnvironmentFailed(f"could not install the project in {project}: {error}") from error
+                (folder / ".built").write_text(self.clock())
+        return folder / ".venv" / "bin"
+
+    def _engine(self, job: Command, bins: list[pathlib.Path]) -> dict:
+        engine = {"platform": self.tools.platform(), "processor": self.tools.processor(), "machine": self.tools.machine,
+                  "threads": job.threads, "thread_variables": {v: str(job.threads) for v in THREAD_VARIABLES}, "named": job.engine}
+        if job.environment:
+            engine["environment"] = {"python": job.environment["python"], "lock_sha256": job.environment["lock"].sha256,
+                                     "pyproject_sha256": job.environment["pyproject"].sha256, **self.tools.packages(bins[-1])}
+            if len(bins) > 1:  # the project's own layer: the packages it adds (the project) beside the shared ones
+                engine["environment"]["packages"] = {**engine["environment"]["packages"], **self.tools.packages(bins[0])["packages"]}
+        return engine
+
+    @staticmethod
+    def _variables(job: Command, work: pathlib.Path, bins: list[pathlib.Path]) -> dict:
+        """``bins``: the environments' program folders, the one the command is in first."""
+        path = ":".join([*map(str, bins), "/usr/bin:/bin:/usr/sbin:/sbin"])
+        env = {"PATH": path, "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
+               "LANG": "en_US.UTF-8", **{v: str(job.threads) for v in THREAD_VARIABLES}}
+        if bins:
+            env["VIRTUAL_ENV"] = str(bins[0].parent)
+        return env
+
+    @staticmethod
+    def _outputs(job: Command, work: pathlib.Path) -> dict:
+        found = {}
+        for name, out in job.outputs.items():
+            made = work / "out" / name
+            if not made.exists():
+                raise Failed("exit", f"the command made no output {name}")
+            size = size_of(made)
+            if size > out.max_bytes:
+                raise Failed("output_too_large", f"{name} is {size} bytes, {out.max_bytes} allowed")
+            found[name] = {"sha256": sha256_of(made), "bytes": size, "directory": made.is_dir(), "returned": out.returned}
+        return found
+
+
+def tail(log: pathlib.Path, most: int = 8000) -> str:
+    try:
+        with open(log, "rb") as f:
+            f.seek(max(0, log.stat().st_size - most))
+            return f.read().decode("utf-8", "replace")
+    except FileNotFoundError:
+        return ""

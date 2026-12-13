@@ -1,0 +1,181 @@
+import hashlib
+import io
+import json
+import urllib.error
+
+import pytest
+
+from fjotur.models import catalog
+from fjotur.models.fetch import FetchError, Mismatch, NoRoom, Pinned, Stopped, adopt, fetch, verified
+from fjotur.models.huggingface import HuggingFace
+
+DATA = bytes(range(256)) * 4096  # 1 MiB
+PIN = Pinned("model.bin", len(DATA), hashlib.sha256(DATA).hexdigest())
+PLENTY = lambda folder: 10 * 2**30  # noqa: E731
+
+
+class Fake:
+    """A source that serves ``data`` in small pieces, and can drop the connection after some bytes each time."""
+
+    def __init__(self, data=DATA, drop_after=None, name="fake"):
+        self.data, self.drop_after, self.name, self.asked = data, drop_after, name, []
+
+    def read(self, path, offset):
+        self.asked.append(offset)
+        sent = 0
+        for at in range(offset, len(self.data), 65536):
+            if self.drop_after is not None and sent >= self.drop_after:
+                raise ConnectionResetError("dropped")
+            piece = self.data[at : at + 65536]
+            sent += len(piece)
+            yield piece
+
+
+def test_whole_file_is_verified_and_marked(tmp_path):
+    into = tmp_path / "m" / "model.bin"
+    seen = []
+    fetch(PIN, into, [Fake()], free=PLENTY, progress=seen.append)
+    assert into.read_bytes() == DATA and verified(into, PIN) and seen[-1] == len(DATA)
+    assert not (tmp_path / "m" / "model.bin.partial").exists()
+    source = Fake()
+    fetch(PIN, into, [source], free=PLENTY)  # already there: nothing asked
+    assert source.asked == []
+
+
+def test_dropped_connections_resume_where_they_stopped(tmp_path):
+    into = tmp_path / "model.bin"
+    source = Fake(drop_after=300_000)
+    fetch(PIN, into, [source], free=PLENTY)
+    assert into.read_bytes() == DATA
+    assert source.asked[0] == 0 and all(b > a for a, b in zip(source.asked, source.asked[1:]))
+
+
+def test_a_later_fetch_goes_on_from_what_an_earlier_one_kept(tmp_path):
+    into = tmp_path / "model.bin"
+    with pytest.raises(Stopped):
+        n = {"seen": 0}
+        fetch(PIN, into, [Fake()], free=PLENTY, stop=lambda: n.__setitem__("seen", n["seen"] + 1) or n["seen"] > 5)
+    kept = (tmp_path / "model.bin.partial").stat().st_size
+    assert 0 < kept < len(DATA)
+    source = Fake()
+    fetch(PIN, into, [source], free=PLENTY)
+    assert source.asked == [kept] and into.read_bytes() == DATA
+
+
+def test_a_flipped_byte_is_not_kept_and_the_next_source_is_asked(tmp_path):
+    bad = bytearray(DATA)
+    bad[123_456] ^= 1
+    into = tmp_path / "model.bin"
+    fetch(PIN, into, [Fake(bytes(bad), name="bad"), Fake(name="good")], free=PLENTY)
+    assert into.read_bytes() == DATA
+    with pytest.raises(FetchError, match="not the pinned"):
+        fetch(PIN, tmp_path / "other.bin", [Fake(bytes(bad), name="bad")], free=PLENTY)
+    assert not (tmp_path / "other.bin").exists() and not (tmp_path / "other.bin.partial").exists()
+
+
+def test_a_source_that_keeps_failing_is_given_up_in_words(tmp_path):
+    with pytest.raises(FetchError, match="kept for next time"):
+        fetch(PIN, tmp_path / "model.bin", [Fake(drop_after=0)], free=PLENTY)
+
+
+def test_no_room_is_said_before_anything_is_downloaded(tmp_path):
+    source = Fake()
+    with pytest.raises(NoRoom, match="GiB free"):
+        fetch(PIN, tmp_path / "model.bin", [source], free=lambda folder: 2**30)
+    assert source.asked == []
+
+
+def test_a_file_put_there_by_hand_is_adopted_when_it_is_the_pinned_one(tmp_path):
+    into = tmp_path / "model.bin"
+    into.write_bytes(DATA)
+    assert adopt(into, PIN) and verified(into, PIN)
+    other = tmp_path / "other.bin"
+    other.write_bytes(DATA[:-1] + b"x")
+    assert not adopt(other, PIN) and not verified(other, PIN)
+    source = Fake()
+    fetch(PIN, into, [source], free=PLENTY)
+    assert source.asked == []
+
+
+class Response(io.BytesIO):
+    def __init__(self, data, status):
+        super().__init__(data)
+        self.status = status
+
+
+def test_hugging_face_asks_from_the_offset_and_copes_with_a_server_that_ignores_it():
+    asked = []
+
+    def ranged(request, timeout):
+        asked.append((request.full_url, request.get_header("Range")))
+        start = int(request.get_header("Range")[6:-1]) if request.get_header("Range") else 0
+        return Response(DATA[start:], 206 if start else 200)
+
+    source = HuggingFace("org/m", "a" * 40, opener=ranged)
+    assert b"".join(source.read("model.bin", 1000)) == DATA[1000:]
+    assert asked == [("https://huggingface.co/org/m/resolve/" + "a" * 40 + "/model.bin", "bytes=1000-")]
+    ignoring = HuggingFace("org/m", "a" * 40, opener=lambda request, timeout: Response(DATA, 200))
+    assert b"".join(ignoring.read("model.bin", 70_000)) == DATA[70_000:]
+
+
+def test_hugging_face_says_a_login_is_needed_and_does_not_retry_it(tmp_path):
+    def refused(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, None)
+
+    with pytest.raises(FetchError, match="login"):
+        fetch(PIN, tmp_path / "model.bin", [HuggingFace("org/gated", "a" * 40, opener=refused)], free=PLENTY)
+
+
+def test_the_shipped_catalog_pins_commits_and_each_role_gets_its_own_files(tmp_path):
+    models = catalog.shipped()
+    assert models, "the app ships with models pinned"
+    for model in models.values():
+        assert len(model.original.revision) == 40 and model.whole is not None
+        assert model.whole_from is not None and len(model.whole_from.revision) == 40, f"{model.name}: a new machine has nowhere to download its whole-number file from"
+        assert all(len(f.sha256) == 64 for f in (*model.files, model.whole))
+    model = models["Qwen/Qwen2.5-1.5B-Instruct"]
+    shelf = catalog.Shelf(tmp_path)
+    front = catalog.needs(model, catalog.FRONT, shelf, lambda origin: [])
+    assert {w.file.path for w in front} >= {"config.json", "tokenizer.json"} and not any(w.file.path.endswith(".safetensors") for w in front)
+    (whole,) = catalog.needs(model, catalog.WHOLE, shelf, lambda origin: [])
+    assert whole.into == tmp_path / "whole" / "Qwen--Qwen2.5-1.5B-Instruct.npz"
+    assert any(w.file.path.endswith(".safetensors") for w in catalog.needs(model, catalog.WEIGHTS, shelf, lambda origin: []))
+
+
+def test_a_catalog_entry_changes_its_fingerprint():
+    entry = {"layers": 2, "original": {"repo": "o/m", "revision": "a" * 40, "files": {"config.json": {"size": 1, "sha256": "b" * 64}}}}
+    one = catalog.parse(json.dumps({"models": {"o/m": entry}}))["o/m"]
+    entry["original"]["files"]["config.json"]["sha256"] = "c" * 64
+    two = catalog.parse(json.dumps({"models": {"o/m": entry}}))["o/m"]
+    assert one.fingerprint != two.fingerprint
+
+
+def test_where_the_whole_number_file_comes_from_is_not_part_of_the_fingerprint():
+    entry = {"layers": 2, "original": {"repo": "o/m", "revision": "a" * 40, "files": {}},
+             "whole": {"path": "o--m.npz", "size": 3, "sha256": "d" * 64}}
+    bare = catalog.parse(json.dumps({"models": {"o/m": entry}}))["o/m"]
+    entry["whole"] |= {"repo": "g/m-integer", "revision": "e" * 40}
+    sourced = catalog.parse(json.dumps({"models": {"o/m": entry}}))["o/m"]
+    assert sourced.whole_from == catalog.Origin("g/m-integer", "e" * 40) and bare.whole_from is None
+    assert sourced.fingerprint == bare.fingerprint
+    entry["whole"]["sha256"] = "f" * 64
+    assert catalog.parse(json.dumps({"models": {"o/m": entry}}))["o/m"].fingerprint != bare.fingerprint
+
+
+def test_a_model_written_its_own_way_says_so_and_its_text_files_may_be_another_model_s(tmp_path):
+    from fjotur.host.__main__ import front_words
+
+    entry = {"layers": 40, "chat_format": "qwen4",
+             "original": {"repo": "o/same-vocabulary", "revision": "a" * 40,
+                          "files": {"tokenizer.json": {"size": 1, "sha256": "b" * 64}}},
+             "whole": {"path": "o--m.npz", "size": 3, "sha256": "d" * 64}}
+    model = catalog.parse(json.dumps({"models": {"o/m": entry}}))["o/m"]
+    plain = catalog.parse(json.dumps({"models": {"o/m": {k: v for k, v in entry.items() if k != "chat_format"}}}))["o/m"]
+    assert model.chat_format == "qwen4" and plain.chat_format is None
+    assert model.fingerprint != plain.fingerprint  # how it is written is part of what the pool agrees on
+    shelf = catalog.Shelf(tmp_path)
+    assert [w.file.path for w in catalog.needs(model, catalog.FRONT, shelf, lambda origin: [])] == ["tokenizer.json"]
+    with pytest.raises(ValueError, match="no weights in this catalog"):
+        catalog.needs(model, catalog.WEIGHTS, shelf, lambda origin: [])
+    assert front_words(model, "/text") == ["--text-files", "o/m=/text", "--chat-format", "o/m=qwen4"]
+    assert front_words(plain, "/text") == ["--text-files", "o/m=/text"]

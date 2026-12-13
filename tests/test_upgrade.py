@@ -1,0 +1,111 @@
+import io
+import pathlib
+import shutil
+import subprocess
+
+import pytest
+
+from fjotur import install_release, release_manifest
+from fjotur.upgrade import upgrade
+
+SSH_KEYGEN = shutil.which("ssh-keygen")
+pytestmark = pytest.mark.skipif(SSH_KEYGEN is None, reason="needs OpenSSH's ssh-keygen to sign")
+REPOSITORY = "https://releases.example"
+LISTS = {install_release.pylock(b): f"# {b}\n".encode() for b in ("none", "cu126", "cu132")}
+
+
+class Uv:
+    def __init__(self):
+        self.asked = []
+
+    def __call__(self, words):
+        self.asked.append([str(w) for w in words])
+        if words[1:2] == ["venv"]:
+            (pathlib.Path(words[-1]) / "bin").mkdir(parents=True)
+            (pathlib.Path(words[-1]) / "bin" / "fjotur").write_text("#!/bin/sh\n")
+
+
+@pytest.fixture
+def machine(tmp_path):
+    """A machine its installer set up with 1.5.0, and a place publishing releases signed by the owner's key."""
+    subprocess.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "owner", "-f", str(tmp_path / "owner")], check=True)
+    data = tmp_path / "data" / "fjotur"
+    env = data / "envs" / "1.5.0-none-1"
+    (env / "bin").mkdir(parents=True)
+    (env / "bin" / "fjotur").write_text("#!/bin/sh\n")
+    (data / "envs" / "command").write_text(str(env))
+    (data / "uv" / "0.13.13").mkdir(parents=True)
+    (data / "uv" / "0.13.13" / "uv").write_text("")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "fjotur").symlink_to(env / "bin" / "fjotur")
+    published = {}
+
+    def publish(version, files):
+        manifest = release_manifest.write(version, files)
+        (tmp_path / "manifest.json").write_bytes(manifest)
+        (tmp_path / "manifest.json.sig").unlink(missing_ok=True)
+        subprocess.run([SSH_KEYGEN, "-q", "-Y", "sign", "-f", str(tmp_path / "owner"), "-n", "fjotur-release",
+                        str(tmp_path / "manifest.json")], check=True, capture_output=True)
+        published[f"{REPOSITORY}/releases/latest/download/manifest.json"] = manifest
+        published[f"{REPOSITORY}/releases/latest/download/manifest.json.sig"] = (tmp_path / "manifest.json.sig").read_bytes()
+        for name, data in files.items():
+            published[f"{REPOSITORY}/releases/download/v{version}/{name}"] = data
+
+    def opener(url, timeout):
+        if url not in published:
+            raise OSError(f"404 {url}")
+        return io.BytesIO(published[url])
+
+    said, uv = [], Uv()
+
+    def go(version="1.5.0"):
+        return upgrade(said.append, version=version, settings_folder=tmp_path / "settings", prefix=env, opener=opener,
+                       run=uv, said_by_card=lambda: None, listed=lambda _: "", which=lambda name: None,
+                       bin_dir=lambda _: tmp_path / "bin", trusted=[(tmp_path / "owner.pub").read_text()],
+                       windows=False, repository=REPOSITORY)
+
+    return go, publish, said, uv, tmp_path, data
+
+
+def test_a_newer_signed_release_is_installed_beside_this_one(machine):
+    go, publish, said, uv, tmp_path, data = machine
+    publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+    assert go() == 0
+    new = (data / "envs" / "1.6.0-none-1").resolve()
+    assert (tmp_path / "bin" / "fjotur").resolve() == new / "bin" / "fjotur"
+    assert (data / "envs" / "1.5.0-none-1").exists()  # the one before stays, to go back to
+    assert release_manifest.Seen(tmp_path / "settings" / "release-seen.json").newest("stable")[0] == "1.6.0"
+    assert "upgraded to 1.6.0" in said[-1]
+
+
+def test_the_newest_already_here_installs_nothing(machine):
+    go, publish, said, uv, *_ = machine
+    publish("1.5.0", {"fjotur-1.5.0-py3-none-any.whl": b"wheel", **LISTS})
+    assert go() == 0 and uv.asked == [] and "is the newest" in said[-1]
+
+
+def test_a_changed_file_is_not_installed(machine):
+    go, publish, said, uv, tmp_path, data = machine
+    publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+    import fjotur.upgrade
+
+    real = fjotur.upgrade.fetch
+
+    def tampered(opener, url, into):
+        real(opener, url, into)
+        if url.endswith(".whl"):
+            into.write_bytes(b"another wheel")
+
+    fjotur.upgrade.fetch = tampered
+    try:
+        assert go() == 2
+    finally:
+        fjotur.upgrade.fetch = real
+    assert uv.asked == [] and "not the file release 1.6.0 signed" in said[-1]
+    assert (tmp_path / "bin" / "fjotur").resolve() == (data / "envs" / "1.5.0-none-1" / "bin" / "fjotur").resolve()
+
+
+def test_a_fjotur_its_installer_did_not_put_here_says_to_run_the_installer(tmp_path):
+    said = []
+    assert upgrade(said.append, version="1.5.0", settings_folder=tmp_path, prefix=tmp_path / ".venv") == 2
+    assert "run the installer" in said[-1]

@@ -1,0 +1,38 @@
+// Where the page is put together: which Api it talks to, where its chats are kept and which language it starts in
+// are decided here only.
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hostApi, mockApi, type Api } from "./api";
+import { ApiProvider } from "./data";
+import { memoryChats, storageChats } from "./chats";
+import { ChatProvider } from "./chatState";
+import { pickLanguage, startI18n } from "./i18n";
+import { App } from "./App";
+import "./styles.css";
+
+async function start() {
+  const query = new URLSearchParams(location.search);
+  const useMock = query.has("mock");
+  const token = document.querySelector<HTMLMetaElement>('meta[name="fjotur-token"]')?.content || "";
+  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked" }) : hostApi({ token });
+  // Made-up chats stay in memory, apart from the real ones.
+  const chats = useMock ? memoryChats() : storageChats(localStorage);
+  const lang = pickLanguage(localStorage.getItem("fjotur.lang"), navigator.language);
+  await startI18n(lang);
+  document.documentElement.lang = lang;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <QueryClientProvider client={client}>
+        <ApiProvider api={api}>
+          <ChatProvider store={chats}>
+            <App />
+          </ChatProvider>
+        </ApiProvider>
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+}
+
+start();

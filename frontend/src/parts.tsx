@@ -1,0 +1,69 @@
+// Small pieces more than one screen uses.
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import type { UnitLoad, WarmthView } from "./view";
+
+// One cell per layer of the loaded model: filled where this device holds the layer, in the accent only while it works.
+export function Cells({ values, label, working = false }: { values: boolean[]; label: string; working?: boolean }) {
+  return (
+    <div className={working ? "cells working" : "cells"} role="img" aria-label={label}>
+      {values.map((on, i) => <span key={i} className={on ? "on" : ""} />)}
+    </div>
+  );
+}
+
+export function CopyButton({ text, className = "small-button" }: { text: string; className?: string }) {
+  const { t } = useTranslation();
+  const [done, setDone] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setDone(true);
+      setTimeout(() => setDone(false), 1500);
+    } catch {
+      setDone(false);
+    }
+  };
+  return <button type="button" className={className} onClick={copy}>{done ? t("copied") : t("copy")}</button>;
+}
+
+export function ago(t: TFunction, seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return t("secondsAgo", { n: s });
+  if (s < 3600) return t("minutesAgo", { n: Math.round(s / 60) });
+  return t("hoursAgo", { n: Math.round(s / 3600) });
+}
+
+// Fjotur's mark: one block cut in two, the halves apart, one stitch across the cut holding them together.
+export function Mark() {
+  return (
+    <svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3.5 6 L6 3.5 H16.5 L3.5 16.5 Z" fill="currentColor" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+      <path d="M20.5 7.5 V18 L18 20.5 H7.5 Z" fill="currentColor" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+      <path d="M10.2 10.2 L13.8 13.8" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+// Whether a model is loaded, in one line: the overview, the models page and a chat waiting to start all say it the same way.
+export function warmthText(t: TFunction, w: WarmthView | null): string | null {
+  if (!w) return null;
+  if (w.state === "warming") {
+    if (w.progress == null) return t("warmth.warmingUnknown");
+    return w.etaS != null ? t("warmth.warming", { pct: w.progress, eta: Math.max(1, Math.round(w.etaS)) }) : t("warmth.warmingNoEta", { pct: w.progress });
+  }
+  if (w.state === "cooling") return w.coldInS != null && w.coldInS >= 60 ? t("warmth.cooling", { n: Math.round(w.coldInS / 60) }) : t("warmth.coolingSoon");
+  return t(`warmth.${w.state}`);
+}
+
+// While a pool's first start measures its devices; minutes left only where the host can tell.
+export function measuringText(t: TFunction, m: { etaS: number | null }): string {
+  return m.etaS != null ? t("m.measuringEta", { n: Math.max(1, Math.round(m.etaS / 60)) }) : t("m.measuring");
+}
+
+// One device's line while its model loads.
+export function unitLoadText(t: TFunction, load: UnitLoad): string {
+  if (load.ready) return t("m.warm");
+  return load.pct === null ? t("unitLoadingUnknown") : t("unitLoading", { pct: load.pct });
+}

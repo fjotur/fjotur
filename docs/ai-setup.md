@@ -1,0 +1,120 @@
+# Setting up Fjotur for someone: steps for an AI assistant
+
+This page is for an AI assistant (a coding agent, a chat assistant with a terminal) that is helping a person pool their
+computers with Fjotur. It says what to run, what to ask the person, and how to tell that it worked. The person-facing
+guide, in Traditional Chinese, is [install-guide.md](install-guide.md).
+
+Fjotur is not released yet. The install commands fetch the latest GitHub release, so they work once the first release
+is out.
+
+## What you need from the person
+
+- **Two or more computers.** A Mac with Apple silicon, or Windows with an NVIDIA card. With one computer Fjotur does not
+  help; say so and stop.
+- **A terminal on each computer** that you can run commands in, or the person runs the commands you give them.
+- **All of them on the same network** (the same Wi-Fi or cable). A pool is on the home network unless asked otherwise.
+  On a Mac, macOS asks once whether Fjotur may find devices on the local network; the person allows it themselves.
+  Reaching the pool from outside the home still needs Tailscale on every machine, signed in with the same account.
+  Then the person signs in to Tailscale themselves; never type, ask for or store their password or a
+  sign-in code; and the pool is made with `fjotur pool create --network tailnet`.
+- **Which computer stays on most.** It becomes the driver, the one that takes requests.
+
+## 1. Install, on every computer
+
+Mac (Terminal):
+
+```bash
+curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
+```
+
+No administrator rights are needed. The installer waits for this machine to have an address on the network, then ends
+by saying what this machine can lend. Open a new terminal afterwards, then check that `fjotur version` prints a version.
+
+## 2. Ask before lending
+
+`fjotur pool create` and `fjotur join` print what the machine would lend (which processor or graphics card, how much
+memory) and ask `lend these? [Y/n]`.
+
+- **Show that list to the person and get their yes before answering.** It is their machine and their memory.
+- With no one to answer (stdin closed), the command takes the default, which is yes. So do not run these commands
+  unattended before the person has agreed.
+- After they agree you may pass `--yes`.
+- `fjotur lend` prints the same list and changes nothing; use it to show the person first.
+
+## 3. Create the pool, on the driver
+
+```bash
+fjotur pool create
+```
+
+The first time it downloads a model (Qwen2.5 1.5B by default, about 2 GB) and shows progress. It ends by printing the
+endpoint's address and where its key is kept.
+
+On Windows the first `pool create` asks once for an administrator's approval, to let machines on the same network
+reach this one (TCP 47311, the local network only). The person approves it themselves; tell them what it is for first.
+
+## 4. Invite and join, one machine at a time
+
+On the driver (the name is the person's choice):
+
+```bash
+fjotur invite macbook
+```
+
+It prints an invite, a line starting with `fj1.`. It is good once and for an hour, and it lets a machine into the pool,
+so treat it like a password: use it on the named machine and do not paste it anywhere else (no chat logs, issues or
+shared notes).
+
+On that machine, run this and paste the invite when it asks (`fjotur join <invite>` works too, but while it runs the
+other programs on that machine can read its command line):
+
+```bash
+fjotur join
+```
+
+## 5. Check that it worked
+
+A command that ends without an error is not proof. Check each of these:
+
+1. On the joining machine, `fjotur status` names this machine and the pool it joins, and lists its units as running.
+   `PAUSED` or `stepping aside` means it is not lending right now; say why to the person.
+2. On the driver, `fjotur pool` lists units with `(machine <name>)` for every machine that joined. A machine missing
+   here has not joined, whatever its own terminal said.
+3. Ask the pool something. `fjotur endpoint` prints the address and the file that holds the key. Read the key from that
+   file into the request; do not print it in the conversation.
+
+```bash
+curl http://127.0.0.1:<port>/v1/chat/completions \
+  -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+A reply with text means the pool works. Tell the person the address and where the key file is; the local page
+(`fjotur open`) shows which machine runs which part of the model.
+
+## When something fails
+
+| What it says | What to do |
+| --- | --- |
+| `this card's driver runs CUDA …; Fjotur needs a driver that runs 12.6 or newer` | The NVIDIA driver is too old. Ask the person to update it (the NVIDIA App or NVIDIA's site), then run the installer again. Do not install a driver yourself. |
+| `Windows Firewall does not let the other machines on this network reach port 47311` | The administrator's prompt on the Windows driver was declined or closed. Tell the person what it is for (the same network only, TCP 47311), run `fjotur pool create` again and let them approve it. |
+| `Fjotur is not allowed on the local network` (on a Mac) | macOS was told no when it asked whether Fjotur may find devices on the local network. Ask the person to turn Fjotur on in System Settings > Privacy & Security > Local Network; joining carries on by itself once it is on. |
+| Joining cannot reach the first machine | Check both are on the same network; a router's guest network often keeps machines apart. |
+| `Tailscale is not logged in` | Ask the person to open Tailscale and sign in, with the same account as the other machines. |
+| `Tailscale would not forward port …` | Ask the person to check in Tailscale's admin page that Serve is not turned off. Report the whole message. |
+| The download takes long | The model downloads once; `fjotur status` shows its progress. |
+| `fjotur` is not found | Open a new terminal; the installer's changes reach new terminals only. |
+| A unit `ended N times in the last 10 min` | Run `fjotur logs <unit>` and report the last lines to the person. |
+
+## What not to do without asking
+
+- Change Tailscale settings, its access rules or the person's network.
+- A new pool is on the home network (the same Wi-Fi or cable); for machines on a tailnet instead, `--network tailnet`.
+- Run `fjotur leave`, `fjotur pool remove` or `fjotur uninstall`.
+- Turn off the stepping aside that keeps the person's machine theirs (a full screen, a laptop on battery).

@@ -1,0 +1,18 @@
+{
+ "the file holds": "8273d159d573e496",
+ "57 tokens to read": "823b24b9a6380c9d",
+ "after reading them, the scores": "4af3104fa8a6e40c",
+ "the stream before layer 2": "a7d8ce327f5745d9",
+ "the stream before layer 11": "3de1ce8848fd22fe",
+ "the stream before layer 20": "4adda3d76b17f915",
+ "the stream before layer 29": "865cbb08e7795012",
+ "the 48 tokens written": "9d9773de4ef4f85f",
+ "the written tokens' scores": "07d997dcec2637dc",
+ "what the layers remember": "7cfda01340f50e1e",
+ "the 48 tokens drawn at 0.7, seed 5": "dda0c6535ad1d99e",
+ "the drawn tokens' scores": "405388149e3689a9",
+ "2300 tokens of a long text": "eb8ae3a5cde99686",
+ "read at once, the scores at its last 16 positions": "fb8ae132f6552b6a",
+ "read 512 at a time, the same": "fb8ae132f6552b6a",
+ "what the layers remember of it": "7b1aa9041dc12e05"
+}

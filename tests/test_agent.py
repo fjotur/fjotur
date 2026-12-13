@@ -1,0 +1,422 @@
+"""The device agent, on an engine that needs no model."""
+
+import pytest
+from fake_engine import FakeEngine
+
+from fjotur.agent import AgentError, DeviceAgent
+from fjotur.contract import ChunkRef, Part, Slot
+from fjotur.engine import EngineError
+
+WHOLE = ChunkRef("m")
+FRONT = ChunkRef("m", Part(0, 2, True, False))
+BACK = ChunkRef("m", Part(2, None, False, True))
+OTHER = ChunkRef("other")
+
+
+class Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        self.now += 1.0
+        return self.now
+
+
+def agent_with(*slots, memory=100, sizes=None):
+    engine = FakeEngine(sizes)
+    agent = DeviceAgent("x", engine, memory, clock=Clock())
+    agent.assign(slots)
+    return agent, engine
+
+
+def one_slot(*refs, seats=2):
+    return Slot("0", seats, None, frozenset(refs))
+
+
+PROMPT = [5, 6, 7]
+
+
+def test_a_cut_model_answers_like_the_whole_one():
+    agent, _ = agent_with(one_slot(WHOLE, FRONT, BACK))
+    whole = agent.run("a", WHOLE, "job", tokens=PROMPT)
+    hidden = agent.run("b", FRONT, "job", tokens=PROMPT).hidden
+    cut = agent.run("c", BACK, "job", hidden=hidden)
+    assert cut.tokens == whole.tokens
+
+
+def test_jobs_do_not_see_each_other():
+    agent, _ = agent_with(one_slot(WHOLE))
+    alone = agent.run("a", WHOLE, "one", tokens=PROMPT).tokens
+    agent.run("b", WHOLE, "two", tokens=[9, 9, 9])
+    agent.run("c", WHOLE, "three", tokens=PROMPT[:2])
+    assert agent.run("d", WHOLE, "three", tokens=PROMPT[2:]).tokens == alone
+
+
+def test_rewinding_takes_back_exactly_what_was_read():
+    agent, _ = agent_with(one_slot(WHOLE))
+    expected = agent.run("a", WHOLE, "ref", tokens=PROMPT + [1]).tokens
+    agent.run("b", WHOLE, "job", tokens=PROMPT + [8, 8])
+    assert agent.run("c", WHOLE, "job", tokens=[1], rewind=2).tokens == expected
+    agent.run("d", WHOLE, "job2", tokens=PROMPT + [8, 8])
+    agent.rewind(WHOLE, "job2", 2)
+    assert agent.run("e", WHOLE, "job2", tokens=[1]).tokens == expected
+
+
+def test_checking_guesses_returns_a_choice_at_each_position():
+    agent, _ = agent_with(one_slot(WHOLE))
+    one_by_one, feed = [], PROMPT
+    for i in range(3):
+        token = agent.run(f"s{i}", WHOLE, "slow", tokens=feed).tokens[0]
+        one_by_one.append(token)
+        feed = [token]
+    checked = agent.run("v", WHOLE, "fast", tokens=PROMPT + one_by_one[:2], last=3).tokens
+    assert list(checked) == one_by_one
+
+
+def test_a_job_carries_on_elsewhere_from_exported_state():
+    here, _ = agent_with(one_slot(WHOLE))
+    there, _ = agent_with(one_slot(WHOLE))
+    first = here.run("a", WHOLE, "job", tokens=PROMPT).tokens[0]
+    there.import_state(WHOLE, "job", here.export_state(WHOLE, "job"))
+    assert there.run("b", WHOLE, "job", tokens=[first]).tokens == here.run("c", WHOLE, "job", tokens=[first]).tokens
+
+
+def test_generating_matches_single_passes_and_can_be_cancelled():
+    agent, engine = agent_with(one_slot(WHOLE))
+    stream = agent.generate("g", WHOLE, "job", PROMPT, max_tokens=50)
+    first = [next(stream), next(stream)]
+    agent.cancel("g")
+    assert list(stream) == []
+    steps_when_cancelled = engine.steps
+    assert steps_when_cancelled == 2  # nothing more was computed after the cancel
+    agent.cancel("g")  # again, and for a work chunk that has ended: not an error
+    agent.cancel("never-existed")
+    feed, by_hand = PROMPT, []
+    for i in range(2):
+        feed = [agent.run(f"s{i}", WHOLE, "other", tokens=feed).tokens[0]]
+        by_hand.append(feed[0])
+    assert first == by_hand
+    assert [(s.chunk_id, s.outcome, s.tokens) for s in agent.settled][0] == ("g", "cancelled", 2)
+
+
+def test_a_slot_gives_out_only_its_seats():
+    agent, _ = agent_with(one_slot(WHOLE, seats=1))
+    stream = agent.generate("g", WHOLE, "job", PROMPT, max_tokens=5)
+    with pytest.raises(AgentError, match="no free seat"):
+        agent.run("r", WHOLE, "other", tokens=PROMPT)
+    stream.close()
+    assert agent.run("r", WHOLE, "other", tokens=PROMPT).tokens
+
+
+def test_seats_are_per_slot():
+    agent, _ = agent_with(Slot("left", 1, None, frozenset({WHOLE})), Slot("right", 1, None, frozenset({OTHER})))
+    stream = agent.generate("g", WHOLE, "job", PROMPT, max_tokens=5)
+    assert agent.run("r", OTHER, "job", tokens=PROMPT).tokens
+    stream.close()
+
+
+def test_the_table_must_fit():
+    agent, _ = agent_with(memory=15)
+    with pytest.raises(AgentError, match="not enough memory on the device"):
+        agent.assign([one_slot(WHOLE, OTHER)])
+    with pytest.raises(AgentError, match="not enough memory in slot"):
+        agent.assign([Slot("0", 1, 5, frozenset({WHOLE}))])
+    with pytest.raises(AgentError, match="cannot be in another slot"):
+        agent.assign([Slot("a", 2, None, frozenset({WHOLE}), batch=True), Slot("b", 1, None, frozenset({WHOLE}))])
+
+
+def test_a_chunk_in_use_drains_and_the_next_one_waits_for_its_memory():
+    agent, engine = agent_with(one_slot(WHOLE), memory=15)
+    stream = agent.generate("g", WHOLE, "job", PROMPT, max_tokens=3)
+    agent.assign([one_slot(OTHER)])
+    live = agent.live()
+    assert live["draining"] == [WHOLE] and live["waiting_for_memory"] == [OTHER]
+    with pytest.raises(AgentError, match="being unloaded"):
+        agent.run("r", WHOLE, "new", tokens=PROMPT)
+    with pytest.raises(AgentError, match="waiting for memory"):
+        agent.run("r", OTHER, "new", tokens=PROMPT)
+    assert len(list(stream)) == 3  # the work already running finishes
+    assert engine.loaded == {OTHER}
+    assert agent.run("r", OTHER, "new", tokens=PROMPT).tokens
+
+
+def test_a_chunk_listed_again_before_it_left_is_not_loaded_again():
+    agent, engine = agent_with(one_slot(WHOLE))
+    stream = agent.generate("g", WHOLE, "job", PROMPT, max_tokens=3)
+    agent.assign([one_slot()])
+    agent.assign([one_slot(WHOLE)])
+    stream.close()
+    assert engine.loads == [WHOLE]
+
+
+def test_the_same_table_again_changes_nothing():
+    agent, engine = agent_with(one_slot(WHOLE))
+    agent.assign([one_slot(WHOLE)])
+    assert engine.loads == [WHOLE]
+
+
+def test_free_memory_is_what_the_engine_says_is_left():
+    agent, _ = agent_with(one_slot(WHOLE), memory=100, sizes={WHOLE: 37})
+    assert agent.live()["free_memory_bytes"] == 63
+
+
+def test_forgetting_a_job_frees_what_it_took():
+    agent, _ = agent_with(one_slot(WHOLE, FRONT))
+    agent.run("a", WHOLE, "job", tokens=PROMPT)
+    agent.run("b", FRONT, "job", tokens=PROMPT)
+    assert agent.live()["job_memory_bytes"] == {WHOLE: {"job": 24}, FRONT: {"job": 24}}
+    agent.drop("job")
+    assert agent.live()["job_memory_bytes"] == {WHOLE: {}, FRONT: {}}
+    fresh = agent.run("c", WHOLE, "job", tokens=PROMPT).tokens
+    assert fresh == agent.run("d", WHOLE, "another", tokens=PROMPT).tokens
+
+
+def test_settlement_and_live_state_use_the_clock_they_were_given():
+    agent, _ = agent_with(one_slot(WHOLE))
+    agent.run("a", WHOLE, "job", tokens=PROMPT)
+    record = agent.settled[0]
+    assert (record.started, record.finished, record.outcome, record.kind) == (101.0, 102.0, "done", "run")
+    assert agent.live()["measured_at"] == 103.0
+
+
+def test_an_update_is_not_applied_by_a_copy_that_may_not_write():
+    agent, _ = agent_with(one_slot(WHOLE))
+    with pytest.raises(AgentError, match="not the writable one"):
+        agent.apply_update(WHOLE, [], 0.1)
+
+
+def test_a_chunk_that_cannot_be_loaded_is_reported_and_does_not_break_other_work():
+    class Refuses(FakeEngine):
+        def load(self, ref):
+            if ref == OTHER:
+                raise EngineError("no such weights")
+            return super().load(ref)
+
+    engine = Refuses()
+    agent = DeviceAgent("x", engine, 15, clock=Clock())
+    agent.assign([one_slot(WHOLE)])
+    stream = agent.generate("g", WHOLE, "job", PROMPT, max_tokens=2)
+    agent.assign([one_slot(OTHER)])  # OTHER waits for WHOLE's memory, so nothing fails yet
+    assert len(list(stream)) == 2  # the load fails when this ends, and must not come out here
+    assert agent.live()["failed_to_load"] == {OTHER: "no such weights"}
+    with pytest.raises(AgentError, match="could not be loaded: no such weights"):
+        agent.run("r", OTHER, "job", tokens=PROMPT)
+    with pytest.raises(AgentError, match="could not load other: no such weights"):
+        agent.assign([one_slot(OTHER)])  # asked for directly, it is raised
+
+
+def test_a_borrowed_device_reports_its_owner_or_says_it_did_not_check():
+    assert agent_with(one_slot(WHOLE))[0].live()["owner"] == {"checked": False}
+    borrowed = DeviceAgent("x", FakeEngine(), 100, clock=Clock(), owner_share=lambda: 0.25)
+    assert borrowed.live()["owner"] == {"checked": True, "available": 0.25}
+
+
+def test_a_job_with_work_running_can_be_told_to_stop_and_be_forgotten():
+    agent, engine = agent_with(one_slot(WHOLE))
+    stream = agent.generate("g", WHOLE, "job", PROMPT, 10)
+    next(stream)
+    with pytest.raises(AgentError, match="still has work running"):
+        agent.drop("job")  # plainly forgetting it is still refused
+    agent.drop("job", stop=True)
+    assert agent.live()["running"] and (WHOLE, "job") in engine.history  # nothing is torn out from under the work
+    with pytest.raises(AgentError, match="is being forgotten"):
+        agent.run("r", WHOLE, "job", tokens=[1])
+    assert list(stream) == []  # it stops at the next token
+    assert not agent.live()["running"] and (WHOLE, "job") not in engine.history and WHOLE in engine.loaded
+    assert agent.settled[-1].outcome == "cancelled"
+    agent.drop("job", stop=True)  # telling it again is not an error
+    assert agent.run("again", WHOLE, "job", tokens=PROMPT).read == len(PROMPT)  # the name starts afresh
+
+
+
+def test_writing_shares_passes_only_in_a_slot_that_batches():
+    engine = FakeEngine()
+    agent = DeviceAgent("d", engine, 100)
+    other = ChunkRef("other")
+    agent.assign([Slot("together", 2, None, frozenset({WHOLE}), batch=True), Slot("apart", 2, None, frozenset({other}))])
+    list(agent.generate("a", WHOLE, "j1", [1], 2))
+    list(agent.generate("b", other, "j2", [1], 2))
+    assert engine.shared == {"j1": True, "j2": False}
+
+
+def test_a_stream_that_is_cancelled_or_closed_tells_the_engine_its_writing_is_over():
+    released = []
+
+    class Tracked(FakeEngine):
+        def generate(self, ref, job, *args, **kwargs):
+            try:
+                yield from super().generate(ref, job, *args, **kwargs)
+            finally:
+                released.append(job)
+
+    agent = DeviceAgent("d", Tracked(), 100)
+    agent.assign([Slot("0", 4, None, frozenset({WHOLE}))])
+    closed = agent.generate("a", WHOLE, "closed", [1], 9)
+    next(closed)
+    closed.close()
+    cancelled = agent.generate("b", WHOLE, "cancelled", [1], 9)
+    next(cancelled)
+    agent.cancel("b")
+    assert list(cancelled) == []
+    assert released == ["closed", "cancelled"]
+
+
+def test_a_pass_on_a_chunk_that_is_not_here_is_refused_by_the_agent_with_the_reason():
+    class Strict(FakeEngine):
+        def tokens_read(self, ref, job):
+            if ref not in self.loaded:
+                raise EngineError("the engine does not hold this chunk")
+            return super().tokens_read(ref, job)
+
+    agent = DeviceAgent("d", Strict(), 100)
+    agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    with pytest.raises(AgentError, match="not loaded here"):
+        agent.run("p", ChunkRef("elsewhere"), "job", tokens=[1])
+
+
+def test_counting_what_a_pass_read_does_not_cost_a_question_to_the_engine_every_pass():
+    asked = []
+
+    class Counting(FakeEngine):
+        def tokens_read(self, ref, job):
+            asked.append(job)
+            return super().tokens_read(ref, job)
+
+    agent = DeviceAgent("d", Counting(), 100)
+    agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    for i in range(5):
+        agent.run(f"p{i}", WHOLE, "job", tokens=[1, 2] if i == 0 else [3])
+    assert len(asked) == 1 and [s.read for s in agent.settled] == [2, 1, 1, 1, 1]
+    agent.rewind(WHOLE, "job", 2)  # the position moved by other means: ask again, and count from there
+    agent.run("q", WHOLE, "job", tokens=[4, 5, 6])
+    agent.run("r", WHOLE, "job", tokens=[7], rewind=1)
+    assert len(asked) == 2 and [s.read for s in agent.settled][-2:] == [3, 1]
+    agent.drop("job")
+    agent.run("s", WHOLE, "job", tokens=[9])
+    assert agent.settled[-1].read == 1
+
+
+def test_the_engine_is_told_that_each_slot_computes_by_itself():
+    engine = FakeEngine()
+    agent = DeviceAgent("d", engine, 100)
+    other = ChunkRef("other")
+    agent.assign([Slot("one", 1, None, frozenset({WHOLE})), Slot("two", 1, None, frozenset({other}))])
+    assert engine.lanes == {"one": {WHOLE}, "two": {other}}
+    agent.assign([Slot("two", 2, None, frozenset({WHOLE, other}))])
+    assert engine.lanes == {"two": {WHOLE, other}}
+
+
+def test_a_chunk_in_two_slots_is_in_memory_once_and_seats_its_jobs_one_slot_each():
+    agent, engine = agent_with(memory=10)  # room for the chunk once, not twice
+    agent.assign([Slot("a", 1, None, frozenset({WHOLE})), Slot("b", 1, None, frozenset({WHOLE}))])
+    assert engine.loads == [WHOLE] and engine.lanes == {"a": {WHOLE}, "b": {WHOLE}}
+    first = agent.generate("w1", WHOLE, "j1", [1], 5)
+    second = agent.generate("w2", WHOLE, "j2", [1], 5)
+    next(first), next(second)
+    assert engine.started_in == {"j1": "a", "j2": "b"}
+    with pytest.raises(AgentError, match="no free seat"):
+        agent.generate("w3", WHOLE, "j3", [1], 5)
+    first.close()
+    # The seat that came free is slot a's; a job that started in b goes on in b.
+    second.close()
+    again = agent.generate("w4", WHOLE, "j2", [9], 2)
+    next(again)
+    assert engine.started_in["j2"] == "b"
+    again.close()
+
+
+def test_a_job_goes_back_to_its_slot_when_it_can_and_to_another_when_it_cannot():
+    agent, engine = agent_with()
+    agent.assign([Slot("a", 1, None, frozenset({WHOLE})), Slot("b", 2, None, frozenset({WHOLE}))])
+    agent.run("p1", WHOLE, "j1", tokens=[1])  # j1 is in a
+    agent.run("p2", WHOLE, "j1", tokens=[2])
+    assert engine.started_in["j1"] == "a"
+    held = agent.generate("w", WHOLE, "j2", [1], 5)  # a is free between j1's passes, so j2 takes it
+    next(held)
+    agent.run("p3", WHOLE, "j1", tokens=[3])  # a is taken and j1 has nothing running: it moves to b
+    assert engine.started_in == {"j1": "b", "j2": "a"}
+    # A job with work still running stays where that work is, whatever else is free.
+    with pytest.raises(AgentError, match="slot a has no free seat"):
+        agent.run("p4", WHOLE, "j2", tokens=[4])
+    held.close()
+
+
+def test_seats_are_still_counted_right_when_slots_are_renamed_or_their_names_reused():
+    agent, _ = agent_with(memory=100)
+    agent.assign([Slot("0", 4, None, frozenset({WHOLE}))])
+    streams = [agent.generate(f"w{i}", WHOLE, f"j{i}", [1], 5) for i in range(3)]
+    for stream in streams:
+        next(stream)
+    # Three jobs are running on the chunk: two slots of one seat cannot hold them, whatever they are called.
+    with pytest.raises(AgentError, match="already runs more than that"):
+        agent.assign([Slot("a", 1, None, frozenset({WHOLE})), Slot("b", 1, None, frozenset({WHOLE}))])
+    # The name "0" goes to another chunk. The running work stays with its own chunk, in the slot that has it now.
+    agent.assign([Slot("0", 2, None, frozenset({OTHER})), Slot("1", 3, None, frozenset({WHOLE}))])
+    with pytest.raises(AgentError, match="slot 1 has no free seat"):
+        agent.generate("w3", WHOLE, "j3", [1], 5)
+    list(agent.generate("o1", OTHER, "k1", [1], 2))  # and the slot now called "0" has both its seats
+    held = [agent.generate(f"o{i}", OTHER, f"k{i}", [1], 5) for i in (2, 3)]
+    for stream in [*streams, *held]:
+        stream.close()
+
+
+def test_writing_can_begin_by_setting_a_job_right_in_the_same_request():
+    agent, _ = agent_with(one_slot(WHOLE))
+    reference, _ = agent_with(one_slot(WHOLE))
+    stream = agent.generate("a", WHOLE, "job", [5, 6, 7], 10)
+    first = [next(stream), next(stream), next(stream)]
+    # Still writing. "You went wrong after the first token you wrote; the text goes on with 40."
+    import threading
+
+    again = []
+    setting_right = threading.Thread(target=lambda: again.extend(agent.generate("b", WHOLE, "job", [first[0], 40], 3, at=3)))
+    setting_right.start()
+    assert list(stream) == []  # whoever was taking the old writing's tokens finds it has been stopped
+    setting_right.join(5)
+    assert again == list(reference.generate("r", WHOLE, "ref", [5, 6, 7, first[0], 40], 3))
+    assert agent.idle("job", WHOLE, 1)
+    with pytest.raises(AgentError, match="not the 99"):
+        agent.generate("c", WHOLE, "job", [1], 1, at=99)
+
+
+def test_while_a_chunk_loads_whoever_waits_is_told_how_far_it_has_come_and_an_engine_that_does_not_say_is_loaded_the_same():
+    import threading
+
+    halfway, go_on = threading.Event(), threading.Event()
+
+    class Telling(FakeEngine):
+        def load(self, ref, progress=None):
+            progress(5, 10)
+            halfway.set()
+            go_on.wait(5)
+            progress(10, 10)
+            return super().load(ref)
+
+    agent = DeviceAgent("x", Telling(), 100, clock=Clock())
+    assert agent.loading() is None
+    loading = threading.Thread(target=agent.assign, args=([one_slot(WHOLE)],))
+    loading.start()
+    assert halfway.wait(5)
+    assert agent.loading() == {"done": 5, "total": 10}  # answered while the load holds the device
+    go_on.set()
+    loading.join(5)
+    assert agent.loading() is None and agent.table
+    quiet = DeviceAgent("y", FakeEngine(), 100, clock=Clock())  # its load takes no progress
+    quiet.assign([one_slot(WHOLE)])
+    assert quiet.loading() is None and quiet.table
+
+
+def test_the_device_says_how_much_it_holds_of_its_own_where_its_engine_can_tell():
+    agent, engine = agent_with(one_slot(WHOLE), memory=100, sizes={WHOLE: 37})
+    assert agent.live()["device_room_bytes"] is None
+    engine.room = 80
+    assert agent.live()["device_room_bytes"] == 80 and agent.live()["free_memory_bytes"] == 63
+
+
+def test_how_long_a_job_may_grow_reaches_the_engine_with_the_rows_that_say_it():
+    from dataclasses import replace
+
+    agent, engine = agent_with(replace(one_slot(WHOLE), room=8192))
+    assert engine.rooms == {"0": 8192}
+    agent.assign([one_slot(WHOLE)])  # a row that says nothing: the engine's own default
+    assert engine.rooms == {}

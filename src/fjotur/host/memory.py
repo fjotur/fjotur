@@ -1,0 +1,259 @@
+"""How much of this machine's memory is lent now, and who gives way when the owner needs it back.
+
+What is lent follows what is free: command jobs here start only into the room left once the owner's share
+(``keep_free``) and the model units' shares are set aside, and the models' shares stay set aside while they are
+stopped (stepped aside, or held for the owner), so jobs never fill a model's place and the model can always come back.
+Of a running model's share, what it holds already is missing from what the system says is available; the rest is still
+counted there (its mapped weights, on macOS and Linux, and what it has yet to take), and is set aside.
+
+When memory runs short, in this order: new command jobs stop being taken at once; if it lasts, either the newest command
+job here is stopped (it goes back in the line, maybe to another machine) or the model units step aside (the front places
+the model on the other machines), as ``short_of_memory`` says, and the other after that if it still lasts. Each stop is
+waited for until the job's processes are gone, and memory is looked at again before the next. When the system itself
+says memory is critical, everything lent goes at once. A model that stepped aside stays out at least ``OUT_S`` and comes
+back once there has been room for it for ``BACK_S``.
+
+The host tells the job processes over their standard input, one JSON line every look: the room, whether to take new
+jobs, and a stop to make, by its id until they answer ``MEMORY STOPPED <id> <attempt|none>``. Only the host decides.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+
+from .plan import keep_free_default
+
+GIB = 2**30
+LOW_FOR_S = 6.0  # short this long before anything running is stopped: a moment's peak only stops new jobs
+SETTLE_S = 30.0  # the longest a stop is waited for; then memory is looked at again
+AFTER_STOP_S = 20.0  # short again this long after a stop has settled before the next one (WSL gives memory back slowly)
+TAKE_AGAIN_S = 30.0  # room this long before new jobs are taken again
+OUT_S = 600.0  # a model that stepped aside stays out this long: each hand-over pauses the model about a minute
+BACK_S = 120.0  # and comes back once there has been room for it this long
+BUSY_S = 60.0  # a model unit that worked this recently is answering
+
+
+def margin_bytes(total: int) -> int:
+    """Room left free beyond the owner's share before a job is taken or a model comes back: a twentieth, at least 2 GiB."""
+    return max(2 * GIB, total // 20)
+
+
+class Lending:
+    def __init__(self, reader, models: dict[str, int], jobs: tuple[str, ...], tell: Callable[[str, str], bool],
+                 process_of: Callable[[str], int | None] = lambda name: None, *, keep_free_gib: float | None = None, lend_at_most_gib: float | None = None,
+                 short_of_memory: str = "by_busy", clock: Callable[[], float] = time.monotonic,
+                 say: Callable[[str], None] = print):
+        """``reader``: this system's ``memory_now`` reader. ``models``: the model units lent here (workers' names) and the
+        bytes each is lent. ``jobs``: the workers that run command jobs here. ``tell(worker, line)``: a line to a
+        worker's standard input. ``process_of(worker)``: the process of a model unit running now, or None."""
+        self.reader, self.models, self.jobs, self.tell, self.process_of = reader, dict(models), tuple(jobs), tell, process_of
+        self.keep_free_gib, self.lend_at_most_gib, self.short_of_memory = keep_free_gib, lend_at_most_gib, short_of_memory
+        self.clock, self.say = clock, say
+        self.out: dict[str, float] = {}  # model units stepped aside for memory, since when
+        self.take_new, self.why = True, ""
+        self.short: dict | None = None  # why memory is short now, as a code with its numbers
+        self.reading = None
+        self.room_gib: float | None = None  # what command jobs here may take now, beyond what they hold
+        self._seq, self._stop_id = 0, 0
+        self._stop: dict | None = None  # the stop asked of the job workers until each has answered
+        self._answers: dict[str, str] = {}
+        self._settling_until: float | None = None
+        self._low_since: float | None = None
+        self._room_since: float | None = 0.0 - TAKE_AGAIN_S  # taken from the start where there is room
+        self._back_since: float | None = None
+        self._worked: dict[str, float] = {}  # model unit -> when it last worked (now, while it works)
+        self._working: dict[str, bool] = {}
+        self._no_jobs_since: float | None = None  # the job workers said none of theirs runs here
+        self._far = False
+        self.last: tuple[str, float] | None = None  # what was last done, and when
+
+    # -- settings, changed from the page ---------------------------------------------------------------------------
+
+    def change(self, **values) -> None:
+        for key, value in values.items():
+            setattr(self, key, value)
+
+    def keep_bytes(self, total: int) -> int:
+        return int((self.keep_free_gib if self.keep_free_gib is not None else keep_free_default(total)) * GIB)
+
+    # -- what the workers say -------------------------------------------------------------------------------------
+
+    def heard(self, worker: str, line: str) -> None:
+        words = line.split()
+        if worker in self.models and words[:1] == ["WORKING"] and len(words) >= 2:
+            working = words[1] != "0"
+            if working or self._working.get(worker):
+                self._worked[worker] = self.clock()
+            self._working[worker] = working
+        elif worker in self.jobs and words[:2] == ["MEMORY", "STOPPED"] and len(words) >= 4:
+            if self._stop is not None and words[2] == str(self._stop["id"]):
+                self._answers[worker] = words[3]
+
+    def busy(self, name: str) -> bool:
+        if self._working.get(name):
+            return True
+        worked = self._worked.get(name)
+        return worked is not None and self.clock() - worked < BUSY_S
+
+    # -- each look ------------------------------------------------------------------------------------------------
+
+    def look(self) -> None:
+        now = self.clock()
+        r = self.reading = self.reader.now()
+        keep, margin = self.keep_bytes(r.total_bytes), margin_bytes(r.total_bytes)
+        reserved = sum(self._unclaimed(name, lent) for name, lent in self.models.items())
+        headroom = r.available_bytes - reserved - keep  # what is left once the owner and the models have theirs
+        commit = r.commit_left_bytes
+        low = (headroom < 0 or r.pressure in ("warn", "critical") or (commit is not None and commit < 2 * GIB))
+        self._low_since = (self._low_since or now) if low else None
+        # Severe: the system says memory is critical (at once), or far short for two looks running.
+        far = headroom < -keep // 2 or (commit is not None and commit < GIB // 2)
+        severe = r.pressure == "critical" or (far and self._far)
+        self._far = far
+
+        if low:
+            self._room_since = None
+            self.take_new = False
+            self.why, self.short = self._why(r, headroom)
+        elif headroom >= margin:
+            self._room_since = self._room_since if self._room_since is not None else now
+            if now - self._room_since >= TAKE_AGAIN_S:
+                self.take_new, self.why, self.short = True, "", None
+        if not low:
+            self._no_jobs_since = None
+            self.short = None  # says what is short now; taking jobs again still waits for room to last
+
+        self._settle(now)
+        if low and self._settling_until is None and self._stop is None:
+            if severe:
+                self._give_all(now)
+            elif now - self._low_since >= LOW_FOR_S:
+                self._give_one(now)
+        self._maybe_back(now, low, headroom, margin)
+        self._tell_jobs(r, headroom, margin, reserved)
+
+    def _unclaimed(self, name: str, lent: int) -> int:
+        """What of a model unit's share the system still counts as available: all of it while it is stopped."""
+        pid = None if name in self.out else self.process_of(name)
+        holds = self.reader.holds(pid) if pid is not None else None
+        return lent if holds is None else max(0, lent - holds)
+
+    def _running(self) -> list[str]:
+        return [m for m in self.models if m not in self.out and self.process_of(m) is not None]
+
+    def _why(self, r, headroom: int) -> tuple[str, dict]:
+        """Why memory is short: for the log, and as a code with its numbers for the page to say in its own words."""
+        if r.pressure in ("warn", "critical"):
+            return f"the system says memory is {r.pressure}", {"code": "pressure", "level": r.pressure}
+        if r.commit_left_bytes is not None and r.commit_left_bytes < 2 * GIB:
+            left = round(r.commit_left_bytes / GIB, 1)
+            return f"{left:.1f} GiB more can be promised to programs", {"code": "commit", "left_gib": left}
+        short = round(-headroom / GIB, 1)
+        return f"{short:.1f} GiB short of what the owner keeps", {"code": "below_keep", "short_gib": short}
+
+    def _settle(self, now: float) -> None:
+        if self._stop is not None:
+            if set(self._answers) >= set(self.jobs) or now >= self._stop["until"]:
+                stopped = [a for a in self._answers.values() if a != "none"]
+                self._stop, self._answers = None, {}
+                if not stopped:  # none runs here (a worker that did not answer has no job service to stop one for):
+                    self._no_jobs_since = now  # nothing was given back, so the next in the order goes at once
+                    self._settling_until = None
+                    return
+                self._did(f"stopped command job {', '.join(stopped)}: {self.why}", now, "stopped_jobs", jobs=sorted(stopped))
+                self._settling_until = now + AFTER_STOP_S
+        if self._settling_until is not None and now >= self._settling_until:
+            self._settling_until = None
+            if self._low_since is not None:
+                self._low_since = now  # looked at afresh: it has to stay short LOW_FOR_S again
+
+    def _order(self) -> list[str]:
+        moving = self.short_of_memory == "move_model" or (
+            self.short_of_memory == "by_busy" and not any(self.busy(m) for m in self._running()))
+        return ["models", "jobs"] if moving else ["jobs", "models"]
+
+    def _give_one(self, now: float) -> None:
+        for what in self._order():
+            if what == "jobs" and self.jobs and self._no_jobs_since is None:
+                self._ask_stop(now, every=False)
+                return
+            if what == "models":
+                staying = self._running()
+                if staying:
+                    self._step_aside(staying, now)
+                    return
+        if self.last is None or self.last[0] != "nothing left to give":
+            self._did("nothing left to give", now, "nothing_left")
+
+    def _give_all(self, now: float) -> None:
+        staying = self._running()
+        if staying:
+            self._step_aside(staying, now)
+        if self.jobs and self._no_jobs_since is None:
+            self._ask_stop(now, every=True)
+        elif not staying:
+            self._settling_until = now + AFTER_STOP_S
+
+    def _ask_stop(self, now: float, every: bool) -> None:
+        self._stop_id += 1
+        self._stop, self._answers = {"id": self._stop_id, "all": every, "until": now + SETTLE_S}, {}
+
+    def _step_aside(self, names: list[str], now: float) -> None:
+        for name in names:
+            self.out[name] = now
+        self._back_since = None
+        self._settling_until = now + SETTLE_S
+        self._did(f"{', '.join(names)} stepped aside: {self.why}", now, "stepped_aside", units=list(names))
+
+    def _maybe_back(self, now: float, low: bool, headroom: int, margin: int) -> None:
+        if not self.out:
+            return
+        # The models' shares are set aside while they are out too, so room here is room for them to come back into.
+        if low or headroom < margin or now - max(self.out.values()) < OUT_S:
+            self._back_since = None
+            return
+        self._back_since = self._back_since if self._back_since is not None else now
+        if now - self._back_since >= BACK_S:
+            names = sorted(self.out)
+            self.out.clear()
+            self._back_since = None
+            self._did(f"{', '.join(names)} came back", now, "came_back", units=names)
+
+    def _did(self, what: str, now: float, code: str, **detail) -> None:
+        self.last = (what, now, {"code": code, **detail})
+        self.say(f"MEMORY: {what}")
+
+    def _tell_jobs(self, r, headroom: int, margin: int, reserved: int) -> None:
+        self._seq += 1
+        cap = None if self.lend_at_most_gib is None else self.lend_at_most_gib * GIB - sum(self.models.values())
+        self.room_gib = round(max(0, headroom - margin) / GIB, 1)
+        word = {"seq": self._seq, "room_gib": round(max(0, headroom - margin) / GIB, 3),
+                "cap_gib": None if cap is None else round(max(0, cap) / GIB, 3), "take_new": self.take_new,
+                "why": self.why or None}
+        if self._stop is not None:
+            word["stop"] = {"id": self._stop["id"], "all": self._stop["all"]}
+        line = json.dumps(word)
+        for worker in self.jobs:
+            self.tell(worker, line)
+
+    # -- what the host holds, and what it says ------------------------------------------------------------------
+
+    def held(self) -> frozenset[str]:
+        """The model units stepped aside for memory, by their workers' names."""
+        return frozenset(self.out)
+
+    def status(self) -> dict:
+        r = self.reading
+        now = self.clock()
+        total = r.total_bytes if r else None
+        return {"keep_free_gib": self.keep_free_gib, "keep_free_default_gib": round(keep_free_default(total), 2) if total else None,
+                "lend_at_most_gib": self.lend_at_most_gib, "short_of_memory": self.short_of_memory,
+                "total_gib": round(total / GIB, 2) if total else None,
+                "available_gib": round(r.available_bytes / GIB, 2) if r else None, "pressure": r.pressure if r else None,
+                "models_gib": round(sum(self.models.values()) / GIB, 2), "room_gib": self.room_gib,
+                "taking_jobs": self.take_new, "short": self.short,
+                "stepped_aside": {name: {"for_s": round(now - since), "back_after_s": max(0, round(since + OUT_S - now))}
+                                  for name, since in self.out.items()},
+                "last": {**self.last[2], "ago_s": round(now - self.last[1])} if self.last else None}

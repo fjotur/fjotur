@@ -1,0 +1,1642 @@
+"""Bringing a pool of devices up: they come to a meeting point, are
+surveyed, the model is placed over them, and the queue answers."""
+
+import pytest
+from fake_engine import FakeEngine
+
+from fjotur.agent import DeviceAgent
+from fjotur.contract import ChunkRef, Slot
+from fjotur.coordinate import generate
+from fjotur.dispatch import HelpTheWaiting
+from fjotur.front import bring_up
+from fjotur.place import NoPlacement
+from fjotur.transport import AgentServer, MeetingPoint
+
+if not hasattr(__import__("ssl").SSLContext, "set_psk_server_callback"):
+    pytest.skip("this Python cannot do pre-shared-key TLS", allow_module_level=True)
+
+SECRET, WHOLE, PROMPT = b"a secret only these tests know", ChunkRef("m"), [5, 6, 7]
+# How long a device that is coming may take to be here: on a machine busy with other work (other tests, other
+# sessions) a device joins and answers in seconds, not the tenths these tests take when the machine is quiet.
+# Waited for only until it is here.
+ARRIVAL = 10
+
+
+def alone(n=8):
+    reference = DeviceAgent("ref", FakeEngine(), 1000)
+    reference.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    return list(generate([(reference, WHOLE)], "r", PROMPT, n))
+
+
+def pool(memory):
+    """Devices that have connected out to a meeting point, by name, each with that much memory."""
+    point = MeetingPoint(SECRET)
+    devices = {name: DeviceAgent(name, FakeEngine(), room) for name, room in memory.items()}
+    servers = [AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address) for agent in devices.values()]
+    return point, devices, servers, {name: point.agent(name, wait=5) for name in memory}
+
+
+def test_devices_that_came_are_surveyed_the_model_is_placed_and_requests_are_answered():
+    point, devices, servers, agents = pool({"a": 1000, "b": 1000})
+    try:
+        made, queue = bring_up(agents, "m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when="now",
+                               context_tokens=8, peers=False)
+        # They are not taken to reach each other: the model is whole on one, and the other helps.
+        assert len(made.serving.plan.chosen.stages) == 1 and len(made.serving.helpers) == 1
+        assert any("laid on one device whole" in line for line in made.rests_on)
+        assert [token for token, _ in queue.submit("job", PROMPT, 8)] == alone()
+        assert all(agent.table for agent in devices.values())  # each device was given its rows over its own connection
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_devices_that_cannot_reach_each_other_are_not_given_a_model_none_of_them_holds():
+    point, devices, servers, agents = pool({"a": 200, "b": 200})  # the model and what a job remembers take about 300; half of it about 150
+    try:
+        with pytest.raises(NoPlacement):
+            bring_up(agents, "m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when="now",
+                     probe=2, context_tokens=8, peers=False)
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_model_none_of_them_holds_is_cut_between_devices_that_reach_each_other_through_the_meeting_point():
+    point, devices, servers, agents = pool({"a": 200, "b": 200})  # the model and what a job remembers take about 300; half of it about 150
+    try:
+        made, queue = bring_up(agents, "m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when="now",
+                               probe=2, context_tokens=8, peers=True)
+        assert len(made.serving.plan.chosen.stages) == 2 and not made.serving.helpers
+        assert [token for token, _ in queue.submit("job", PROMPT, 8)] == alone()
+        assert all(agent.settled for agent in devices.values())  # both took part
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_device_that_has_gone_is_found_out_in_seconds_not_waited_for():
+    import time
+
+    from fjotur.transport import TransportError
+
+    point, devices, servers, agents = pool({"a": 1000, "b": 1000})
+    try:
+        made, queue = bring_up(agents, "m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when="now",
+                               context_tokens=8, peers=False)
+        home = made.serving.plan.chosen.stages[0].device
+        assert point.came(home, 1) or agents[home]._idle  # it is here
+        servers["ab".index(home)].close()  # the device holding the model goes away
+        time.sleep(0.2)
+        began = time.monotonic()
+        with pytest.raises(TransportError):
+            list(queue.submit("after", PROMPT, 8))
+        assert time.monotonic() - began < 15
+        assert not point.came("nobody", 0.2)
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_when_a_device_goes_the_model_is_laid_out_over_the_others_and_when_it_comes_back_over_all_again():
+    import time
+
+    from fjotur.front import Pool
+    from fjotur.jobs import LineLost
+
+    point = MeetingPoint(SECRET)
+    servers = {name: AgentServer(DeviceAgent(name, FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)
+               for name in "ab"}
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 1) else None
+
+    try:
+        with pytest.raises(LineLost, match="no device has come"):
+            pool.submit("early", PROMPT, 8)
+        assert [line.split()[0] for line in pool.look(present, "ab")] == ["CAME", "CAME", "PLACED"]
+        home = pool.made.serving.plan.chosen.stages[0].device
+        other = "b" if home == "a" else "a"
+        assert [token for token, _ in pool.submit("one", PROMPT, 8)] == alone()
+        assert pool.look(present, "ab") == []  # nothing changed: nothing is laid out again
+
+        servers[home].close()  # the device that holds the model goes away
+        time.sleep(0.2)
+        happened = pool.look(present, "ab")
+        assert happened[0].startswith(f"LEFT {home}") and happened[-1].startswith(f"PLACED 4 layers on {other}")
+        assert pool.devices() == [other]
+        assert [token for token, _ in pool.submit("two", PROMPT, 8)] == alone()  # the one that is left answers
+
+        servers[home] = AgentServer(DeviceAgent(home, FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)
+        happened = pool.look(present, "ab")
+        assert happened[0] == f"CAME {home}" and happened[-1].startswith("PLACED") and pool.devices() == ["a", "b"]
+        assert [token for token, _ in pool.submit("three", PROMPT, 8)] == alone()
+
+        for server in servers.values():
+            server.close()  # everyone goes
+        time.sleep(0.2)
+        happened = pool.look(present, "ab")
+        assert happened[-1].startswith("CANNOT SERVE") and pool.devices() == []
+        with pytest.raises(LineLost, match="no layout of m stands"):
+            pool.submit("four", PROMPT, 8)
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_a_device_that_holds_only_the_guesser_is_taken_in_and_writes_ahead():
+    from fjotur.dispatch import GuessAheadForBatch
+    from fjotur.front import Pool, said
+
+    point = MeetingPoint(SECRET)
+    allowed = {"big": {"m"}, "phone": {"small"}, "neither": {"other"}}  # the phone will not load the model itself
+    servers = {name: AgentServer(DeviceAgent(name, FakeEngine(), 1000), SECRET, allowed_weights=allowed[name], join=point.address)
+               for name in allowed}
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8,
+                guesser=("small", 2))
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 1) else None
+
+    try:
+        happened = pool.look(present, ["big", "phone", "neither"])
+        assert any(line.startswith("  - phone holds the guesser only: weights not allowed") for line in happened)
+        assert any(line.startswith("COULD NOT TAKE neither: weights not allowed on this device: m") for line in happened)
+        assert pool.devices() == ["big", "phone"] and list(pool.only_guesser) == ["phone"]
+        assert [stage.device for stage in pool.made.serving.plan.chosen.stages] == ["big"]
+        assert pool.made.serving.guesser[0] == "phone" and pool.made.serving.guesser_apart
+        assert "phone" not in pool.made.serving.helpers  # it holds no copy of the model, so it helps with nothing else
+        assert isinstance(pool.made.rule, GuessAheadForBatch) and "small guesses on phone, never waited for" in said(pool.made)
+        assert [token for token, _ in pool.submit("fast", PROMPT, 12, kind="batch")] == alone(12)
+        assert [slot.name for slot in servers["phone"]._agent.table] == ["small (guesses)"]
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_without_a_guesser_a_device_that_will_not_hold_the_model_is_not_taken():
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    servers = {"big": AgentServer(DeviceAgent("big", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address),
+               "phone": AgentServer(DeviceAgent("phone", FakeEngine(), 1000), SECRET, allowed_weights={"small"}, join=point.address)}
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+    try:
+        happened = pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 1) else None, ["big", "phone"])
+        assert any(line.startswith("COULD NOT TAKE phone") for line in happened) and pool.devices() == ["big"]
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_a_guesser_is_placed_measured_once_and_laid_out_again_as_devices_go_and_come():
+    import time
+
+    from fjotur.dispatch import GuessAheadForBatch
+    from fjotur.front import Pool, said
+
+    point = MeetingPoint(SECRET)
+    allowed = {"a": {"m", "small"}, "b": {"m", "small"}, "c": {"m"}}  # c will not load the guesser
+    servers = {name: AgentServer(DeviceAgent(name, FakeEngine(), 1000), SECRET, allowed_weights=allowed[name], join=point.address)
+               for name in "abc"}
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8,
+                guesser=("small", 2))
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 1) else None
+
+    try:
+        happened = pool.look(present, "abc")
+        assert [line.split()[0] for line in happened if not line.startswith("  -")] == ["CAME", "CAME", "CAME", "PLACED"]
+        assert list(pool.without_guesser) == ["c"] and any("c will not hold the guesser" in line for line in happened)
+        home = pool.made.serving.plan.chosen.stages[0].device
+        where, small = pool.made.serving.guesser
+        assert where in "ab" and where != home and pool.made.serving.guesser_apart and small.weights == "small"
+        assert isinstance(pool.made.rule, GuessAheadForBatch) and "small guesses on " + where + ", never waited for" in said(pool.made)
+        assert [token for token, _ in pool.submit("fast", PROMPT, 12, kind="batch")] == alone(12)
+        assert len(pool._passes) == 1
+
+        servers[where].close()  # the device that guesses goes away
+        time.sleep(0.2)
+        happened = pool.look(present, "abc")
+        assert happened[0].startswith(f"LEFT {where}") and happened[-1].startswith("PLACED")
+        assert [token for token, _ in pool.submit("still", PROMPT, 12, kind="batch")] == alone(12)
+        measured = dict(pool._passes)
+
+        servers[where] = AgentServer(DeviceAgent(where, FakeEngine(), 1000), SECRET, allowed_weights=allowed[where], join=point.address)
+        happened = pool.look(present, "abc")
+        assert happened[0] == f"CAME {where}" and pool.made.serving.guesser is not None
+        if pool.made.serving.guesser[0] == where and pool.made.serving.plan.chosen.stages[0].device == home:
+            assert pool._passes == measured  # the same layout as at first: not measured again
+        assert [token for token, _ in pool.submit("again", PROMPT, 12, kind="batch")] == alone(12)
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_whoever_comes_is_taken_and_a_device_replaced_under_its_name_is_surveyed_anew(monkeypatch):
+    import time
+    from itertools import count
+
+    from fjotur import transport
+    from fjotur.front import Pool
+
+    monkeypatch.setattr(transport, "STILL_HERE", 0.2)
+    monkeypatch.setattr(transport, "REFUSED_AGAIN", 0.1)
+    point = MeetingPoint(SECRET, reserved={"front"})
+    ticks = count()
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: f"t{next(ticks)}", context_tokens=8)
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 0) else None
+
+    def look():
+        return pool.look(present, [*sorted(point.waiting()), *pool.devices()], point.id_of)
+
+    servers = {}
+    try:
+        assert look() == [] and pool.queue is None  # nobody there yet
+        servers["x"] = AgentServer(DeviceAgent("x", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)
+        assert point.came("x", 5)
+        assert [line.split()[0] for line in look()] == ["CAME", "PLACED"]  # it was never named anywhere
+        assert [token for token, _ in pool.submit("one", PROMPT, 8)] == alone()
+        def measured():
+            return next(source.when for (device, _), (_, source) in pool._cap.timings.items() if device == "x")
+
+        standing, measured_at = pool.queue, measured()
+        assert look() == [] and pool.queue is standing
+
+        # A device that will not load this model: said once, and left alone after that.
+        servers["no"] = AgentServer(DeviceAgent("no", FakeEngine(), 1000), SECRET, allowed_weights={"other"}, join=point.address)
+        assert point.came("no", 5)
+        happened = look()
+        assert len(happened) == 1 and happened[0].startswith("COULD NOT TAKE no")
+        assert look() == [] and pool.queue is standing  # the queue that stood was not replaced over it
+
+        # The same name, another process: taken for a new device, and measured again.
+        servers["x"].close()
+        servers["x"] = AgentServer(DeviceAgent("x", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)
+        deadline = time.monotonic() + 5
+        while point.id_of("x") != servers["x"].instance and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert point.id_of("x") == servers["x"].instance
+        happened = look()
+        # Finding the old one gone can use up the connection the new one had waiting; it is then taken at the next
+        # look at which it has one again (on a busy machine that is not at once).
+        deadline = time.monotonic() + 5
+        while not any(line.startswith("PLACED") for line in happened) and time.monotonic() < deadline:
+            time.sleep(0.05)
+            happened += look()
+        assert [line.split()[0] for line in happened] == ["LEFT", "CANNOT", "CAME", "PLACED"]
+        assert measured() != measured_at
+        assert [token for token, _ in pool.submit("two", PROMPT, 8)] == alone()
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_a_newcomer_the_layout_does_not_use_leaves_the_standing_queue_and_what_it_remembers():
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    servers = {"a": AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)}
+    # They are not taken to reach each other, so a device that cannot hold the whole model has no part in the layout.
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, probe=2, keep=2)
+
+    def look():
+        return pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 1) else None, [*sorted(point.waiting()), *pool.devices()], point.id_of)
+
+    try:
+        assert point.came("a", 5) and [line.split()[0] for line in look()] == ["CAME", "PLACED"]
+        standing = pool.queue
+        first = [token for token, _ in pool.submit("one", PROMPT, 6)]
+        servers["small"] = AgentServer(DeviceAgent("small", FakeEngine(), 200), SECRET, allowed_weights={"m"}, join=point.address)
+        assert point.came("small", 5)
+        happened = look()
+        assert [line.split()[0] for line in happened] == ["CAME", "PLACED"] and "small" not in happened[-1]
+        assert pool.queue is standing and pool.devices() == ["a", "small"]
+        # The conversation answered before the newcomer came is still remembered: the next turn does not read it again.
+        engine = pool._agents["a"]
+        again = [token for token, _ in pool.submit("two", [*PROMPT, *first, 9], 4)]
+        assert again and pool.queue is standing
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_the_layout_holds_memory_for_the_conversations_the_main_line_keeps(monkeypatch):
+    import fjotur.front as front
+    from fjotur.front import Pool
+
+    asked = []
+
+    def plan_from(*args, **options):
+        asked.append(options.get("kept"))
+        return real(*args, **options)
+
+    real = front.plan_from
+    monkeypatch.setattr(front, "plan_from", plan_from)
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, probe=2, keep=2)
+    try:
+        assert point.came("a", 5)
+        happened = pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 1) else None, sorted(point.waiting()), point.id_of)
+        assert [line.split()[0] for line in happened] == ["CAME", "PLACED"]
+        assert asked and set(asked) == {2}  # a model whose jobs can be taken back part of the way: the kept answers alone
+    finally:
+        server.close()
+        point.close()
+
+
+def test_the_tokens_a_pool_counts_written_leave_out_the_one_an_answer_ends_on():
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, probe=2)
+    try:
+        assert point.came("a", 5)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 1) else None, sorted(point.waiting()), point.id_of)
+        written = [token for token, _ in pool.submit("one", PROMPT, 4)]
+        ended = [token for token, _ in pool.submit("two", PROMPT, 4, stop={written[1]})]
+        assert ended == written[:2]  # it ends on the second token
+        assert pool.served["tokens"] == len(written) + 1
+    finally:
+        server.close()
+        point.close()
+
+
+# -- a job whose line is lost goes on over the next layout
+
+import time as _time  # noqa: E402
+
+from fjotur.contract import Sampling  # noqa: E402
+from fjotur.jobs import LineLost  # noqa: E402
+
+
+class Slow(FakeEngine):
+    """Takes a moment over every pass, so that a test can take a device away in the middle of an answer."""
+
+    def run(self, *args, **kwargs):
+        _time.sleep(0.03)
+        return super().run(*args, **kwargs)
+
+
+def expected(n, sampling=Sampling(), prompt=PROMPT):
+    reference = DeviceAgent("ref", FakeEngine(), 1000)
+    reference.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    return list(generate([(reference, WHOLE)], "r", prompt, n, sampling))
+
+
+class Devices:
+    """A meeting point, devices that came to it, and a pool that looks when asked."""
+
+    def __init__(self, rooms, engine=Slow, **options):
+        from fjotur.front import Pool
+
+        self.point = MeetingPoint(SECRET)
+        self.engines = {name: engine() for name in rooms}
+        self.agents = {name: DeviceAgent(name, self.engines[name], room) for name, room in rooms.items()}
+        self.servers = {name: AgentServer(agent, SECRET, allowed_weights={"m"}, join=self.point.address) for name, agent in self.agents.items()}
+        self.pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, **options)
+        self.pool.on_loss = lambda: self.look(take_new=False)
+        self.carried = []
+        self.pool.on_carried = lambda *told: self.carried.append(told)
+        for name in rooms:
+            assert self.point.came(name, 5)
+        self.look()
+
+    def look(self, take_new=True):
+        return self.pool.look(lambda name: self.point.agent(name, wait=2) if self.point.came(name, 0.5) else None,
+                              [*sorted(self.point.waiting()), *self.pool.devices()], self.point.id_of, self.point.here, take_new)
+
+    def home(self):
+        return self.pool.made.serving.plan.chosen.stages[0].device
+
+    def close(self):
+        for server in self.servers.values():
+            server.close()
+        self.point.close()
+
+
+@pytest.mark.parametrize("sampling", [Sampling(), Sampling(0.9, seed=11)])
+def test_a_job_whose_device_goes_away_is_carried_on_by_the_next_layout_and_reads_the_same(sampling):
+    there = Devices({"a": 1000, "b": 1000})
+    try:
+        answer, got = there.pool.submit("job", PROMPT, 12, sampling), []
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 3:
+                there.servers[there.home()].close()  # the device that is writing it
+        assert got == expected(12, sampling) and answer.carries == 1
+        assert len(there.carried) == 1 and there.carried[0][:2] == ("job", 1)  # it is said, so that it can be told apart later
+        served = answer.served_by  # who wrote it: the layout it ended on, every layer once, counted from 1
+        assert served["carries"] == 1 and [s["device"] for s in served["layers"]] == [there.home()]
+        assert (served["layers"][0]["first"], served["layers"][-1]["last"]) == (1, 4)
+        assert [token for token, _ in there.pool.submit("after", PROMPT, 6)] == expected(6)
+    finally:
+        there.close()
+
+
+def test_a_job_is_carried_twice_and_two_jobs_are_carried_at_once():
+    there = Devices({"a": 1000, "b": 1000, "c": 1000}, main_seats=2)
+    try:
+        one, two = there.pool.submit("one", PROMPT, 14), there.pool.submit("two", [9, 8], 14)
+        got = [next(one)[0] for _ in range(3)]
+        there.servers[there.home()].close()
+        got += [next(one)[0] for _ in range(4)]
+        there.servers[there.home()].close()  # and the one that took it on
+        got += [token for token, _ in one]
+        assert got == expected(14) and one.carries == 2
+        assert [token for token, _ in two] == expected(14, prompt=[9, 8]) and two.carries >= 1
+    finally:
+        there.close()
+
+
+def test_with_nobody_left_the_job_fails_after_the_wait_and_nothing_was_given_twice():
+    there = Devices({"a": 1000}, carry_wait=0.6)
+    try:
+        answer, got, began = there.pool.submit("job", PROMPT, 12), [], _time.monotonic()
+        with pytest.raises(LineLost, match="no layout took this job on within"):
+            for token, _ in answer:
+                got.append(token)
+                if len(got) == 3:
+                    there.servers["a"].close()
+                    began = _time.monotonic()
+        assert got == expected(12)[:len(got)] and 3 <= len(got) < 12 and 0.5 < _time.monotonic() - began < 5
+    finally:
+        there.close()
+
+
+def test_a_job_its_device_has_no_room_for_waits_a_moment_and_goes_on_without_counting_a_lost_line():
+    from fjotur.engine import NoRoom
+
+    refused = []
+
+    class Full(Slow):  # no room for the job once, a few tokens in (another job held the memory)
+        def run(self, ref, job, **kwargs):
+            if job == "full" and len(self.history.get((ref, job), ())) > 4 and not refused:
+                refused.append(job)
+                raise NoRoom("no memory of its own left for this job to remember 64 positions")
+            return super().run(ref, job, **kwargs)
+
+    there = Devices({"a": 1000}, engine=Full)
+    try:
+        answer = there.pool.submit("full", PROMPT, 12)
+        assert [token for token, _ in answer] == expected(12)
+        assert refused and answer.room_waits == 1 and answer.carries == 0 and there.carried == []
+    finally:
+        there.close()
+
+
+def test_a_job_that_never_finds_room_fails_and_what_it_remembered_is_given_back():
+    from fjotur.engine import NoRoom
+
+    dropped = []
+
+    class AlwaysFull(Slow):
+        def run(self, ref, job, **kwargs):
+            if job.startswith("full") and len(self.history.get((ref, job), ())) > 4:
+                raise NoRoom("no memory of its own left for this job")
+            return super().run(ref, job, **kwargs)
+
+        def drop(self, ref, job):
+            dropped.append(job)
+            return super().drop(ref, job)
+
+    there = Devices({"a": 1000}, engine=AlwaysFull, carry_wait=1.5)
+    try:
+        answer = there.pool.submit("full", PROMPT, 12)
+        with pytest.raises(NoRoom, match="no device had room"):
+            list(answer)
+        last = answer._name  # the name it was last put in under: the one a device still holds
+        deadline = _time.monotonic() + 5
+        while last not in dropped and _time.monotonic() < deadline:
+            _time.sleep(0.05)
+        assert last in dropped  # the card does not keep a refused job's memory
+    finally:
+        there.close()
+
+
+def test_with_every_device_of_the_model_gone_an_answer_ends_soon_and_says_who_holds_them():
+    from fjotur.front import Interrupted
+
+    there = Devices({"a": 1000}, carry_wait=30.0, alone_wait=0.5)
+    there.pool.held_machines = lambda: {"mini": "the owner paused it"}
+    try:
+        answer, got, began = there.pool.submit("job", PROMPT, 12), [], _time.monotonic()
+        with pytest.raises(Interrupted) as raised:
+            for token, _ in answer:
+                got.append(token)
+                if len(got) == 3:
+                    there.servers["a"].close()
+                    began = _time.monotonic()
+        assert raised.value.held == {"mini": "the owner paused it"} and "mini: the owner paused it" in str(raised.value)
+        assert got == expected(12)[:len(got)] and _time.monotonic() - began < 10
+    finally:
+        there.close()
+
+
+def test_closing_a_job_that_waits_for_a_layout_ends_it_and_puts_it_nowhere():
+    import threading
+
+    there = Devices({"a": 1000}, carry_wait=30.0)
+    try:
+        answer, got = there.pool.submit("job", PROMPT, 12), []
+        threading.Timer(0.8, answer.close).start()
+        began = _time.monotonic()
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 3:
+                there.servers["a"].close()
+        assert len(got) < 12 and _time.monotonic() - began < 5 and answer.carries == 0
+    finally:
+        there.close()
+
+
+def test_an_error_that_is_the_jobs_own_is_not_carried():
+    from fjotur.engine import EngineError
+
+    class Breaks(Slow):
+        def run(self, ref, job, **kwargs):
+            if job == "bad" and len(self.history.get((ref, job), ())) > 4:
+                raise EngineError("this engine cannot go on with that job")
+            return super().run(ref, job, **kwargs)
+
+    there = Devices({"a": 1000, "b": 1000}, engine=Breaks)
+    try:
+        answer = there.pool.submit("bad", PROMPT, 12)
+        with pytest.raises(Exception) as raised:
+            list(answer)
+        assert not isinstance(raised.value, LineLost) and answer.carries == 0
+        assert [token for token, _ in there.pool.submit("fine", PROMPT, 6)] == expected(6)  # the line still stands
+    finally:
+        there.close()
+
+
+def test_a_line_that_may_not_follow_the_lost_one_does_not_carry_its_job():
+    import threading
+
+    class Other(Slow):
+        def numerics(self, ref):
+            return ("another engine", "exact")
+
+    there = Devices({"a": 1000})
+    try:
+        answer, got = there.pool.submit("job", PROMPT, 12), []
+        with pytest.raises(LineLost, match="may not carry on from it"):
+            for token, _ in answer:
+                got.append(token)
+                if len(got) == 3:
+                    there.servers["b"] = AgentServer(DeviceAgent("b", Other(), 1000), SECRET, allowed_weights={"m"}, join=there.point.address)
+                    assert there.point.came("b", 5)
+                    there.servers["a"].close()
+                    threading.Timer(0.5, there.look).start()  # the round that takes newcomers in, as the watcher makes it
+        assert len(got) < 12
+    finally:
+        there.close()
+
+
+def test_what_a_surviving_device_remembered_of_a_carried_job_is_dropped():
+    there = Devices({"a": 200, "b": 200, "c": 200}, peers=True, probe=2)  # the model is cut over two of them
+    try:
+        stages = [stage.device for stage in there.pool.made.serving.plan.chosen.stages]
+        assert len(stages) == 2
+        answer, got = there.pool.submit("job", PROMPT, 12), []
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 3:
+                there.servers[stages[0]].close()
+        assert got == expected(12) and answer.carries == 1
+        deadline = _time.monotonic() + 5
+        def remembered():
+            return {name: sorted(job for jobs in agent.live()["job_memory_bytes"].values() for job in jobs)
+                    for name, agent in there.agents.items() if name != stages[0]}
+
+        while any(remembered().values()) and _time.monotonic() < deadline:
+            _time.sleep(0.05)
+        assert not any(remembered().values()), remembered()
+    finally:
+        there.close()
+
+
+@pytest.mark.parametrize("laid_out_in", [0.0, 0.4], ids=["at once", "after a while"])
+def test_a_job_is_carried_when_a_later_device_of_its_line_goes_silent(laid_out_in):
+    """And carried once: it learns that its line is lost before the layout to follow stands (the longer that takes
+    to make, the surer), and is not put on the lost line again in between."""
+    import threading
+
+    class Gated(Slow):
+        """Can be made to hold every pass until let go: a device that is there and does not get on with it."""
+
+        def __init__(self):
+            super().__init__()
+            self.go = threading.Event()
+            self.go.set()
+
+        def run(self, *args, **kwargs):
+            self.go.wait(20)
+            return super().run(*args, **kwargs)
+
+    there = Devices({"a": 200, "b": 200, "c": 200}, engine=Gated, peers=True, probe=2, carry_wait=15.0)  # cut over two of the three
+    try:
+        first, later = [stage.device for stage in there.pool.made.serving.plan.chosen.stages]
+        silent = {later}
+        lay_out = there.pool.lay_out
+        there.pool.lay_out = lambda *args, **kwargs: (_time.sleep(laid_out_in), lay_out(*args, **kwargs))[1]
+        there.pool.on_loss = lambda: there.pool.look(
+            lambda name: None, there.pool.devices(), there.point.id_of, lambda name: name not in silent, take_new=False)
+        answer, got = there.pool.submit("job", PROMPT, 12), []
+        began = _time.monotonic()
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 3:
+                there.engines[later].go.clear()  # the later device stops in the middle of a pass; the first waits for it
+                threading.Timer(0.3, there.pool.on_loss).start()  # and a look finds it gone
+        # The job talks to the first device only, which is still there: it was told all the same, and went on elsewhere.
+        assert got == expected(12) and answer.carries == 1
+        assert _time.monotonic() - began < 10  # not the first device's patience with the later one (30 s)
+        assert later not in [stage.device for stage in there.pool.made.serving.plan.chosen.stages]
+    finally:
+        for engine in there.engines.values():
+            engine.go.set()
+        there.close()
+
+
+def test_a_device_back_under_its_name_as_another_engine_does_not_carry_its_old_jobs():
+    import threading
+
+    class Other(Slow):
+        def numerics(self, ref):
+            return ("another engine", "exact")
+
+    there = Devices({"a": 1000}, carry_wait=10.0)
+    try:
+        answer, got = there.pool.submit("job", PROMPT, 12), []
+
+        def come_back():  # the same name, another process, and it computes differently
+            there.servers["a"] = AgentServer(DeviceAgent("a", Other(), 1000), SECRET, allowed_weights={"m"}, join=there.point.address)
+            assert there.point.came("a", 5)
+            there.look()
+
+        with pytest.raises(LineLost, match="may not carry on from it"):
+            for token, _ in answer:
+                got.append(token)
+                if len(got) == 3:
+                    there.servers["a"].close()
+                    threading.Timer(0.5, come_back).start()
+        assert 3 <= len(got) < 12 and answer.carries == 0
+    finally:
+        there.close()
+
+
+def test_a_job_closed_while_it_is_being_put_in_another_line_leaves_nothing_running():
+    import threading
+
+    there = Devices({"a": 1000, "b": 1000})
+    try:
+        answer, got = there.pool.submit("job", PROMPT, 40), []
+        started = there.pool._start
+
+        def and_close(*args, **kwargs):  # the reader goes away at the very moment the job is put in the next line
+            made = started(*args, **kwargs)
+            answer._closed = True
+            return made
+
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 3:
+                there.pool._start = and_close
+                there.servers[there.home()].close()
+        assert len(got) < 40 and answer.carries == 0
+        deadline = _time.monotonic() + 5
+        def working():
+            return [name for name, agent in there.agents.items() if name in there.pool.devices() and agent.live()["running"]]
+        while working() and _time.monotonic() < deadline:
+            _time.sleep(0.05)
+        assert not working()
+    finally:
+        there.close()
+
+
+# -- answers read again by another device
+
+class Astray(Slow):
+    """A device that does not compute what the others do."""
+
+    def run(self, ref, job, **kwargs):
+        from dataclasses import replace
+
+        out = super().run(ref, job, **kwargs)
+        return replace(out, tokens=tuple(token + 1 for token in out.tokens))
+
+
+def settled(pool, total, within=10):
+    deadline = _time.monotonic() + within
+    while sum(pool.checked.values()) + sum(pool.unchecked.values()) < total and _time.monotonic() < deadline:
+        _time.sleep(0.05)
+    return dict(pool.checked), dict(pool.unchecked)
+
+
+def test_an_answer_is_read_again_by_a_helper_which_agrees_and_remembers_nothing_of_it():
+    there = Devices({"a": 1000, "b": 1000}, check_share=1.0, check_draw=lambda: 0.0)
+    told = []
+    there.pool.on_checked = lambda *what: told.append(what)
+    try:
+        helper = next(iter(there.pool.made.serving.helpers))
+        assert [slot.name for slot in there.agents[helper].table] == ["m", "m (checks)"]  # a seat of its own for checking
+        assert [token for token, _ in there.pool.submit("job", PROMPT, 12)] == expected(12)
+        assert settled(there.pool, 1) == ({"agree": 1}, {})
+        assert told[0][0] == "job" and told[0][1] == [there.home()] and told[0][2] == helper and told[0][3].positions == 12
+        assert not any(there.agents[helper].live()["job_memory_bytes"].values())
+        # Not every answer is drawn, and without a share none is and no seat is kept for it.
+        there.pool._check_share, there.pool._check_draw = 0.5, lambda: 0.99  # half of them are drawn, and this one is not
+        list(there.pool.submit("undrawn", PROMPT, 6))
+        _time.sleep(0.3)
+        assert sum(there.pool.checked.values()) == 1
+    finally:
+        there.close()
+    plain = Devices({"a": 1000, "b": 1000})
+    try:
+        assert all([slot.name for slot in agent.table] == ["m"] for agent in plain.agents.values())
+    finally:
+        plain.close()
+
+
+def test_a_device_that_computes_something_else_is_found_out_whichever_of_the_two_it_is():
+    for astray in "ab":
+        there = Devices({"a": 1000, "b": 1000}, check_share=1.0, check_draw=lambda: 0.0)
+        told = []
+        there.pool.on_checked = lambda *what: told.append(what)
+        try:
+            there.agents[astray].__dict__["_engine"].__class__ = Astray  # from now on this one is wrong
+            list(there.pool.submit("job", PROMPT, 12))
+            assert settled(there.pool, 1) == ({"disagree": 1}, {})
+            job, writers, checker, found = told[0]
+            assert {*writers, checker} == {"a", "b"} and len(found.differ) >= 3  # that they differ; not which one is wrong
+        finally:
+            there.close()
+
+
+def test_what_cannot_be_checked_is_counted_with_the_reason():
+    alone_there = Devices({"a": 1000}, check_share=1.0, check_draw=lambda: 0.0)
+    try:
+        list(alone_there.pool.submit("job", PROMPT, 6))
+        assert settled(alone_there.pool, 1) == ({}, {"no other device holds the whole model": 1})
+    finally:
+        alone_there.close()
+    there = Devices({"a": 1000, "b": 1000, "c": 1000}, check_share=1.0, check_draw=lambda: 0.0)
+    try:
+        answer, got = there.pool.submit("job", PROMPT, 12), []
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 3:
+                there.servers[there.home()].close()
+        assert got == expected(12) and answer.carries == 1
+        assert settled(there.pool, 1) == ({}, {"it changed lines while it was written": 1})
+    finally:
+        there.close()
+
+
+def test_a_device_with_a_record_of_agreeing_is_checked_less_and_one_that_differs_is_checked_on_everything_again():
+    from fjotur.checks import Earned
+
+    rate, draws = Earned(floor=0.1, trust_after=2), iter([0.0, 0.0, 0.3, 0.0])
+    there = Devices({"a": 1000, "b": 1000}, check_share=0.1, check_rate=rate, check_draw=lambda: next(draws))
+    try:
+        writer = there.home()
+        for job in ("one", "two"):  # no record: drawn at 0.0, checked
+            list(there.pool.submit(job, PROMPT, 6))
+        assert settled(there.pool, 2) == ({"agree": 2}, {})
+        assert rate.in_a_row(writer) == 2 and rate.share([writer]) == 0.5
+        list(there.pool.submit("three", PROMPT, 6))  # drawn at 0.3, under the odds it has earned: still checked
+        assert settled(there.pool, 3) == ({"agree": 3}, {})
+        there.agents[writer].__dict__["_engine"].__class__ = Astray
+        list(there.pool.submit("four", PROMPT, 12))
+        assert settled(there.pool, 4) == ({"agree": 3, "disagree": 1}, {})
+        assert rate.in_a_row(writer) == 0 and rate.share([writer]) == 1.0
+    finally:
+        there.close()
+
+
+class Plodding(FakeEngine):
+    """Takes a while over a long pass, as a check is, and next to none over a short one."""
+
+    def run(self, ref, job, *, tokens=None, **kwargs):
+        _time.sleep(0.02 * len(tokens or ()))
+        return super().run(ref, job, tokens=tokens, **kwargs)
+
+
+def test_a_check_under_way_neither_delays_nor_fails_the_jobs_that_come():
+    there = Devices({"a": 1000, "b": 1000}, engine=Plodding, check_share=1.0, check_draw=lambda: 0.0)
+    try:
+        helper = next(iter(there.pool.made.serving.helpers))
+        list(there.pool.submit("first", PROMPT, 40))  # its check now reads 43 tokens on the helper: most of a second
+        deadline = _time.monotonic() + 5
+        while not there.agents[helper].live()["running"] and _time.monotonic() < deadline:
+            _time.sleep(0.005)
+        assert there.agents[helper].live()["running"]  # the check is under way
+        answers = [there.pool.submit(name, PROMPT, 12) for name in ("one", "two")]  # the second waits, and a copy of it goes to the helper
+        assert all([token for token, _ in answer] == expected(12) for answer in answers)
+        # The helper took the copy while it was checking: with the check in the helper's own seat it would have refused it.
+        # Whether its copy then won is a race the machine's load decides, so only that it took one is asserted, and the
+        # checks are counted by who wrote each answer.
+        assert there.pool.queue.copies["started"] >= 1 and not answers[0].by_helper
+        by_helper = sum(answer.by_helper for answer in answers)
+        checked, unchecked = settled(there.pool, 3)
+        assert checked == {"agree": 3 - by_helper}
+        assert unchecked == ({"a helper wrote it, and the main line is not asked to check": by_helper} if by_helper else {})
+        assert not there.pool.queue.cleanup_errors
+    finally:
+        there.close()
+
+
+def test_the_model_is_laid_out_again_while_a_check_and_a_copy_are_both_under_way_on_the_helper():
+    there = Devices({"a": 1000, "b": 1000, "c": 1000}, check_share=1.0, check_draw=lambda: 0.0)
+    try:
+        helpers = sorted(there.pool.made.serving.helpers)
+        list(there.pool.submit("first", PROMPT, 40))  # its check is now under way on a helper
+        answers = [there.pool.submit(name, PROMPT, 30) for name in ("one", "two")]  # and a copy of the one that waits
+        next(answers[0])
+        there.servers[helpers[-1]].close()  # one helper goes while all that is under way
+        _time.sleep(0.2)
+        happened = there.look()
+        assert happened[0].startswith(f"LEFT {helpers[-1]}") and happened[-1].startswith("PLACED"), happened
+        got = [[token for token, _ in answer] for answer in answers]
+        assert len(got[0]) == 29 and got[1] == expected(30)
+        assert [token for token, _ in there.pool.submit("after", PROMPT, 6)] == expected(6)
+        left = sorted(there.pool.made.serving.helpers)[0]
+        assert [slot.name for slot in there.agents[left].table][-1] == "m (checks)"
+    finally:
+        there.close()
+
+
+def test_a_device_that_could_not_be_reached_when_it_came_is_tried_again_and_one_that_refused_is_not(monkeypatch):
+    from fjotur import front
+    from fjotur.transport import TransportError
+
+    monkeypatch.setattr(front, "TRY_AGAIN", 0.3)
+    there = Devices({"a": 1000})
+    try:
+        there.servers["b"] = AgentServer(DeviceAgent("b", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=there.point.address)
+        there.servers["no"] = AgentServer(DeviceAgent("no", FakeEngine(), 1000), SECRET, allowed_weights={"other"}, join=there.point.address)
+        assert there.point.came("b", 5) and there.point.came("no", 5)
+        taking, calls = there.pool.add, []
+
+        def unreachable_once(name, agent, instance=""):
+            calls.append(name)
+            if name == "b" and calls.count("b") == 1:
+                raise TransportError("no usable answer from b: The read operation timed out")
+            return taking(name, agent, instance)
+
+        there.pool.add = unreachable_once
+        first = there.look()
+        assert sum(line.startswith("COULD NOT TAKE") for line in first) == 2
+        assert there.look() == []  # neither is tried again at once
+        _time.sleep(0.4)
+        again = there.look()
+        assert again[0] == "CAME b" and again[-1].startswith("PLACED") and not any("no" == line.split()[-1] for line in again)
+        assert calls.count("no") == 1  # the one that would not load the model is left alone
+    finally:
+        there.close()
+
+
+# -- with one device only, the guesser goes beside the main line if that was measured to pay
+
+class Weighed(FakeEngine):
+    """A pass of the model takes its time; a pass of the small one takes ``small`` seconds."""
+
+    small = 0.001
+
+    def run(self, ref, job, **kwargs):
+        _time.sleep(type(self).small if ref.weights == "small" else 0.02)
+        return super().run(ref, job, **kwargs)
+
+
+def one_device_with(engine):
+    point = MeetingPoint(SECRET)
+    agent = DeviceAgent("a", engine(), 1000)
+    server = AgentServer(agent, SECRET, allowed_weights={"m", "small"}, join=point.address)
+    from fjotur.front import Pool
+
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, guesser=("small", 2))
+    assert point.came("a", 5)
+    happened = pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+    return point, agent, server, pool, happened
+
+
+def test_alone_on_a_device_the_guesser_is_tried_beside_the_main_line_and_used_when_it_pays():
+    from fjotur.dispatch import GuessForBatch
+    from fjotur.front import said
+
+    point, agent, server, pool, happened = one_device_with(Weighed)
+    try:
+        assert happened[-1].startswith("PLACED") and "small guesses on a, taking turns" in said(pool.made)
+        assert isinstance(pool.made.rule, GuessForBatch) and pool.made.rule.guesses >= 2
+        assert [slot.name for slot in agent.table] == ["m", "small (guesses)"]
+        assert [token for token, _ in pool.submit("fast", PROMPT, 12, kind="batch")] == expected(12)
+        assert [token for token, _ in pool.submit("plain", PROMPT, 6)] == expected(6)
+        measured = dict(pool._cap.guesses)
+        pool.lay_out()
+        assert pool._cap.guesses == measured  # measured once
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_guesser_that_does_not_pay_beside_the_main_line_is_not_kept_there():
+    class Heavy(Weighed):
+        small = 0.05  # the small model is slower than the one it would guess for
+
+    point, agent, server, pool, happened = one_device_with(Heavy)
+    try:
+        assert happened[-1].startswith("PLACED") and pool.made.serving.guesser is None and len(pool._no_gain) == 1
+        assert [slot.name for slot in agent.table] == ["m"]  # the guesser is not left in memory for nothing
+        assert [token for token, _ in pool.submit("job", PROMPT, 12, kind="batch")] == expected(12)
+        pool.lay_out()
+        assert len(pool._no_gain) == 1 and pool.made.serving.guesser is None  # and it is not tried again
+    finally:
+        server.close()
+        point.close()
+
+
+def test_measuring_for_a_guesser_waits_while_the_line_has_work_and_is_done_when_it_is_free():
+    from fjotur.front import said
+
+    point, agent, server, pool, happened = one_device_with(Weighed)
+
+    def look():
+        return pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+
+    try:
+        assert "taking turns" in said(pool.made)
+        pool._cap.guesses.clear()  # as if it had not been measured yet
+        answer = pool.submit("job", PROMPT, 30)
+        got = [next(answer)[0] for _ in range(3)]
+        made = pool.lay_out()  # the model is laid out again while that job is being written
+        assert made.serving.guesser is None and pool._measure_later and not pool._cap.guesses  # not measured over the job
+        got += [token for token, _ in answer]
+        assert got == expected(30)  # and the job was not failed by a measurement taking its seat
+        happened = look()  # nothing came or went, but the line is free now
+        assert len(happened) == 1 and "small guesses on a, taking turns" in happened[0] and not pool._measure_later
+        assert [token for token, _ in pool.submit("fast", PROMPT, 12, kind="batch")] == expected(12)
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_guessed_answer_whose_guessing_device_goes_away_is_still_finished():
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    agents = {name: DeviceAgent(name, Weighed(), 1000) for name in "ab"}
+    servers = {name: AgentServer(agent, SECRET, allowed_weights={"m", "small"}, join=point.address) for name, agent in agents.items()}
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, guesser=("small", 2))
+
+    def look(take_new=True):
+        return pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None,
+                         [*sorted(point.waiting()), *pool.devices()], point.id_of, point.here, take_new)
+
+    pool.on_loss = lambda: look(False)
+    failed = []
+    pool.on_failed = lambda job, error: failed.append((job, error))
+    try:
+        assert all(point.came(name, 5) for name in "ab")
+        look()
+        where = pool.made.serving.guesser[0]
+        assert pool.made.serving.guesser_apart
+        answer, got = pool.submit("job", PROMPT, 30, kind="batch"), []
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 4:
+                servers[where].close()  # the device that guesses goes, in the middle of a guessed answer
+        assert got == expected(30) and not failed
+        assert [token for token, _ in pool.submit("after", PROMPT, 12, kind="batch")] == expected(12)
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_a_helper_that_goes_while_the_line_is_busy_fails_no_job_and_the_queue_that_stood_goes_on():
+    """Only a helper has gone: the main line's jobs are where they were, and so is the count of its seats. (A
+    queue made anew over the same main line took its seat for free while a job still sat in it, and the device
+    refused what it started.)"""
+    there = Devices({"a": 1000, "b": 1000})
+    try:
+        helper = next(iter(there.pool.made.serving.helpers))
+        stood = there.pool.queue
+        answers = [there.pool.submit(f"job {n}", PROMPT, 20) for n in range(4)]  # one is being written; the others wait, one of them copied
+        first = next(answers[0])
+        there.servers[helper].close()
+        _time.sleep(0.2)
+        happened = there.look()
+        assert happened[0].startswith(f"LEFT {helper}") and happened[-1].startswith("PLACED"), happened
+        assert there.pool.queue is stood and not there.pool.made.serving.helpers
+        later = [there.pool.submit(f"later {n}", PROMPT, 10) for n in range(3)]  # these come while the earlier ones are still being written
+        assert [first[0], *(token for token, _ in answers[0])] == expected(20)
+        assert all([token for token, _ in answer] == expected(20) for answer in answers[1:])
+        assert all([token for token, _ in answer] == expected(10) for answer in later)
+    finally:
+        there.close()
+
+
+def test_a_helper_that_comes_while_the_line_is_busy_joins_the_queue_that_stands():
+    there = Devices({"a": 1000})
+    try:
+        stood = there.pool.queue
+        answers = [there.pool.submit(f"job {n}", PROMPT, 20) for n in range(3)]
+        first = next(answers[0])
+        class Slower(Slow):  # so that the main line stays where it is: which of two alike is found faster varies from run to run
+            def run(self, *args, **kwargs):
+                _time.sleep(0.12)
+                return super().run(*args, **kwargs)
+
+        there.agents["b"] = DeviceAgent("b", Slower(), 1000)
+        there.servers["b"] = AgentServer(there.agents["b"], SECRET, allowed_weights={"m"}, join=there.point.address)
+        assert there.point.came("b", 5)
+        happened = there.look()
+        assert happened[-1].startswith("PLACED") and sorted(there.pool.made.serving.helpers) == ["b"], happened
+        assert there.pool.queue is stood
+        later = [there.pool.submit(f"later {n}", PROMPT, 10) for n in range(3)]
+        assert [first[0], *(token for token, _ in answers[0])] == expected(20)
+        assert all([token for token, _ in answer] == expected(20) for answer in answers[1:])
+        assert all([token for token, _ in answer] == expected(10) for answer in later)
+        assert stood.copies["started"] >= 1  # and the newcomer was put to use by the queue that was already there
+    finally:
+        there.close()
+
+
+def test_jobs_share_the_passes_of_a_device_measured_to_gain_from_it_and_one_that_cannot_be_measured_serves_one_at_a_time():
+    from fjotur.engine import EngineError
+    from fjotur.front import Pool
+
+    class CannotShare(FakeEngine):
+        def generate(self, *args, **kwargs):  # its whole model will not write here: nothing to measure sharing on
+            raise EngineError("cannot write")
+
+    point = MeetingPoint(SECRET)
+    servers = [AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address),
+               AgentServer(DeviceAgent("b", CannotShare(), 1000), SECRET, allowed_weights={"m"}, join=point.address)]
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, batch=True)
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 1) else None
+
+    try:
+        happened = pool.look(present, "ab")
+        assert sorted(line.split()[1] for line in happened if line.startswith("CAME")) == ["a", "b"]  # both taken in
+        assert any(device == "a" and way for device, _, way in pool._cap.curves)  # measured on the device, doubled
+        assert "b" in pool.sharing and "cannot write" in pool.sharing["b"]  # said, and served one job at a time
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_pool_says_what_it_measures_before_it_serves_and_nothing_once_it_does_or_turns_the_device_away():
+    """The first start of a pool: while a device that came is measured (its layers, then jobs together), the pool says
+    so, since when, at once; once it serves, nothing; and not left saying so when the device is turned away."""
+    from fjotur.engine import EngineError
+    from fjotur.front import Pool
+
+    class Refusing(FakeEngine):
+        def load(self, *args, **kwargs):
+            raise EngineError("no room")
+
+    point = MeetingPoint(SECRET)
+    servers = [AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)]
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, batch=True)
+    said = []
+    pool.on_measuring = lambda: said.append(None if pool.measuring is None else dict(pool.measuring))
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 1) else None
+
+    try:
+        pool.look(present, "a")
+        assert [step and step["step"] for step in said] == ["layers", "together", None]
+        assert said[0]["since"] == said[1]["since"] and said[1]["eta_s"] is None
+        assert pool.made is not None and pool.measuring is None
+        said.clear()
+        servers.append(AgentServer(DeviceAgent("b", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address))
+        pool.look(present, "ab")
+        assert said == []  # measured beside the line that serves: the model is not "measuring"
+
+        other = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+        turned = []
+        other.on_measuring = lambda: turned.append(other.measuring)
+        servers.append(AgentServer(DeviceAgent("c", Refusing(), 1000), SECRET, allowed_weights={"m"}, join=point.address))
+        other.look(present, "c")
+        assert other.measuring is None and turned and turned[-1] is None
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_helper_takes_several_batch_jobs_at_once_and_those_it_had_go_on_elsewhere_when_it_leaves():
+    """Through the pool as it runs: the helper's seats are read off its own curve, it is given that many batch jobs
+    to write by itself, and when it leaves halfway each of them is carried to the line that is left and reads the
+    same as if nothing had happened."""
+    from fjotur.front import Pool
+
+    class Taking(FakeEngine):  # a moment over every pass: "a" is the main line, and "b" helps
+        def __init__(self, seconds):
+            super().__init__()
+            self.seconds = seconds
+
+        def run(self, *args, **kwargs):
+            _time.sleep(self.seconds)
+            return super().run(*args, **kwargs)
+
+    point = MeetingPoint(SECRET)
+    servers = {"a": AgentServer(DeviceAgent("a", Taking(0.002), 1000), SECRET, allowed_weights={"m"}, join=point.address),
+               "b": AgentServer(DeviceAgent("b", Taking(0.006), 1000), SECRET, allowed_weights={"m"}, join=point.address)}
+    from fjotur.place import WithinBudget
+
+    # Seats read by a budget no measurement comes near: as many as were measured and fit, however noisy the timing on
+    # a busy machine (by a share of the speed alone, one noisy run could leave the helper one seat).
+    # No copies (they would take the helper's seats first, and how long they hold them is a matter of timing): only
+    # batch jobs given outright, which is what is being looked at.
+    pool = Pool("m", 4, [PROMPT] * 16, coordinator="front", rule=HelpTheWaiting(min_waiting=10**6, give_margin=1.5),
+                when=lambda: "now", context_tokens=8, batch=True, helpers_by_curve=True, seat_rule=WithinBudget(10_000))
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 0.5) else None
+
+    try:
+        pool.on_loss = lambda: pool.look(present, pool.devices(), take_new=False)
+        happened = pool.look(present, "ab")
+        assert pool.made.serving.plan.chosen.stages[0].device == "a", happened
+        seats = pool.made.serving.helpers["b"]
+        assert seats > 1 and "b helps with" in happened[-1], happened
+        answers = [pool.submit(f"job {n}", PROMPT, 40, kind="batch") for n in range(12)]
+        # Once the line is long enough the helper is given batch jobs outright, several at once, as many as its seats.
+        assert until(lambda: pool.queue.given["started"] - pool.queue.given["written"] >= 2, 30.0)
+
+        def given_and_writing():  # a job given to the helper outright has tokens out, and is not done
+            return any(job.given and job.helper == "b" and not job.finished and job.out.qsize() >= 2 for job in list(pool.queue._jobs.values()))
+        assert until(given_and_writing, 30.0)
+        servers["b"].close()  # and it leaves while writing them
+        assert all([token for token, _ in answer] == expected(40) for answer in answers)
+        assert sum(answer.carries for answer in answers) >= 1  # the one it was given, partly written, went on elsewhere
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def until(condition, seconds=10.0):
+    deadline = _time.time() + seconds
+    while not condition() and _time.time() < deadline:
+        _time.sleep(0.005)
+    return condition()
+
+
+def test_jobs_carried_to_a_helper_still_writing_what_it_was_given_wait_for_its_seat_rather_than_fail():
+    """The main line goes; the helper that was writing batch jobs given to it becomes the main line of the next
+    layout, whose queue counts that seat free. A job carried there is refused a seat until the helper's own work
+    ends: it waits, as for room, and is written whole, reading the same as alone."""
+    from fjotur.front import Pool
+
+    class Taking(FakeEngine):
+        def __init__(self, seconds):
+            super().__init__()
+            self.seconds = seconds
+
+        def run(self, *args, **kwargs):
+            _time.sleep(self.seconds)
+            return super().run(*args, **kwargs)
+
+    point = MeetingPoint(SECRET)
+    servers = {"a": AgentServer(DeviceAgent("a", Taking(0.002), 1000), SECRET, allowed_weights={"m"}, join=point.address),
+               "b": AgentServer(DeviceAgent("b", Taking(0.006), 1000), SECRET, allowed_weights={"m"}, join=point.address)}
+    assert all(point.came(name, ARRIVAL) for name in servers)  # here before the pool looks
+    pool = Pool("m", 4, [PROMPT] * 16, coordinator="front", rule=HelpTheWaiting(patience=1.0, give_margin=1.5),
+                when=lambda: "now", context_tokens=8, batch=True, helpers_by_curve=True)
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 0.5) else None
+
+    try:
+        pool.on_loss = lambda: pool.look(present, pool.devices(), take_new=False)
+        pool.look(present, "ab")
+        assert pool.made.serving.plan.chosen.stages[0].device == "a" and pool.made.serving.helpers["b"] > 1
+        answers = [pool.submit(f"job {n}", PROMPT, 200, kind="batch") for n in range(12)]
+        assert until(lambda: pool.queue.given["started"] > pool.queue.given["written"])  # b writes one it was given
+        _time.sleep(0.1)
+        servers["a"].close()  # and the main line goes, while b has about a second of its own job left
+        assert all([token for token, _ in answer] == expected(200) for answer in answers)
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_a_device_back_with_work_no_queue_here_knows_of_is_cleared_and_the_model_is_laid_out_again(monkeypatch):
+    """A device given up while it was still writing comes back with that work: the layout made over it is refused at
+    first (its seat is taken), and the pool tries again until it is served, instead of staying unserved."""
+    import threading
+
+    import fjotur.front as front
+    from fjotur.front import Pool
+
+    monkeypatch.setattr(front, "LAY_OUT_AGAIN_S", 0.0)
+    gate = threading.Event()
+    gate.set()
+
+    class Held(FakeEngine):  # computes only while the gate is open
+        def run(self, *args, **kwargs):
+            gate.wait(10)
+            return super().run(*args, **kwargs)
+
+    point = MeetingPoint(SECRET)
+    agent = DeviceAgent("a", Held(), 1000)
+    server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
+    assert point.came("a", ARRIVAL)  # here before the pool looks
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 0.5) else None
+
+    try:
+        pool.look(present, "a")
+        assert pool.made is not None
+        seats = pool.made.serving.main_seats
+        pool.remove("a")  # taken for gone
+        agent.assign([Slot("m", seats + 1, None, frozenset({WHOLE}))])  # as a layout before had it: one seat more
+        gate.clear()
+        for n in range(seats + 1):  # while it was gone it went on writing jobs nobody here knows of, in every seat
+            threading.Thread(target=lambda n=n: list(generate([(agent, WHOLE)], f"left behind {n}", PROMPT, 5)), daemon=True).start()
+        assert until(lambda: len(agent.live()["running"]) == seats + 1)
+        happened = pool.look(present, "a")
+        assert any(line.startswith("CAME a") for line in happened)
+        assert pool.made is None and "already runs more" in pool.why_not, happened  # its work holds more seats than the layout gives
+        gate.set()  # the stray work, told to stop, ends
+        assert until(lambda: not agent.live()["running"])
+        for _ in range(3):
+            if pool.made is not None:
+                break
+            pool.look(present, "a")
+        assert pool.made is not None, pool.why_not
+        assert [token for token, _ in pool.submit("after", PROMPT, 6)] == expected(6)
+    finally:
+        gate.set()
+        server.close()
+        point.close()
+
+
+def test_while_a_model_loads_what_the_pool_says_of_itself_does_not_wait_for_the_load():
+    """Saying how the pool stands asks each device what it holds, and a device answers that only once the load it is
+    doing has ended: asked while warming, the page was told nothing until the whole model was in, progress and
+    devices that were ready included. While warming, what was last found is said instead."""
+    import threading
+
+    from fjotur.front import Pool
+
+    gate = threading.Event()
+    gate.set()
+
+    class SlowToLoad(FakeEngine):
+        def load(self, ref):
+            gate.wait(10)
+            return super().load(ref)
+
+    point = MeetingPoint(SECRET)
+    engine = SlowToLoad()
+    server = AgentServer(DeviceAgent("a", engine, 1000), SECRET, allowed_weights={"m"}, join=point.address)
+    assert point.came("a", ARRIVAL)  # here before the pool looks
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8,
+                idle_after=60.0)
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 0.5) else None
+
+    try:
+        pool.look(present, "a")
+        pool.look(present, "a")  # cold holds nothing: what the layout gave it is let go
+        assert pool.warmth.state == "cold" and not engine.loaded  # nothing in memory
+        gate.clear()
+        asking = threading.Thread(target=lambda: list(pool.submit("job", PROMPT, 4)), daemon=True)
+        asking.start()
+        assert until(lambda: pool.warmth.state == "warming")
+        _time.sleep(0.2)  # its load has begun, and waits
+        began = _time.monotonic()
+        pool.holding()
+        assert _time.monotonic() - began < 1.0  # not held up by the load
+        gate.set()
+        asking.join(10)
+        assert pool.warmth.state == "warm" and pool.holding()["a"][0] > 0  # and asked again once it is in
+        engine.room_bytes = lambda: 7 * 2**30  # what a card's driver leaves, as the device says it now
+        assert pool.holding()["a"][2] == 7 * 2**30
+    finally:
+        gate.set()
+        server.close()
+        point.close()
+
+
+def test_a_batch_job_steps_aside_for_a_chat_and_goes_on_to_the_same_text():
+    """One seat on the main line, a long batch job on it: a chat that comes is answered first, and the batch job,
+    put in again with what it had written, ends with exactly the text it would have written alone."""
+    there = Devices({"a": 1000})
+    try:
+        batch = there.pool.submit("batch", PROMPT, 60, kind="batch")
+        first = [next(batch) for _ in range(5)]  # it is being written
+        chat = there.pool.submit("chat", [8, 8], 10)
+        chat_done = []
+        threading_ = __import__("threading")
+        reading = threading_.Thread(target=lambda: chat_done.append(([token for token, _ in chat], _time.monotonic())))
+        reading.start()
+        rest = [token for token, _ in batch]
+        batch_done = _time.monotonic()
+        reading.join(10)
+        assert chat_done and chat_done[0][0] == expected(10, prompt=[8, 8])
+        assert chat_done[0][1] < batch_done  # the chat did not wait for the batch job
+        assert [token for token, _ in first] + rest == expected(60)  # and the batch job wrote on as if nothing happened
+        assert batch.stepped_aside >= 1 and there.pool.queue.stepped_aside >= 1
+    finally:
+        there.close()
+
+
+def test_a_cold_model_answers_once_its_main_line_has_loaded_without_waiting_for_a_slower_helper():
+    from fjotur.front import Pool
+
+    class LoadsSlowly(FakeEngine):
+        def __init__(self, seconds):
+            super().__init__()
+            self.seconds = seconds
+
+        def load(self, ref):
+            _time.sleep(self.seconds)
+            return super().load(ref)
+
+    point = MeetingPoint(SECRET)
+    servers = {"a": AgentServer(DeviceAgent("a", LoadsSlowly(0.0), 1000), SECRET, allowed_weights={"m"}, join=point.address),
+               "b": AgentServer(DeviceAgent("b", Slow(), 1000), SECRET, allowed_weights={"m"}, join=point.address)}
+    assert all(point.came(name, ARRIVAL) for name in servers)  # here before the pool looks
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8,
+                idle_after=60.0)
+
+    def present(name):
+        return point.agent(name, wait=2) if point.came(name, 0.5) else None
+
+    try:
+        pool.look(present, "ab")
+        pool.look(present, "ab")  # cold: the rows are let go
+        assert pool.made.serving.plan.chosen.stages[0].device == "a" and pool.warmth.state == "cold"
+        servers["b"]._agent._engine.load = lambda ref, slow=servers["b"]._agent._engine.load: (_time.sleep(2.0), slow(ref))[1]
+        began = _time.monotonic()
+        answers = [pool.submit(f"j{n}", PROMPT, 6) for n in range(3)]
+        first = next(answers[0])
+        assert _time.monotonic() - began < 1.5  # the helper's two seconds were not waited for
+        assert [first[0], *(token for token, _ in answers[0])] == expected(6)
+        assert all([token for token, _ in answer] == expected(6) for answer in answers[1:])
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_a_device_process_of_the_same_build_is_not_measured_again_and_one_of_another_build_is(monkeypatch):
+    """A device started again (a new process under its name) that says the same build keeps what was measured of the
+    one before: no survey, no curve. One that says another build, or none, is measured anew."""
+    import fjotur.front as front
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+    surveyed = []
+    real = front.survey
+    monkeypatch.setattr(front, "survey", lambda cap, agent, *a, **k: (surveyed.append(agent.name), real(cap, agent, *a, **k))[1])
+
+    def present(name):
+        # Only devices that are here are asked for: each request may wait for one of its connections as long as a
+        # busy machine takes to open it again.
+        return point.agent(name, wait=ARRIVAL) if point.came(name, 0.5) else None
+
+    def comes(build):
+        server = AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address, build=build)
+        assert until(lambda: point.said_by("a").get("build") == build and point.came("a", 0))
+        return server
+
+    try:
+        first = comes("build-1")
+        pool.look(present, "a", point.id_of)
+        assert surveyed == ["a"] and pool._cap.builds == {"a": "build-1"}
+        for build, measured_again in (("build-1", False), ("build-2", True), (None, True)):
+            first.close()
+            assert until(lambda: not point.here("a", wait=0.1))  # it has gone
+            pool.remove("a")
+            first = comes(build)
+            before = len(surveyed)
+            happened = pool.look(present, "a", point.id_of)  # another process: another id
+            assert any(line.startswith("CAME a") for line in happened), happened
+            assert (len(surveyed) > before) == measured_again, build
+            assert pool.made is not None
+    finally:
+        first.close()
+        point.close()
+
+
+def test_a_front_started_again_with_what_was_measured_read_back_does_not_measure_a_device_of_the_same_build(monkeypatch):
+    import fjotur.front as front
+    from fjotur import capability
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address, build="b1")
+
+    def present(name):
+        # Only devices that are here are asked for: each request may wait for one of its connections as long as a
+        # busy machine takes to open it again.
+        return point.agent(name, wait=ARRIVAL) if point.came(name, 0.5) else None
+
+    try:
+        assert until(lambda: point.said_by("a").get("build") == "b1")
+        first = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+        first.look(present, "a", point.id_of)
+        kept = capability.dumps(first._cap)  # what the front that stops leaves behind
+        surveyed = []
+        monkeypatch.setattr(front, "survey", lambda *a, **k: surveyed.append(1))
+        again = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8,
+                     capabilities=capability.loads(kept))
+        again.look(present, "a", point.id_of)
+        assert surveyed == [] and again.made is not None  # laid out from what was read back
+        assert [token for token, _ in again.submit("j", PROMPT, 6)] == expected(6)
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_long_prompt_read_in_pieces_says_how_far_through_the_front_and_not_again_once_carried_on():
+    from fjotur.jobs import Reading
+
+    prompt = [5, 6, 7, 8, 9, 10, 11]  # read two at a time: three pieces before the last one, which writes
+    there = Devices({"a": 1000, "b": 1000}, read_in=2)
+    try:
+        assert there.pool.made.reads_in_pieces  # the fake devices said so with their timing
+        answer, got, readings = there.pool.submit("job", prompt, 12), [], []
+        for item in answer:
+            if isinstance(item, Reading):
+                assert not got, "progress comes before anything is written"
+                readings.append((item.done, item.total))
+                continue
+            got.append(item[0])
+            if len(got) == 3:
+                there.servers[there.home()].close()  # carried on: its new line reads it all again, and says nothing of it
+        assert readings == [(2, 7), (4, 7), (6, 7)] and answer.carries == 1
+        assert got == expected(12, prompt=prompt)
+    finally:
+        there.close()
+
+
+class Logged(Slow):
+    """Says when each of its passes begins and ends, in one order kept for every device of a test (``log``)."""
+
+    log, lock = [], __import__("threading").Lock()
+    name = "?"
+
+    def run(self, ref, job, **kwargs):
+        with Logged.lock:
+            Logged.log.append((self.name, "begin", job, self.tokens_read(ref, job)))
+        try:
+            return super().run(ref, job, **kwargs)
+        finally:
+            with Logged.lock:
+                Logged.log.append((self.name, "end", job, self.tokens_read(ref, job)))
+
+
+def split_line(**options):
+    Logged.log = []
+    there = Devices({"a": 200, "b": 200}, engine=Logged, peers=True, **options)  # cut over the two
+    for name, engine in there.engines.items():
+        engine.name = name
+    stages = [stage.device for stage in there.pool.made.serving.plan.chosen.stages]
+    assert len(stages) == 2
+    return there, stages
+
+
+def overlapped(stages, job):
+    """Whether at some moment both devices of the line were in the middle of a pass of ``job``."""
+    inside = {device: 0 for device in stages}
+    for device, what, name, _ in Logged.log:
+        if name != job or device not in inside:
+            continue
+        inside[device] += 1 if what == "begin" else -1
+        if all(inside.values()):
+            return True
+    return False
+
+
+def test_a_long_prompt_over_two_devices_is_read_overlapping_and_writes_what_one_pass_writes(monkeypatch):
+    from fjotur.jobs import Reading
+
+    prompt = list(range(5, 16))  # eleven positions, two a piece: five pieces before the last
+    there, stages = split_line(read_in=2)
+    try:
+        answer, got, readings = there.pool.submit("job", prompt, 8), [], []
+        for item in answer:
+            if isinstance(item, Reading):
+                readings.append(item.done)
+            else:
+                got.append(item[0])
+        assert got == expected(8, prompt=prompt) and readings == [2, 4, 6, 8, 10]
+        assert overlapped(stages, "job")
+    finally:
+        there.close()
+    monkeypatch.setattr("fjotur.coordinate.waits_in_order", lambda line: False)  # each piece down the line before the next
+    there, stages = split_line(read_in=2)
+    try:
+        got = [item[0] for item in there.pool.submit("again", prompt, 8) if not isinstance(item, Reading)]
+        assert got == expected(8, prompt=prompt) and not overlapped(stages, "again")
+    finally:
+        there.close()
+
+
+def test_a_reader_that_goes_away_in_the_middle_of_a_long_prompt_leaves_nothing_waiting_on_any_device():
+    import threading
+
+    from fjotur.jobs import Reading
+
+    class Gated(Logged):
+        go = threading.Event()
+
+        def run(self, ref, job, **kwargs):
+            if self.name == "held":
+                Gated.go.wait(10)
+            return super().run(ref, job, **kwargs)
+
+    Logged.log = []
+    Gated.go.clear()
+    there = Devices({"a": 200, "b": 200}, engine=Gated, peers=True, read_in=2)
+    try:
+        first, second = [stage.device for stage in there.pool.made.serving.plan.chosen.stages]
+        there.engines[second].name = "held"  # the later device holds its first piece: the others wait behind it
+        answer = there.pool.submit("job", list(range(5, 16)), 8)
+        reader = threading.Thread(target=lambda: next(answer, None), daemon=True)
+        reader.start()
+        _time.sleep(0.5)
+        answer.close()  # the reader goes away while the prompt is being read
+        Gated.go.set()
+        deadline = _time.monotonic() + 5
+        while _time.monotonic() < deadline and any(agent._waiting or agent._working for agent in there.agents.values()):
+            _time.sleep(0.05)
+        assert not any(agent._waiting for agent in there.agents.values())
+        assert not any(agent._working for agent in there.agents.values())
+    finally:
+        Gated.go.set()
+        there.close()
+
+
+class Held(FakeEngine):
+    """Once ``holding``, holds every pass until let go (``go``), so that whoever reads the answer is left waiting for a
+    token. Not before: the pool's survey of the device runs passes of its own."""
+
+    def __init__(self, *args, **kwargs):
+        import threading
+
+        super().__init__(*args, **kwargs)
+        self.holding, self.go, self.waiting = False, threading.Event(), threading.Event()
+
+    def run(self, *args, **kwargs):
+        if self.holding:
+            self.waiting.set()
+            self.go.wait(10)
+        return super().run(*args, **kwargs)
+
+
+def test_an_answer_closed_from_another_thread_while_its_reader_waits_wakes_the_reader_and_frees_the_device():
+    import threading
+
+    there = Devices({"a": 1000}, engine=Held, carry_wait=5.0)
+    there.engines["a"].holding = True
+    try:
+        answer, ended = there.pool.submit("job", PROMPT, 6), threading.Event()
+
+        def read():  # as the entry reads a reply, on a thread of its own
+            for _ in answer:
+                pass
+            ended.set()
+
+        threading.Thread(target=read, daemon=True).start()
+        assert there.engines["a"].waiting.wait(5)  # the device is held in a pass: the reader waits for a token
+        answer.close()  # its caller went away
+        assert ended.wait(2)  # woken at once, not when the device is let go
+        there.engines["a"].go.set()
+        assert [token for token, _ in there.pool.submit("after", PROMPT, 6)] == expected(6)
+    finally:
+        there.engines["a"].go.set()
+        there.close()

@@ -1,0 +1,53 @@
+import { useTranslation } from "react-i18next";
+import { useApi, useAct, usePoolView } from "../data";
+import * as view from "../view";
+import { measuringText } from "../parts";
+
+export function Models() {
+  const { t } = useTranslation();
+  const api = useApi();
+  const act = useAct();
+  const { machines, models, summary, labelOf } = usePoolView();
+  const own = machines.find((m) => m.own);
+  const singleMax = machines.reduce((n, m) => Math.max(n, m.lentBytes || 0), 0) || null;
+  const scale = Math.max(summary.lentBytes || 0, ...models.map((m) => m.size || 0)) || 1;
+  return (
+    <main className="page">
+      <section className="row spread">
+        <h1>{t("modelsTitle")}</h1>
+        <span className="muted small">{summary.lentBytes ? t("capacity", { lent: view.gib(summary.lentBytes), disk: view.gib(own?.diskFree) ?? "—" }) : t("capacityNone", { disk: view.gib(own?.diskFree) ?? "—" })}</span>
+      </section>
+      <section className="list">
+        {models.map((m) => {
+          // Until devices report how far they have loaded, loading has no percentage to show.
+          const state = m.measuring ? measuringText(t, m.measuring)
+            : m.running ? (m.warmth ? (m.warmth.state === "warming" && m.warmth.progress == null ? t("unitLoadingUnknown") : t(`m.${m.warmth.state}`, { pct: m.warmth.progress ?? 0 })) : t("m.running"))
+            : m.downloading ? t("m.downloading", { pct: m.downloading.pct ?? 0 })
+            : m.failed ? (m.failed.noRoom ? t("m.noRoom", { missing: view.gib(m.failed.missingBytes) }) : t("m.failed"))
+            : m.short ? (m.short.machine ? t("m.lendMore", { machine: labelOf(m.short.machine), more: view.gib(m.short.bytes) }) : t("m.anotherMachine", { more: view.gib(m.short.bytes) }))
+            : m.ready.length ? t("m.ready") : t("m.unknown");
+          // On a member the buttons stay: pressing one says which machine the change is made on.
+          const canChange = !m.downloading;
+          return (
+            <div className="model hover-actions" key={m.name}>
+              <div>
+                <div className="name">{view.shortName(m.name)}</div>
+                <div className="muted small">{view.gib(m.size) ?? ""}</div>
+              </div>
+              <div className="bar" role="img" aria-label={state}>
+                <span className={m.running ? "fill key" : "fill"} style={{ width: `${Math.min(100, ((m.size || 0) / scale) * 100)}%` }} />
+                {singleMax ? <span className="mark" style={{ left: `${Math.min(100, (singleMax / scale) * 100)}%` }} /> : null}
+              </div>
+              <span className={`small ${m.running ? "key-text" : "muted"}`}>{state}</span>
+              <div className="actions">
+                {canChange ? (m.ready.length
+                  ? <button className="small-button" onClick={() => act(() => api.removeModel(m.name))}>{t("remove")}</button>
+                  : <button className="small-button primary" onClick={() => act(() => api.downloadModel(m.name))}>{t("download")}</button>) : null}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+    </main>
+  );
+}

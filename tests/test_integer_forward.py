@@ -1,0 +1,4759 @@
+"""The whole-number engine in C (``fjotur/engines/whole/forward.c``) against the plain reference, on a model small enough to
+make here.
+
+The engine's own check (``integer_forward.py --check``) needs a model exported from downloaded weights. Here the
+same check runs on random weights of the same layout, put through the same export, in each format the sums can
+take and by each way of doing products this machine has. The shapes are chosen to be awkward: rows that do not
+fill the matrix unit's blocks, an odd number of tokens, runs of columns that leave a shorter last run.
+
+Skipped only where torch or numpy is missing; a C side that does not build is a failure.
+"""
+
+import ctypes
+import json
+import math
+import pathlib
+import platform
+import sys
+
+import pytest
+
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+pytest.importorskip("safetensors")
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "reference"))
+import integer_engine_typed as typed  # noqa: E402
+import integer_forward as engine  # noqa: E402
+from fjotur.engines.whole import forward as core  # noqa: E402
+import integer_model  # noqa: E402
+import integer_spec  # noqa: E402
+
+# a head of 64 numbers, as the models that are used have: the engine has ways of its own for that size
+LAYERS, WIDTH, HEADS, KV_HEADS, INNER, VOCAB = 2, 128, 2, 1, 160, 301
+# (run, mix): short runs that divide the columns (two rows against two positions); runs that leave a shorter last
+# one; mixed, where a 32-bit lane holds exactly one run multiplied back; mixed, where it holds none (each run is
+# added up first), with a shorter last run; and a run longer than any product is wide, as in the models that are
+# used.
+FORMATS = {"runs of 16": (16, 0), "runs of 24": (24, 0), "runs of 16, mixed by 32": (16, 32), "runs of 48, mixed by 32": (48, 32),
+           "one run, mixed by 32": (1024, 32)}
+THREADS = (1, 3)
+
+
+def tokens(count, seed):
+    return [int(n) for n in np.random.default_rng(seed).integers(0, VOCAB, size=count)]
+
+
+SHORT, LONG = tokens(24, 1), tokens(300, 2)
+
+
+def random_weights(directory, inner=INNER, heads=HEADS, kv_heads=KV_HEADS, own_scores=False, width=WIDTH):
+    """Weights laid out as the real model's are, drawn at random. ``own_scores``: with a table of its own for the
+    scores, as the larger models have, instead of taking them against the token table."""
+    from safetensors.torch import save_file
+
+    made = torch.Generator().manual_seed(0)
+
+    def drawn(*shape, scale=1.0):
+        return torch.randn(*shape, generator=made) * scale
+
+    kv = kv_heads * (width // heads)
+    raw = {"model.embed_tokens.weight": drawn(VOCAB, width, scale=0.05), "model.norm.weight": 1 + drawn(width, scale=0.1)}
+    for layer in range(LAYERS):
+        name = f"model.layers.{layer}."
+        for short, outs, cols in (("self_attn.q_proj", width, width), ("self_attn.k_proj", kv, width), ("self_attn.v_proj", kv, width),
+                                  ("self_attn.o_proj", width, width), ("mlp.gate_proj", inner, width), ("mlp.up_proj", inner, width), ("mlp.down_proj", width, inner)):
+            raw[name + short + ".weight"] = drawn(outs, cols, scale=cols**-0.5)
+            if short[-6] in "qkv":
+                raw[name + short + ".bias"] = drawn(outs, scale=0.1)
+        raw[name + "input_layernorm.weight"] = 1 + drawn(width, scale=0.1)
+        raw[name + "post_attention_layernorm.weight"] = 1 + drawn(width, scale=0.1)
+    if own_scores:
+        raw["lm_head.weight"] = drawn(VOCAB, width, scale=0.05)
+    save_file(raw, str(directory / "model.safetensors"))
+    (directory / "config.json").write_text(json.dumps({
+        "num_hidden_layers": LAYERS, "hidden_size": width, "num_attention_heads": heads, "num_key_value_heads": kv_heads,
+        "rope_theta": 10000.0, "rms_norm_eps": 1e-6, "tie_word_embeddings": not own_scores}))
+
+
+EXPERTS, CHOSEN, EXPERT_INNER = 6, 2, 64  # an expert's inner size divides into the blocks values are mixed in
+SHARED_INNER = 96  # of an expert every position goes through, in the models that have one
+
+
+def random_mixture(directory, constants=True, inner=EXPERT_INNER, named=False):
+    """Weights laid out as a model's whose feed-forward step is a mixture of experts (every expert of a layer in
+    one array, no bias in attention), drawn at random. ``constants``: with the constants such a model multiplies
+    by (a token's row as it enters, attention's scores, what a step adds, the final scores). ``named``: laid out
+    as the other family's files are instead: every expert's weights named on their own, an expert every
+    position goes through, the chosen experts weighted by the softmax over all of them as it is, a bias in
+    attention, a table of its own for the scores, and no constants."""
+    from safetensors.torch import save_file
+
+    made = torch.Generator().manual_seed(1)
+
+    def drawn(*shape, scale=1.0):
+        return torch.randn(*shape, generator=made) * scale
+
+    kv = KV_HEADS * (WIDTH // HEADS)
+    raw = {"model.embed_tokens.weight": drawn(VOCAB, WIDTH, scale=0.05), "model.norm.weight": 1 + drawn(WIDTH, scale=0.1)}
+    for layer in range(LAYERS):
+        name = f"model.layers.{layer}."
+        for short, outs, cols in (("self_attn.q_proj", WIDTH, WIDTH), ("self_attn.k_proj", kv, WIDTH), ("self_attn.v_proj", kv, WIDTH), ("self_attn.o_proj", WIDTH, WIDTH)):
+            raw[name + short + ".weight"] = drawn(outs, cols, scale=cols**-0.5)
+        if named:
+            for short, outs in (("q_proj", WIDTH), ("k_proj", kv), ("v_proj", kv)):
+                raw[name + f"self_attn.{short}.bias"] = drawn(outs, scale=0.1)
+            raw[name + "mlp.gate.weight"] = drawn(EXPERTS, WIDTH, scale=3 * WIDTH**-0.5)
+            for expert in range(EXPERTS):
+                raw[name + f"mlp.experts.{expert}.gate_proj.weight"] = drawn(inner, WIDTH, scale=WIDTH**-0.5)
+                raw[name + f"mlp.experts.{expert}.up_proj.weight"] = drawn(inner, WIDTH, scale=WIDTH**-0.5)
+                raw[name + f"mlp.experts.{expert}.down_proj.weight"] = drawn(WIDTH, inner, scale=inner**-0.5)
+            raw[name + "mlp.shared_expert.gate_proj.weight"] = drawn(SHARED_INNER, WIDTH, scale=WIDTH**-0.5)
+            raw[name + "mlp.shared_expert.up_proj.weight"] = drawn(SHARED_INNER, WIDTH, scale=WIDTH**-0.5)
+            raw[name + "mlp.shared_expert.down_proj.weight"] = drawn(WIDTH, SHARED_INNER, scale=SHARED_INNER**-0.5)
+            raw[name + "mlp.shared_expert_gate.weight"] = drawn(1, WIDTH, scale=3 * WIDTH**-0.5)
+        else:
+            raw[name + "block_sparse_moe.input_linear.weight"] = drawn(EXPERTS, 2 * inner, WIDTH, scale=WIDTH**-0.5)
+            raw[name + "block_sparse_moe.output_linear.weight"] = drawn(EXPERTS, WIDTH, inner, scale=inner**-0.5)
+            raw[name + "block_sparse_moe.router.layer.weight"] = drawn(EXPERTS, WIDTH, scale=WIDTH**-0.5)
+        raw[name + "input_layernorm.weight"] = 1 + drawn(WIDTH, scale=0.1)
+        raw[name + "post_attention_layernorm.weight"] = 1 + drawn(WIDTH, scale=0.1)
+    save_file(raw, str(directory / "model.safetensors"))
+    config = {"num_hidden_layers": LAYERS, "hidden_size": WIDTH, "num_attention_heads": HEADS, "num_key_value_heads": KV_HEADS, "rope_theta": 10000.0,
+              "rms_norm_eps": 1e-6, "tie_word_embeddings": True, "num_local_experts": EXPERTS, "num_experts_per_tok": CHOSEN}
+    if named:
+        raw["lm_head.weight"] = drawn(VOCAB, WIDTH, scale=0.05)
+        config = {"num_hidden_layers": LAYERS, "hidden_size": WIDTH, "num_attention_heads": HEADS, "num_key_value_heads": KV_HEADS, "rope_theta": 10000.0,
+                  "rms_norm_eps": 1e-6, "tie_word_embeddings": False, "num_experts": EXPERTS, "num_experts_per_tok": CHOSEN, "norm_topk_prob": False}
+        save_file(raw, str(directory / "model.safetensors"))
+    elif constants:
+        config.update({"embedding_multiplier": 12.0, "attention_multiplier": 0.015625, "residual_multiplier": 0.22, "logits_scaling": 6.0})
+    (directory / "config.json").write_text(json.dumps(config))
+
+
+# On x86 the engine is also built as for a processor without the instruction that adds four byte products at once:
+# the two instructions that stand in for it are otherwise never run on a machine that has it.
+BUILDS = {"as built for this processor": ()}
+if platform.machine().lower() in ("amd64", "x86_64"):
+    BUILDS["without the four-products instruction"] = core.WITHOUT_FOUR_PRODUCTS
+# On 64-bit Arm, as for a processor that has the vector instructions but none summing 8-bit products (the older ones):
+# the lines that use the one without the other.
+if platform.machine().lower() in ("arm64", "aarch64"):
+    BUILDS["without the sums of 8-bit products"] = core.WITHOUT_BYTE_SUMS
+
+# Processors this machine is not: the C side has to compile for them as it is, by the compiler the ziglang package
+# brings (which compiles for any of them from any machine). Compiling is all that is checked here: none of them runs it.
+OTHER_PROCESSORS = {
+    "64-bit RISC-V": ["-target", "riscv64-linux-gnu"],
+    "64-bit RISC-V with its vector instructions": ["-target", "riscv64-linux-gnu", "-mcpu=generic_rv64+v"],
+    "32-bit RISC-V": ["-target", "riscv32-linux-gnu"],
+    "x86-64 with none of its later instructions": ["-target", "x86_64-linux-gnu", "-mcpu=x86_64"],
+    "x86-64 with 256-bit vectors": ["-target", "x86_64-linux-gnu", "-mcpu=haswell"],
+    "x86-64 with 256-bit vectors and the four-products instruction": ["-target", "x86_64-linux-gnu", "-mcpu=alderlake"],
+    "64-bit Arm without the sums of 8-bit products": ["-target", "aarch64-linux-gnu", "-mcpu=cortex_a72"],
+    "64-bit Arm with them": ["-target", "aarch64-linux-gnu", "-mcpu=cortex_a76"],
+    "32-bit Arm": ["-target", "arm-linux-gnueabihf", "-mcpu=cortex_a7"],
+}
+
+
+@pytest.mark.parametrize("processor", list(OTHER_PROCESSORS))
+def test_the_c_side_compiles_for_a_processor_this_machine_is_not(tmp_path, processor):
+    import importlib.util
+    import subprocess
+
+    if importlib.util.find_spec("ziglang") is None:
+        pytest.skip("the ziglang package (a compiler for other processors) is not installed")
+    source = pathlib.Path(core.__file__).with_suffix(".c")
+    done = subprocess.run([sys.executable, "-m", "ziglang", "cc", *OTHER_PROCESSORS[processor], "-O2", "-c", str(source), "-o", str(tmp_path / "forward.o")],
+                          capture_output=True, text=True, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+@pytest.fixture(scope="module", params=list(BUILDS))
+def lib(request):
+    return core.build(less=BUILDS[request.param])
+
+
+@pytest.fixture(scope="module", params=["as built for this processor", "without vector instructions"])
+def either(request):
+    """The engine as it is built here, and built as a processor without vector instructions would have it: the lines
+    that are otherwise never run on this machine."""
+    return engine.build(plain=request.param == "without vector instructions")
+
+
+@pytest.fixture(scope="module")
+def pool(lib):
+    made = lib.pool_new(max(THREADS), 50)
+    yield made
+    lib.pool_free(made)
+
+
+@pytest.fixture(scope="module")
+def exported(tmp_path_factory):
+    """The whole-number model in each format, from the same random weights."""
+    directory = tmp_path_factory.mktemp("weights")
+    random_weights(directory)
+    made = {}
+    for name, (run, mix) in FORMATS.items():
+        torch.manual_seed(0)  # the grids are chosen on a sample of what the calibration text brings
+        arrays, _, _ = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=run, mix=mix)
+        made[name] = arrays
+    return made
+
+
+# (run, mix, named): the two families of such models that there are files of, each in two formats
+MIXTURES = {"a mixture, runs of 16": (16, 0, False), "a mixture, one run, mixed by 32": (1024, 32, False),
+            "a mixture named apart with a shared expert, runs of 16": (16, 0, True), "a mixture named apart with a shared expert, one run, mixed by 32": (1024, 32, True)}
+
+
+@pytest.fixture(scope="module")
+def exported_mixture(tmp_path_factory):
+    """Models whose feed-forward step is a mixture of experts, as whole numbers: of both families, in two formats."""
+    made = {}
+    for named in (False, True):
+        directory = tmp_path_factory.mktemp("mixture")
+        random_mixture(directory, named=named)
+        for name, (run, mix, of) in MIXTURES.items():
+            if of == named:
+                torch.manual_seed(0)
+                with torch.no_grad():
+                    made[name] = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=run, mix=mix)[0]
+    return made
+
+
+def test_a_model_gone_through_a_piece_at_a_time_exports_the_same(tmp_path, monkeypatch):
+    """The original weights read as they are asked for and dropped again, and the reference keeping only a few of
+    its weights: the same whole numbers as with everything held."""
+    random_weights(tmp_path)
+    texts = [tokens(40, seed) for seed in range(10, 14)]
+    made = []
+    for room in (None, 1 << 18):  # with room for a matrix or two
+        monkeypatch.setattr(integer_spec, "WEIGHTS_KEPT", 8 << 30 if room is None else 1 << 18)
+        torch.manual_seed(0)
+        made.append(integer_spec.whole_numbers(integer_model.Model(tmp_path, room=room), texts, run=16, mix=32)[0])
+    assert sorted(made[0]) == sorted(made[1]) and all(np.array_equal(made[0][key], made[1][key]) for key in made[0])
+
+
+@pytest.mark.parametrize("name", ["runs of 16", "one run, mixed by 32"])
+def test_a_model_with_a_table_of_its_own_for_the_scores(tmp_path, lib, pool, name):
+    """The larger models do not take their scores against the token table: the original computed here, the whole
+    numbers made of it and the engine all use the scores' own table, and the engine is the reference's to the bit."""
+    random_weights(tmp_path, own_scores=True)
+    model = integer_model.Model(tmp_path)
+    assert model.head_name == "lm_head.weight" and not torch.equal(model.raw["lm_head.weight"], model.raw["embed_tokens.weight"])
+    torch.manual_seed(0)
+    arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 16)], run=FORMATS[name][0], mix=FORMATS[name][1])[0]
+    assert "head.w" in arrays and not np.array_equal(arrays["head.w"], arrays["embed.w"])
+    results = engine.checked(loaded(arrays, lib, pool), arrays, integer_spec.Reference(arrays), SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]
+    with torch.no_grad():  # and the whole numbers still choose as the original does
+        original = model.forward(SHORT, integer_model.How("as the library computes it"))[0]
+        whole = integer_spec.Reference(arrays).forward(SHORT)[0]
+    assert int(original.argmax()) in whole.topk(3).indices.tolist()
+
+
+@pytest.mark.parametrize("own_scores", [False, True], ids=["scores against the token table", "scores against a table of their own"])
+def test_the_original_a_layer_at_a_time_is_the_original(tmp_path, own_scores):
+    """What a large model's quality is measured against (``integer_quality_large.Original``: one layer held at a
+    time, 32-bit floating point) is the original as it is computed whole, to what 32 bits keep."""
+    import integer_quality_large as large
+
+    random_weights(tmp_path, own_scores=own_scores)
+    whole, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    texts = [tokens(40, 3), tokens(17, 4), tokens(1, 5)]
+    with torch.no_grad():
+        got = large.Original(tmp_path, "cpu").scores(texts, 1)
+        for text, scores in zip(texts, got):
+            want = whole.forward(text, plain)
+            assert scores.shape == want.shape and float((scores - want).abs().max()) < 1e-4 and int(scores.argmax()) == int(want.argmax())
+
+
+WIDE = 992  # columns enough for a 32-bit lane to run over if it is not emptied in time; still not a multiple of 64
+
+
+@pytest.fixture(scope="module")
+def exported_wide(tmp_path_factory):
+    """One mixed format of a model whose last product of a layer is wide."""
+    directory = tmp_path_factory.mktemp("wide")
+    random_weights(directory, inner=WIDE)
+    torch.manual_seed(0)
+    return integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16, mix=32)[0]
+
+
+ODD = 172  # columns in 43 groups of 4: not a whole number of the four groups a way may take at a time
+
+
+@pytest.fixture(scope="module")
+def exported_odd(tmp_path_factory):
+    """A model whose last product of a layer has columns that come in fours and not in sixteens."""
+    directory = tmp_path_factory.mktemp("odd")
+    random_weights(directory, inner=ODD)
+    torch.manual_seed(0)
+    return integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+
+
+@pytest.fixture(scope="module", params=[(8, 4), (1, 1)], ids=["heads of 16", "one head of 128"])
+def exported_other_heads(request, tmp_path_factory):
+    """The same in heads of other sizes: 16 numbers, which go the plain way through attention, and 128."""
+    directory = tmp_path_factory.mktemp("other_heads")
+    random_weights(directory, heads=request.param[0], kv_heads=request.param[1])
+    torch.manual_seed(0)
+    return integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+
+
+def loaded(arrays, lib, pool, way=None, handle=None, from_=None):
+    model = engine.Whole(arrays, lib, 1, way=way, handle=handle, from_=from_, pool=pool)
+    model.model.least = 0  # these products are small: hand every one of them out, or the threads are never used
+    return model
+
+
+def ways_for(lib, arrays):
+    """Every way this machine has for the format, whether or not it is worth it for runs this short; and the own sums."""
+    return [(None, None)] + engine.ways_here(lib, engine.run_of(arrays))
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_the_model_made_here_is_not_an_empty_one(exported, name):
+    """Numbers that are all nothing, or all at their limit, would agree whatever the engine did."""
+    reference = integer_spec.Reference(exported[name])
+    reference.seen = []
+    with torch.no_grad():
+        scores = reference.forward(SHORT, at=list(range(len(SHORT))))
+    assert len({int(row.argmax()) for row in scores}) > 4
+    for what, value in reference.seen:
+        limit = integer_spec.STREAM if "stream" in what or what == "scores" else integer_spec.TOP
+        assert (value != 0).float().mean() > 0.5, what
+        assert (value.abs() >= limit).float().mean() < 0.2, what
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_every_step_is_the_references_by_every_way(exported, lib, pool, name):
+    arrays = exported[name]
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        model = loaded(arrays, lib, pool, way, handle, from_=1)  # from one position on: squares not filled, calls of every size
+        model.tally()
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{way.name if way else 'own'}: {different}"
+        done = {how for how, count in model.tally().items() if count}
+        assert done == set(model.goes.values()), "the products did not go the ways the model was loaded with"
+
+
+def test_every_step_by_every_way_where_columns_do_not_come_in_sixteens(exported_odd, lib, pool):
+    """A way that lays values or weights out several groups of 4 columns at a time has some left over at the end."""
+    reference = integer_spec.Reference(exported_odd)
+    for way, handle in ways_for(lib, exported_odd):
+        model = loaded(exported_odd, lib, pool, way, handle, from_=1)
+        results = engine.checked(model, exported_odd, reference, SHORT, LONG, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{way.name if way else 'own'}: {different}"
+
+
+def test_every_step_with_heads_of_another_size(exported_other_heads, lib, pool):
+    model = loaded(exported_other_heads, lib, pool)
+    results = engine.checked(model, exported_other_heads, integer_spec.Reference(exported_other_heads), SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]
+
+
+@pytest.mark.parametrize("name", ["runs of 16", "runs of 24", "one run, mixed by 32"])
+def test_every_step_without_vector_instructions(exported, name):
+    """What a processor with none of them would run: every step, by the plain lines of each."""
+    plain = engine.build(plain=True)
+    arrays = exported[name]
+    model = loaded(arrays, plain, None)
+    results = engine.checked(model, arrays, integer_spec.Reference(arrays), SHORT, LONG, threads=(1, 2))
+    assert not [what for what, same in results if not same]
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_calls_on_both_sides_of_where_a_way_takes_over(exported, lib, pool, name):
+    arrays = exported[name]
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(LONG, at=list(range(len(LONG)))).numpy()
+    for way, handle in ways_for(lib, arrays)[1:]:
+        model = loaded(arrays, lib, pool, way, handle, from_=max(way.from_, 4))  # a way that takes one position too has no other side: here from 4
+        for threads in THREADS:
+            model.use(threads)
+            model.rewind()
+            model.tally()
+            rows, at = [], 0
+            for size in (1, 2, 3, 5, 7, 30, 70, len(LONG)):
+                rows += list(model.read(LONG[at:at + size], wanted=len(LONG[at:at + size]), scores=True)[1])
+                at += size
+            assert np.array_equal(np.stack(rows), want), way.name
+            done = model.tally()
+            assert done["own"] and done[way.name], "the calls were meant to go both ways"
+
+
+def rows_that_add_up(arrays, lib, pool, run, mix):
+    """Two rows of a product set against one position's values, every weight the largest there is and of the value's
+    sign (and of the other sign), so that nothing cancels: the sums by every way, against the reference's."""
+    arrays = dict(arrays)
+    generator = np.random.default_rng(7)
+    given = {}
+    for short in ("q", "down"):
+        w = arrays[f"0.{short}.w"].copy()
+        x = generator.choice([-32767, 32767], size=(17, w.shape[1]))
+        reaches = torch.from_numpy(x[0])
+        if mix:
+            reaches = integer_spec.mixed(reaches, mix, torch.from_numpy(arrays["mix.signs"])).to(torch.int64)
+        reaches = integer_spec.narrowed(reaches, run)[0]
+        w[0] = np.where(reaches.numpy() < 0, -127, 127)
+        w[1] = -w[0]
+        arrays[f"0.{short}.w"], given[short] = w, x
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        for short, f_in, after in (("q", "g_attn.f", int(arrays["q.f"][0])), ("down", "down_in.f", int(arrays["resid.f"][2]))):
+            for positions in (1, 9, 17):
+                x = given[short][:positions]
+                with torch.no_grad():
+                    want = reference.product(torch.from_numpy(x), 0, short, int(arrays[f_in][0]), after, None).numpy()
+                for threads in THREADS:
+                    model.use(threads)
+                    assert np.array_equal(model.sums_alone(0, short, x), want), (way.name if way else "own", short, positions, threads)
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_rows_made_to_add_up_as_far_as_they_can(exported, lib, pool, name):
+    """Weights drawn at random never bring a sum near what the engine's narrower numbers hold."""
+    rows_that_add_up(exported[name], lib, pool, *FORMATS[name])
+
+
+def test_rows_that_add_up_past_what_a_32_bit_lane_holds(exported_wide, lib, pool):
+    """Mixed values can be many times a 16-bit one, so a lane that gathers runs already multiplied back has to be
+    emptied before it runs over; across this many columns, rows that do not cancel run over if it is not."""
+    rows_that_add_up(exported_wide, lib, pool, 16, 32)
+
+
+def test_what_passes_work_in_is_kept_between_them_and_given_back_when_told(lib):
+    """Large pieces a pass works in come from the system and are kept for the next pass; told to, every one goes
+    back at once. Small ones are the allocator's and are not counted. Sizes are powers of two, so passes of about
+    one length share pieces; and with more sizes than can be kept, those asked for longest ago give way."""
+    lib.scratch_release()
+    assert lib.scratch_kept() == 0
+    large = 3 << 20
+    taken = lib.scratch_taken()
+    kept = lib.scratch_alone(large)
+    assert kept == 4 << 20 and lib.scratch_taken() == taken + 1  # handed back: kept, at the power of two that holds it
+    assert lib.scratch_alone(large) == kept and lib.scratch_alone(large - (1 << 20)) == kept  # the same piece, taken again
+    assert lib.scratch_taken() == taken + 1  # nothing more was asked of the system
+    assert lib.scratch_alone(100) == kept  # a small one goes elsewhere
+    more = lib.scratch_alone(8 * large)  # one much larger does not fit it: another is taken and kept beside it
+    assert more == kept + (32 << 20) and lib.scratch_taken() == taken + 2
+    assert lib.scratch_release() == more and lib.scratch_kept() == 0
+    # passes of a few lengths in turn, as a queue of prompts of every length gives them: after the first round of
+    # them nothing more is asked of the system
+    sizes = [(1 << 20) * n for n in (1, 2, 3, 6, 12, 24, 48, 96)]
+    for size in sizes:
+        lib.scratch_alone(size)
+    taken = lib.scratch_taken()
+    for _ in range(5):
+        for size in sizes:
+            lib.scratch_alone(size)
+    assert lib.scratch_taken() == taken
+    lib.scratch_release()
+    # more sizes than are kept: the one not asked for longest gives way, and what is kept stays bounded
+    for power in range(18, 18 + 12):
+        lib.scratch_alone((1 << power) + 1)
+    assert 0 < lib.scratch_kept() <= sum(1 << (power + 1) for power in range(18, 30))
+    assert lib.scratch_release() > 0 and lib.scratch_kept() == 0
+
+
+def test_one_row_against_one_position_in_runs_a_lane_holds_one_of(lib):
+    """A row's sum for one position where a 32-bit lane holds no more than one run's products: every length around
+    the sixteens and sixty-fours it is taken in, runs shorter and longer than the row, numbers at their limits."""
+    generator = np.random.default_rng(23)
+    for cols in (1, 15, 16, 17, 47, 63, 64, 65, 80, 127, 128, 129, 200, 896, 1041):
+        for run in (16, 64, 1024):
+            groups = (cols + run - 1) // run
+            for kind in ("any", "largest", "least against largest"):
+                row = generator.integers(-128, 128, size=cols).astype(np.int8)
+                values = generator.integers(-128, 128, size=cols).astype(np.int8)
+                if kind == "largest":
+                    row[:], values[:] = 127, 127
+                elif kind == "least against largest":
+                    row[:], values[:] = -128, 127
+                steps = generator.integers(1, 259 * 128 + 1, size=groups).astype(np.int32)
+                want = sum(int((row[at:at + run].astype(np.int64) * values[at:at + run]).sum()) * int(steps[group]) for group, at in enumerate(range(0, cols, run)))
+                assert lib.row8_alone(row.ctypes.data, values.ctypes.data, cols, steps.ctypes.data, run) == want, (cols, run, kind)
+
+
+def test_sums_of_16_bit_numbers_at_their_limits(either):
+    lib = either
+    """Attention's scores: products of two 16-bit numbers reach 2^30, and the engine lets two of them share 32 bits,
+    which holds exactly as far as the values go (32767 either way)."""
+    generator = np.random.default_rng(11)
+    for count in (64, 16, 40, 7, 129):
+        for kind, (first, second) in {"any": (None, None), "largest": (32767, 32767), "least": (-32767, -32767), "largest against least": (32767, -32767)}.items():
+            a = generator.integers(-32767, 32768, size=count)
+            b = generator.integers(-32767, 32768, size=count)
+            if first is not None:
+                a[:], b[:] = first, second
+                if kind == "largest" and count > 20:
+                    a[count // 2], b[count // 3] = 5, -9  # not every number the same
+            a16, b16 = a.astype(np.int16), b.astype(np.int16)
+            assert lib.sum16_alone(a16.ctypes.data, b16.ctypes.data, count) == int((a * b).sum()), (count, kind)
+
+
+@pytest.mark.parametrize("name", ["runs of 16", "one run, mixed by 32"])
+def test_the_curve_step_past_every_limit(exported, either, name):
+    """Between a layer's products: sums far past 16 bits either way, and at the limits exactly, in every pairing;
+    with the shift as the model has it, to the left, and too far either way for a 32-bit lane."""
+    for moved in (0, 3, 40, -40):
+        arrays = dict(exported[name])
+        arrays["down_in.f"] = arrays["down_in.f"].copy()
+        if moved:
+            arrays["down_in.f"][0] = int(arrays["curve.f"][0]) + int(arrays["up.f"][0]) + moved
+        curve_past_every_limit(arrays, loaded(arrays, either, None))
+
+
+def curve_past_every_limit(arrays, model):
+    curve = torch.from_numpy(arrays["0.curve"]).to(torch.int64)
+    by = int(arrays["curve.f"][0]) + int(arrays["up.f"][0]) - int(arrays["down_in.f"][0])
+    generator = np.random.default_rng(13)
+    edges = np.array([0, 1, -1, 32766, 32767, 32768, -32766, -32767, -32768, 2**31 - 1, -(2**31), 2**40, -(2**40)])
+    gate = np.concatenate([np.repeat(edges, len(edges)), generator.integers(-40000, 40000, size=INNER)])
+    up = np.concatenate([np.tile(edges, len(edges)), generator.integers(-40000, 40000, size=INNER)])
+    for count in (len(gate), 8, 13, 1):
+        g, u = torch.from_numpy(gate[:count]), torch.from_numpy(up[:count])
+        want = integer_spec.shift(curve[g.clamp(-integer_spec.TOP, integer_spec.TOP) + integer_spec.TOP] * u.clamp(-integer_spec.TOP, integer_spec.TOP), by)
+        want = want.clamp(-integer_spec.TOP, integer_spec.TOP).numpy()
+        assert np.array_equal(model.curve_alone(0, gate[:count], up[:count]), want), count
+
+
+@pytest.mark.parametrize("name", ["runs of 16", "one run, mixed by 32"])
+def test_normalising_rows_of_every_size(exported, either, name):
+    """Rows of nothing, of one number, of the largest there are, and at every size where the step changes its shifts;
+    on the grids the model has, and on grids that make both of the step's shifts go to the left, or too far for a lane."""
+    for moved in (0, 8, 22):
+        arrays = dict(exported[name])
+        if moved:
+            arrays["x_attn.f"], arrays["g_attn.f"] = arrays["x_attn.f"] + moved, arrays["g_attn.f"] + 2 * moved + 6
+        normalised_rows_of_every_size(arrays, loaded(arrays, either, None))
+
+
+def normalised_rows_of_every_size(arrays, model):
+    reference = integer_spec.Reference(arrays)
+    generator = np.random.default_rng(17)
+    rows = [np.zeros(WIDTH, dtype=np.int64), np.full(WIDTH, integer_spec.STREAM), np.full(WIDTH, -integer_spec.STREAM),
+            np.full(WIDTH, 2**31 - 1), np.full(WIDTH, -(2**31)), generator.integers(-3, 4, size=WIDTH)]
+    for size in [2**n for n in range(1, 31)]:
+        rows += [generator.integers(-size, size + 1, size=WIDTH), np.where(np.arange(WIDTH) == 5, size, 0), np.where(np.arange(WIDTH) == 9, -size, 0),
+                 np.where(np.arange(WIDTH) % 2, size - 1, -size)]
+    for which, layer in (("attn", 0), ("mlp", 1), ("last", 0)):
+        for row in rows:
+            with torch.no_grad():
+                want = reference.norm(torch.from_numpy(row.astype(np.int64)), which, layer).numpy()
+            assert np.array_equal(model.norm_alone(which, layer, row), want), (which, int(np.abs(row).max()))
+
+
+def test_turning_values_at_their_limits(exported, either):
+    arrays = exported["runs of 16"]
+    model, reference = loaded(arrays, either, None), integer_spec.Reference(arrays)
+    head, top = WIDTH // HEADS, integer_spec.TOP
+    generator = np.random.default_rng(19)
+    for x in (np.full((HEADS, head), top), np.full((HEADS, head), -top), np.where(np.arange(HEADS * head).reshape(HEADS, head) % 3, top, -top),
+              generator.integers(-top, top + 1, size=(HEADS, head)), generator.integers(-top, top + 1, size=(KV_HEADS, head))):
+        for position in (0, 1, 37, 300):
+            with torch.no_grad():
+                want = reference.turn(torch.from_numpy(x)[:, None, :].expand(-1, position + 1, -1), position + 1)[:, position].numpy()
+            assert np.array_equal(model.turn_alone(x, position), want), position
+
+
+@pytest.mark.parametrize("name", ["runs of 16", "one run, mixed by 32"])
+def test_attention_with_values_no_text_brings(exported, either, name):
+    """Every key counting the same, one key counting for nearly everything, and values at their limits: weights of
+    every size, more keys than a 32-bit lane holds before it is emptied, and sums as large as they get."""
+    arrays = exported[name]
+    reference = integer_spec.Reference(arrays)
+    head, kv, top, count = WIDTH // HEADS, KV_HEADS * (WIDTH // HEADS), integer_spec.TOP, 300
+    generator = np.random.default_rng(23)
+    anything = lambda *shape: generator.integers(-top, top + 1, size=shape)
+    one_key = anything(count, kv) // 64
+    one_key[7] = top
+    cases = {"anything": (anything(count, WIDTH), anything(count, kv), anything(count, kv)),
+             "every key the same, values the largest": (np.full((count, WIDTH), top), np.full((count, kv), top), np.full((count, kv), top)),
+             "every key the same, values the least": (np.full((count, WIDTH), top), np.full((count, kv), top), np.full((count, kv), -top)),
+             "nothing to choose between keys": (np.zeros((count, WIDTH), dtype=np.int64), anything(count, kv), anything(count, kv)),
+             "one key far above the rest": (np.full((count, WIDTH), top), one_key, anything(count, kv)),
+             "small numbers": (anything(count, WIDTH) // 256, anything(count, kv) // 256, anything(count, kv))}
+    model = loaded(arrays, either, None)
+    for what, (q, keys, values) in cases.items():
+        for layer in range(LAYERS):
+            share = HEADS // KV_HEADS
+            by_head = lambda value, heads: torch.from_numpy(value).reshape(count, heads, head).transpose(0, 1)
+            with torch.no_grad():
+                want = reference.attend(by_head(q, HEADS), by_head(keys, KV_HEADS).repeat_interleave(share, 0), by_head(values, KV_HEADS).repeat_interleave(share, 0), layer, int(arrays["o_in.f"][layer]))
+            assert np.array_equal(model.attend_alone(layer, q, keys, values), want.transpose(0, 1).reshape(count, WIDTH).numpy()), (what, layer)
+
+
+def test_a_name_that_is_not_a_field_is_refused(exported, lib, pool):
+    model = loaded(exported["runs of 16"], lib, pool)
+    with pytest.raises(AttributeError):
+        model.model.unit_from = 1
+
+
+def test_threads_are_timed_without_leaving_anything_read(exported, lib, pool):
+    model = loaded(exported["runs of 16"], lib, pool)
+    one, several, timed_one, timed_several = engine.threads_measured(model, [1, 2, 3], tokens=4, guesses=4, prompt=24, rounds=1)
+    assert one in (1, 2, 3) and several in (1, 2, 3)
+    assert set(timed_one) == set(timed_several) == {1, 2, 3}
+    assert model.state.read == 0
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_a_model_cut_between_layers_computes_what_the_whole_one_does(exported, lib, pool, name):
+    """A part of the model reads the stream the part before it left: every way of cutting, read many at once and
+    one at a time, and the two ends on their own (only the token table; only the scores)."""
+    model = loaded(exported[name], lib, pool)
+    with torch.no_grad():
+        want = integer_spec.Reference(exported[name]).forward(LONG[:40], at=list(range(40))).numpy()
+    for threads in THREADS:
+        model.use(threads)
+        for cuts in ([0, 0, 1, LAYERS, LAYERS], [0, LAYERS], [0, 1, 1, LAYERS]):
+            parts = [core.Job(model, 64, first, last, reads_tokens=number == 0, gives_scores=number == len(cuts) - 2) for number, (first, last) in enumerate(zip(cuts, cuts[1:]))]
+            rows = []
+            for size in (7, 1, 1, 20, 1, 10):
+                stream, tokens = None, LONG[len(rows):len(rows) + size]
+                for part in parts[:-1]:
+                    stream = model.part(part, tokens=tokens if stream is None else None, hidden=stream)
+                rows += list(model.part(parts[-1], tokens=tokens if stream is None else None, hidden=stream, wanted=size, scores=True)[1])
+            assert np.array_equal(np.stack(rows), want), (cuts, threads)
+            assert all(part.read == 40 for part in parts)
+
+
+def test_a_part_is_given_only_what_it_reads(exported, lib, pool):
+    model = loaded(exported["runs of 16"], lib, pool)
+    front, back = core.Job(model, 64, 0, 1), core.Job(model, 64, 1, LAYERS)
+    stream = model.part(front, tokens=LONG[:5])
+    for bad in (dict(part=back, tokens=LONG[:5]), dict(part=front, hidden=stream), dict(part=back, hidden=stream * 0 + 2**24), dict(part=front, tokens=[VOCAB])):
+        with pytest.raises(ValueError):
+            model.part(bad.pop("part"), **bad)
+    assert front.read == 5 and back.read == 0
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_a_piece_is_held_alone_and_takes_the_room_worked_out_beforehand(exported, lib, pool, name, tmp_path):
+    """From a file that is opened and not read: only the pieces asked for come into memory, each takes what
+    was worked out from the sizes alone, and a part of the model reads with only its own pieces held."""
+    np.savez(tmp_path / "model.npz", **exported[name])
+    with torch.no_grad():
+        want = integer_spec.Reference(exported[name]).forward(LONG[:20], at=list(range(20))).numpy()
+    for way, handle in ways_for(lib, exported[name]):
+        opened = np.load(tmp_path / "model.npz")
+        model = core.Whole(opened, lib, 1, way=way, handle=handle, pool=pool, pieces=[])
+        model.model.least = 0
+        front, back = core.Job(model, 64, 0, 1, gives_scores=False), core.Job(model, 64, 1, LAYERS, reads_tokens=False)
+        for piece in (0, "table"):
+            assert model.held(piece) == 0
+            model.hold(piece)
+            assert model.held(piece) == model.room_for(piece) > 0, (piece, way and way.name)
+        stream = model.part(front, tokens=LONG[:20])  # the front of the model, with the back not in memory
+        model.let_go(0)
+        assert model.held(0) == 0
+        for piece in (1, "scores"):
+            model.hold(piece)
+            assert model.held(piece) == model.room_for(piece) > 0, (piece, way and way.name)
+        assert np.array_equal(model.part(back, hidden=stream, wanted=20, scores=True)[1], want)
+        opened.close()
+
+
+# -- the same model on a graphics chip, in whole-number types (reference/integer_engine_typed.py) --------------
+
+TYPED = list(FORMATS)
+
+
+def typed_against_the_reference(arrays, x):
+    model, reference = typed.Typed(arrays, x), integer_spec.Reference(arrays)
+    # texts of several lengths, some of which a card that plays back fills out to the same size; the last is read twice
+    for tokens, at in ((SHORT, list(range(len(SHORT)))), (LONG[:70], [0, 33, 69]), (LONG[:40], [39]), (LONG[:64], [63]), (LONG[:65], [64]), (LONG[:65], [64])):
+        with torch.no_grad():
+            want = reference.forward(tokens, at=at).numpy()
+        assert np.array_equal(x.numpy(model.forward(tokens, at=at)), want), (x.name, len(tokens))
+
+
+@pytest.mark.parametrize("name", TYPED)
+def test_the_typed_engine_gives_the_references_scores_on_the_processor(exported, name):
+    typed_against_the_reference(exported[name], typed.Torch("cpu"))
+
+
+@pytest.mark.parametrize("name", TYPED)
+def test_the_typed_engine_gives_the_references_scores_played_back_on_a_card(exported, name):
+    if not torch.cuda.is_available():
+        pytest.skip("no card here that records its steps and plays them back")
+    typed_against_the_reference(exported[name], typed.Torch("cuda"))
+
+
+@pytest.mark.parametrize("name", TYPED)
+def test_the_typed_engine_gives_the_references_scores_through_mlx(exported, name):
+    pytest.importorskip("mlx.core")
+    typed_against_the_reference(exported[name], typed.Mlx())
+
+
+@pytest.mark.parametrize("name", ["runs of 16", "one run, mixed by 32"])
+@pytest.mark.parametrize("constants", [True, False], ids=["with a model's constants", "without"])
+def test_a_mixture_of_experts_as_whole_numbers(tmp_path, name, constants):
+    """A model whose feed-forward step is a mixture of experts, made whole numbers: every sum is exact, a position's
+    result does not depend on what is read with it (so an engine may take an expert over all its positions at
+    once), and it sends positions through the experts the original does and chooses as the original does."""
+    random_mixture(tmp_path, constants)
+    model, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    assert isinstance(model.feed, integer_model.Mixture) and (model.embed_by is not None) == constants
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 16)], run=FORMATS[name][0], mix=FORMATS[name][1])[0]
+        assert list(arrays["moe"]) == [EXPERTS, CHOSEN, 0, 0] and arrays["0.route.w"].shape == (EXPERTS, WIDTH) and arrays[f"1.e{EXPERTS - 1}.down.w"].dtype == np.int8
+        assert "head.w" in arrays or not (constants or FORMATS[name][1])  # the scores' own weights wherever the token table is not what they are taken against
+        reference = integer_spec.Reference(arrays)
+        assert isinstance(reference.feed, integer_spec.Mixture)
+        reference.checking = True
+        whole = reference.forward(SHORT, at=list(range(len(SHORT))))
+        assert reference.checked > 0
+        reference.checking = False
+        for count in (1, 7, len(SHORT) - 1, len(SHORT)):
+            assert torch.equal(reference.forward(SHORT[:count])[0], whole[count - 1])
+        reference.feed.picked, model.feed.picked = [], []
+        reference.forward(LONG[:120])
+        original = model.forward(LONG[:120], plain)
+        alike = [float(((mine[:, :, None] == theirs[:, None, :]).any(-1).sum(-1) == CHOSEN).float().mean()) for mine, theirs in zip(reference.feed.picked, model.feed.picked)]
+        assert len(alike) == LAYERS and min(alike) > 0.9, alike
+        assert int(original[0].argmax()) in reference.forward(LONG[:120])[0].topk(3).indices.tolist()
+
+
+def test_experts_wider_inside_than_the_model_is_wide_are_mixed_too(tmp_path):
+    """Models with few, large experts: an expert's inner size is the widest thing a product is given, and the fixed
+    signs of the mixing have to reach that far. And the original is computed here only as the library does."""
+    random_mixture(tmp_path, inner=3 * WIDTH // 2)
+    model = integer_model.Model(tmp_path)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 14)], run=1024, mix=32)[0]
+        assert len(arrays["mix.signs"]) == 3 * WIDTH // 2 and arrays["0.e0.down.w"].shape == (WIDTH, 3 * WIDTH // 2)
+        reference = integer_spec.Reference(arrays)
+        whole = reference.forward(SHORT, at=list(range(len(SHORT))))
+        assert torch.equal(reference.forward(SHORT[:9])[0], whole[8])
+        with pytest.raises(NotImplementedError):
+            model.forward(SHORT, integer_model.How("the gain folded in", fold=True))
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["experts in one array", "experts named apart"])
+def test_a_model_with_a_part_that_is_not_read_is_refused_by_name(tmp_path, named):
+    """A model of a family whose files look alike but hold something more (a normalisation of q and k, say), or whose
+    configuration turns on something that is not computed: not read as if the rest were the whole of it."""
+    from safetensors.torch import load_file, save_file
+
+    random_mixture(tmp_path, named=named)
+    integer_model.Model(tmp_path)  # as it is, it is read
+    raw = load_file(str(tmp_path / "model.safetensors"))
+    save_file({**raw, "model.layers.1.self_attn.q_norm.weight": torch.ones(WIDTH // HEADS)}, str(tmp_path / "model.safetensors"))
+    with pytest.raises(ValueError, match="not read here.*layers.1.self_attn.q_norm.weight"):
+        integer_model.Model(tmp_path)
+    save_file({key: value for key, value in raw.items() if "layers.0.self_attn.o_proj" not in key}, str(tmp_path / "model.safetensors"))
+    with pytest.raises(ValueError, match="lack.*layers.0.self_attn.o_proj.weight"):
+        integer_model.Model(tmp_path)
+    save_file(raw, str(tmp_path / "model.safetensors"))
+    config = json.loads((tmp_path / "config.json").read_text())
+    (tmp_path / "config.json").write_text(json.dumps({**config, "mlp_only_layers": [0]}))
+    with pytest.raises(ValueError, match="mlp_only_layers"):
+        integer_model.Model(tmp_path)
+
+
+def test_of_experts_scored_alike_the_lower_numbered_is_chosen():
+    """Nothing else says which of two experts with the same score a position goes through; two engines have to
+    choose alike, so the spec says it, and the original computed here chooses the same way."""
+    scores = torch.tensor([[3, 7, 7, 7, 1], [0, 0, 0, 0, 0], [5, 4, 5, 4, 5]])
+    assert integer_spec.Mixture(5, 2, None).choose(scores).tolist() == [[1, 2], [0, 1], [0, 2]]
+    assert integer_model.Mixture(type("Where", (), {"experts": 5})(), 2, None).choose(scores.double()).tolist() == [[1, 2], [0, 1], [0, 2]]
+
+
+def test_the_chosen_experts_weights_are_their_softmax():
+    """The weights of a position's chosen experts, to 16 bits, against the softmax of their scores."""
+    reference = type("Ref", (), {"a": {"exp": torch.floor(torch.exp(-torch.arange(2561, dtype=torch.float64) / 128) * 2.0**16 + 0.5).to(torch.int64)}})()
+    fine = 10
+    real = torch.tensor([[1.5, 1.25, -0.5, 0.0], [3.0, 3.0, 3.0, 3.0], [9.0, -9.0, 0.0, 1.0]], dtype=torch.float64)
+    whole, every = torch.round(real * 2**fine).to(torch.int64), torch.arange(4).repeat(3, 1)
+    weights = integer_spec.softmax_of_chosen(reference, whole, every, fine)
+    assert float((weights.double() / 2**16 - torch.softmax(real, -1)).abs().max()) < 2e-3
+    assert bool(((weights.sum(-1) - 2**16).abs() < 2**16 // 256).all())
+    # of two of the four: their own softmax, or what they have of the softmax over all four
+    two = torch.tensor([[0, 2], [1, 3], [3, 0]])
+    assert float((integer_spec.softmax_of_chosen(reference, whole, two, fine).double() / 2**16 - torch.softmax(torch.gather(real, 1, two), -1)).abs().max()) < 2e-3
+    assert float((integer_spec.softmax_of_all(reference, whole, two, fine).double() / 2**16 - torch.gather(torch.softmax(real, -1), 1, two)).abs().max()) < 2e-3
+
+
+def checked_by_every_way(arrays, lib, pool):
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        model.tally()
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{way.name if way else 'own'}: {different}"
+        done = {how for how, count in model.tally().items() if count}
+        assert done == set(model.goes.values()), "the products did not go the ways the model was loaded with"
+
+
+@pytest.mark.parametrize("name", MIXTURES)
+def test_every_step_of_a_mixture_is_the_references_by_every_way(exported_mixture, lib, pool, name):
+    """The router's scores, what the chosen experts made, and everything around them, at every position: read a
+    token at a time (each expert given one position), in one call (each given all that chose it, a few or many)
+    and in calls of every size; the router and an expert's last product on their own of the largest values."""
+    checked_by_every_way(exported_mixture[name], lib, pool)
+
+
+@pytest.mark.parametrize("name", MIXTURES)
+def test_every_step_of_a_mixture_without_vector_instructions(exported_mixture, name):
+    plain = engine.build(plain=True)
+    arrays = exported_mixture[name]
+    results = engine.checked(loaded(arrays, plain, None), arrays, integer_spec.Reference(arrays), SHORT, LONG, threads=(1, 2))
+    assert not [what for what, same in results if not same]
+
+
+@pytest.mark.parametrize("name", [name for name, (run, _, _) in MIXTURES.items() if run == 16])
+def test_experts_scored_alike_are_chosen_alike_by_the_engine(exported_mixture, lib, pool, name):
+    """Three experts given the same router row score the same at every position, so which of them a position goes
+    through is the rule's to say (the lower-numbered), wherever they are the best or tie for the last place."""
+    arrays = dict(exported_mixture[name])
+    for layer in range(LAYERS):
+        w, f = arrays[f"{layer}.route.w"].copy(), arrays[f"{layer}.route.f"].copy()
+        w[[1, 4]], f[[1, 4]] = w[3], f[3]
+        arrays[f"{layer}.route.w"], arrays[f"{layer}.route.f"] = w, f
+    reference = integer_spec.Reference(arrays)
+    reference.feed.picked = []
+    with torch.no_grad():
+        reference.forward(LONG[:120])
+    picked = torch.cat(reference.feed.picked)
+    assert bool(((picked == 1).any(-1) & ~(picked == 3).any(-1)).any()) and not bool((picked == 4).any())  # the lower two of the three, never the third
+    checked_by_every_way(arrays, lib, pool)
+
+
+@pytest.mark.parametrize("name", [name for name, (run, _, _) in MIXTURES.items() if run != 16])
+def test_scores_past_their_limit_are_cut_off_before_the_experts_are_chosen(exported_mixture, lib, pool, name):
+    """A router whose scores run past 16 bits: they are cut off at the limit first, and experts cut off alike are
+    then scored alike (those left out too, where every expert's score goes into the chosen ones' weights). The
+    engine's products do not cut off; whoever reads them does."""
+    arrays = dict(exported_mixture[name])
+    arrays["route.f"] = arrays["route.f"] + 7
+    reference = integer_spec.Reference(arrays)
+    reference.seen = []
+    with torch.no_grad():
+        reference.forward(SHORT, at=list(range(len(SHORT))))
+    routed = torch.stack([value for what, value in reference.seen if what.endswith("routed")])
+    assert float((routed.abs() == integer_spec.TOP).float().mean()) > 0.2
+    assert bool(((routed == integer_spec.TOP).sum(-1) > CHOSEN).any())  # more of them at the limit than a position goes through
+    checked_by_every_way(arrays, lib, pool)
+
+
+@pytest.mark.parametrize("name", MIXTURES)
+def test_what_a_mixtures_layer_takes_is_known_before_it_is_held(exported_mixture, lib, pool, name):
+    """A device is given a model by what its pieces will take: for a layer of experts too, that is worked out from
+    the sizes alone and is what the layer then takes."""
+    arrays = exported_mixture[name]
+    for way, handle in ways_for(lib, arrays):
+        model = engine.Whole(arrays, lib, 1, way=way, handle=handle, from_=1, pool=pool, pieces=[])
+        for piece in (0, LAYERS - 1):
+            before = model.room_for(piece)
+            model.hold(piece)
+            assert before == model.held(piece) > 3 * EXPERTS * EXPERT_INNER * WIDTH
+
+
+def test_what_an_expert_makes_past_the_limit_is_cut_off_before_it_is_weighted(exported_mixture, lib, pool):
+    """An expert whose last product runs past the limit its sums are cut off at, which is some bits past what the
+    stream holds (here: its rows' scales moved): its sums are cut off there, finer than the stream as they are,
+    and only then counted for what the expert counts. Sums past the stream's own limit and within that one are
+    not cut off: an expert counts for a share of what it makes."""
+    arrays = dict(exported_mixture["a mixture, runs of 16"])
+    within = dict(arrays)
+    for layer in range(LAYERS):
+        for expert in range(EXPERTS):
+            arrays[f"{layer}.e{expert}.down.f"] = arrays[f"{layer}.e{expert}.down.f"] - 5 - integer_spec.REACH
+            within[f"{layer}.e{expert}.down.f"] = within[f"{layer}.e{expert}.down.f"] - 5
+    reference = integer_spec.Reference(within)
+    reference.cut, reference.seen = {}, []
+    with torch.no_grad():
+        reference.forward(SHORT)
+    made = torch.cat([value.flatten() for what, value in reference.seen if what.endswith("mixture")])
+    assert reference.cut.get("an expert's sums", [0])[0] == 0 and float((made.abs() > integer_spec.STREAM).double().mean()) > 0.01  # (past the stream's limit, and whole)
+    checked_by_every_way(within, lib, pool)
+    reference = integer_spec.Reference(arrays)
+    reference.cut = {}
+    with torch.no_grad():
+        reference.forward(SHORT)
+    cut, of = reference.cut["an expert's sums"]
+    assert 0.05 < cut / of < 0.95
+    checked_by_every_way(arrays, lib, pool)
+
+
+@pytest.mark.parametrize("name", [name for name, (_, _, named) in MIXTURES.items() if named])
+def test_the_other_family_of_mixtures_as_whole_numbers(exported_mixture, tmp_path, name):
+    """Experts named apart, the chosen ones counted for what each has of the softmax over all (so they add up to
+    less than 1), and an expert every position goes through, counted for the sigmoid of its own score: every sum
+    exact, a position's result its own, and the experts and tokens the original chooses."""
+    arrays = exported_mixture[name]
+    assert list(arrays["moe"]) == [EXPERTS, CHOSEN, 1, 1] and arrays["0.shared.gate.w"].shape == (SHARED_INNER, WIDTH) and arrays["0.share.w"].shape == (1, WIDTH)
+    assert arrays["sigmoid"][integer_spec.TOP] == 2**15 and arrays["sigmoid"][0] == 0 and arrays["sigmoid"][-1] == 2**16
+    random_mixture(tmp_path, named=True)
+    model, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    with torch.no_grad():
+        reference = integer_spec.Reference(arrays)
+        reference.checking, reference.seen = True, []
+        whole = reference.forward(SHORT, at=list(range(len(SHORT))))
+        assert reference.checked > 0
+        reference.checking = False
+        weights = integer_spec.softmax_of_all(reference, next(value for what, value in reference.seen if what == "0 routed"), torch.arange(CHOSEN).repeat(len(SHORT), 1),
+                                              int(arrays["route.f"][0]))
+        assert bool((weights.sum(-1) < 2**16).all())  # the two lowest-numbered experts never have all of it
+        reference.seen = None
+        for count in (1, 7, len(SHORT)):
+            assert torch.equal(reference.forward(SHORT[:count])[0], whole[count - 1])
+        reference.feed.picked, model.feed.picked = [], []
+        reference.forward(LONG[:120])
+        original = model.forward(LONG[:120], plain)
+        alike = [float(((mine[:, :, None] == theirs[:, None, :]).any(-1).sum(-1) == CHOSEN).float().mean()) for mine, theirs in zip(reference.feed.picked, model.feed.picked)]
+        assert min(alike) > 0.9, alike
+        assert int(original[0].argmax()) in reference.forward(LONG[:120])[0].topk(3).indices.tolist()
+
+
+def test_a_shared_experts_score_and_sums_past_their_limits_are_cut_off(exported_mixture, lib, pool):
+    """The expert every position goes through: the score it is counted by, run past 16 bits, is cut off before its
+    sigmoid is read; and its sums, run past the limit an expert's sums are cut off at, before they are counted."""
+    arrays = dict(exported_mixture["a mixture named apart with a shared expert, runs of 16"])
+    for layer in range(LAYERS):
+        arrays[f"{layer}.share.f"] = arrays[f"{layer}.share.f"] - 5
+        arrays[f"{layer}.shared.down.f"] = arrays[f"{layer}.shared.down.f"] - 5 - integer_spec.REACH
+    reference = integer_spec.Reference(arrays)
+    reference.cut = {}
+    with torch.no_grad():
+        reference.forward(SHORT)
+    assert 0.05 < reference.cut["share"][0] / reference.cut["share"][1] < 0.95
+    assert 0.05 < reference.cut["an expert's sums"][0] / reference.cut["an expert's sums"][1] < 0.95
+    checked_by_every_way(arrays, lib, pool)
+
+
+def test_the_number_drawn_for_a_position_and_the_table_of_weights_are_what_is_written_down():
+    """Choosing by chance stands on two things every device has to have the same: the number drawn for a position,
+    and the weight of a score under the best. The first is Philox4x32 of ten rounds, set against the three answers
+    its authors publish and against numbers kept here for this layout of key and counter. The second is a table
+    made by whole numbers alone: kept here by its length and a hash of it, within half a unit of exp everywhere."""
+    import hashlib
+    import math
+
+    for counter, key, answer in (((0, 0, 0, 0), (0, 0), "6627e8d5 e169c58d bc57ac4c 9b00dbd8"),
+                                 ((0xFFFFFFFF,) * 4, (0xFFFFFFFF,) * 2, "408f276d 41c83b0e a20bc7c6 6d5451fd"),
+                                 ((0x243F6A88, 0x85A308D3, 0x13198A2E, 0x03707344), (0xA4093822, 0x299F31D0), "d16cfe09 94fdcceb 5001e420 24126ea1")):
+        assert " ".join(f"{word:08x}" for word in integer_spec.philox(counter, key)) == answer
+    assert [integer_spec.drawn(seed, position) for seed, position in ((0, 0), (1, 0), (2**53 - 1, 2047))] == [0x6627E8D5E169C58D, 0xE3E80670E50A0EBC, 0xE0CF9FA4ACAEC444]
+    table = integer_spec.weights()
+    assert len(table) == 116405 and table[0] == 2**integer_spec.WEIGHT and table[-1] == 1
+    assert hashlib.sha256(b"".join(weight.to_bytes(8, "little") for weight in table)).hexdigest()[:16] == "add6c34154d57e00"
+    assert max(abs(weight - 2**integer_spec.WEIGHT * math.exp(-x / 2**integer_spec.LOGIT)) for x, weight in enumerate(table)) <= 0.5 + 1e-3
+    assert [integer_spec.temperature_of(given) for given in (0.7, 1.0, 1e-9, 0.00048828125, 0.00146484375, 2)] == [717, 1024, 1, 1, 2, 2048]  # halves upward
+
+
+def test_a_token_is_drawn_as_often_as_its_weight_says_and_where_the_running_total_says():
+    """The token drawn is the first whose running total of weights is above the drawn number's share of the total.
+    Exactly: a number at the edge between two tokens draws the second, one under it the first; a token of no
+    weight is never drawn; tokens of equal weight are drawn equally. And over many positions each token comes
+    about as often as its weight's share."""
+    made = torch.Generator().manual_seed(9)
+    row = [int(score) for score in torch.randint(-20000, 20000, (40,), generator=made)]
+    row[3] = row[17] = max(row)  # two best
+    row[9] = max(row) - 200000  # far past anything that weighs
+    temperature, table = integer_spec.temperature_of(0.8), integer_spec.weights()
+    weight = [table[x] if (x := ((max(row) - score) * 2048 + temperature) // (2 * temperature)) < len(table) else 0 for score in row]
+    assert weight[9] == 0 and weight[3] == weight[17] == 2**integer_spec.WEIGHT
+    total, running = sum(weight), 0
+    for token, own in enumerate(weight):
+        if own:
+            first = -(-running * 2**64 // total)  # the least number whose share of the total is this token's first unit
+            assert integer_spec.sampled(row, temperature, first) == token
+            assert first == 0 or integer_spec.sampled(row, temperature, first - 1) < token
+        running += own
+    assert integer_spec.sampled(row, temperature, 2**64 - 1) == max(token for token, own in enumerate(weight) if own)
+    counts, draws = [0] * len(row), 20000
+    for position in range(draws):
+        counts[integer_spec.sampled(row, temperature, integer_spec.drawn(77, position))] += 1
+    assert counts[9] == 0 and max(abs(count / draws - own / total) for count, own in zip(counts, weight)) < 0.012  # (four standard deviations of the commonest)
+
+
+def test_the_best_few_and_the_share_of_the_chance_leave_tokens_out_before_the_draw():
+    """Asked for the best few, exactly so many stay, the lower number of equals; asked for a share of the chance,
+    the shortest run of the best that carries it, the token that reaches it included; the draw among those that
+    stayed goes by the tokens' numbers. Asking for all of them, or for the whole chance, changes no draw."""
+    made = torch.Generator().manual_seed(4)
+    row = [int(score) for score in torch.randint(-9000, 9000, (60,), generator=made)]
+    row[5] = row[41] = row[12] = sorted(row)[-4]  # equals from the fourth best on (with the one that was the fourth)
+    temperature, numbers = integer_spec.temperature_of(0.7), [integer_spec.drawn(3, position) for position in range(400)] + [0, 2**64 - 1]
+    plain = [integer_spec.sampled(row, temperature, u) for u in numbers]
+    assert [integer_spec.sampled(row, temperature, u, top_k=len(row), top_p=2**integer_spec.TOP_P) for u in numbers] == plain
+    assert [integer_spec.sampled(row, temperature, u, top_k=10**9) for u in numbers] == plain
+    standing = sorted(range(len(row)), key=lambda token: (-row[token], token))
+    assert standing[3:7] == [5, 12, 39, 41]
+    for few in (1, 4, 5, 6, 7, 20):
+        stayed = integer_spec.stays(row, temperature, top_k=few)
+        assert [token for token, _ in stayed] == sorted(standing[:few])
+        assert {integer_spec.sampled(row, temperature, u, top_k=few) for u in numbers} <= set(standing[:few])
+    assert {integer_spec.sampled(row, temperature, u, top_k=1) for u in numbers} == {standing[0]} == {integer_spec.best_of(row)}
+    # the share: against the weights worked out here
+    table = integer_spec.weights()
+    weigh = lambda tokens: [table[x] if (x := ((row[standing[0]] - row[token]) * 2048 + temperature) // (2 * temperature)) < len(table) else 0 for token in tokens]
+    for few, share in ((None, 0.95), (20, 0.8), (20, 0.95), (None, 0.0001), (7, 1.0), (None, 0.5)):
+        among = standing if few is None else standing[:few]
+        own, part = weigh(among), integer_spec.top_p_of(share)
+        least, kept = -(-part * sum(own) // 2**integer_spec.TOP_P), 0
+        while sum(own[:kept]) < least:
+            kept += 1
+        stayed = integer_spec.stays(row, temperature, top_k=few, top_p=part)
+        assert stayed == sorted(zip(among[:kept], own[:kept])) and kept >= 1
+        assert sum(own[:kept - 1]) < least <= sum(own[:kept])  # the one that reaches it stays, and none after
+        total, wide = sum(own), 2**integer_spec.TOP_P  # the same by 64-bit numbers alone
+        assert least == total // wide * part + -(-(total % wide) * part // wide)
+        drawn = [integer_spec.sampled(row, temperature, u, top_k=few, top_p=part) for u in numbers]
+        assert set(drawn) <= {token for token, _ in stayed} and drawn[-2] == stayed[0][0] and drawn[-1] == max(token for token, weight in stayed if weight)
+    # exactly at the edge: twenty tokens of one score, eight tenths of them
+    level = [100] * 20
+    assert len(integer_spec.stays(level, temperature, top_p=52428)) == 16 and len(integer_spec.stays(level, temperature, top_p=integer_spec.top_p_of(0.8))) == 17
+    assert [token for token, _ in integer_spec.stays(level, temperature, top_p=1)] == [0]
+    # among the allowed only: the best few of those, and one allowed is that one
+    allowed = [token % 3 == 0 for token in range(len(row))]
+    assert [token for token, _ in integer_spec.stays(row, temperature, allowed, top_k=4)] == sorted([token for token in standing if allowed[token]][:4])
+    only = [token == 33 for token in range(len(row))]
+    assert {integer_spec.sampled(row, temperature, u, only, top_k=20, top_p=1) for u in numbers} == {33}
+    assert [integer_spec.top_p_of(share) for share in (1.0, 0.95, 0.8, 0.999995, 1e-9, 2**-17)] == [65536, 62259, 52429, 65535, 1, 1]
+
+
+def test_what_was_written_costs_a_token_its_penalties():
+    """A token written already scores less by the presence penalty once and by the frequency penalty for every
+    time; one not written is as it was. With no temperature the best of what that leaves is taken, the first of
+    the equals a penalty makes."""
+    row = [50, 9000, 9000 - 6144, 8000, -70000, 9000 - 2 * 4096]
+    assert integer_spec.penalized(row, []) == integer_spec.penalized(row, [1, 1, 3]) == row  # (no penalty: whatever was written)
+    presence, frequency = integer_spec.penalty_of(1.5), integer_spec.penalty_of(1.0)
+    assert (presence, frequency, integer_spec.penalty_of(-0.5 / 4096), integer_spec.penalty_of(-2.0), integer_spec.penalty_of(0.1)) == (6144, 4096, 0, -8192, 410)
+    once = integer_spec.penalized(row, [1], presence)
+    assert once == [50, 9000 - 6144, 9000 - 6144, 8000, -70000, 9000 - 8192] and integer_spec.best_of(once) == 3
+    assert integer_spec.best_of(integer_spec.penalized(row, [1, 3], presence)) == 1  # two equals now: the lower number
+    assert integer_spec.penalized(row, [1, 1, 3], 0, frequency) == [50, 9000 - 8192, 9000 - 6144, 8000 - 4096, -70000, 9000 - 8192]
+    assert integer_spec.penalized(row, [4, 4, 4], presence, frequency)[4] == -70000 - 6144 - 3 * 4096
+    assert integer_spec.penalized(row, [0], -presence)[0] == 50 + 6144  # one under 0 makes what was written likelier
+    many = integer_spec.penalized([2**31 - 1, -(2**31)], [1] * 2**18, 2**15, 2**15)  # the widest these come: within 64 bits
+    assert many == [2**31 - 1, -(2**31) - 2**15 - 2**33]
+    temperature = integer_spec.temperature_of(1.0)
+    drawn = {integer_spec.sampled(integer_spec.penalized(row, [1, 1, 1, 1, 1, 1, 1, 1], presence, frequency), temperature, integer_spec.drawn(5, position), top_k=2)
+             for position in range(300)}
+    assert drawn == {2, 3}  # the best few are the best after the penalties
+
+
+def a_model_with_layers_of_two_kinds(directory, tied=False, kinds=None, value_heads=4, experts=0, as_given_out=False, value_wide=24, inner=(24, 40)):
+    """A small random model of the kind whose layers are of two kinds (three that keep a matrix to one of
+    attention with a gate, or as ``kinds`` says layer by layer), made and saved by the library; skipped where the
+    library is not there or has no such model. Every gain and every number a head keeps for itself is moved off
+    what it starts as. ``experts``: with so many experts to a layer (two to a position, and one more every
+    position goes through), in place of one feed-forward step. ``as_given_out``: saved with a layer's experts
+    all in two arrays, as such models are given out (the library, saving one, names every expert on its own)."""
+    transformers = pytest.importorskip("transformers")
+    feed = dict(moe_intermediate_size=inner[0], shared_expert_intermediate_size=inner[1], num_experts=experts, num_experts_per_tok=2) if experts else dict(intermediate_size=96)
+    try:
+        config = transformers.AutoConfig.for_model(
+            "qwen3_5_moe_text" if experts else "qwen3_5_text", vocab_size=VOCAB, hidden_size=64, num_hidden_layers=len(kinds) if kinds else 8, num_attention_heads=4,
+            num_key_value_heads=2, head_dim=32, linear_num_key_heads=2, linear_num_value_heads=value_heads, linear_key_head_dim=16, linear_value_head_dim=value_wide,
+            linear_conv_kernel_dim=4, tie_word_embeddings=tied, max_position_embeddings=512, **feed, **({"layer_types": kinds} if kinds else {}))
+    except (KeyError, ValueError):
+        pytest.skip("this library has no model with layers of two kinds")
+    torch.manual_seed(3)
+    theirs = transformers.AutoModelForCausalLM.from_config(config).eval()
+    with torch.no_grad():
+        for name, value in theirs.named_parameters():
+            if value.ndim == 1:
+                value.add_(torch.randn_like(value) * 0.3)
+            elif "embed_tokens" not in name and "lm_head" not in name:
+                value.mul_(4)  # weights as they start are so small that every layer adds next to nothing
+    if as_given_out:
+        from safetensors.torch import save_file
+
+        config.save_pretrained(directory)
+        save_file({name: value.detach().contiguous() for name, value in theirs.state_dict().items()}, str(pathlib.Path(directory) / "model.safetensors"))
+    else:
+        theirs.save_pretrained(directory)
+    return theirs
+
+
+@pytest.mark.parametrize("tied, experts, as_given_out", [(False, 0, False), (True, 0, False), (False, 6, False), (False, 6, True)],
+                         ids=["scores against a table of their own", "scores against the token table", "a mixture of experts, each named on its own",
+                              "a mixture of experts, all in two arrays"])
+def test_a_model_with_layers_of_two_kinds_is_read_as_the_library_computes_it(tmp_path, tied, experts, as_given_out):
+    """Texts shorter and longer than the 64 positions the library reads at a time in the layers that keep a matrix
+    (it arranges the sums another way there; the reading takes every position in turn): the scores of every
+    position are the library's, to what its 32-bit floating point rounds. Also where every layer's feed-forward
+    step is a mixture of experts, kept all in two arrays of the layer's, with one more every position goes through."""
+    theirs = a_model_with_layers_of_two_kinds(tmp_path, tied, experts=experts, as_given_out=as_given_out)
+    mine, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    kinds = [type(mixer).__name__ for mixer in mine.mix]
+    assert kinds == ["GatedDelta", "GatedDelta", "GatedDelta", "GatedAttention"] * 2 and mine.head == 32 and mine.left_out == {"visual.": 0, "mtp.": 0}
+    if experts:
+        where = mine.feed.where
+        assert (type(where).__name__, where.experts, where.inner, where.shared, mine.feed.chosen) == ("StackedWithShared" if as_given_out else "PerExpert", 6, 24, True, 2)
+        assert mine.feed.mixing.name == "softmax of the chosen"
+    with torch.no_grad():
+        for count in (1, 5, 64, 65, 150):
+            text = tokens(count, 40 + count)
+            want = theirs(torch.tensor([text])).logits[0].double()
+            got = mine.forward(text, plain, at=list(range(count)))
+            assert got.shape == want.shape and float(want.std()) > 0.05, "scores that hardly differ would agree whatever was computed"
+            assert float((got - want).abs().max()) < 2e-4 * max(1.0, float(want.abs().max())), count
+
+
+def test_what_a_model_with_layers_of_two_kinds_is_not_read_for_is_said_or_refused(tmp_path):
+    """What reads pictures and the layers for guessing several tokens are left out, and counted; any other tensor
+    nothing reads, or a kind of layer that is not known, is refused; and such a model is computed only as the
+    library computes it."""
+    from safetensors.torch import load_file, save_file
+
+    a_model_with_layers_of_two_kinds(tmp_path)
+    held = load_file(tmp_path / "model.safetensors")
+    save_file({**held, "model.visual.blocks.0.attn.qkv.weight": torch.zeros(3, 3), "mtp.fc.weight": torch.zeros(2, 2), "mtp.norm.weight": torch.zeros(2)}, tmp_path / "model.safetensors")
+    model = integer_model.Model(tmp_path)
+    assert model.left_out == {"visual.": 1, "mtp.": 2}
+    with pytest.raises(NotImplementedError, match="as the library computes it"):
+        model.forward(SHORT, integer_model.How("weights in whole numbers", weights=8))
+    save_file({**held, "model.layers.0.linear_attn.another.weight": torch.zeros(2, 2)}, tmp_path / "model.safetensors")
+    with pytest.raises(ValueError, match="not read here"):
+        integer_model.Model(tmp_path)
+    save_file(held, tmp_path / "model.safetensors")
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    for change, refused in (({"layer_types": ["linear_attention", "something_else"] + said["layer_types"][2:]}, "kind of layer not computed here"),
+                            ({"output_gate_type": "sigmoid"}, "output_gate_type = 'sigmoid'"), ({"hidden_act": "gelu"}, "hidden_act"),
+                            ({"attn_output_gate": False}, "attn_output_gate = False"),
+                            ({"rope_parameters": {**said["rope_parameters"], "rope_type": "yarn"}}, "rope_type = 'yarn'")):
+        (tmp_path / "config.json").write_text(json.dumps({**said, **change}), encoding="utf-8")
+        with pytest.raises(ValueError, match=refused):
+            integer_model.Model(tmp_path)
+
+
+# A small random model of the kind after the one with layers of two kinds (Qwen4-35B-A3B's and
+# Qwen3.8-Flash-Next's structure) with the scores the library gives it, made once (``made_by.py`` beside it says how:
+# the library's releases did not have the kind yet).
+SEVERAL_STREAMS = pathlib.Path(__file__).parent / "qwen4_small"
+
+
+def with_several_streams(directory, **said):
+    """That model's files copied to ``directory``, its configuration changed by ``said`` (None: the key taken out)."""
+    import shutil
+
+    shutil.copy(SEVERAL_STREAMS / "model.safetensors", directory / "model.safetensors")
+    config = {**json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8")), **said}
+    (directory / "config.json").write_text(json.dumps({key: value for key, value in config.items() if value is not None}), encoding="utf-8")
+    return directory
+
+
+def the_librarys_scores():
+    import numpy as np
+
+    held = np.load(SEVERAL_STREAMS / "scores.npz")
+    return {name: (text, torch.tensor(held[name]).double()) for name, text in json.loads((SEVERAL_STREAMS / "texts.json").read_text(encoding="utf-8")).items()}
+
+
+def test_a_model_with_several_streams_to_a_position_is_the_librarys():
+    """Four streams mixed before every step and each added to after it, a table read by a token and those before it,
+    attention over the positions chosen for it, the gate of a layer that keeps a matrix through a sigmoid: the
+    scores at every position are the library's, for texts short of what attention may look at (19 positions here)
+    and past it, with an end-of-text token in the middle. Only as the library computes it."""
+    model, plain = integer_model.Model(SEVERAL_STREAMS), integer_model.How("as the library computes it")
+    assert isinstance(model.streams, integer_model.SeveralStreams) and [bool(table) for table in model.tables] == [False, True, False, False]
+    for name, (text, want) in the_librarys_scores().items():
+        got = model.forward(text, plain, at=list(range(len(text))))
+        assert got.shape == want.shape and float(want.std()) > 0.05, "scores that hardly differ would agree whatever was computed"
+        assert float((got - want).abs().max()) < 2e-5 * max(1.0, float(want.abs().max())), name
+    with pytest.raises(NotImplementedError, match="as the library computes it"):
+        model.forward([9, 20, 31], integer_model.How("weights in whole numbers", weights=8))
+    for part in (lambda how: model.streams.begun(model, torch.zeros(1, 64, dtype=torch.float64), how), lambda how: model.tables[1].forward(model, 1, None, [9], how, model.streams)):
+        with pytest.raises(NotImplementedError, match="as the library computes it"):  # each part says so itself
+            part(integer_model.How("weights in whole numbers", weights=8))
+
+
+def test_each_part_of_a_model_with_several_streams_counts_in_its_scores(tmp_path):
+    """The scores would not be the library's with any of these changed: attention looking at every position (a
+    budget no text reaches; a text short of the budget is not touched), another token taken for the end of text
+    (what is missing before a text's first tokens counts as that token, so every text is touched), the gate through
+    the other curve, the chosen experts' weights not made to add up to 1."""
+    plain, theirs = integer_model.How("as the library computes it"), the_librarys_scores()
+
+    def farthest(name, **said):
+        text, want = theirs[name]
+        return float((integer_model.Model(with_several_streams(tmp_path, **said)).forward(text, plain, at=list(range(len(text)))) - want).abs().max())
+
+    assert farthest("70") < 2e-5 and farthest("19", indexer_budget=64) < 2e-5  # short of the budget, every position is looked at either way
+    assert farthest("70", indexer_budget=64) > 1e-3 and farthest("21", indexer_budget=64) > 1e-4
+    assert farthest("19", eos_token_id=3, bos_token_id=3) > 1e-3 and farthest("40", eos_token_id=3, bos_token_id=3) > 1e-3
+    assert farthest("3", output_gate_type="silu") > 1e-3
+    assert farthest("3", norm_topk_prob=False) > 1e-3
+
+
+def test_a_model_with_several_streams_as_it_is_given_out_is_read_the_same(tmp_path):
+    """The models of this kind that are given out say what reads text in a part of their configuration, name its
+    tensors under a part of their own, call their attention "full_attention" (the library, saving one, says
+    "indexed_attention"), and say neither the seed their tables' rows are found by nor whether the chosen experts'
+    weights add up to 1. The scores are the same. What reads pictures and the layers for guessing several tokens
+    are left out, and counted."""
+    from safetensors.torch import load_file, save_file
+
+    said = json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8"))
+    kinds = ["full_attention" if kind == "indexed_attention" else kind for kind in said["layer_types"]]
+    with_several_streams(tmp_path)
+    held = load_file(tmp_path / "model.safetensors")
+    save_file({**{key.replace("model.", "model.language_model.", 1) if key.startswith("model.") else key: value for key, value in held.items()},
+               "model.visual.blocks.0.attn.qkv.weight": torch.zeros(3, 3), "mtp.fc_hidden.weight": torch.zeros(2, 2)}, tmp_path / "model.safetensors")
+    text_part = {key: value for key, value in {**said, "layer_types": kinds, "model_type": "qwen4_moe_text"}.items() if key not in ("seed", "norm_topk_prob", "split_ngram_parts")}
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen4_moe", "vision_config": {"depth": 2}, "text_config": text_part}), encoding="utf-8")
+    model, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    assert model.left_out == {"visual.": 1, "mtp.": 1}
+    for name in ("3", "40"):
+        text, want = the_librarys_scores()[name]
+        assert float((model.forward(text, plain, at=list(range(len(text)))) - want).abs().max()) < 2e-5, name
+
+
+def test_the_rows_of_a_table_are_found_by_whole_numbers_that_follow_from_what_the_model_says(tmp_path):
+    """The odd numbers a token and the ones before it are multiplied by, and the primes that are the heads' rows,
+    are made from the model's own account of itself; for the model given out (Qwen4-35B-A3B) they are the numbers
+    its files carry. A model's files that carry other numbers than its configuration gives are refused: the rows
+    read would be other rows, and nothing would show it."""
+    assert integer_model.odd_numbers_of_places(248320, 3, 0, 1234) == [23703573157769, 20109073645365, 8052911324071]
+    assert integer_model.primes_from(10_000_000, 16) == [10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189, 10000223, 10000229,
+                                                           10000247, 10000253, 10000261, 10000271, 10000303, 10000339]
+    assert all(number % 2 == 1 and 248319 * number < 2**63 for number in integer_model.odd_numbers_of_places(248320, 3, 0, 1234))
+    assert integer_model.odd_numbers_of_places(248320, 3, 1, 1234) == [3352040966061, 19752442147475, 10742103100073]  # a second table's, as the library makes them
+    assert integer_model.odd_numbers_of_places(150, 3, 0, 1234) == [45127795511253869, 17200026167610081, 43784898443810683]
+    assert integer_model.primes_from(300, 8) == [307, 311, 313, 317, 331, 337, 347, 349] and integer_model.primes_from(2, 4) == [2, 3, 5, 7]
+    table = integer_model.Model(SEVERAL_STREAMS).tables[1]
+    assert table.sizes == integer_model.primes_from(300, 4) and table.starts == [0, 307, 307 + 311, 307 + 311 + 313] and all(number > 2**53 for number in table.by)
+    plain = integer_model.How("as the library computes it")
+    for said, refused in (({"seed": 1235}, "layer_multipliers"), ({"ngram_vocab_size_base": 290}, "ngram_heads_vocab_sizes"), ({"ngram_vocab_size_base": 1000}, "rows")):
+        with pytest.raises(ValueError, match=refused):
+            integer_model.Model(with_several_streams(tmp_path, **said)).forward([9, 20, 31], plain)
+
+
+def test_the_tokens_before_do_not_reach_across_the_end_of_a_text():
+    """Which rows a position reads: by the token and the one before it (the first half of the heads), by it and the
+    two before (the second half). The tokens before are not taken from across an end-of-text token, nor from before
+    the text: there they count as that token. So what follows an end of text reads the rows it would read at the
+    start of a text; the end-of-text token itself still reads by what came before it; and the third token of a text
+    reads by both before it."""
+    model = integer_model.Model(SEVERAL_STREAMS)
+    table, end = model.tables[1], 7
+    rows = lambda text: table.which(model, text)  # noqa: E731
+    whole, alone = rows([20, 31, end, 42, 53, 64]), rows([42, 53, 64])
+    assert torch.equal(whole[3:], alone) and whole.shape == (6, 4)
+    assert not torch.equal(whole[2], rows([end])[0]) and not torch.equal(whole[2, :2], rows([99, end])[1, :2])  # by the tokens before it
+    assert torch.equal(rows([31, 42, 53])[2, :2], rows([99, 42, 53])[2, :2]) and not torch.equal(rows([31, 42, 53])[2, 2:], rows([99, 42, 53])[2, 2:])
+    assert torch.equal(rows([42])[0], rows([end, 42])[1]) and torch.equal(rows([42])[0], rows([end, end, 42])[2])  # nothing before is the end-of-text token before
+    assert all(int(table.starts[head]) <= int(whole[at, head]) < int(table.starts[head]) + int(table.sizes[head]) for at in range(6) for head in range(4))
+    by, sizes, starts = table.by, table.sizes, table.starts  # ... and the rows are these whole numbers
+    assert whole[1].tolist() == [(31 * by[0] ^ 20 * by[1]) % sizes[head] + starts[head] for head in (0, 1)] + [(31 * by[0] ^ 20 * by[1] ^ end * by[2]) % sizes[head] + starts[head] for head in (2, 3)]
+
+
+def test_of_groups_scored_alike_the_earlier_are_looked_at(tmp_path):
+    """Where every group scores the same (here: the matrix that makes the small queries and keys is nothing, so
+    every score is 0), a position past the budget looks at the earliest groups, as the library's own choosing does
+    when it is told to be exact, and at the positions of the group not yet full. A position that fills a group has
+    that group scored with the others: scored alike, it is the latest and is left out, and the position does not
+    look at itself. (Run on the library's function with scores all 0, groups of 4 and a budget of 2 groups: the
+    12th position looked at the first 8 and nothing else.)"""
+    from safetensors.torch import load_file, save_file
+
+    with_several_streams(tmp_path)
+    held = load_file(tmp_path / "model.safetensors")
+    name = "model.layers.3.self_attn.indexer.index_qk_proj.weight"
+    save_file({**held, name: torch.zeros_like(held[name])}, tmp_path / "model.safetensors")
+    model = integer_model.Model(tmp_path)
+    chosen, count = model.mix[3].chosen, 30
+    assert (chosen.budget, chosen.group) == (16, 4)
+    seen = chosen.seen(model, 3, torch.randn(count, 64, dtype=torch.float64), torch.arange(count), 8, 10000.0)
+    for at in range(count):
+        filled = (at + 1) // 4
+        if filled * 4 <= 16:
+            want = set(range(at + 1))  # short of the budget: every position so far
+        else:
+            want = set(range(16)) | set(range(filled * 4, at + 1))  # the four earliest groups, and the group not yet full
+        assert set(torch.nonzero(seen[at]).reshape(-1).tolist()) == want, at
+    assert bool(seen[18, 18]) and not bool(seen[19, 19]) and not bool(seen[19, 16]) and bool(seen[20, 20]) and not bool(seen[20, 19])  # the 20th position fills the fifth group
+
+
+def test_a_model_with_several_streams_is_the_same_read_from_a_file_of_blocks(tmp_path):
+    """A GGUF file of such a model (the file calls it "qwen4exp") gives every tensor the original's files give,
+    under the original's names and in its shapes: the narrow matrix and the rows that say how much goes back taken
+    apart again, the gains with the one taken off, the queries and the key that positions are chosen by as one
+    matrix, the table as one piece where the original has several, and the whole numbers its rows are found by,
+    which the file says of itself. With nothing in the file kept in fewer bits, the scores are the library's. A
+    file that does not say those numbers is read the same (they follow from the original's configuration); one
+    that says other numbers is refused."""
+    from gguf_files import a_gguf_of_several_streams
+
+    said, plain = json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8")), integer_model.How("as the library computes it")
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_several_streams(SEVERAL_STREAMS, tmp_path / "model.gguf", kinds={"": "F32"})), said)
+    files = integer_model.Files(SEVERAL_STREAMS)
+    pieces = {name for name in files.shapes if ".ngram_embedding." in name}
+    assert {name: tuple(shape) for name, shape in source.shapes.items() if ".ngram_embedding." not in name} == {name: shape for name, shape in files.shapes.items() if name not in pieces}
+    assert source.shapes["layers.1.ple.ple_embedding.ngram_embedding.weight"] == (sum(files.shapes[name][0] for name in pieces), 16)
+    for name in ("layers.0.attn_hyper_connection.block_inject_weight.weight", "layers.2.mlp_hyper_connection.input_mix_weight_down.weight", "layers.3.self_attn.indexer.index_qk_proj.weight",
+                 "layers.3.self_attn.indexer.k_layernorm.weight", "layers.1.ple.norm_conv.weight", "layers.1.ple.conv1d.weight", "hyper_connection_mixer.hc_norm.weight",
+                 "layers.1.ple.ple_embedding.layer_multipliers", "layers.1.ple.ple_embedding.ngram_heads_offsets"):
+        mine, theirs = source.read(name), files.read(name)
+        assert mine.dtype == theirs.dtype and mine.shape == theirs.shape and float((mine - theirs).abs().max()) < 1e-6, name
+    assert torch.equal(source.rows("layers.1.ple.ple_embedding.ngram_embedding.weight", [0, 500, 311, 1247]),
+                       torch.cat([files.read(name) for name in sorted(pieces, key=lambda name: int(name.split("shard_")[1].split(".")[0]))])[[0, 500, 311, 1247]])
+    model = integer_model.Model(source)
+    assert not any(".ngram_embedding." in name for name in model.raw)  # the table is never read whole
+    for name in ("3", "40", "70"):
+        text, want = the_librarys_scores()[name]
+        assert float((model.forward(text, plain, at=list(range(len(text)))) - want).abs().max()) < 2e-5, name
+    quiet = integer_model.Model(gguf.AsItsOriginal(gguf.File(a_gguf_of_several_streams(SEVERAL_STREAMS, tmp_path / "quiet.gguf", kinds={"": "F32"}, told=False)), said))
+    text, want = the_librarys_scores()["40"]
+    assert "layers.1.ple.ple_embedding.layer_multipliers" not in quiet.shapes and float((quiet.forward(text, plain, at=list(range(len(text)))) - want).abs().max()) < 2e-5
+    for changed, refused in (({"ple.layer_multipliers": [3, 5, 7]}, "layer_multipliers"), ({"ple.head_offsets": [0, 307, 618, 932]}, "ngram_heads_offsets")):
+        # (a file of its own each time: the one before is still mapped, and where a mapped file cannot be written over that would fail)
+        other = gguf.AsItsOriginal(gguf.File(a_gguf_of_several_streams(SEVERAL_STREAMS, tmp_path / f"other_{refused}.gguf", kinds={"": "F32"}, changed=changed)), said)
+        with pytest.raises(ValueError, match=refused):
+            integer_model.Model(other).forward([9, 20, 31], plain)
+
+
+def test_a_table_kept_in_sixteen_steps_is_read_a_few_rows_at_a_time(tmp_path):
+    """The table of a real file is kept 4 bits a weight, each naming one of sixteen fixed steps, a scale to every
+    run of 32; and some of its tensors as the top 16 bits of 32-bit floating-point numbers. Rows asked for are those
+    rows multiplied out, in the order asked; such a table is not given as runs to sum by (no core sums by that
+    kind); and the model read from the file is the model with the table's rows as the file has them."""
+    import numpy as np
+    from gguf_files import STEPS, a_file, a_gguf_of_several_streams, half
+
+    scales, generator = [0.5, 0.25, 2.0, 1.0, 0.125, 4.0], np.random.default_rng(5)
+    which = generator.integers(0, 16, size=(6, 32)).astype(np.uint8)
+    which[0] = np.arange(32) % 16  # every step once in each half
+    packed = b"".join(half(scale) + (row[:16] | (row[16:] << 4)).tobytes() for scale, row in zip(scales, which))
+    exact = np.array([0.5, -1.75, 3.0, 2.0**-20, 1e30, -0.0078125], dtype="<f4")
+    file = gguf.File(a_file(tmp_path / "small.gguf", {"table.weight": (20, (3, 64), packed), "plain.weight": (30, (3, 2), (exact.view("<u4") >> 16).astype("<u2").tobytes())}))
+    want = (np.array(scales)[:, None] * STEPS[which]).reshape(3, 64)
+    assert file.tensors["table.weight"][0] == "IQ4_NL" and np.array_equal(file.plain("table.weight"), want)
+    assert np.array_equal(file.rows("table.weight", np.array([2, 0])), want[[2, 0]]) and np.array_equal(file.rows("table.weight", slice(1, 3)), want[1:])
+    cut = (exact.view("<u4") >> 16 << 16).view("<f4").astype(np.float64).reshape(3, 2)
+    assert np.array_equal(file.plain("plain.weight"), cut) and np.array_equal(file.rows("plain.weight", np.array([1])), cut[1:2]) and cut[0, 0] == 0.5 and cut[2, 0] != 1e30
+    # (the small model's table has rows of 16, less than a run: a matrix of it with rows of 64 is kept so instead)
+    said, plain = json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8")), integer_model.How("as the library computes it")
+    path = a_gguf_of_several_streams(SEVERAL_STREAMS, tmp_path / "model.gguf", kinds={"ple.key_proj.weight": "IQ4_NL", "": "F32"})
+    source = gguf.AsItsOriginal(gguf.File(path), said)
+    name = "layers.1.ple.key_proj.weight"
+    assert source.file.tensors["blk.1.ple_key.weight"][0] == "IQ4_NL" and source.blocks(name) is None
+    original = integer_model.Files(SEVERAL_STREAMS).read(name)
+    rows = source.rows(name, [7, 200, 7])
+    assert rows.shape == (3, 64) and torch.equal(rows[0], rows[2]) and torch.equal(rows, source.read(name)[[7, 200, 7]])
+    apart = float((rows - original[[7, 200, 7]]).norm() / original[[7, 200, 7]].norm())
+    assert 0.01 < apart < 0.2 and float((rows[:2] - original[[8, 201]]).norm() / original[[8, 201]].norm()) > 1  # the rows asked for, a few bits each; not their neighbours
+    text, want = the_librarys_scores()["40"]
+    got = integer_model.Model(source).forward(text, plain, at=list(range(len(text))))
+    assert 1e-5 < float((got - want).abs().max()) < 0.1  # the same model but for one matrix of fewer bits
+
+
+def with_several_streams_and_no_table(directory, **said_otherwise):
+    """The small model with several streams, without what it reads from a table by its tokens: its files and
+    configuration with that part taken out (a model of its own, which the reading here computes like any other).
+    ``said_otherwise``: what its configuration is to say differently."""
+    from safetensors.torch import load_file, save_file
+
+    save_file({key: value for key, value in load_file(SEVERAL_STREAMS / "model.safetensors").items() if ".ple." not in key}, directory / "model.safetensors")
+    said = json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8"))
+    (directory / "config.json").write_text(json.dumps({**said, "ple_layer_ids": [], **said_otherwise}), encoding="utf-8")
+    return directory
+
+
+def its_tokens(count, seed):
+    """Tokens of that small model."""
+    return [int(token) for token in np.random.default_rng(seed).integers(8, 150, size=count)]
+
+
+@pytest.fixture(scope="module")
+def exported_several_streams(tmp_path_factory):
+    """That model as whole numbers, its attention always looking at more positions than any text here has (so that
+    nothing is ever chosen: what a core computes of it so far)."""
+    directory = with_several_streams_and_no_table(tmp_path_factory.mktemp("several_streams"), indexer_budget=512)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return integer_spec.whole_numbers(integer_model.Model(directory), [its_tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+
+
+def test_several_streams_to_a_position_are_the_references_by_every_way(exported_several_streams, lib, pool):
+    """A model that keeps four streams to a position, on the processor's core: every step of every layer is the
+    reference's, every way of taking the sums this machine has, with what its layers remember; so are jobs sharing
+    a pass and a job read in two parts of the model, between which a position's four streams go side by side. A
+    piece takes the room worked out for it. A text longer than its attention always looks at is refused."""
+    arrays = exported_several_streams
+    assert arrays["streams"].tolist() == [4] and arrays["kept.gate"].tolist() == [1] and arrays["kinds"].tolist() == [2, 2, 2, 1] and arrays["chosen"].tolist()[:2] == [512, 4]
+    assert "table" not in arrays and "choose.f" not in arrays and "moe" in arrays
+    reference = integer_spec.Reference(arrays)
+    short, long = its_tokens(24, 1), its_tokens(300, 2)
+    for way, handle in ways_for(lib, arrays):
+        name = way.name if way else "own"
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        assert (model.streams, model.stream_width, model.width, model.positions) == (4, 256, 64, 515)
+        results = engine.checked(model, arrays, reference, short, long, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{name}: {different}"
+        texts = [its_tokens(length, 60 + length) for length in (8, 12, 15, 33, 4, 5, 6)]
+        jobs = [model.job(64) for _ in texts]
+        for job, text in zip(jobs, texts):
+            model.part(job, tokens=text[:-2])
+        for back in (2, 1):
+            _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+            with torch.no_grad():
+                for text, row in zip(texts, rows):
+                    assert np.array_equal(row, reference.forward(text[:len(text) - back + 1])[0].numpy()), (name, len(text), back)
+        reference.seen = []
+        with torch.no_grad():
+            want = reference.forward(texts[3], at=list(range(len(texts[3])))).numpy()
+        streams, reference.seen = dict(reference.seen), None
+        for cut in (1, 3):  # after a layer that keeps a matrix, and before the one of attention
+            first, rest = model.job(64, 0, cut, gives_scores=False), model.job(64, cut, 4, reads_tokens=False)
+            between = model.part(first, tokens=texts[3])
+            assert between.shape == (len(texts[3]), 4 * 64) and np.array_equal(between, streams[f"{cut - 1} stream"].numpy()), (name, cut)
+            assert np.array_equal(model.part(rest, hidden=between, wanted=len(texts[3]), scores=True)[1], want), (name, cut)
+            with pytest.raises(ValueError):
+                model.part(model.job(64, cut, 4, reads_tokens=False), hidden=between[:, :64])  # one stream of the four
+            past = between.copy()
+            past[-1, -1] = integer_spec.STREAM + 1  # a number no stream holds, in the last of the four
+            with pytest.raises(ValueError, match="not what this part of the model reads"):
+                model.part(model.job(64, cut, 4, reads_tokens=False), hidden=past)
+        apart = core.Whole(arrays, lib, 1, way=way, handle=handle, pool=pool, pieces=[])
+        for piece in (0, 3, "scores"):
+            apart.hold(piece)
+            assert apart.held(piece) == apart.room_for(piece) > 0, (piece, name)
+        apart.let_go(0)
+        assert apart.held(0) == 0 and not apart.mixed[0].gain and not apart.mixed[1].down.outs and apart.mixed[6].gain
+    with pytest.raises(ValueError, match="no room left for these positions"):
+        loaded(arrays, lib, pool).read(its_tokens(516, 4))
+
+
+def test_what_does_not_compute_several_streams_says_so(exported_several_streams, tmp_path, lib, pool):
+    """A model laid out beforehand as one file does not take a model of several streams yet: refused in words."""
+    from fjotur.engines.whole import image
+
+    arrays = exported_several_streams
+    with pytest.raises(ValueError, match="several streams to a position is not written as one file yet"):
+        image.write(loaded(arrays, lib, pool), tmp_path / "streams.img")
+
+
+@pytest.fixture(scope="module")
+def exported_choosing():
+    """The small model as it is given out (attention that looks at 16 chosen positions, in groups of 4, and at the
+    group not yet whole), written from texts long enough for its grids of choosing to be there."""
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return integer_spec.whole_numbers(integer_model.Model(SEVERAL_STREAMS), [its_text(40, seed, ends=(seed,)) for seed in range(10, 16)], run=16)[0]
+
+
+def gives_back_how_coarse_its_matrices_stood(model, text, matrices=lambda job: job.kept[0][0], coarse=lambda job: np.array(job.kept[2][0]).tolist(), asked=(8, 7, 6), before=0):
+    """How coarse a matrix stands is put back with it. No text here makes a matrix large enough to be halved, so a
+    job's matrices are made so by hand after its first positions; the positions after them then leave some of them
+    coarser, one position after another, and a job that takes some of those back is the job that read only the
+    rest, in every number it remembers and in what it reads next. ``matrices(job)``: its first such layer's
+    matrices, to be written to; ``coarse(job)``: how coarse each of them stands; ``asked``: of how many of the
+    eight positions the pass is asked to give back, each in turn; ``before``: so many of the eight are read in a
+    pass of their own first (so that the pass asked begins on matrices that are coarser already)."""
+    def grown(more, **how):
+        job = model.job(64)
+        model.part(job, tokens=text[:6])
+        matrix = matrices(job)
+        at = np.arange(int(np.prod(matrix.shape))).reshape(tuple(matrix.shape))
+        large = np.where(at % 3 == 0, -2**30, 2**30) // (1 + at % 5)
+        matrix[...] = large if isinstance(matrix, np.ndarray) else torch.from_numpy(large).to(matrix.device)
+        if before and more:
+            model.part(job, tokens=text[6:6 + min(before, more)])
+        if more > before:
+            model.part(job, tokens=text[6 + before:6 + more], **how)
+        return job
+
+    def remembers(job):
+        return [np.array(numbers) for layer in range(job.first, job.last) for numbers in job.layer(layer)]
+
+    assert coarse(grown(0)) != coarse(grown(2)), "the positions are to leave the matrices coarser"
+    for kept in asked:  # from before the first of them, and from after one and two of them (among those that leave matrices coarser)
+        for held in range(8 - kept, 9):
+            job, never = grown(8, to_take_back=kept), grown(held)
+            job.take_back(8 - held)
+            assert all(np.array_equal(mine, its) for mine, its in zip(remembers(job), remembers(never), strict=True)), (kept, held)
+            read_on = [model.part(each, tokens=text[20:23], wanted=3, scores=True)[1] for each in (job, never)]
+            assert np.array_equal(*read_on), (kept, held)
+
+
+def gives_back_what_was_read_to_be_taken_back(fresh, read, before, more, on=3, reads_first=False):
+    """A job whose memory stands only as it is (matrices, what a table gave, a group's keys added up) gives back
+    the last positions of a pass that was read for them to be taken back: having read ``before`` positions and
+    then ``more`` (in a pass of their own, or in one pass with the positions before them), and taken some of those
+    back, it is in every number it remembers, and in what it reads next, the job that never read them; and in
+    every number it remembers after that. ``fresh()``: a new job; ``read(job, start, stop, **how)``: positions
+    ``start`` up to ``stop`` of a text read in one pass, and what the pass gave. ``reads_first``: its memory is not
+    looked at before it reads on (a core that brings the positions that stay to its memory again only when it is
+    next read or looked at does so in that pass)."""
+    def remembers(job):
+        return [np.array(numbers) for layer in range(job.first, job.last) for numbers in job.layer(layer)]
+
+    def never(held):  # the job that read only what stays
+        job = fresh()
+        for start, stop in ((0, before), (before, before + held)):
+            read(job, start, stop) if stop > start else None
+        return job
+
+    def taken(*back, kept=more, alone=True):
+        job = fresh()
+        read(job, 0, before) if before and alone else None
+        read(job, before if alone else 0, before + more, to_take_back=kept)
+        for count in back:
+            job.take_back(count)
+        return job
+
+    def as_never(job, held, said):
+        other = never(held)
+
+        def remember_the_same():
+            mine, its = remembers(job), remembers(other)
+            assert len(mine) == len(its) and all(np.array_equal(a, b) for a, b in zip(mine, its)), said
+
+        assert job.read == other.read == before + held, said
+        if job.read and not reads_first:
+            remember_the_same()
+        assert np.array_equal(read(job, before + held, before + held + on), read(other, before + held, before + held + on)), said
+        remember_the_same()
+
+    for held in range(more + 1):  # every count of them, in one step
+        as_never(taken(more - held), held, (before, more, held))
+        as_never(taken(more - held, alone=False), held, (before, more, held, "in one pass with the positions before"))
+    assert more >= 3
+    as_never(taken(more - 1, -(more - 2), alone=False), more - 1, "in one pass with the positions before: some back, then some of those again")
+    as_never(taken(1, kept=more + 5), more - 1, "asked of more positions than the pass has")
+    job = taken(kept=2)  # of the last two only: no further back than those (short of everything)
+    if before + more > 3:
+        with pytest.raises(ValueError, match="all of them or none"):
+            job.take_back(3)
+    job.take_back(2)
+    as_never(job, more - 2, "the last two of a pass")
+    as_never(taken(1, more - 2), 1, "in two steps")
+    as_never(taken(more - 1, -(more - 2)), more - 1, "some back, then some of those again")
+    as_never(taken(more, -more), more, "all of the pass back, then all of it again")
+    as_never(taken(before + more, -(before + 1)), 1, "everything back, then again as far as into the pass")
+    as_never(taken(before + more, -(before + more), 2), more - 2, "everything back, all again, then some back")
+    # not of a pass read like any other; not once the job has read on; not further than the pass
+    with pytest.raises(ValueError, match="all of them or none"):
+        taken(1, kept=0)
+    job = taken()
+    read(job, before + more, before + more + 1)
+    with pytest.raises(ValueError, match="all of them or none"):
+        job.take_back(2)
+    assert job.read == before + more + 1
+    job = taken()
+    read(job, before + more, before + more + 2, to_take_back=2)
+    with pytest.raises(ValueError, match="all of them or none"):
+        job.take_back(3)
+    job.take_back(2)
+    as_never(job, more, "the pass before the one taken back whole")
+
+
+def gives_back_with_its_layers_let_go(model, text, read, **part_of):
+    """Positions are given back while the layers the pass went through are out of memory (the job then stands
+    where the job that never read them does): what bringing positions again takes of a layer was said by the pass."""
+    job, never = model.job(64, **part_of), model.job(64, **part_of)
+    read(job, 0, 4), read(job, 4, 11, to_take_back=6), read(never, 0, 4), read(never, 4, 7)
+    pieces = [piece for piece in range(job.first, job.last) if model.held(piece)]
+    for piece in pieces:
+        model.let_go(piece)
+    job.take_back(4)
+    for piece in pieces:
+        model.hold(piece)
+    assert pieces and job.read == never.read == 7
+    for layer in range(job.first, job.last):
+        assert all(np.array_equal(a, b) for a, b in zip(job.layer(layer), never.layer(layer), strict=True)), layer
+    assert np.array_equal(read(job, 7, 10), read(never, 7, 10))
+
+
+def test_a_model_whose_attention_chooses_is_the_references_past_what_it_always_looks_at(exported_choosing, lib, pool):
+    """On the processor's core a text several times as long as such a model's attention always looks at gives the
+    reference's scores at every position: read whole, a token at a time, in pieces cut in the middle of a group,
+    and by jobs sharing passes (each with groups of its own). So does a model whose every group scores nothing
+    (the earlier groups are then looked at, as the reference takes equal scores), which is not the same scores.
+    A job of such a model is taken back whole or not at all; a piece takes the room worked out for it; a text may
+    be as long as the model's table of turnings."""
+    from fjotur.engines.whole import table as by_tokens
+
+    arrays = exported_choosing
+    assert "choose.f" in arrays and arrays["chosen"].tolist() == [16, 4, 4, 32] and "table" in arrays and arrays["kinds"].tolist() == [2, 2, 2, 1]
+    text = its_text(90, 5, ends=(8, 61))
+    alike = dict(arrays)
+    alike["3.choose.q.gain"] = np.zeros_like(arrays["3.choose.q.gain"])  # every small query comes to nothing: every group scores 0
+    # ... and one that turns fewer of a head's columns by the position than a small key is wide (as the large model of this kind does): the key's first ones are turned
+    fewer = dict(arrays, head=np.array([int(arrays["head"][0]), 16]), cos=arrays["cos"][:, :8], sin=arrays["sin"][:, :8])
+    assert arrays["head"].tolist()[1] == 32
+    wants = []
+    for name, numbers in (("as it is", arrays), ("every group scored alike", alike), ("fewer columns turned", fewer)):
+        reference, model = integer_spec.Reference(numbers), loaded(numbers, lib, pool)
+        assert reference.chooses and model.chooses == (16, 4, 4, 32) and model.positions == 2048 and model.turned == int(numbers["head"][1])
+        reference.seen = []
+        with torch.no_grad():
+            want = reference.forward(text, at=list(range(len(text)))).numpy()
+        looked = dict(reference.seen)["3 seen"].sum(1)
+        assert looked[:19].tolist() == list(range(1, 20)) and set(looked[19:].tolist()) == {16, 17, 18, 19}, name  # (the budget, and the group not yet whole; a position that makes a group whole may not look at itself)
+        if name == "fewer columns turned":
+            assert not np.array_equal(want[40:], wants[0][40:])
+        if name == "every group scored alike":
+            scored = dict(reference.seen)["3 scores of groups"]
+            assert int(scored.abs().max()) == 0 and not np.array_equal(want[40:], wants[0][40:]) and np.array_equal(want[:19], wants[0][:19])
+        wants.append(want)
+        assert np.array_equal(model.read(text, wanted=len(text), scores=True)[1], want), name
+        model.rewind()
+        assert np.array_equal(np.stack([(model.step(token), model.scores.copy())[1] for token in text]), want), name
+        job = core.Job(model, 128)
+        pieces = [model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True)[1] for start, stop in ((0, 5), (5, 6), (6, 30), (30, 67), (67, 90))]
+        assert np.array_equal(np.concatenate(pieces), want), name
+    reference, model = integer_spec.Reference(arrays), loaded(arrays, lib, pool)
+    # read in two parts of the model, the second the layer that chooses alone: the same scores; and that part's job
+    # is taken back whole or not at all, though it keeps no matrix
+    front, last = core.Job(model, 64, first=0, last=3, gives_scores=False), core.Job(model, 64, first=3)
+    assert last.chooses and not front.chooses and not last.keeping
+    assert np.array_equal(model.part(last, hidden=model.part(front, tokens=text[:40]), wanted=40, scores=True)[1], wants[0][:40])
+    with pytest.raises(ValueError, match="the keys positions are chosen by are kept as they stand only, so all of them or none"):
+        last.take_back(3)
+    assert last.read == 40
+    # ... unless the pass was read to be taken back: within a group, across groups, from the first position
+    stream = model.part(core.Job(model, 128, first=0, last=3, gives_scores=False), tokens=text)
+    for before, more in ((38, 7), (40, 9), (0, 6), (5, 20)):
+        gives_back_what_was_read_to_be_taken_back(lambda: core.Job(model, 128, first=3), lambda job, start, stop, **how: model.part(
+            job, hidden=stream[start:stop], wanted=stop - start, scores=True, **how)[1], before, more)
+        gives_back_what_was_read_to_be_taken_back(lambda: core.Job(model, 128), lambda job, start, stop, **how: model.part(
+            job, tokens=text[start:stop], wanted=stop - start, scores=True, **how)[1], before, more)
+    of_all = lambda job, start, stop, **how: model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True, **how)[1]  # noqa: E731
+    gives_back_what_was_read_to_be_taken_back(lambda: core.Job(model, 128), of_all, 2, core.MOST_TAKEN_BACK)  # as many as are ever kept so
+    gives_back_with_its_layers_let_go(model, text, of_all)
+    many = core.Job(model, 128)  # more positions than a pass is asked to keep so: read as any other
+    model.part(many, tokens=text[:70], to_take_back=70)
+    with pytest.raises(ValueError, match="all of them or none"):
+        many.take_back(1)
+    assert core.MOST_TAKEN_BACK < 70 and many.back.rows == 0
+    jobs, texts = [core.Job(model, 128) for _ in range(3)], [text[:70], its_text(64, 6, ends=(3,)), its_text(33, 7)]
+    with torch.no_grad():
+        each = [reference.forward(own, at=list(range(len(own)))).numpy() for own in texts]
+    for at in range(70):  # each begun alone, then a position of each in one pass, the longest alone again at the end
+        some = [(job, own[at], want[at]) for job, own, want in zip(jobs, texts, each) if at < len(own)]
+        if at < 5 or len(some) < 2:
+            assert all(np.array_equal(model.part(job, tokens=[token], scores=True)[1][0], want) for job, token, want in some), at
+        else:
+            rows = model.together([job for job, _, _ in some], [token for _, token, _ in some], scores=True)[1]
+            assert all(np.array_equal(row, want) for row, (_, _, want) in zip(rows, some)), at
+    with pytest.raises(ValueError, match="all of them or none"):
+        jobs[0].take_back(3)
+    jobs[2].take_back(33)  # (whole: it begins again)
+    assert np.array_equal(model.part(jobs[2], tokens=texts[2], wanted=33, scores=True)[1], each[2])
+    for piece in (3, 0):
+        assert model.held(piece) == model.room_for(piece), piece
+    assert by_tokens.said(arrays).wide == model.table_wide
+
+
+def test_several_streams_to_a_position_as_whole_numbers(tmp_path):
+    """A model that keeps four streams to a position, as whole numbers: the file says how many, that the gate of a
+    layer that keeps a matrix goes through a sigmoid, and how many positions attention looks at; its sums are
+    exact; a text read as prefixes gives the same whole numbers; no step is empty or at its limit, and what goes
+    back to a stream is between nothing and twice (of 2^15); it scores as the original does. A text longer than
+    attention looks at is refused, in words, by a model written from texts too short for anything to be chosen."""
+    import numpy as np
+
+    model, plain = integer_model.Model(with_several_streams_and_no_table(tmp_path)), integer_model.How("as the library computes it")
+    generator = np.random.default_rng(3)
+    texts = [[int(token) for token in generator.integers(8, 150, size=19)] for _ in range(9)]
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(model, texts[:8], run=16)[0]
+        assert arrays["streams"].tolist() == [4] and arrays["kept.gate"].tolist() == [1] and arrays["kinds"].tolist() == [2, 2, 2, 1]
+        assert "x_attn.f" not in arrays and "G_attn" not in arrays and arrays["hc.G"].shape == (9, 256) and arrays["hc0.down.w"].shape == (16, 256)
+        assert arrays["hc0.back.w"].shape == (4, 256) and "hc8.back.w" not in arrays and arrays["hc8.up.w"].shape == (256, 16)
+        reference = integer_spec.Reference(arrays)
+        reference.seen, reference.checking, text = [], True, texts[8]
+        whole = reference.forward(text, at=list(range(len(text))))
+        assert reference.checked
+        for what, value in reference.seen:
+            if what.startswith("back"):
+                assert int(value.min()) >= 0 and int(value.max()) <= 2**16 and 0.02 < float((value > 2**15).double().mean()) < 0.98, what
+                continue
+            if what.startswith("streams") or what.endswith(("x_attn", "x_mlp", "stream", "stream after attention", "mixture")) or what == "scores":  # (the layers' own steps are tested where they are)
+                limit = integer_spec.TOP if what.startswith("streams") or what.endswith(("x_attn", "x_mlp")) else integer_spec.STREAM << (6 if what.endswith("mixture") else 0)
+                assert (value != 0).float().mean() > 0.5, what
+                assert (value.abs() >= limit).float().mean() < 0.01, what
+        seen = {what for what, _ in reference.seen}
+        assert seen >= {"streams 0", "streams 8", "back 0", "back 7", "0 x_attn", "3 x_mlp", "3 stream"} and "back 8" not in seen
+        streams = dict(reference.seen)
+        assert streams["0 stream"].shape == (len(text), 4 * 64) and streams["streams 8"].shape == (len(text), 4 * 64) and streams["0 x_attn"].shape == (len(text), 64)
+        assert not torch.equal(streams["3 stream"][:, :64], streams["3 stream"][:, 64:128])  # the streams are not copies of one another
+        assert all(torch.equal(reference.forward(text[:n])[0], whole[n - 1]) for n in (1, 2, len(text) - 1))
+        original = model.forward(text, plain, at=list(range(len(text))))
+        assert "choose.f" not in arrays and arrays["chosen"].tolist() == [16, 4, 4, 32]
+        with pytest.raises(ValueError, match="16 chosen positions and the last few, and the model was written from texts too short"):
+            reference.forward(texts[0] + texts[1][:1])  # (no text it was written from was long enough for anything to be chosen: it has no grids to choose by)
+        # a stream that what goes back would take past its limit is cut off there (no text of the test's reaches it)
+        near, all_back, made = torch.full((1, 4 * 64), integer_spec.STREAM - 5), torch.full((1, 4), 2**16), torch.full((1, 64), 2**12)
+        assert reference.streams.after(reference, (near, all_back), made, 20, 20).tolist() == [[integer_spec.STREAM] * 256]
+        assert reference.streams.after(reference, (-near, all_back), -made, 20, 20).tolist() == [[-integer_spec.STREAM] * 256]
+        assert reference.streams.after(reference, (near - 200, all_back), made, 20, 20).tolist() == [[integer_spec.STREAM - 205 + 128] * 256]  # 2^16 of 2^15 is twice: 2^12 over 2^6, twice
+        assert reference.streams.after(reference, (near - 200, all_back // 4), made, 21, 20).tolist() == [[(integer_spec.STREAM - 205 + 1) // 2 + 32] * 256]
+    assert float(original.std()) > 0.05
+    # (these scores lie close together, and the best token changes on little: so over every text here, not the one)
+    gaps, same = [], []
+    with torch.no_grad():
+        for each in texts:
+            scores = reference.forward(each, at=list(range(len(each)))).to(torch.float64) / 2.0**integer_spec.LOGIT
+            theirs = model.forward(each, plain, at=list(range(len(each))))
+            gaps.append(((scores - theirs).abs() / float(theirs.std())).flatten())
+            same.append((scores.argmax(-1) == theirs.argmax(-1)).double())
+    gaps, same = torch.cat(gaps), torch.cat(same)
+    assert float(gaps.median()) < 0.1 and float(gaps.mean()) < 0.15 and float(gaps.max()) < 2.0, "the whole numbers' scores are not the original's"
+    assert float(same.mean()) > 0.8 and len(same) == 9 * 19
+
+
+def test_a_table_read_by_tokens_as_whole_numbers():
+    """The whole small model, with what it reads from a table by its tokens before its second layer: the file says
+    where, by how many tokens, the end-of-text token and the numbers the rows are found by; the rows a position
+    reads are the ones the reading of the original finds (whole numbers on both sides), across an end of text
+    too; every sum is exact; a text read as prefixes gives the same whole numbers, whichever side of an end of
+    text the prefix stops; no step of it is empty or at its limit, and the stream it is added to is not cut off;
+    and the scores follow the original's."""
+    import numpy as np
+
+    model, plain = integer_model.Model(SEVERAL_STREAMS), integer_model.How("as the library computes it")
+    generator = np.random.default_rng(3)
+    texts = [[int(token) for token in generator.integers(8, 150, size=19)] for _ in range(9)]
+    for text in texts[::2]:
+        text[9] = 7  # an end of text in the middle of every other one
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(model, texts[:8], run=16)[0]
+        assert arrays["table"].tolist() == [1, 3, 2, 7, 4] and arrays["1.table.rows"].shape == (1248, 16) and arrays["1.table.rows"].dtype == np.int16
+        assert arrays["1.table.by"].tolist() == model.tables[1].by and arrays["1.table.sizes"].tolist() == [307, 311, 313, 317] and arrays["1.table.starts"].tolist() == [0, 307, 618, 931]
+        assert arrays["1.table.key.w"].shape == (256, 64) and arrays["1.table.value.w"].shape == (64, 64) and arrays["1.table.taps.w"].shape == (256, 4) and arrays["1.table.root"].tolist() == [4096]
+        reference = integer_spec.Reference(arrays)
+        reference.seen, reference.checking, text = [], True, texts[8]
+        whole = reference.forward(text, at=list(range(len(text))))
+        assert reference.checked
+        for other in (text, texts[1], [7, 7, 20, 7, 31, 42, 7]):
+            assert torch.equal(integer_spec.TABLE.which(reference, 1, torch.as_tensor(other)), model.tables[1].which(model, other))
+        seen = dict(reference.seen)
+        for what in ("1 table rows", "1 table value", "1 table told", "1 table added", "1 table summed", "1 stream with the table's"):
+            limit = integer_spec.STREAM if "stream" in what else integer_spec.TOP
+            assert (seen[what] != 0).float().mean() > 0.5 and (seen[what].abs() >= limit).float().mean() < 0.01, what
+        assert seen["1 table rows"].shape == (19, 64) and seen["1 table told"].shape == (19, 4) and seen["1 table added"].shape == (19, 256)
+        assert not torch.equal(seen["1 stream with the table's"], seen["0 stream"]) and "0 table rows" not in seen
+        assert all(torch.equal(reference.forward(text[:n])[0], whole[n - 1]) for n in (1, 2, 3, 9, 10, 11, 12, 13, 18))
+        theirs, site = {}, model.site
+        model.site = lambda kind, number, x, bits: (theirs.__setitem__(kind, x), site(kind, number, x, bits))[1]  # the original's own numbers at each step of the table
+        original = model.forward(text, plain, at=list(range(len(text))))
+        model.site = site
+        # each step is what floating point makes of it, to what the grids lose: a stream's share of the value (the
+        # root, with its sign, of the sum over the root of the width), what is added, and what is summed over positions
+        told = theirs["table_told"].reshape(19, 4)
+        root = torch.sqrt(told.abs().clamp_min(1e-6)) * torch.sign(told)
+        mine = seen["1 table told"].double() / 2.0**integer_spec.SHARE
+        assert float(root.abs().max()) > 0.5 and float(root.min()) < -0.2 < 0.2 < float(root.max())
+        # (what is under the root is a sum of products of both signs, of values that have come through 8-bit products: it is the original's to a few parts in
+        # a hundred of the largest, and the root of a small one is off by more than that: the step of this layer that loses most)
+        assert float((mine * mine.abs() - told).abs().max()) < 0.05 * float(told.abs().max()) and float((mine - root).abs().max()) < 0.15
+        for what, kind in (("1 table added", "added"), ("1 table summed", "summed"), ("1 table value", "value")):
+            mine, original_step = seen[what].double() / 2.0 ** int(arrays[f"table.{kind}.f"][0]), theirs["table_" + kind].reshape(seen[what].shape)
+            assert float((mine - original_step).abs().max()) < 0.03 * float(original_step.abs().max()), what
+        added = theirs["table_added"].reshape(19, 4, 64)
+        assert float((added[:, 0] - added[:, 1]).abs().max()) > 0.1 * float(added.abs().max())  # (the streams' shares are not one share)
+        # ... and the stream is cut off at its limit where the table's addition would pass it (no text of the test's does): on a grid three bits finer it is
+        finer = {**arrays, "resid.f": arrays["resid.f"] + np.array([0, 0, 3, 0, 0, 0, 0, 0, 0])}
+        cut = integer_spec.Reference(finer)
+        cut.seen = []
+        cut.forward(text)
+        there = dict(cut.seen)["1 stream with the table's"]
+        assert int(there.abs().max()) == integer_spec.STREAM and float((there.abs() == integer_spec.STREAM).double().mean()) > 0.01
+    scores = whole.to(torch.float64) / 2.0**integer_spec.LOGIT
+    assert float(original.std()) > 0.05
+    gaps = (scores - original).abs() / float(original.std())
+    assert float(gaps.median()) < 0.1 and float(gaps.max()) < 1.0, "the whole numbers' scores are not the original's"
+    assert float((scores.argmax(-1) == original.argmax(-1)).double().mean()) > 0.85
+
+
+def test_the_positions_attention_looks_at_chosen_in_whole_numbers(tmp_path):
+    """The whole small model written from texts long enough for positions to be chosen (past 19 here): the file
+    says by how many small queries, how wide, and has grids for them in its layer of attention. Texts past the
+    budget score as the library scores them; a position looks at 16 chosen positions and the group not yet full,
+    mostly the ones the reading of the original chooses (their scores differ in the last places, and a group at
+    the edge can change places with the next); a text read as prefixes gives the same whole numbers. Where every
+    group scores alike, the earlier are taken, by a whole number a group of which no two are alike: a position
+    that fills a group then does not look at itself."""
+    import numpy as np
+
+    model, plain = integer_model.Model(SEVERAL_STREAMS), integer_model.How("as the library computes it")
+    generator = np.random.default_rng(3)
+    texts = [[int(token) for token in generator.integers(8, 150, size=size)] for size in (19, 19, 30, 45, 60, 70, 25, 50)]
+    for text in texts[::2]:
+        text[9] = 7
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(model, texts, run=16)[0]
+        assert arrays["chosen"].tolist() == [16, 4, 4, 32] and arrays["3.choose.q.w"].shape == (128, 64) and arrays["3.choose.k.w"].shape == (32, 64)
+        assert all(arrays[kind + ".f"][:3].tolist() == [0, 0, 0] and arrays[kind + ".f"][3] > 0 for kind in integer_spec.GatedAttention.choosing)
+        reference = integer_spec.Reference(arrays)
+        reference.checking = True
+        same, positions = 0, 0
+        for name, (text, want) in the_librarys_scores().items():
+            reference.seen = []
+            whole = reference.forward(text, at=list(range(len(text))))
+            scores = whole.to(torch.float64) / 2.0**integer_spec.LOGIT
+            gaps = (scores - want).abs() / float(want.std())
+            assert float(gaps.median()) < 0.1 and float(gaps.max()) < 1.0, name
+            assert len(text) < 19 or float((scores.argmax(-1) == want.argmax(-1)).double().mean()) > 0.85, name  # (of three positions, one best token changing is a third)
+            seen = dict(reference.seen)
+            if len(text) <= 19:
+                assert "3 seen" not in seen
+                continue
+            looked = seen["3 seen"]
+            count = torch.arange(1, len(text) + 1)
+            assert looked.sum(1).tolist() == torch.where(count <= 19, count, 16 + count % 4).tolist(), name  # the budget, and the group not yet full
+            assert not bool(torch.triu(looked, 1).any()) and int(seen["3 scores of groups"].min()) >= 0 and seen["3 keys chosen by"].shape == (len(text) // 4, 32)
+            theirs, site = {}, model.site
+            model.site = lambda kind, number, x, bits: (theirs.__setitem__(kind, x), site(kind, number, x, bits))[1]
+            model.forward(text, plain)
+            model.site = site
+            each = theirs["choose"]  # positions x groups, as the original scores them
+            for at in range(19, len(text)):
+                filled = (at + 1) // 4
+                best = set(torch.argsort(-each[at, :filled], stable=True)[:4].tolist())
+                same += {int(place) // 4 for place in torch.nonzero(looked[at, :filled * 4]).reshape(-1)} == best
+                positions += 1
+            assert all(torch.equal(reference.forward(text[:n])[0], whole[n - 1]) for n in (19, 20, 21, len(text) - 1)), name
+        assert reference.checked and positions == 74, (same, positions)
+        assert same / positions > 0.8, (same, positions)
+        # every group scored alike (the queries' weights are nothing): the earliest four groups, and the group not yet full
+        alike = integer_spec.Reference({**arrays, "3.choose.q.w": np.zeros_like(arrays["3.choose.q.w"])})
+        alike.seen, text = [], the_librarys_scores()["40"][0]
+        alike.forward(text)
+        looked = dict(alike.seen)["3 seen"]
+        for at in range(len(text)):
+            filled = (at + 1) // 4
+            want = set(range(at + 1)) if filled * 4 <= 16 else set(range(16)) | set(range(filled * 4, at + 1))
+            assert set(torch.nonzero(looked[at]).reshape(-1).tolist()) == want, at
+        assert bool(looked[18, 18]) and not bool(looked[19, 19]) and bool(looked[20, 20])
+        with pytest.raises(ValueError, match="said in 2 numbers, where 4 are known"):
+            integer_spec.Reference({**arrays, "chosen": arrays["chosen"][:2]})
+
+
+def test_a_table_kept_in_steps_is_written_as_it_lies_and_read_in_whole_numbers(tmp_path):
+    """A table too large to multiply out is kept in the whole-number model as its file has it: the 4 bits of every
+    weight where they lie (the file's own bytes, not copied), and for every run's scale, of either sign, a 16-bit
+    whole number. A weight is its step times that number over 2^8: within a quarter of a step of the grid from the
+    step times the scale. The rows asked for are those rows; and a model's short name takes such an array in
+    pieces, the same name as of the same bytes laid end to end."""
+    import numpy as np
+    from gguf_files import STEPS, a_file, half
+
+    generator = np.random.default_rng(6)
+    scales = (generator.uniform(0.0002, 0.018, size=(50, 4)) * generator.choice([-1, 1], size=(50, 4))).astype("<f2")
+    which = generator.integers(0, 16, size=(50, 4, 32)).astype(np.uint8)
+    packed = b"".join(half(float(scale)) + (row[:16] | (row[16:] << 4)).tobytes() for scale, row in zip(scales.reshape(-1), which.reshape(-1, 32)))
+    file = gguf.File(a_file(tmp_path / "table.gguf", {"table.weight": (20, (50, 128), packed), "other.weight": (0, (2, 32), np.zeros((2, 32), dtype="<f4").tobytes())}))
+    steps, lying, way = file.steps("table.weight")
+    assert way == "steps"
+    assert file.steps("other.weight") is None and steps.shape == (50, 4, 16) and not steps.flags.owndata and not steps.flags.c_contiguous
+    assert np.array_equal(lying, scales) and np.array_equal(steps, which[:, :, :16] | (which[:, :, 16:] << 4))
+    grid = 12
+    by = integer_spec.Table.multipliers(lying, grid)
+    assert by.dtype == np.int16 and by.shape == (50, 4) and int((by < 0).sum()) > 20 and np.array_equal(by, np.floor(scales.astype(np.float64) * 2.0**20 + 0.5))
+    assert np.array_equal(integer_spec.Table.multipliers(lying, grid, at_once=7), by)
+    with pytest.raises(ValueError, match="past 16 bits"):
+        integer_spec.Table.multipliers(lying, 14)
+
+    class Kept:
+        of_table = {"1.table.steps": steps, "1.table.m": by}
+
+    asked = torch.tensor([[3, 49], [0, 3], [17, 17]])
+    rows = integer_spec.TABLE.rows(Kept, 1, asked)
+    want = STEPS[which].astype(np.float64) * scales.astype(np.float64)[:, :, None]  # each weight as its step times its run's scale
+    assert rows.shape == (3, 256) and torch.equal(rows[2, :128], rows[2, 128:]) and torch.equal(rows[0, :128], rows[1, 128:])
+    theirs = torch.from_numpy(want.reshape(50, 128)[asked.numpy()].reshape(3, 256))
+    assert float((rows.double() / 2.0**grid - theirs).abs().max()) * 2.0**grid <= 127 * 0.5 / 256 + 0.5 and float(theirs.abs().max()) > 1.5
+    exact = (torch.from_numpy(STEPS[which].astype(np.int64)) * torch.from_numpy(by.astype(np.int64))[:, :, None] + 128) >> 8
+    assert torch.equal(rows, exact.reshape(50, 128)[asked].reshape(3, 256))
+    plain = Kept()
+    plain.of_table = {"1.table.rows": exact.reshape(50, 128).numpy().astype(np.int16)}
+    assert torch.equal(integer_spec.TABLE.rows(plain, 1, asked), rows)  # (the same table multiplied out: the other way a model keeps one)
+    arrays = {"1.table.steps": steps, "1.table.m": by, "small": np.arange(7)}
+    as_bytes = {"1.table.steps": np.ascontiguousarray(steps), "1.table.m": by.copy(), "small": np.arange(7)}
+    assert integer_spec.digest_of(arrays) == integer_spec.digest_of(as_bytes) == integer_spec.digest_of(arrays, at_once=100) == integer_spec.digest_of(as_bytes, at_once=1)
+    np.savez(tmp_path / "kept.npz", **arrays)
+    again = np.load(tmp_path / "kept.npz")
+    assert np.array_equal(again["1.table.steps"], steps) and integer_spec.digest_of({key: again[key] for key in again}) == integer_spec.digest_of(arrays)
+
+
+def test_the_root_that_keeps_the_sign_is_taken_of_the_top_bits():
+    """Of a number of 22 bits or fewer the root is exact (the largest whole number whose square does not pass it),
+    with the number's sign, and nothing of nothing; of a larger one it is the root of its top 22 bits, an even
+    number of bits dropped and half as many put back: within one part in 2^10 of the true root."""
+    numbers = torch.tensor([0, 1, 2, 3, 4, 15, 16, 17, 2**22 - 1, -1, -4, -17, -(2**22 - 1)])
+    assert integer_spec.signed_root(numbers).tolist() == [0, 1, 1, 1, 2, 3, 4, 4, 2047, -1, -2, -4, -2047]
+    assert integer_spec.signed_root(torch.tensor([2**22, 2**24, -(2**30), 2**40 + 12345])).tolist() == [2048, 4096, -(2**15), 2**20]
+    generator = torch.Generator().manual_seed(4)
+    large = torch.randint(2**22, 2**44, (2000,), generator=generator)
+    root = integer_spec.signed_root(torch.cat([large, -large]))
+    true = torch.sqrt(large.double())
+    assert torch.equal(root[:2000], -root[2000:]) and bool((root[:2000] <= true).all()) and float(((true - root[:2000]) / true).max()) < 2.0**-10
+
+
+def test_what_a_model_with_several_streams_says_that_is_not_computed_is_refused(tmp_path):
+    """Attention over chosen positions with no budget said, or with more than one key to choose by; a table read by
+    tokens in a model with one stream; a tensor nothing reads."""
+    from safetensors.torch import load_file, save_file
+
+    for said, refused in (({"indexer_budget": None}, "gives no budget"), ({"indexer_kv_heads": 2}, "indexer_kv_heads = 2"), ({"indexer_budget": 18}, "a budget of 18"),
+                          ({"hc_count": 1, "output_gate_type": "silu"}, "ple_layer_ids without several streams"), ({"hc_count": 1}, "output_gate_type = 'sigmoid'")):
+        with pytest.raises(ValueError, match=refused):
+            integer_model.Model(with_several_streams(tmp_path, **said))
+    with_several_streams(tmp_path)
+    held = load_file(tmp_path / "model.safetensors")
+    save_file({**held, "model.layers.0.attn_hyper_connection.another.weight": torch.zeros(2, 2)}, tmp_path / "model.safetensors")
+    with pytest.raises(ValueError, match="not read here"):
+        integer_model.Model(tmp_path)
+
+
+def test_a_model_with_layers_of_two_kinds_is_read_the_same_inside_one_that_also_takes_pictures(tmp_path):
+    """The models of this kind that are given out say what reads text in a part of their configuration and name
+    its tensors under a part of their own; some also say what the gate is put through, by either name of the
+    curve. The scores are those of the same model saved by itself."""
+    from safetensors.torch import load_file, save_file
+
+    theirs = a_model_with_layers_of_two_kinds(tmp_path)
+    plain, text = integer_model.How("as the library computes it"), tokens(70, 9)
+    alone = integer_model.Model(tmp_path).forward(text, plain, at=list(range(len(text))))
+    held = load_file(tmp_path / "model.safetensors")
+    save_file({key.replace("model.", "model.language_model.", 1) if key.startswith("model.") else key: value for key, value in held.items()}, tmp_path / "model.safetensors")
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    for gate in ("swish", "silu"):
+        (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3_5", "vision_config": {"depth": 2}, "text_config": {**said, "output_gate_type": gate}}), encoding="utf-8")
+        inside = integer_model.Model(tmp_path)
+        assert torch.equal(inside.forward(text, plain, at=list(range(len(text)))), alone), gate
+    # one that says at the top, and not in the part that reads text, that its scores have a table of their own (Qwen3.5-9B)
+    assert said["tie_word_embeddings"] is False
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3_5", "tie_word_embeddings": False, "vision_config": {"depth": 2},
+                                                      "text_config": {key: value for key, value in said.items() if key != "tie_word_embeddings"}}), encoding="utf-8")
+    assert torch.equal(integer_model.Model(tmp_path).forward(text, plain, at=list(range(len(text)))), alone)
+    with torch.no_grad():
+        assert float((alone - theirs(torch.tensor([text])).logits[0].double()).abs().max()) < 2e-4 * max(1.0, float(alone.abs().max()))
+
+
+
+def test_attention_with_a_gate_as_whole_numbers(tmp_path):
+    """A model whose every layer mixes its positions by attention with a gate, as whole numbers: the file says the
+    kind of each layer, a head's width and how much of it is turned; its sums are exact; a text read as prefixes
+    gives the same whole numbers; no step is empty or at its limit; and it scores as the original does."""
+    a_model_with_layers_of_two_kinds(tmp_path, kinds=["full_attention"] * 4)
+    model, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+        assert arrays["kinds"].tolist() == [1] * 4 and arrays["head"].tolist() == [32, 8] and arrays["cos"].shape[1] == 4
+        reference = integer_spec.Reference(arrays)
+        reference.seen, reference.checking = [], True
+        whole = reference.forward(LONG, at=list(range(len(LONG))))
+        assert reference.checked
+        for what, value in reference.seen:
+            limit = integer_spec.STREAM if "stream" in what or what == "scores" else integer_spec.TOP
+            assert (value != 0).float().mean() > 0.5, what
+            assert (value.abs() >= limit).float().mean() < 0.2, what
+        assert {what.split(" ", 1)[-1] for what, _ in reference.seen} >= {"q", "q turned", "let", "mixed"}
+        assert all(torch.equal(reference.forward(LONG[:n])[0], whole[n - 1]) for n in (1, 2, len(LONG) - 1))
+        original = model.forward(LONG, plain, at=list(range(len(LONG))))
+    scores = whole.to(torch.float64) / 2.0**integer_spec.LOGIT
+    assert float(original.std()) > 0.05
+    gaps = (scores - original).abs() / float(original.std())  # (these scores lie close together: the best token changes on little)
+    assert float(gaps.median()) < 0.08 and float(gaps.max()) < 0.8, "the whole numbers' scores are not the original's"
+    assert float((scores.argmax(-1) == original.argmax(-1)).double().mean()) > 0.85
+
+
+def test_a_layer_that_keeps_a_matrix_as_whole_numbers(tmp_path):
+    """A model of both kinds of layer as whole numbers. The file says each layer's kind and the matrices' sizes; a
+    text read as prefixes gives the same whole numbers (the matrix is changed a position at a time, in order);
+    every step of a layer that keeps a matrix is what floating point makes of the same step's own inputs, to
+    what the rounding loses; and the scores follow the original's. Half of every layer's heads are made to
+    forget slowly (as the model is made, every head forgets nearly all of its matrix at every token): theirs is
+    the matrix that stands for only a share of itself."""
+    from safetensors.torch import load_file, save_file
+
+    a_model_with_layers_of_two_kinds(tmp_path)
+    held = load_file(tmp_path / "model.safetensors")
+    for name in [name for name in held if name.endswith("linear_attn.A_log")]:
+        held[name][:2] -= 8
+    save_file(held, tmp_path / "model.safetensors")
+    model, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    torch.manual_seed(0)
+    text = tokens(150, 7)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(model, [tokens(150, seed) for seed in range(10, 16)], run=16)[0]  # texts as long as the one read: a matrix that forgets slowly fills as a text goes on
+        assert arrays["kinds"].tolist() == [2, 2, 2, 1] * 2 and arrays["kept"].tolist() == [2, 4, 16, 24]
+        for layer, kind in enumerate(arrays["kinds"]):  # every grid a layer's step works on is chosen for it (two kinds of step share some names)
+            assert all(arrays[name + ".f"][layer] > 0 for name in (*integer_spec.STEPS[kind].grids, *integer_spec.STEPS[kind].wide)), layer
+        assert len(arrays["soft"]) == 2 * integer_spec.TOP + 1 and arrays["keep"][0] == 2**31 - 1 and arrays["keep"][-1] == 0
+        reference = integer_spec.Reference(arrays)
+        reference.seen, reference.checking, reference.cut = [], True, {}
+        whole = reference.forward(text, at=list(range(len(text))))
+        seen = dict(reference.seen)
+        assert all(torch.equal(reference.forward(text[:n])[0], whole[n - 1]) for n in (1, 2, 3, 4, 5, 70, len(text) - 1))
+        original = model.forward(text, plain, at=list(range(len(text))))
+    assert not any(reference.cut[kind][0] for kind in ("kept", "given for a key", "written", "value"))
+    assert reference.cut["read"][0] < 5 and reference.cut["given"][0] < 5
+
+    def apart(got, want, limit=None):
+        within = torch.ones_like(want, dtype=torch.bool) if limit is None else want.abs() < limit
+        return float((got - want)[within].norm() / want[within].norm())
+
+    F, grid = torch.float64, lambda kind, layer: 2.0 ** int(arrays[kind + ".f"][layer])
+    key_wide, wide = 16, 24
+    for layer in (0, 1, 2, 4, 5, 6):
+        q, k, v = seen[f"{layer} q"].to(F) / 2.0**15, seen[f"{layer} k"].to(F) / 2.0**15, seen[f"{layer} value"].to(F) / grid("value", layer)
+        keeps, written, gate = seen[f"{layer} keeps"].to(F) / 2.0**31, seen[f"{layer} written"].to(F) / 2.0**16, seen[f"{layer} z"].to(F) / grid("z", layer)
+        assert float((q * q).sum(-1).sub(1).abs().max()) < 2e-3 and float((k * k).sum(-1).sub(1).abs().max()) < 2e-3  # of length one
+        assert 0 <= float(keeps.min()) and float(keeps.max()) <= 1 and float(keeps.max()) > 0.01 and float(written.std()) > 0.01
+        kept, read = torch.zeros(4, key_wide, wide, dtype=F), torch.zeros(len(text), 4, wide, dtype=F)
+        for at in range(len(text)):
+            kept = kept * keeps[at][:, None, None]
+            there = (kept * k[at][:, :, None]).sum(1)
+            kept = kept + k[at][:, :, None] * ((v[at] - there) * written[at][:, None])[:, None, :]
+            read[at] = (kept * q[at][:, :, None]).sum(1)
+        # the matrix as it stands counts for a head's share of it, and stands as many times coarser as it was halved
+        counts = (seen[f"{layer} share"].to(F) / 2.0**31 * 2.0 ** seen[f"{layer} coarser"].to(F))[:, None, None]
+        assert float(seen[f"{layer} share"].min()) > 2**30 and float(seen[f"{layer} share"].max()) <= 2**31
+        assert float(seen[f"{layer} share"][:2].max()) < 0.999 * 2**31 and float(keeps[:, :2].min()) > 0.9, "the heads that forget slowly are to have a share of their own"
+        assert apart(seen[f"{layer} kept"].to(F) * counts / (grid("value", layer) * 2.0**integer_spec.MATRIX_FINER), kept) < 1e-5, layer
+        assert apart(seen[f"{layer} read"].to(F) / grid("read", layer), read, integer_spec.KEPT / grid("read", layer) / 2) < 1e-5, layer
+        # what the layer gives of what it read, as the original has it: the query shorter by the root of its width, the mean square with its small number
+        short = seen[f"{layer} read"].to(F) / grid("read", layer) / math.sqrt(key_wide)
+        gate = gate.reshape(len(text), 4, wide)
+        want = short * torch.rsqrt((short * short).mean(-1, keepdim=True) + model.config["rms_norm_eps"]) * model.raw[f"layers.{layer}.linear_attn.norm.weight"] * (gate * torch.sigmoid(gate))
+        assert float(((short * short).mean(-1) < 100 * model.config["rms_norm_eps"]).double().mean()) > 0.5, "the small number under the root is to matter here"
+        assert apart(seen[f"{layer} mixed"].to(F) / grid("o_in", layer), want.reshape(len(text), -1), 0.99 * integer_spec.TOP / grid("o_in", layer)) < 3e-3, layer
+    scores = whole.to(F) / 2.0**integer_spec.LOGIT
+    gaps = (scores - original).abs() / float(original.std())
+    assert float(original.std()) > 0.05 and float(gaps.median()) < 0.3
+    assert float(torch.corrcoef(torch.stack([scores.flatten(), original.flatten()]))[0, 1]) > 0.9
+
+
+def test_a_row_of_small_numbers_is_brought_to_length_one():
+    """Rows from a few units to the full 16 bits, and one of nothing: each comes out of length one (nothing stays
+    nothing), in the direction it had. The way the stream's rows are normalised gives a short row when the
+    numbers are small; doubled first, it does not."""
+    reference = integer_spec.Reference.__new__(integer_spec.Reference)
+    torch.manual_seed(5)
+    for scale in (3, 40, 500, 6000, 32767):
+        rows = torch.randint(-scale, scale + 1, (50, 128))
+        unit = reference.bare(rows, integer_spec.UNIT, lifted=True).double() / 2.0**integer_spec.UNIT
+        want = rows.double() / rows.double().norm(dim=-1, keepdim=True)
+        assert float((unit - want).abs().max()) < 2e-3, scale
+    assert not reference.bare(torch.zeros(2, 16, dtype=torch.int64), integer_spec.UNIT, lifted=True).any()
+    small = torch.randint(-40, 41, (50, 128))
+    short = reference.bare(small, integer_spec.UNIT).double() / 2.0**integer_spec.UNIT
+    assert float(short.norm(dim=-1).max()) < 0.9
+    large = torch.randint(-(2**31) + 1, 2**31, (50, 128))  # a row of up to 32 bits
+    unit = reference.bare(large, integer_spec.UNIT, lifted=True, wide=True).double() / 2.0**integer_spec.UNIT
+    assert float((unit - large.double() / large.double().norm(dim=-1, keepdim=True)).abs().max()) < 2e-3
+    # with a number under the root beside the squares: its root is what a row far smaller is divided by
+    floor = 10**6
+    got = reference.bare(small, integer_spec.UNIT, floor=[floor, 1001], lifted=True).double() / 2.0**integer_spec.UNIT
+    assert float((got - small.double() / torch.sqrt((small.double() ** 2).sum(-1, keepdim=True) + floor)).abs().max()) < 2e-3
+
+
+def a_matrix_plainly(k, q, v, written, keeps):
+    """What ``integer_spec.a_position_at_a_time`` computes, in floating point: what is read, and the matrices."""
+    F = torch.float64
+    k, q, v, written, keeps = k.to(F) / 2.0**15, q.to(F) / 2.0**15, v.to(F), written.to(F) / 2.0**16, keeps.to(F) / 2.0**31
+    count, heads, wide = v.shape
+    kept, read = torch.zeros(heads, k.shape[-1], wide, dtype=F), torch.zeros(count, heads, wide, dtype=F)
+    for at in range(count):
+        kept = kept * keeps[at][:, None, None]
+        there = (kept * k[at][:, :, None]).sum(1)
+        kept = kept + k[at][:, :, None] * ((v[at] - there) * written[at][:, None])[:, None, :]
+        read[at] = (kept * q[at][:, :, None]).sum(1)
+    return read, kept
+
+
+def meant(kept, share, coarser):
+    """A head's matrix as it is meant, in a value's own units."""
+    return kept.double() * (share.double() / 2.0**31 * 2.0 ** coarser.double())[:, None, None] / 2.0**integer_spec.MATRIX_FINER
+
+
+def test_a_matrix_at_the_edges_of_what_it_keeps():
+    """A share that comes to exactly a half goes on fading; a head that keeps nothing at a token still takes what
+    that token writes; and keeping everything there is to keep, for a long while, loses next to nothing."""
+    torch.manual_seed(2)
+    count, heads, wide, key_wide = 60, 3, 4, 8
+    k = torch.nn.functional.normalize(torch.randn(count, heads, key_wide, dtype=torch.float64), dim=-1)
+    k, q = torch.floor(k * 2.0**15 + 0.5).long(), torch.floor(k.roll(1, 0) * 2.0**15 + 0.5).long()
+    v = torch.randint(-(2**20), 2**20, (count, heads, wide))
+    written = torch.full((count, heads), 2**15)
+    keeps = torch.full((count, heads), 2**31 - 1)
+    keeps[0, 0] = 2**30 + 1  # the first head's share stands one above a half after the first position, and falls to it at the next
+    keeps[30, 1] = 0  # the second head keeps nothing at one position
+    cut = {}
+    read, kept, share, coarser = integer_spec.a_position_at_a_time(k, q, v, written, keeps, 0, lambda kind, value, limit: cut.__setitem__(kind, cut.get(kind, 0) + int((value.abs() > limit).sum())))
+    assert not any(cut.values())
+    assert int(share.min()) > 2**30 and int(share.max()) <= 2**31
+    assert int(share[0]) < 2**31 - 20, "a share that reached a half is to go on fading afterwards"
+    want_read, want_kept = a_matrix_plainly(k, q, v, written, keeps)
+    assert float((meant(kept, share, coarser) - want_kept).abs().max()) < 1e-4 * float(want_kept.abs().max())
+    assert float((read - want_read).abs().max()) < 1e-4 * float(want_read.abs().max())
+    with pytest.raises(ValueError, match="does not fit 64 bits"):  # a grid for what is read too fine for the sums to be brought to it
+        integer_spec.a_position_at_a_time(k[:1], q[:1], v[:1], written[:1], keeps[:1], integer_spec.FINEST_READ - 1)
+    # what is read fits its grid although, before the share multiplies it, it is past the grid's limit: nothing is cut off
+    large = 5_390_000  # on the grid of what is read: 1.29 of the limit as the matrix stands, 0.9 of it once the share (0.7) multiplies
+    full = torch.full((2, 1, 1), large)
+    along = torch.zeros(2, 1, key_wide, dtype=torch.long)
+    along[:, 0, 0] = 2**15 - 1
+    both = integer_spec.a_position_at_a_time(along, along, full, torch.tensor([[2**16], [0]]), torch.tensor([[2**31 - 1], [int(0.7 * 2**31)]]), -9)
+    assert int(both[2][0]) < 0.75 * 2**31 and large * 2**9 > integer_spec.KEPT and abs(int(both[0][1, 0, 0]) - 0.7 * large * 2**9) < 2**17
+    alone = integer_spec.a_position_at_a_time(k[30:31], q[30:31], v[30:31], written[30:31], torch.full((1, heads), 2**31 - 1), 0)
+    forgot = integer_spec.a_position_at_a_time(k[:31], q[:31], v[:31], written[:31], keeps[:31], 0)
+    assert torch.equal(forgot[0][30, 1], alone[0][0, 1]) and not torch.equal(forgot[0][30, 0], alone[0][0, 0])
+
+
+def test_a_matrix_that_fills_is_halved_and_not_cut_off():
+    """Two keys nearly along one another, with values at their limit and of opposite signs, written in turn: what
+    satisfies both is far larger than a value. The matrix stands coarser as it fills, none of its numbers is cut
+    off, and it stays what floating point makes of the same positions; and a matrix that then fades stands
+    finer again."""
+    count, lean = 4000, 1 / 32
+    one, other = torch.tensor([math.sqrt(1 - lean**2), lean] + [0.0] * 6, dtype=torch.float64), torch.tensor([math.sqrt(1 - lean**2), -lean] + [0.0] * 6, dtype=torch.float64)
+    k = torch.floor(torch.stack([one if at % 2 == 0 else other for at in range(count)])[:, None, :] * 2.0**15 + 0.5).long()
+    v = torch.tensor([[[integer_spec.STREAM]] if at % 2 == 0 else [[-integer_spec.STREAM]] for at in range(count)]).expand(count, 1, 3).contiguous()
+    written, keeps = torch.full((count, 1), 2**16), torch.full((count, 1), 2**31 - 1)
+    cut = {}
+
+    def counted(kind, value, limit):
+        cut[kind] = cut.get(kind, 0) + int((value.abs() > limit).sum())
+
+    read, kept, share, coarser = integer_spec.a_position_at_a_time(k, k, v, written, keeps, -4, counted)
+    want_read, want_kept = a_matrix_plainly(k, k, v, written, keeps)
+    assert float(want_kept.abs().max()) > 20 * integer_spec.STREAM, "the matrix is to grow far past a value's limit"
+    assert int(coarser[0]) >= 3 and not cut.get("kept") and not cut.get("written") and not cut.get("given for a key")
+    assert float((meant(kept, share, coarser) - want_kept).abs().max()) < 1e-3 * float(want_kept.abs().max())
+    # then nothing is written and a tenth is forgotten at every position: the matrix is made finer again, not rounded away
+    more = 60
+    fading = integer_spec.a_position_at_a_time(torch.cat([k, k[:more]]), torch.cat([k, k[:more]]), torch.cat([v, v[:more]]), torch.cat([written, torch.zeros(more, 1, dtype=torch.long)]),
+                                               torch.cat([keeps, torch.full((more, 1), int(0.9 * 2**31))]), -4)
+    assert int(fading[3][0]) == 0
+    assert float((meant(*fading[1:]) - want_kept * 0.9**more).abs().max()) < 1e-3 * float(want_kept.abs().max()) * 0.9**more
+
+
+def test_the_core_brings_a_row_of_any_size_to_length_one_as_the_reference_does(lib):
+    """A head's query or key: rows from a few units to the full 16 bits, one of nothing, one of a single number,
+    each with gains and several shifts after them. The core's whole numbers are the reference's."""
+    reference = integer_spec.Reference.__new__(integer_spec.Reference)
+    generator = np.random.default_rng(11)
+    for wide in (16, 128, 256):
+        rows = [generator.integers(-scale, scale + 1, wide) for scale in (1, 3, 40, 500, 6000, 16383, 16384, 32767) for _ in range(4)]
+        rows += [np.zeros(wide, dtype=np.int64), np.eye(wide, dtype=np.int64)[3] * 32767, np.eye(wide, dtype=np.int64)[0] * -5, np.full(wide, 32767), np.full(wide, -1)]
+        for row in rows:
+            for by in (11, 15, 19):
+                gain = generator.integers(-2047, 2048, wide).astype(np.int32)
+                out = np.zeros(wide, dtype=np.int16)
+                row = np.ascontiguousarray(row, dtype=np.int64)
+                lib.length_one_alone(row.ctypes.data, wide, gain.ctypes.data, by, out.ctypes.data)
+                unit = reference.bare(torch.from_numpy(row)[None], integer_spec.UNIT, lifted=True)
+                want = integer_spec.shift(unit * torch.from_numpy(gain.astype(np.int64)), by).clamp(-integer_spec.TOP, integer_spec.TOP)[0].numpy()
+                assert np.array_equal(out, want), (wide, int(np.abs(row).max()), by)
+
+
+@pytest.fixture(scope="module")
+def exported_gated(tmp_path_factory):
+    """A model whose every layer mixes its positions by attention with a gate, as whole numbers."""
+    directory = tmp_path_factory.mktemp("gated")
+    a_model_with_layers_of_two_kinds(directory, kinds=["full_attention"] * 3)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+
+
+def test_attention_with_a_gate_is_the_references_by_every_way(exported_gated, lib, pool):
+    """Every step of every layer, every way of taking the sums this machine has: the engine's whole numbers are
+    the reference's. A head's width is its own here (the heads together are wider than the model), only part of
+    a head is turned, and each layer notes its gate."""
+    arrays = exported_gated
+    assert arrays["kinds"].tolist() == [1, 1, 1] and arrays["head"].tolist() == [32, 8]
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        assert (model.head, model.turned, model.heads * model.head, model.width) == (32, 8, 128, 64)
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{way.name if way else 'own'}: {different}"
+        # several jobs sharing a pass, each after a text of its own, and a job read in two parts of the model
+        texts = [tokens(length, 60 + length) for length in (5, 9, 12, 30, 1)]
+        jobs = [model.job(64) for _ in texts]
+        for job, text in zip(jobs, texts):
+            model.part(job, tokens=text[:-1]) if len(text) > 1 else None
+        _, rows = model.together(jobs, [text[-1] for text in texts], scores=True)
+        with torch.no_grad():
+            for text, row in zip(texts, rows):
+                assert np.array_equal(row, reference.forward(text)[0].numpy()), (way.name if way else "own", len(text))
+            first, rest = model.job(64, 0, 2, gives_scores=False), model.job(64, 2, 3, reads_tokens=False)
+            _, row = model.part(rest, hidden=model.part(first, tokens=texts[3]), scores=True)
+            assert np.array_equal(row[-1], reference.forward(texts[3])[0].numpy())
+
+
+def test_what_does_not_compute_attention_with_a_gate_says_so(exported_gated, tmp_path, lib, pool):
+    """A model laid out beforehand as one file does not take such a model yet: it is refused in words."""
+    from fjotur.engines.whole import image, shifts
+
+    assert all(of.kind == shifts.GATED for of in shifts.of(exported_gated).layers)
+    with pytest.raises(ValueError, match="is not written as one file yet"):
+        image.write(loaded(exported_gated, lib, pool), tmp_path / "gated.img")
+
+
+def core_of(arrays, lib, way, handle, pool):
+    """A model on the processor's core with none of its pieces held yet."""
+    return core.Whole(arrays, lib, 1, way=way, handle=handle, pool=pool, pieces=[])
+
+
+def cards_core(how):
+    """A card's core on this processor, each way it can go without a card: its steps as the library's, at the sizes
+    of what is read or at the fixed sizes of passes that are kept; its weights as bytes; and what jobs remember
+    read and written where it lies, by the card's own kernels, their text compiled for this processor."""
+    from fjotur.engines.whole import card
+
+    if how.startswith("memory where it lies"):
+        import kernels_on_a_processor
+
+        return card.Card("cpu", kept=None if how.endswith("step by step") else card.computed_again, own=kernels_on_a_processor.here(torch))
+    return {"step by step": lambda: card.Card("cpu", kept=None), "passes kept": lambda: card.Card("cpu", kept=card.computed_again),
+            "weights as bytes": lambda: card.Card("cpu", kept=card.computed_again, weights="bytes"),
+            # on a card: recorded, with its runs of small steps made one kernel each and its own kernels; and without each of those
+            "recorded": lambda: card.Card("cuda"), "recorded, separate steps": lambda: card.Card("cuda", fused=False),
+            "recorded, no kernel of its own": lambda: card.Card("cuda", own=None), "on a card, step by step": lambda: card.Card("cuda", kept=None)}[how]()
+
+
+CARDS = ["step by step", "passes kept", "weights as bytes", "memory where it lies", "memory where it lies, step by step"]
+if torch.cuda.is_available():
+    CARDS += ["recorded", "recorded, separate steps", "recorded, no kernel of its own", "on a card, step by step"]
+
+
+@pytest.mark.parametrize("how", CARDS)
+def test_attention_with_a_gate_is_the_references_on_a_cards_core(exported_gated, how):
+    """A card's core computes attention with a gate: a text read in calls of several sizes, several jobs sharing
+    passes after texts of their own, and a job read in two parts of the model give the reference's scores, each
+    way the core can go; and a layer takes the room worked out for it beforehand."""
+    arrays = exported_gated
+    reference = integer_spec.Reference(arrays)
+    model = cards_core(how).open(arrays)
+    assert (model.head, model.turned, model.heads * model.head, model.width) == (32, 8, 128, 64)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+        assert model.held(piece) == model.room_for(piece) > 0, piece
+    text = tokens(70, 3)
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    job, got, at = model.job(128), [], 0
+    for size in (1, 2, 30, 37):
+        got += list(model.part(job, tokens=text[at:at + size], wanted=size, scores=True)[1])
+        at += size
+    assert np.array_equal(np.stack(got), want), how
+    texts = [tokens(length, 60 + length) for length in (5, 9, 12, 30, 2)]
+    jobs = [model.job(64) for _ in texts]
+    for job, text in zip(jobs, texts):
+        model.part(job, tokens=text[:-2], wanted=0) if len(text) > 2 else None
+    for back in (2, 1):
+        _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+        with torch.no_grad():
+            for text, row in zip(texts, rows):
+                assert np.array_equal(row, reference.forward(text[:len(text) - back + 1])[0].numpy()), (how, len(text), back)
+    first, rest = model.job(64, 0, 2, gives_scores=False), model.job(64, 2, 3, reads_tokens=False)
+    _, row = model.part(rest, hidden=model.part(first, tokens=texts[3]), scores=True)
+    with torch.no_grad():
+        assert np.array_equal(row[-1], reference.forward(texts[3])[0].numpy()), how
+
+
+def read_on_a_card_as_the_reference_reads(model, reference, how, sizes=(1, 2, 30, 37), split=1, tokens=tokens):
+    """Every piece of a model held in the room worked out for it; then a text read in calls of several sizes,
+    several jobs sharing passes after texts of their own, and a job read in two parts of the model (cut after
+    ``split`` layers): each gives the reference's scores. ``tokens``: what makes a text of the model's tokens."""
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+        assert model.held(piece) == model.room_for(piece) > 0, piece
+    text = tokens(sum(sizes), 3)
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    job, got, at = model.job(128), [], 0
+    for size in sizes:
+        got += list(model.part(job, tokens=text[at:at + size], wanted=size, scores=True)[1])
+        at += size
+    assert np.array_equal(np.stack(got), want), how
+    texts = [tokens(length, 60 + length) for length in (5, 9, 12, 30, 2)]
+    jobs = [model.job(64) for _ in texts]
+    for job, text in zip(jobs, texts):
+        model.part(job, tokens=text[:-2], wanted=0) if len(text) > 2 else None
+    for back in (2, 1):
+        _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+        with torch.no_grad():
+            for text, row in zip(texts, rows):
+                assert np.array_equal(row, reference.forward(text[:len(text) - back + 1])[0].numpy()), (how, len(text), back)
+    first, rest = model.job(64, 0, split, gives_scores=False), model.job(64, split, model.layers, reads_tokens=False)
+    _, row = model.part(rest, hidden=model.part(first, tokens=texts[3]), scores=True)
+    with torch.no_grad():
+        assert np.array_equal(row[-1], reference.forward(texts[3])[0].numpy()), how
+
+
+@pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_several_streams_to_a_position_are_the_references_on_a_cards_core(exported_several_streams, how):
+    """A model that keeps four streams to a position, on a card's core: a text read in calls of several sizes, jobs
+    sharing passes, and a job read in two parts of the model (a position's four streams side by side between them)
+    give the reference's scores, each way the core can go. What mixes the streams is each piece's own: a layer's
+    two places, the scores' one, nothing going back at the last. A pass is reckoned to hold more than it would of
+    one stream, and a text can be no longer than what the model's attention always looks at."""
+    from fjotur.engines.whole import card
+
+    arrays = exported_several_streams
+    reference = integer_spec.Reference(arrays)
+    model = cards_core(how).open(arrays)
+    assert (model.streams, model.stream_width, model.width, model.positions) == (4, 256, 64, 515)
+    read_on_a_card_as_the_reference_reads(model, reference, how, sizes=(1, 3, 56), split=3, tokens=its_tokens)
+    held, last = model.kept[0], model.kept["scores"]
+    assert {f"{called}.{short}" for called in ("first", "second") for short in ("down", "up", "back", "gain")} <= set(held) and "G_attn" not in model.always
+    assert {"last.down", "last.up", "last.gain"} <= set(last) and "last.back" not in last and tuple(held["first.gain"].shape) == (4, 64)
+    assert [held[f"first.{short}"]["rows"] for short in ("down", "up", "back")] == [16, 256, 4]
+    text = its_tokens(40, 9)
+    reference.seen = []
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    streams, reference.seen = dict(reference.seen), None
+    between = model.part(model.job(64, 0, 1, gives_scores=False), tokens=text)
+    assert between.shape == (len(text), 4 * 64) and np.array_equal(between, streams["0 stream"].numpy()), how
+    assert np.array_equal(model.part(model.job(64, 1, 4, reads_tokens=False), hidden=between, wanted=len(text), scores=True)[1], want), how
+    with pytest.raises(ValueError):
+        model.part(model.job(64, 1, 4, reads_tokens=False), hidden=between[:, :64])  # one stream of the four
+    name = model._of_one(0, model.layers, True, 512, 256, 512)
+    model.streams = 1
+    of_one = model._said(name)
+    model.streams = 4
+    assert model._said(name) - of_one == card.STREAMS_HOLD * 256 * 256 and name not in model.took
+    with pytest.raises(ValueError, match="no room left for these positions"):
+        model.part(model.job(600), tokens=its_tokens(516, 4))
+
+
+@pytest.mark.parametrize("how", CARDS)
+@pytest.mark.parametrize("name", MIXTURES)
+def test_a_mixture_of_experts_is_the_references_on_a_cards_core(exported_mixture, name, how):
+    """A card's core computes a feed-forward step that is a mixture of experts, each way the core can go: both
+    families of such models (their experts weighted by the softmax of the chosen ones' scores, or by what each
+    has of the softmax over all; with and without an expert every position goes through), values in runs and
+    mixed. A layer's experts are on the card as three products, each of all the experts' matrices."""
+    from fjotur.engines.whole import card
+
+    arrays = exported_mixture[name]
+    model = cards_core(how).open(arrays)
+    experts, chosen, mixing, shared = (arrays["moe"].tolist() + [0])[:4]
+    assert (model.experts, model.chosen, model.shared, model.counted) == (EXPERTS, CHOSEN, bool(shared), card.MIXINGS[mixing]) and mixing == MIXTURES[name][2]
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(arrays), how)
+    held = model.kept[0]
+    assert set(held["experts"]) == {"gate", "up", "down"} and ("shared.down" in held) == ("share" in held) == bool(shared) and "gate" not in held
+    assert [held["experts"][short]["rows"] for short in ("gate", "up", "down")] == [EXPERT_INNER, EXPERT_INNER, WIDTH]
+    assert [len(held["experts"][short]["by"]) for short in ("gate", "up", "down")] == [EXPERTS * EXPERT_INNER, EXPERTS * EXPERT_INNER, EXPERTS * WIDTH]
+
+
+@pytest.mark.parametrize("how", CARDS)
+@pytest.mark.parametrize("name", [name for name, (run, _, _) in MIXTURES.items() if run == 16])
+def test_experts_scored_alike_are_chosen_alike_on_a_cards_core(exported_mixture, name, how, monkeypatch):
+    """Three experts given the same router row score the same at every position; a card's core sends a position
+    through the lower-numbered of them, as the reference does, wherever they are the best or tie for the last
+    place: its scores are the reference's at every position. And that does not turn on which of two equal
+    numbers the library's step for the largest few takes first: with one that takes the later, the same."""
+    arrays = dict(exported_mixture[name])
+    for layer in range(LAYERS):
+        w, f = arrays[f"{layer}.route.w"].copy(), arrays[f"{layer}.route.f"].copy()
+        w[[1, 4]], f[[1, 4]] = w[3], f[3]
+        arrays[f"{layer}.route.w"], arrays[f"{layer}.route.f"] = w, f
+    reference = integer_spec.Reference(arrays)
+    reference.feed.picked = []
+    with torch.no_grad():
+        want = reference.forward(LONG[:120], at=list(range(120))).numpy()
+    picked = torch.cat(reference.feed.picked)
+    assert bool(((picked == 1).any(-1) & ~(picked == 3).any(-1)).any()) and not bool((picked == 4).any())  # the lower two of the three, never the third
+    model = cards_core(how).open(arrays)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+    largest_few = torch.topk
+
+    def the_later_of_equals(numbers, count, dim=-1):
+        found = largest_few(numbers.flip(dim), count, dim=dim)
+        return type("Found", (), {"values": found.values, "indices": numbers.shape[dim] - 1 - found.indices})
+
+    ties = torch.tensor([[5, 7, 7, 1, 7, 7]])
+    assert largest_few(ties, 2).indices.tolist() != the_later_of_equals(ties, 2).indices.tolist() == [[5, 4]]
+    for takes in (largest_few, the_later_of_equals):
+        monkeypatch.setattr(torch, "topk", takes)
+        job, got = model.job(128), []
+        for at in range(0, 120, 40):
+            got += list(model.part(job, tokens=LONG[at:at + 40], wanted=40, scores=True)[1])
+        assert np.array_equal(np.stack(got), want), (how, takes.__name__)
+        model.recorded.clear()  # (a pass that is kept is made again with the other step)
+
+
+@pytest.mark.parametrize("how", ["step by step", "passes kept"] + (["recorded"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize("whose", ["the chosen experts'", "the shared expert's"])
+def test_what_an_expert_makes_is_cut_off_at_the_streams_limit_on_a_cards_core(exported_mixture, whose, how):
+    """What an expert makes is kept finer than the stream and cut off at the stream's limit, that much finer,
+    before it is counted: a model whose experts (or whose expert every position goes through) make numbers past
+    that limit gives the reference's scores on a card's core, which cuts them off where the reference does."""
+    arrays = dict(exported_mixture["a mixture named apart with a shared expert, runs of 16"])
+    text = tokens(40, 9)
+
+    def cut_off(given):
+        reference = integer_spec.Reference(given)
+        reference.cut = {}
+        with torch.no_grad():
+            scores = reference.forward(text, at=list(range(len(text)))).numpy()
+        return reference.cut["an expert's sums"][0], scores
+
+    assert cut_off(arrays)[0] == 0
+    for layer in range(LAYERS):  # their last products' sums 2^12 times what they were
+        for name in ([f"{layer}.e{expert}.down" for expert in range(EXPERTS)] if whose.startswith("the chosen") else [f"{layer}.shared.down"]):
+            arrays[name + ".f"] = arrays[name + ".f"] - 12
+    times, want = cut_off(arrays)
+    assert times > 0
+    model = cards_core(how).open(arrays)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+    assert np.array_equal(model.part(model.job(64), tokens=text, wanted=len(text), scores=True)[1], want), how
+
+
+def each_against_a_matrix_of_its_own(model, reference, names, more, x, which, limit):
+    """Several matrices of one shape held as one product; each position against the one ``which`` says, with the
+    card's steps taking all of it at once and a little at a time. Against the reference's product of that matrix
+    alone, for each position."""
+    from fjotur.engines.whole import card
+
+    t = model.card.t
+    held = model._product(names, more, False)
+    with torch.no_grad():
+        want = np.concatenate([reference.product(torch.from_numpy(x[at:at + 1]), *names[one].split("."), more, 0, limit).numpy() for at, one in enumerate(which)])
+        for at_once in (card.FLOATS_AT_ONCE, 4096):
+            before, card.FLOATS_AT_ONCE = card.FLOATS_AT_ONCE, at_once
+            try:
+                got = model._product_of(model._narrowed(t.from_numpy(x)), held, limit, which=t.from_numpy(which)).numpy()
+            finally:
+                card.FLOATS_AT_ONCE = before
+            assert got.shape == (len(x), held["rows"]) and np.array_equal(got, want), (names[0], at_once)
+
+
+@pytest.mark.parametrize("weights", ["floats", "bytes", "both"])
+@pytest.mark.parametrize("name", ["runs of 16", "runs of 24", "one run, mixed by 32"])
+def test_a_card_sums_each_position_against_a_matrix_of_its_own(exported, name, weights):
+    """What a mixture of experts asks of a card's products: several matrices kept one under another as one, and
+    each position summed against the rows of one of them. However the card keeps its weights, with values in
+    runs (the last run not full) and mixed, each row with a shift of its own, up or down."""
+    from fjotur.engines.whole import card
+
+    arrays = dict(exported[name])
+    names = ("0.gate", "1.gate", "0.up", "1.up")
+    made = np.random.default_rng(53)
+    for downward in (False, True):
+        for each in names:  # every row on a grid of its own: some shifted up, unless all are to go down
+            arrays[each + ".f"] = made.integers(-9 if downward else -19, -5, len(arrays[each + ".f"]))
+        reference, model = integer_spec.Reference(arrays), card.Card("cpu", kept=None, weights=weights).open(arrays)
+        x = made.integers(-32767, 32768, (11, WIDTH))
+        x[0], x[1] = 32767, -32767
+        each_against_a_matrix_of_its_own(model, reference, names, 14, x, made.integers(0, len(names), len(x)), None if downward else 2**15 - 1)
+        assert model._product(names, 14, False)["down"] is downward
+
+
+def test_a_mixture_a_cards_core_does_not_compute_is_refused_in_words(exported_mixture):
+    """A file that says its experts are weighted a way a card's core has not, or says its mixture in a way no core
+    knows, is refused where it is opened; one whose experts are not all of one shape and kept one way, where the
+    layer is to be held."""
+    from fjotur.engines.whole import card
+
+    arrays = exported_mixture["a mixture, runs of 16"]
+    assert len(card.MIXINGS) == len(integer_spec.MIXINGS)
+    with pytest.raises(ValueError, match="weighted the way numbered 2: a card's core does not compute that"):
+        card.Card("cpu", kept=None).open({**arrays, "moe": np.array([EXPERTS, CHOSEN, 2])})
+    for said in ([EXPERTS, EXPERTS + 1, 0], [EXPERTS, 0, 0], [EXPERTS, CHOSEN, 0, 2], [EXPERTS, CHOSEN], [EXPERTS, CHOSEN, 0, 1, 0]):
+        with pytest.raises(ValueError, match="its mixture of experts is said in a way this program does not know"):
+            card.Card("cpu", kept=None).open({**arrays, "moe": np.array(said)})
+    fewer = {**arrays, "0.e1.gate.w": arrays["0.e1.gate.w"][:-8], "0.e1.gate.f": arrays["0.e1.gate.f"][:-8]}
+    model = card.Card("cpu", kept=None).open(fewer)
+    with pytest.raises(ValueError, match="0.e0.gate and the others of its layer are not of one shape and kept one way"):
+        model.hold(0)
+
+
+@pytest.fixture(scope="module", params=[4, 6], ids=["values narrower than attention's heads together", "values wider"])
+def exported_two_kinds(request, tmp_path_factory):
+    """A model of three layers that keep a matrix to one of attention with a gate, as whole numbers. Half of every
+    layer's heads forget slowly, so that their matrices come to stand for a share of themselves."""
+    from safetensors.torch import load_file, save_file
+
+    directory = tmp_path_factory.mktemp("two_kinds")
+    a_model_with_layers_of_two_kinds(directory, value_heads=request.param)
+    held = load_file(directory / "model.safetensors")
+    for name in [name for name in held if name.endswith("linear_attn.A_log")]:
+        held[name][:request.param // 2] -= 8
+    save_file(held, directory / "model.safetensors")
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return integer_spec.whole_numbers(integer_model.Model(directory), [tokens(150, seed) for seed in range(10, 16)], run=16)[0]
+
+
+def test_a_layer_that_keeps_a_matrix_is_the_references_by_every_way(exported_two_kinds, lib, pool):
+    """Every step of every layer, every way of taking the sums this machine has: the engine's whole numbers are the
+    reference's, and so are the matrices, shares and coarseness a text leaves. Then what only an engine has: jobs
+    sharing a pass, each after a text of its own (some shorter than the positions a column is summed over); a job
+    read in two parts of the model, the second starting after layers of both kinds; and tokens taken back."""
+    arrays = exported_two_kinds
+    heads = int(arrays["kept"][1])
+    assert arrays["kinds"].tolist() == [2, 2, 2, 1] * 2 and arrays["kept"].tolist() == [2, heads, 16, 24] and arrays["0.taps.w"].shape == (64 + heads * 24, 4)
+    reference = integer_spec.Reference(arrays)
+
+    def scores(text):
+        with torch.no_grad():
+            return reference.forward(text)[0].numpy()
+
+    def scores_of_all(text):
+        with torch.no_grad():
+            return reference.forward(text, at=list(range(len(text)))).numpy()
+
+    for way, handle in ways_for(lib, arrays):
+        name = way.name if way else "own"
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        assert model.matrices == (2, heads, 16, 24, 4) and model.own.nbytes > 2 * 2 * model.state.room * 64
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{name}: {different}"
+        assert max(int(model.own.layer(layer)[1].min()) for layer in (0, 4)) < 2**31, "a head that forgets slowly is to have a share of its own"
+        # heads whose own numbers put their fading past either end of the table of what is kept: all kept, or nothing
+        ends = dict(arrays)
+        ends["0.fade.A"] = np.where(np.arange(heads) % 2, 9 * 2**11, -40 * 2**11)
+        ends["4.fade.A"] = np.where(np.arange(heads) % 2, -40 * 2**11, 9 * 2**11)
+        at_ends, text = loaded(ends, lib, pool, way, handle, from_=1), tokens(40, 5)
+        with torch.no_grad():
+            past = integer_spec.Reference(ends)
+            past.seen = []
+            want = past.forward(text, at=list(range(len(text)))).numpy()
+        keeps = dict(past.seen)["0 keeps"]
+        assert set(keeps[:, 0].tolist()) == {2**31 - 1} and set(keeps[:, 1].tolist()) == {0}
+        assert np.array_equal(at_ends.read(text, wanted=len(text), scores=True)[1], want) and not np.array_equal(want, scores_of_all(text)), name
+        # several jobs sharing passes, each after a text of its own: one token each, four times over
+        texts = [tokens(length, 60 + length) for length in (8, 12, 15, 33, 4, 5, 6)]
+        jobs = [model.job(64) for _ in texts]
+        for job, text in zip(jobs, texts):
+            model.part(job, tokens=text[:-4]) if len(text) > 4 else None
+        for back in (4, 3, 2, 1):
+            _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+            for text, row in zip(texts, rows):
+                assert np.array_equal(row, scores(text[:len(text) - back + 1])), (name, len(text), back)
+        # a job read in two parts of the model, in two calls
+        first, rest = model.job(64, 0, 5, gives_scores=False), model.job(64, 5, 8, reads_tokens=False)
+        text = texts[3]
+        for some in (text[:2], text[2:]):
+            _, row = model.part(rest, hidden=model.part(first, tokens=some), scores=True)
+        assert np.array_equal(row[-1], scores(text)), name
+        # taking tokens back: all of them (which can be undone until something is read) or none
+        job = jobs[3]
+        with pytest.raises(ValueError, match="all of them or none"):
+            job.take_back(3)
+        assert job.read == len(text)
+        job.take_back(len(text))
+        job.take_back(-len(text))
+        assert job.read == len(text) and np.array_equal(model.part(job, tokens=[7], scores=True)[1][0], scores(text + [7])), name
+        # ... or some of a pass read to be taken back: fewer positions than a column is summed over and more, from
+        # the first position, more than room is first made for; the whole model, and either part of it
+        stream = model.part(model.job(64, 0, 5, gives_scores=False), tokens=text)
+        for before, more in ((6, 5), (2, 3), (0, 4), (3, 20)):
+            gives_back_what_was_read_to_be_taken_back(lambda: model.job(64), lambda job, start, stop, **how: model.part(
+                job, tokens=text[start:stop], wanted=stop - start, scores=True, **how)[1], before, more)
+            gives_back_what_was_read_to_be_taken_back(lambda: model.job(64, 0, 5, gives_scores=False), lambda job, start, stop, **how: model.part(
+                job, tokens=text[start:stop], **how), before, more)
+            gives_back_what_was_read_to_be_taken_back(lambda: model.job(64, 5, 8, reads_tokens=False), lambda job, start, stop, **how: model.part(
+                job, hidden=stream[start:stop], wanted=stop - start, scores=True, **how)[1], before, more)
+        assert model.job(64).nbytes == job.nbytes and job.back.rows == 0  # (nothing is kept for it until a pass asks)
+        eighty = tokens(80, 9)  # as many positions as are ever kept so, in a pass of their own and in one with positions before them
+        of_all = lambda job, start, stop, **how: model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True, **how)[1]  # noqa: E731
+        if way is None:  # (once: by the way of taking sums this build has without being told one)
+            gives_back_what_was_read_to_be_taken_back(lambda: model.job(128), lambda job, start, stop, **how: model.part(
+                job, tokens=eighty[start:stop], wanted=stop - start, scores=True, **how)[1], 3, core.MOST_TAKEN_BACK)
+        gives_back_with_its_layers_let_go(model, text, of_all)
+        gives_back_with_its_layers_let_go(model, text, lambda job, start, stop, **how: model.part(job, tokens=text[start:stop], **how), first=0, last=5, gives_scores=False)
+        gives_back_how_coarse_its_matrices_stood(model, text)
+        # room for more positions is made when a pass asks for more: a pass kept before still gives its positions back where the larger one could not be read
+        small, never = model.job(16), model.job(16)
+        of_all(small, 0, 6), of_all(small, 6, 9, to_take_back=2), of_all(never, 0, 8)
+        with pytest.raises(ValueError, match="no room"):
+            of_all(small, 9, 29, to_take_back=19)
+        assert small.back.rows >= 19
+        small.take_back(1)
+        assert all(np.array_equal(mine, its) for mine, its in zip((n for layer in range(8) for n in small.layer(layer)), (n for layer in range(8) for n in never.layer(layer)), strict=True))
+        assert np.array_equal(of_all(small, 8, 11), of_all(never, 8, 11))
+        several = model.model.threads  # the heads put back by several threads at once, as a model of some size has them put back
+        model.model.threads = 3
+        try:
+            for before, more in ((6, 5), (0, 4), (3, 20)):
+                gives_back_what_was_read_to_be_taken_back(lambda: model.job(64), of_all, before, more)
+            gives_back_how_coarse_its_matrices_stood(model, text)
+        finally:
+            model.model.threads = several
+        # what a job remembers, taken to another job's memory a layer at a time: the other reads on as this one would
+        moved = model.job(64)
+        for layer in range(model.layers):
+            moved.put(layer, *job.layer(layer), job.read)
+        moved.stands_at(job.read)
+        moved.take_back(0)  # (where it stands: nothing to do, and nothing refused)
+        with pytest.raises(ValueError, match="all of them or none"):
+            moved.take_back(1)  # (what gave the first job's positions back does not come along)
+        assert np.array_equal(model.part(moved, tokens=[9], scores=True)[1][0], scores(text + [7, 9])), name
+        # a job that has read nothing starts from nothing, whatever its memory held
+        job.take_back(job.read)
+        for numbers, _ in job.kept:
+            numbers[:] = 77
+        assert job.read == 0 and np.array_equal(model.part(job, tokens=texts[0], scores=True)[1][0], scores(texts[0])), name
+
+
+def core_matrix(lib, k, q, v, written, keeps, finer_read, calls=(None,)):
+    """``integer_spec.a_position_at_a_time`` as the core computes it, a head at a time, the positions in so many calls."""
+    count, heads, wide = v.shape
+    key_wide = k.shape[-1]
+    read = np.zeros((count, heads, wide), dtype=np.int64)
+    kept, share, coarser = np.zeros((heads, wide, key_wide), dtype=np.int32), np.full(heads, 2**31, dtype=np.int64), np.zeros(heads, dtype=np.int64)  # (a matrix as the core keeps it: a value's column after another)
+    ends = [count if end is None else end for end in calls]
+    for head in range(heads):
+        for start, end in zip([0, *ends], ends):
+            given = [np.ascontiguousarray(value, dtype=dtype) for value, dtype in (
+                (k[start:end, head], np.int16), (q[start:end, head], np.int16), (v[start:end, head], np.int32), (written[start:end, head], np.int32), (keeps[start:end, head], np.int64))]
+            mine, out = np.ascontiguousarray(kept[head]), np.zeros((end - start, wide), dtype=np.int64)
+            lib.matrix_alone(mine.ctypes.data, share[head:].ctypes.data, coarser[head:].ctypes.data, *(value.ctypes.data for value in given),
+                             end - start, finer_read, key_wide, wide, out.ctypes.data)
+            kept[head], read[start:end, head] = mine, out
+    return read, kept.transpose(0, 2, 1), share, coarser
+
+
+def test_the_core_changes_a_matrix_as_the_reference_does(lib):
+    """What no text of a small model brings: a share that comes to exactly a half, a head that keeps nothing, values
+    and keys at their limits, a matrix that fills and is halved and one that fades and stands finer again, what
+    is read on grids finer and coarser than a value's, and a matrix that can be halved no more. The core's whole
+    numbers are the reference's, read in one call and in several."""
+    def same(k, q, v, written, keeps, finer_read, calls, began=None):
+        want = integer_spec.a_position_at_a_time(k, q, v, written, keeps, finer_read, began=began)
+        if began is None:
+            got = core_matrix(lib, k.numpy(), q.numpy(), v.numpy(), written.numpy(), keeps.numpy(), finer_read, calls)
+        else:  # one head, from where it stood
+            mine, share, coarser = (np.ascontiguousarray(value.numpy()[0].T, dtype=dtype) for value, dtype in zip(began, (np.int32, np.int64, np.int64)))
+            share, coarser, out = share.reshape(1), coarser.reshape(1), np.zeros((len(v), v.shape[-1]), dtype=np.int64)
+            given = [np.ascontiguousarray(value.numpy(), dtype=dtype) for value, dtype in ((k[:, 0], np.int16), (q[:, 0], np.int16), (v[:, 0], np.int32), (written[:, 0], np.int32), (keeps[:, 0], np.int64))]
+            lib.matrix_alone(mine.ctypes.data, share.ctypes.data, coarser.ctypes.data, *(value.ctypes.data for value in given), len(v), finer_read, k.shape[-1], v.shape[-1], out.ctypes.data)
+            got = (out[:, None], mine.T[None], share, coarser)
+        return all(np.array_equal(mine, theirs.numpy()) for mine, theirs in zip(got, want)), want
+
+    torch.manual_seed(2)
+    count, heads, wide, key_wide = 60, 3, 4, 8
+    k = torch.nn.functional.normalize(torch.randn(count, heads, key_wide, dtype=torch.float64), dim=-1)
+    k, q = torch.floor(k * 2.0**15 + 0.5).long().clamp(-32767, 32767), torch.floor(k.roll(1, 0) * 2.0**15 + 0.5).long().clamp(-32767, 32767)
+    v = torch.randint(-(2**20), 2**20, (count, heads, wide))
+    written, keeps = torch.full((count, heads), 2**15), torch.full((count, heads), 2**31 - 1)
+    keeps[0, 0], keeps[30, 1] = 2**30 + 1, 0
+    for finer_read in (0, 5, -9, integer_spec.FINEST_READ):
+        for calls in ((None,), (1, 2, 31, None), tuple(range(1, count + 1))):
+            assert same(k, q, v, written, keeps, finer_read, calls)[0], (finer_read, calls)
+    # every number at its limit, of every sign, and any amounts written and kept
+    generator = torch.Generator().manual_seed(4)
+    for trial in range(20):
+        k = torch.randint(-32767, 32768, (40, 2, key_wide), generator=generator)
+        q = torch.randint(-32767, 32768, (40, 2, key_wide), generator=generator)
+        v = torch.randint(-integer_spec.STREAM, integer_spec.STREAM + 1, (40, 2, wide), generator=generator)
+        v[::3] = integer_spec.STREAM * (1 if trial % 2 else -1)
+        written = torch.randint(0, 2**16 + 1, (40, 2), generator=generator)
+        keeps = torch.randint(0, 2**31, (40, 2), generator=generator)
+        keeps[trial % 7::5] = 2**31 - 1
+        assert same(k, q, v, written, keeps, -3 * (trial % 4), (7, 8, None))[0], trial
+    # a matrix that fills (two keys nearly along one another, values at their limit of opposite signs) and then fades
+    filling, lean = 1500, 1 / 16
+    one, other = torch.tensor([math.sqrt(1 - lean**2), lean] + [0.0] * 6, dtype=torch.float64), torch.tensor([math.sqrt(1 - lean**2), -lean] + [0.0] * 6, dtype=torch.float64)
+    k = torch.floor(torch.stack([one if at % 2 == 0 else other for at in range(filling + 80)])[:, None, :] * 2.0**15 + 0.5).long()
+    v = torch.tensor([[[integer_spec.STREAM]] if at % 2 == 0 else [[-integer_spec.STREAM]] for at in range(filling + 80)]).expand(filling + 80, 1, 3).contiguous()
+    written = torch.cat([torch.full((filling, 1), 2**16), torch.zeros(80, 1, dtype=torch.long)])
+    keeps = torch.cat([torch.full((filling, 1), 2**31 - 1), torch.full((80, 1), int(0.9 * 2**31))])
+    alike, want = same(k, k, v, written, keeps, -4, (filling // 2, filling, None))
+    assert alike and int(integer_spec.a_position_at_a_time(k[:filling], k[:filling], v[:filling], written[:filling], keeps[:filling], -4)[3][0]) >= 2 and int(want[3][0]) == 0
+    # a matrix that stands as coarse as it can and is still filled: its numbers are cut off, here as there
+    for coarser in (integer_spec.COARSEST, integer_spec.COARSEST - 1, integer_spec.COARSEST - 3):
+        began = (torch.randint(-(2**31) + 1, 2**31, (1, key_wide, 3), generator=generator), torch.tensor([int(0.8 * 2**31)]), torch.tensor([coarser]))
+        huge = torch.full((6, 1, 3), integer_spec.STREAM)
+        alike, want = same(k[:6], k[:6], huge, torch.full((6, 1), 2**16), torch.full((6, 1), 2**31 - 1), -4, None, began)
+        assert alike and int(want[3][0]) == min(coarser + 1, integer_spec.COARSEST), coarser
+    cut = []  # (the last of them began as coarse as can be: numbers past the room a position needs were cut off, not halved)
+    integer_spec.a_position_at_a_time(k[:6], k[:6], huge, torch.full((6, 1), 2**16), torch.full((6, 1), 2**31 - 1), -4,
+                                      lambda kind, value, limit: cut.append(kind) if int((value.abs() > limit).sum()) else None, (began[0], began[1], torch.tensor([integer_spec.COARSEST])))
+    assert "kept" in cut
+    # on both sides of where what is written no longer goes in as two 32-bit parts: a matrix 3 times coarser and one 4 times,
+    # values of every sign at their limit written whole (what is written is then about 2^30, either way)
+    for coarser in (0, 2, 3, 4, 5):
+        began = (torch.randint(-(2**29), 2**29, (1, key_wide, 3), generator=generator), torch.tensor([int(0.8 * 2**31)]), torch.tensor([coarser]))
+        large = torch.randint(0, 2, (30, 1, 3), generator=generator) * 2 * integer_spec.STREAM - integer_spec.STREAM
+        any_keys = torch.randint(-32767, 32768, (30, 1, key_wide), generator=generator)
+        alike, want = same(any_keys, k[:30], large, torch.full((30, 1), 2**16), torch.full((30, 1), 2**31 - 1), -4, None, began)
+        assert alike and int(want[3][0]) >= coarser, coarser
+    # a matrix whose largest number is exactly the room a position needs is left as it is; one past it is halved
+    for most in (integer_spec.ROOM, -integer_spec.ROOM, integer_spec.ROOM + 1):
+        began = (torch.randint(-(2**29), 2**29, (1, key_wide, 3), generator=generator), torch.tensor([int(0.8 * 2**31)]), torch.tensor([1]))
+        began[0][0, 3, 1] = most
+        alike, want = same(k[:2], k[:2], huge[:2] // 1000, torch.full((2, 1), 2**10), torch.full((2, 1), 2**31 - 1), -4, None, began)
+        assert alike and int(want[3][0]) == (2 if most > integer_spec.ROOM else 1), most
+    # a share that comes to exactly a half while the matrix stands coarser: doubled, and the matrix one finer, nothing rounded
+    began = (torch.randint(-(2**29), 2**29, (1, key_wide, 3), generator=generator), torch.tensor([2**31]), torch.tensor([2]))
+    alike, want = same(k[:1], k[:1], huge[:1] // 1000, torch.zeros(1, 1, dtype=torch.long), torch.full((1, 1), 2**30), -4, None, began)
+    assert alike and int(want[3][0]) == 1 and int(want[2][0]) == 2**31 and torch.equal(want[1], began[0])
+
+
+def test_the_core_brings_what_a_matrix_gives_to_length_one_as_the_reference_does(lib):
+    """Rows of up to 32 bits, with and without the number the model adds under the root: rows far under that
+    number's root, rows far over it, a row of nothing. The core's whole numbers are the reference's."""
+    reference = integer_spec.Reference.__new__(integer_spec.Reference)
+    generator = np.random.default_rng(13)
+    for wide in (24, 128):
+        rows = [generator.integers(-scale, scale + 1, wide) for scale in (1, 3, 40, 500, 6000, 16383, 16384, 2**20, 2**23 - 1, 2**24, 2**27, 2**30, 2**31 - 1) for _ in range(3)]
+        rows += [np.zeros(wide, dtype=np.int64), np.eye(wide, dtype=np.int64)[3] * (2**31 - 1), np.full(wide, 2**31 - 1), np.full(wide, -(2**31) + 1), np.eye(wide, dtype=np.int64)[0] * -5]
+        for row in rows:
+            row = np.ascontiguousarray(row, dtype=np.int64)
+            for floor in (None, [1, 2], [10**6, 1001], [3 * 10**11, 547723], [2**61, 2**31 - 1]):
+                for is_wide in (True, False):
+                    if not is_wide and max(int(np.abs(row).max()), floor[1] if floor else 0) >= 2**24:
+                        continue  # a row within 24 bits is what the narrower way is for
+                    out, under = np.zeros(wide, dtype=np.int16), None if floor is None else np.array(floor, dtype=np.int64)
+                    lib.to_length_one_alone(row.ctypes.data, wide, None if under is None else under.ctypes.data, int(is_wide), out.ctypes.data)
+                    want = reference.bare(torch.from_numpy(row)[None], integer_spec.UNIT, floor=floor, lifted=True, wide=is_wide)[0].numpy()
+                    assert np.array_equal(out, want), (wide, int(np.abs(row).max()), floor, is_wide)
+
+
+def test_a_layer_of_either_new_kind_takes_the_room_worked_out_beforehand(exported_two_kinds, lib, pool):
+    """A layer that keeps a matrix and one of attention with a gate, each held alone: what it takes in memory is
+    what was worked out from the sizes of its arrays, for every way of taking the sums."""
+    for way, handle in ways_for(lib, exported_two_kinds):
+        model = core.Whole(exported_two_kinds, lib, 1, way=way, handle=handle, pool=pool, pieces=[])
+        for piece in (0, 3):
+            model.hold(piece)
+            assert model.held(piece) == model.room_for(piece) > 0, (piece, way and way.name)
+        assert model.room_for(0) != model.room_for(3)
+
+
+def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_kinds, tmp_path, lib, pool):
+    """A card's core without the card's own kernels, and a model laid out beforehand as one file, do not take such a
+    model: each refuses it in words."""
+    from fjotur.engines.whole import card, image
+
+    for kept in (None, card.computed_again):
+        with pytest.raises(ValueError, match="by the card's own kernels"):
+            card.Card("cpu", kept=kept).open(exported_two_kinds)
+    with pytest.raises(ValueError, match="is not written as one file yet"):
+        image.write(loaded(exported_two_kinds, lib, pool), tmp_path / "kept.img")
+
+
+# (on a card: with its own kernels, which a card that keeps its small steps separate does not have)
+WHERE_IT_LIES = ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("how", WHERE_IT_LIES)
+def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_two_kinds, lib, pool, how):
+    """A card's core computes both kinds of layer, where it has the card's own kernels: a text read in calls of
+    several sizes, jobs sharing passes after texts of their own, and a job read in two parts of the model give
+    the reference's scores. What a job remembers is the processor's core's to the byte at every count of tokens
+    read, so a job goes from one core to the other and reads on; and tokens are taken back all or none."""
+    arrays = exported_two_kinds
+    heads = int(arrays["kept"][1])
+    reference = integer_spec.Reference(arrays)
+
+    def scores(text):
+        with torch.no_grad():
+            return reference.forward(text)[0].numpy()
+
+    model, processor = cards_core(how).open(arrays), loaded(arrays, lib, pool)
+    assert model.matrices == (2, heads, 16, 24, 4)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+        assert model.held(piece) == model.room_for(piece) > 0, piece
+    # what is read brought to length one, with numbers under the root that no model here has: rows far under and far over them
+    generator = torch.Generator().manual_seed(21)
+    for floor in ([1, 2], [10**6, 1001], [3 * 10**11, 547723], [2**61, 2**31 - 1]):
+        rows = torch.cat([torch.randint(-scale, scale + 1, (4, 24), generator=generator) for scale in (1, 40, 6000, 2**20, 2**27, 2**31 - 1)] + [torch.zeros(1, 24, dtype=torch.int64)])
+        want = reference.bare(rows, integer_spec.UNIT, floor=floor, lifted=True, wide=True)
+        assert torch.equal(model._read_to_length_one(rows.to(model.card.device), floor).cpu(), want), floor
+    text = tokens(70, 3)
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    job, twin, got, at = model.job(128), processor.job(128), [], 0
+    for size in (1, 1, 3, 2, 26, 37):  # (the first calls shorter than the positions a column is summed over)
+        got += list(model.part(job, tokens=text[at:at + size], wanted=size, scores=True)[1])
+        processor.part(twin, tokens=text[at:at + size], wanted=0)
+        at += size
+        for layer in range(model.layers):  # what it remembers, as the processor's core has it after the same tokens
+            for mine, theirs in zip(job.layer(layer), twin.layer(layer), strict=True):
+                assert mine.dtype == theirs.dtype and np.array_equal(mine, theirs), (how, at, layer)
+    assert np.array_equal(np.stack(got), want), how
+    assert job.nbytes == model.remembers(0, model.layers, job.size) > 6 * heads * 24 * 16 * 4
+    # several jobs sharing passes, each after a text of its own: one token each, three times over
+    texts = [tokens(length, 60 + length) for length in (8, 12, 15, 33, 4, 5, 3)]
+    jobs = [model.job(64) for _ in texts]
+    for one, text in zip(jobs, texts):
+        model.part(one, tokens=text[:-3], wanted=0) if len(text) > 3 else None
+    for back in (3, 2, 1):
+        _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+        for text, row in zip(texts, rows):
+            assert np.array_equal(row, scores(text[:len(text) - back + 1])), (how, len(text), back)
+    # a job read in two parts of the model, in two calls: the second part starts after layers of both kinds
+    first, rest = model.job(64, 0, 5, gives_scores=False), model.job(64, 5, 8, reads_tokens=False)
+    text = texts[3]
+    for some in (text[:2], text[2:]):
+        _, row = model.part(rest, hidden=model.part(first, tokens=some), scores=True)
+    assert np.array_equal(row[-1], scores(text)), how
+    # from the card to the processor and back, a layer at a time, reading on in each place
+    job = jobs[3]
+    there = processor.job(64)
+    for layer in range(model.layers):
+        there.put(layer, *job.layer(layer), job.read)
+    there.stands_at(job.read)
+    assert np.array_equal(processor.part(there, tokens=[7], scores=True)[1][0], scores(text + [7])), how
+    back = model.job(64)
+    for layer in range(model.layers):
+        back.put(layer, *there.layer(layer), there.read)
+    back.stands_at(there.read)
+    assert np.array_equal(model.part(back, tokens=[9], scores=True)[1][0], scores(text + [7, 9])), how
+    # taking tokens back: all of them or none; all is starting again, whatever the memory held
+    with pytest.raises(ValueError, match="all of them or none"):
+        job.take_back(3)
+    assert job.read == len(text)
+    job.take_back(len(text))
+    job.take_back(-len(text))
+    assert job.read == len(text) and np.array_equal(model.part(job, tokens=[7], scores=True)[1][0], scores(text + [7])), how
+    job.take_back(job.read)
+    for kept in job.matrices:
+        kept.fill_(77)
+    for some in (texts[0][:2], texts[0][2:]):
+        _, row = model.part(job, tokens=some, scores=True)
+    assert np.array_equal(row[0], scores(texts[0])), how
+    again = processor.job(64)
+    processor.part(again, tokens=texts[0], wanted=0)
+    for layer in range(model.layers):  # and what it remembers then is what a job that never held anything remembers
+        assert all(np.array_equal(mine, theirs) for mine, theirs in zip(job.layer(layer), again.layer(layer), strict=True)), (how, layer)
+
+
+@pytest.mark.parametrize("how", WHERE_IT_LIES)
+def test_a_cards_core_gives_back_the_last_positions_of_a_pass_read_for_that(exported_two_kinds, lib, pool, how):
+    """A job on a card's core whose layers keep a matrix gives back the last positions of a pass read for that, as
+    one on the processor's core does: in every number it remembers and in what it reads next it is the job that
+    never read them, whether its memory is looked at before it reads on or not, for the whole model and for either
+    part of it, and with how coarse its matrices stood. The positions that stay are read again in the job's next
+    pass where they are a few together, so that a guess that fails costs no pass; a long pass ends where the
+    positions that may be given back begin; and what it keeps for all this is made when a pass first asks.
+    (Every count of positions, each part of the model and the matrices' coarseness where the passes are computed
+    step by step; where they are kept, a pass of a few positions is a pass of many on this processor, and it is the
+    text written by guessing that is read.)"""
+    from fjotur.engines.whole import card
+
+    arrays = exported_two_kinds
+    model, processor = cards_core(how).open(arrays), loaded(arrays, lib, pool)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+    text = tokens(70, 3)
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(text, at=list(range(len(text)))).numpy()
+    whole = lambda job, start, stop, **asked: model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True, **asked)[1]  # noqa: E731
+
+    def as_the_processors(job, said, text=text):
+        twin = processor.job(128)
+        processor.part(twin, tokens=text[:job.read], wanted=0)
+        for layer in range(model.layers):
+            for mine, theirs in zip(job.layer(layer), twin.layer(layer), strict=True):
+                assert mine.dtype == theirs.dtype and np.array_equal(mine, theirs), (how, said, layer)
+
+    if how.endswith("step by step"):
+        stream = model.part(model.job(128, 0, 5, gives_scores=False), tokens=text)
+        for before, more, reads_first in ((6, 5, False), (6, 5, True), (0, 4, True)):
+            gives_back_what_was_read_to_be_taken_back(lambda: model.job(64), whole, before, more, reads_first=reads_first)
+        gives_back_what_was_read_to_be_taken_back(lambda: model.job(64, 0, 5, gives_scores=False), lambda job, start, stop, **asked: model.part(
+            job, tokens=text[start:stop], **asked), 2, 3, reads_first=True)
+        gives_back_what_was_read_to_be_taken_back(lambda: model.job(64, 5, 8, reads_tokens=False), lambda job, start, stop, **asked: model.part(
+            job, hidden=stream[start:stop], wanted=stop - start, scores=True, **asked)[1], 2, 3, reads_first=True)
+        gives_back_with_its_layers_let_go(model, text, whole)
+        # (a pass of a few positions is copied before its first, of however many it is asked to give back: one count
+        # of them, in a pass that begins on matrices already coarser)
+        gives_back_how_coarse_its_matrices_stood(model, text, matrices=lambda job: job.matrices[0][0], coarse=lambda job: job.matrices[2][0].cpu().tolist(), asked=(5,), before=2)
+    else:
+        gives_back_what_was_read_to_be_taken_back(lambda: model.job(64), whole, 2, 3, reads_first=True)
+    # as many positions as are ever kept so, of which more stay than go into a pass with the next: read again in a pass of their own
+    eighty, many = tokens(80, 9), model.job(128)
+    model.part(many, tokens=eighty[:3], wanted=0)
+    model.part(many, tokens=eighty[3:3 + card.MOST_TAKEN_BACK], wanted=0, to_take_back=card.MOST_TAKEN_BACK)
+    many.take_back(card.MOST_TAKEN_BACK - 1)
+    many.take_back(-20)
+    assert many.read == 24 and len(many.owed()) == 21
+    model.part(many, tokens=eighty[24:26], wanted=0)
+    as_the_processors(many, "of all that are kept so", eighty)
+    many = model.job(128)  # and more than that: read as any other
+    model.part(many, tokens=eighty[:70], wanted=0, to_take_back=70)
+    with pytest.raises(ValueError, match="all of them or none"):
+        many.take_back(1)
+    assert card.MOST_TAKEN_BACK < 70 and many.back is None
+
+    # nothing is kept for it until a pass asks; then a copy of what stands only as it is, and which pass it is of
+    job = model.job(128)
+    plainly, most = job.nbytes, job.most_to_take_back()
+    whole(job, 0, 5)
+    assert job.nbytes == plainly and job.back is None and most == sum(kept.numel() * kept.element_size() for kept in job.matrices) > 0
+    # a text written by guessing: a pass reads the position that is sure and three guessed after it, of which some
+    # are wrong (not the text's tokens) and taken back. The positions that stay go into the next pass, which is
+    # then the only pass, until they are more than a few together.
+    passes, read_alone = [], model._pass
+    model._pass = lambda job, given, n, wanted: (passes.append(n), read_alone(job, given, n, wanted))[1]
+    try:
+        at, owed = 5, 0
+        for held in (3, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1):
+            guessed = [*text[at + 1:at + 1 + held], *[(token + 1) % model.vocab for token in text[at + 1 + held:at + 4]]]
+            del passes[:]
+            got = model.part(job, tokens=[text[at], *guessed], wanted=4, scores=True, to_take_back=3)[1]
+            assert np.array_equal(got[:1 + held], want[at:at + 1 + held]), (how, at, held)
+            assert passes == ([owed + 4] if owed + 4 <= 16 else [owed, 4]), (how, at, held, owed)
+            if owed + 4 > 16:
+                owed = 0
+            assert job.nbytes == plainly + most and (job.back.start, job.back.first, job.back.end) == (at - owed, at + 1, at + 4)
+            job.take_back(3 - held)
+            at += 1 + held
+            owed = 0 if held == 3 else owed + 1 + held
+            assert job.read == at and (0 if job.owed() is None else len(job.owed())) == owed
+        assert owed == 2
+        as_the_processors(job, "written by guessing")
+        assert job.owed() is None and job.back.at == job.read  # (looking at it read them again)
+        job.take_back(-1)  # one of those taken back last is remembered again: its memory is brought to it as well
+        assert job.read == at + 1 == job.back.end - 1 and len(job.owed()) == 1
+        job.take_back(1)
+        # its memory moved to where there is more of it, the positions it gave back go along: they may be remembered again
+        moved = model.job(128)
+        whole(moved, 0, 6), whole(moved, 6, 10, to_take_back=3), moved.take_back(10)
+        size = moved.size
+        moved.hold(size + 1)
+        moved.take_back(-10)
+        assert moved.size > size and moved.read == 10 and moved.owed() is None
+        as_the_processors(moved, "remembered again after its memory grew")
+        # a long pass with a few to give back ends where they begin, and then only what stays of those few is read again
+        long = model.job(128)
+        del passes[:]
+        assert np.array_equal(whole(long, 0, 40, to_take_back=3), want[:40]) and passes == [37, 3] and long.back.start == long.back.first == 37
+        long.take_back(2)
+        assert long.read == 38 and len(long.owed()) == 1
+        del passes[:]
+        assert np.array_equal(whole(long, 38, 40), want[38:40]) and passes == [3] and long.back is None
+        as_the_processors(long, "a long pass")
+        # jobs that share a pass are first brought through what they owe, and the pass they share keeps nothing
+        for each, kept in ((job, 2), (long, 1)):
+            each.take_back(1) if each is job else None
+            model.part(each, tokens=text[each.read:each.read + 3], wanted=0, to_take_back=2)
+            each.take_back(kept)
+        ends = [job.read, long.read]
+        del passes[:]
+        rows = model.together([job, long], [text[end] for end in ends], scores=True)[1]
+        assert all(np.array_equal(row, want[end]) for row, end in zip(rows, ends)) and len(passes) == 2 and job.back is None and long.back is None
+        with pytest.raises(ValueError, match="all of them or none"):
+            job.take_back(1)
+        as_the_processors(job, "after a pass it shared")
+        # nor does a job that is told where it stands (its memory was brought from elsewhere)
+        model.part(job, tokens=text[job.read:job.read + 3], wanted=0, to_take_back=2)
+        job.stands_at(job.read)
+        with pytest.raises(ValueError, match="all of them or none"):
+            job.take_back(1)
+        # what it owes is read again by its layers: looked at while one of them is let go, it says so and is as it was
+        model.part(job, tokens=text[job.read:job.read + 4], wanted=0, to_take_back=3)
+        job.take_back(2)
+        model.let_go(2)
+        with pytest.raises(ValueError, match=r"pieces \[2\] are not held"):
+            job.layer(0)
+        model.hold(2)
+        as_the_processors(job, "its layers let go and held again")
+        # a pass with the positions it owes that finds no memory: the job stands at nothing read, and says so
+        model.part(job, tokens=text[job.read:job.read + 4], wanted=0, to_take_back=3)
+        job.take_back(2)
+
+        def no_memory(*_):
+            raise MemoryError
+
+        model._pass = no_memory
+        with pytest.raises(MemoryError, match="it stands at nothing read"):
+            model.part(job, tokens=text[job.read:job.read + 1])
+        assert job.read == 0 and job.back is None
+    finally:
+        model._pass = read_alone
+    assert np.array_equal(whole(job, 0, 9), want[:9]), how
+    as_the_processors(job, "begun again")
+
+
+@pytest.mark.parametrize("how", WHERE_IT_LIES)
+def test_a_cards_core_gives_back_positions_where_its_attention_chooses(exported_choosing, lib, pool, how):
+    """So where a job's layers choose the positions they look at: the keys of a group not yet whole, added up, stand
+    only as they are, and are put back as the matrices are. A job of a layer that keeps a matrix and the one that
+    chooses, and one of the layer that chooses alone, give back positions within a group and across groups, and
+    remember what the processor's core remembers of the positions that stay. A pass of such a job that finds no
+    memory leaves it at nothing read, and says so."""
+    arrays = exported_choosing
+    model, processor = cards_core(how).open(arrays), loaded(arrays, lib, pool)
+    for piece in [2, 3, "scores"]:
+        model.hold(piece)
+    text = its_text(90, 5, ends=(8, 61))
+    streams = {first: processor.part(core.Job(processor, 128, first=0, last=first, gives_scores=False), tokens=text) for first in (2, 3)}
+    for first, combinations in ((2, ((38, 7), (0, 6))), (3, ((38, 7),))):
+        fresh = lambda first=first: model.job(128, first, model.layers, reads_tokens=False)  # noqa: E731
+        read = lambda job, start, stop, first=first, **asked: model.part(job, hidden=streams[first][start:stop], wanted=stop - start, scores=True, **asked)[1]  # noqa: E731
+        assert fresh().chosen and bool(fresh().keeping) == (first == 2)
+        for before, more in combinations if how.endswith("step by step") else combinations[:1]:
+            gives_back_what_was_read_to_be_taken_back(fresh, read, before, more, reads_first=(before, first) != (38, 2))
+        job, twin = fresh(), core.Job(processor, 128, first=first)  # what stays is what the processor's core remembers of it
+        read(job, 0, 37), read(job, 37, 43, to_take_back=5), job.take_back(3), read(job, 40, 42)
+        processor.part(twin, hidden=streams[first][:42], wanted=0)
+        for layer in range(first, model.layers):
+            for mine, theirs in zip(job.layer(layer), twin.layer(layer), strict=True):
+                assert mine.dtype == theirs.dtype and np.array_equal(mine, theirs), (how, first, layer)
+    read(job, 42, 45, to_take_back=2), job.take_back(1)
+    read_alone = model._pass
+
+    def no_memory(*_):
+        raise MemoryError
+
+    model._pass = no_memory
+    try:
+        with pytest.raises(MemoryError, match="the keys the job's positions are chosen by are no longer what they were: it stands at nothing read"):
+            read(job, 44, 45)
+    finally:
+        model._pass = read_alone
+    assert job.read == 0 and job.back is None and not job.keeping
+
+
+def cards_kernels():
+    """The card's own kernels, and where their tensors lie: on a card where there is one, else their text compiled
+    for this processor (a real thread to a thread of the card)."""
+    if torch.cuda.is_available():
+        from fjotur.engines.whole import card_own
+
+        return card_own.OwnKernels(torch, torch.device("cuda")), "cuda"
+    import kernels_on_a_processor
+
+    return kernels_on_a_processor.here(torch), "cpu"
+
+
+def kernels_matrix(own, device, k, q, v, written, keeps, finer_read, calls=(None,), began=None, jobs=1):
+    """``integer_spec.a_position_at_a_time`` as the card's kernel computes it (its text, on this processor): every
+    head in one call, the positions in so many calls; ``jobs``: the same text as so many jobs' in the same calls,
+    each with a memory of its own (they are to come out alike)."""
+    count, heads, wide = v.shape
+    key_wide = k.shape[-1]
+    kept = [torch.zeros((heads, wide, key_wide), dtype=torch.int32, device=device) for _ in range(jobs)]
+    share, coarser = ([torch.full((heads,), number, dtype=torch.int64, device=device) for _ in range(jobs)] for number in (77, 5))
+    start = 0
+    if began is not None:  # from where a text left them (and as if a token had been read, so that nothing is started anew)
+        start = 1
+        for job in range(jobs):
+            kept[job].copy_(began[0].transpose(1, 2))
+            share[job].copy_(began[1])
+            coarser[job].copy_(began[2])
+    else:
+        for job in range(jobs):
+            kept[job].fill_(123)  # what a job that has read nothing holds does not matter
+    at = lambda tensors: torch.tensor([tensor.data_ptr() for tensor in tensors], dtype=torch.int64, device=device)  # noqa: E731
+    numbers = lambda value: torch.as_tensor(value, dtype=torch.int64, device=device)  # noqa: E731
+    read = [[] for _ in range(jobs)]
+    ends = [count if end is None else end for end in calls]
+    for first, end in zip([0, *ends], ends):
+        some = end - first
+        given = [torch.cat([value[first:end]] * jobs).contiguous().to(device) for value in (k, q, v, written, keeps)]
+        out = own.matrix_kept(*given, at(kept), at(share), at(coarser), numbers(range(0, jobs * some, some)), numbers([some] * jobs), numbers([start + first] * jobs), finer_read)
+        for job in range(jobs):
+            read[job].append(out[job * some:(job + 1) * some].cpu())
+    return [(torch.cat(read[job]), kept[job].transpose(1, 2).long().cpu(), share[job].cpu(), coarser[job].cpu()) for job in range(jobs)]
+
+
+def test_the_cards_kernel_changes_a_matrix_as_the_reference_does():
+    """The card's own kernel for a head's matrix, its text compiled for this processor (a thread to a value's
+    column, as on a card): against the reference on what a text of a small model does not bring, as the
+    processor's core is set against it; in one call and several, and two jobs in one call."""
+    own, device = cards_kernels()
+
+    def same(k, q, v, written, keeps, finer_read, calls=(None,), began=None, jobs=1):
+        want = integer_spec.a_position_at_a_time(k, q, v, written, keeps, finer_read, began=began)
+        return all(torch.equal(mine, theirs) for got in kernels_matrix(own, device, k, q, v, written, keeps, finer_read, calls, began, jobs) for mine, theirs in zip(got, want)), want
+
+    torch.manual_seed(2)
+    count, heads, wide, key_wide = 40, 3, 4, 8
+    k = torch.nn.functional.normalize(torch.randn(count, heads, key_wide, dtype=torch.float64), dim=-1)
+    k, q = torch.floor(k * 2.0**15 + 0.5).long().clamp(-32767, 32767), torch.floor(k.roll(1, 0) * 2.0**15 + 0.5).long().clamp(-32767, 32767)
+    v = torch.randint(-(2**20), 2**20, (count, heads, wide))
+    written, keeps = torch.full((count, heads), 2**15), torch.full((count, heads), 2**31 - 1)
+    keeps[0, 0], keeps[20, 1] = 2**30 + 1, 0
+    for finer_read, calls, jobs in ((0, (None,), 1), (5, (1, 2, 21, None), 2), (integer_spec.FINEST_READ, tuple(range(1, count + 1)), 1), (-9, (7, None), 3)):
+        assert same(k, q, v, written, keeps, finer_read, calls, jobs=jobs)[0], (finer_read, calls, jobs)
+    generator = torch.Generator().manual_seed(4)
+    for trial in range(6):  # every number at its limit, of every sign, and any amounts written and kept
+        k = torch.randint(-32767, 32768, (20, 2, key_wide), generator=generator)
+        q = torch.randint(-32767, 32768, (20, 2, key_wide), generator=generator)
+        v = torch.randint(-integer_spec.STREAM, integer_spec.STREAM + 1, (20, 2, wide), generator=generator)
+        v[::3] = integer_spec.STREAM * (1 if trial % 2 else -1)
+        written = torch.randint(0, 2**16 + 1, (20, 2), generator=generator)
+        keeps = torch.randint(0, 2**31, (20, 2), generator=generator)
+        keeps[trial % 7::5] = 2**31 - 1
+        assert same(k, q, v, written, keeps, -3 * (trial % 4), (7, 8, None))[0], trial
+    # from matrices as coarse as they can stand, at the room a position needs and past it, and a share of exactly a half while coarser
+    k = torch.randint(-32767, 32768, (6, 1, key_wide), generator=generator)
+    huge = torch.full((6, 1, 3), integer_spec.STREAM)
+    for coarser, most in ((integer_spec.COARSEST, None), (integer_spec.COARSEST - 1, None), (3, None), (4, None), (1, integer_spec.ROOM), (1, integer_spec.ROOM + 1), (1, -integer_spec.ROOM)):
+        began = (torch.randint(-(2**31) + 1, 2**31, (1, key_wide, 3), generator=generator) if most is None else torch.randint(-(2**29), 2**29, (1, key_wide, 3), generator=generator),
+                 torch.tensor([int(0.8 * 2**31)]), torch.tensor([coarser]))
+        if most is not None:
+            began[0][0, 3, 1] = most
+        assert same(k, k.roll(1, 0), huge, torch.full((6, 1), 2**16), torch.full((6, 1), 2**31 - 1), -4, (2, None), began)[0], (coarser, most)
+    began = (torch.randint(-(2**29), 2**29, (1, key_wide, 3), generator=generator), torch.tensor([2**31]), torch.tensor([2]))
+    alike, want = same(k[:1], k[:1], huge[:1] // 1000, torch.zeros(1, 1, dtype=torch.long), torch.full((1, 1), 2**30), -4, (None,), began)
+    assert alike and int(want[3][0]) == 1 and int(want[2][0]) == 2**31
+
+
+def test_the_cards_kernels_sum_a_column_over_positions_and_remember_the_last_ones():
+    """The card's own kernels for the positions before (their text, on this processor): each column summed with
+    the same column of the three positions before it, read in calls shorter and longer than that, of one job and
+    of two jobs each a position at a time; and what a job remembers afterwards is its last three positions,
+    nothing where the text did not reach back that far, whatever its memory held before."""
+    own, device = cards_kernels()
+    generator = torch.Generator().manual_seed(8)
+    count, columns, taps = 23, 10, 4
+    entering = torch.randint(-32767, 32768, (count, columns), generator=generator)
+    entering[5] = 32767
+    weights = torch.randint(-127, 128, (columns, taps), generator=generator).to(torch.int8)
+    by = torch.randint(3, 9, (columns,), generator=generator)
+    before = torch.cat([torch.zeros(taps - 1, columns, dtype=torch.int64), entering])
+    want = integer_spec.shift(sum(before[j:j + count] * weights[:, j].long() for j in range(taps)), by).clamp(-integer_spec.STREAM, integer_spec.STREAM)
+    numbers = lambda value: torch.as_tensor(value, dtype=torch.int64, device=device)  # noqa: E731
+    at = lambda tensor: numbers([tensor.data_ptr()])  # noqa: E731
+    weights, by = weights.to(device), by.to(device)
+    for sizes in ([count], [1, 1, 1, 1, 2, 5, 12], [2, 21], [3, 20], [4, 19]):
+        tail, got, start = torch.full((taps - 1, columns), 99, dtype=torch.int16, device=device), [], 0
+        for size in sizes:
+            mine = entering[start:start + size].contiguous().to(device)
+            got.append(own.summed_back(mine, at(tail).expand(size), numbers([0] * size), numbers(range(start, start + size)), weights, by).cpu())
+            own.tail_kept(mine, at(tail), numbers([0]), numbers([size]), numbers([start]), taps)
+            start += size
+            assert torch.equal(tail.long().cpu(), before[start:start + taps - 1]), (sizes, start)
+        assert torch.equal(torch.cat(got), want), sizes
+    # two jobs a position at a time in the same calls (the second one position behind), and a third that only fills the pass out
+    tails, got = [torch.full((taps - 1, columns), -5, dtype=torch.int16, device=device) for _ in range(3)], [[], []]
+    where = numbers([tail.data_ptr() for tail in tails])
+    for step in range(count - 1):
+        mine = torch.stack([entering[step + 1], entering[step], entering[0]]).to(device)
+        start = numbers([step + 1, step, 0])
+        out = own.summed_back(mine, where, numbers(range(3)), start, weights, by).cpu()
+        own.tail_kept(mine, where, numbers(range(3)), numbers([1, 1, 0]), start, taps)
+        got[0].append(out[0])
+        got[1].append(out[1])
+    assert torch.equal(torch.stack(got[1]), want[:count - 1]) and torch.equal(torch.stack(got[0])[3:], want[4:]) and bool((tails[2] == -5).all())
+
+
+def test_matrices_whose_heads_do_not_go_into_one_another_are_refused_by_both_cores(exported_two_kinds, lib, pool):
+    """A head of keys serves a whole number of heads of values, and the columns summed over positions are the
+    queries', the keys' and the values': a file that says otherwise is refused when it is loaded, on a processor
+    and on a card (whose kernel would pair the heads wrongly with no word)."""
+    wrong = {**exported_two_kinds, "kept": np.array([3, int(exported_two_kinds["kept"][1]), 16, 24])}
+    with pytest.raises(ValueError, match="heads of values to 3 of keys"):
+        loaded(wrong, lib, pool)
+    with pytest.raises(ValueError, match="heads of values to 3 of keys"):
+        cards_core("memory where it lies").open(wrong)
+
+
+@pytest.fixture(scope="module")
+def exported_two_kinds_mixture(tmp_path_factory):
+    """A model of both kinds of layer whose feed-forward step is a mixture of experts (six to a layer, two to a
+    position, and one more every position goes through), saved as such models are given out, as whole numbers;
+    with it the folder of the model itself. Half of every layer's heads forget slowly."""
+    from safetensors.torch import load_file, save_file
+
+    directory = tmp_path_factory.mktemp("two_kinds_mixture")
+    a_model_with_layers_of_two_kinds(directory, experts=6, as_given_out=True)
+    held = load_file(directory / "model.safetensors")
+    for name in [name for name in held if name.endswith("linear_attn.A_log")]:
+        held[name][:2] -= 8
+    save_file(held, directory / "model.safetensors")
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return directory, integer_spec.whole_numbers(integer_model.Model(directory), [tokens(150, seed) for seed in range(10, 16)], run=16, mix=8)[0]
+
+
+def test_layers_that_keep_a_matrix_with_a_mixture_of_experts_as_whole_numbers(exported_two_kinds_mixture, lib, pool):
+    """The models with layers of two kinds that are mixtures of experts: the file says both, the whole-number
+    scores follow the original's, and the processor's core gives the reference's whole numbers at every step of
+    every layer by every way of taking the sums, in shared passes and after tokens are taken back."""
+    directory, arrays = exported_two_kinds_mixture
+    assert arrays["kinds"].tolist() == [2, 2, 2, 1] * 2 and arrays["moe"].tolist() == [6, 2, integer_spec.MIXINGS.index("softmax of the chosen"), 1]
+    assert arrays["0.e5.down.w"].shape == (64, 24) and arrays["0.shared.down.w"].shape == (64, 40) and arrays["values.mix"].tolist() == [8]
+    model, plain, reference = integer_model.Model(directory), integer_model.How("as the library computes it"), integer_spec.Reference(arrays)
+    text = tokens(120, 7)
+    with torch.no_grad():
+        reference.checking, reference.cut = True, {}
+        whole = reference.forward(text, at=list(range(len(text)))).double() / 2.0**integer_spec.LOGIT
+        original = model.forward(text, plain, at=list(range(len(text))))
+    reference.checking, reference.cut = False, None
+    gaps = (whole - original).abs() / float(original.std())
+    assert float(original.std()) > 0.05 and float(gaps.median()) < 0.3 and float(torch.corrcoef(torch.stack([whole.flatten(), original.flatten()]))[0, 1]) > 0.9
+    checked_by_every_way(arrays, lib, pool)
+    core = loaded(arrays, lib, pool)
+    texts = [tokens(length, 80 + length) for length in (9, 14, 3, 6)]
+    jobs = [core.job(64) for _ in texts]
+    for job, mine in zip(jobs, texts):
+        core.part(job, tokens=mine[:-2]) if len(mine) > 2 else None
+    for back in (2, 1):
+        _, rows = core.together(jobs, [mine[-back] for mine in texts], scores=True)
+        with torch.no_grad():
+            for mine, row in zip(texts, rows):
+                assert np.array_equal(row, reference.forward(mine[:len(mine) - back + 1])[0].numpy()), (len(mine), back)
+    with pytest.raises(ValueError, match="all of them or none"):
+        jobs[0].take_back(2)
+    for way, handle in ways_for(lib, arrays):  # a layer of each kind, held alone: the room worked out beforehand from the sizes
+        alone = core_of(arrays, lib, way, handle, pool)
+        for piece in (0, 3):
+            alone.hold(piece)
+            assert alone.held(piece) == alone.room_for(piece) > 0, (piece, way and way.name)
+
+
+# -- weights kept in runs of small whole numbers: a model made from a GGUF file --------------------------------
+
+import gguf  # noqa: E402
+import runs  # noqa: E402
+from gguf_files import a_gguf_of, a_gguf_of_two_kinds  # noqa: E402
+
+# which kind of block each matrix of the small model is written in: every kind among a layer's (the token table and
+# the scores' own are said with the model: with offsets where a token's row is read from it, and without)
+IN_RUNS = {"q_proj.weight": "Q4_K", "k_proj.weight": "Q5_K", "v_proj.weight": "Q6_K", "o_proj.weight": "Q8_0", "gate_proj.weight": "Q4_K", "up_proj.weight": "Q6_K",
+           "down_proj.weight": "Q5_K"}
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["scores against the token table", "scores against a table of their own"])
+def exported_in_runs(request, tmp_path_factory):
+    """A model whose every matrix is a GGUF file's blocks (256 columns wide, so that a row is whole blocks of every
+    kind), as whole numbers: the matrices kept in runs, the values in runs of 32 columns."""
+    directory = tmp_path_factory.mktemp("in_runs")
+    random_weights(directory, inner=512, heads=4, kv_heads=2, own_scores=request.param, width=256)
+    said = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+    tables = {"embed_tokens.weight": "Q5_K", "lm_head.weight": "Q6_K"} if request.param else {"embed_tokens.weight": "Q4_K"}
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of(directory, directory / "model.gguf", {**IN_RUNS, **tables})), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return integer_spec.whole_numbers(integer_model.Model(source), [tokens(40, seed) for seed in range(10, 16)], run=32)[0]
+
+
+def runs_at_their_most(kind, rows, columns, made):
+    """A matrix kept in runs, as a model's arrays (by what follows its name): of every eight rows, four whose every
+    scale and offset is the largest its array can hold (more than a GGUF file's six bits) and whose small numbers
+    have every bit set, none, or are the largest and the least of a byte; four of any numbers. The rows' scales of
+    either sign."""
+    count = rows * columns // kind.columns
+    row_of = np.arange(count) // (columns // kind.columns)
+    small = made.integers(0, 256, (count, kind.size)).astype(np.uint8)
+    for byte, some in ((255, 0), (0, 1), (127, 2), (128, 3)):
+        small[row_of % 8 == some] = byte
+    largest = (row_of % 8 < 4)[:, None]
+    scale = np.where(largest, np.where(row_of % 8 == 2, 127, -128)[:, None], made.integers(-128, 128, (count, kind.runs))) if kind.scaled else None
+    offset = np.where(largest, 255, made.integers(0, 256, (count, kind.runs))) if kind.offsets else None
+    d = np.where(row_of % 2, -1.0, 1.0) * np.where(row_of % 8 < 4, 1.0, made.integers(1, 2048, count) / 4096)
+    return runs.arrays_of(kind, small, d, -d if kind.offsets else None, scale, offset, rows)
+
+
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_the_core_multiplies_a_row_out_as_the_reference_does(either, number):
+    """A token's row of a table kept in runs is its weights multiplied out: every kind, with and without a scale
+    a run and offsets, numbers at their most."""
+    kind = runs.KINDS[number]
+    rows, columns = 16, 512
+    parts = runs_at_their_most(kind, rows, columns, np.random.default_rng(43))
+    want = runs.weights_of({f"m.{what}": value for what, value in parts.items()}, "m")
+    assert int(np.abs(want).max()) > 2**20 and (want != 0).mean() > 0.5
+    at = lambda what: parts[what].ctypes.data if what in parts else None  # noqa: E731
+    given = core.Runs(number, at("small"), at("run.scale"), at("run.less"), at("block.scale"), at("block.less"))
+    for row in range(rows):
+        mine = np.full(columns + 8, 77, dtype=np.int32)
+        either.runs_row_alone(ctypes.byref(given), row, columns, mine.ctypes.data)
+        assert np.array_equal(mine[:columns], want[row]) and (mine[columns:] == 77).all(), (kind.name, row)
+
+
+def test_the_cores_kinds_of_runs_are_the_references():
+    """The kinds are said three times (the reference, the loader, the C side) and are to be the same ones."""
+    from fjotur.engines.whole import runs as of_the_core
+
+    assert of_the_core.KINDS == tuple((kind.run, kind.runs, kind.size, kind.scaled, kind.offsets) for kind in runs.KINDS)
+    assert [of_the_core.parts_of(number) for number in range(len(runs.KINDS))] == [runs.parts_of(kind) for kind in runs.KINDS]
+    assert of_the_core.PARTS == runs.PARTS and of_the_core.VALUES_RUN == runs.VALUES_RUN and core.build().runs_known() == len(runs.KINDS)
+
+
+def test_the_core_unpacks_small_numbers_as_the_reference_does(either):
+    made = np.random.default_rng(31)
+    for number, kind in enumerate(runs.KINDS):
+        blocks = np.concatenate([made.integers(0, 256, (40, kind.size)), np.zeros((1, kind.size)), np.full((1, kind.size), 255), np.full((1, kind.size), 127), np.full((1, kind.size), 128)]).astype(np.uint8)
+        want = kind.small(blocks).reshape(len(blocks), -1)
+        for block, theirs in zip(blocks, want):
+            mine = np.full(kind.columns + 16, 77, dtype=np.int8)
+            either.unpack_alone(number, block.ctypes.data, mine.ctypes.data)
+            assert np.array_equal(mine[:kind.columns], theirs) and (mine[kind.columns:] == 77).all(), kind.name
+
+
+def test_every_step_of_a_model_kept_in_runs_is_the_references(exported_in_runs, lib, pool):
+    """Every matrix kept in runs, every kind of block among them: the core's whole numbers are the reference's at
+    every step, read one at a time and many at once, on one thread and several. Such products go by this program's
+    own sums, and by a way that is for such weights (where the processor has one) however few the positions."""
+    arrays = exported_in_runs
+    assert sorted({int(arrays[key][0]) for key in arrays if key.endswith(".runs")}) == [0, 1, 2, 3] and not any(key.endswith(".w") for key in arrays)
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        assert set(model.goes.values()) == {way.name if way and way.runs else "own"} and model.tied == ("head.runs" not in arrays)
+        model.tally()
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{way.name if way else 'own'}: {different}"
+        done = {how for how, count in model.tally().items() if count}
+        assert done == set(model.goes.values()), "the products did not go the way the model was loaded with"
+
+
+def test_calls_on_both_sides_of_where_a_way_for_weights_kept_in_runs_takes_over(exported_in_runs, lib, pool):
+    """Calls of fewer positions than the way is used from go by the own sums, the others by the way, in one
+    reading of a text: the same scores as the reference's either side, and across."""
+    arrays = exported_in_runs
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(LONG, at=list(range(len(LONG)))).numpy()
+    for way, handle in [(way, handle) for way, handle in ways_for(lib, arrays)[1:] if way.runs]:
+        model = loaded(arrays, lib, pool, way, handle)
+        assert model.model.from_ == way.from_ > 1
+        for threads in THREADS:
+            model.use(threads)
+            model.rewind()
+            model.tally()
+            rows, at = [], 0
+            for size in (1, 2, way.from_ - 1, way.from_, way.from_ + 1, 70, len(LONG)):
+                rows += list(model.read(LONG[at:at + size], wanted=len(LONG[at:at + size]), scores=True)[1])
+                at += size
+            assert np.array_equal(np.stack(rows), want), way.name
+            done = model.tally()
+            assert done["own"] and done[way.name], "the calls were meant to go both ways"
+
+
+def test_the_way_for_weights_kept_in_runs_is_preferred_only_by_a_model_that_has_some(exported, exported_in_runs, lib):
+    """A way is chosen by how long the runs of a model's values are. The one for weights kept in runs suits the
+    runs such weights are summed against, which a model of 8-bit weights may have as well: that model has no
+    product the way would take, and is not given it."""
+    for_runs = [way for way, _ in engine.ways_here(lib, runs.VALUES_RUN) if way.runs]
+    of_8_bits = {**exported["runs of 16"], "values.run": np.array([runs.VALUES_RUN])}
+    usual = engine.preferred(lib, of_8_bits)
+    assert usual is None or not usual.runs
+    chosen = engine.preferred(lib, exported_in_runs)
+    assert chosen in for_runs if for_runs else chosen is None  # (no way for 8-bit weights is worth it with runs this short)
+
+
+def sums_the_reference_takes(weights, x, by):
+    """A product's sums as the reference takes them: every weight multiplied out, against the values narrowed in
+    runs of 32 columns and multiplied back; then each row's shift."""
+    narrow, step = integer_spec.narrowed(torch.from_numpy(x).to(torch.int64), runs.VALUES_RUN)
+    total = (narrow * step) @ torch.from_numpy(weights.astype(np.int64)).T
+    return integer_spec.shift(total, torch.from_numpy(by.astype(np.int64))).numpy()
+
+
+def a_product_kept_in_runs_alone(lib, number, parts, by, x, handle, threads):
+    """The sums of a product kept in runs with no model around it but what the sums ask of one: by the way whose
+    handle is given, or by the core's own sums."""
+    at = lambda what: parts[what].ctypes.data if what in parts else None  # noqa: E731
+    rows, cols = len(by), x.shape[1]
+    kept = core.Runs(number, at("small"), at("run.scale"), at("run.less"), at("block.scale"), at("block.less"))
+    product = core.Product(None, by.ctypes.data, None, rows, cols, None, handle, None, ctypes.addressof(kept))
+    model = core.Model(threads=threads, threads_one=threads, least=0, from_=1, block=8, run=runs.VALUES_RUN, dot8=1)
+    given, out = np.ascontiguousarray(x, dtype=np.int16), np.zeros((len(x), rows), dtype=np.int64)
+    lib.sums_alone(ctypes.byref(model), ctypes.byref(product), given.ctypes.data, len(given), out.ctypes.data)
+    return out
+
+
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_a_product_kept_in_runs_is_summed_as_the_reference_does_whatever_its_shape(lib, number):
+    """A way that takes rows in groups of 64, positions in lots of 16 and several lots at a time, and columns 256
+    at a time has some left over at every end: rows that fill no group, positions that fill no lot, and (in the
+    kind whose runs are their own) columns that fill no 256. Every scale, offset and small number at its most,
+    against values at theirs, by the own sums and by every way there is here for such weights."""
+    kind = runs.KINDS[number]
+    for_runs = [(way, handle) for way, handle in engine.ways_here(lib, runs.VALUES_RUN) if way.runs]
+    made = np.random.default_rng(47 + number)
+    for rows, cols in [(1, 256), (17, 512), (64, 256), (65, 768), (130, 256)] + ([(40, 32), (70, 288)] if kind.columns == 32 else []):
+        parts = runs_at_their_most(kind, rows, cols, made)
+        weights = runs.weights_of({f"m.{what}": value for what, value in parts.items()}, "m")
+        by = made.integers(-3, 24, rows).astype(np.int32)
+        for positions in (1, 15, 16, 17, 127, 128, 129, 200):
+            x = made.integers(-32767, 32768, (positions, cols))
+            x[0], x[-1] = 32767, -32767 * np.where(np.arange(cols) % 2, -1, 1)
+            want = sums_the_reference_takes(weights, x, by)
+            for way, handle in [(None, None)] + for_runs:
+                for threads in THREADS:
+                    mine = a_product_kept_in_runs_alone(lib, number, parts, by, x, handle, threads)
+                    assert np.array_equal(mine, want), (kind.name, rows, cols, positions, way.name if way else "own", threads)
+    assert int(np.abs(want).max()) > 2**20
+
+
+def test_every_step_of_a_model_kept_in_runs_without_vector_instructions(exported_in_runs):
+    plain = engine.build(plain=True)
+    model = loaded(exported_in_runs, plain, None)
+    results = engine.checked(model, exported_in_runs, integer_spec.Reference(exported_in_runs), SHORT, LONG, threads=(1, 2))
+    assert not [what for what, same in results if not same]
+
+
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_the_cores_sums_of_runs_at_the_most_every_number_can_be(exported_in_runs, either, number):
+    """One product's matrix put in place of the model's, of a kind at a time: rows whose every scale, small number
+    and offset is the largest its array can hold (``runs_at_their_most``), rows of any numbers, against values at
+    their largest. No file's quantiser makes such rows; the widths the core sums in have to hold them."""
+    kind = runs.KINDS[number]
+    arrays = {key: value for key, value in exported_in_runs.items() if not (key.startswith("0.q.") and key[4:] in runs.PARTS)}
+    rows, cols = 256, 256
+    made = np.random.default_rng(41)
+    arrays.update({f"0.q.{what}": value for what, value in runs_at_their_most(kind, rows, cols, made).items()})
+    reference = integer_spec.Reference(arrays)
+    signs = np.where(np.arange(cols) % 2, -1, 1)
+    for way, handle in ways_for(either, arrays):
+        model = loaded(arrays, either, None, way, handle, from_=1)
+        for row in (np.full(cols, 32767), np.full(cols, -32767), 32767 * signs, None):
+            for positions in (1, 3, 4, 9, 17, 130):
+                x = made.integers(-32767, 32768, (positions, cols)) if row is None else np.tile(row, (positions, 1))
+                for threads in (1, 2):
+                    model.use(threads)
+                    with torch.no_grad():
+                        want = reference.product(torch.from_numpy(x), 0, "q", int(arrays["g_attn.f"][0]), int(arrays["q.f"][0]), None).numpy()
+                    assert np.array_equal(model.sums_alone(0, "q", x), want), (kind.name, way.name if way else "own", positions, threads)
+    assert int(np.abs(want).max()) > 0
+
+
+def test_a_model_kept_in_runs_takes_the_room_worked_out_beforehand(exported_in_runs, lib, pool, tmp_path):
+    """From a file that is opened and not read: each piece takes what was worked out from the sizes alone; the
+    scores taken against the token table keep no second copy of it."""
+    np.savez(tmp_path / "model.npz", **exported_in_runs)
+    opened = np.load(tmp_path / "model.npz")
+    model = core.Whole(opened, lib, 1, pool=pool, pieces=[])
+    for piece in (0, 1, "table", "scores"):
+        assert model.held(piece) == 0
+        model.hold(piece)
+        assert model.held(piece) == model.room_for(piece) > 0, piece
+    table = sum(exported_in_runs[f"embed.{part}"].nbytes for part in runs.PARTS[1:] if f"embed.{part}" in exported_in_runs)
+    assert model.held("table") == table + 4 * VOCAB and (model.held("scores") == 4 * VOCAB) == model.tied
+    with torch.no_grad():
+        want = integer_spec.Reference(exported_in_runs).forward(LONG[:20], at=list(range(20))).numpy()
+    assert np.array_equal(model.part(core.Job(model, 64), tokens=LONG[:20], wanted=20, scores=True)[1], want)
+    model.let_go("scores")
+    model.let_go("table")
+    assert model.held("table") == 0 and not model.model.embed_runs
+    opened.close()
+
+
+def test_what_does_not_compute_weights_kept_in_runs_says_so(exported_in_runs, tmp_path, lib, pool):
+    """A model laid out beforehand as one file does not take such a model yet; no core takes one whose values are
+    mixed or in runs of another length, or whose runs are of a kind it does not know: each refuses in words."""
+    from fjotur.engines.whole import card, image
+
+    arrays = exported_in_runs
+    with pytest.raises(ValueError, match="is not written as one file yet"):
+        image.write(loaded(arrays, lib, pool), tmp_path / "kept.img")
+    for said in ({"values.run": np.array([16])}, {"values.mix": np.array([32]), "mix.signs": np.ones(512, dtype=np.int8)}):
+        with pytest.raises(ValueError, match="values in runs of 32 columns, not mixed"):
+            loaded({**arrays, **said}, lib, pool)
+        with pytest.raises(ValueError, match="values in runs of 32 columns, not mixed"):
+            card.Card("cpu", kept=None).open({**arrays, **said})
+    for opened in (lambda given: loaded(given, lib, pool), card.Card("cpu", kept=None).open):
+        with pytest.raises(ValueError, match="of a kind this program does not know"):
+            opened({**arrays, "1.up.runs": np.array([len(runs.KINDS)])})
+        with pytest.raises(ValueError, match="are not those of a matrix kept in runs of the kind it says"):
+            opened({key: value for key, value in arrays.items() if key != "0.q.run.less"})
+    with pytest.raises(ValueError, match="of a kind this does not know"):
+        integer_spec.Reference({**arrays, "1.up.runs": np.array([len(runs.KINDS)])})
+    with pytest.raises(ValueError, match="computes 8-bit weights a row only"):
+        typed.Typed(arrays, typed.Torch("cpu"))
+
+
+def test_arrays_that_are_not_a_matrix_kept_in_runs_are_refused(exported_in_runs, lib, pool):
+    """The C side reads a matrix's arrays by one another's sizes. One that lacks an array of its kind, has one its
+    kind has not, or whose arrays do not go together, is refused where the model is opened, by the reference too."""
+    arrays = exported_in_runs
+    assert arrays["0.q.runs"].tolist() == [0] and arrays["0.v.runs"].tolist() == [2] and arrays["0.o.runs"].tolist() == [3]
+    without = lambda *names: {key: value for key, value in arrays.items() if key not in names}  # noqa: E731
+    wrong = {
+        "a kind with offsets without them": without("0.q.run.less"), "without its scales for offsets": without("0.q.block.less"), "without its runs' scales": without("0.v.run.scale"),
+        "without its small numbers": without("0.o.small"), "without its super-blocks' scales": without("0.o.block.scale"),
+        "with offsets its kind has not": {**arrays, "0.v.run.less": np.zeros_like(arrays["0.v.run.scale"], dtype=np.uint8), "0.v.block.less": np.zeros_like(arrays["0.v.block.scale"])},
+        "said to be of another kind": {**arrays, "0.q.runs": np.array([2])},
+        "small numbers that are not whole super-blocks": {**arrays, "0.q.small": arrays["0.q.small"][:, :-1]},
+        "a row short of its scales": {**arrays, "0.q.run.scale": arrays["0.q.run.scale"][:-1]},
+        "scales of fewer super-blocks": {**arrays, "0.k.block.scale": arrays["0.k.block.scale"][:, :0]},
+        "a run's offsets too few": {**arrays, "0.k.run.less": arrays["0.k.run.less"][:, :4]},
+    }
+    for what, given in wrong.items():
+        with pytest.raises(ValueError, match="are not those of a matrix kept in runs of the kind it says"):
+            loaded(given, lib, pool)
+        with pytest.raises(ValueError, match="are not those of a matrix kept in runs of the kind it says"):
+            integer_spec.Reference(given)
+
+
+def test_rows_too_wide_for_the_references_sums_to_stay_exact_are_refused(exported_in_runs, monkeypatch):
+    assert runs.EXACT_COLUMNS * runs.WIDE * 127 * 259 <= 2**53 < (runs.EXACT_COLUMNS + 1) * runs.WIDE * 127 * 259 and runs.EXACT_COLUMNS > 30000
+    monkeypatch.setattr(runs, "EXACT_COLUMNS", 300)
+    with pytest.raises(ValueError, match="a row's sum is not exact"):
+        integer_spec.Reference(exported_in_runs)
+
+
+def test_layers_of_two_kinds_kept_in_runs_are_the_references(tmp_path, lib, pool):
+    """A model with layers of two kinds made from a GGUF file: the products a layer that keeps a matrix and
+    attention with a gate have besides (some of them rows of one matrix of the file) are kept in runs too, and
+    every step of every layer is the reference's."""
+    a_model_with_layers_of_two_kinds(tmp_path, value_heads=2)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_two_kinds(tmp_path, tmp_path / "model.gguf")), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+    assert {"0.q.runs", "0.k.runs", "0.v.runs", "0.z.runs", "0.write.runs", "0.fade.runs", "3.q.runs", "3.let.runs", "3.o.runs"} <= set(arrays) and "0.o.w" in arrays
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):  # (a way is for weights kept in runs or for those of 8 bits each: the others go by the own sums)
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        in_runs, of_8_bits = (way.name if way and way.runs else "own"), (way.name if way and not way.runs else "own")
+        assert model.goes["0.o"] == of_8_bits and model.goes["0.v"] == model.goes["3.let"] == in_runs
+        model.tally()
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
+        assert {how for how, count in model.tally().items() if count} == set(model.goes.values())
+
+
+# (where there is a card: recorded, with and without its runs of small steps made one kernel each and its own kernels; and step by step)
+ON_A_CARD = ["recorded", "recorded, separate steps", "recorded, no kernel of its own", "on a card, step by step"] if torch.cuda.is_available() else []
+
+
+@pytest.mark.parametrize("how", CARDS + ON_A_CARD)
+def test_a_model_kept_in_runs_is_the_references_on_a_cards_core(exported_in_runs, how):
+    """A card's core computes weights kept in runs of every kind, each way the core can go: a text read in calls of
+    several sizes, several jobs sharing passes after texts of their own, and a job read in two parts of the model
+    give the reference's scores; each piece takes the room worked out for it beforehand, the weights staying
+    packed, and the scores taken against the token table keep no second copy of it."""
+    arrays = exported_in_runs
+    reference = integer_spec.Reference(arrays)
+    model = cards_core(how).open(arrays)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+        assert model.held(piece) == model.room_for(piece) > 0, piece
+    shorts = ("q", "k", "v", "o", "gate", "up", "down")
+    packed = sum(arrays[f"0.{short}.small"].nbytes for short in shorts)
+    weights = sum(value.numel() * value.element_size() for short in shorts for value in model._tensors(model.kept[0][short]["runs"]))
+    assert packed < weights < 1.35 * packed, "a layer's weights are to stay packed on the card: the small numbers as the file has them, and their scales"
+    assert (model.held("scores") == 16 * VOCAB) == ("head.runs" not in arrays)
+    text = tokens(70, 3)
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    job, got, at = model.job(128), [], 0
+    for size in (1, 2, 30, 37):
+        got += list(model.part(job, tokens=text[at:at + size], wanted=size, scores=True)[1])
+        at += size
+    assert np.array_equal(np.stack(got), want), how
+    texts = [tokens(length, 60 + length) for length in (5, 9, 12, 30, 2)]
+    jobs = [model.job(64) for _ in texts]
+    for job, text in zip(jobs, texts):
+        model.part(job, tokens=text[:-2], wanted=0) if len(text) > 2 else None
+    for back in (2, 1):
+        _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+        with torch.no_grad():
+            for text, row in zip(texts, rows):
+                assert np.array_equal(row, reference.forward(text[:len(text) - back + 1])[0].numpy()), (how, len(text), back)
+    first, rest = model.job(64, 0, 1, gives_scores=False), model.job(64, 1, 2, reads_tokens=False)
+    _, row = model.part(rest, hidden=model.part(first, tokens=texts[3]), scores=True)
+    with torch.no_grad():
+        assert np.array_equal(row[-1], reference.forward(texts[3])[0].numpy()), how
+
+
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_a_cards_sums_of_runs_at_the_most_every_number_can_be(exported_in_runs, number):
+    """As for the processor's core: one product's matrix put in place of the model's, rows whose every number is
+    the largest its array can hold among rows of any numbers, against values at their largest; some rows at a
+    time and all at once. And a token's row of a table kept so is its weights multiplied out."""
+    from fjotur.engines.whole import card
+
+    kind = runs.KINDS[number]
+    arrays = {key: value for key, value in exported_in_runs.items() if not (key.startswith("0.q.") and key[4:] in runs.PARTS)}
+    rows, cols = 256, 256
+    made = np.random.default_rng(47)
+    parts = runs_at_their_most(kind, rows, cols, made)
+    arrays.update({f"0.q.{what}": value for what, value in parts.items()})
+    reference = integer_spec.Reference(arrays)
+    model = cards_core("step by step").open(arrays)
+    model.hold(0)
+    held, t = model.kept[0]["q"], model.card.t
+    assert np.array_equal(model._unpacked(number, held["runs"]["small"].reshape(-1, kind.size)).numpy(), kind.small(parts["small"].reshape(-1, kind.size)))
+    some = t.from_numpy(made.integers(0, rows, 9))
+    assert np.array_equal(model._rows_multiplied_out(held["runs"], some).numpy(), runs.weights_of({f"m.{what}": value for what, value in parts.items()}, "m")[some.numpy()])
+    signs = np.where(np.arange(cols) % 2, -1, 1)
+    for at_once in (card.FLOATS_AT_ONCE, 4096):  # every row at once, and a few rows at a time
+        for row in (np.full(cols, 32767), np.full(cols, -32767), 32767 * signs, None):
+            for positions in (1, 5):
+                x = made.integers(-32767, 32768, (positions, cols)) if row is None else np.tile(row, (positions, 1))
+                with torch.no_grad():
+                    want = reference.product(torch.from_numpy(x), 0, "q", int(arrays["g_attn.f"][0]), int(arrays["q.f"][0]), None).numpy()
+                    before, card.FLOATS_AT_ONCE = card.FLOATS_AT_ONCE, at_once
+                    try:
+                        got = model._product_of(model._narrowed(t.from_numpy(x)), held, None).numpy()
+                    finally:
+                        card.FLOATS_AT_ONCE = before
+                assert np.array_equal(got, want), (kind.name, positions, at_once)
+
+
+@pytest.mark.parametrize("how", ["step by step", "memory where it lies"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_layers_of_two_kinds_kept_in_runs_are_the_references_on_a_cards_core(tmp_path, how):
+    a_model_with_layers_of_two_kinds(tmp_path, value_heads=2)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_two_kinds(tmp_path, tmp_path / "model.gguf")), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+    if how == "step by step":  # (a card without its own kernels does not take layers that keep a matrix, kept in runs or not)
+        with pytest.raises(ValueError, match="by the card's own kernels"):
+            cards_core(how).open(arrays)
+        return
+    reference = integer_spec.Reference(arrays)
+    model = cards_core(how).open(arrays)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+        assert model.held(piece) == model.room_for(piece) > 0, piece
+    text = tokens(60, 5)
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    job, got, at = model.job(128), [], 0
+    for size in (1, 3, 56):
+        got += list(model.part(job, tokens=text[at:at + size], wanted=size, scores=True)[1])
+        at += size
+    assert np.array_equal(np.stack(got), want), how
+
+
+def two_kinds_with_the_last_matrix_as_it_lies(directory):
+    """A model with layers of two kinds, eight heads of values to a head of keys, made from a GGUF file that keeps
+    the matrix taking what was read in super-blocks of several heads' columns in two of its layers (and in runs
+    that are each a super-block in the third): that matrix stays as the file has it in every layer, and the
+    model says that its heads of values are given to it a key apart."""
+    a_model_with_layers_of_two_kinds(directory, value_heads=16, value_wide=32, kinds=["linear_attention"] * 3 + ["full_attention"])
+    said = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+    kinds = {"layers.0.linear_attn.out_proj.weight": "Q4_K", "layers.2.linear_attn.out_proj.weight": "Q6_K"}
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_two_kinds(directory, directory / "model.gguf", kinds=kinds)), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+    assert source.heads_out == 1 and arrays["kept"].tolist() == [2, 16, 16, 32, 1] and [int(arrays[f"{layer}.o.runs"][0]) for layer in range(3)] == [0, 3, 2]
+    return arrays
+
+
+def test_layers_whose_last_matrix_takes_its_heads_in_the_files_order_are_the_references(tmp_path, lib, pool):
+    """Where a model says that the heads of values go to the last product of a layer that keeps a matrix a key
+    apart, the processor's core gives them so: every step of every layer is the reference's (what is given to
+    that product among them). A model that says an order no core knows is refused in words."""
+    arrays = two_kinds_with_the_last_matrix_as_it_lies(tmp_path)
+    model = loaded(arrays, lib, pool)
+    results = engine.checked(model, arrays, integer_spec.Reference(arrays), SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]
+    for said in ([2, 16, 16, 32, 2], [2, 16, 16, 32, 1, 0]):
+        with pytest.raises(ValueError, match="written by a later one"):
+            loaded({**arrays, "kept": np.array(said)}, lib, pool)
+
+
+@pytest.mark.parametrize("how", WHERE_IT_LIES)
+def test_layers_whose_last_matrix_takes_its_heads_in_the_files_order_are_the_references_on_a_cards_core(tmp_path, how):
+    """... and a card's core gives them so, each way it can go: a text read in calls of several sizes gives the
+    reference's scores, and they are not the scores of the same arrays with the order left unsaid."""
+    arrays = two_kinds_with_the_last_matrix_as_it_lies(tmp_path)
+    text = tokens(60, 5)
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(text, at=list(range(len(text)))).numpy()
+
+    def read_by(some):
+        model = cards_core(how).open(some)
+        for piece in [*range(model.layers), "table", "scores"]:
+            model.hold(piece)
+        job, got, at = model.job(128), [], 0
+        for size in (1, 3, 56):
+            got += list(model.part(job, tokens=text[at:at + size], wanted=size, scores=True)[1])
+            at += size
+        return np.stack(got)
+
+    assert np.array_equal(read_by(arrays), want), how
+    assert not np.array_equal(read_by({**arrays, "kept": arrays["kept"][:4]}), want)
+    with pytest.raises(ValueError, match="written by a later one"):
+        cards_core(how).open({**arrays, "kept": np.array([2, 16, 16, 32, 2])})
+
+
+def its_first_rows(held, rows):
+    """A product kept in runs as a card holds it, of its first so many rows only."""
+    cut = lambda value: value[:rows] if torch.is_tensor(value) else value  # noqa: E731
+    return {key: {part: cut(value) for part, value in kept.items()} if isinstance(kept, dict) else cut(kept) for key, kept in held.items()}
+
+
+ROWS_TRIED = 20  # of a product, by the card's kernel: every sort of row more than twice, and the last block of threads not full
+
+
+def products_at_their_most(arrays, kind, made):
+    """A model kept in runs with two of its first layer's products replaced by ones at their most
+    (``runs_at_their_most``): by a product's short name, its rows, its columns and the grids it lies between: one
+    with a bias whose rows are one super-block, and one without whose rows are two."""
+    replaced = {"q": (256, 256, "g_attn", int(arrays["q.f"][0])), "down": (256, 512, "down_in", int(arrays["resid.f"][2]))}
+    arrays = {key: value for key, value in arrays.items() if not any(key.startswith(f"0.{short}.") and key[len(short) + 3:] in runs.PARTS for short in replaced)}
+    for short, (rows, cols, _, _) in replaced.items():
+        arrays.update({f"0.{short}.{what}": value for what, value in runs_at_their_most(kind, rows, cols, made).items()})
+    return arrays, replaced
+
+
+def given_to_the_kernel(model, x, device):
+    """Positions' values as the card's kernel for runs takes them: 8-bit, each run's step, and each run's step times its sum."""
+    t, positions = model.card.t, len(x)
+    narrow, step = model._narrowed(t.from_numpy(x).to(device))
+    steps = step.reshape(-1, positions).T.contiguous()
+    return narrow.to(t.int8).swapaxes(0, 1).reshape(positions, -1).contiguous(), steps, (narrow.sum(dim=-1).long().T * steps).contiguous()
+
+def test_the_cards_kernel_narrows_values_as_it_is_written_down():
+    """The card's own kernel that narrows positions' values for the products (on a card where there is one, else
+    its text run on this processor): runs of 32 columns and of 16, a last run that is not full, a lone run shorter;
+    rows at the largest a value can be, of nothing, of small numbers, and of numbers just to either side of where a
+    step changes. The values, each run's step and each run's step times its values' sum are what the rule gives
+    (a run's step is its largest number over 127, rounded up, at least 1; a value is itself over the step, to the
+    nearest, halves upward)."""
+    own, device = cards_kernels()
+    made = np.random.default_rng(61)
+    for cols, most_in_a_run in ((5, 32), (32, 32), (64, 32), (200, 32), (2048, 32), (40, 16), (16, 16), (7, 16), (96, 16)):  # (a model's runs may be shorter than 32)
+        runs_, run = (1, cols) if cols <= most_in_a_run else (-(-cols // most_in_a_run), most_in_a_run)
+        for positions in (1, 3, 9):
+            for most in (32767, 0, 5, 127, 128, 254, 255, 4000):
+                x = made.integers(-most, most + 1, (positions, cols))
+                x[0, :: 7] = most  # (one position unlike the others, and its largest there for sure)
+                if positions > 1:
+                    x[1] = -most
+                filled = np.zeros((positions, runs_ * run), dtype=np.int64)
+                filled[:, :cols] = x
+                in_runs = filled.reshape(positions, runs_, run)
+                largest = np.abs(in_runs).max(axis=-1)
+                step = np.where(largest > 127, (largest + 126) // 127, 1)
+                narrow = (2 * in_runs + step[..., None]) // (2 * step[..., None])
+                assert np.abs(narrow).max() <= 127
+                values, steps, offs = own.narrowed(torch.from_numpy(x).to(device), runs_, run)
+                assert values.dtype == torch.int8 and np.array_equal(values.cpu().numpy(), narrow.reshape(positions, -1)), (cols, positions, most)
+                assert np.array_equal(steps.cpu().numpy(), step) and np.array_equal(offs.cpu().numpy(), step * narrow.sum(axis=-1)), (cols, positions, most)
+
+
+
+
+@pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])  # the scores are not what is tried
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_the_cards_kernel_sums_positions_against_runs_as_the_reference_does(exported_in_runs, number):
+    """The card's own kernel for the sums against weights kept in runs (on a card where there is one, else its
+    text run on this processor): one position and several, rows whose every number is the largest its array can
+    hold among rows of any numbers, values at their largest, with and without a limit; a product with a bias whose
+    rows are one super-block, and one without whose rows are two; of each its first rows, which do not fill the
+    last block of threads. What it gives is the reference's product, bias and shift and all."""
+    from fjotur.engines.whole import card_fused
+
+    kind = runs.KINDS[number]
+    own, device = cards_kernels()
+    made = np.random.default_rng(59)
+    arrays, replaced = products_at_their_most(exported_in_runs, kind, made)
+    reference = integer_spec.Reference(arrays)
+    model = cards_core("on a card, step by step" if device == "cuda" else "step by step").open(arrays)
+    model.hold(0)
+    for short, (rows, cols, f_in, f_out) in replaced.items():
+        whole = model.kept[0][short]
+        assert ("b" in whole) == (short == "q") and whole["runs"]["kind"] == number and whole["runs"]["block.scale"].shape[1] == cols // kind.columns
+        assert all(len(part) == rows for part in (whole["by"], whole["runs"]["small"], whole["runs"]["block.scale"]))
+        held = its_first_rows(whole, ROWS_TRIED)
+        signs = np.where(np.arange(cols) % 2, -1, 1)
+        for row in (np.full(cols, 32767), np.full(cols, -32767), 32767 * signs, None, None):
+            for positions in (1, 3):
+                x = made.integers(-32767, 32768, (positions, cols)) if row is None else np.tile(row, (positions, 1))
+                x[0, ::5] = 0  # one position unlike the others
+                x[:, cols // 2:] //= 3  # and a row's later super-blocks unlike its first
+                values, steps, offs = given_to_the_kernel(model, x, device)
+                for limit in (None, integer_spec.TOP):
+                    with torch.no_grad():
+                        want = reference.product(torch.from_numpy(x), 0, short, int(arrays[f_in + ".f"][0]), f_out, limit).numpy()[:, :ROWS_TRIED]
+                    got = own.runs_ended(held, values, steps, offs, card_fused.FREE if limit is None else limit).cpu().numpy()
+                    assert np.array_equal(got, want), (kind.name, short, positions, limit)
+
+
+@pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_the_cards_kernel_sums_each_position_against_runs_of_its_own(exported_in_runs, number):
+    """The same kernel told which of several matrices kept one under another each position is summed against (a
+    layer's experts): every kind, one position and several, the last matrix among them, rows of two super-blocks
+    that do not fill the last block of threads, with and without a limit. Each position's sums are the
+    reference's product of its matrix alone."""
+    from fjotur.engines.whole import card_fused
+
+    kind = runs.KINDS[number]
+    own, device = cards_kernels()
+    names = ("0.gate", "1.gate", "0.up", "1.up")
+    arrays = {key: value for key, value in exported_in_runs.items() if not key.startswith(tuple(name + "." for name in names))}
+    rows, cols = 12, 512
+    made = np.random.default_rng(67)
+    for name in names:
+        arrays.update({f"{name}.{what}": value for what, value in runs_at_their_most(kind, rows, cols, made).items()})
+    reference = integer_spec.Reference(arrays)
+    model = cards_core("on a card, step by step" if device == "cuda" else "step by step").open(arrays)
+    held = model._product(names, 3, False)
+    assert held["rows"] == rows and held["runs"]["small"].shape[0] == len(names) * rows
+    for positions in (1, 5):
+        x = made.integers(-32767, 32768, (positions, cols))
+        x[0], x[-1, cols // 2:] = 32767 * np.where(np.arange(cols) % 2, -1, 1), 0
+        which = made.integers(0, len(names), positions)
+        which[0] = len(names) - 1
+        values, steps, offs = given_to_the_kernel(model, x, device)
+        for limit in (None, integer_spec.TOP):
+            with torch.no_grad():
+                want = np.concatenate([reference.product(torch.from_numpy(x[at:at + 1]), *names[one].split("."), 3, 0, limit).numpy() for at, one in enumerate(which)])
+            got = own.runs_ended(held, values, steps, offs, card_fused.FREE if limit is None else limit, torch.from_numpy(which).to(device)).cpu().numpy()
+            assert np.array_equal(got, want), (kind.name, positions, limit)
+
+
+@pytest.mark.parametrize("name", ["runs of 16", "runs of 24", "one run, mixed by 32"])
+def test_the_cards_kernel_sums_each_position_against_bytes_of_its_own(exported, name):
+    """And the kernel that reads weights kept as bytes so: several matrices as one product, each position against
+    its own, the values in runs (rows filled out to whole pieces, the last run not full) and mixed, with and
+    without a limit."""
+    from fjotur.engines.whole import card, card_fused
+
+    own, device = cards_kernels()
+    arrays = exported[name]
+    reference, model = integer_spec.Reference(arrays), card.Card(device, kept=None, weights="bytes", fused=False).open(arrays)
+    names = ("0.gate", "1.gate", "0.up", "1.up")
+    held, t = model._product(names, 14, False), model.card.t
+    runs_, all_rows, wide = held["bytes"].shape
+    assert all_rows == len(names) * held["rows"] and wide % card.PIECE == 0
+    made = np.random.default_rng(71)
+    for positions in (1, 5):
+        x = made.integers(-32767, 32768, (positions, WIDTH))
+        x[0] = 32767 * np.where(np.arange(WIDTH) % 2, -1, 1)
+        which = made.integers(0, len(names), positions)
+        which[0] = len(names) - 1
+        narrow, step = model._narrowed(t.from_numpy(x).to(device))
+        values = t.nn.functional.pad(narrow.to(t.int8), (0, wide - narrow.shape[-1])).contiguous()
+        for limit in (None, integer_spec.TOP):
+            with torch.no_grad():
+                want = np.concatenate([reference.product(torch.from_numpy(x[at:at + 1]), *names[one].split("."), 14, 0, limit).numpy() for at, one in enumerate(which)])
+            got = own.product_of_each(held, values, step.reshape(runs_, positions).contiguous(), t.from_numpy(which).to(device), card_fused.FREE if limit is None else limit)
+            assert np.array_equal(got.cpu().numpy(), want), (name, positions, limit)
+
+
+@pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
+def test_a_cards_kernels_give_the_same_whichever_way_their_threads_take_turns(exported_in_runs):
+    """The card's kernels run on this processor give the same whether a block's threads take turns on one thread
+    of the system or are a thread of the system each: one whose threads hand each other numbers (the sums against
+    runs), and one whose threads wait for each other (a head's matrix, kept by two jobs over two calls)."""
+    import kernels_on_a_processor
+
+    from fjotur.engines.whole import card_fused
+
+    in_one, real = (kernels_on_a_processor.here(torch, turns) for turns in kernels_on_a_processor.TURNS)
+    made = np.random.default_rng(61)
+    arrays, replaced = products_at_their_most(exported_in_runs, runs.KINDS[0], made)
+    model = cards_core("step by step").open(arrays)
+    model.hold(0)
+    for short, (rows, cols, _, _) in replaced.items():
+        held = its_first_rows(model.kept[0][short], 9)
+        given = given_to_the_kernel(model, made.integers(-32767, 32768, (2, cols)), "cpu")
+        one, other = (own.runs_ended(held, *given, card_fused.FREE) for own in (in_one, real))
+        assert torch.equal(one, other) and bool(one.any()), short
+    generator = torch.Generator().manual_seed(8)
+    k, q = (torch.randint(-32767, 32768, (6, 2, 8), generator=generator) for _ in range(2))
+    v = torch.randint(-integer_spec.STREAM, integer_spec.STREAM + 1, (6, 2, 4), generator=generator)
+    written, keeps = torch.randint(0, 2**16 + 1, (6, 2), generator=generator), torch.randint(0, 2**31, (6, 2), generator=generator)
+    one, other = (kernels_matrix(own, "cpu", k, q, v, written, keeps, 5, (2, None), jobs=2) for own in (in_one, real))
+    assert all(torch.equal(mine, theirs) for a_job, another in zip(one, other) for mine, theirs in zip(a_job, another))
+    assert all(torch.equal(mine, theirs) for mine, theirs in zip(one[0], integer_spec.a_position_at_a_time(k, q, v, written, keeps, 5)))
+
+
+def test_a_model_with_a_longer_table_of_turnings_is_the_same_model(tmp_path, lib, pool):
+    """How long a text a model's table of turnings is for changes nothing else of the model: written for more
+    positions, every other array is the same and the shorter table is the start of the longer; a file already
+    written is given the longer table without being made again, and is then the file that would have been
+    written so. A text longer than the shorter table is read by the longer one's model, and refused by the other."""
+    import integer_spec_large
+
+    random_weights(tmp_path)
+    texts = [tokens(40, seed) for seed in range(10, 16)]
+    made = {}
+    for positions in (64, 200):
+        torch.manual_seed(0)
+        made[positions] = integer_spec.whole_numbers(integer_model.Model(tmp_path), texts, run=16, positions=positions)[0]
+    short, long = made[64], made[200]
+    assert short["cos"].shape == (64, 32) and long["cos"].shape == (200, 32) and integer_spec.POSITIONS == 2048
+    assert set(short) == set(long) and all(np.array_equal(short[key], long[key]) for key in short if key not in ("cos", "sin"))
+    assert np.array_equal(long["cos"][:64], short["cos"]) and np.array_equal(long["sin"][:64], short["sin"]) and long["sin"][64:].any()
+    np.savez(tmp_path / "short.npz", **short)
+    integer_spec_large.longer(integer_model.Model(tmp_path), tmp_path / "short.npz", tmp_path / "longer.npz", 200)
+    again = np.load(tmp_path / "longer.npz")
+    assert again.files == list(short) and integer_spec.digest_of(again) == integer_spec.digest_of(long) != integer_spec.digest_of(short)
+    other = dict(short, cos=short["cos"] + 1)
+    np.savez(tmp_path / "other.npz", **other)
+    with pytest.raises(SystemExit, match="is not this model's"):
+        integer_spec_large.longer(integer_model.Model(tmp_path), tmp_path / "other.npz", tmp_path / "refused.npz", 200)
+    text = tokens(150, 7)
+    with torch.no_grad():
+        want = integer_spec.Reference(long).forward(text, at=list(range(150))).numpy()
+    model = core.Whole(again, lib, 1, room=160, pool=pool)
+    assert np.array_equal(model.part(core.Job(model, 160), tokens=text, wanted=150, scores=True)[1], want)
+    assert core.Whole(short, lib, 1, room=160, pool=pool).model.positions == 64
+
+
+def test_several_texts_a_layer_at_a_time_are_each_texts_own_reading(tmp_path):
+    """The reading of the original and the reference can each take several texts through the model once, every
+    text through a layer before any goes on: each text's scores are the ones it gets read by itself, and what
+    the original's reading records at every site is recorded in the same order, so that the whole-number model
+    made from it is the same. A model whose weights are read as they are asked for reads each layer's once."""
+    random_weights(tmp_path)
+    texts = [tokens(length, seed) for seed, length in enumerate((40, 7, 23, 1))]
+    plain = integer_model.How("as the library computes it")
+    with torch.no_grad():
+        model = integer_model.Model(tmp_path)
+        alone = [model.forward(text, plain) for text in texts]
+        together = model.forward_each(texts, plain)
+        assert all(torch.equal(mine, theirs) for mine, theirs in zip(together, alone))
+        at = [0]
+        assert all(torch.equal(mine, model.forward(text, plain, at=at)) for mine, text in zip(model.forward_each(texts, plain, at=at), texts))
+        # what is recorded at a site is drawn by each text's own generator: the same whatever order the texts come in,
+        # and not what reading them one after another draws
+        recorded = {}
+        for way, order in (("each", (0, 1, 2, 3)), ("each, the other way round", (3, 2, 1, 0)), ("one after another", None)):
+            model = integer_model.Model(tmp_path)
+            model.recording = True
+            torch.manual_seed(5)
+            if order is None:
+                [model.forward(text, plain) for text in texts]
+            else:
+                model.forward_each([texts[number] for number in order], plain)
+            recorded[way] = {site: torch.cat(kept) for site, kept in model.samples.items()}
+        first, turned, apart = recorded.values()
+        assert first.keys() == turned.keys() == apart.keys() and all(len(first[site]) == len(apart[site]) for site in first)
+        assert all(torch.equal(first[site].sort().values, first[site].sort().values) for site in first)
+        assert any(not torch.equal(first[site], apart[site]) for site in first)
+        made = []
+        for a_layer_at_a_time in (True, True, False):
+            torch.manual_seed(0)
+            made.append(integer_spec.whole_numbers(integer_model.Model(tmp_path), [tokens(40, seed) for seed in range(10, 16)], run=16, a_layer_at_a_time=a_layer_at_a_time)[0])
+        assert integer_spec.digest_of(made[0]) == integer_spec.digest_of(made[1]), "written again the same way, a model is the same file"
+        assert all(abs(int(made[0][key][n]) - int(made[2][key][n])) <= 1 for key in ("q.f", "gate.f", "down_in.f", "resid.f") for n in range(len(made[2][key]))), "the grids chosen either way are a bit apart at most"
+        torch.manual_seed(0)
+        arrays = integer_spec.whole_numbers(integer_model.Model(tmp_path), [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+        reference = integer_spec.Reference(arrays)
+        assert all(torch.equal(mine, reference.forward(text)) for mine, text in zip(reference.forward_each(texts), texts))
+        # read as they are asked for, with room for one layer's weights and not for the model's: taken a layer at a time
+        # each tensor is read once for all the texts; text after text, once for every text
+        read = []
+        source = integer_model.Files(tmp_path)
+        counted = type("Counted", (), {"said": source.said, "shapes": source.shapes, "heads_out": source.heads_out, "read": lambda self, name: (read.append(name), source.read(name))[1], "blocks": lambda self, name: None})()
+        a_layer = 8 * sum(math.prod(shape) for name, shape in source.shapes.items() if name.startswith("layers.0."))
+        assert a_layer < 1_200_000 < 8 * sum(math.prod(shape) for shape in source.shapes.values())
+        model = integer_model.Model(counted, room=1_200_000)
+        each = model.forward_each(texts, plain)
+        assert all(torch.equal(mine, theirs) for mine, theirs in zip(each, alone))
+        layered = [name for name in read if name.startswith("layers.")]
+        assert len(layered) == len(set(layered)) == 24, "a layer's tensors were read more than once"
+        del read[:]
+        [model.forward(text, plain) for text in texts]
+        assert len([name for name in read if name.startswith("layers.")]) == 24 * len(texts)
+
+
+@pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_layers_of_two_kinds_with_a_mixture_of_experts_are_the_references_on_a_cards_core(exported_two_kinds_mixture, how):
+    """The models with layers of two kinds that are mixtures of experts, on a card's core: layers that keep a
+    matrix and layers of attention with a gate, each with a router, six experts and one every position goes
+    through, its values mixed."""
+    _, arrays = exported_two_kinds_mixture
+    model = cards_core(how).open(arrays)
+    assert (model.experts, model.chosen, model.shared, model.mix, model.kinds) == (6, 2, True, 8, [2, 2, 2, 1] * 2)
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(arrays), how, sizes=(1, 3, 56), split=3)
+
+
+@pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_a_mixture_of_experts_kept_in_runs_is_the_references_on_a_cards_core(tmp_path, how):
+    """A model with layers of two kinds and a mixture of experts made from a GGUF file, on a card's core: every
+    expert's gate, up and down stay packed there as the file has them, all the experts' of a kind as one
+    product, and each position is summed against its own experts' rows of it."""
+    a_model_with_layers_of_two_kinds(tmp_path, experts=6, as_given_out=True, value_heads=4, value_wide=32, inner=(32, 64))
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_two_kinds(tmp_path, tmp_path / "model.gguf")), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+    model = cards_core(how).open(arrays)
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(arrays), how, sizes=(1, 3, 56), split=3)
+    held = model.kept[0]["experts"]
+    for short in ("gate", "up", "down"):
+        packed = sum(arrays[f"0.e{expert}.{short}.small"].nbytes for expert in range(6))
+        assert held[short]["runs"]["small"].numel() == packed and held[short]["rows"] == arrays[f"0.e0.{short}.small"].shape[0], short
+
+
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_a_card_sums_each_position_against_a_matrix_of_its_own_kept_in_runs(exported_in_runs, number):
+    """The same of matrices kept in runs, every kind: several as one product, their rows still packed, rows whose
+    every number is the largest its array can hold among them, against values at their largest."""
+    kind = runs.KINDS[number]
+    names = ("0.gate", "1.gate", "0.up", "1.up")
+    arrays = {key: value for key, value in exported_in_runs.items() if not key.startswith(tuple(name + "." for name in names))}
+    rows, cols = 48, 256
+    made = np.random.default_rng(59)
+    for name in names:
+        arrays.update({f"{name}.{what}": value for what, value in runs_at_their_most(kind, rows, cols, made).items()})
+    reference, model = integer_spec.Reference(arrays), cards_core("step by step").open(arrays)
+    x = made.integers(-32767, 32768, (9, cols))
+    x[0], x[1], x[2] = 32767, -32767, 32767 * np.where(np.arange(cols) % 2, -1, 1)
+    each_against_a_matrix_of_its_own(model, reference, names, 0, x, made.integers(0, len(names), len(x)), None)
+    assert model._product(names, 0, False)["runs"]["small"].numel() == sum(arrays[name + ".small"].nbytes for name in names)
+
+
+def test_a_mixture_of_experts_kept_in_runs_is_the_references(tmp_path, lib, pool):
+    """A model with layers of two kinds and a mixture of experts made from a GGUF file: every expert's gate, up and
+    down, and those of the expert every position goes through, are kept in runs as the file has them (the router
+    and the row that expert is counted by, which the file keeps in floating point, in runs of 32 columns of 8 bits
+    a weight, each with a scale of its own: nearer the file's than 8 bits a row), and every step of every layer
+    on the processor's core is the reference's, with and without its vector instructions."""
+    a_model_with_layers_of_two_kinds(tmp_path, experts=6, as_given_out=True, value_heads=4, value_wide=32, inner=(32, 64))
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_two_kinds(tmp_path, tmp_path / "model.gguf")), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+    assert arrays["moe"].tolist() == [6, 2, 0, 1] and {"0.e0.gate.runs", "3.e5.down.runs", "0.shared.up.runs", "0.q.runs", "3.let.runs"} <= set(arrays)
+    assert "0.route.w" not in arrays and arrays["0.route.runs"].tolist() == [3] and arrays["0.share.runs"].tolist() == [3]
+    # ... and the router as written is within a 254th of each 32 weights' largest of the file's own
+    router, written = source.read("layers.0.mlp.gate.weight" if "layers.0.mlp.gate.weight" in source.shapes else next(name for name in source.shapes if name.startswith("layers.0.") and name.endswith(("router.weight", "gate.weight")) and source.shapes[name][0] == 6)), runs.weights_of(arrays, "0.route")
+    mine = torch.from_numpy(written.astype(np.float64)) / 2.0 ** torch.from_numpy(arrays["0.route.f"].astype(np.float64))[:, None]
+    assert float((mine - router.to(torch.float64)).abs().max()) <= float(router.abs().max()) / 254 * 1.02 and float((mine - router).norm() / router.norm()) < 0.01
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):  # (an expert's products too go the way, with however many positions chose it)
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        in_runs = way.name if way and way.runs else "own"
+        assert model.experts == 6 and model.shared and model.goes["0.e3.gate"] == in_runs and model.goes["0.route"] == in_runs
+        for piece in [*range(model.layers), "table", "scores"]:
+            assert model.held(piece) == model.room_for(piece) > 0, piece
+        model.tally()
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
+        assert {how for how, count in model.tally().items() if count} == set(model.goes.values())
+    plain = loaded(arrays, engine.build(plain=True), None)
+    results = engine.checked(plain, arrays, reference, SHORT, LONG[:120] + LONG[:180], threads=(1, 2))
+    assert not [what for what, same in results if not same]
+
+
+@pytest.fixture(scope="module")
+def exported_from_three_and_four_bits(tmp_path_factory):
+    """A mixture of experts whose file keeps every expert's down 3 bits a weight (16 runs of 16 to a block) and its
+    gate and up 4 bits less 8 (runs of 32, which no core sums as they lie: read into the kind of 8 bits, which
+    holds the same small numbers and scales). As whole numbers."""
+    directory = tmp_path_factory.mktemp("three_and_four_bits")
+    a_model_with_layers_of_two_kinds(directory, experts=6, as_given_out=True, value_heads=4, value_wide=32, inner=(256, 64))
+    said = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+    kinds = {"experts.down_proj.weight": "Q3_K", "experts.gate_proj.weight": "Q4_0", "experts.up_proj.weight": "Q4_0"}
+    file = gguf.File(a_gguf_of_two_kinds(directory, directory / "model.gguf", kinds=kinds))
+    assert [file.tensors[f"blk.0.ffn_{short}_exps.weight"][:2] for short in ("down", "gate", "up")] == [("Q3_K", (6, 64, 256)), ("Q4_0", (6, 256, 64)), ("Q4_0", (6, 256, 64))]
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return integer_spec.whole_numbers(integer_model.Model(gguf.AsItsOriginal(file, said)), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+
+
+def test_experts_a_file_keeps_in_three_bits_and_in_four_are_the_references(exported_from_three_and_four_bits, lib, pool):
+    """... every step of every layer on the processor's core is the reference's, every way of taking the sums, with
+    and without its vector instructions; the small numbers written are the file's (-4..3 and -8..7), the 3-bit
+    ones packed as the file packs them."""
+    arrays = exported_from_three_and_four_bits
+    assert [arrays[f"0.e5.{short}.runs"].tolist() for short in ("down", "gate", "up")] == [[4], [3], [3]] and arrays["0.e5.down.small"].shape == (64, 96)
+    down, gate = runs.KINDS[4].small(arrays["1.e2.down.small"]), runs.KINDS[3].small(arrays["1.e2.gate.small"])
+    assert -4 <= int(down.min()) <= -3 and int(down.max()) == 3 and -8 <= int(gate.min()) <= -7 and int(gate.max()) == 7 and np.abs(arrays["1.e2.down.run.scale"]).max() <= 32
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
+    plain = loaded(arrays, engine.build(plain=True), None)
+    results = engine.checked(plain, arrays, reference, SHORT, LONG[:120] + LONG[:180], threads=(1, 2))
+    assert not [what for what, same in results if not same]
+
+
+@pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_experts_a_file_keeps_in_three_bits_and_in_four_are_the_references_on_a_cards_core(exported_from_three_and_four_bits, how):
+    """... and on a card's core, where they stay packed as the file has them."""
+    arrays = exported_from_three_and_four_bits
+    model = cards_core(how).open(arrays)
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(arrays), how, sizes=(1, 3, 56), split=3)
+    held = model.kept[0]["experts"]
+    assert all(held[short]["runs"]["small"].numel() == sum(arrays[f"0.e{expert}.{short}.small"].nbytes for expert in range(6)) for short in ("gate", "up", "down"))
+
+
+def test_a_processors_core_takes_weights_kept_in_runs_where_they_lie_in_the_file(exported_from_three_and_four_bits, tmp_path):
+    """Opened from a file, a model's matrices kept in runs are not read into memory of the process's own: their
+    arrays of single bytes are the file's pages, in one mapping nothing can write through, and it computes from
+    them what it computes from the same numbers read in. A piece let go keeps nothing of them; one held again
+    has them there again. From a file that cannot be had so (compressed), everything is read as ever."""
+    arrays = exported_from_three_and_four_bits
+    path, pressed = tmp_path / "model.npz", tmp_path / "pressed.npz"
+    np.savez(path, **arrays)
+    np.savez_compressed(pressed, **arrays)
+    processor = core.Processor(THREADS, laid=None)
+
+    def answers(model):
+        job = model.job(len(LONG) + 8, first=0, last=model.layers)
+        for piece in ["table", *range(model.layers), "scores"]:
+            model.hold(piece)
+        return np.asarray(model.part(job, tokens=LONG, wanted=4, scores=True)[1])
+
+    def lying(model, piece):
+        return [value for value in model.kept[piece] if isinstance(value, np.ndarray) and not value.flags.writeable]
+
+    read_in = answers(processor.open(arrays))
+    with np.load(path) as opened:
+        mapped = processor.open(opened, mapped_from=path)
+        assert np.array_equal(answers(mapped), read_in)
+        there = lying(mapped, 0)
+        small = [value for value in there if value.dtype == np.uint8]
+        # every expert's three matrices: their small numbers, and what scales their runs
+        assert len(small) >= 3 * 6 and all(value.base is not None and not value.flags.owndata for value in there)
+        # (and those of whatever else the layer keeps in runs)
+        assert sum(value.nbytes for value in small) >= sum(opened[f"0.e{expert}.{short}.small"].nbytes for expert in range(6) for short in ("gate", "up", "down"))
+        assert any(np.array_equal(value, opened["0.e5.down.small"]) for value in small)
+        assert mapped.held(0) >= sum(value.nbytes for value in there)  # they are counted with what the piece takes, as ever
+        mapped.let_go(0)
+        assert 0 not in mapped.kept
+        mapped.hold(0)
+        assert len(lying(mapped, 0)) == len(there)
+    with np.load(pressed) as opened:
+        read = processor.open(opened, mapped_from=pressed)
+        assert np.array_equal(answers(read), read_in) and not lying(read, 0)
+    assert processor.open(arrays).lies is None  # (no file said: nothing to take from where it lies)
+
+
+def test_a_sites_samples_can_be_kept_to_so_many(tmp_path):
+    """Where a model is told how many of a site's samples to keep, a site drawn many times over keeps no more than
+    twice as many, the largest value ever seen there among them, and what is drawn after a thinning is thinned
+    alike; a grid is still chosen for it. A model told nothing keeps every sample drawn, as before."""
+    random_weights(tmp_path)
+    kept, free = integer_model.Model(tmp_path), integer_model.Model(tmp_path)
+    kept.samples_most = 500
+    generator = torch.Generator().manual_seed(4)
+    drawn = [torch.randn(30, 100, generator=generator, dtype=torch.float64) * (50.0 if call == 3 else 1.0) for call in range(40)]  # (one call reaches far past the others)
+    largest = float(drawn[3].abs().max())
+    for model in (kept, free):
+        model.recording = True
+        for values in drawn:
+            model.site("somewhere", 2, values, None)
+        model.recording = False
+    counts = [sum(len(part) for part in model.samples["somewhere", 2]) for model in (kept, free)]
+    assert counts[1] == 40 * 3001 and 500 <= counts[0] <= 1000 + 3001 and 0 < kept.samples_share["somewhere", 2] < 0.02 and not free.samples_share
+    assert all(float(torch.cat(model.samples["somewhere", 2]).abs().max()) == largest for model in (kept, free))
+    assert abs(kept.grid("somewhere", 2, 16) - free.grid("somewhere", 2, 16)) <= 1
+
+
+@pytest.fixture(scope="module")
+def exported_several_streams_in_runs(tmp_path_factory):
+    """The small model of several streams as its GGUF file gives it: weights kept in runs of small whole numbers
+    where the file keeps them so, the sums against values in runs of 32 columns. What it reads from a table is
+    taken out of the whole numbers written (the same file without those arrays is a model of its own, which every
+    core computes), and its attention always looks at more positions than any text here has."""
+    import shutil
+
+    from gguf_files import a_gguf_of_several_streams
+
+    directory = tmp_path_factory.mktemp("several_streams_in_runs")
+    shutil.copy(SEVERAL_STREAMS / "model.safetensors", directory / "model.safetensors")
+    said = {**json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8")), "indexer_budget": 512}
+    (directory / "config.json").write_text(json.dumps(said), encoding="utf-8")
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_several_streams(directory, directory / "model.gguf")), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [its_tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+    assert "table" in arrays and "1.table.rows" in arrays
+    return {key: value for key, value in arrays.items() if key != "table" and ".table." not in key and not key.startswith("table.")}
+
+
+def test_several_streams_kept_in_runs_are_the_references_by_every_way(exported_several_streams_in_runs, lib, pool):
+    """The form a real file of such a model has, on the processor's core: some of what mixes the streams kept in
+    runs and some as 8-bit rows, as the file keeps them; every step is the reference's, every way of taking the sums."""
+    arrays = exported_several_streams_in_runs
+    kept = {("runs" if f"hc{place}.{short}.runs" in arrays else "rows") for place in range(9) for short in ("down", "up")}
+    assert kept == {"runs", "rows"} and arrays["values.run"].tolist() == [32] and arrays["streams"].tolist() == [4] and "0.e0.gate.runs" in arrays
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        results = engine.checked(loaded(arrays, lib, pool, way, handle, from_=1), arrays, reference, its_tokens(24, 1), its_tokens(300, 2), threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{way.name if way else 'own'}: {different}"
+
+
+@pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_several_streams_kept_in_runs_are_the_references_on_a_cards_core(exported_several_streams_in_runs, how):
+    """... and on a card's core, where such weights stay packed as the file has them."""
+    arrays = exported_several_streams_in_runs
+    model = cards_core(how).open(arrays)
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(arrays), how, sizes=(1, 3, 56), split=3, tokens=its_tokens)
+    packed = [f"{layer} {called}.{short}" for layer in range(4) for called in ("first", "second") for short in ("down", "up") if "runs" in model.kept[layer][f"{called}.{short}"]]
+    assert packed and len(packed) < 16  # some of what mixes the streams is on the card packed, some laid out as rows
+
+
+def test_what_a_pass_reads_from_a_table_is_what_the_reference_reads():
+    """The rows a pass reads from a model's table and their numbers, as every core is given them
+    (``fjotur.engines.whole.table``): the reference's, for a text with ends of text in it; the same read in pieces,
+    each given the tokens just before it, wherever the pieces are cut (on an end of text, just after one, one
+    token in); and the same from a table kept in steps of 4 bits as from that table multiplied out."""
+    from fjotur.engines.whole import table as by_tokens
+
+    generator = np.random.default_rng(3)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(SEVERAL_STREAMS), [[int(token) for token in generator.integers(8, 150, size=19)] for _ in range(6)], run=16)[0]
+    reference, said = integer_spec.Reference(arrays), by_tokens.said(arrays)
+    assert (said.layer, said.size, said.per, said.end, said.heads, said.wide) == (1, 3, 2, 7, 4, 64) and by_tokens.said({key: value for key, value in arrays.items() if key != "table"}) is None
+    text = [int(token) for token in generator.integers(8, 150, size=40)]
+    for at in (0, 5, 6, 17, 30, 39):
+        text[at] = 7  # ends of text: at the start, two in a row, alone, and last
+    rows = integer_spec.TABLE.which(reference, 1, torch.tensor(text))
+    want = integer_spec.TABLE.rows(reference, 1, rows).numpy()
+    assert np.array_equal(by_tokens.which(said, text), rows.numpy()) and len({tuple(row) for row in rows.tolist()}) > 30
+    whole = by_tokens.read(said, text)
+    assert whole.dtype == np.int16 and whole.shape == (40, 64) and np.array_equal(whole, want)
+    for cuts in ([1, 2, 3], [5, 6, 7, 8], [17, 18], [19, 31], [39], list(range(1, 40))):
+        pieces = [by_tokens.read(said, text[first:last], text[max(first - 2, 0):first]) for first, last in zip([0, *cuts], [*cuts, 40])]
+        assert np.array_equal(np.concatenate(pieces), whole), cuts
+    assert np.array_equal(by_tokens.read(said, text[20:], text[:20]), whole[20:])  # (more of what came before than is looked at: the nearest are taken)
+    # the same table kept in steps: every weight one of sixteen steps times its run's whole number over 2^8
+    steps = generator.integers(0, 256, size=(arrays["1.table.rows"].shape[0], 2, 16)).astype(np.uint8)
+    by_run = generator.integers(-3000, 3000, size=steps.shape[:2]).astype(np.int16)
+    out = (by_tokens.SIXTEEN_STEPS[np.concatenate([steps & 15, steps >> 4], -1)] * by_run.astype(np.int64)[:, :, None] + 128) >> 8
+    in_steps = {**{key: value for key, value in arrays.items() if key != "1.table.rows"}, "1.table.steps": steps, "1.table.m": by_run}
+    lying, multiplied = by_tokens.said(in_steps), by_tokens.said({**arrays, "1.table.rows": out.reshape(len(steps), -1).astype(np.int16)})
+    assert lying.rows is None and lying.wide == multiplied.wide == 4 * 64 and np.array_equal(by_tokens.read(lying, text), by_tokens.read(multiplied, text))
+    kept = type("Kept", (), {"of_table": {"1.table.steps": steps, "1.table.m": by_run}})
+    assert np.array_equal(by_tokens.read(lying, text), integer_spec.TABLE.rows(kept, 1, rows).numpy())
+    apart = by_tokens.said({key: value for key, value in in_steps.items() if ".table.steps" not in key and ".table.m" not in key}, {"1.table.steps": steps, "1.table.m": by_run})
+    assert np.array_equal(by_tokens.read(apart, text), by_tokens.read(lying, text))  # (the table's own arrays given apart from the rest, as a mapped file gives them)
+    for wrong, refused in (({"table": np.array([1, 3, 2, 7])}, "5 are known"), ({"1.table.by": arrays["1.table.by"][:2]}, "do not go together")):
+        with pytest.raises(ValueError, match=refused):
+            by_tokens.said({**arrays, **wrong})
+    # ... and kept evenly: every weight its 4 bits less 8, times its run's whole number over 2^4
+    even = ((np.concatenate([steps & 15, steps >> 4], -1).astype(np.int64) - 8) * by_run.astype(np.int64)[:, :, None] + 8) >> 4
+    evenly = {**{key: value for key, value in arrays.items() if key != "1.table.rows"}, "1.table.even": steps, "1.table.m": by_run}
+    lying, multiplied = by_tokens.said(evenly), by_tokens.said({**arrays, "1.table.rows": even.reshape(len(steps), -1).astype(np.int16)})
+    assert lying.way == "even" and np.array_equal(by_tokens.read(lying, text), by_tokens.read(multiplied, text)) and not np.array_equal(even, out)
+    kept = type("Kept", (), {"of_table": {"1.table.even": steps, "1.table.m": by_run}})
+    assert np.array_equal(by_tokens.read(lying, text), integer_spec.TABLE.rows(kept, 1, rows).numpy())
+    with pytest.raises(ValueError, match="neither multiplied out nor 4 bits a weight"):
+        by_tokens.said({key: value for key, value in arrays.items() if key != "1.table.rows"})
+
+
+def its_text(count, seed, ends=()):
+    """A text of the small model's tokens with ends of text at the places given."""
+    text = its_tokens(count, seed)
+    for at in ends:
+        text[at] = 7
+    return text
+
+
+@pytest.fixture(scope="module")
+def exported_with_a_table(tmp_path_factory):
+    """The whole small model of several streams, with what it reads from a table by its tokens, as whole numbers;
+    its attention always looking at more positions than any text here has."""
+    import shutil
+
+    directory = tmp_path_factory.mktemp("with_a_table")
+    shutil.copy(SEVERAL_STREAMS / "model.safetensors", directory / "model.safetensors")
+    said = {**json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8")), "indexer_budget": 512}
+    (directory / "config.json").write_text(json.dumps(said), encoding="utf-8")
+    torch.manual_seed(0)
+    with torch.no_grad():
+        return integer_spec.whole_numbers(integer_model.Model(directory), [its_text(40, seed, ends=(seed, 30)) for seed in range(10, 16)], run=16)[0]
+
+
+def test_what_is_read_from_a_table_is_the_references_by_every_way(exported_with_a_table, lib, pool):
+    """A model that adds to its streams what it reads from a table by its tokens, on the processor's core: every
+    step of every layer is the reference's, every way of taking the sums, a text read one token at a time and in
+    calls of every size (so what the last positions added is remembered between calls as the reference has it
+    across the whole text), with ends of text in it. A part with that layer finds the rows its positions read by
+    their tokens and the last ones its job read, and remembers the last positions' additions; a job handed to
+    another model's memory in the middle of a text goes on exactly; jobs sharing a pass each read their own rows.
+    Such a part starts the model. The layer's piece takes the room worked out for it."""
+    from fjotur.engines.whole import table as by_tokens
+
+    arrays = exported_with_a_table
+    assert arrays["table"].tolist() == [1, 3, 2, 7, 4] and arrays["streams"].tolist() == [4]
+    reference, said = integer_spec.Reference(arrays), by_tokens.said(arrays)
+    short, long = its_text(24, 1, ends=(0, 9, 10, 23)), its_text(300, 2, ends=(50, 51, 120, 200, 299))
+    for way, handle in ways_for(lib, arrays):
+        name = way.name if way else "own"
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        assert (model.table_before, model.table_wide, model.own.table_tail.shape, model.own.table_last.tolist()) == ((1, 9, 2, 7), 64, (9, 256), [7, 7])
+        results = engine.checked(model, arrays, reference, short, long, threads=THREADS)
+        different = [what for what, same in results if not same]
+        assert not different, f"{name}: {different}"
+        text = its_text(33, 93, ends=(4, 20))
+        reference.seen = []
+        with torch.no_grad():
+            want = reference.forward(text, at=list(range(len(text)))).numpy()
+        streams, reference.seen = dict(reference.seen), None
+        # in two parts and three passes: the part with the table's layer remembers between the passes, and what it
+        # remembers of that layer (with the last tokens read) goes to another job after the second pass
+        first, rest, got = model.job(64, 0, 2, gives_scores=False), model.job(64, 2, 4, reads_tokens=False), []
+        assert first.reads_table and not rest.reads_table and first.nbytes - model.job(64, 0, 1, gives_scores=False).nbytes >= 9 * 256 * 2
+        for start, end in ((0, 5), (5, 6), (6, 33)):
+            if start == 6:
+                handed = model.job(64, 0, 2, gives_scores=False)
+                for layer in (0, 1):
+                    handed.put(layer, *[numbers.copy() for numbers in first.layer(layer)], first.read)
+                handed.stands_at(first.read)
+                assert len(first.layer(1)) == len(first.layer(0)) + 2 and first.layer(1)[-1].tolist() == text[4:6] and first.layer(1)[-2].shape == (9, 256)
+                first = handed
+            between = model.part(first, tokens=text[start:end])
+            assert np.array_equal(between, streams["1 stream"].numpy()[start:end]), (name, start)
+            got += list(model.part(rest, hidden=between, wanted=end - start, scores=True)[1])
+        assert np.array_equal(np.stack(got), want), name
+        with pytest.raises(ValueError, match="such a part reads them"):
+            model.job(64, 1, 3, reads_tokens=False)
+        assert model.table_numbers is None and model._by_tokens.rows is not None
+        # jobs sharing passes, each after a text of its own, each reading its own rows
+        texts = [its_text(length, 60 + length, ends=(2,)) for length in (8, 12, 15, 33, 4, 5, 6)]
+        jobs = [model.job(64) for _ in texts]
+        for job, mine in zip(jobs, texts):
+            model.part(job, tokens=mine[:-3])
+        for back in (3, 2, 1):
+            _, scores = model.together(jobs, [mine[-back] for mine in texts], scores=True)
+            with torch.no_grad():
+                for mine, row in zip(texts, scores):
+                    assert np.array_equal(row, reference.forward(mine[:len(mine) - back + 1])[0].numpy()), (name, len(mine), back)
+        with pytest.raises(ValueError, match="cannot take back"):
+            jobs[3].take_back(1)  # (what the last positions added is not kept as it stood at each token)
+        # ... unless the pass was read to be taken back: fewer positions than the table's sums reach and more
+        for before, more in ((4, 5), (3, 12), (0, 3), (9, 20)):
+            gives_back_what_was_read_to_be_taken_back(lambda: model.job(64), lambda job, start, stop, **how: model.part(
+                job, tokens=text[start:stop], wanted=stop - start, scores=True, **how)[1], before, more)
+            gives_back_what_was_read_to_be_taken_back(lambda: model.job(64, 0, 2, gives_scores=False), lambda job, start, stop, **how: model.part(
+                job, tokens=text[start:stop], **how), before, more)
+        gives_back_with_its_layers_let_go(model, text, lambda job, start, stop, **how: model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True, **how)[1])
+        eighty = its_text(80, 94, ends=(4, 20, 50))
+        gives_back_what_was_read_to_be_taken_back(lambda: model.job(128), lambda job, start, stop, **how: model.part(
+            job, tokens=eighty[start:stop], wanted=stop - start, scores=True, **how)[1], 3, core.MOST_TAKEN_BACK)
+        jobs[3].take_back(jobs[3].read)
+        assert jobs[3].table_last.tolist() == [7, 7]
+        assert np.array_equal(model.part(jobs[3], tokens=text, wanted=len(text), scores=True)[1], want), name  # (all taken back: it reads another text as a new job does)
+        apart = core.Whole(arrays, lib, 1, way=way, handle=handle, pool=pool, pieces=[])
+        for piece in (0, 1):
+            apart.hold(piece)
+            assert apart.held(piece) == apart.room_for(piece) > 0, (piece, name)
+        assert apart.model.table and apart.room_for(1) > apart.room_for(0)
+        apart.let_go(1)
+        assert not apart.model.table
+    # grids that happen to be alike in this model, set apart: each is still taken where the reference takes it
+    assert arrays["table.asked_x.f"].tolist() == arrays["table.key_x.f"].tolist() and arrays["table.again.f"].tolist() == arrays["table.summed.f"].tolist()
+    unlike = {**arrays, "table.asked_x.f": arrays["table.asked_x.f"] - 1, "table.summed.f": arrays["table.summed.f"] - 1}
+    with torch.no_grad():
+        other = integer_spec.Reference(unlike).forward(text, at=list(range(len(text)))).numpy()
+    assert np.array_equal(loaded(unlike, lib, pool).read(text, wanted=len(text), scores=True)[1], other) and not np.array_equal(other, want)
+
+
+def test_the_root_with_its_sign_is_the_references_on_the_processor(lib):
+    """The root that keeps the sign, as the processor's core takes it: the reference's for nothing, small numbers,
+    every size where the bits dropped change, and numbers of either sign up to 2^60."""
+    generator = np.random.default_rng(8)
+    edges = [n for pair in range(20) for n in (2 ** (22 + 2 * pair) - 1, 2 ** (22 + 2 * pair), 2 ** (22 + 2 * pair) + 1)]
+    squares = [n * n + more for n in (1, 2, 3, 1000, 2047, 2048, 4095, 1 << 20) for more in (-1, 0, 1)]
+    values = [0, 1, 2, 3, *edges, *squares, *(int(n) for n in generator.integers(1, 2**60, size=500)), *(int(n) for n in generator.integers(1, 2**24, size=500))]
+    values = [n for n in values if n < 2**61]
+    want = integer_spec.signed_root(torch.tensor(values + [-n for n in values])).tolist()
+    assert [lib.signed_root_alone(n) for n in values + [-n for n in values]] == want
+
+
+def test_a_table_is_read_from_the_models_file_where_it_lies(exported_with_a_table, tmp_path, lib, pool):
+    """A table's numbers given apart from the rest of a model's arrays, mapped where they lie in the model's file
+    and not read into memory: what the model reads through them is the reference's. A model opened with its file
+    said has the arrays of a table kept in steps (the kind too large to read whole) mapped so; one whose table is
+    multiplied out, or opened with no file said, has nothing mapped."""
+    from fjotur import npz_map
+    from fjotur.engines.whole import table as by_tokens
+
+    arrays, path = exported_with_a_table, tmp_path / "with_a_table.npz"
+    np.savez(path, **arrays)
+    lying = npz_map.mapped(path, "1.table.rows")
+    assert isinstance(lying, np.memmap) and not lying.flags.writeable and np.array_equal(lying, arrays["1.table.rows"])
+    without = {key: value for key, value in arrays.items() if key != "1.table.rows"}
+    model = core.Whole(without, lib, 1, room=64, pool=pool, table_numbers={"1.table.rows": lying})
+    text = its_text(30, 77, ends=(3, 11))
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(text, at=list(range(len(text)))).numpy()
+    assert np.array_equal(model.read(text, wanted=len(text), scores=True)[1], want) and model._by_tokens.rows is lying
+    with np.load(path) as opened:
+        assert core.table_mapped(opened, path) is None and core.table_mapped(opened, None) is None  # (multiplied out: read with the rest)
+    # a table kept in steps: its two arrays are mapped from the file, and found there by the model's own names
+    generator = np.random.default_rng(12)
+    in_steps = {**without, "1.table.steps": generator.integers(0, 256, size=(40, 2, 16)).astype(np.uint8), "1.table.m": generator.integers(-900, 900, size=(40, 2)).astype(np.int16)}
+    np.savez(tmp_path / "in_steps.npz", **in_steps)
+    with np.load(tmp_path / "in_steps.npz") as opened:
+        given = core.table_mapped(opened, tmp_path / "in_steps.npz")
+        assert sorted(given) == ["1.table.m", "1.table.steps"] and all(isinstance(value, np.memmap) for value in given.values()) and core.table_mapped(opened, None) is None
+        said = by_tokens.said(opened, given)
+    assert said.steps is given["1.table.steps"] and np.array_equal(by_tokens.numbers(said, [[3, 39], [0, 3]]), by_tokens.numbers(by_tokens.said(in_steps), [[3, 39], [0, 3]]))
+    # the pages a pass's rows lie in are asked of the system together before any is read (each would be waited for by itself)
+    import mmap
+
+    assert by_tokens.pages_of(100, 64, [0, 1, 300], 4096) == [(0, 4096), (16384, 4096)]
+    assert by_tokens.pages_of(4000, 200, [0], 4096) == [(0, 4096), (4096, 4096)]  # a row that lies across two pages
+
+    class Asked:
+        def __init__(self):
+            self.of = []
+
+        def madvise(self, option, start, length):
+            self.of.append((start, length))
+
+        def __len__(self):
+            return 10**7
+
+    class Lying:
+        _mmap, offset, shape, dtype = Asked(), mmap.ALLOCATIONGRANULARITY + 100, (500, 4, 16), np.dtype(np.uint8)
+
+    by_tokens.told_ahead(Lying, [0, 300])
+    assert Lying._mmap.of == (by_tokens.pages_of(100, 64, [0, 300], mmap.ALLOCATIONGRANULARITY) if hasattr(mmap, "MADV_WILLNEED") else [])
+    by_tokens.told_ahead(np.zeros((4, 2)), [0])  # a table that is not mapped: nothing to tell
+    # ... or kept evenly (each weight its 4 bits less 8): mapped alike, by that name, and read as that
+    evenly = {("1.table.even" if key == "1.table.steps" else key): value for key, value in in_steps.items()}
+    np.savez(tmp_path / "evenly.npz", **evenly)
+    with np.load(tmp_path / "evenly.npz") as opened:
+        given = core.table_mapped(opened, tmp_path / "evenly.npz")
+        assert sorted(given) == ["1.table.even", "1.table.m"] and all(isinstance(value, np.memmap) for value in given.values())
+        even = by_tokens.said(opened, given)
+    assert even.way == "even" and even.steps is given["1.table.even"] and np.array_equal(by_tokens.numbers(even, [[3, 39], [0, 3]]), by_tokens.numbers(by_tokens.said(evenly), [[3, 39], [0, 3]]))
+    assert not np.array_equal(by_tokens.numbers(even, [[3, 39]]), by_tokens.numbers(said, [[3, 39]]))
+
+
+@pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_a_cards_core_takes_the_layers_after_the_table_and_refuses_that_one(exported_with_a_table, how, lib, pool):
+    """A model that reads a table by its tokens, on a card's core: the model is opened, the layer the table is read
+    before is refused in words where it is to be held (a card's core does not compute that step yet), and the
+    layers after it, given the streams a processor's core leaves, give the reference's scores."""
+    arrays = exported_with_a_table
+    model, before = cards_core(how).open(arrays), loaded(arrays, lib, pool)
+    assert model.table_before == (1,) and not model.card.computes_table and core.Processor.computes_table
+    with pytest.raises(ValueError, match="layer 1 is the one this model reads a table by its tokens before: a card's core does not compute that step yet"):
+        model.hold(1)
+    for piece in (2, 3, "scores"):
+        model.hold(piece)
+    text = its_text(40, 31, ends=(6, 7, 25))
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(text, at=list(range(len(text)))).numpy()
+    first, rest, got = before.job(64, 0, 2, gives_scores=False), model.job(64, 2, 4, reads_tokens=False), []
+    for start, end in ((0, 3), (3, 4), (4, 40)):
+        got += list(model.part(rest, hidden=before.part(first, tokens=text[start:end]), wanted=end - start, scores=True)[1])
+    assert np.array_equal(np.stack(got), want), how
+
+
+def test_a_normalisation_with_a_number_under_its_root_is_the_references(exported_several_streams, lib):
+    """A stream brought to length one with a number standing under the root beside its squares, as the processor's
+    core and a card's take it: the reference's, for rows far larger than the number's root, about as large, far
+    smaller, of nothing, and at the stream's limit; and the number matters where the row is small (the row comes
+    out shorter than without it)."""
+    from fjotur.engines.whole import card
+
+    reference = integer_spec.Reference(exported_several_streams)
+    on_card = cards_core("memory where it lies, step by step").open(exported_several_streams)
+    generator, width = np.random.default_rng(21), 64
+    gain = generator.integers(-2047, 2048, size=width).astype(np.int32)
+    for floor in ([1, 1], [5000, 71], [288230376152, 536871], [2**44, 2**22], [2**45 + 12345, 5931642]):
+        for size in (0, 3, 300, 70000, 2**21, integer_spec.STREAM):
+            for bare, by in ((8, 5), (10, 9), (14, 12)):
+                row = generator.integers(-size, size + 1, size=width).astype(np.int32)
+                row[:2] = size, -size
+                out = np.zeros(width, dtype=np.int16)
+                lib.norm_under_alone(row.ctypes.data, width, gain.ctypes.data, bare, by, out.ctypes.data, (ctypes.c_int64 * 2)(*floor))
+                unit = reference.bare(torch.from_numpy(row.astype(np.int64))[None], bare, floor=floor)
+                want = integer_spec.shift(unit * torch.from_numpy(gain.astype(np.int64)), by).clamp(-integer_spec.TOP, integer_spec.TOP)[0]
+                assert np.array_equal(out, want.numpy()), (floor, size, bare, by)
+                assert torch.equal(card.OnCard._norm(on_card, torch.from_numpy(row.astype(np.int64))[None], torch.from_numpy(gain.astype(np.int64)), bare, by, floor)[0], want), (floor, size)
+    small = np.full(width, 40000, dtype=np.int32)
+    with_it, without = np.zeros(width, dtype=np.int16), np.zeros(width, dtype=np.int16)
+    ones = np.full(width, 1024, dtype=np.int32)
+    lib.norm_under_alone(small.ctypes.data, width, ones.ctypes.data, 12, 10, with_it.ctypes.data, (ctypes.c_int64 * 2)(2**37, 370728))
+    lib.norm_alone(small.ctypes.data, width, ones.ctypes.data, 12, 10, without.ctypes.data)
+    assert 0 < int(with_it[0]) < int(without[0]) and abs(int(without[0]) / int(with_it[0]) - math.sqrt(1 + 2**37 / (width * 40000**2))) < 0.01
+
+
+def test_what_an_expert_makes_may_pass_the_streams_limit_where_streams_are_several(exported_several_streams, lib, pool):
+    """With several streams what an expert makes goes back to a stream by a share of it, so it is cut off some bits
+    past the stream's own limit, not at it. A model whose experts' sums are made large (their last products' rows
+    counted for more): both cores give the reference's scores, and those are not what cutting off at the stream's
+    limit gives."""
+    arrays = dict(exported_several_streams)
+    experts = int(arrays["moe"][0])
+    for layer in range(4):
+        for part in [f"{layer}.e{expert}" for expert in range(experts)] + [f"{layer}.shared"]:
+            arrays[part + ".down.f"] = arrays[part + ".down.f"] - 7
+    text = its_tokens(30, 14)
+    reference = integer_spec.Reference(arrays)
+    reference.cut = {}
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+        assert reference.cut["an expert's sums"][0] == 0 and reference.streams.reach == 8
+        reference.streams.reach = 0
+        try:
+            cut_at_the_limit = integer_spec.Reference(arrays)
+            cut_at_the_limit.streams, cut_at_the_limit.cut = reference.streams, {}
+            short = cut_at_the_limit.forward(text, at=list(range(len(text)))).numpy()
+        finally:
+            reference.streams.reach = integer_spec.REACH
+        assert type(reference.streams).reach == integer_spec.REACH and cut_at_the_limit.cut["an expert's sums"][0] > 100 and not np.array_equal(short, want)
+    assert np.array_equal(loaded(arrays, lib, pool).read(text, wanted=len(text), scores=True)[1], want)
+    on_card = cards_core("memory where it lies").open(arrays)
+    for piece in [*range(4), "table", "scores"]:
+        on_card.hold(piece)
+    assert np.array_equal(on_card.part(on_card.job(64), tokens=text, wanted=len(text), scores=True)[1], want)
+
+
+def test_a_gguf_files_model_is_written_by_the_large_models_program_and_again_from_what_its_reading_left(tmp_path, monkeypatch, capsys):
+    """The program that writes a large model's file takes a GGUF file's weights for the original, the texts read a
+    layer at a time and so many of a site's samples kept: the file it writes is the one made of the same source
+    told the same. What reading the texts left is kept the first time, and a run after it writes the same file from
+    that without reading them; kept apart from a file, it makes the same arrays in a model that never read."""
+    import integer_spec_large
+
+    random_weights(tmp_path, inner=512, heads=4, kv_heads=2, width=256)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    file = a_gguf_of(tmp_path, tmp_path / "model.gguf", {**IN_RUNS, "embed_tokens.weight": "Q4_K"})
+    texts = {"calibration": [tokens(40, seed) for seed in range(10, 14)], "short": tokens(9, 3)}
+    (tmp_path / "texts.json").write_text(json.dumps(texts), encoding="utf-8")
+
+    def source():
+        model = integer_model.Model(gguf.AsItsOriginal(gguf.File(file), said), room=8 << 20)
+        model.samples_most = 300
+        return model
+
+    torch.manual_seed(0)
+    with torch.no_grad():
+        want = integer_spec.whole_numbers(source(), texts["calibration"], run=32, a_layer_at_a_time=True)[0]
+    for run in ("the first", "after it"):
+        argv = ["integer_spec_large.py", "--gguf", str(file), "--config", str(tmp_path / "config.json"), "--texts", str(tmp_path / "texts.json"), "--out", str(tmp_path / f"{run}.npz"),
+                "--run", "32", "--mix", "0", "--a-layer-at-a-time", "--samples-most", "300", "--samples", str(tmp_path / "kept.pt"), "--room-gib", str(1 / 128)]
+        monkeypatch.setattr(sys, "argv", argv)
+        integer_spec_large.main()
+        said_so = capsys.readouterr().out
+        assert ("the samples read from kept.pt" in said_so) == (run == "after it") and "cut off at a limit" in said_so
+        written = np.load(tmp_path / f"{run}.npz")
+        assert set(written.files) == set(want) and all(np.array_equal(written[key], want[key]) for key in want), run
+        with torch.no_grad():
+            assert np.array_equal(np.load(str(tmp_path / f"{run}.npz") + ".short_scores.npy"), integer_spec.Reference(want).forward(texts["short"])[0].numpy())
+    torch.manual_seed(0)
+    with torch.no_grad():
+        first = source()
+        integer_spec.record(first, texts["calibration"], a_layer_at_a_time=True)
+        never_read = source()
+        never_read.take_recorded(first.recorded())
+        again = integer_spec.whole_numbers(never_read, texts["calibration"], run=32, a_layer_at_a_time=True, recorded=True)[0]
+    assert not first.recording and all(np.array_equal(again[key], want[key]) for key in want)
+    with pytest.raises(SystemExit, match="--gguf goes with --config"):
+        monkeypatch.setattr(sys, "argv", [*argv[:3], "--texts", str(tmp_path / "texts.json"), "--out", str(tmp_path / "refused.npz")])
+        integer_spec_large.main()
+
+
+def test_a_long_run_looks_at_the_machines_memory_and_ends_before_it_runs_out(tmp_path, capsys):
+    """How much of the machine's memory is free is asked of the system; a run that watches says it every so often
+    with what it holds, writes where it is working every fourth time, and where less is free than it was to leave,
+    says so and ends (by what it was given to end with), once."""
+    import threading
+    import time
+
+    import memory_watch
+
+    assert 0 < memory_watch.free_gib() < 1 << 20 and 0 < memory_watch.peak_gib() < memory_watch.free_gib() + 1024
+    looked = threading.Semaphore(0)
+    stop = memory_watch.watch(0.0, tmp_path / "trace.log", every=0.01, holds=lambda: (looked.release(), "three matrices held")[1])
+    assert all(looked.acquire(timeout=10) for _ in range(5))
+    stop()
+    time.sleep(0.2)
+    said, where = capsys.readouterr().out, (tmp_path / "trace.log").read_text(encoding="utf-8")
+    assert "GiB free; three matrices held" in said and "ENDED" not in said and where.startswith("--- ") and "File " in where
+    endings, ended = [], threading.Event()
+    memory_watch.watch(float(1 << 30), tmp_path / "ended.log", every=0.01, holds=lambda: 1 // 0, ended=lambda status: (endings.append(status), ended.set()))
+    assert ended.wait(10)
+    time.sleep(0.2)
+    said = capsys.readouterr().out
+    assert endings == [3] and "(ZeroDivisionError)" in said and said.count("ENDED: the machine has") == 1 and "File " in (tmp_path / "ended.log").read_text(encoding="utf-8")
+
+
+def test_texts_are_worded_as_a_chat_format_words_them_and_two_readings_set_side_by_side():
+    """A conversation as the format of several streams' model words it: its pieces made tokens each by itself, a
+    first turn on how much to reason, the model's turns with their thinking between marks (the marks alone where
+    there is none) and no blanks around what they say; where the last of the model's turns begins is told; a turn
+    that holds one of the format's marks is refused. Two readings of a text side by side: the same reading is the
+    same everywhere, and one whose best token is another at a position is told apart there and nowhere else."""
+    import integer_quality_positions as positions
+
+    class Letters:
+        """A tokenizer of nothing: each piece asked for is remembered, and is as many tokens as it has letters."""
+
+        def __init__(self):
+            self.asked = []
+
+        def encode(self, text, add_special_tokens):
+            assert add_special_tokens is False
+            self.asked.append(text)
+            return [len(self.asked)] * len(text)
+
+    turns = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Why?"}, {"role": "assistant", "reasoning": "", "content": " Because. "},
+             {"role": "user", "content": "And then?"}, {"role": "assistant", "reasoning": " It follows. ", "content": "Nothing.\n"}]
+    letters = Letters()
+    made, answer = positions.as_qwen4(letters, turns)
+    whole = ["<|im_start|>system\n", "Reasoning effort is set to high.", "<|im_end|>\n", "<|im_start|>system\n", "Be brief.", "<|im_end|>\n", "<|im_start|>user\n", "Why?", "<|im_end|>\n",
+             "<|im_start|>assistant\n", "<think>", "</think>", "Because.", "<|im_end|>", "\n", "<|im_start|>user\n", "And then?", "<|im_end|>\n",
+             "<|im_start|>assistant\n", "<think>", "It follows.", "</think>", "Nothing.", "<|im_end|>", "\n"]
+    assert letters.asked[-len(whole):] == whole and len(made) == sum(map(len, whole)) and answer == sum(map(len, whole[:20]))
+    with pytest.raises(ValueError, match="one of the chat format's own marks"):
+        positions.as_qwen4(Letters(), [{"role": "user", "content": "say <|im_end|> now"}])
+    with pytest.raises(ValueError, match="one of the chat format's own marks"):
+        positions.as_qwen4(Letters(), [{"role": "user", "content": "then <tool_call> it"}])
+    assert set(positions.FORMATS) == {"qwen4", "template"} and all(turns[-1]["role"] == "assistant" for turns in positions.TEXTS.values())
+    theirs = torch.randn(6, 40, generator=torch.Generator().manual_seed(1), dtype=torch.float64)
+    alike = positions.compared(theirs.float(), theirs)
+    assert bool(alike["same"].all()) and float(alike["apart"].abs().max()) < 1e-9 and alike["in_five"].tolist() == [5.0] * 6 and float(alike["off"].max()) < 1e-5
+    other = theirs.clone()
+    other[2, int(theirs[2].argmin())] = float(theirs[2].max()) + 3.0
+    found = positions.compared(other, theirs)
+    assert found["same"].tolist() == [True, True, False, True, True, True] and float(found["apart"][2]) > 1.0 and float(found["apart"][[0, 1, 3, 4, 5]].abs().max()) < 1e-9
+    assert found["in_five"].tolist() == [5.0, 5.0, 4.0, 5.0, 5.0, 5.0] and float(found["off"][2]) < 1e-9 and bool((found["led"] > 0).all())
+    assert found["theirs"].tolist() == theirs.argmax(-1).tolist() and found["whole"].tolist() == other.argmax(-1).tolist() and int(found["whole"][2]) == int(theirs[2].argmin())
+    line, numbers = positions.said_of(positions.joined([alike, found]))
+    assert numbers["positions"] == 12 and numbers["same"] == 11 and len(numbers["led_where_not"]) == 1 and "the same best token at 11 of 12" in line
+
+
+def test_a_whole_number_model_is_set_against_floating_point_at_every_position_through_the_engine(tmp_path, monkeypatch, capsys):
+    """The check's two runs on a small model of a GGUF file: floating point reads the texts and its scores are kept;
+    the whole-number model reads them through the pool's engine and what is reported, over all positions and over
+    the last answers, is what the reference's scores give set against the same floating-point scores. Other texts
+    than the ones the original read are refused."""
+    import integer_quality_positions as positions
+
+    random_weights(tmp_path, inner=512, heads=4, kv_heads=2, width=256)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    file = a_gguf_of(tmp_path, tmp_path / "model.gguf", {**IN_RUNS, "embed_tokens.weight": "Q4_K"})
+    torch.manual_seed(0)
+    with torch.no_grad():
+        source = integer_model.Model(gguf.AsItsOriginal(gguf.File(file), said))
+        arrays = integer_spec.whole_numbers(source, [tokens(40, seed) for seed in range(10, 16)], run=32)[0]
+    np.savez(tmp_path / "whole.npz", **arrays)
+    texts = {"format": "none", "texts": {"one": {"tokens": tokens(30, 21), "answer": 12}, "another": {"tokens": tokens(17, 22), "answer": 1}}}
+    (tmp_path / "texts.json").write_text(json.dumps(texts), encoding="utf-8")
+    shared = ["integer_quality_positions.py", "--texts", str(tmp_path / "texts.json"), "--original", str(tmp_path / "theirs")]
+    monkeypatch.setattr(sys, "argv", [*shared, "--gguf", str(file), "--config", str(tmp_path / "config.json"), "--room-gib", "1"])
+    positions.main()
+    monkeypatch.setattr(sys, "argv", [*shared, "--model", str(tmp_path / "whole.npz"), "--out", str(tmp_path / "found.json"), "--threads", "1,1"])
+    positions.main()
+    report, said_so = json.loads((tmp_path / "found.json").read_text(encoding="utf-8")), capsys.readouterr().out
+    reference, plain, everywhere, answers = integer_spec.Reference(arrays), integer_model.How("as the library computes it"), [], []
+    with torch.no_grad():
+        for name, text in texts["texts"].items():
+            at = list(range(len(text["tokens"])))
+            theirs = source.forward(text["tokens"], plain, at=at).to(torch.float32)
+            found = positions.compared(reference.forward(text["tokens"], at=at).double() / 2.0**integer_spec.LOGIT, theirs)
+            everywhere.append(found)
+            answers.append({key: value[text["answer"] - 1:] for key, value in found.items()})
+            assert report["texts"][name]["same"] == [int(same) for same in found["same"]] and report["texts"][name]["all"] == positions.said_of(found)[1]
+            assert report["texts"][name]["theirs"] == found["theirs"].tolist() and report["texts"][name]["whole"] == found["whole"].tolist()
+            assert report["texts"][name]["led"] == [round(float(lead), 3) for lead in found["led"]] and len(report["texts"][name]["led"]) == len(text["tokens"])
+    assert report["all positions"] == positions.said_of(positions.joined(everywhere))[1] and report["all positions"]["positions"] == 47
+    assert report["the last answers"] == positions.said_of(positions.joined(answers))[1] and report["the last answers"]["positions"] == 19 + 17
+    assert report["numerics"][0] == "whole numbers" and "floating point read 'one' (30 tokens)" in said_so and "all positions, 2 texts" in said_so
+    (tmp_path / "other.json").write_text(json.dumps({**texts, "format": "another"}), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["integer_quality_positions.py", "--texts", str(tmp_path / "other.json"), "--original", str(tmp_path / "theirs"), "--model", str(tmp_path / "whole.npz")])
+    with pytest.raises(SystemExit, match="other texts than"):
+        positions.main()
+
+
+def test_what_floating_point_would_write_is_found_with_the_whole_numbers_drafts_through_the_engine(tmp_path, monkeypatch, capsys):
+    """The answers check's middle step on a small model of a GGUF file: the whole-number model's answers are what
+    the reference writes a token at a time; what is found for floating point, with the whole numbers' drafts and
+    floating point only ever reading, is what floating point writes a token at a time (to the end token or the
+    most allowed); an answer to a question is written by both, the same way, no further than where its letter can
+    be told. Run again, nothing is read again; other tasks than the ones kept are refused."""
+    import integer_quality_answers as answers
+
+    random_weights(tmp_path, inner=512, heads=4, kv_heads=2, width=256)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    file = a_gguf_of(tmp_path, tmp_path / "model.gguf", {**IN_RUNS, "embed_tokens.weight": "Q4_K"})
+    torch.manual_seed(0)
+    plain, most = integer_model.How("as the library computes it"), 16
+    with torch.no_grad():
+        source = integer_model.Model(gguf.AsItsOriginal(gguf.File(file), said))
+        arrays = integer_spec.whole_numbers(source, [tokens(40, seed) for seed in range(10, 16)], run=32)[0]
+        np.savez(tmp_path / "whole.npz", **arrays)
+        reference = integer_spec.Reference(arrays)
+
+        def alone(best, prompt, ends, most=most, said=None):
+            wrote = []
+            while len(wrote) < most and (not wrote or wrote[-1] not in ends) and not (said is not None and wrote and said(wrote)):
+                wrote.append(best(prompt + wrote))
+            return wrote
+
+        theirs = lambda text: int(source.forward(text, plain)[0].argmax())  # noqa: E731
+        ours = lambda text: int(reference.forward(text, at=[len(text) - 1])[0].argmax())  # noqa: E731
+        prompts, questions = [tokens(9 + seed % 7, seed) for seed in range(31, 39)], [tokens(6 + seed % 5, seed) for seed in range(41, 47)]
+        end = alone(theirs, prompts[0], ())[4]  # (a token floating point does write: an answer of its own ends early)
+        expected = {"float": [alone(theirs, prompt, (end,)) for prompt in prompts], "whole": [alone(ours, prompt, (end,)) for prompt in prompts]}
+        pieces = ["*B\n"[token % 3] for token in range(VOCAB)]  # (what the tokens spell here: marks, a letter and line ends)
+        told = lambda answer: answers.letter_of(answers.text_of(pieces, answer), False) is not None  # noqa: E731
+        chosen = {"float": [alone(theirs, text, (end,), 12, told) for text in questions], "whole": [alone(ours, text, (end,), 12, told) for text in questions]}
+    assert expected["float"] != expected["whole"] and len(expected["float"][0]) <= 5  # (the two write otherwise somewhere: a draft is put right)
+    assert any(told(each) for each in chosen["float"]) and any(len(each) == 12 and not told(each) for each in chosen["float"])  # (a letter is told in some, and never in others)
+    names = [f"task {number}" for number in range(len(prompts))]
+    tasks = {"format": "none", "ends": [end], "tasks": {name: {"tokens": prompt} for name, prompt in zip(names, prompts)},
+             "questions": {"tokens": questions, "answers": ["A", "B"] * 3}, "pieces": pieces}
+    (tmp_path / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+    asked = ["integer_quality_answers.py", "--tasks", str(tmp_path / "tasks.json"), "--state", str(tmp_path / "state"), "--model", str(tmp_path / "whole.npz"), "--gguf", str(file),
+             "--config", str(tmp_path / "config.json"), "--room-gib", "1", "--threads", "1,1", "--most", str(most), "--window", "3", "--questions-most", "12", "--tokens-at-once", "40"]
+    monkeypatch.setattr(sys, "argv", asked)
+    answers.main()
+    kept = {name: json.loads((tmp_path / "state" / f"{name}.json").read_text(encoding="utf-8")) for name in ("whole", "passes", "questions_written", "questions_passes")}
+    assert kept["whole"] == {"names": names, "answers": expected["whole"]}
+    assert kept["passes"]["answers"] == expected["float"] and kept["passes"]["open"] == [] and len(kept["passes"]["passes"]) > 1
+    assert [each["draft"] for each in kept["passes"]["passes"][0].values()] == expected["whole"]  # the first pass reads the whole numbers' own answers whole
+    assert kept["questions_written"] == {"answers": chosen["whole"]}
+    assert kept["questions_passes"]["answers"] == chosen["float"] and kept["questions_passes"]["open"] == []
+    said_so = capsys.readouterr().out
+    read = [int(line.split()[3]) for line in said_so.splitlines() if "floating point read" in line]
+    assert sum(read) == sum(len(each) for name in ("passes", "questions_passes") for each in kept[name]["passes"]) and len(read) > len(kept["passes"]["passes"]) + len(kept["questions_passes"]["passes"])
+    assert "the whole numbers wrote" in said_so
+    answers.main()
+    assert "floating point read" not in capsys.readouterr().out
+    assert {name: json.loads((tmp_path / "state" / f"{name}.json").read_text(encoding="utf-8")) for name in kept} == kept
+    (tmp_path / "tasks.json").write_text(json.dumps({**tasks, "ends": [end + 1]}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="other tasks"):
+        answers.main()
+
+
+def test_a_model_that_chooses_with_its_weights_kept_in_runs_is_the_references_past_what_it_always_looks_at(tmp_path, lib, pool):
+    """The form a real file of such a model has: made of a GGUF file, the matrices its small queries and small
+    key are summed with kept in runs of small whole numbers as the file keeps them (not as 8-bit rows), the table
+    with it. On the processor's core, by every way of taking the sums, a text past what is always looked at gives
+    the reference's scores at every position, read whole and in pieces; a piece takes the room worked out for it."""
+    import shutil
+
+    from gguf_files import a_gguf_of_several_streams
+
+    shutil.copy(SEVERAL_STREAMS / "model.safetensors", tmp_path / "model.safetensors")
+    said = json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8"))
+    (tmp_path / "config.json").write_text(json.dumps(said), encoding="utf-8")
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of_several_streams(tmp_path, tmp_path / "model.gguf")), said)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [its_text(150, seed, ends=(seed,)) for seed in range(10, 16)], run=32)[0]
+    kept = {short: "runs" if f"3.choose.{short}.runs" in arrays else "rows" for short in "qk"}
+    assert "choose.f" in arrays and arrays["chosen"].tolist() == [16, 4, 4, 32] and "table" in arrays and "runs" in kept.values(), kept
+    reference, text = integer_spec.Reference(arrays), its_text(90, 5, ends=(8, 61))
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    for way, handle in ways_for(lib, arrays):
+        name = way.name if way else "own"
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        assert model.chooses == (16, 4, 4, 32) and model.positions == 2048, name
+        assert np.array_equal(model.read(text, wanted=len(text), scores=True)[1], want), name
+        job = core.Job(model, 128)
+        pieces = [model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True)[1] for start, stop in ((0, 5), (5, 6), (6, 30), (30, 67), (67, 90))]
+        assert np.array_equal(np.concatenate(pieces), want), name
+        assert model.held(3) == model.room_for(3), name

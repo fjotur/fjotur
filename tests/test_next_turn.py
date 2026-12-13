@@ -1,0 +1,562 @@
+"""The next turn of a conversation carries on from what the main line still
+remembers of the turn before, and reads only what is new."""
+
+import time
+
+import pytest
+from fake_engine import FakeEngine, Stepped
+
+from fjotur.agent import DeviceAgent
+from fjotur.contract import ChunkRef, Part, Sampling, Slot
+from fjotur.coordinate import generate, helper_job
+from fjotur.dispatch import HelpTheWaiting
+from fjotur.engine import CannotTakeBack, EngineError, NoRoom
+from fjotur.jobs import JobQueue
+
+WHOLE = ChunkRef("m")
+FRONT, BACK = ChunkRef("m", Part(0, 2, True, False)), ChunkRef("m", Part(2, None, False, True))
+FIRST = [5, 6, 7, 8, 9, 10]
+
+
+def device(name="m", refs=(WHOLE,), engine=None):
+    agent = DeviceAgent(name, engine or FakeEngine(), 1000)
+    agent.assign([Slot("0", 1, None, frozenset(refs))])
+    return agent
+
+
+def fresh(tokens, n):
+    """What a device that remembers nothing writes for these tokens."""
+    return list(generate([(device("ref"), WHOLE)], "ref", tokens, n))
+
+
+def answer(queue, name, tokens, n=5):
+    return [token for token, _ in queue.submit(name, tokens, n)]
+
+
+def reads(agent):
+    """Tokens read by each writing job on a device, by job."""
+    return {record.job: record.read for record in agent.settled if record.kind == "generate"}
+
+
+def second_turn(first_answer, more=(40, 41, 42)):
+    return FIRST + first_answer + list(more)
+
+
+def test_the_next_turn_writes_what_a_fresh_read_writes_and_reads_only_what_is_new():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=2, keep_least=1)
+    one = answer(queue, "one", FIRST)
+    assert one == fresh(FIRST, 5)
+    turn = second_turn(one)
+    assert answer(queue, "two", turn) == fresh(turn, 5)
+    # The first turn left its prompt and four of its five tokens read; the fifth and the new part are read now.
+    assert reads(main) == {"one": len(FIRST), "two": 1 + 3}
+    assert queue.began == {"carried on": 1, "read whole": 1, "lost": 0}
+    assert set(main.live()["job_memory_bytes"][WHOLE]) == {"two"}  # the first turn's job is gone, the second is kept
+
+
+def test_without_keeping_every_turn_reads_everything_and_nothing_is_remembered():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1)
+    one = answer(queue, "one", FIRST)
+    turn = second_turn(one)
+    assert answer(queue, "two", turn) == fresh(turn, 5)
+    assert reads(main) == {"one": len(FIRST), "two": len(turn)}
+    assert not main.live()["job_memory_bytes"].get(WHOLE)
+
+
+def test_a_conversation_whose_history_was_changed_still_gets_the_answer_of_a_fresh_read():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=2, keep_least=3)
+    one = answer(queue, "one", FIRST)
+    # The answer was edited after its second token: what was read beyond that is taken back.
+    edited = FIRST + one[:2] + [77, 78, 79, 80]
+    assert answer(queue, "two", edited) == fresh(edited, 5)
+    assert reads(main)["two"] == 4 and queue.began["carried on"] == 1
+    # Fewer tokens in common than are worth forking (``keep_least``): everything is read.
+    other = FIRST[:2] + list(range(100, 112))
+    assert answer(queue, "three", other) == fresh(other, 5)
+    assert reads(main)["three"] == len(other) and queue.began["read whole"] == 2
+
+
+def test_only_so_many_jobs_stay_remembered_and_their_names_come_free_again():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=2, keep_least=1)
+    for n in range(4):
+        answer(queue, f"job-{n}", [n * 20 + i for i in range(6)])
+    assert set(main.live()["job_memory_bytes"][WHOLE]) == {"job-2", "job-3"}
+    with pytest.raises(ValueError, match="already in the line"):
+        queue.submit("job-3", FIRST, 5)  # still remembered under that name
+    assert answer(queue, "job-0", FIRST) == fresh(FIRST, 5)  # forgotten, so the name is free
+
+
+def test_a_short_side_request_is_not_kept_and_does_not_push_out_a_conversation():
+    """A title or a summary asked beside a conversation: shorter than is worth starting from, so never taken up,
+    and kept it would let go of the conversation's beginning where the line keeps only so many."""
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=1, keep_least=8)
+    one = answer(queue, "one", FIRST)  # 6 read and 4 written back: 10, kept
+    answer(queue, "title", [90, 91], n=3)  # 2 and 2: not kept
+    assert set(main.live()["job_memory_bytes"][WHOLE]) == {"one"}
+    turn = second_turn(one)
+    assert answer(queue, "two", turn) == fresh(turn, 5) and reads(main)["two"] == 1 + 3
+
+
+def test_the_same_request_again_carries_on_and_gives_the_same_answer():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=1, keep_least=1)
+    assert answer(queue, "one", FIRST) == answer(queue, "again", FIRST) == fresh(FIRST, 5)
+    assert reads(main)["again"] == 1  # all but the last token of the prompt was still there
+
+
+def test_a_line_cut_over_two_devices_carries_on_too():
+    front, back = device("a", [FRONT]), device("b", [BACK])
+    queue = JobQueue(HelpTheWaiting(), [(front, FRONT), (back, BACK)], 1, keep=1, keep_least=1)
+    one = answer(queue, "one", FIRST)
+    turn = second_turn(one)
+    assert answer(queue, "two", turn) == fresh(turn, 5)
+    assert queue.began["carried on"] == 1
+    assert set(front.live()["job_memory_bytes"][FRONT]) == {"two"} == set(back.live()["job_memory_bytes"][BACK])
+
+
+def test_kept_state_that_a_device_no_longer_has_costs_a_whole_read_and_is_counted():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=1, keep_least=1)
+    one = answer(queue, "one", FIRST)
+    main.drop("one")  # behind the queue's back, as a reassigned table would
+    turn = second_turn(one)
+    assert answer(queue, "two", turn) == fresh(turn, 5)
+    assert queue.began == {"carried on": 0, "read whole": 2, "lost": 1}
+    assert reads(main)["two"] == len(turn)
+
+
+def test_an_answer_that_was_walked_away_from_is_not_kept():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=1, keep_least=1)
+    reply = queue.submit("one", FIRST, 50)
+    next(reply)
+    reply.close()
+    turn = FIRST + [1, 2, 3]
+    assert answer(queue, "two", turn) == fresh(turn, 5)
+    assert queue.began["carried on"] == 0
+
+
+def test_a_turn_much_longer_than_what_was_kept_still_carries_on():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=2, keep_least=1)
+    one = answer(queue, "one", FIRST)
+    # Far more is new than was kept (a long answer written elsewhere, a long new message):
+    # all of what was kept is used, so taking it over still saves reading it again.
+    turn = FIRST + one + list(range(400, 440))
+    assert answer(queue, "two", turn) == fresh(turn, 5)
+    assert reads(main)["two"] == 1 + 40 and queue.began["carried on"] == 1
+
+
+def test_a_short_request_that_only_opens_the_same_way_leaves_a_long_conversation_alone():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=2, keep_least=5)
+    opening = [1, 2, 3, 4]  # what every request starts with
+    long = opening + list(range(200, 230))
+    one = answer(queue, "long", long)
+    short = opening + [9, 9]  # shares fewer tokens with the long one than are worth forking
+    assert answer(queue, "short", short) == fresh(short, 5)
+    assert reads(main)["short"] == len(short)
+    turn = long + one + [50, 51]
+    assert answer(queue, "long again", turn) == fresh(turn, 5)
+    assert reads(main)["long again"] == 1 + 2  # the long conversation's state was still there
+
+
+def helped(keep=2):
+    """A main line and a helper, each computing only when let, with one job
+    answered and kept and the main line then held by another job. Whatever
+    is submitted next waits, so the helper is given a copy of it."""
+    main_engine, helper_engine = Stepped(), Stepped()
+    main, helper = device("m", engine=main_engine), device("h", engine=helper_engine)
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, {"h": ([(helper, WHOLE)], 1)}, ask_every=0.05, keep=keep, keep_least=1)
+    main_engine.let(5)
+    one = answer(queue, "one", FIRST)
+    busy = queue.submit("busy", list(range(300, 306)), 5)
+    return queue, main, main_engine, helper, helper_engine, one, busy
+
+
+def until(condition):
+    deadline = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+
+
+def test_with_a_helper_the_main_lines_copy_carries_on_and_the_helper_reads_everything():
+    queue, main, main_engine, helper, helper_engine, one, busy = helped()
+    turn = second_turn(one)
+    two = queue.submit("two", turn, 5)
+    until(lambda: helper_engine.waiting.is_set())  # the helper has its copy, and is not let
+    main_engine.let(10)
+    assert [token for token, _ in busy] and list(two) == [(token, False) for token in fresh(turn, 5)]
+    assert reads(main)["two"] == 1 + 3
+    assert queue.began == {"carried on": 1, "read whole": 2, "lost": 0}
+    # What the main line wrote is kept as after a job it answered alone: the turn after carries on.
+    after = turn + fresh(turn, 5) + [50]
+    main_engine.let(5)
+    assert answer(queue, "three", after) == fresh(after, 5)
+    assert reads(main)["three"] == 1 + 1
+    helper_engine.let(50)
+    until(lambda: not helper.live()["job_memory_bytes"].get(WHOLE))  # the copy that lost is forgotten
+
+
+def test_the_job_right_behind_one_answered_with_a_copy_finds_what_it_left():
+    queue, main, main_engine, helper, helper_engine, one, busy = helped()
+    turn = second_turn(one)
+    after = turn + fresh(turn, 5) + [50]
+    two = queue.submit("two", turn, 5)
+    three = queue.submit("three", after, 5)  # starts the moment the seat is passed on
+    main_engine.let(15)
+    assert [token for token, _ in three] == fresh(after, 5) and [token for token, _ in two] == fresh(turn, 5)
+    assert reads(main)["three"] == 1 + 1
+    helper_engine.let(50)
+
+
+def test_after_a_helpers_answer_the_next_turn_reads_that_turn_too():
+    queue, main, main_engine, helper, helper_engine, one, busy = helped()
+    turn = second_turn(one, more=(40, 41))
+    two = queue.submit("two", turn, 5)
+    helper_engine.let(5)
+    assert list(two) == [(token, True) for token in fresh(turn, 5)]
+    assert reads(helper)[helper_job("two")] == len(turn)
+    main_engine.let(5)
+    assert len(list(busy)) == 5
+    # The main line never began the second turn, so what it kept of the first is untouched:
+    # the third turn carries on from there, and reads the second turn and its answer as well.
+    after = turn + fresh(turn, 5) + [50, 51]
+    main_engine.let(5)
+    assert answer(queue, "three", after) == fresh(after, 5)
+    assert reads(main)["three"] == len(after) - (len(FIRST) + 4)
+    assert "two" not in reads(main) and queue.kept_lost_to_helpers == 0
+
+
+def test_a_copy_overtaken_by_a_helpers_answer_keeps_what_it_had_read():
+    queue, main, main_engine, helper, helper_engine, one, busy = helped()
+    turn = second_turn(one)
+    two = queue.submit("two", turn, 5)
+    main_engine.let(5)
+    assert len(list(busy)) == 5
+    until(lambda: queue.began["carried on"] == 1)  # the main line's copy took the kept state, and is not let
+    helper_engine.let(5)
+    assert list(two) == [(token, True) for token in fresh(turn, 5)]
+    main_engine.let(1)  # the pass the copy was in: it is stopped after it, having read the whole second turn
+    until(lambda: not queue.waiting() and "two" not in queue._on_main)
+    assert set(main.live()["job_memory_bytes"][WHOLE]) >= {"two"}
+    after = turn + fresh(turn, 5) + [50]
+    main_engine.let(5)
+    assert answer(queue, "three", after) == fresh(after, 5)
+    assert reads(main)["three"] == 5 + 1  # the helper's answer and what is new
+    assert queue.kept_lost_to_helpers == 0 and queue.cleanup_errors == []
+
+
+def test_a_cut_line_stopped_halfway_through_a_pass_is_brought_back_to_where_all_of_it_stands():
+    front_engine, helper_engine = Stepped(), Stepped()
+    front, back = device("a", [FRONT], engine=front_engine), device("b", [BACK])
+    helper = device("h", engine=helper_engine)
+    queue = JobQueue(
+        HelpTheWaiting(), [(front, FRONT), (back, BACK)], 1, {"h": ([(helper, WHOLE)], 1)}, ask_every=0.05, keep=2, keep_least=1
+    )
+    front_engine.let(5)
+    one = answer(queue, "one", FIRST)
+    busy = queue.submit("busy", list(range(300, 306)), 5)
+    turn = second_turn(one)
+    two = queue.submit("two", turn, 5)
+    front_engine.let(5)
+    assert len(list(busy)) == 5
+    until(lambda: queue.began["carried on"] == 1)
+    helper_engine.let(5)
+    assert list(two) == [(token, True) for token in fresh(turn, 5)]
+    front_engine.let(1)  # the front reads the new part; the pass is stopped there and never reaches the back
+    until(lambda: "two" not in queue._on_main)
+    assert front.tokens_read(FRONT, "two") == back.tokens_read(BACK, "two") == len(FIRST) + 4
+    after = turn + fresh(turn, 5) + [50]
+    front_engine.let(5)
+    assert answer(queue, "three", after) == fresh(after, 5)
+    assert queue.kept_lost_to_helpers == 0 and queue.cleanup_errors == []
+
+
+def test_a_stopped_copy_whose_device_cannot_say_where_it_stands_is_forgotten_and_counted():
+    class Mute(Stepped):
+        mute = False
+
+        def tokens_read(self, ref, job):
+            if self.mute:
+                raise EngineError("cannot say")
+            return super().tokens_read(ref, job)
+
+    main_engine, helper_engine = Mute(), Stepped()
+    main, helper = device("m", engine=main_engine), device("h", engine=helper_engine)
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, {"h": ([(helper, WHOLE)], 1)}, ask_every=0.05, keep=2, keep_least=1)
+    main_engine.let(5)
+    one = answer(queue, "one", FIRST)
+    busy = queue.submit("busy", list(range(300, 306)), 5)
+    turn = second_turn(one)
+    two = queue.submit("two", turn, 5)
+    main_engine.let(5)
+    assert len(list(busy)) == 5
+    until(lambda: queue.began["carried on"] == 1 and main_engine.waiting.is_set())
+    main_engine.mute = True
+    helper_engine.let(5)
+    assert list(two) == [(token, True) for token in fresh(turn, 5)]
+    main_engine.let(1)
+    until(lambda: queue.kept_lost_to_helpers == 1)
+    main_engine.mute = False
+    until(lambda: "two" not in main.live()["job_memory_bytes"].get(WHOLE, {}))
+    after = turn + fresh(turn, 5) + [50]
+    main_engine.let(5)
+    assert answer(queue, "three", after) == fresh(after, 5)
+    # What "two" had read is gone, but the first turn is still kept (forking from it left it): only the rest is read.
+    assert reads(main)["three"] == len(after) - len(FIRST + one[:-1])
+
+
+def test_an_answer_with_a_copy_that_was_walked_away_from_is_not_kept():
+    queue, main, main_engine, helper, helper_engine, one, busy = helped()
+    turn = second_turn(one)
+    two = queue.submit("two", turn, 50)
+    main_engine.let(7)
+    assert len(list(busy)) == 5 and next(two)[1] is False
+    two.close()
+    main_engine.let(50)
+    helper_engine.let(50)
+    # The main line's seat comes free only when its device has confirmed that the copy stopped. A job submitted
+    # before that would wait, the helper (which may compute now) would be given a copy and could answer it first,
+    # and the main line would never have read it.
+    until(lambda: queue.free_seats() == 1)
+    assert answer(queue, "again", turn) == fresh(turn, 5)
+    # The walked-away answer is not kept; the first turn still is, and "again" forks from it.
+    assert reads(main)["again"] == len(turn) - len(FIRST + one[:-1]) and queue.began["carried on"] == 2
+
+
+def test_two_seats_carry_on_two_conversations_at_once():
+    import threading
+
+    main = DeviceAgent("m", FakeEngine(), 1000)
+    main.assign([Slot("0", 2, None, frozenset({WHOLE}))])
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 2, keep=4, keep_least=1)
+    starts = {name: [n * 30 + i for i in range(6)] for n, name in enumerate("abcd")}
+    firsts = {name: answer(queue, name, tokens) for name, tokens in starts.items()}
+    turns = {name + "2": starts[name] + firsts[name] + [90, 91] for name in starts}
+    got = {}
+
+    def ask(name):
+        got[name] = answer(queue, name, turns[name])
+
+    threads = [threading.Thread(target=ask, args=(name,)) for name in turns]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert got == {name: fresh(tokens, 5) for name, tokens in turns.items()}
+    assert queue.began == {"carried on": 4, "read whole": 4, "lost": 0}
+    assert all(reads(main)[name] == 1 + 2 for name in turns)
+
+
+class Roomy(FakeEngine):
+    """Has room to remember ``jobs`` jobs at a time: a pass for one more is refused (``NoRoom``)."""
+
+    def __init__(self, jobs):
+        super().__init__()
+        self.jobs = jobs
+
+    def run(self, ref, job, **kwargs):
+        from fjotur.engine import NoRoom
+
+        held = {j for (r, j), h in self.history.items() if r == ref and h}
+        if job not in held and len(held) >= self.jobs:
+            raise NoRoom(f"{job}: no room beside {sorted(held)}")
+        return super().run(ref, job, **kwargs)
+
+
+def test_a_job_with_no_room_lets_kept_beginnings_go_the_least_lately_used_first_and_starts_again():
+    main = device(engine=Roomy(2))
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=4, keep_least=1)
+    answer(queue, "one", FIRST)
+    answer(queue, "two", [50, 51, 52, 53])
+    assert queue.let_go_for_room == 0
+    other = [60, 61, 62, 63, 64]
+    assert answer(queue, "three", other) == fresh(other, 5)  # no room beside two kept: "one" goes, the least lately used
+    assert queue.let_go_for_room == 1
+    assert set(main.live()["job_memory_bytes"][WHOLE]) == {"two", "three"}
+
+
+def test_with_nothing_kept_to_let_go_a_job_with_no_room_fails_as_before():
+    from fjotur.engine import NoRoom
+
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=Roomy(0)), WHOLE)], 1, keep=2, keep_least=1)
+    with pytest.raises(NoRoom):
+        answer(queue, "one", FIRST)
+
+
+def test_an_answer_says_how_much_of_its_prompt_was_not_read_again():
+    main = device()
+    queue = JobQueue(HelpTheWaiting(), [(main, WHOLE)], 1, keep=2, keep_least=1)
+    first = queue.submit("one", FIRST, 5)
+    one = [token for token, _ in first]
+    assert first.reused == 0
+    second = queue.submit("two", second_turn(one), 5)
+    list(second)
+    assert second.reused == len(FIRST) + len(one) - 1  # all but the last token written, which was never read
+
+
+class KeepsAMatrix(FakeEngine):
+    """Takes a job back whole or not at all, as an engine does where a layer keeps a matrix."""
+
+    def rewind(self, ref, job, tokens):
+        if 0 < tokens < len(self.history.get((ref, job), ())):
+            raise CannotTakeBack(f"cannot take back {tokens} of what {job} read")
+        super().rewind(ref, job, tokens)
+
+    def fork(self, ref, job, as_job, upto=None):
+        if upto is not None and upto != len(self.history.get((ref, job), ())):
+            raise CannotTakeBack(f"cannot fork {job} at {upto}: all of it or none")
+        super().fork(ref, job, as_job, upto)
+
+
+def matrix_queue(keeps_read):
+    engine = KeepsAMatrix()
+    return engine, JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=keeps_read)
+
+
+def turn(queue, name, tokens, n=5):
+    answer = queue.submit(name, tokens, n)
+    return [item[0] for item in answer if isinstance(item, tuple)], answer.reused  # not how far the prompt was read
+
+
+def kept_on(engine):
+    return sorted(job for (_, job) in engine.history)
+
+
+def test_where_jobs_cannot_be_taken_back_a_next_turn_that_writes_the_answer_otherwise_carries_on_from_the_prompt():
+    engine, queue = matrix_queue(keeps_read=True)
+    one, _ = turn(queue, "one", FIRST)
+    assert one == fresh(FIRST, 5) and kept_on(engine) == ["one", "one@read"]
+    trimmed = FIRST + one[1:] + [40, 41]  # the last answer written back otherwise than it was written
+    two, reused = turn(queue, "two", trimmed)
+    assert two == fresh(trimmed, 5)
+    assert reused == len(FIRST) - 1  # from where its prompt had been read, but for its last token
+    assert kept_on(engine) == ["two", "two@read"]  # the conversation has moved on: the first turn's are let go
+
+
+def test_where_the_answer_is_written_back_as_it_was_written_the_next_turn_carries_on_from_all_of_it():
+    engine, queue = matrix_queue(keeps_read=True)
+    one, _ = turn(queue, "one", FIRST)
+    whole = FIRST + one + [40, 41]
+    two, reused = turn(queue, "two", whole)
+    assert two == fresh(whole, 5) and reused == len(FIRST) + len(one) - 1
+
+
+def test_without_keeping_what_was_read_a_next_turn_that_differs_reads_everything_again():
+    engine, queue = matrix_queue(keeps_read=False)
+    one, _ = turn(queue, "one", FIRST)
+    assert kept_on(engine) == ["one"]
+    trimmed = FIRST + one[1:] + [40, 41]
+    two, reused = turn(queue, "two", trimmed)
+    assert two == fresh(trimmed, 5) and reused == 0
+
+
+def test_over_several_devices_reading_in_pieces_the_prompt_is_kept_as_read_and_the_answer_is_the_same():
+    engines = KeepsAMatrix(), KeepsAMatrix()
+    line = [(device("a", (FRONT,), engines[0]), FRONT), (device("b", (BACK,), engines[1]), BACK)]
+    queue = JobQueue(HelpTheWaiting(), line, 1, keep=4, keep_least=1, keeps_read=True, read_in=2)
+    prompt = FIRST + [11, 12, 13]
+    one, _ = turn(queue, "one", prompt)
+    assert one == fresh(prompt, 5)
+    assert all(kept_on(engine) == ["one", "one@read"] for engine in engines)
+    trimmed = prompt + one[2:] + [40]
+    two, reused = turn(queue, "two", trimmed)
+    assert two == fresh(trimmed, 5) and reused == len(prompt) - 1
+
+
+@pytest.mark.parametrize("keeps_read", [False, True])
+def test_two_conversations_that_begin_alike_each_carry_on_from_their_own_last_turn(keeps_read):
+    engine = KeepsAMatrix() if keeps_read else FakeEngine()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=keeps_read)
+    shared_start = list(range(100, 140))  # the same long beginning: a system text, the tools
+    a1, b1 = shared_start + [1, 2, 3], shared_start + [7, 8, 9]
+    a_one, _ = turn(queue, "a1", a1)
+    b_one, _ = turn(queue, "b1", b1)
+    a2, b2 = a1 + a_one + [4], b1 + b_one + [10]
+    assert turn(queue, "a2", a2)[1] == len(a1) + len(a_one) - 1
+    assert turn(queue, "b2", b2)[1] == len(b1) + len(b_one) - 1  # the other conversation's turn let none of it go
+
+
+def test_a_job_carried_on_with_what_it_wrote_keeps_its_prompt_as_read_and_counts_what_it_wrote():
+    class Seen(KeepsAMatrix):
+        draws_narrowed = True
+
+        def __init__(self):
+            super().__init__()
+            self.asked = []  # what the line asked of the device: (how, where the job stood, the tokens, the sampling)
+
+        def run(self, ref, job, *, tokens=None, sampling=Sampling(), **kwargs):
+            if job == "j+1" and not self.writing:
+                self.asked.append(("run", len(self.history.get((ref, job), ())), list(tokens or ()), sampling))
+            return super().run(ref, job, tokens=tokens, sampling=sampling, **kwargs)
+
+        def generate(self, ref, job, tokens, max_tokens, sampling=Sampling(), *args, **kwargs):
+            self.asked.append(("generate", len(self.history.get((ref, job), ())), list(tokens), sampling))
+            self.writing = True
+            try:
+                yield from super().generate(ref, job, tokens, max_tokens, sampling, *args, **kwargs)
+            finally:
+                self.writing = False
+
+        writing = False
+
+    engine = Seen()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=True)
+    prompt, written = FIRST, [20, 21, 22]
+    counting = Sampling(presence=4096, counted_from=len(prompt))
+    list(queue.submit("j+1", prompt + written, 3, counting, prompt_ends=len(prompt)))
+    assert engine.history[(WHOLE, "j+1@read")] == prompt[:-1]  # kept where the prompt ends, not after what was written
+    read, write = engine.asked
+    assert read[0] == "run" and read[2] == prompt[:-1] and read[3].counted_from == len(prompt)
+    assert write[0] == "generate" and write[1] == len(prompt) - 1 and write[2] == prompt[-1:] + written
+    assert write[3] == counting  # what was written is read on with what the penalty counts
+
+
+def test_a_job_with_no_room_is_not_started_again_and_again_to_keep_its_read_prompt():
+    class NoRoomToWrite(KeepsAMatrix):
+        def generate(self, *args, **kwargs):
+            raise NoRoom("no room to write")
+
+    engine = NoRoomToWrite()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=True)
+    with pytest.raises(Exception, match="no room"):
+        list(queue.submit("j", FIRST + [11, 12], 3))
+    assert queue.let_go_for_room == 1  # its own read prompt, once, and then it said there was no room
+
+
+def test_the_same_prompt_again_lets_none_of_the_read_prompt_go_and_a_trimmed_next_turn_still_carries_on():
+    engine, queue = matrix_queue(keeps_read=True)
+    one, _ = turn(queue, "one", FIRST)
+    again, reused = turn(queue, "again", FIRST)  # asked again: begun from where the prompt was read, no new one kept
+    assert again == one and reused == len(FIRST) - 1
+    assert "one@read" in kept_on(engine)
+    trimmed = FIRST + again[1:] + [40]
+    assert turn(queue, "two", trimmed)[1] == len(FIRST) - 1
+
+
+def test_a_job_started_again_for_room_keeps_its_read_prompt_for_the_next_turn():
+    class RoomAtSecondTry(KeepsAMatrix):
+        refuse = False
+
+        def generate(self, *args, **kwargs):
+            if self.refuse:
+                self.refuse = False
+                raise NoRoom("no room to write yet")
+            yield from super().generate(*args, **kwargs)
+
+    engine = RoomAtSecondTry()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=True)
+    turn(queue, "zero", [30, 31, 32, 33, 34])  # another conversation's, kept before: let go first for room
+    engine.refuse = True
+    one, _ = turn(queue, "one", FIRST)
+    assert one == fresh(FIRST, 5) and queue.let_go_for_room == 1
+    assert "one@read" in kept_on(engine)  # started again from it, and kept after its answer was
+    trimmed = FIRST + one[1:] + [40]
+    assert turn(queue, "two", trimmed)[1] == len(FIRST) - 1

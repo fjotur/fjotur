@@ -1,0 +1,69 @@
+[project]
+name = "fjotur"
+version = "1.5.0"  # vMAJOR.MINOR.PATCH, MAJOR = the brunna service interface (docs/releases.md); tagged as such
+description = "Your own computers, pooled: one model too large for any of them, run across all of them, the same answer on each"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = []
+
+[project.optional-dependencies]
+# What a machine needs, by what it does; the installer picks them for the machine it is on.
+whole = ["numpy>=2", "ziglang>=0.13"]  # the whole-number engine (C, compiled on the machine)
+front = ["transformers>=4.46", "jinja2>=3", "pypdfium2>=4"]  # the driver's front: a model's text in and out; PDFs read for batches
+card = ["torch>=2.6", "numpy>=2"]  # the whole-number engine on an NVIDIA card
+# The same, with PyTorch built for the CUDA a card's driver runs: what an installer puts on a machine, the one its driver
+# takes (install_release.py). PyPI's torch is built for one CUDA only, and on Windows for none.
+cu126 = ["torch>=2.6", "numpy>=2"]
+cu132 = ["torch>=2.6", "numpy>=2"]
+tray = ["pyobjc-framework-Cocoa>=11; sys_platform == 'darwin'"]  # the menu bar icon on macOS (Windows' needs nothing)
+
+[project.scripts]
+fjotur = "fjotur.app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-xdist>=3",
+]
+mlx = [
+    "mlx-lm>=0.32.2",
+]
+torch = [
+    "torch>=2.6",
+    "safetensors>=0.4",
+    "numpy>=2",
+    "huggingface-hub>=0.30",
+]
+
+[build-system]
+requires = ["hatchling==1.33.0"]  # one version wherever a release is built: the owner rebuilds it to the byte
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fjotur"]  # the simulator (src/fjotur_sim) is research, not shipped
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.uv]
+# torch comes from a different place for each: a machine installs one of them
+conflicts = [
+    [{ extra = "card" }, { extra = "cu126" }, { extra = "cu132" }],
+    [{ group = "torch" }, { extra = "cu126" }],
+    [{ group = "torch" }, { extra = "cu132" }],
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu126", extra = "cu126" }, { index = "pytorch-cu132", extra = "cu132" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true

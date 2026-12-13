@@ -1,0 +1,78 @@
+{
+  "at": 0,
+  "machine": "mini",
+  "driver": true,
+  "takes_jobs": true,
+  "paused": false,
+  "yielding": {
+    "held": false,
+    "why": "",
+    "for": null
+  },
+  "yield": {
+    "full_screen": true,
+    "on_battery": true,
+    "input": false,
+    "away_minutes": 10,
+    "short_of_memory": "by_busy",
+    "memory": {
+      "keep_free_gib": null,
+      "keep_free_default_gib": 12.8,
+      "lend_at_most_gib": null,
+      "short_of_memory": "by_busy",
+      "total_gib": 64.0,
+      "available_gib": 34.96,
+      "pressure": "normal",
+      "models_gib": 0.0,
+      "room_gib": 19.0,
+      "taking_jobs": true,
+      "short": null,
+      "stepped_aside": {},
+      "last": null
+    }
+  },
+  "lent": {
+    "mini.gpu": {
+      "state": "running",
+      "waiting_for": null,
+      "memory_bytes": 51539607552
+    }
+  },
+  "models": {
+    "Qwen/Qwen2.5-14B-Instruct": {
+      "whole": {
+        "state": "ready",
+        "done_bytes": 14802728892,
+        "total_bytes": 14802728892,
+        "error": null,
+        "no_room": false
+      }
+    },
+    "Qwen/Qwen2.5-1.5B-Instruct": {
+      "whole": {
+        "state": "ready",
+        "done_bytes": 1790043158,
+        "total_bytes": 1790043158,
+        "error": null,
+        "no_room": false
+      }
+    }
+  },
+  "disk_free_bytes": 412000000000,
+  "lendable": {
+    "gpu": {
+      "kind": "mac",
+      "model": "Apple M4 Pro",
+      "memory_total_bytes": 68719476736
+    },
+    "cpu": {
+      "kind": "cpu",
+      "memory_total_bytes": 68719476736,
+      "threads": 14
+    }
+  },
+  "network": {
+    "kind": "wired",
+    "round_trip_ms": 0.6
+  }
+}

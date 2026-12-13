@@ -1,0 +1,82 @@
+"""What this machine's host says of its memory, one JSON line at a time on standard input (``host.memory``).
+
+The room is what command jobs here may hold together, beyond what they hold already; ``take_new`` false: none starts
+now; a stop asks for one job here (the newest worth stopping) or all of them to be stopped, by an id, answered with
+``MEMORY STOPPED <id> <attempt|none>`` once its processes are gone. Before the host has said anything (a host from
+before this) nothing here changes. Once it has, a host that has gone quiet for ``QUIET_S`` by this process's own clock
+lets no new job start.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable
+
+QUIET_S = 120.0  # a host that ends closes the input, which ends this; this is for one stuck in a long round
+
+
+class HostMemory:
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._word: dict | None = None
+        self._heard_at: float | None = None
+        self._handled: set[int] = set()
+
+    def take(self, line: str) -> None:
+        try:
+            word = json.loads(line)
+        except ValueError:
+            return
+        if isinstance(word, dict) and "room_gib" in word:
+            with self._lock:
+                self._word, self._heard_at = word, self.clock()
+
+    @property
+    def heard(self) -> bool:
+        return self._word is not None
+
+    def quiet(self) -> bool:
+        return self._heard_at is not None and self.clock() - self._heard_at > QUIET_S
+
+    def room_gib(self) -> float | None:
+        """What jobs here may hold beyond what they hold now; None before the host has said."""
+        with self._lock:
+            return None if self._word is None else float(self._word["room_gib"])
+
+    def cap_gib(self) -> float | None:
+        with self._lock:
+            return None if self._word is None or self._word.get("cap_gib") is None else float(self._word["cap_gib"])
+
+    def not_taking(self) -> str | None:
+        """Why no new job starts here now, or None."""
+        with self._lock:
+            if self._word is None:
+                return None
+            if self.quiet():
+                return "this machine's host has not said how much memory is free"
+            if not self._word.get("take_new", True):
+                return f"this machine is short of memory: {self._word.get('why') or 'its owner needs it'}"
+            return None
+
+    def stop_asked(self) -> dict | None:
+        """A stop not handled yet ({"id", "all"}), once: whoever takes it answers it."""
+        with self._lock:
+            stop = (self._word or {}).get("stop")
+            if not isinstance(stop, dict) or stop.get("id") in self._handled:
+                return None
+            self._handled.add(stop["id"])
+            return stop
+
+
+def victim(running: list[tuple[str, float, float]], every: bool) -> list[str]:
+    """Which of the jobs running here to stop, as (attempt, began, holding GiB): all of them, or the newest that holds
+    at least half a GiB (stopping it gives memory back, and loses the least work), else the one that holds the most."""
+    if every or not running:
+        return [a for a, _, _ in running]
+    holding = [r for r in running if r[2] >= 0.5]
+    if holding:
+        return [max(holding, key=lambda r: r[1])[0]]
+    return [max(running, key=lambda r: r[2])[0]]

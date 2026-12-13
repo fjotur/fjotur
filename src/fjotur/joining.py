@@ -1,0 +1,118 @@
+"""Trading a machine's invite for its credential, done by its host rather than by ``fjotur join``.
+
+The trade is the one step of joining that reaches across the network. Done by the command, it is the terminal that
+reaches out, and on macOS the terminal is what the system then asks about ("Terminal would like to find devices on
+your local network"), which an owner has no reason to allow. So ``fjotur join`` keeps the invite here, readable by its
+owner only, and starts the host; the host, which runs inside Fjotur.app on macOS, trades it as it starts, and records
+how that went where ``fjotur join`` waits for it. The machine's settings change only once the pool took the invite:
+an invite refused leaves a machine already in a pool as it was.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import time
+from typing import Callable
+
+from . import members, snapshot
+
+PENDING = pathlib.Path("secrets") / "invite.json"  # beside the settings
+RESULT = "joining.json"  # beside the settings: how the trade of the invite went, for ``fjotur join``
+CREDENTIAL = "secrets/credential.json"
+
+
+def keep(folder: pathlib.Path, text: str) -> None:
+    """The invite, for the host to trade; how a trade of an earlier one went is forgotten."""
+    members.write_private(folder / PENDING, {"invite": text})
+    (folder / RESULT).unlink(missing_ok=True)
+
+
+def pending(folder: pathlib.Path) -> str | None:
+    try:
+        return json.loads((folder / PENDING).read_text(encoding="utf-8"))["invite"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def invite_id(text: str) -> str:
+    return str(members.decode_invite(text).get("c", ""))
+
+
+def trade(settings: pathlib.Path, text: str, take: Callable = members.take_invite) -> members.Credential:
+    """Trade ``text`` for this machine's credential, and only then write it and point the settings at its pool."""
+    from .app import set_top
+
+    credential, address = take(text)
+    folder = settings.parent
+    body = _text_of(settings)
+    path_text = _credential_path(body)
+    members.write_private(folder / path_text, credential.to_json())
+    for key, value in (("machine", credential.machine), ("join", address), ("credential_file", path_text)):
+        body = set_top(body, key, json.dumps(value))
+    settings.write_text(body, encoding="utf-8")
+    (folder / PENDING).unlink(missing_ok=True)
+    return credential
+
+
+def _text_of(settings: pathlib.Path) -> str:
+    return settings.read_text(encoding="utf-8-sig") if settings.exists() else ""
+
+
+def _credential_path(body: str) -> str:
+    import tomllib
+
+    try:
+        return tomllib.loads(body).get("credential_file") or CREDENTIAL
+    except tomllib.TOMLDecodeError:
+        return CREDENTIAL
+
+
+def record(folder: pathlib.Path, text: str, state: str, **said) -> None:
+    snapshot.write(folder / RESULT, {"invite": invite_id(text), "state": state, **said})
+
+
+ASKING_S = 30.0  # kept off the local network longer than this: no one is answering a question, it was answered "no"
+
+
+def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_invite, sleep=time.sleep,
+                 blocked: Callable[[], bool] = lambda: False, clock=time.monotonic,
+                 every: float = 3.0, most_every: float = 15.0) -> None:
+    """For the host as it starts: trade an invite kept here, trying again while the pool cannot be reached; return once
+    there is none to trade. Why it cannot is recorded for ``fjotur join`` to say in its owner's language: ``asking``
+    (the system keeps it off the local network, as while its owner has not yet answered whether it may be on it),
+    ``denied`` (kept off for longer than an answer takes: its owner said no once, and is not asked again), or
+    ``unreachable`` (on the network, and the driver is not answering: it may be off, or on another network).
+    ``blocked``: whether the system keeps this program off the local network. An invite the pool refused is said, and
+    the host waits here for another rather than starting without a pool."""
+    folder, wait, told, kept_off_since = settings.parent, every, None, None
+    while (text := pending(folder)) is not None:
+        try:
+            credential = trade(settings, text, take)
+        except ValueError as e:  # used up, ended, not this pool's: trying again changes nothing
+            record(folder, text, "refused", why=str(e))
+            (folder / PENDING).unlink(missing_ok=True)
+            if (folder / _credential_path(_text_of(settings))).exists():  # still in the pool it was in: it goes on there
+                say(f"JOINING refused: {e}; this machine stays in the pool it is in")
+                return
+            say(f"JOINING refused: {e}; waiting for another invite (`fjotur join`)")
+            while pending(folder) is None:
+                sleep(most_every)
+            wait, told = every, None
+            continue
+        except OSError as e:
+            address = members.decode_invite(text).get("a", "the pool's driver")
+            if blocked():
+                kept_off_since = kept_off_since if kept_off_since is not None else clock()
+                reason = "asking" if clock() - kept_off_since < ASKING_S else "denied"
+            else:
+                kept_off_since, reason = None, "unreachable"
+            record(folder, text, "trying", reason=reason, driver=address, why=f"cannot reach {address}: {e}")
+            if reason != told:
+                say(f"JOINING {reason}: cannot reach the pool's driver at {address} ({e})")
+            told = reason
+            sleep(wait)
+            wait = min(wait * 2, most_every)
+            continue
+        record(folder, text, "joined", pool=credential.pool, machine=credential.machine)
+        say(f"JOINED pool {credential.pool} as {credential.machine}")

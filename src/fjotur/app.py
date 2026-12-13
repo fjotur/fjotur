@@ -1,0 +1,751 @@
+"""The one command its owner uses: ``fjotur`` (or ``fjotur``).
+
+    fjotur open                this machine's page in the browser (127.0.0.1 only)
+    fjotur setup [--wait] [--network tailnet]   what this machine needs before it is in a pool (the network, the engine)
+    fjotur status              this machine now: its role in the pool, each unit and what it is doing
+    fjotur pool                the pool as the driver sees it (on the driver)
+    fjotur pool create --address HOST:PORT   make this machine (it runs the front) the driver of a new pool
+    fjotur invite <machine>    an invite for one machine, by the name it will have (on the driver)
+    fjotur join                take this machine into the pool (it asks for the invite): its own credential, then keep
+                               its host running
+    fjotur leave [--purge]     take this machine out of the pool, and stop keeping its host running
+    fjotur pool remove <machine>  take a machine out (on the driver): it is dropped at once and kept out
+    fjotur logs [unit] [-n N]  this machine's recent log, or one unit's lines
+    fjotur endpoint            where the LLM entry is, which models it serves, where its key is
+    fjotur connect <tool> [--model M] [--write] [--check]   set a coding tool (claude-code, opencode) to use the pool
+    fjotur lend                what this machine lends, and what of it cannot run here and why
+    fjotur pause | resume      stop lending / lend again
+    fjotur jobs …              submit, status, result, cancel (the same as the MCP tools)
+    fjotur install | uninstall keep this machine's host running, with this system's own way / stop doing so
+    fjotur catalog             run the device catalog's standard test on the pool and print the report it would share
+    fjotur version
+    fjotur upgrade             the newest release, checked against its owner's signature, installed beside this one
+
+Every command finds this machine's settings the same way (``--settings``, else FJOTUR_SETTINGS, else where ``fjotur install``
+noted them, else the usual folder of this system), and reads the state the resident processes keep: a state too old
+to be the current one is said to be the last known, never shown as now. Nothing here changes how anything runs; the
+commands that do (pause, resume, install) are the host's own, called as they are.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import sys
+import time
+from typing import Callable
+
+from . import snapshot
+
+def _version() -> str:
+    """The version of the code that runs: the source's own when it runs from a checkout (a deployed copy may sit beside
+    an older install, whose metadata would be another version's), else the package's metadata."""
+    import tomllib
+
+    beside = pathlib.Path(__file__).resolve().parents[2] / "pyproject.toml"
+    try:
+        project = tomllib.loads(beside.read_text(encoding="utf-8"))["project"]
+        if project.get("name") == "fjotur":
+            return project["version"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        pass
+    from importlib.metadata import version
+
+    return version("fjotur")
+
+
+VERSION = _version()
+
+
+def versions() -> dict:
+    """What a machine says of the version it runs: the release, and the protocol versions it speaks, oldest to newest.
+    The driver says its own beside each machine's, so that a machine on another version can be pointed out. (A
+    machine's ``wire`` in the pool's view is another thing: the one version its host and the driver agreed on.)"""
+    from .wire import NEWEST, OLDEST
+
+    return {"version": VERSION, "wire_versions": [OLDEST, NEWEST]}
+FRESH = 15.0  # seconds: a state older than this is the last known, not the current one
+
+
+NAME = "fjotur"  # the folders' name
+
+
+def config_folder(system: str, environ, home: pathlib.Path, name: str = NAME) -> pathlib.Path:
+    """Where this system keeps an app's settings."""
+    if system == "Darwin":
+        return home / "Library" / "Application Support" / name
+    if system == "Windows":
+        return pathlib.Path(environ.get("APPDATA", home / "AppData" / "Roaming")) / name
+    return pathlib.Path(environ.get("XDG_CONFIG_HOME", home / ".config")) / name
+
+
+def settings_folder(system: str, environ, home: pathlib.Path) -> pathlib.Path:
+    """This app's settings folder."""
+    return config_folder(system, environ, home)
+
+
+def settings_path(given: str | None, environ, folder: pathlib.Path) -> pathlib.Path:
+    if given:
+        return pathlib.Path(given).expanduser().resolve()
+    if environ.get("FJOTUR_SETTINGS"):
+        return pathlib.Path(environ["FJOTUR_SETTINGS"]).expanduser().resolve()
+    noted = folder / "settings-path"
+    if noted.exists():
+        return pathlib.Path(noted.read_text(encoding="utf-8").strip())
+    return folder / "host.toml"
+
+
+def device_catalog(settings: pathlib.Path, say, host=None) -> int:
+    """Run the device catalog's standard test on the pool, by this machine's host, and print the report it would share
+    (the same as the page's "share to the device catalog"): nothing is sent anywhere."""
+    from .mcp import Host, ToolFailed
+
+    host = host or Host(settings, "owner", lambda: "fjotur-catalog")
+    say("running the standard test on the pool (about a minute; its devices step aside for their owners as usual)...")
+    try:
+        report = host.call("POST", "/api/catalog/report", {}, timeout=960.0)
+    except ToolFailed as e:
+        say(f"no report: {e}" + (f"\n{e.next_step}" if e.next_step else ""))
+        return 1
+    say(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _ago(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 90:
+        return f"{seconds} s"
+    if seconds < 5400:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def status_lines(state: dict | None, age: float | None, settings: pathlib.Path) -> list[str]:
+    if state is None:
+        return [f"no host has run with {settings} (nothing it keeps is there): start it with `fjotur install`"]
+    lines = []
+    when = f"as of {_ago(age)} ago" if age is not None and age <= FRESH else f"LAST KNOWN, {_ago(age)} ago: the host is not running"
+    role = []
+    if state.get("driver"):
+        role.append("the pool's driver (meeting point and front)")
+    if state.get("takes_jobs"):
+        role.append("takes command jobs")
+    lines.append(f"{state['machine']}: " + (", ".join(role) if role else "lends to the pool") + f"; joins {state['join']} ({when})")
+    if state.get("paused"):
+        lines.append("  PAUSED: nothing of this machine is lent until `fjotur resume`")
+    elif (state.get("yielding") or {}).get("held"):
+        lines.append(f"  stepping aside: {state['yielding']['why']}")
+    for name, process in state.get("processes", {}).items():
+        lent = state.get("lent", {}).get(name)
+        what = f" ({lent['engine']} on the {lent['device']}, {lent['memory_gib']:g} GiB)" if lent else ""
+        line = f"  {name}{what}: {process['state']}"
+        if process.get("running_s") is not None:
+            line += f" for {_ago(process['running_s'])}"
+        if process.get("recent_ends"):
+            line += f", ended {process['recent_ends']} times in the last 10 min"
+        lines.append(line)
+        if process.get("gave_up"):
+            lines.append(f"    {process['gave_up']}")
+        if process["state"] != "running" and process.get("last"):
+            lines.append(f"    last said: {process['last'][-1]}")
+    for unit, why in (state.get("refused") or {}).items():
+        lines.append(f"  {state['machine']}.{unit}: cannot run here: {why}")
+    return lines
+
+
+def pool_lines(pool: dict | None, age: float | None, jobs: dict | None, status: dict | None) -> list[str]:
+    if pool is None:
+        if status and not status.get("driver"):
+            return [f"the pool's view is kept on its driver, which this machine is not (it joins {status['join']}): run `fjotur pool` there"]
+        return ["no view of the pool here yet: the driver's front keeps it once it runs (`fjotur status` says whether it does)"]
+    when = f"as of {_ago(age)} ago" if age is not None and age <= FRESH else f"LAST KNOWN, {_ago(age)} ago: the front is not running"
+    lines = [f"pool ({when}): {len(pool.get('devices', {}))} units here"]
+    for name, device in sorted(pool.get("devices", {}).items()):
+        lines.append(f"  {name}" + (f" (machine {device['machine']})" if device.get("machine") else ""))
+    for weights, model in pool.get("models", {}).items():
+        lines.append(f"  {weights}: " + (model["layout"].splitlines()[0] if model.get("layout") else f"not served: {model.get('why_not')}"))
+    if jobs is not None:
+        lines.append("  command jobs: " + ", ".join(f"{n} {state}" for state, n in sorted(jobs.items())) if jobs else "  command jobs: none")
+    return lines
+
+
+def job_counts(folder: pathlib.Path) -> dict | None:
+    root = folder / "jobs"
+    if not root.exists():
+        return None
+    counts: dict[str, int] = {}
+    for state_file in root.glob("*/*/state.json"):
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8")).get("state", "?")
+        except (OSError, ValueError):
+            continue
+        counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+def log_lines(log: pathlib.Path, unit: str | None, count: int) -> list[str]:
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return [f"no log at {log}"]
+    if unit:
+        lines = [line for line in lines if line.startswith(f"[{unit}]") or f" {unit}" in line]
+    return lines[-count:]
+
+
+def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = None, home: pathlib.Path | None = None,
+         run_host: Callable[[list[str]], object] | None = None, run_jobs: Callable[[list[str]], int] | None = None,
+         clock=time.time, reach=None, stock: Callable[[], dict] | None = None, ask: Callable[[str], str] = input,
+         node: str | None = None, sleep: Callable[[float], None] = time.sleep, host=None, post=None,
+         languages: Callable[[], list[str]] | None = None) -> int:
+    import platform
+
+    words = list(sys.argv[1:] if argv is None else argv)
+    if words[:1] and words[0] in ("run", "wait", "get", "cancel"):  # its own words, `--` and all, untouched
+        from .job.command_run import main as command_run
+
+        return command_run(words, out=out)
+
+    parser = argparse.ArgumentParser(prog=NAME, description="Fjotur: lend this machine to a pool, and use the pool.")
+    parser.add_argument("what", choices=["open", "setup", "status", "pool", "invite", "join", "leave", "logs", "endpoint", "connect", "lend", "pause", "resume",
+                                         "jobs", "install", "uninstall", "version", "catalog", "upgrade"])
+    parser.add_argument("--settings", default=None, help="this machine's settings (default: where `fjotur install` noted them)")
+    args, args.rest = parser.parse_known_args(argv)  # what follows is the subcommand's own (e.g. `fjotur jobs submit job.json`)
+    say = lambda line="": print(line, file=out)  # noqa: E731
+    folder = settings_folder(system or platform.system(), environ, home or pathlib.Path.home())
+    settings = settings_path(args.settings, environ, folder)
+    here = settings.parent
+    if run_host is None:
+        from .host.__main__ import main as run_host  # noqa: N806 - the host's own command, called as it is
+    if args.what == "open":
+        import tomllib
+        import webbrowser
+
+        try:
+            port = int(tomllib.loads(settings.read_text(encoding="utf-8-sig")).get("page_port", 47315))
+        except FileNotFoundError:
+            say(f"no settings at {settings}: set this machine up first (`fjotur setup`)")
+            return 2
+        url = f"http://127.0.0.1:{port}/"
+        say(f"the page: {url}")
+        if "--no-browser" not in args.rest:
+            webbrowser.open(url)
+        return 0
+    if args.what == "version":
+        say(f"fjotur {VERSION}")
+        return 0
+    if args.what == "upgrade":
+        from .upgrade import upgrade
+
+        return upgrade(say, version=VERSION, settings_folder=folder)
+    if args.what == "catalog":
+        return device_catalog(settings, say, host)
+    if args.what == "jobs":
+        if run_jobs is None:
+            from .job.__main__ import main as run_jobs  # noqa: N806
+        return run_jobs(args.rest, environ=environ, out=out)
+    if args.what in ("pause", "resume"):
+        run_host([args.what, "--settings", str(settings)])
+        return 0
+    if args.what == "lend":
+        run_host(["plan", "--settings", str(settings)])
+        return 0
+    if args.what in ("install", "uninstall"):
+        run_host([f"{args.what}-service", "--settings", str(settings), *args.rest])
+        if args.what == "install":
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "settings-path").write_text(str(settings), encoding="utf-8")  # so that every later `fjotur` finds them
+        return 0
+    if args.what in ("pool", "join", "setup") and stock is None:
+        from .host.__main__ import take_stock
+
+        stock = lambda: take_stock(build=True)  # noqa: E731 - what this machine could lend, its engine built
+    if args.what in ("pool", "setup") and reach is None:  # how the others reach this machine: chosen here only
+        from .reach import reach_for
+
+        # The home network unless said: the machines on one Wi-Fi or cable need nothing else installed. A tailnet is for
+        # machines that are not on one network, until Fjotur reaches them itself.
+        network = args.rest[args.rest.index("--network") + 1] if "--network" in args.rest[:-1] else "home"
+        try:
+            reach = reach_for("home network" if network == "home" else network, system or platform.system())
+        except ValueError as e:
+            say(str(e))
+            return 2
+    if args.what == "setup":
+        return setup(say, reach, stock, wait="--wait" in args.rest, sleep=sleep)
+    if args.what == "pool" and args.rest[:1] == ["create"]:
+        if not node:  # on a Mac, the name its owner gave it (Sharing): the network's name for it can be a DHCP server's
+            from .reach import local_name
+
+            node = local_name(system or platform.system()) or platform.node()
+        return pool_create(settings, args.rest[1:], say, reach=reach, stock=stock, ask=ask, node=node,
+                           run_host=run_host, folder=folder, clock=clock, sleep=sleep)
+    if args.what == "pool" and args.rest[:1] == ["remove"]:
+        return pool_remove(settings, args.rest[1:], say)
+    if args.what == "invite":
+        return invite(settings, args.rest, say, clock)
+    if args.what == "join":
+        from . import languages as system_languages
+        from .tray.words import words_for
+
+        asked = languages or system_languages.for_system(system or platform.system(), environ)
+        return join(settings, args.rest, say, run_host, folder, stock=stock, ask=ask, clock=clock, sleep=sleep,
+                    words=lambda key: words_for(asked())(key))  # asked only once there is something to say
+    if args.what == "leave":
+        return leave(settings, args.rest, say, run_host)
+    status, status_age = snapshot.read(here / "status.json", clock)
+    if args.what == "status":
+        json_out = "--json" in args.rest
+        if json_out:
+            say(json.dumps({"state": status, "age_s": status_age}, ensure_ascii=False, indent=1))
+        else:
+            for line in status_lines(status, status_age, settings):
+                say(line)
+        return 0
+    if args.what == "pool":
+        pool, pool_age = snapshot.read(here / "pool.json", clock)
+        jobs = job_counts(here / "jobs") if status and status.get("takes_jobs") else None
+        for line in pool_lines(pool, pool_age, jobs, status):
+            say(line)
+        return 0
+    if args.what == "logs":
+        unit = next((word for word in args.rest if not word.startswith("-")), None)
+        count = int(args.rest[args.rest.index("-n") + 1]) if "-n" in args.rest else 40
+        for line in log_lines(here / "host.log", unit, count):
+            say(line)
+        return 0
+    # endpoint
+    import tomllib
+
+    try:
+        data = tomllib.loads(settings.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        say(f"no settings at {settings}")
+        return 2
+    front = data.get("front")
+    if not front:
+        say(f"this machine runs no LLM entry; the pool's is on its driver ({data.get('join', '?')}): run `fjotur endpoint` there")
+        return 0
+    pool, _ = snapshot.read(here / "pool.json", clock)
+    if args.what == "connect":
+        return connect(args.rest, data, here, pool, say, environ, home or pathlib.Path.home(), clock, post)
+    say(f"LLM entry: http://127.0.0.1:{front['http_port']}/v1  (OpenAI-compatible chat completions; this machine only, unless the pool's network serves it)")
+    say("models: " + ", ".join(sorted((pool or {}).get("models", {})) or [front["model"]]))
+    key = data.get("key_file")
+    say(f"key: in {here / key if key else '(none: FJOTUR_KEY in the host environment)'}; send it as `Authorization: Bearer <key>`")
+    return 0
+
+
+def connect(rest: list[str], data: dict, here: pathlib.Path, pool: dict | None, say, environ, home: pathlib.Path, clock, post=None) -> int:
+    """``fjotur connect <tool>``: on the machine that runs the entry, set a coding tool to use the pool (``connect``)."""
+    from . import connect as connecting
+
+    words = [w for w in rest if not w.startswith("--")]
+    model = rest[rest.index("--model") + 1] if "--model" in rest[:-1] else None
+    words = [w for w in words if w != model]
+    if len(words) != 1 or words[0] not in connecting.TOOLS:
+        say(f"which tool: fjotur connect <{'|'.join(connecting.TOOLS)}> [--model M] [--write] [--check]")
+        return 2
+    front = data["front"]
+    url = f"http://127.0.0.1:{front['http_port']}"
+    key_file = data.get("key_file")
+    key = (here / key_file).read_text(encoding="utf-8").strip() if key_file else environ.get("FJOTUR_KEY", "")
+    if not key:
+        say("the entry's key is not in the settings (key_file) nor in FJOTUR_KEY")
+        return 2
+    served = sorted((pool or {}).get("models", {})) or [front["model"]]
+    if model is None:
+        if len(served) > 1:
+            say(f"the pool serves several models ({', '.join(served)}): say which with --model")
+            return 2
+        model = served[0]
+    post = post or connecting.post_to(url)
+    try:
+        context = connecting.context_of(model, key, post)
+    except RuntimeError as error:
+        say(str(error))
+        return 2
+    return connecting.run(connecting.TOOLS[words[0]], connecting.Target(url, key, model, context), say,
+                          do_write="--write" in rest, do_check="--check" in rest, post=post, home=home, environ=environ, clock=clock)
+
+
+def set_top(text: str, key: str, value: str) -> str:
+    """The settings with a top-level key set (a TOML literal), the rest as it was."""
+    import re
+
+    lines = text.splitlines()
+    end = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
+    for i in range(end):
+        if re.match(rf"^\s*{re.escape(key)}\s*=", lines[i]):
+            lines[i] = f"{key} = {value}"
+            return "\n".join(lines) + "\n"
+    lines.insert(next((i for i in range(end) if lines[i].strip() and not lines[i].lstrip().startswith("#")), end), f"{key} = {value}")
+    return "\n".join(lines) + "\n"
+
+
+def _settings_data(settings: pathlib.Path) -> dict:
+    import tomllib
+
+    # utf-8-sig: an editor on Windows (Notepad, PowerShell 5.1) may put a byte order mark first, which TOML refuses
+    return tomllib.loads(settings.read_text(encoding="utf-8-sig"))
+
+
+def setup(say, reach, stock, *, wait: bool, sleep, every: float = 5.0, most: int = 720) -> int:
+    """Look at what this machine needs before it can be in a pool, and say what to do about each; with ``wait``, look
+    again every few seconds until the network is ready (the owner connecting the machine, or installing and logging in
+    to Tailscale meanwhile)."""
+    from .host.plan import propose
+    from .setup import lent_lines
+
+    told: list[str] = []
+    for _ in range(most):
+        problems = reach.problems()
+        if not problems:
+            break
+        if problems != told:
+            for problem in problems:
+                say(f"waiting: {problem}" if wait else f"not yet: {problem}")
+            told = problems
+        if not wait:
+            return 2
+        sleep(every)
+    else:
+        say("still waiting after an hour; run `fjotur setup --wait` again when ready")
+        return 2
+    say(f"network: ready, this machine is {reach.address()} on the {getattr(reach, 'setting', 'home network')}")
+    say("building and checking the engine on this machine (a minute or two the first time)...")
+    units = propose(stock())
+    if units:
+        say("this machine could lend:")
+        for line in lent_lines(units):
+            say(line)
+    else:
+        say("this machine has nothing the pool's engines can use; `fjotur lend` says why")
+    say("next: on the first machine, `fjotur pool create`; on every other one, what `fjotur invite <its name>` prints on the first")
+    return 0
+
+
+def _lend(stock, ask, say, rest) -> tuple:
+    """The units this machine could lend, shown to its owner, and the ones the owner says yes to (all, with --yes)."""
+    from .host.plan import propose
+    from .setup import lent_lines
+
+    units = propose(stock())
+    if not units:
+        say("this machine has nothing the pool's engines can use (see `fjotur lend` for why); it joins lending nothing")
+        return ()
+    say("this machine would lend:")
+    for line in lent_lines(units):
+        say(line)
+    if "--yes" in rest:
+        return units
+    try:
+        answer = ask("lend these? [Y/n] ").strip().lower()
+    except EOFError:  # no one to ask (run from a script): the default, as Enter would
+        answer = ""
+        say("(no answer: yes)")
+    if answer in ("n", "no"):
+        say("lending nothing for now: add units later with `fjotur lend`")
+        return ()
+    return units
+
+
+def _write_secret_text(path: pathlib.Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _keep_running(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path) -> bool:
+    if "--no-install" in rest:
+        say("not kept running (--no-install): `fjotur install` when ready")
+        return False
+    run_host(["install-service", "--settings", str(settings)])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings-path").write_text(str(settings), encoding="utf-8")
+    return True
+
+
+def progress_lines(status: dict | None, pool: dict | None) -> list[str]:
+    """What a machine just set up is doing, as its owner would want to hear it while waiting: each model being
+    downloaded and how far, each unit waiting and for what, and, on the driver, how each model is laid out."""
+    lines = []
+    for name, roles in ((status or {}).get("models") or {}).items():
+        for role, state in roles.items():
+            if state.get("state") in ("downloading", "waiting") and state.get("total_bytes"):
+                lines.append(f"downloading {name}: {state.get('done_bytes', 0) / state['total_bytes']:.0%} "
+                             f"of {state['total_bytes'] / 2**30:.1f} GiB")
+            elif state.get("state") in ("failed", "unknown", "different"):
+                lines.append(f"{name} cannot be had here: {state.get('error')}")
+    for name, process in ((status or {}).get("processes") or {}).items():
+        if process.get("state") == "waiting":
+            lines.append(f"{name} waits: {process.get('waiting_for')}")
+        elif process.get("state") == "gave up":
+            lines.append(f"{name} stopped: {process.get('gave_up')}")
+    for name, model in ((pool or {}).get("models") or {}).items():
+        lines.append(f"{name}: " + (model["layout"].splitlines()[0] if model.get("layout") else f"not served yet: {model.get('why_not')}"))
+    return lines
+
+
+def ready(status: dict | None, pool: dict | None, driver: bool) -> bool:
+    """A driver is ready when a model it serves is laid out; another machine when every unit it lends runs."""
+    if driver:
+        return any(model.get("layout") for model in ((pool or {}).get("models") or {}).values())
+    processes = (status or {}).get("processes") or {}
+    return bool(processes) and all(p.get("state") == "running" for p in processes.values())
+
+
+def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float = 5.0, most_s: float = 1800.0) -> bool:
+    """Say what the machine is doing until it is ready (or ``most_s`` has gone by), each change once."""
+    said: list[str] = []
+    began = clock()
+    while clock() - began < most_s:
+        status, _ = snapshot.read(here / "status.json", clock)
+        pool, _ = snapshot.read(here / "pool.json", clock) if driver else (None, None)
+        lines = progress_lines(status, pool)
+        for line in lines:
+            if line not in said:
+                say(f"  {line}")
+        said = lines
+        if ready(status, pool, driver):
+            return True
+        sleep(every)
+    say("not ready yet after 30 minutes: `fjotur status` says where it stands")
+    return False
+
+
+def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, stock=None, ask=input, node: str = "",
+                run_host=None, folder: pathlib.Path | None = None, clock=time.time, sleep=time.sleep) -> int:
+    from . import members
+
+    if not settings.exists():
+        return _new_pool(settings, rest, say, reach=reach, stock=stock, ask=ask, node=node, run_host=run_host, folder=folder,
+                         clock=clock, sleep=sleep, follow_after="--no-wait" not in rest)
+    data = _settings_data(settings)
+    if "front" not in data:
+        say("this machine runs no front: the driver is the machine whose settings have [front]")
+        return 2
+    address = rest[rest.index("--address") + 1] if "--address" in rest else (data.get("pool") or {}).get("address")
+    if not address:
+        say("give --address HOST:PORT: where the other machines reach this machine's meeting point (its address on the home network or tailnet)")
+        return 2
+    folder_text = (data.get("pool") or {}).get("folder", "secrets/pool")
+    pool = members.create(settings.parent / folder_text)
+    if "pool" not in data:
+        settings.write_text(settings.read_text(encoding="utf-8").rstrip() + f'\n\n[pool]\nfolder = "{folder_text}"\naddress = "{address}"\n'
+                            "accept_shared_secret = true   # machines that have not joined with `fjotur join` yet\n", encoding="utf-8")
+    say(f"pool {pool}: this machine is its driver; invite each other machine with `fjotur invite <its name>`")
+    return 0
+
+
+def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask, node, run_host, folder,
+              clock=time.time, sleep=time.sleep, follow_after: bool = True) -> int:
+    """A pool from nothing: this machine its driver, reached over the owner's network, lending what the owner says yes
+    to, its front serving a model of the catalog; then kept running."""
+    import secrets as tokens
+
+    from . import members
+    from .models import catalog
+    from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, driver_settings, machine_name, units_text
+
+    problems = reach.problems()
+    if problems:
+        for problem in problems:
+            say(f"not yet: {problem}")
+        say("then run `fjotur pool create` again")
+        return 2
+    models = catalog.shipped()
+    model = rest[rest.index("--model") + 1] if "--model" in rest else DEFAULT_MODEL
+    if model not in models:
+        say(f"no model {model} in this version; one of: {', '.join(sorted(models))}")
+        return 2
+    try:
+        reach.open(MEET_PORT)
+    except RuntimeError as e:
+        say(f"not yet: {e}")
+        return 2
+    machine = rest[rest.index("--name") + 1] if "--name" in rest else machine_name(node)
+    units = _lend(stock, ask, say, rest)
+    _write_secret_text(settings.parent / "secrets" / "key", tokens.token_urlsafe(32) + "\n")
+    pool = members.create(settings.parent / "secrets" / "pool")
+    own = members.own(settings.parent / "secrets" / "pool", machine)
+    members.write_private(settings.parent / "secrets" / "credential.json", own.to_json())  # as `fjotur join` writes one
+    settings.write_text(driver_settings(machine, models[model], f"{reach.address()}:{MEET_PORT}", network=getattr(reach, "setting", "home network"))
+                        + ("\n" + units_text(units) if units else ""),
+                        encoding="utf-8")
+    say(f"pool {pool}: {machine} is its driver, serving {model}; its settings are {settings}")
+    if _keep_running(settings, rest, say, run_host, folder) and follow_after:
+        say("starting (the model is downloaded the first time):")
+        if follow(settings.parent, say, driver=True, clock=clock, sleep=sleep):
+            key = (settings.parent / "secrets" / "key").read_text(encoding="utf-8").strip()
+            say(f"ready. Ask it at http://127.0.0.1:{HTTP_PORT}/v1 (OpenAI-compatible) with the key {key}")
+    say("next: on each other machine, install fjotur and run what `fjotur invite <its name>` prints here")
+    return 0
+
+
+def _pool_folder(settings: pathlib.Path) -> tuple[pathlib.Path, dict] | None:
+    pool = _settings_data(settings).get("pool")
+    return (settings.parent / pool["folder"], pool) if pool else None
+
+
+def invite(settings: pathlib.Path, rest: list[str], say, clock) -> int:
+    from . import members
+
+    found = _pool_folder(settings)
+    machine = next((w for w in rest if not w.startswith("-")), None)
+    if found is None or machine is None:
+        say("on the driver: `fjotur invite <machine>` (after `fjotur pool create`)")
+        return 2
+    folder, pool = found
+    hours = float(rest[rest.index("--hours") + 1]) if "--hours" in rest else members.INVITE_HOURS
+    role = rest[rest.index("--role") + 1] if "--role" in rest else "owner"
+    try:
+        text = members.invite(folder, machine, pool["address"], hours, clock, role=role)
+    except ValueError as e:
+        say(f"no invite: {e}")
+        return 2
+    say(f"an invite for {machine} ({role}), good once, for {hours:g} h:\n\n  {text}\n\n"
+        f"on {machine}, run `fjotur join` and paste it when it asks")
+    if not members.sees_content(role):
+        say(f"\nnote: {machine} will be {members.SUPPLIER_WHY}. It does not make the pool faster.")
+    return 0
+
+
+def pool_remove(settings: pathlib.Path, rest: list[str], say) -> int:
+    from . import members
+
+    found = _pool_folder(settings)
+    machine = next((w for w in rest if not w.startswith("-")), None)
+    if found is None or machine is None:
+        say("on the driver: `fjotur pool remove <machine>`")
+        return 2
+    members.remove(found[0], machine)
+    say(f"{machine} is taken out: the meeting point drops it within seconds, and its credential no longer lets it in")
+    return 0
+
+
+def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, stock=None, ask=input,
+         clock=time.time, sleep=time.sleep, take=None, words: Callable[[str], str] = lambda key: key) -> int:
+    """Keep the invite for this machine's host to trade for its credential, and keep the host running; then say how the
+    trade went. The host trades it, not this command: on macOS what reaches across the local network is asked about by
+    name, and the host runs as Fjotur (``joining``). With ``--no-install`` there is no host to do it, and this does."""
+    import tomllib
+
+    from . import joining, members
+
+    # Asked for rather than given on the command line, where the other programs on this machine can read it while it runs
+    text = next((w for w in rest if w.startswith(members.INVITE)), None)
+    if text is None:
+        try:
+            text = ask("the invite (what `fjotur invite` printed on the driver): ").strip()
+        except EOFError:
+            text = ""
+    if not text.startswith(members.INVITE):
+        say(f"not joined: an invite is what `fjotur invite` printed on the driver (it starts with {members.INVITE})")
+        return 2
+    try:
+        invite = members.decode_invite(text)
+        machine, address = invite["m"], invite["a"]
+    except (ValueError, KeyError) as e:
+        say(f"not joined: {e}")
+        return 2
+    body = settings.read_text(encoding="utf-8") if settings.exists() else (
+        "# This machine's settings (fjotur join wrote the first lines). Lend units with [[unit]] sections: see `fjotur lend`.\nweights = []\n")
+    # What it lends is asked before the invite is used: an invite is good once, and is not spent on a join that stops here
+    if stock is not None and not any(line.strip() == "[[unit]]" for line in body.splitlines()):
+        from .setup import units_text
+
+        units = _lend(stock, ask, say, rest)
+        if units:
+            body = body.rstrip() + "\n\n" + units_text(units)
+    # A machine in no pool yet is pointed at this one now, so that its host can start and trade the invite; one already
+    # in a pool keeps its settings until the pool has taken the invite.
+    try:
+        in_a_pool = "join" in tomllib.loads(body.lstrip("\ufeff"))
+    except tomllib.TOMLDecodeError:
+        in_a_pool = False
+    if not in_a_pool:
+        for key, value in (("machine", machine), ("join", address), ("credential_file", joining.CREDENTIAL)):
+            body = set_top(body, key, json.dumps(value))
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(body, encoding="utf-8")
+    joining.keep(settings.parent, text)
+    if "--no-install" in rest:
+        try:
+            credential = joining.trade(settings, text, **({"take": take} if take else {}))
+        except (ValueError, OSError) as e:
+            (settings.parent / joining.PENDING).unlink(missing_ok=True)
+            say(f"not joined: {e}")
+            return 2
+        say(f"joined pool {credential.pool} as {credential.machine}; its credential is in {settings.parent / joining.CREDENTIAL}")
+        say("not kept running (--no-install): `fjotur install` when ready")
+        return 0
+    (settings.parent / "status.json").unlink(missing_ok=True)  # the host writes it again; one from before would say it is ready
+    _keep_running(settings, rest, say, run_host, folder)
+    said = traded(settings.parent, text, say, clock=clock, sleep=sleep, words=words)
+    if said is None or said.get("state") != "joined":
+        why = (said or {}).get("why") or "its host has not said how the trade went"
+        say(f"not joined{' yet' if (said or {}).get('state') != 'refused' else ''}: {why}")
+        return 2
+    say(f"joined pool {said.get('pool')} as {said.get('machine')}")
+    say("its host is kept running now; starting (the model is downloaded the first time):")
+    if "--no-wait" not in rest and follow(settings.parent, say, driver=False, clock=clock, sleep=sleep):
+        say(f"ready: {said.get('machine')} lends to the pool now; `fjotur status` shows what it does")
+    return 0
+
+
+def machine_named(address: str) -> str:
+    """A machine as its owner knows it, from where it is reached: ``Alexs-Mac-mini`` for ``Alexs-Mac-mini.local:47311``."""
+    host = address.rpartition(":")[0] if ":" in address and not address.endswith("]") else address
+    host = host.strip("[]")
+    return host[:-len(".local")] if host.lower().endswith(".local") else host
+
+
+def traded(here: pathlib.Path, text: str, say, *, clock, sleep, words: Callable[[str], str] = lambda key: key,
+           every: float = 1.0, most_s: float = 600.0) -> dict | None:
+    """How this machine's host's trade of ``text`` went, once it has gone one way or the other (or ``most_s`` has gone
+    by, while the host keeps trying): meanwhile, why it cannot yet, in its owner's language (``words``), each change
+    once."""
+    from . import joining
+
+    said_last, began, wanted = None, clock(), joining.invite_id(text)
+    say("joining: this machine's host trades the invite with the pool")
+    while clock() - began < most_s:
+        found, _ = snapshot.read(here / joining.RESULT, clock)
+        if found and found.get("invite") == wanted:
+            if found.get("state") in ("joined", "refused"):
+                return found
+            reason = found.get("reason")
+            if reason != said_last and reason in ("asking", "denied", "unreachable"):
+                say("  " + words(f"join.{reason}").format(driver=machine_named(found.get("driver", ""))))
+            said_last = reason
+        sleep(every)
+    found, _ = snapshot.read(here / joining.RESULT, clock)
+    return found if found and found.get("invite") == wanted else None
+
+
+def leave(settings: pathlib.Path, rest: list[str], say, run_host) -> int:
+    from . import members
+
+    data = _settings_data(settings)
+    path = settings.parent / data.get("credential_file", "secrets/credential.json")
+    try:
+        credential = members.Credential.from_json(json.loads(path.read_text(encoding="utf-8")))
+        members.leave_pool(data["join"], credential)
+        say(f"{credential.machine} left the pool")
+    except (OSError, ValueError, KeyError) as e:
+        say(f"could not tell the pool ({e}); the driver can take this machine out with `fjotur pool remove`")
+    if "--no-uninstall" not in rest:
+        run_host(["uninstall-service", "--settings", str(settings)])
+    if "--purge" in rest:
+        for name in (path, settings.parent / "status.json", settings.parent / "pool.json"):
+            pathlib.Path(name).unlink(missing_ok=True)
+        say("its credential and kept state are deleted; models and caches are where the settings name them")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

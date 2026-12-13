@@ -1,0 +1,838 @@
+"""Placement of one model as one line of devices.
+
+Pure arithmetic over facts that were measured elsewhere: nothing here loads a
+model or opens a connection. Given the devices, the links between them and
+the model, it lists every way to lay the model out (whole on one device, or
+cut into contiguous layer ranges over two or more), drops the ones that do
+not fit in memory, and predicts the steady-state time per generated token
+for the rest.
+
+The best single device is always a candidate and is reported beside the
+choice. A cut layout is chosen only when no single device can hold the model
+or when it is predicted to beat the best single device by a margin, because
+the timings these predictions rest on are not exact.
+
+``plan_serving`` adds what a queue needs around that line: how many jobs the
+line takes at once, and which devices outside it hold a whole copy of the
+model to help with jobs that are waiting.
+
+Not covered: reading the prompt, the cost of loading or of changing an
+existing layout, how many seats a line should have (given, not chosen: no
+curve of speed against jobs at once is measured yet), a guessing model's
+slot, and several models at once.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Protocol
+from itertools import combinations, permutations, product
+from math import comb, perm
+
+from .contract import ChunkRef, Part, Slot
+
+
+MOST_WEIGHED = 200_000  # layouts weighed again, over all the ways of varying the timings, when asking whether a choice is fragile
+
+
+@dataclass(frozen=True)
+class DeviceFacts:
+    """What placement needs to know about one device.
+
+    ms_per_layer: time one token spends in one layer here.
+    ms_per_pass: what every pass costs here whatever the number of layers.
+    ms_to_score: turning the last hidden state into a chosen token here.
+    model: the model's sizes as this device holds it, when it has been
+        measured there. Two devices that keep the same weights in different
+        number types do not hold it at the same sizes. Without it the sizes
+        given to the planner are used.
+    free_bytes: what the owner lends there. Placement fills ``headroom``
+        of it at most, leaving itself room for what it does not count.
+    holds_bytes: what the device itself says it can hold, where it says (a
+        card): having kept back already what its passes take and what is
+        never taken, so placement fills it to the full, and no more than
+        ``headroom`` of what is lent all the same.
+    """
+
+    name: str
+    free_bytes: int
+    ms_per_layer: float
+    ms_per_pass: float = 0.0
+    ms_to_score: float = 0.0
+    model: ModelFacts | None = None
+    holds_bytes: int | None = None
+
+
+def _usable(device: DeviceFacts, headroom: float) -> float:
+    """What placement may fill on a device: ``headroom`` of what is lent, and no more than the device says it
+    holds (which keeps back for the device's own needs already: the headroom is not taken off it again)."""
+    lent = headroom * device.free_bytes
+    return lent if device.holds_bytes is None else min(lent, device.holds_bytes)
+
+
+@dataclass(frozen=True)
+class ModelFacts:
+    """What placement needs to know about one model.
+
+    layer_bytes: one layer, the layers' average. ``layer_sizes``: each layer's own, where the device can tell:
+        layers of one model can differ (a mixture of experts whose first layers are larger, say), and a stage of
+        early layers counted at the average was found 0.16 GiB short on a Mac.
+    table_bytes: the token table. With ``tied`` it also turns the last hidden
+        state into scores, so a cut model needs it at both ends.
+    head_bytes: what else giving scores needs (the final norm, and the output
+        layer when it is not the table).
+    state_bytes: what one layer remembers per token read, per job.
+    hidden_bytes: the hidden state for one token, which is what crosses a cut.
+    job_bytes: what one layer remembers per job however long the text: what the layers that keep a matrix hold
+        (``contract.MatrixState``), spread over all the layers. Both are averages over the model's layers, which may
+        be of two sorts; a stage is taken to hold them in the same mix.
+    takes_back: a job can be taken back part of the way, any number of tokens at any time. Not where a layer keeps
+        a matrix.
+    given_back: how many positions of a pass asked about several the next pass may take back (``Engine.given_back``):
+        what guessing and checking takes back of the guesses that did not hold. None: any number. See ``gives_back``.
+    positions: the most positions a job can fill on the model as this device holds it (its file's table); None:
+        nothing fixes it.
+    pieces: a prompt read over several passes changes nothing on this device (``Engine.reads_in_pieces``).
+    table_before: the layer before which the model reads a table by its tokens; None: it reads none. The layers up to
+        and with it go on the first stage, the one that reads the tokens.
+    computes_table: this device's engine computes that step: only such a device is the first stage of such a model.
+    drafts: the stage that gives scores has the model's own guessing layer there, which drafts the tokens to come
+        (``Engine.guesses_itself``). Its weights are in ``head_bytes`` (and the token table it reads makes the model
+        ``tied``); what it remembers for each job is ``draft_state_bytes`` per position and ``draft_job_bytes``.
+    """
+
+    weights: str
+    layers: int
+    layer_bytes: int
+    table_bytes: int
+    head_bytes: int
+    tied: bool
+    state_bytes: int
+    hidden_bytes: int
+    quantization: str = ""
+    compute_dtype: str = ""
+    version: str = "base"
+    job_bytes: int = 0
+    takes_back: bool = True
+    given_back: int | None = None
+    positions: int | None = None
+    pieces: bool = False
+    table_before: int | None = None
+    computes_table: bool = False
+    scored: int | None = None  # tokens the model scores, where this device chooses among allowed ones; the length of a set
+    layer_sizes: tuple[int, ...] = ()
+    drafts: bool = False
+    draft_state_bytes: int = 0
+    draft_job_bytes: int = 0
+
+    def gives_back(self) -> int | None:
+        """How many guesses of a pass the next may take back here: None, any. A model measured before devices said so
+        gives back none where it cannot be taken back part of the way (it was then never guessed on)."""
+        return 0 if self.given_back is None and not self.takes_back else self.given_back
+
+    def layers_bytes(self, first: int, last: int) -> int:
+        """The weights of layers ``first`` to ``last`` (not with it): each its own size where known."""
+        if len(self.layer_sizes) == self.layers:
+            return sum(self.layer_sizes[first:last])
+        return (last - first) * self.layer_bytes
+
+
+# How much of its speed alone each job is to keep when a line takes several jobs at once and
+# nobody says otherwise. More seats spare later jobs the wait in line and slow every job down;
+# on the three models measured so far, the total written per second stops growing about where
+# each job is down to this share, so seats beyond it only make everyone slower. Read off those
+# curves; not derived.
+KEEP_SHARE = 0.65
+
+
+class SeatRule(Protocol):
+    """How many jobs a device takes at once, read off its measured curve: the most jobs at once among those measured
+    that the rule allows. One is always allowed, even when the rule would not allow it: a device takes at least that."""
+
+    def allows(self, curve: Concurrency, jobs: int) -> bool: ...
+
+    def said(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class KeepShare:
+    """Each job keeps at least this share of its speed alone."""
+
+    share: float = KEEP_SHARE
+
+    def allows(self, curve: Concurrency, jobs: int) -> bool:
+        return curve.share_of_alone(jobs) >= self.share
+
+    def said(self) -> str:
+        return f"keeping each job at {self.share:.0%} of its speed alone"
+
+
+@dataclass(frozen=True)
+class WithinBudget:
+    """Each job writes a token within this many milliseconds. This is how serving systems set it: a budget per token
+    for whoever reads, and as many jobs at once as stay within it. Against a job's speed alone, a device whose one job
+    takes a path of its own (a card's kernel for one position) keeps every job sharing a pass far below any share,
+    and then takes one job however many it could write within the budget."""
+
+    ms_per_token: float
+
+    def allows(self, curve: Concurrency, jobs: int) -> bool:
+        return curve.ms_per_token[jobs] <= self.ms_per_token
+
+    def said(self) -> str:
+        return f"each job writing a token within {self.ms_per_token:g} ms"
+
+
+def most_jobs(curve: Concurrency, rule: SeatRule) -> int:
+    """The most jobs at once, among those measured, that the rule allows; one if it allows none."""
+    return max((n for n in curve.ms_per_token if rule.allows(curve, n)), default=1)
+
+
+# How far off layer timings are taken to be, when saying whether a choice is fragile.
+TIMING_ERROR = 0.20
+
+
+@dataclass(frozen=True)
+class Concurrency:
+    """How fast one model chunk writes on one device when several jobs write
+    at once: jobs at once -> milliseconds each job takes per token.
+
+    There are two such curves for a chunk, and they are different things.
+    With ``batch`` the jobs share each pass, and results differ slightly at
+    near ties; without, each job has a slot of its own and results are
+    exactly those of a job alone.
+    """
+
+    batch: bool
+    ms_per_token: Mapping[int, float]
+    device: str = ""  # where it was measured, and on which chunk: it says nothing about any other
+    chunk: ChunkRef | None = None
+
+    def total_per_second(self, jobs: int) -> float:
+        """Tokens written per second by all the jobs together."""
+        return jobs * 1000 / self.ms_per_token[jobs]
+
+    def share_of_alone(self, jobs: int) -> float:
+        """Each job's speed as a share of its speed alone."""
+        return self.ms_per_token[1] / self.ms_per_token[jobs]
+
+    @property
+    def speed_monotone(self) -> bool:
+        """With fewer jobs at once, none is slower. The per-request guarantee
+        rests on this; it is read off the measurements as they are."""
+        counts = sorted(self.ms_per_token)
+        return all(self.ms_per_token[a] <= self.ms_per_token[b] for a, b in zip(counts, counts[1:]))
+
+    def most_jobs(self, min_share: float) -> int:
+        """The most jobs at once, among those measured, at which each still
+        writes at ``min_share`` of its speed alone or better."""
+        return max(n for n in self.ms_per_token if self.share_of_alone(n) >= min_share)
+
+
+@dataclass(frozen=True)
+class Link:
+    """A measured route between two devices."""
+
+    gbps: float
+    round_trip_ms: float
+
+    def one_way_ms(self, payload_bytes: int) -> float:
+        return self.round_trip_ms / 2 + payload_bytes * 8 / (self.gbps * 1e9) * 1000
+
+
+@dataclass(frozen=True)
+class Stage:
+    device: str
+    first_layer: int
+    last_layer: int  # exclusive
+
+    @property
+    def layers(self) -> int:
+        return self.last_layer - self.first_layer
+
+
+@dataclass(frozen=True)
+class Layout:
+    stages: tuple[Stage, ...]
+    ms_per_token: float
+
+    @property
+    def whole(self) -> bool:
+        return len(self.stages) == 1
+
+
+@dataclass(frozen=True)
+class Plan:
+    """The chosen layout, the best single device for comparison (``None`` if
+    no device holds the whole model), and how sure the choice is.
+
+    ``fragile`` means the choice between cutting and not cutting would flip
+    if some devices were really faster and others slower than measured, by
+    the stated error.
+    """
+
+    chosen: Layout
+    single: Layout | None
+    fragile: bool
+    considered: int
+    table: Mapping[str, tuple[Slot, ...]] = field(default_factory=dict)
+    narrowed: tuple[int, ...] = ()  # for lines over this many devices, only a short list of the devices was weighed
+
+    @property
+    def speedup_over_single(self) -> float | None:
+        return None if self.single is None else self.single.ms_per_token / self.chosen.ms_per_token
+
+
+class NoPlacement(Exception):
+    """The devices cannot hold the model however it is cut. ``missing``: what would make it fit, where it was
+    worked out (``missing_room``)."""
+
+    def __init__(self, *args, missing: dict | None = None):
+        super().__init__(*args)
+        self.missing = missing
+
+
+ANOTHER = "another machine"  # the name ``missing_room`` gives a device that is not there
+
+
+def missing_room(devices: Sequence[DeviceFacts], links: Mapping[frozenset, Link],
+                 fits: Callable[[Sequence[DeviceFacts], Mapping[frozenset, Link]], bool], *,
+                 headroom: float = 0.9, step: int = 2**26, most: int = 2**40) -> dict:
+    """When a model does not fit: how much more each device would have to lend for it to, and how much one more
+    device as slow as the slowest here would have to lend, each by ``fits`` (the placement itself, so the answer is
+    what placement would accept). Bytes, rounded up to ``step``.
+
+    A device is left out where lending more would not help: one held back by what it says it holds (a card whose
+    driver leaves less than is lent), or one that could lend up to ``most`` more and still not make it fit. The
+    other machine is taken to reach each device as the slowest one does, and that one by its slowest link."""
+
+    def least(works: Callable[[int], bool], upto: int) -> int | None:
+        if upto <= 0 or not works(upto):
+            return None
+        low, high = 0, -(-upto // step)  # in steps: works(high), and not works(low) (it did not fit as it is)
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (low, middle) if works(middle * step) else (middle, high)
+        return high * step
+
+    more: dict[str, int] = {}
+    for i, device in enumerate(devices):
+        if device.holds_bytes is not None and headroom * device.free_bytes >= device.holds_bytes:
+            continue  # what it says it holds is what stops it
+        upto = most if device.holds_bytes is None else int(device.holds_bytes / headroom) - device.free_bytes
+
+        def lent(extra: int, i=i, device=device) -> bool:
+            return fits([*devices[:i], replace(device, free_bytes=device.free_bytes + extra), *devices[i + 1:]], links)
+
+        found = least(lent, upto)
+        if found is not None:
+            more[device.name] = found
+    said: dict = {"lend_more": more}
+    if devices:
+        slowest = max(devices, key=lambda d: (d.ms_per_layer, d.name))
+        theirs = {pair: link for pair, link in links.items() if slowest.name in pair}
+        widest = max(theirs.values(), key=lambda link: link.round_trip_ms, default=Link(gbps=1.0, round_trip_ms=5.0))
+        joined = {**links, frozenset((ANOTHER, slowest.name)): widest,
+                  **{frozenset((ANOTHER, *(pair - {slowest.name}))): link for pair, link in theirs.items()}}
+        another = least(lambda bytes_: fits([*devices, replace(slowest, name=ANOTHER, free_bytes=bytes_, holds_bytes=None)], joined),
+                        most)
+        if another is not None:
+            said["another_machine"] = another
+    return said
+
+
+TOKEN_BYTES = 8  # a token id on the wire, give or take
+
+
+def plan_line(
+    model: ModelFacts,
+    devices: Sequence[DeviceFacts],
+    links: Mapping[frozenset, Link],
+    coordinator: str,
+    *,
+    context_tokens: int = 2048,
+    concurrency: int = 1,
+    kept: int = 0,
+    headroom: float = 0.9,
+    min_gain: float = 0.10,
+    timing_error: float = TIMING_ERROR,
+    min_layers: int = 1,
+    alike: Callable[[str, str], bool] | None = None,
+    most_devices: int | None = None,
+    cut_every: int = 1,
+    narrow_above: int | None = None,
+) -> Plan:
+    """Choose how to lay ``model`` out.
+
+    Every way of laying a line over k of n devices is weighed, which grows
+    very fast with both. With ``narrow_above``, when that would be more
+    ways than this for some k, the k devices are chosen first by a cheaper
+    reckoning and only lines over those are weighed: the devices are taken
+    fastest first, each given as many layers as it has room for, the last
+    one the rest, and of all the ways of picking k devices like that the
+    one with the least time in the layers is taken. That reckoning leaves
+    out what crossing between devices costs (the same wherever the cut is,
+    when every way leads through one place) and what the first and the last
+    stage hold besides layers; lines over the chosen devices are then
+    weighed in full. A better line over other devices can be missed.
+
+    ``cut_every`` above 1 weighs only cuts at every so many layers, and then
+    moves the cuts of the layout it chose by less than that to see whether a
+    finer one is better: far fewer layouts to weigh on a model of many
+    layers, at the price that a layout which fits only with cuts off that
+    grid is not found, and that the device order is chosen from the coarse
+    cuts.
+
+    ``coordinator`` is the device the request is driven from; a token's trip
+    to the first stage and back from the last is counted unless that stage is
+    the coordinator's own device. ``links`` maps a pair of device names to
+    the route between them.
+
+    ``min_gain`` is how much faster than the best single device a cut layout
+    must be predicted to be before it is preferred. ``timing_error`` is how
+    far off the timings may be, used only to say whether the choice is
+    fragile. Both are judgement calls, not measurements.
+
+    ``alike`` says whether two devices compute the model closely enough for
+    one to carry on from what the other computed. No line is cut between two
+    that do not. Without it every pair is taken to.
+
+    ``most_devices`` is the most devices a line may be laid over. With 1,
+    the model goes whole on one device or nowhere, and no link is needed:
+    that is for devices that cannot hand work to each other.
+
+    ``kept`` is how many jobs the line goes on remembering besides the
+    ``concurrency`` it writes at once (answered jobs kept for the next turn
+    of a conversation): memory is weighed for both, seats for the first.
+    """
+    remembered = concurrency + kept  # jobs whose memory the line holds at once
+    def hop(a: str, b: str, payload: int) -> float:
+        if a == b:
+            return 0.0
+        link = links.get(frozenset((a, b)))
+        if link is None:
+            raise KeyError(f"no measured link between {a} and {b}")
+        return link.one_way_ms(payload)
+
+    free = {d.name: _usable(d, headroom) for d in devices}  # what may be filled on each
+    held_as = {d.name: d.model or model for d in devices}
+
+    def fits(stages: tuple[Stage, ...]) -> bool:
+        return all(
+            _needs(held_as[s.device], s, context_tokens, remembered) <= free[s.device] for s in stages
+        )
+
+    def can_hand_on(stages: tuple[Stage, ...]) -> bool:
+        """A hidden state made on one device is of use to the next only if both
+        hold the model in numbers of the same size."""
+        return all(
+            held_as[here.device].hidden_bytes == held_as[there.device].hidden_bytes
+            and (alike is None or alike(here.device, there.device))
+            for here, there in zip(stages, stages[1:])
+        )
+
+    def cost(stages: tuple[Stage, ...], by_name: Mapping[str, DeviceFacts]) -> float:
+        total = 0.0
+        for stage in stages:
+            device = by_name[stage.device]
+            total += device.ms_per_pass + stage.layers * device.ms_per_layer
+        total += by_name[stages[-1].device].ms_to_score
+        if len(stages) == 1:
+            return total  # a whole model writes on its own device; nothing crosses per token
+        total += hop(coordinator, stages[0].device, TOKEN_BYTES)
+        for here, there in zip(stages, stages[1:]):
+            total += hop(here.device, there.device, held_as[here.device].hidden_bytes)
+        total += hop(stages[-1].device, coordinator, TOKEN_BYTES)
+        return total
+
+    def staged(order, cuts) -> tuple[Stage, ...]:
+        edges = (0, *cuts, model.layers)
+        return tuple(Stage(d, a, b) for d, a, b in zip(order, edges, edges[1:]))
+
+    def allowed(stages: tuple[Stage, ...]) -> bool:
+        if any(s.layers <= 0 for s in stages) or (len(stages) > 1 and any(s.layers < min_layers for s in stages)):
+            return False
+        return can_hand_on(stages) and reads_its_table(stages) and fits(stages)
+
+    def reads_its_table(stages: tuple[Stage, ...]) -> bool:
+        """A model that reads a table by its tokens: the layers up to and with the one before that step on the first
+        stage (the one given the tokens), on a device whose engine computes it."""
+        before = model.table_before
+        first = stages[0]
+        return before is None or (first.last_layer > before and held_as[first.device].computes_table)
+
+    def shortlist(count: int) -> list[str]:
+        """The devices a line over ``count`` of them is weighed on, when weighing every choice would be too much."""
+        by_name = {d.name: d for d in devices}
+        room = {name: min(model.layers, int(free[name] // max(
+            held_as[name].layer_bytes + (held_as[name].state_bytes * context_tokens + held_as[name].job_bytes) * remembered, 1))) for name in free}
+        least = max(1, min_layers) if count > 1 else 1
+        best: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {(0, 0): (0.0, ())}  # (devices taken, layers placed) -> time, which
+        for name in sorted(free, key=lambda n: (by_name[n].ms_per_layer, n)):  # fastest first: each is taken once, or not
+            for (taken, placed), (time_, which) in list(best.items()):
+                layers = min(room[name], model.layers - placed)
+                if taken == count or layers < least:
+                    continue
+                reached = (taken + 1, placed + layers)
+                spent = time_ + by_name[name].ms_per_pass + layers * by_name[name].ms_per_layer
+                if reached not in best or spent < best[reached][0]:
+                    best[reached] = (spent, (*which, name))
+        found = best.get((count, model.layers))
+        return list(found[1]) if found else []
+
+    feasible: list[tuple[Stage, ...]] = []
+    narrowed: list[int] = []
+    for count in range(1, min(len(devices), most_devices or len(devices)) + 1):
+        among = list(free)
+        places = len(range(cut_every, model.layers, cut_every))
+        if narrow_above is not None and perm(len(free), count) * comb(places, count - 1) > narrow_above:
+            among = shortlist(count)
+            narrowed.append(count)
+        for order in permutations(among, count):
+            for cuts in combinations(range(cut_every, model.layers, cut_every), count - 1):
+                stages = staged(order, cuts)
+                if allowed(stages):
+                    feasible.append(stages)
+    if not feasible:
+        raise NoPlacement(f"{model.weights} does not fit on these devices however it is cut; "
+                          + _whole_needs(held_as, devices, context_tokens, concurrency, headroom, kept))
+
+    def decide(facts: Sequence[DeviceFacts], among: Sequence[tuple[Stage, ...]]) -> tuple[Layout, Layout | None, Layout | None]:
+        """The choice these timings lead to, the best single device, and the best cut."""
+        by_name = {d.name: d for d in facts}
+        layouts = [Layout(stages, cost(stages, by_name)) for stages in among]
+
+        def best(candidates: list[Layout]) -> Layout | None:
+            return min(candidates, key=lambda l: (l.ms_per_token, len(l.stages)), default=None)
+
+        single = best([l for l in layouts if l.whole])
+        cut = best([l for l in layouts if not l.whole])
+        if single is None:
+            return cut, None, cut
+        if cut is None or cut.ms_per_token > (1 - min_gain) * single.ms_per_token:
+            return single, single, cut
+        return cut, single, cut
+
+    chosen, single, cut = decide(devices, feasible)
+    if cut_every > 1 and not chosen.whole:
+        # The same devices in the same order, every cut moved by less than the grid's step.
+        order, coarse = [s.device for s in chosen.stages], [s.last_layer for s in chosen.stages[:-1]]
+        nearby = [stages for moves in product(range(1 - cut_every, cut_every), repeat=len(coarse))
+                  if allowed(stages := staged(order, [at + by for at, by in zip(coarse, moves)]))]
+        finer = decide(devices, nearby)[2]
+        if finer is not None and finer.ms_per_token < chosen.ms_per_token:
+            chosen = finer
+    # Would the choice between cutting and not cutting change if each device's
+    # timings were off by the stated error, in whichever direction hurts?
+    # Only layouts that could come out best under some such error are weighed again, and only the
+    # devices in them are varied: a layout whose time at its most favourable is still above the
+    # best one's at its least cannot win. (Varying every device and weighing every layout doubles
+    # the work with each device: minutes with twelve.)
+    by_name = {d.name: d for d in devices}
+    spread = (1 + timing_error) / (1 - timing_error)
+    close = [stages for stages in feasible
+             if any(leader is not None and (len(stages) == 1) == leader.whole
+                    and cost(stages, by_name) <= spread * leader.ms_per_token for leader in (single, cut))]
+    varied = sorted({stage.device for stages in close for stage in stages})
+    fragile = len(close) * 2 ** len(varied) > MOST_WEIGHED  # too much to try: said to be fragile rather than assumed not to be
+    if not fragile:
+        for signs in product((1 - timing_error, 1 + timing_error), repeat=len(varied)):
+            factor = dict(zip(varied, signs))
+            shaken = [replace(d, ms_per_layer=d.ms_per_layer * factor[d.name], ms_per_pass=d.ms_per_pass * factor[d.name],
+                              ms_to_score=d.ms_to_score * factor[d.name]) if d.name in factor else d for d in devices]
+            if decide(shaken, close)[0].whole != chosen.whole:
+                fragile = True
+                break
+
+    table = {s.device: (Slot(model.weights, concurrency, None, frozenset({_chunk(model, s)})),) for s in chosen.stages}
+    return Plan(chosen, single, fragile, len(feasible), table, tuple(narrowed))
+
+
+def _whole_needs(held_as: Mapping[str, ModelFacts], devices: Sequence[DeviceFacts], context_tokens: int, concurrency: int,
+                 headroom: float, kept: int = 0) -> str:
+    """What the whole model would take on each device, against the room placement leaves itself there: why none
+    fits, said in numbers."""
+    gib = 2**30
+    said = []
+    for device in sorted(devices, key=lambda d: d.name):
+        name, model = device.name, held_as[device.name]
+        whole = Stage(name, 0, model.layers)
+        weights = _needs(model, whole, 0, 0)
+        remembered = _needs(model, whole, context_tokens, concurrency + kept) - weights
+        said.append(f"{name}: whole, {weights / gib:.2f} GiB of weights and {remembered / gib:.2f} GiB remembered for "
+                    f"{concurrency} at once" + (f" and {kept} kept" if kept else "") + f" at {context_tokens} positions, against {headroom:.0%} of "
+                    f"{device.free_bytes / gib:.2f} GiB free"
+                    + ("" if device.holds_bytes is None else f" and the {device.holds_bytes / gib:.2f} GiB it says it holds"))
+    return "; ".join(said)
+
+
+def _needs(model: ModelFacts, stage: Stage, context_tokens: int, concurrency: int) -> int:
+    """Memory a stage takes: its weights, and what its layers remember for every job at once."""
+    first, last = stage.first_layer == 0, stage.last_layer == model.layers
+    weights = model.layers_bytes(stage.first_layer, stage.last_layer)
+    if first or (last and model.tied):
+        weights += model.table_bytes
+    if last:
+        weights += model.head_bytes
+    drafting = (model.draft_state_bytes * context_tokens + model.draft_job_bytes) if last else 0
+    return weights + (stage.layers * (model.state_bytes * context_tokens + model.job_bytes) + drafting) * concurrency
+
+
+def _chunk(model: ModelFacts, stage: Stage) -> ChunkRef:
+    part = Part(
+        stage.first_layer,
+        None if stage.last_layer == model.layers else stage.last_layer,
+        reads_tokens=stage.first_layer == 0,
+        gives_scores=stage.last_layer == model.layers,
+    )
+    return ChunkRef(model.weights, part, model.quantization, model.compute_dtype, model.version)
+
+
+def line_of(plan: Plan) -> list[tuple[str, ChunkRef]]:
+    """The chosen layout as (device name, chunk) pairs, in the order a token travels."""
+    return [(stage.device, next(iter(plan.table[stage.device][0].chunks))) for stage in plan.chosen.stages]
+
+
+MOST_DRAFTS = 4  # the most drafts a pass is measured and asked to check: a pass over more was not found to pay
+SURE_ABOVE = 49152  # of 2^16: 0.75, the best of what was tried on the real model (three drafts at most, each so sure)
+
+
+@dataclass(frozen=True)
+class DraftCosts:
+    """What drafting costs on a main line whose last stage has the model's own guessing layer, measured on that
+    layout: a pass over one token and k guesses (``pass_ms``, only as many as every device of the line takes back),
+    and what each draft adds to the pass that gives it (``draft_ms``). ``sure_above``: a draft less sure than this is
+    not given (``Engine.run``)."""
+
+    pass_ms: Mapping[int, float]
+    draft_ms: float
+    sure_above: int = SURE_ABOVE
+
+    @property
+    def most(self) -> int:
+        return max(self.pass_ms)
+
+
+@dataclass(frozen=True)
+class Serving:
+    """How one model is served to a queue of jobs.
+
+    plan: the main line, which sets what "no later than without help" means.
+    main_seats: how many jobs the main line takes at once.
+    helpers: devices outside the main line that hold a whole copy of the
+        model, and how many jobs each takes at once: read off its own curve
+        where it has one, as the main line's seats are.
+    table: every device's rows, the main line's and the helpers'.
+    helper_slower: helper -> how many times longer than the main line it
+        takes to write a token, by the timings the layout was made from (each
+        as it writes with all its seats taken, where that was measured).
+    drafts: the main line is over several devices and its last has the
+        model's own guessing layer, which every pass on it then feeds
+        (``coordinate.DraftingLine``). ``draft_most``: the most drafts a pass
+        may check there, as every device of the line takes back that many
+        (0: none, and nothing is measured). ``draft_costs``: measured on this
+        layout; only with them are jobs written with drafts.
+    """
+
+    plan: Plan
+    main_seats: int
+    helpers: Mapping[str, int]
+    table: Mapping[str, tuple[Slot, ...]]
+    guesser: tuple[str, ChunkRef] | None = None  # the device and chunk of a smaller model that guesses ahead
+    guesser_apart: bool = False  # it is not on the main line's one device: it writes ahead and is never waited for
+    helper_slower: Mapping[str, float] = field(default_factory=dict)
+    drafts: bool = False
+    draft_most: int = 0
+    draft_costs: DraftCosts | None = None
+
+
+def plan_serving(
+    model: ModelFacts,
+    devices: Sequence[DeviceFacts],
+    links: Mapping[frozenset, Link],
+    coordinator: str,
+    *,
+    main_seats: int | None = None,
+    kept: int = 0,
+    helper_seats: int = 1,
+    batch: bool = False,
+    context_tokens: int = 2048,
+    headroom: float = 0.9,
+    guesser: ModelFacts | None = None,
+    guesser_on: Mapping[str, ModelFacts] | None = None,
+    guesser_room: Mapping[str, int] | None = None,
+    no_help: Collection[str] = (),
+    curve: Concurrency | None = None,
+    helper_curves: Mapping[str, Concurrency] | None = None,
+    min_share: float | None = None,
+    seat_rule: SeatRule | None = None,
+    alike: Callable[[str, str], bool] | None = None,
+    **line_options,
+) -> Serving:
+    """Lay the model out as a main line (``plan_line``), then make a helper of
+    every device the line does not use that can hold the whole model.
+
+    The seat counts are given, not chosen. With ``batch``, a slot that holds
+    the whole model and has more than one seat lets its jobs share passes; a
+    line cut over several devices cannot, so its slots never batch. Without
+    ``batch``, a whole model with several seats is written as that many
+    slots of one seat, all holding the same chunk.
+
+    ``curve`` is how the main line's device was measured to write with
+    several jobs at once, sharing passes or not as ``batch`` says. Given it,
+    a seat count beyond what was measured is refused, and when no seat count
+    is given it is read off the curve by ``seat_rule``: the most jobs at once
+    it allows (``most_jobs``). ``min_share`` is short for ``KeepShare`` with
+    that share; with neither, each job keeps ``KEEP_SHARE``. Without a curve
+    and without a seat count, the main line has one seat. A helper's seats
+    are read off its own curve by the same rule (``helper_curves``).
+
+    ``guesser`` is a smaller model that may guess ahead for the main line,
+    with its sizes as the main line's device holds it. It
+    gets a slot of its own on the main line's device, in the one layout that
+    was measured: the main line whole on one device with one seat, and room
+    there for both models.
+
+    ``guesser_room`` is the free memory of devices that hold the smaller model
+    and not this one (too small for it, say), which are therefore not among
+    ``devices``: they can hold the guesser and nothing else.
+    ``guesser_on`` is the same smaller model as other devices hold it. Where
+    it cannot go beside the main line it is put on one of them, and then it
+    writes ahead without being waited for (taking turns with a guesser on
+    another device was measured slower than not guessing). For a line cut
+    over several devices it goes on the device with the fewest of the
+    model's layers that has room, which waits for most of every pass (the
+    one layout of that kind that was measured); failing that, and for a
+    whole line, on a device the line does not use. One seat on the main
+    line, as beside it.
+
+    ``kept`` is how many answered jobs the main line goes on remembering
+    besides its seats (``plan_line``): its devices need memory for them too.
+    A helper keeps none.
+
+    Devices in ``no_help`` may be part of the main line but are not made
+    helpers and are not given the guesser: they have other work (another
+    model's main line), which helping here would slow down.
+
+    ``helper_curves`` is how devices that may become helpers were measured
+    writing several jobs at once, each with the whole model there. A helper
+    with a curve measured the way these seats run (``batch``) takes as many
+    jobs at once as the curve allows at the same share of its speed alone as
+    the main line (and as its memory holds), instead of ``helper_seats``: a
+    machine that helps with the jobs that are waiting writes many of them side
+    by side, as it would serving alone. What it writes per job at that count
+    is what it is set against the main line with (``helper_slower``).
+
+    ``alike`` is as for ``plan_line``; a device is also made a helper only
+    if it computes like every device of the main line, since its answers
+    are used in place of theirs.
+    """
+    if min_share is not None and seat_rule is not None:
+        raise ValueError("give a share of the speed alone or a rule, not both")
+    rule = seat_rule if seat_rule is not None else KeepShare(KEEP_SHARE if min_share is None else min_share)
+    if curve is not None:
+        if curve.batch != batch:
+            raise ValueError("the curve was measured " + ("sharing passes" if curve.batch else "with a slot per job")
+                             + ", which is not how these seats would run")
+        if main_seats is not None and min_share is not None:
+            raise ValueError("give a seat count or a share of the speed alone, not both")
+        if main_seats is None:
+            main_seats = most_jobs(curve, rule)
+        elif main_seats not in curve.ms_per_token:
+            raise ValueError(f"{main_seats} jobs at once was not measured; measured: {sorted(curve.ms_per_token)}")
+    elif min_share is not None:
+        raise ValueError("a share of the speed alone can only be asked for with a measured curve")
+    if main_seats is None:
+        main_seats = 1
+    plan = plan_line(
+        model, devices, links, coordinator,
+        context_tokens=context_tokens, concurrency=main_seats, kept=kept, headroom=headroom, alike=alike, **line_options,
+    )
+    whole = Stage("", 0, model.layers)
+
+    def rows(seats: int) -> tuple[Slot, ...]:
+        chunk = frozenset({_chunk(model, whole)})
+        if batch or seats == 1:
+            return (Slot(model.weights, seats, None, chunk, batch=batch and seats > 1),)
+        # Seats that do not share passes get a slot each, so that their jobs compute side by
+        # side; in one slot they would take turns. The weights are in memory once either way.
+        return tuple(Slot(f"{model.weights} #{n}", 1, None, chunk) for n in range(1, seats + 1))
+
+    table = dict(plan.table)
+    if plan.chosen.whole:
+        table[plan.chosen.stages[0].device] = rows(main_seats)
+    used = {stage.device for stage in plan.chosen.stages}
+    helper_ms: dict[str, float] = {}
+
+    def seats_of(device: DeviceFacts) -> int | None:
+        """How many jobs this device takes at once as a helper; None: it cannot hold even one."""
+        fits = lambda seats: _needs(device.model or model, whole, context_tokens, seats) <= _usable(device, headroom)
+        own = (helper_curves or {}).get(device.name)
+        if own is not None and own.batch == batch:
+            for seats in sorted((n for n in own.ms_per_token if n <= most_jobs(own, rule)), reverse=True):
+                if fits(seats):
+                    helper_ms[device.name] = own.ms_per_token[seats]
+                    return seats
+        return helper_seats if fits(helper_seats) else None
+
+    helpers = {}
+    for device in devices:
+        if device.name in used or device.name in no_help or not (alike is None or all(alike(device.name, other) for other in used)):
+            continue
+        seats = seats_of(device)
+        if seats is not None:
+            helpers[device.name] = seats
+    for name, seats in helpers.items():
+        table[name] = rows(seats)
+    if curve is not None and curve.device:
+        measured = (curve.device, curve.chunk)
+        chosen = (plan.chosen.stages[0].device, _chunk(model, whole)) if plan.chosen.whole else None
+        if chosen != measured:
+            raise ValueError(
+                f"the curve was measured on {curve.device} with the whole model there; "
+                "the main line placement chose is not that, so the curve says nothing about its seats"
+            )
+    placed = None
+    if guesser is not None and plan.chosen.whole and main_seats == 1:
+        home = plan.chosen.stages[0].device
+        small = Stage("", 0, guesser.layers)
+        there = next(d for d in devices if d.name == home)
+        both = _needs(there.model or model, whole, context_tokens, main_seats + kept) + _needs(guesser, small, context_tokens, 1)
+        if both <= _usable(there, headroom):
+            placed = (home, _chunk(guesser, small))
+            table[home] = (*table[home], Slot(f"{guesser.weights} (guesses)", 1, None, frozenset({placed[1]})))
+    apart = False
+    if placed is None and guesser_on and main_seats == 1:
+        stage_of = {stage.device: stage for stage in plan.chosen.stages}
+        on_the_line = [] if plan.chosen.whole else sorted(stage_of, key=lambda name: (stage_of[name].layers, name))
+        for name in [*on_the_line, *sorted(set(guesser_on) - set(stage_of))]:
+            if name not in guesser_on or name in no_help:
+                continue
+            there, small_model = next((d for d in devices if d.name == name), None), guesser_on[name]
+            lent = (guesser_room or {}).get(name)
+            room = _usable(there, headroom) if there is not None else None if lent is None else headroom * lent
+            if room is None:
+                continue  # nothing is known of its memory: it is not given anything to hold
+            small = Stage("", 0, small_model.layers)
+            taken = 0
+            if name in stage_of:
+                taken = _needs(there.model or model, stage_of[name], context_tokens, main_seats + kept)
+            elif name in helpers:
+                taken = _needs(there.model or model, whole, context_tokens, helpers[name])
+            if taken + _needs(small_model, small, context_tokens, 1) <= room:
+                placed, apart = (name, _chunk(small_model, small)), True
+                table[name] = (*table.get(name, ()), Slot(f"{small_model.weights} (guesses)", 1, None, frozenset({placed[1]})))
+                break
+    # How fast each helper writes beside the main line: what a rule needs to tell a copy that can be whole in
+    # time from one that cannot.
+    main_ms = curve.ms_per_token[main_seats] if curve is not None and main_seats in curve.ms_per_token else plan.chosen.ms_per_token
+    alone_ms = {device.name: device.ms_per_pass + (device.model or model).layers * device.ms_per_layer + device.ms_to_score for device in devices}
+    helper_ms = {name: helper_ms.get(name, alone_ms[name]) for name in helpers}
+    slower = {name: helper_ms[name] / main_ms for name in helpers if main_ms > 0 and helper_ms[name] > 0}
+    # Every row says how long a job started there may grow: the context each seat was planned for. A device then
+    # makes its jobs' memory that long, whatever it was started with.
+    table = {name: tuple(replace(row, room=context_tokens) for row in rows) for name, rows in table.items()}
+    return Serving(
+        replace(plan, table={name: table[name][:1] for name in plan.table}), main_seats, helpers, table, placed, apart, slower
+    )

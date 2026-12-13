@@ -1,0 +1,379 @@
+"""``fjotur connect <tool>``: what a coding tool needs to be set to, to use the pool's model as its own.
+
+    fjotur connect claude-code [--model M] [--write] [--check]
+    fjotur connect opencode    [--model M] [--write] [--check]
+
+It asks the entry on this machine how many positions the model is served
+for (``/v1/fjotur/count``), works out from that how long an answer a tool
+may ask for and how much of the window its prompt may fill, and prints the
+settings. With ``--write`` it puts them into the tool's own settings file:
+the file as it was is copied beside it first, the settings are merged into
+what is there (nothing else in the file changes), and the file is readable
+by its owner only, as it then holds the entry's key. With ``--check`` it
+sends one question and one request that calls a tool, the way that tool
+sends them, and says what came back.
+
+Each tool is one ``Tool``: where its settings live, what they are, how they
+are merged, and how it sends a request. Another tool is another of them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Protocol
+
+LEAST_OUTPUT = 4096  # the longest answer a tool is let ask for, at least: a compaction summary is asked for at this length
+# At or below this, Claude Code's full prompt leaves too little room: about 12,000 positions with Qwen's tokenizers
+# (Claude Code 2.1.337, 11 tools listed), before the conversation itself.
+SMALL_WINDOW = 40960
+# Where Claude Code (2.1.337) acts on its own, measured against an entry that reports a chosen prompt length: it
+# compacts the conversation once the prompt reaches the window less its longest answer less about 13,000, and refuses
+# to go on ("Prompt is too long") once it reaches the window less its longest answer less about 3,000. Its prompt with
+# its basic tools is about 1,100 positions before the conversation.
+CLAUDE_CODE_COMPACTS_BEFORE = 13000
+CLAUDE_CODE_STOPS_BEFORE = 3000
+CLAUDE_CODE_LEAST_OUTPUT = 1024
+# Under this the room left (window less 1,024 less 3,000) does not hold its own prompt and a turn: told 4096 it
+# refused the second request of the first turn; told 8192, compaction off, it held four turns on the pool.
+CLAUDE_CODE_LEAST_WINDOW = 8192
+
+Post = Callable[[str, dict, dict], tuple[int, bytes]]  # (path, body, headers) -> (status, body)
+
+
+@dataclass(frozen=True)
+class Target:
+    """The entry a tool is pointed at: its address (no ``/v1``), key, model, and the positions the model is served for."""
+
+    url: str
+    key: str
+    model: str
+    context: int
+
+    @property
+    def output(self) -> int:
+        """The longest answer a tool may ask for: an eighth of the window, never under ``LEAST_OUTPUT`` and never over
+        half the window, so that a prompt keeps the other half. A tool asks its compaction summary for this much, and
+        writes a whole file in one call: at 4,096 on a wide window both were cut short. The entry fits each request's
+        own limit to the room its prompt leaves, so this is only a ceiling."""
+        return min(max(LEAST_OUTPUT, self.context // 8), self.context // 2)
+
+    @property
+    def prompt_room(self) -> int:
+        """How much of the window a prompt may fill and still leave room for the longest answer."""
+        return max(1024, self.context - self.output)
+
+
+class Tool(Protocol):
+    name: str
+
+    def output(self, target: Target) -> int:
+        """The longest answer this tool is let ask for on this window."""
+        ...
+
+    def settings(self, target: Target) -> dict:
+        """What the tool is set to, as it is written into its settings file (the part that is ours)."""
+        ...
+
+    def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path: ...
+
+    def merged(self, existing: dict, target: Target) -> dict:
+        """The tool's settings file with ours put into it; everything else in it as it was."""
+        ...
+
+    def notes(self, target: Target) -> list[str]:
+        """What the owner should know about this tool on this pool, in a sentence each."""
+        ...
+
+    def check(self, target: Target, post: Post) -> list[str]:
+        """Send one question and one request that calls a tool, as the tool sends them; what came back, a line each."""
+        ...
+
+
+WEATHER_TOOL = ("get_weather", "Gets the weather in a city.", {"type": "object", "properties": {"city": {"type": "string"}},
+                                                                "required": ["city"]})
+QUESTION = "Reply with one word: ready."
+CALLING = "What is the weather in Taipei? Use the get_weather tool."
+
+
+def _sse(raw: bytes) -> list[dict]:
+    return [json.loads(line[6:]) for line in raw.decode(errors="replace").split("\n") if line.startswith("data: {")]
+
+
+def _broken(status: int, raw: bytes, events: list[dict]) -> str | None:
+    """Why a reply failed, or None: refused outright, or a stream that ended in an error event after it began
+    (Anthropic's ``{"type": "error"}``, or a chunk with ``error`` and no ``choices``), whose text so far is not an answer."""
+    if status != 200:
+        return f"{status} {raw[:300].decode(errors='replace')}"
+    ended = next((e for e in events if e.get("type") == "error" or "error" in e), None)
+    return None if ended is None else f"the stream ended in an error: {json.dumps(ended.get('error'))[:300]}"
+
+
+class ClaudeCode:
+    """Claude Code: its settings file's ``env``, which it reads at start. It sends Anthropic's Messages format, and adds
+    ``/v1/messages`` to the address itself."""
+
+    name = "claude-code"
+
+    @staticmethod
+    def compacts(target: Target) -> bool:
+        """Whether its own compaction is of use on this window: it begins where a quarter of the window or more is
+        still left to the conversation. Below that it compacts every turn (on 8,192 and 16,384 it did, and each turn
+        then paid for a summary and read its prompt anew)."""
+        return target.context - target.output - CLAUDE_CODE_COMPACTS_BEFORE >= target.context // 4
+
+    def output(self, target: Target) -> int:
+        """Its longest answer: the tool's usual one; with compaction off, an eighth of the window and at least 1,024,
+        since every position it keeps for an answer is taken from where the conversation stops."""
+        if self.compacts(target):
+            return target.output
+        return min(target.output, max(CLAUDE_CODE_LEAST_OUTPUT, target.context // 8))
+
+    def room(self, target: Target) -> int:
+        """How long a prompt may grow before it stops the conversation itself."""
+        return target.context - self.output(target) - CLAUDE_CODE_STOPS_BEFORE
+
+    def settings(self, target: Target) -> dict:
+        env = {
+            "ANTHROPIC_BASE_URL": target.url,
+            "ANTHROPIC_AUTH_TOKEN": target.key,
+            # Every model it may pick by name (its main one, its small fast one for titles and summaries, its subagents')
+            # is the pool's: a Claude model's name is refused by the entry.
+            "ANTHROPIC_MODEL": target.model,
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": target.model,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": target.model,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": target.model,
+            "ANTHROPIC_SMALL_FAST_MODEL": target.model,
+            "CLAUDE_CODE_SUBAGENT_MODEL": target.model,
+            # Without them it takes the window for a Claude model's and never compacts, or compacts every turn.
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(target.context),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(self.output(target)),
+            # It would otherwise send its telemetry and update checks, which have nothing to do with the pool.
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        }
+        if target.context <= SMALL_WINDOW:
+            env["CLAUDE_CODE_SIMPLE"] = "1"  # its few basic tools: the full set alone would fill a third of the window
+        if not self.compacts(target):
+            env["DISABLE_AUTO_COMPACT"] = "1"
+        return {"env": env}
+
+    def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:
+        folder = environ.get("CLAUDE_CONFIG_DIR")
+        return (pathlib.Path(folder) if folder else home / ".claude") / "settings.json"
+
+    def merged(self, existing: dict, target: Target) -> dict:
+        env = existing.get("env") if isinstance(existing.get("env"), dict) else {}
+        return {**existing, "env": {**env, **self.settings(target)["env"]}}
+
+    def notes(self, target: Target) -> list[str]:
+        said = [f"The address has no /v1 at the end ({target.url}): Claude Code adds /v1/messages itself.",
+                "No Anthropic login or key is used: the token is the pool entry's own key.",
+                f"It is told the window is {target.context} positions and may ask for answers of up to "
+                f"{self.output(target)}; from the window it works out where to compact the conversation (a model it does "
+                "not know is otherwise taken to have a window of its own guessing)."]
+        if not self.compacts(target) and target.context >= CLAUDE_CODE_LEAST_WINDOW:
+            said.append(f"On this window its own compaction would run every turn, so it is off (DISABLE_AUTO_COMPACT=1): "
+                        f"a conversation ends at about {self.room(target)} positions with \"Prompt is too long\"; "
+                        "start a new one there (/clear).")
+        if target.context <= SMALL_WINDOW:
+            said.append(f"The window is small ({target.context}): CLAUDE_CODE_SIMPLE=1 gives it its few basic tools only, "
+                        "since its full prompt is about 12,000 positions before the conversation begins.")
+        if target.context < CLAUDE_CODE_LEAST_WINDOW:
+            said.append(f"The window is too small for Claude Code ({target.context}): it stops a conversation itself, "
+                        f"\"Prompt is too long\", unless the window is at least {CLAUDE_CODE_LEAST_WINDOW}. "
+                        "Serve the model for more positions (the front's --context).")
+        return said
+
+    @staticmethod
+    def _asked(target: Target, question: str, max_tokens: int) -> dict:
+        """A request with what Claude Code sends with every one (as 2.1.337 does): its billing line first in the system
+        prompt, thinking, effort, the clearing of old thinking, a placeholder tool marked to be loaded later, and the
+        environment as a system message after the user's."""
+        return {"model": target.model, "max_tokens": max_tokens, "stream": True,
+                "thinking": {"type": "adaptive", "display": "omitted"}, "output_config": {"effort": "medium"},
+                "context_management": {"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]},
+                "metadata": {"user_id": "{}"},
+                "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=0; cc_entrypoint=cli;"},
+                           {"type": "text", "text": "You are a coding agent.", "cache_control": {"type": "ephemeral"}}],
+                "tools": [{"name": "DeferredToolPlaceholder", "description": "Never call this tool.",
+                           "input_schema": {"type": "object", "properties": {}}, "defer_loading": True}],
+                "messages": [{"role": "user", "content": [{"type": "text", "text": question}]},
+                             {"role": "system", "content": "# Environment\nA check from fjotur connect."}]}
+
+    def check(self, target: Target, post: Post) -> list[str]:
+        headers = {"Authorization": f"Bearer {target.key}", "anthropic-version": "2023-06-01", "Content-Type": "application/json",
+                   "anthropic-beta": "claude-code-20250219,context-management-2025-06-27,advanced-tool-use-2025-11-20"}
+        said = []
+        if target.context < CLAUDE_CODE_LEAST_WINDOW:
+            said.append(f"window: failed, {target.context} positions; Claude Code needs at least {CLAUDE_CODE_LEAST_WINDOW}")
+        status, raw = post("/v1/messages?beta=true", self._asked(target, QUESTION, 64), headers)
+        events = _sse(raw) if status == 200 else []
+        text = "".join(e["delta"].get("text", "") for e in events if e.get("type") == "content_block_delta")
+        stop = next((e["delta"].get("stop_reason") for e in events if e.get("type") == "message_delta"), None)
+        broken = _broken(status, raw, events) or (None if stop else "the stream ended without a stop reason")
+        said.append(f"question: failed, {broken}" if broken else f"question: {status}, answered {text.strip()!r} ({stop})")
+        name, description, schema = WEATHER_TOOL
+        calling = self._asked(target, CALLING, 256)
+        calling["tools"] = [{"name": name, "description": description, "input_schema": schema}, *calling["tools"]]
+        status, raw = post("/v1/messages?beta=true", calling, headers)
+        events = _sse(raw) if status == 200 else []
+        used = [e["content_block"] for e in events if e.get("type") == "content_block_start" and e["content_block"]["type"] == "tool_use"]
+        given = "".join(e["delta"].get("partial_json", "") for e in events if e.get("type") == "content_block_delta")
+        if broken := _broken(status, raw, events):
+            said.append(f"tool call: failed, {broken}")
+        elif used:
+            said.append(f"tool call: called {used[0]['name']} with {given}")
+        else:
+            said.append("tool call: answered without calling the tool (the model chose not to; the request itself went through)")
+        return said
+
+
+class OpenCode:
+    """OpenCode: a provider of its own in its settings file, spoken to in the chat completions format."""
+
+    name = "opencode"
+    PROVIDER = "fjotur"
+
+    def output(self, target: Target) -> int:
+        return target.output
+
+    def settings(self, target: Target) -> dict:
+        return {"provider": {self.PROVIDER: {
+                    "npm": "@ai-sdk/openai-compatible", "name": "Fjotur pool",
+                    "options": {"baseURL": f"{target.url}/v1", "apiKey": target.key},
+                    "models": {target.model: {"name": f"{target.model} (Fjotur pool)", "tool_call": True,
+                                              # without input it never compacts the conversation
+                                              "limit": {"context": target.context, "input": target.prompt_room,
+                                                        "output": target.output}}}}},
+                "model": f"{self.PROVIDER}/{target.model}"}
+
+    def path(self, home: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:
+        folder = environ.get("XDG_CONFIG_HOME")
+        return (pathlib.Path(folder) if folder else home / ".config") / "opencode" / "opencode.json"
+
+    def merged(self, existing: dict, target: Target) -> dict:
+        ours = self.settings(target)
+        providers = existing.get("provider") if isinstance(existing.get("provider"), dict) else {}
+        return {"$schema": "https://opencode.ai/config.json", **existing, "provider": {**providers, **ours["provider"]},
+                "model": ours["model"]}
+
+    def notes(self, target: Target) -> list[str]:
+        return [f"It is told the window is {target.context} positions, that a prompt may fill {target.prompt_room} of them "
+                f"(it compacts the conversation before that), and that answers may be up to {target.output}.",
+                f"The pool's model becomes OpenCode's default ({self.PROVIDER}/{target.model}); other providers stay as they were.",
+                "Its first start fetches the provider's package from npm, once.",
+                "This file's form follows OpenCode's documented settings and has not yet been tried with OpenCode itself."]
+
+    def check(self, target: Target, post: Post) -> list[str]:
+        headers = {"Authorization": f"Bearer {target.key}", "Content-Type": "application/json"}
+        said = []
+        status, raw = post("/v1/chat/completions", {"model": target.model, "max_tokens": 64, "stream": True,
+                                                    "messages": [{"role": "user", "content": QUESTION}]}, headers)
+        chunks = _sse(raw) if status == 200 else []
+        text = "".join((c["choices"][0]["delta"].get("content") or "") for c in chunks if c.get("choices"))
+        broken = _broken(status, raw, chunks) or (None if chunks else "the stream was empty")
+        said.append(f"question: failed, {broken}" if broken else f"question: {status}, answered {text.strip()!r}")
+        name, description, schema = WEATHER_TOOL
+        status, raw = post("/v1/chat/completions", {
+            "model": target.model, "max_tokens": 256, "stream": True, "messages": [{"role": "user", "content": CALLING}],
+            "tools": [{"type": "function", "function": {"name": name, "description": description, "parameters": schema}}]}, headers)
+        chunks = _sse(raw) if status == 200 else []
+        calls = [d for c in chunks if c.get("choices") for d in c["choices"][0]["delta"].get("tool_calls") or []]
+        if broken := _broken(status, raw, chunks):
+            said.append(f"tool call: failed, {broken}")
+        elif calls:
+            said.append(f"tool call: called {calls[0]['function']['name']} with {calls[0]['function']['arguments']}")
+        else:
+            said.append("tool call: answered without calling the tool (the model chose not to; the request itself went through)")
+        return said
+
+
+TOOLS: dict[str, Tool] = {tool.name: tool for tool in (ClaudeCode(), OpenCode())}
+
+
+def context_of(model: str, key: str, post: Post) -> int:
+    """How many positions the entry serves ``model`` for, as it says itself."""
+    status, raw = post("/v1/fjotur/count", {"requests": [{"model": model, "messages": [{"role": "user", "content": "x"}]}]},
+                       {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    if status != 200:
+        raise RuntimeError(f"the entry did not say how long {model} may be ({status}): {raw[:300].decode(errors='replace')}")
+    [counted] = json.loads(raw)["counts"]
+    if "error" in counted:
+        raise RuntimeError(f"the entry does not serve {model}: {counted['error']}")
+    return int(counted["context"])
+
+
+def write(tool: Tool, target: Target, path: pathlib.Path, clock: Callable[[], float] = time.time) -> pathlib.Path | None:
+    """Put ``target``'s settings into the tool's file: the file as it was copied beside it first (returned; None when
+    there was none), then the merged file written whole, readable by its owner only."""
+    existing, backup = {}, None
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        try:
+            existing = json.loads(text) if text.strip() else {}
+        except ValueError:
+            raise RuntimeError(f"{path} is not JSON; it is left as it is") from None
+        if not isinstance(existing, dict):
+            raise RuntimeError(f"{path} is not a JSON object; it is left as it is")
+        backup = path.with_name(f"{path.name}.before-fjotur-{time.strftime('%Y%m%d-%H%M%S', time.localtime(clock()))}")
+        shutil.copy2(path, backup)
+        os.chmod(backup, 0o600)  # the old file may hold keys of its own
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = path.with_name(f".{path.name}.fjotur-{os.getpid()}")
+    descriptor = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+        json.dump(tool.merged(existing, target), out, ensure_ascii=False, indent=2)
+        out.write("\n")
+    os.replace(fresh, path)
+    os.chmod(path, 0o600)
+    return backup
+
+
+def run(tool: Tool, target: Target, say: Callable[[str], None], *, do_write: bool, do_check: bool, post: Post,
+        home: pathlib.Path, environ: Mapping[str, str], clock: Callable[[], float] = time.time) -> int:
+    path = tool.path(home, environ)
+    say(f"{tool.name} → {target.model} at {target.url} (window {target.context}, answers up to {tool.output(target)})")
+    shown = json.loads(json.dumps(tool.settings(target)).replace(target.key, "<the entry's key>")) if target.key else tool.settings(target)
+    say(f"settings for {path}:")
+    for line in json.dumps(shown, ensure_ascii=False, indent=2).splitlines():
+        say("  " + line)
+    for note in tool.notes(target):
+        say(f"- {note}")
+    if do_write:
+        try:
+            backup = write(tool, target, path, clock)
+        except (OSError, RuntimeError) as error:
+            say(f"not written: {error}")
+            return 2
+        say(f"written to {path}" + (f" (the file as it was: {backup})" if backup else ""))
+    else:
+        say("nothing written; add --write to put these into the file")
+    failed = False
+    if do_check:
+        for line in tool.check(target, post):
+            say(f"check: {line}")
+            failed = failed or ": failed," in line
+    return 1 if failed else 0
+
+
+def post_to(url: str, timeout: float = 600.0) -> Post:
+    """Requests to the entry at ``url`` (no ``/v1``), by HTTP."""
+    import urllib.error
+    import urllib.request
+
+    def post(path: str, body: dict, headers: dict) -> tuple[int, bytes]:
+        request = urllib.request.Request(url + path, data=json.dumps(body).encode(), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+        except OSError as error:
+            return 0, str(error).encode()
+
+    return post
