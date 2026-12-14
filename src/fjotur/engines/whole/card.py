@@ -45,6 +45,7 @@ from .stored import where_they_lie
 
 TOP, STREAM, LIMIT = 2**15 - 1, 2**23 - 1, 2**24
 NARROW = 127
+COMPUTES = by_grids.EARLIEST  # what a card's core computes of a file's forms (``shifts.Computed``): the first of each
 MIXING = (("q", True), ("k", True), ("v", True), ("o", False))  # the products of what mixes a layer's positions, and whether each has a bias
 FEED = (("gate", False), ("up", False), ("down", False))  # those of a feed-forward step: a layer's own, or each of its experts'
 # A kept pass is of one of a few sizes, so that requests of every length are served by the same few recordings
@@ -1206,7 +1207,8 @@ class OnCard:
         self.head_key = "head" if "head.w" in keys or "head" in self.in_runs else "embed"  # the scores' own weights, where the model has them
         if tables:
             self.head_key = tables[0].head_key
-        self.shifts = by_grids.of(arrays)  # every shift its steps take, as the model's grids give them: none is added up here
+        self.shifts = by_grids.of(arrays, COMPUTES)  # every shift its steps take, as the model's grids give them: none is added up here
+        self.at = by_grids.layouts(arrays)  # each layer's own sizes where it looks back (the same in every layer of what this core computes)
         self.enters = by_grids.entering_said(arrays)  # of a layer for guessing at tokens to come: the shifts of what enters it (None: a model)
         if tables and (self.enters is None or tables[0].width != self.width or tables[0].run != self.run or tables[0].mix != self.mix):
             raise ValueError("its file does not say what enters it ('enter.kind'), or it is not of a model laid out as this one is: no layer for guessing of this model")

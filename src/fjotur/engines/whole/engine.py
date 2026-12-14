@@ -1021,7 +1021,7 @@ class WholeEngine:
                 raise EngineError(f"nothing remembered for {job}")
             self._settle(chunk, ref, job)
             memory, whole = chunk.jobs[job], chunk.source.whole
-            shape, keeping = (1, memory.read, whole.kv_heads, whole.head), chunk.keeping()
+            keeping = chunk.keeping()
             before, choosing = self._table_before(chunk), chunk.choosing()
             layers, tables, chosen = {}, {}, {}
             for number in range(chunk.first, chunk.last):
@@ -1036,7 +1036,7 @@ class WholeEngine:
                 if number in keeping:  # as the core keeps it: matrix, share, coarseness, the last positions
                     layers[number] = MatrixState(*(Array(tuple(a.shape), str(a.dtype), a.tobytes()) for a in kept), MATRIX_LAYOUT)
                 else:
-                    layers[number] = LayerState(*(Array(shape, "int16", a.tobytes()) for a in kept))
+                    layers[number] = LayerState(*(Array((1, memory.read, whole.at[number].kv_heads, whole.at[number].head), "int16", a.tobytes()) for a in kept))
             written = chunk.written.get(job)
             if written is not None:
                 written.upto(memory.read)
@@ -1057,7 +1057,7 @@ class WholeEngine:
             missing = [n for n in numbers if n not in state.layers]
             if missing:
                 raise EngineError(f"state for {job} lacks layers {missing}")
-            shape, keeping = (1, state.tokens_read, whole.kv_heads, whole.head), chunk.keeping()
+            keeping = chunk.keeping()
             before, choosing = self._table_before(chunk), chunk.choosing()
             without = []  # its layers that choose, where the state has not what they choose by
             for n in choosing:  # the groups' keys a layer chooses by: as many groups as the tokens read make whole, and the sum of the one not yet whole
@@ -1097,7 +1097,7 @@ class WholeEngine:
                 if n in keeping and layer.layout != MATRIX_LAYOUT:
                     raise EngineError(f"state for {job}, layer {n}: a matrix laid out as {layer.layout or 'is not said'}, where this engine "
                                       f"lays it out as {MATRIX_LAYOUT}: the same numbers would be read in the wrong places")
-                wanted = kept if n in keeping else [(shape, "int16")] * 2
+                wanted = kept if n in keeping else [((1, state.tokens_read, whole.at[n].kv_heads, whole.at[n].head), "int16")] * 2
                 arrays = (layer.matrix, layer.share, layer.coarseness, layer.last) if n in keeping else (layer.keys, layer.values)
                 for array, (should, dtype) in zip(arrays, wanted):
                     if array.dtype != dtype or tuple(array.shape) != tuple(should):

@@ -146,6 +146,13 @@ typedef struct {
     product_t choose_q, choose_k;               /* (small queries x small width) x width; small width x width */
     const int32_t *gain_cq, *gain_ck;
     int32_t by_gain_cq, by_gain_ck, by_choose;
+    /* A layer that looks back, by its own sizes (the same in every layer of most models): heads of queries, heads of
+       keys and values, a head's width; how many of a head's columns are turned by the position (the first ones), and
+       the table they are turned by (positions x half as many, each). */
+    int64_t heads, kv_heads, head, turned;
+    const int16_t *cos, *sin;
+    int64_t window;                             /* how many positions it looks at, itself among them (0: every one before it) */
+    int64_t v_from_k;                           /* whether a value is taken from the key's sum (it has no product of its own) */
 } layer_t;
 #define ATTENTION 0
 #define GATED 1
@@ -190,13 +197,12 @@ typedef struct {
 } table_t;
 
 typedef struct {
-    int64_t layers, width, heads, kv_heads, head, vocab, positions;
+    int64_t layers, width, vocab, positions;
     const layer_t *layer;
     const int8_t *embed;        /* vocab x width */
     const int32_t *embed_in;    /* vocab: the shift that puts a token's row on the stream's grid */
     product_t scores;           /* vocab x width: the weights the scores are summed with (the token table, unless the values are mixed) */
     const int32_t *gain_last; int32_t bare_last, by_last;
-    const int16_t *cos, *sin;   /* positions x head/2 */
     const int32_t *exp;         /* 2561 */
     int threads;                /* as many threads as this take a step over several positions */
     int threads_one;            /* and as many as this a product over one position, which waits for the weights to be read more than for a thread */
@@ -215,7 +221,6 @@ typedef struct {
     const way_t *below;         /* if given: in a call of fewer positions than ``from``, though of ``from_below`` or more, a product marked for
                                    a way goes this one instead. It takes the weights as that way has them laid, which whoever loads sees to. */
     int64_t from_below;
-    int64_t turned;             /* how many of a head's columns are turned by the position (the first ones; ``head`` in most models): cos and sin have half as many */
     const int32_t *sigmoid;     /* 2 * TOP + 1, or 0: what a gate of 2^-11 lets through, of 2^16 (a model with layers that have a gate) */
     /* A model with layers that keep a matrix (else nothing): heads of keys, heads of values (several to a head of
        keys), a key's width and a value's; how many positions a column is summed over (itself the last); in which
@@ -238,9 +243,10 @@ typedef struct {
 /* What a position's stream takes: its streams side by side. */
 static inline int64_t stream_width(const model_t *m) { return (m->streams > 1 ? m->streams : 1) * m->width; }
 
-/* The heads' widths together: what a position's queries, and what attention gives it, take. The model's width in
-   most models; more in one whose heads have a width of their own. */
-static inline int64_t heads_width(const model_t *m) { return m->heads * m->head; }
+/* A layer's heads' widths together: what a position's queries, and what attention gives it, take there (the model's
+   width in most models); and what a position's keys take, and as much its values: what a job remembers of it. */
+static inline int64_t heads_width(const layer_t *y) { return y->heads * y->head; }
+static inline int64_t kept_width(const layer_t *y) { return y->kv_heads * y->head; }
 /* In a layer that keeps a matrix: what a position's queries (or keys) take, what its values take, and the three together. */
 static inline int64_t keys_width(const model_t *m) { return m->key_heads * m->key_wide; }
 static inline int64_t values_width(const model_t *m) { return m->value_heads * m->wide; }
@@ -325,7 +331,7 @@ typedef struct back {
    layers of each sort lie one after another, in the order of the part of the model the memory is for. */
 typedef struct {
     int64_t read, room;            /* positions read, positions there is room for */
-    int16_t *keys, *values;     /* the layers that look back x room x kv_heads x head */
+    int16_t *keys, *values;     /* the layers that look back, one after another: room x kv_heads x head of each (``before``) */
     int32_t *matrix;            /* the layers that keep a matrix (none: 0) x value heads x a value's width x a key's width: a head's matrix lies a
                                    value's column after another, so that what it gives for a key or a query is a row of plain sums */
     int64_t *share, *coarser;   /* ... x value heads: how much of a head's matrix counts (of 2^31), and how many times it has been halved */
@@ -336,7 +342,11 @@ typedef struct {
     int16_t *chose;             /* ... x (room / group) x small width: the key of every group of positions read whole */
     int64_t *filling;           /* ... x small width: the small keys of the group not yet read whole, added up */
     back_t *back;               /* what is kept to give back positions of the last pass by (0: nothing is) */
+    const int64_t *before;      /* for each layer that looks back, in the part's order: how many numbers of one position's keys the ones
+                                   before it keep together (its own keys start room times that far in; its values likewise) */
 } state_t;
+static inline int16_t *keys_of(const state_t *s, int64_t slot) { return s->keys + s->room * s->before[slot]; }
+static inline int16_t *values_of(const state_t *s, int64_t slot) { return s->values + s->room * s->before[slot]; }
 
 static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 #define TIMED(slot, what) do { double began_ = m->spent ? now() : 0; what; if (m->spent) m->spent[slot] += now() - began_; } while (0)
@@ -1908,9 +1918,9 @@ void to_length_one_alone(const int64_t *row, int64_t n, const int64_t *floor, in
 }
 
 /* ``x``: numbers within TOP either way (the caller cuts them off). */
-static void turn_of(const model_t *m, const int64_t *x, int64_t heads, int64_t head, int64_t position, int16_t *out) {
-    const int64_t half = m->turned / 2;  /* the first ``turned`` columns of a head are turned; the rest pass as they are */
-    const int16_t *cos = m->cos + position * half, *sin = m->sin + position * half;
+static void turn_of(const layer_t *y, const int64_t *x, int64_t heads, int64_t head, int64_t position, int16_t *out) {
+    const int64_t half = y->turned / 2;  /* the first ``turned`` columns of a head are turned; the rest pass as they are */
+    const int16_t *cos = y->cos + position * half, *sin = y->sin + position * half;
     for (int64_t hd = 0; hd < heads; hd++) {
         const int64_t *v = x + hd * head;
         int16_t *to = out + hd * head;
@@ -1935,8 +1945,8 @@ static void turn_of(const model_t *m, const int64_t *x, int64_t heads, int64_t h
         for (i = 2 * half; i < head; i++) to[i] = (int16_t)v[i];
     }
 }
-static void turn(const model_t *m, const int64_t *x, int64_t heads, int64_t position, int16_t *out) { turn_of(m, x, heads, m->head, position, out); }
-void turn_alone(const model_t *m, const int64_t *x, int64_t heads, int64_t position, int16_t *out) { turn(m, x, heads, position, out); }  /* for setting it against the reference's */
+static void turn(const layer_t *y, const int64_t *x, int64_t heads, int64_t position, int16_t *out) { turn_of(y, x, heads, y->head, position, out); }
+void turn_alone(const model_t *m, int64_t layer, const int64_t *x, int64_t heads, int64_t position, int16_t *out) { turn(&m->layer[layer], x, heads, position, out); }  /* for setting it against the reference's */
 
 /* -- many positions at once ---------------------------------------------------------------------- */
 
@@ -1961,8 +1971,8 @@ typedef struct {
     int64_t noted, note_at;              /* numbers noted for a position in the whole model, and of them before this layer's */
     int8_t *high, *low;                  /* the values going into the next product, narrowed: as they are, and in pairs of positions */
     int32_t *steps;                      /* with 8-bit values: what each run of each position was divided by */
-    int64_t *big, *more, *third;         /* sums coming out of products; position j's start at j * widest (third: j * kv width) */
-    int64_t widest;
+    int64_t *big, *more, *third;         /* sums coming out of products; position j's start at j * widest (third: j * kept) */
+    int64_t widest, kept;                /* (kept: the most numbers any layer of the pass keeps of a position's keys) */
     int64_t *seen;
     room_t *room;                        /* what the ways of doing products keep between one product and the next */
     int needs;                           /* what the product this step prepares values for wants besides the narrowing */
@@ -2040,17 +2050,17 @@ static inline int64_t through(const mixture_t *x) { return x->chosen + (x->share
    mixture: every expert's score, then what the experts made, added up); the stream; and, in a layer with a gate,
    the gate (the heads' widths together). ``NOTED_MIXED``: where what the mixing gives starts; ``noted_after``:
    the stream after it; ``noted_inner``: the inner values. */
-#define NOTED_MIXED(m) ((m)->width + 2 * heads_width(m))
+#define NOTED_MIXED(m, y) ((m)->width + 2 * heads_width(y))
 /* A layer that keeps a matrix notes, in place of the queries and what the mixing gives: each head's query and key
    of length one (the keys' widths together, each), the values (their widths together), how much each head writes
    and keeps (value heads, each), and what is read, the gate's sums and what the step gives (the values' widths
    together, each). */
 static inline int64_t noted_after(const model_t *m, const layer_t *y) {
-    return y->kind == MATRIX ? m->width + 2 * keys_width(m) + 4 * values_width(m) + 2 * m->value_heads : m->width + 3 * heads_width(m);
+    return y->kind == MATRIX ? m->width + 2 * keys_width(m) + 4 * values_width(m) + 2 * m->value_heads : m->width + 3 * heads_width(y);
 }
 static inline int64_t noted_inner(const model_t *m, const layer_t *y) { return noted_after(m, y) + stream_width(m) + m->width; }
 static inline int64_t noted_of(const model_t *m, const layer_t *y) {
-    return noted_inner(m, y) + (y->mixture ? m->width + y->mixture->count : y->gate.outs) + stream_width(m) + (y->kind == GATED ? heads_width(m) : 0);
+    return noted_inner(m, y) + (y->mixture ? m->width + y->mixture->count : y->gate.outs) + stream_width(m) + (y->kind == GATED ? heads_width(y) : 0);
 }
 int64_t noted_in(const model_t *m, int64_t layer) { return noted_of(m, &m->layer[layer]); }  /* for whoever reads the notes */
 static inline int64_t *note_of(const pass_t *c, int64_t j) {  /* where position j's notes for this layer go */
@@ -2192,19 +2202,20 @@ static void before_attention(const pass_t *c, int64_t part, int64_t parts) {
 
 static void turn_all(const pass_t *c, int64_t part, int64_t parts) {
     const model_t *m = c->m;
-    const int64_t width = m->width, across = heads_width(m), kv_width = m->kv_heads * m->head;
+    const layer_t *y = c->y;
+    const int64_t width = m->width, across = heads_width(y), kv_width = kept_width(y);
     (void)part; (void)parts;
     POSITIONS(c, j) {
         state_t *s = whose(c, j);
-        int16_t *keys = s->keys + (c->slot * s->room) * kv_width, *values = s->values + (c->slot * s->room) * kv_width;
+        int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
         const int64_t at = place_of(c, j);
-        int64_t *q = c->big + j * c->widest, *k = c->more + j * c->widest, *v = c->third + j * kv_width, *note = note_of(c, j);
+        int64_t *q = c->big + j * c->widest, *k = c->more + j * c->widest, *v = c->third + j * c->kept, *note = note_of(c, j);
         for (int64_t i = 0; i < across; i++) q[i] = clamp(q[i], TOP);
         if (note) for (int64_t i = 0; i < across; i++) note[width + i] = q[i];
-        turn(m, q, m->heads, at, c->q + j * across);
+        turn(y, q, y->heads, at, c->q + j * across);
         if (note) for (int64_t i = 0; i < across; i++) note[width + across + i] = c->q[j * across + i];
         for (int64_t i = 0; i < kv_width; i++) k[i] = clamp(k[i], TOP);
-        turn(m, k, m->kv_heads, at, keys + at * kv_width);
+        turn(y, k, y->kv_heads, at, keys + at * kv_width);
         for (int64_t i = 0; i < kv_width; i++) values[at * kv_width + i] = (int16_t)clamp(v[i], TOP);
     }
 }
@@ -2328,33 +2339,33 @@ static void gain_small(int64_t *total, const int64_t *keys, const int16_t *weigh
 /* What every head of position j mixed, as the product after it takes it. */
 static inline void looked_back(const pass_t *c, int64_t j) {
     const model_t *m = c->m;
-    const int64_t across = heads_width(m);
+    const int64_t across = heads_width(c->y);
     int16_t *mixed = c->mixed + j * across;
     int64_t *note = note_of(c, j);
     if (c->y->kind == GATED) {  /* each number times what its gate lets through, of 2^16 */
         const int16_t *let = c->let + j * across;
         for (int64_t i = 0; i < across; i++) mixed[i] = (int16_t)clamp(shift((int64_t)mixed[i] * m->sigmoid[let[i] + TOP], c->y->by_let), TOP);
     }
-    if (note) for (int64_t i = 0; i < across; i++) note[NOTED_MIXED(m) + i] = mixed[i];
+    if (note) for (int64_t i = 0; i < across; i++) note[NOTED_MIXED(m, c->y) + i] = mixed[i];
     narrowed(c, c->mixed, j, across);
 }
 static void attend(const pass_t *c, int64_t part, int64_t parts) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
-    const int64_t width = heads_width(m), head = m->head, share = m->heads / m->kv_heads, kv_width = m->kv_heads * head;  /* (width: of a position's heads together) */
+    const int64_t width = heads_width(y), head = y->head, share = y->heads / y->kv_heads, kv_width = kept_width(y);  /* (width: of a position's heads together) */
     int64_t most = 0;  /* the longest any position looks back, itself counted */
     for (int64_t j = 0; j < c->n; j++) if (place_of(c, j) + 1 > most) most = place_of(c, j) + 1;
     int64_t *score = malloc(sizeof(int64_t) * most), *total = malloc(sizeof(int64_t) * head);  /* this part's own */
     int32_t *weight = malloc(sizeof(int32_t) * most);
     int64_t *kept = malloc(sizeof(int64_t) * 3 * most), *large = kept + most, *little = large + most;
     int16_t *low = malloc(sizeof(int16_t) * 3 * most), *high = low + most, *lesser = high + most;
-    const int64_t units = c->n * m->heads;
+    const int64_t units = c->n * y->heads;
     (void)part; (void)parts; (void)width;
     for (int64_t first; (first = atomic_fetch_add(c->next, c->some)) < units; )
         for (int64_t unit = first; unit < first + c->some && unit < units; unit++) {
-            const int64_t j = unit / m->heads, hd = unit % m->heads;
+            const int64_t j = unit / y->heads, hd = unit % y->heads;
             const state_t *s = whose(c, j);
-            const int16_t *keys = s->keys + (c->slot * s->room) * kv_width, *values = s->values + (c->slot * s->room) * kv_width;
+            const int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
             const int64_t at = place_of(c, j);
             int16_t *mixed = c->mixed + j * width;
             const int64_t from = (hd / share) * head;
@@ -2422,7 +2433,7 @@ static void attend(const pass_t *c, int64_t part, int64_t parts) {
                 for (int64_t i = 0; i < some; i++)
                     if (weight[i]) gain16(total, weight[i], values + kept[i] * kv_width + from, head);
             for (int64_t i = 0; i < head; i++) mixed[hd * head + i] = (int16_t)clamp(shift(total[i], y->by_mixed), TOP);
-            if (c->finish && hd == m->heads - 1) looked_back(c, j);
+            if (c->finish && hd == y->heads - 1) looked_back(c, j);
         }
     free(score); free(total); free(weight); free(kept); free(low);
 }
@@ -2435,10 +2446,12 @@ static void after_attention(const pass_t *c, int64_t part, int64_t parts) {
 /* Attention on its own, for setting it against the reference's with values no text brings: ``n`` positions'
    turned q (n x width), and their keys and values (n x kv width each), give what is mixed for each (n x width). */
 void attend_alone(const model_t *m, int64_t layer, const int16_t *q, int16_t *keys, int16_t *values, int64_t n, int16_t *mixed) {
-    state_t s = {0, n, keys, values};
+    static const int64_t first = 0;  /* (the one layer's keys begin where the memory does) */
+    const layer_t *y = &m->layer[layer];
+    state_t s = {.read = 0, .room = n, .keys = keys, .values = values, .before = &first};
     atomic_long next = 0;
     room_t room = {{0, 0}, {0, 0}};
-    pass_t c = {.m = m, .s = &s, .y = &m->layer[layer], .n = n, .q = (int16_t *)q, .mixed = mixed, .widest = heads_width(m), .room = &room, .next = &next, .some = n * m->heads};
+    pass_t c = {.m = m, .s = &s, .y = y, .n = n, .q = (int16_t *)q, .mixed = mixed, .widest = heads_width(y), .room = &room, .next = &next, .some = n * y->heads};
     attend(&c, 0, 1);
 }
 
@@ -3000,7 +3013,7 @@ typedef void (*mixes_fn)(pass_t *c, int64_t count, int64_t looked);
 static void attention_mixes(pass_t *c, int64_t count, int64_t looked) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
-    const int64_t width = m->width, widest = c->widest, kv_width = m->kv_heads * m->head;
+    const int64_t width = m->width, widest = c->widest, kv_width = c->kept;
     given_t g;
     c->choosing = 0;
     c->needs = needs_of(m, &y->q, 0, count) | needs_of(m, &y->k, &y->v, count);
@@ -3018,7 +3031,7 @@ static void attention_mixes(pass_t *c, int64_t count, int64_t looked) {
     /* What it is handed out from: a key against a number of a query costs about 8 weights summed (its 16-bit
        products, and the values gathered), not 2 as this once said, which kept a job with under 200 tokens
        read on one thread in a model of 900 numbers a position. */
-    TIMED(5, each_unit(c, count * m->heads, c->finish ? m->heads : 1, looked * width * 8, attend));
+    TIMED(5, each_unit(c, count * y->heads, c->finish ? y->heads : 1, looked * width * 8, attend));
     if (!c->finish) each_position(c, count, after_attention);
     g = given(c, c->big, widest, 0, 0);
     TIMED(0, product2(m, &y->o, 0, &g));
@@ -3029,17 +3042,17 @@ static void attention_mixes(pass_t *c, int64_t count, int64_t looked) {
 static void gated_queries(const pass_t *c, int64_t part, int64_t parts) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
-    const int64_t width = m->width, across = heads_width(m), head = m->head;
+    const int64_t width = m->width, across = heads_width(y), head = y->head;
     (void)part; (void)parts;
     POSITIONS(c, j) {
         int64_t *q = c->big + j * c->widest, *note = note_of(c, j);
         const int64_t *gate = c->more + j * c->widest;
         int16_t *let = c->let + j * across, *turned = c->q + j * across;
         for (int64_t i = 0; i < across; i++) q[i] = clamp(q[i], TOP);
-        for (int64_t hd = 0; hd < m->heads; hd++) length_one(q + hd * head, head, y->gain_q, y->by_gain_q, turned + hd * head);
+        for (int64_t hd = 0; hd < y->heads; hd++) length_one(q + hd * head, head, y->gain_q, y->by_gain_q, turned + hd * head);
         for (int64_t i = 0; i < across; i++) q[i] = turned[i];
         if (note) for (int64_t i = 0; i < across; i++) note[width + i] = q[i];
-        turn(m, q, m->heads, place_of(c, j), turned);
+        turn(y, q, y->heads, place_of(c, j), turned);
         if (note) for (int64_t i = 0; i < across; i++) note[width + across + i] = turned[i];
         for (int64_t i = 0; i < across; i++) let[i] = (int16_t)clamp(gate[i], TOP);
         if (note) for (int64_t i = 0; i < across; i++) note[noted_of(m, y) - across + i] = let[i];
@@ -3049,19 +3062,19 @@ static void gated_queries(const pass_t *c, int64_t part, int64_t parts) {
 static void gated_keys(const pass_t *c, int64_t part, int64_t parts) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
-    const int64_t head = m->head, kv_width = m->kv_heads * head;
-    (void)part; (void)parts;
+    const int64_t head = y->head, kv_width = kept_width(y);
+    (void)part; (void)parts; (void)m;
     POSITIONS(c, j) {
         state_t *s = whose(c, j);
-        int16_t *keys = s->keys + (c->slot * s->room) * kv_width, *values = s->values + (c->slot * s->room) * kv_width;
+        int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
         const int64_t at = place_of(c, j);
         int64_t *k = c->more + j * c->widest;
-        const int64_t *v = c->third + j * kv_width;
+        const int64_t *v = c->third + j * c->kept;
         int16_t *mine = keys + at * kv_width;
         for (int64_t i = 0; i < kv_width; i++) k[i] = clamp(k[i], TOP);
-        for (int64_t hd = 0; hd < m->kv_heads; hd++) length_one(k + hd * head, head, y->gain_k, y->by_gain_k, mine + hd * head);
+        for (int64_t hd = 0; hd < y->kv_heads; hd++) length_one(k + hd * head, head, y->gain_k, y->by_gain_k, mine + hd * head);
         for (int64_t i = 0; i < kv_width; i++) k[i] = mine[i];
-        turn(m, k, m->kv_heads, at, mine);
+        turn(y, k, y->kv_heads, at, mine);
         for (int64_t i = 0; i < kv_width; i++) values[at * kv_width + i] = (int16_t)clamp(v[i], TOP);
     }
 }
@@ -3091,7 +3104,7 @@ static void small_queries(const pass_t *c, int64_t part, int64_t parts) {
             for (int64_t i = 0; i < wide; i++) one[i] = clamp(one[i], TOP);
             length_one_of(one, wide, y->gain_cq, y->by_gain_cq, 1, unit);
             for (int64_t i = 0; i < wide; i++) one[i] = unit[i];
-            turn_of(m, one, 1, wide, place_of(c, j), c->small_q + (j * queries + h) * wide);
+            turn_of(y, one, 1, wide, place_of(c, j), c->small_q + (j * queries + h) * wide);
         }
     }
     free(unit);
@@ -3116,7 +3129,7 @@ static void small_keys(const pass_t *c, int64_t count) {
         if ((at + 1) % group) continue;
         length_one_of(sum, wide, y->gain_ck, y->by_gain_ck, 1, unit);
         for (int64_t i = 0; i < wide; i++) whole[i] = unit[i];
-        turn_of(m, whole, 1, wide, at + 1 - group, s->chose + (c->slot * (s->room / group) + at / group) * wide);
+        turn_of(y, whole, 1, wide, at + 1 - group, s->chose + (c->slot * (s->room / group) + at / group) * wide);
     }
     free(unit); free(whole);
 }
@@ -3161,7 +3174,7 @@ static void small_looks(const pass_t *c, int64_t part, int64_t parts) {
 static void gated_mixes(pass_t *c, int64_t count, int64_t looked) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
-    const int64_t widest = c->widest, kv_width = m->kv_heads * m->head;
+    const int64_t widest = c->widest, kv_width = c->kept;
     given_t g;
     c->choosing = chooses(m, y);
     c->needs = needs_of(m, &y->q, &y->let, count) | needs_of(m, &y->k, &y->v, count) | (c->choosing ? needs_of(m, &y->choose_q, &y->choose_k, count) : 0);
@@ -3181,7 +3194,7 @@ static void gated_mixes(pass_t *c, int64_t count, int64_t looked) {
     }
     c->needs = needs_of(m, &y->o, 0, count);
     c->finish = 2 * count > m->threads;
-    TIMED(5, each_unit(c, count * m->heads, c->finish ? m->heads : 1, looked * heads_width(m) * 8, attend));
+    TIMED(5, each_unit(c, count * y->heads, c->finish ? y->heads : 1, looked * heads_width(y) * 8, attend));
     if (!c->finish) each_position(c, count, after_attention);
     g = given(c, c->big, widest, 0, 0);
     TIMED(0, product2(m, &y->o, 0, &g));
@@ -3467,7 +3480,7 @@ static void matrices_start(const model_t *m, state_t *s, int64_t layers) {
 
 static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_t first, int64_t last, const int64_t *tokens, const int32_t *hidden,
                             int64_t count, int64_t from, int32_t *scores, int64_t *best, int64_t *seen, int32_t *out, const int16_t *rows, int32_t *left) {
-    const int64_t width = m->width, all = stream_width(m), at0 = each ? 0 : s->read, kv_width = m->kv_heads * m->head;
+    const int64_t width = m->width, all = stream_width(m), at0 = each ? 0 : s->read;
     const double began = m->spent ? now() : 0;
     if (count < 1 || from < 0 || from > count || (!each && (at0 + count > s->room || at0 + count > m->positions))) return -1;
     if (first < 0 || first > last || last > m->layers || !tokens == !hidden || (tokens && first) || (!out && last != m->layers)) return -1;
@@ -3484,7 +3497,13 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     for (int64_t l = first; l < last; l++) choosing |= chooses(m, &m->layer[l]);
     if (choosing) for (int64_t j = 0; j < (each ? count : 1); j++) if (!(each ? each[j] : s)->chose || !(each ? each[j] : s)->filling) return -1;
     const int64_t values = m->value_heads ? values_width(m) : 0;  /* (a model without such layers says nothing of them) */
-    const int64_t across = heads_width(m) > values ? heads_width(m) : values;  /* the most a position's mixing gives */
+    int64_t across = values, kv_width = 1;  /* the most a position's mixing gives in any layer, and the most numbers one keeps of a position's keys */
+    for (int64_t l = 0; l < m->layers; l++) {
+        const layer_t *y = &m->layer[l];
+        if (!looks_back(y)) continue;
+        if (heads_width(y) > across) across = heads_width(y);
+        if (kept_width(y) > kv_width) kv_width = kept_width(y);
+    }
     int64_t widest = all > across ? all : across;  /* (several streams side by side go into a product, and come out of one) */
     if (values && keys_width(m) > widest) widest = keys_width(m);
     if (m->table && m->table->wide > widest) widest = m->table->wide;
@@ -3500,7 +3519,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     }
     atomic_long next = 0;
     room_t room = {{0, 0}, {0, 0}};
-    pass_t c = {.m = m, .s = s, .n = count, .at0 = at0, .from = from, .l0 = first, .widest = widest, .seen = seen, .room = &room, .next = &next, .some = 1,
+    pass_t c = {.m = m, .s = s, .n = count, .at0 = at0, .from = from, .l0 = first, .widest = widest, .kept = kv_width, .seen = seen, .room = &room, .next = &next, .some = 1,
                 .noted = noted, .note_at = note_first};
     /* A pass of one position has its products on the threads for one position (as many as the machine's memory
        serves: more only wait for it). Its steps go to the same ones, which are awake for it: the threads kept for
@@ -3965,7 +3984,7 @@ int64_t scratch_alone(int64_t bytes) {
 
 
 #define IMAGE_MAGIC "wholeimg"
-#define IMAGE_VERSION 12
+#define IMAGE_VERSION 13
 typedef struct {
     char magic[8];
     uint64_t version, model_size, layer_size, product_size, layers, model_at, layers_at, size;
@@ -4034,13 +4053,14 @@ void *image_open(const char *path, int threads_one, int threads, char *why, size
         memcpy(g->layers, (const char *)base + head->layers_at, sizeof(layer_t) * (size_t)head->layers);
         model_t *m = &g->m;
         int whole = image_put_back(g, (const void **)&m->embed) && image_put_back(g, (const void **)&m->embed_in) && image_put_back(g, (const void **)&m->gain_last) &&
-                    image_put_back(g, (const void **)&m->cos) && image_put_back(g, (const void **)&m->sin) && image_put_back(g, (const void **)&m->exp) &&
+                    image_put_back(g, (const void **)&m->exp) &&
                     image_put_back(g, (const void **)&m->signs) && image_product(g, &m->scores, way);
         for (uint64_t l = 0; whole && l < head->layers; l++) {
             layer_t *y = &g->layers[l];
             product_t *each[] = {&y->q, &y->k, &y->v, &y->o, &y->gate, &y->up, &y->down};
             for (int i = 0; whole && i < 7; i++) whole = image_product(g, each[i], way);
-            whole = whole && image_put_back(g, (const void **)&y->gain_attn) && image_put_back(g, (const void **)&y->gain_mlp) && image_put_back(g, (const void **)&y->curve);
+            whole = whole && image_put_back(g, (const void **)&y->gain_attn) && image_put_back(g, (const void **)&y->gain_mlp) && image_put_back(g, (const void **)&y->curve) &&
+                    image_put_back(g, (const void **)&y->cos) && image_put_back(g, (const void **)&y->sin);
             if (y->mixture) wrong = "a model whose feed-forward step is a mixture of experts is not read from a file laid out yet";
             if (y->kind != ATTENTION) wrong = "a model whose layers mix their positions another way than the first models is not read from a file laid out yet";
         }
@@ -4141,26 +4161,34 @@ void image_close(void *image) {
 }
 
 /* What a job remembers, for whoever has no loader to make it: room for ``room`` tokens over ``layers`` layers
-   (a part of the model remembers its own layers only). */
+   (a part of the model remembers its own layers only). Of a model whose layers all look back and keep as much of
+   a position as the first does (which part the layers are is then all the same); of another, nothing (0). */
 state_t *state_of(const model_t *m, int64_t layers, int64_t room) {
-    const size_t count = (size_t)(layers * room * m->kv_heads * m->head);
+    if (layers < 0 || layers > m->layers) return 0;
+    for (int64_t l = 0; l < m->layers; l++) if (!looks_back(&m->layer[l]) || kept_width(&m->layer[l]) != kept_width(&m->layer[0])) return 0;
+    const int64_t each = m->layers ? kept_width(&m->layer[0]) : 0;
+    const size_t count = (size_t)(layers * room * each);
     state_t *s = calloc(1, sizeof(state_t));
-    s->room = room; s->keys = calloc(count ? count : 1, sizeof(int16_t)); s->values = calloc(count ? count : 1, sizeof(int16_t));
-    if (!s->keys || !s->values) { free(s->keys); free(s->values); free(s); return 0; }
+    int64_t *before = calloc((size_t)(layers ? layers : 1), sizeof(int64_t));
+    if (!s || !before) { free(s); free(before); return 0; }
+    for (int64_t l = 0; l < layers; l++) before[l] = l * each;
+    s->room = room; s->before = before; s->keys = calloc(count ? count : 1, sizeof(int16_t)); s->values = calloc(count ? count : 1, sizeof(int16_t));
+    if (!s->keys || !s->values) { free(s->keys); free(s->values); free(before); free(s); return 0; }
     return s;
 }
 state_t *state_new(const model_t *m, int64_t room) { return state_of(m, m->layers, room); }
-void state_free(state_t *s) { if (s) { free(s->keys); free(s->values); free(s); } }
+void state_free(state_t *s) { if (s) { free(s->keys); free(s->values); free((void *)s->before); free(s); } }
 int64_t state_read(const state_t *s) { return s->read; }
 int64_t state_room(const state_t *s) { return s->room; }
 /* Say how many tokens it has read (after their layers' memory was brought from elsewhere). */
 void state_stands_at(state_t *s, int64_t read) { s->read = read < 0 ? 0 : (read > s->room ? s->room : read); }
 /* What the ``at``-th of its layers remembers: room x (kv_heads * head) numbers each, the tokens read first. */
-int16_t *state_keys(state_t *s, const model_t *m, int64_t at) { return s->keys + at * s->room * m->kv_heads * m->head; }
-int16_t *state_values(state_t *s, const model_t *m, int64_t at) { return s->values + at * s->room * m->kv_heads * m->head; }
+int16_t *state_keys(state_t *s, const model_t *m, int64_t at) { (void)m; return keys_of(s, at); }
+int16_t *state_values(state_t *s, const model_t *m, int64_t at) { (void)m; return values_of(s, at); }
 int64_t model_vocab(const model_t *m) { return m->vocab; }
 int64_t model_positions(const model_t *m) { return m->positions; }
 int64_t model_layers(const model_t *m) { return m->layers; }
 int64_t model_width(const model_t *m) { return m->width; }
-int64_t model_kv_heads(const model_t *m) { return m->kv_heads; }
-int64_t model_head(const model_t *m) { return m->head; }
+/* (of its first layer: for whoever holds a model whose layers are all of one size, as ``state_of`` makes memory for) */
+int64_t model_kv_heads(const model_t *m) { return m->layer[0].kv_heads; }
+int64_t model_head(const model_t *m) { return m->layer[0].head; }

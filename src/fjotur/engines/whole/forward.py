@@ -44,7 +44,9 @@ class Layer(ctypes.Structure):
         ("kind", c_int32), ("let", Product), ("gain_q", ptr), ("gain_k", ptr), ("by_gain_q", c_int32), ("by_gain_k", c_int32), ("by_let", c_int32),
         ("matrix", ptr),  # what a layer that keeps a matrix has besides (``Matrix``)
         # a layer that looks only at positions chosen for it: its small queries' and small key's sums, their gains and the shifts after, and a query against a group's key
-        ("choose_q", Product), ("choose_k", Product), ("gain_cq", ptr), ("gain_ck", ptr), ("by_gain_cq", c_int32), ("by_gain_ck", c_int32), ("by_choose", c_int32)]
+        ("choose_q", Product), ("choose_k", Product), ("gain_cq", ptr), ("gain_ck", ptr), ("by_gain_cq", c_int32), ("by_gain_ck", c_int32), ("by_choose", c_int32),
+        # the layer's own sizes where it looks back, and the table its heads' first columns are turned by (``shifts.At``)
+        ("heads", c_int64), ("kv_heads", c_int64), ("head", c_int64), ("turned", c_int64), ("cos", ptr), ("sin", ptr), ("window", c_int64), ("v_from_k", c_int64)]
 
 
 class Matrix(ctypes.Structure):
@@ -81,11 +83,11 @@ class Table(ctypes.Structure):
 
 class Model(ctypes.Structure):
     __slots__ = ()
-    _fields_ = [(name, c_int64) for name in ("layers", "width", "heads", "kv_heads", "head", "vocab", "positions")] + [
+    _fields_ = [(name, c_int64) for name in ("layers", "width", "vocab", "positions")] + [
         ("layer", ptr), ("embed", ptr), ("embed_in", ptr), ("scores", Product), ("gain_last", ptr), ("bare_last", c_int32), ("by_last", c_int32),
-        ("cos", ptr), ("sin", ptr), ("exp", ptr), ("threads", ctypes.c_int), ("threads_one", ctypes.c_int), ("least", c_int64), ("pool", ptr), ("from_", c_int64), ("block", c_int64),
+        ("exp", ptr), ("threads", ctypes.c_int), ("threads_one", ctypes.c_int), ("least", c_int64), ("pool", ptr), ("from_", c_int64), ("block", c_int64),
         ("run", c_int64), ("mix", c_int64), ("signs", ptr), ("dot8", ctypes.c_int), ("pairs", ctypes.c_int), ("spent", ptr), ("done", ptr),
-        ("below", ptr), ("from_below", c_int64), ("turned", c_int64), ("sigmoid", ptr),
+        ("below", ptr), ("from_below", c_int64), ("sigmoid", ptr),
         # a model with layers that keep a matrix: the matrices' sizes, how many positions a column is summed over, the tables a head's fading is read by
         # (and in which order its heads of values are given to such a layer's last product)
         ("key_heads", c_int64), ("value_heads", c_int64), ("key_wide", c_int64), ("wide", c_int64), ("taps", c_int64), ("heads_out", c_int64), ("soft", ptr), ("keep", ptr),
@@ -99,7 +101,7 @@ class Model(ctypes.Structure):
 
 class State(ctypes.Structure):
     _fields_ = [("read", c_int64), ("room", c_int64), ("keys", ptr), ("values", ptr), ("matrix", ptr), ("share", ptr), ("coarser", ptr), ("tail", ptr),
-                ("table_tail", ptr), ("chose", ptr), ("filling", ptr), ("back", ptr)]
+                ("table_tail", ptr), ("chose", ptr), ("filling", ptr), ("back", ptr), ("before", ptr)]
 
 
 class Entering(ctypes.Structure):
@@ -223,7 +225,7 @@ def build(plain=False, less=()) -> ctypes.CDLL:
     lib.scratch_taken.argtypes, lib.scratch_taken.restype = [], ctypes.c_int64
     lib.scratch_alone.argtypes, lib.scratch_alone.restype = [c_int64], ctypes.c_int64
     lib.norm_alone.argtypes, lib.norm_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ctypes.c_int, ptr], None
-    lib.turn_alone.argtypes, lib.turn_alone.restype = [ptr, ptr, c_int64, c_int64, ptr], None
+    lib.turn_alone.argtypes, lib.turn_alone.restype = [ptr, c_int64, ptr, c_int64, c_int64, ptr], None
     lib.length_one_alone.argtypes, lib.length_one_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ptr], None
     lib.attend_alone.argtypes, lib.attend_alone.restype = [ptr, c_int64, ptr, ptr, ptr, c_int64, ptr], None
     lib.curve_alone.argtypes, lib.curve_alone.restype = [ptr, c_int64, ptr, ptr, c_int64, ptr], None
@@ -457,8 +459,11 @@ class Job:
         keeping = [whole.kinds[n] == by_grids.MATRIX for n in range(first, self.last)]
         self.looking = {first + at: sum(not kept for kept in keeping[:at]) for at, kept in enumerate(keeping) if not kept}
         self.keeping = {first + at: sum(keeping[:at]) for at, kept in enumerate(keeping) if kept}
-        self.each = whole.kv_heads * whole.head  # numbers a layer that looks back remembers of one token, keys or values
-        count = max(len(self.looking), 1) * room * self.each
+        # numbers each layer that looks back remembers of one token (keys, and as many values), in the part's order;
+        # and how many the ones before it do together: its own lie room times that far in
+        self.each = [whole.at[number].kept for number in sorted(self.looking)]
+        self.before = np.array([sum(self.each[:slot]) for slot in range(max(len(self.each), 1))], dtype=np.int64)
+        count = room * max(sum(self.each), 1)
         self.keys, self.values = nothing_yet(count, np.int16), nothing_yet(count, np.int16)
         self.kept = []  # what the layers that keep a matrix remember, and the shape of a layer's: matrices, shares, coarseness, last positions
         if self.keeping:
@@ -467,6 +472,7 @@ class Job:
             shapes = ((heads, int(m.wide), int(m.key_wide)), (heads,), (heads,), (int(m.taps) - 1, entering))  # (a matrix: a value's column after another)
             self.kept = [(nothing_yet(len(self.keeping) * int(np.prod(shape)), dtype), shape) for shape, dtype in zip(shapes, (np.int32, np.int64, np.int64, np.int16))]
         self.state = State(0, room, self.keys.ctypes.data, self.values.ctypes.data, *(numbers.ctypes.data for numbers, _ in self.kept))
+        self.state.before = self.before.ctypes.data
         # A part with the layer a table is read before: what the last positions added from it, brought to length one
         # (so many positions x the stream's width, the earliest first), which the next pass's sums over positions take.
         # ... and the last tokens it read, by which (with the next ones) the next positions' rows of the table are found:
@@ -518,7 +524,7 @@ class Job:
         and where positions are chosen its share of its group's key (rounded up). Not what stands as it is
         however long the text."""
         chosen_by = -(-2 * self.small // self.group) if self.chooses else 0
-        return len(self.looking) * (2 * 2 * self.each + chosen_by)
+        return 2 * 2 * sum(self.each) + len(self.looking) * chosen_by
 
     def marked_and_given_back_take(self):
         """Bytes giving positions back and a mark of the job (``marked``) come to at most, over what it remembers by
@@ -685,7 +691,13 @@ class Job:
         if self.chooses:
             at = self.looking[number]
             chosen_by = [self.chose.reshape(-1, self.room // self.group, self.small)[at, :self.read // self.group], self.filling.reshape(-1, self.small)[at]]
-        return [kept.reshape(-1, self.room, self.each)[self.looking[number], :self.read] for kept in (self.keys, self.values)] + chosen_by + of_table
+        return [self._of(kept, number)[:self.read] for kept in (self.keys, self.values)] + chosen_by + of_table
+
+    def _of(self, kept, number):
+        """Layer ``number``'s rows of the keys or the values the job remembers: a position a row, with room for all."""
+        slot = self.looking[number]
+        start = self.room * int(self.before[slot])
+        return kept[start:start + self.room * self.each[slot]].reshape(self.room, self.each[slot])
 
     def put(self, number, *given):
         """Take what a layer remembered elsewhere (as ``layer`` gives it, and then how many tokens had been read)."""
@@ -703,7 +715,7 @@ class Job:
             self.chose.reshape(-1, self.room // self.group, self.small)[at, :read // self.group] = np.asarray(groups, dtype=np.int16).reshape(read // self.group, self.small)
             self.filling.reshape(-1, self.small)[at] = np.asarray(filling, dtype=np.int64).reshape(self.small)
         for kept, mine in zip((self.keys, self.values), given, strict=True):
-            kept.reshape(-1, self.room, self.each)[self.looking[number], :read] = np.asarray(mine, dtype=np.int16).reshape(read, self.each)
+            self._of(kept, number)[:read] = np.asarray(mine, dtype=np.int16).reshape(read, self.each[self.looking[number]])
 
 
 PRODUCTS = (("q", True), ("k", True), ("v", True), ("o", False), ("gate", False), ("up", False), ("down", False))  # a layer's, and whether each has a bias
@@ -893,11 +905,11 @@ class Passes:
         self.lib.norm_alone(h.ctypes.data, len(h), gain, bare, by, out.ctypes.data)
         return out
 
-    def turn_alone(self, x, position):
-        """Heads x head numbers within the values' limit, turned as they are at this position."""
+    def turn_alone(self, x, position, layer=0):
+        """Heads x head numbers within the values' limit, turned as a layer turns them at this position."""
         x = np.ascontiguousarray(x, dtype=np.int64)
         out = np.zeros(x.size, dtype=np.int16)
-        self.lib.turn_alone(ctypes.byref(self.model), x.ctypes.data, x.size // self.head, position, out.ctypes.data)
+        self.lib.turn_alone(ctypes.byref(self.model), layer, x.ctypes.data, x.size // self.at[layer].head, position, out.ctypes.data)
         return out.reshape(x.shape)
 
     def attend_alone(self, layer, q, keys, values):
@@ -1101,9 +1113,11 @@ class Passes:
         return f"calls of {self.model.from_} positions or more by {self.way.label}{fewer}" + (f" (not {', '.join(own)}: this program's own sums)" if own else "")
 
 
+# What this core computes of a file's forms (``shifts.Computed``): the first of each, in layers of sizes of their own.
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True)
 PIECES = {"table": -1, "scores": -2}  # as the C side numbers the pieces of a model's file that are not layers
 SAME_PRODUCTS = ("from_", "from_below", "below", "block", "run", "mix", "dot8")  # what two models' records agree on where a product goes the same way in both
-ALIKE = ("layers", "width", "heads", "kv_heads", "head", "vocab", "positions", "bare_last", "by_last", "least", "from_", "block", "run", "mix",
+ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "least", "from_", "block", "run", "mix",
          "dot8", "pairs", "from_below")  # what a model's record says that does not depend on where its numbers lie
 
 
@@ -1134,9 +1148,11 @@ class Mapped(Passes):
         if pool is not None:
             lib.image_use_pool(self.image, pool)
         self.model = m = Model.from_address(lib.image_model(self.image))
-        self.layers, self.width, self.heads, self.kv_heads, self.head, self.vocab = (int(n) for n in (m.layers, m.width, m.heads, m.kv_heads, m.head, m.vocab))
+        self.layers, self.width, self.vocab = (int(n) for n in (m.layers, m.width, m.vocab))
         self.stream_width = self.width  # (a model that keeps several streams to a position is not written as one file)
         self.kept_layers = (Layer * self.layers).from_address(m.layer)
+        # each layer's own sizes (which table it is turned by is not said by a name here: the layer has the table)
+        self.at = tuple(by_grids.At(int(y.heads), int(y.head), int(y.kv_heads), int(y.turned), "", int(y.window), bool(y.v_from_k)) for y in self.kept_layers)
         self.kinds = [int(layer.kind) for layer in self.kept_layers]  # what mixes each layer's positions
         self.tied = bool(lib.image_tied(self.image))
         self.holds = lib.image_holds(self.image).decode()  # what the numbers it was laid out from hold ("": the file does not say)
@@ -1169,6 +1185,8 @@ class Mapped(Passes):
             mine, theirs = getattr(self.model, name), getattr(loaded.model, name)
             if mine != theirs:
                 return f"its record says {name.rstrip('_')} {mine}, and laid out here now it would say {theirs}"
+        if [at.sizes for at in self.at] != [at.sizes for at in loaded.at]:
+            return "its layers' own sizes are not what laid out here now they would be"
         rows = {name for name, how in self.goes.items() if how != "own" and name != "scores" and getattr(self.kept_layers[int(name.split(".")[0])], name.split(".")[1]).w}
         if bool(rows) == loaded.laid_only and self.way:
             return "it keeps its weights " + ("twice, and here they would be kept once" if rows else "once, and here they would be kept twice")
@@ -1244,10 +1262,9 @@ class Whole(Passes):
         self._lying, self.lies = lying, None  # (``lies``: what it gave, once asked)
         self.kept = {}  # piece -> every array of it the C side points into; "always" for what every piece needs
         a = arrays
-        layers, width, heads, kv_heads = (int(n) for n in a["shape"])
-        # A head's width and how many of its columns are turned by the position: the width over the heads, all of them turned, unless the file says ("head")
-        self.head, self.turned = (int(n) for n in a["head"]) if "head" in a.keys() else (width // heads,) * 2
-        self.layers, self.width, self.heads, self.kv_heads = layers, width, heads, kv_heads
+        layers, width = (int(n) for n in a["shape"][:2])
+        self.at = by_grids.layouts(a)  # each layer's own sizes where it looks back: its heads, a head's width, how much of it is turned
+        self.layers, self.width = layers, width
         self.way, self.handle, self.goes = way, handle, {}
         self.below = below[0] if way and below else None
         # Whether a product laid out for the way is done by it (or by the way below it) however few the positions:
@@ -1262,7 +1279,7 @@ class Whole(Passes):
         # the scores are taken against the token table itself, unless they have weights of their own
         self.tied = bool(tables[0].tied) if tables else "head.w" not in a and "head" not in self.in_runs
         self.f = {key: np.asarray(a[key]).astype(np.int64) for key in a.keys() if key.endswith(".f") and not key[0].isdigit() and key not in ("embed.f", "head.f")}
-        self.shifts = by_grids.of(a)  # every shift the steps take, as the model's grids give them
+        self.shifts = by_grids.of(a, COMPUTES)  # every shift the steps take, as the model's grids give them
         self.enters = by_grids.entering_said(a)  # of a layer for guessing at tokens to come: the shifts of what enters it (None: a model)
         self.streams = self.shifts.streams  # how many streams a position keeps beside one another (1 in most models)
         self.stream_width = width * self.streams  # what a position's stream takes, as parts of the model hand it on
@@ -1284,8 +1301,9 @@ class Whole(Passes):
         # a text is then as long as such a model always looks at, at most.)
         said = by_grids.chosen_said(a)
         self.chooses = said[:4] if said is not None and said[4] else None
-        if self.chooses and self.chooses[3] < self.turned:  # (as many of a small key's columns are turned as of a head's, the first ones; the rest pass as they are)
-            raise ValueError(f"positions are chosen by keys {self.chooses[3]} wide, where {self.turned} columns are turned by the position: more than a key has")
+        turned = max(at.turned for at in self.at)
+        if self.chooses and self.chooses[3] < turned:  # (as many of a small key's columns are turned as of a head's, the first ones; the rest pass as they are)
+            raise ValueError(f"positions are chosen by keys {self.chooses[3]} wide, where {turned} columns are turned by the position: more than a key has")
         self.experts, self.chosen, self.mixing, self.shared = by_grids.mixture_said(a) or (0, 0, 0, False)
         if self.experts and self.mixing >= lib.mixings_known():
             raise ValueError(f"a mixture of {self.experts} experts, {self.chosen} to a position, weighted the way numbered {self.mixing}: this build does not compute that")
@@ -1305,7 +1323,8 @@ class Whole(Passes):
             raise ValueError(f"layers that keep a matrix: {value_heads} heads of values to {key_heads} of keys, or columns summed over positions that are not the queries', keys' and values'")
         # two rows against two positions at a time only where every product's weights could be laid out for it
         inners = [self.shapes[feed + "down.w"][1]] + ([self.shapes["0.shared.down.w"][1]] if self.shared else [])
-        mixings = [heads * self.head] * (len(keeping) < layers) + [value_heads * wide] * bool(keeping)  # what a position's mixing gives, by kind of layer
+        # what a position's mixing gives, by kind of layer
+        mixings = sorted({self.at[n].across for n in range(layers) if n not in keeping}) + [value_heads * wide] * bool(keeping)
         several = [self.stream_width, self.shapes["hc0.down.w"][0]] if self.streams > 1 else []  # what mixing several streams sums over
         self.paired = not self.mix and not self.in_runs and all(cols % self.run == 0 and cols % 8 == 0 for cols in (width, *mixings, *inners, *several))
         keep = self._keeper("always")
@@ -1324,12 +1343,14 @@ class Whole(Passes):
         self.done = np.zeros(len(self.names), dtype=np.int64)  # products counted by the way they were done
         one, several = (threads, threads) if isinstance(threads, int) else threads
         self.model = Model(
-            layers, width, heads, kv_heads, self.head, vocab, by_grids.positions_said(a, self.shapes["cos"][0], chooses=True), ctypes.addressof(self.made),
+            layers, width, vocab, by_grids.positions_said(a, self.shapes["cos"][0], chooses=True), ctypes.addressof(self.made),
             None, None, Product(),
             keep(a["G_last"][0], np.int32) if self.streams == 1 else None, self.shifts.bare_last, self.shifts.by_last,
-            keep(a["cos"], np.int16), keep(a["sin"], np.int16), keep(a["exp"], np.int32), several, one, 400000, pool,
+            keep(a["exp"], np.int32), several, one, 400000, pool,
             (from_ or way.from_) if way else 0, BLOCK, self.run, self.mix, keep(a["mix.signs"], np.int8) if self.mix else None, 1, int(self.paired), None, self.done.ctypes.data,
-            below[1] if self.below else None, self.below.from_ if self.below else 0, self.turned, self.sigmoid, *self.matrices, self.heads_out, *fading)
+            below[1] if self.below else None, self.below.from_ if self.below else 0, self.sigmoid, *self.matrices, self.heads_out, *fading)
+        # the tables its layers' heads are turned by, by what follows "cos" and "sin" in their names (one, in most models)
+        self.turnings = {table: (keep(a["cos" + table], np.int16), keep(a["sin" + table], np.int16)) for table in sorted({at.table for at in self.at})}
         self.model.streams, self.model.back = self.streams, self.shifts.back
         if self.chooses:
             self.model.budget, self.model.group, self.model.small_queries, self.model.small_wide = self.chooses
@@ -1349,9 +1370,10 @@ class Whole(Passes):
         self.keys, self.values, self.state = self.own.keys, self.own.values, self.own.state
         self.scores = np.zeros(vocab, dtype=np.int32)
         # numbers noted for a position in each layer, for setting every step against the reference (``noted_of`` in forward.c)
-        across, keys, values = heads * self.head, key_heads * key_wide, value_heads * wide
-        mixing = {by_grids.ATTENTION: width + 3 * across, by_grids.GATED: width + 4 * across, by_grids.MATRIX: width + 2 * keys + 4 * values + 2 * value_heads}
-        self.noted = [mixing[kind] + 2 * self.stream_width + (2 * width + self.experts if self.experts else width + self.inner) for kind in self.kinds]
+        keys, values = key_heads * key_wide, value_heads * wide
+        mixing = [{by_grids.ATTENTION: width + 3 * at.across, by_grids.GATED: width + 4 * at.across, by_grids.MATRIX: width + 2 * keys + 4 * values + 2 * value_heads}[kind]
+                  for kind, at in zip(self.kinds, self.at)]
+        self.noted = [mixed + 2 * self.stream_width + (2 * width + self.experts if self.experts else width + self.inner) for mixed in mixing]
 
     def _of_tables(self, name):
         """An array of the token table's or of what the scores are taken against, by name: the model's, where this is a
@@ -1561,6 +1583,9 @@ class Whole(Passes):
                 of.bare_attn, of.by_attn, of.bare_mlp, of.by_mlp, of.by_scores, of.by_mixed, of.by_inner,
                 of.stream_in, of.stream_mid, keep(a[f"{n}.curve"], np.int16), of.fine,
                 ctypes.addressof(mixture) if mixture is not None else None, *own)
+            at, made = self.at[n], self.made[n]
+            made.heads, made.kv_heads, made.head, made.turned, made.window, made.v_from_k = at.heads, at.kv_heads, at.head, at.turned, at.window, int(at.v_from_k)
+            made.cos, made.sin = self.turnings[at.table]
             if self.streams > 1:
                 mixing(2 * n)
                 mixing(2 * n + 1)
@@ -1665,7 +1690,7 @@ class Whole(Passes):
         mixing = {by_grids.ATTENTION: (("q",), ("k", "v"), ("o",)), by_grids.GATED: (("q", "let"), ("k", "v"), ("o",)),
                   by_grids.MATRIX: (("q", "k"), ("v", "z"), ("write", "fade"), ("o",))}[kind]
         if kind == by_grids.GATED:  # the gains a head's query and key take
-            total += 4 * 2 * self.head
+            total += 4 * 2 * self.at[piece].head
         if kind == by_grids.MATRIX:  # each column's weights over positions and its shift, each head's own number in its fading, the gains of what is read
             columns, taps = self.shapes[f"{piece}.taps.w"]
             total += columns * taps + 4 * columns + 4 * self.matrices[1] + 4 * self.matrices[3]

@@ -1511,7 +1511,7 @@ def test_a_card_out_of_memory_says_so_and_the_job_stands_where_it_stood(files, e
 
 def exported_kv(engine, ref):
     whole = engine._chunks[ref].source.whole
-    return whole.kv_heads * whole.head
+    return whole.at[0].kept
 
 
 def test_generating_writes_what_single_passes_write_and_stops(held):

@@ -1616,7 +1616,7 @@ def test_a_model_whose_attention_chooses_is_the_references_past_what_it_always_l
     wants = []
     for name, numbers in (("as it is", arrays), ("every group scored alike", alike), ("fewer columns turned", fewer)):
         reference, model = integer_spec.Reference(numbers), loaded(numbers, lib, pool)
-        assert reference.chooses and model.chooses == (16, 4, 4, 32) and model.positions == 2048 and model.turned == int(numbers["head"][1])
+        assert reference.chooses and model.chooses == (16, 4, 4, 32) and model.positions == 2048 and {at.turned for at in model.at} == {int(numbers["head"][1])}
         reference.seen = []
         with torch.no_grad():
             want = reference.forward(text, at=list(range(len(text)))).numpy()
@@ -2207,7 +2207,7 @@ def test_attention_with_a_gate_is_the_references_by_every_way(exported_gated, li
     reference = integer_spec.Reference(arrays)
     for way, handle in ways_for(lib, arrays):
         model = loaded(arrays, lib, pool, way, handle, from_=1)
-        assert (model.head, model.turned, model.heads * model.head, model.width) == (32, 8, 128, 64)
+        assert {(at.head, at.turned, at.across) for at in model.at} == {(32, 8, 128)} and model.width == 64
         results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
         different = [what for what, same in results if not same]
         assert not different, f"{way.name if way else 'own'}: {different}"

@@ -85,7 +85,7 @@ def checked(model, arrays, reference, short, long, threads=(1, 6), written=8):
     def steps_wrong(position, layer, mine):
         """Which of a layer's notes at a position differ from the reference's."""
         gated, kept = mixes[layer] == GATED, mixes[layer] == MATRIX
-        parts = noted(mine, width, inner, model.experts, model.heads * model.head, gated, matrices if kept else None, model.stream_width)
+        parts = noted(mine, width, inner, model.experts, model.at[layer].across, gated, matrices if kept else None, model.stream_width)
         after = (NOTED_OF_A_MIXTURE if model.experts else NOTED)[6:]
 
         def theirs(name):

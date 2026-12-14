@@ -1,0 +1,162 @@
+"""A model whose layers differ in their heads, a head's width, what a job remembers of a position and the table a
+head is turned by (a file's "layout"), on a processor's core: every step is the spec's, a job's memory is handed
+over layer by layer in each layer's own size, the model laid out in a file is mapped, and a core that does not
+compute such layers refuses the file in words."""
+
+import sys
+
+import numpy as np
+import pytest
+
+pytest.importorskip("torch")
+import torch  # noqa: E402
+
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "reference"))
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import integer_forward as engine  # noqa: E402, I001
+import integer_model  # noqa: E402
+import integer_spec  # noqa: E402
+from test_integer_forward import LAYERS, LONG, SHORT, THREADS, lib, loaded, pool, random_weights, tokens  # noqa: E402, F401
+
+from fjotur.contract import ChunkRef, Part  # noqa: E402
+from fjotur.engine import EngineError  # noqa: E402
+from fjotur.engines.whole import card, forward, image, shifts  # noqa: E402
+from fjotur.engines.whole.engine import WholeEngine  # noqa: E402
+from fjotur.engines.whole.forward import Processor  # noqa: E402
+
+# Each layer's heads, a head's width, heads of keys, columns turned, and which table turns them: the middle one
+# is narrower across its heads (96 numbers, where the others have 128) and keeps half as much of a position.
+LAYOUT = [[8, 16, 4, 16, 0, 0, 0], [3, 32, 1, 8, 1, 0, 0], [8, 16, 4, 16, 0, 0, 0]]
+KEPT = [kv_heads * head for _, head, kv_heads, *_ in LAYOUT]
+NAME = "layers of their own sizes"
+
+
+def of_their_own_sizes(arrays) -> dict:
+    """A file of two layers alike made into one of three that differ: the second layer once with fewer rows of its
+    queries, keys and values (and as many fewer columns of what attention's last product takes), and once as it
+    was. What the file says is the model: the spec and a core read the same numbers."""
+    assert int(arrays["shape"][0]) == LAYERS == 2
+    made = {key: np.asarray(value) for key, value in arrays.items()}
+    for key in [key for key in made if key.startswith("1.")]:
+        made["2." + key[2:]] = made[key]
+    heads, head, kv_heads, *_ = LAYOUT[1]
+    for product, rows in (("q", heads * head), ("k", kv_heads * head), ("v", kv_heads * head)):
+        for kind in ("w", "f", "b"):
+            made[f"1.{product}.{kind}"] = made[f"1.{product}.{kind}"][:rows]
+    made["1.o.w"] = made["1.o.w"][:, :heads * head]
+    for key, value in list(made.items()):  # what the file says layer by layer: the new last layer's as the second's
+        if not key[0].isdigit() and key != "shape" and len(value) == LAYERS:
+            made[key] = value[[0, 1, 1]]
+    made["resid.f"] = np.concatenate([made["resid.f"], made["resid.f"][-1:].repeat(2)])  # (the stream stays on the grid it was left on)
+    made["shape"] = np.array([3, *made["shape"][1:]])
+    made["layout"] = np.array(LAYOUT)
+    made["cos.1"], made["sin.1"] = made["cos"][:, 4:8], made["sin"][:, 4:8]  # a table of its own for the four pairs the middle layer turns
+    return made
+
+
+@pytest.fixture(scope="module")
+def own(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("own_sizes")
+    random_weights(directory, heads=LAYOUT[0][0], kv_heads=LAYOUT[0][2])
+    torch.manual_seed(0)
+    return of_their_own_sizes(integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16)[0])
+
+
+@pytest.fixture(scope="module")
+def files(own, tmp_path_factory):
+    directory = tmp_path_factory.mktemp("own_sizes_files")
+    np.savez(directory / "own.npz", **own)
+    core = Processor((1, 1))
+    image.lay(core, directory / "own.npz")
+    core.close()
+    return lambda weights: directory / "own.npz"
+
+
+def wanted(reference, read, at):
+    with torch.no_grad():
+        return reference.forward(read, at=at).numpy().astype(np.float32) / 4096.0
+
+
+def scores(out):
+    return np.frombuffer(out.scores.data, dtype=np.float32).reshape(out.scores.shape)
+
+
+def test_every_step_of_layers_of_their_own_sizes(own, lib, pool):  # noqa: F811
+    reference = integer_spec.Reference(own)
+    assert [(at.heads * at.head, at.kv_heads * at.head, at.turned, at.table) for at in reference.at] == [(128, 64, 16, ""), (96, 32, 8, ".1"), (128, 64, 16, "")]
+    model = loaded(own, lib, pool)
+    assert [(at.across, at.kept, at.turned, at.table) for at in model.at] == [(128, 64, 16, ""), (96, 32, 8, ".1"), (128, 64, 16, "")]
+    assert model.noted[1] == model.noted[0] - 3 * 32  # (a layer notes its queries twice and what its heads gave: each as wide as its own heads together)
+    results = engine.checked(model, own, reference, SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]
+
+
+def test_a_head_is_turned_by_its_layers_own_table(own, lib, pool):  # noqa: F811
+    reference, model = integer_spec.Reference(own), loaded(own, lib, pool)
+    drawn = np.random.default_rng(3)
+    for layer, at in enumerate(reference.at):
+        x = drawn.integers(-integer_spec.TOP, integer_spec.TOP + 1, size=(at.heads, at.head))
+        for position in (0, 1, 77, 2047):
+            want = reference.turn(torch.from_numpy(x)[:, None, :].expand(-1, position + 1, -1), position + 1, by=at)[:, position].numpy()
+            assert np.array_equal(model.turn_alone(x, position, layer), want), (layer, position)
+
+
+@pytest.mark.parametrize("there", ["loaded", "mapped"])
+def test_a_job_is_handed_over_and_a_model_cut_in_two_with_each_layers_own_memory(own, files, there):
+    """What a job remembers goes to another device layer by layer, each in its own size, and the job goes on there
+    exactly; a model cut between two devices gives what one gives, wherever the cut lies; and the other device
+    computes from the model laid out in a file as from its numbers."""
+    reference = integer_spec.Reference(own)
+    here, other = WholeEngine(files, Processor((2, 3), laid=None), room=128), WholeEngine(files, Processor((2, 3), **({"laid": None} if there == "loaded" else {})), room=128)
+    try:
+        ref = ChunkRef(NAME)
+        here.load(ref)
+        other.load(ref)
+        assert isinstance(other._models[(NAME, "", "", "base")].whole, forward.Mapped if there == "mapped" else forward.Whole)
+        first = here.run(ref, "here", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(first), wanted(reference, SHORT, list(range(len(SHORT)))))
+        state = here.export_state(ref, "here")
+        assert state.nbytes == len(SHORT) * 2 * 2 * sum(KEPT)
+        assert [tuple(state.layers[n].keys.shape) for n in range(3)] == [(1, len(SHORT), kv_heads, head) for _, head, kv_heads, *_ in LAYOUT]
+        other.import_state(ref, "moved", state)
+        feed = list(first.tokens)
+        read = list(SHORT)
+        for _ in range(4):
+            mine, theirs = here.run(ref, "here", tokens=feed, with_scores=True), other.run(ref, "moved", tokens=feed, with_scores=True)
+            read += feed
+            assert np.array_equal(scores(mine), scores(theirs)) and np.array_equal(scores(mine), wanted(reference, read, [len(read) - 1]))
+            feed = list(mine.tokens)
+        swapped = type(state)(state.tokens_read, {**state.layers, 1: state.layers[0]}, state.weights, state.quantization, state.compute_dtype, state.version)
+        with pytest.raises(EngineError, match="layer 1"):
+            other.import_state(ref, "swapped", swapped)  # (a layer's memory in another layer's size is not taken)
+        for cut in (1, 2):
+            front, back = ChunkRef(NAME, Part(0, cut, reads_tokens=True, gives_scores=False)), ChunkRef(NAME, Part(cut, None, reads_tokens=False, gives_scores=True))
+            here.load(front)
+            other.load(back)
+            job = f"cut {cut}"
+            for part in (LONG[:70], LONG[70:75]):
+                out = other.run(back, job, hidden=here.run(front, job, tokens=part).hidden, last=len(part), with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, LONG[:75], list(range(70, 75))))
+            assert other.export_state(back, job).nbytes == 75 * 2 * 2 * sum(KEPT[cut:])
+            here.unload(front)
+            other.unload(back)
+    finally:
+        here.close()
+        other.close()
+
+
+def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
+    """A card's core computes layers of one size: read by the file's "shape" alone the middle layer would be cut in
+    the wrong heads, with no word. So what a core computes is its own to say, and the file is refused there."""
+    assert shifts.of(own, forward.COMPUTES).layers and not card.COMPUTES.own_sizes
+    with pytest.raises(ValueError, match="its layers have sizes of their own"):
+        shifts.of(own, card.COMPUTES)
+    with pytest.raises(ValueError, match="its layers have sizes of their own"):
+        card.Card("cpu", kept=None).open(own)
+    for column, said in ((5, "look at their last positions only"), (6, "take their values from the key's sum")):  # what no core computes yet
+        layout = np.array(LAYOUT)
+        layout[1, column] = 1
+        with pytest.raises(ValueError, match=said):
+            shifts.of({**own, "layout": layout}, forward.COMPUTES)
+    with pytest.raises(ValueError, match="written by a later one"):
+        shifts.layouts({**own, "layout": np.array(LAYOUT)[:, :6]})

@@ -15,7 +15,7 @@ with the rest: ``OfMixture``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # The arithmetic's number: it goes up whenever the same file of a model comes to give other whole numbers (a limit
 # moved, a step rounded another way). An engine says it with what a model's file holds (``numerics``), so that two
@@ -53,6 +53,51 @@ def mixture_said(arrays) -> tuple[int, int, int, bool] | None:
     if not (0 < chosen <= experts and mixing >= 0 and shared in (0, 1)):
         raise ValueError(f"its mixture of experts is said in a way this program does not know (the file's 'moe': {said}): it was written by a later one")
     return experts, chosen, mixing, bool(shared)
+
+
+@dataclass(frozen=True)
+class At:
+    """A layer's own sizes where it looks back: heads of queries, a head's width, heads of keys and values, how many
+    of a head's columns are turned by the position (the first ones), which of the file's tables of turnings they are
+    turned by (what follows "cos" and "sin" in its name: nothing for the first), how many positions the layer looks
+    at, itself among them (0: every one before it), and whether a value is taken from the key's sum."""
+
+    heads: int
+    head: int
+    kv_heads: int
+    turned: int
+    table: str = ""
+    window: int = 0
+    v_from_k: bool = False
+
+    @property
+    def across(self) -> int:
+        """What a position's queries, and what attention gives it, take: the heads' widths together."""
+        return self.heads * self.head
+
+    @property
+    def kept(self) -> int:
+        """Numbers a job remembers of one position's keys, and as many of its values."""
+        return self.kv_heads * self.head
+
+    @property
+    def sizes(self) -> tuple:
+        """All of it but which table it is turned by (a model laid out in a file has the table, not its name)."""
+        return (self.heads, self.head, self.kv_heads, self.turned, self.window, self.v_from_k)
+
+
+def layouts(arrays) -> tuple[At, ...]:
+    """Every layer's own sizes: as the file says them once for all its layers ("shape", and "head" where a head's
+    width is not the model's over its heads, or not all of it is turned), or layer by layer ("layout": a model
+    whose layers differ in them). A file that says a layer in more numbers than are known here is refused."""
+    layers, width, heads, kv_heads = (int(n) for n in arrays["shape"])
+    if "layout" not in arrays.keys():
+        head, turned = (int(n) for n in arrays["head"]) if "head" in arrays.keys() else (width // heads,) * 2
+        return (At(heads, head, kv_heads, turned),) * layers
+    rows = [[int(n) for n in row] for row in arrays["layout"]]
+    if len(rows) != layers or any(len(row) != 7 for row in rows):
+        raise ValueError("its layers' own sizes are said in a way this program does not know (the file's 'layout'): it was written by a later one")
+    return tuple(At(row[0], row[1], row[2], row[3], f".{row[4]}" if row[4] else "", row[5], bool(row[6])) for row in rows)
 
 
 def heads_at(order: int, key_heads: int, heads: int) -> list[int]:
@@ -304,25 +349,49 @@ def positions_said(arrays, turnings: int, chooses: bool = False) -> int:
     return min(turnings, GROUPS_MOST * group) if chooses and has_grids else min(turnings, budget + group - 1)
 
 
-# The steps a file can have in more than one form, each named by a number (a file that says nothing: the first), and
-# the stream's width; with what this program computes of each. A file in another is refused, whatever its layers are.
-FORMS_COMPUTED = {"inner": 0, "rows": 0, "back": 0, "feed": 0, "resid.bits": 24}
+@dataclass(frozen=True)
+class Computed:
+    """What a core computes of what a file may say in more than one way. A file that says anything else is refused
+    by that core, whatever its layers are: read as the first forms it would give other numbers, with no word.
+
+    ``kinds``: what may mix a layer's positions. ``forms``: for each step that has several forms, the numbers of
+    those computed (a file that says nothing is in the first), and the stream's widths in bits. Then whether it
+    computes layers of sizes of their own (the file's "layout"), layers that look at their last positions only,
+    values taken from the key's sum, and scores bent towards a limit before they are given out ("cap")."""
+
+    kinds: tuple = (ATTENTION, GATED, MATRIX)
+    forms: dict = field(default_factory=lambda: {"inner": (0,), "rows": (0,), "back": (0,), "feed": (0,), "resid.bits": (24,)})
+    own_sizes: bool = False
+    windows: bool = False
+    values_from_keys: bool = False
+    capped: bool = False
 
 
-def of(arrays) -> Shifts:
-    """``arrays``: a model's file opened (name -> numbers)."""
+EARLIEST = Computed()  # what every core of this arithmetic computes: the first form of each step
+
+
+def of(arrays, computed: Computed = EARLIEST) -> Shifts:
+    """``arrays``: a model's file opened (name -> numbers). ``computed``: what the core that asks computes; a file
+    that says something else raises ``ValueError``."""
     def grid(kind, at=0):
         return int(arrays[kind + ".f"][at])
 
     count = int(arrays["shape"][0])
     kinds = [int(kind) for kind in arrays["kinds"]] if "kinds" in arrays else [ATTENTION] * count
-    if any(kind not in (ATTENTION, GATED, MATRIX) for kind in kinds):
+    if any(kind not in computed.kinds for kind in kinds):
         raise ValueError("its layers mix their positions in ways this program does not know (the file's 'kinds'): it was written by a later one")
-    for key, first in FORMS_COMPUTED.items():
-        if key in arrays and int(arrays[key][0]) != first:
+    for key, known in computed.forms.items():
+        if key in arrays and int(arrays[key][0]) not in known:
             raise ValueError(f"one of its steps is in a form this program does not know (the file's '{key}'): it was written by a later one")
-    if "cap" in arrays:  # (its scores read as they are would be other chances than the model's)
+    if "cap" in arrays and not computed.capped:  # (its scores read as they are would be other chances than the model's)
         raise ValueError("its scores are bent towards a limit before they are given out (the file's 'cap'), which this program does not do: it was written by a later one")
+    at = layouts(arrays)
+    if "layout" in arrays and not computed.own_sizes:
+        raise ValueError("its layers have sizes of their own (the file's 'layout'), which this core does not compute")
+    if any(layer.window for layer in at) and not computed.windows:
+        raise ValueError("some of its layers look at their last positions only (the file's 'layout'), which this core does not compute")
+    if any(layer.v_from_k for layer in at) and not computed.values_from_keys:
+        raise ValueError("some of its layers take their values from the key's sum (the file's 'layout'), which this core does not compute")
     fine = [int(n) for n in arrays["score.f"]] if "score.f" in arrays else [SCORE] * count
     mixed = mixture_said(arrays)
     streams = streams_said(arrays)

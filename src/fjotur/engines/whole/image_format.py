@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pathlib
 
-MAGIC, VERSION = b"wholeimg", 12
+MAGIC, VERSION = b"wholeimg", 13
 
 
 def version_of(path: pathlib.Path) -> int | None:
