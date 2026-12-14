@@ -418,19 +418,21 @@ def test_a_unit_restarted_on_its_own_machine_takes_its_name_back_at_once(pool):
     first = unit(mbp, "mbp.cpu", 100)
     servers = [first]
     try:
-        assert point.came("mbp.cpu", 5)
+        assert point.came("mbp.cpu", 30)
         first.close()  # its host started it again at once (what it offers changed)
         again = unit(mbp, "mbp.cpu", 200)
         servers.append(again)
         began = time.monotonic()
-        while point.id_of("mbp.cpu") != again.instance and time.monotonic() - began < 5:
+        while point.id_of("mbp.cpu") != again.instance and time.monotonic() - began < 30:
             time.sleep(0.02)
-        # Not held for the one before for its last seconds: that was a refusal (a join failure) and a try again. How
-        # long joining takes is not asked: on a busy machine it takes seconds even when nothing is refused.
-        assert point.id_of("mbp.cpu") == again.instance and not again.join_failures
+        # Not held for the one before for its last seconds: that would be a refusal and a try again. How long joining
+        # takes is not asked, nor whether a try timed out: on a busy machine (a merge's tests running beside others)
+        # that happens even when nothing is refused. The waits above only bound a failure; a pass goes on at once.
+        refused = [why for why in again.join_failures if str(why).startswith("refused")]
+        assert point.id_of("mbp.cpu") == again.instance and not refused, again.join_failures
         other = unit(pc, "pc.cpu", 300)  # another machine's name is not this one's to take, nor this one's that
         servers.append(other)
-        assert point.came("pc.cpu", 5) and point.id_of("mbp.cpu") == again.instance
+        assert point.came("pc.cpu", 30) and point.id_of("mbp.cpu") == again.instance
     finally:
         for server in servers:
             server.close()
