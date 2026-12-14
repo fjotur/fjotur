@@ -1640,3 +1640,13 @@ def test_an_answer_closed_from_another_thread_while_its_reader_waits_wakes_the_r
     finally:
         there.engines["a"].go.set()
         there.close()
+
+
+def test_a_curve_the_budget_ended_is_measured_again_once_the_budget_is_larger():
+    from fjotur.front import budget_outgrew
+    from fjotur.place import Concurrency, KeepShare, WithinBudget
+
+    cut = Concurrency(True, {1: 30.0, 2: 35.0, 4: 60.0}, "a", None, cut_at_ms=50.0)
+    assert budget_outgrew(cut, WithinBudget(80.0))
+    assert not budget_outgrew(cut, WithinBudget(50.0)) and not budget_outgrew(cut, KeepShare())
+    assert not budget_outgrew(Concurrency(True, {1: 30.0, 2: 35.0}, "a", None), WithinBudget(80.0))

@@ -324,6 +324,17 @@ def test_the_budget_reaches_a_device_that_measures_itself_and_none_is_said_to_on
     measure_sharing(cap, within, "m", [[1]], when="now", budget_ms=50.0)
     measure_sharing(cap, without, "m", [[1]], when="now")
     assert within.said == {"budget_ms": 50.0} and without.said == {}
+    # Ended by the budget (140 ms at 4 is over 50): said, and kept, so a larger budget later measures it again.
+    from fjotur.capability import dumps, loads
+
+    (curve, _), = cap.curves.values()
+    assert curve.cut_at_ms is None  # the last measured without a budget
+    measure_sharing(cap, within, "m", [[1]], when="now", budget_ms=50.0)
+    (curve, _), = loads(dumps(cap)).curves.values()
+    assert curve.cut_at_ms == 50.0
+    measure_sharing(cap, within, "m", [[1]], when="now", budget_ms=500.0)  # gained to the end, under the budget
+    (curve, _), = cap.curves.values()
+    assert curve.cut_at_ms is None
 
 
 def test_the_counts_stop_where_a_count_is_refused_and_at_the_most():

@@ -19,7 +19,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .agent import AgentError, DeviceAgent
 from .engine import EngineError
@@ -498,6 +498,9 @@ def measure_sharing(cap: Capabilities, agent, weights: str, prompts: Sequence[Se
               else time_concurrency(agent, whole, prompts, batch=True, counts=None, tokens=tokens, repeats=repeats, **within))
     if len(timing.curve.ms_per_token) < 2:
         raise ValueError(f"{agent.name} gains nothing from a second job sharing a pass")
+    if budget_ms is not None and timing.curve.ms_per_token[max(timing.curve.ms_per_token)] > budget_ms:
+        # Ended by the budget: a larger budget later could seat more than this curve shows, so it is measured again then.
+        timing = replace(timing, curve=replace(timing.curve, cut_at_ms=budget_ms))
     cap.put_curve(timing.curve, Source(when, None))
     return timing
 

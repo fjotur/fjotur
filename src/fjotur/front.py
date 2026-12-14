@@ -148,6 +148,12 @@ def link_between(a: str, b: str, trips: Mapping[str, float], gbps: float, direct
     return Link(gbps, trips[a] + trips[b]), Source(when, given=True)
 
 
+def budget_outgrew(curve, rule) -> bool:
+    """A curve whose measuring the per-token budget ended, kept from when the budget was smaller: what it does not
+    show could now be seated, so it is measured again."""
+    return curve.cut_at_ms is not None and isinstance(rule, WithinBudget) and rule.ms_per_token > curve.cut_at_ms
+
+
 class Pool:
     """The devices that serve one model, and the queue over them as it now
     stands. When a device goes away or another comes, the model is laid out
@@ -344,7 +350,8 @@ class Pool:
             if not_the_model is not None:
                 self.only_guesser[name] = str(not_the_model) or type(not_the_model).__name__
             elif self._placement.get("batch") and "main_seats" not in self._placement and not any(
-                    device == name and way and chunk.weights == self._weights for device, chunk, way in self._cap.curves):
+                    device == name and way and chunk.weights == self._weights and not budget_outgrew(curve, self._placement.get("seat_rule"))
+                    for (device, chunk, way), (curve, _) in self._cap.curves.items()):
                 # How many jobs it serves at once sharing passes, found on the device (doubled until they gain nothing):
                 # the seats of a line that is this device alone are read off it. One that cannot (the whole model does
                 # not fit, its engine does not share passes) serves one job at a time, as before; it is not turned away.

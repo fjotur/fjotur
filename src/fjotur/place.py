@@ -232,6 +232,7 @@ class Concurrency:
     ms_per_token: Mapping[int, float]
     device: str = ""  # where it was measured, and on which chunk: it says nothing about any other
     chunk: ChunkRef | None = None
+    cut_at_ms: float | None = None  # measuring ended at this per-token budget, not where jobs stopped gaining
 
     def total_per_second(self, jobs: int) -> float:
         """Tokens written per second by all the jobs together."""

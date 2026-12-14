@@ -176,7 +176,8 @@ def dumps(cap: Capabilities) -> str:
         ],
         "curves": [
             {"device": device, "chunk": _ref(chunk), "batch": batch,
-             "ms_per_token": {str(n): ms for n, ms in sorted(curve.ms_per_token.items())}, "source": _source(source)}
+             "ms_per_token": {str(n): ms for n, ms in sorted(curve.ms_per_token.items())}, "source": _source(source),
+             **({} if curve.cut_at_ms is None else {"cut_at_ms": curve.cut_at_ms})}
             for (device, chunk, batch), (curve, source) in sorted(cap.curves.items(), key=lambda item: repr(item[0]))
         ],
         "links": [
@@ -220,7 +221,7 @@ def loads(text: str) -> Capabilities:
         for entry in data["curves"]:
             chunk = _unref(entry["chunk"])
             curve = Concurrency(entry["batch"], {int(n): ms for n, ms in entry["ms_per_token"].items()},
-                                entry["device"], chunk)
+                                entry["device"], chunk, entry.get("cut_at_ms"))
             cap.curves[(entry["device"], chunk, entry["batch"])] = (curve, Source(**entry["source"]))
         for entry in data["links"]:
             a, b = entry["between"]
