@@ -17,7 +17,8 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
 import integer_forward as engine  # noqa: E402, I001
 import integer_model  # noqa: E402
 import integer_spec  # noqa: E402
-from test_integer_forward import LAYERS, LONG, SHORT, THREADS, lib, loaded, pool, random_weights, tokens  # noqa: E402, F401
+from test_integer_forward import (CARDS, LAYERS, LONG, SHORT, THREADS, cards_core, lib, loaded, pool, random_weights,  # noqa: E402, F401
+                                  read_on_a_card_as_the_reference_reads, tokens)
 
 from fjotur.contract import ChunkRef, Part  # noqa: E402
 from fjotur.engine import EngineError  # noqa: E402
@@ -152,14 +153,87 @@ def test_a_job_is_handed_over_and_a_model_cut_in_two_with_each_layers_own_memory
         other.close()
 
 
+@pytest.mark.parametrize("how", CARDS)
+def test_layers_of_their_own_sizes_are_the_references_on_a_cards_core(own, how):
+    """A card's core computes such layers by the library's steps, each layer's heads cut, turned and remembered in
+    its own size: a text read in calls of several sizes, several jobs sharing passes after texts of their own and
+    a job read in two parts of the model (cut before and after the layer that differs) give the spec's scores,
+    each way the core can go. The card's own kernels are told one size for every layer, so where they are there
+    such a model goes without them, as a model of one size goes on a card that has none. Layers that look at their
+    last positions only it does not compute, and says so."""
+    if any(int(n) for n in own["layout"][:, 5]):
+        assert not card.COMPUTES.windows
+        with pytest.raises(ValueError, match="look at their last positions only"):
+            cards_core(how).open(own)
+        return
+    reference = integer_spec.Reference(own)
+    for split in (1, 2):
+        model = cards_core(how).open(own)
+        assert model.lies is None and not model.alike and [(at.across, at.kept, at.turned, at.table) for at in model.at] == [(128, 64, 16, ""), (96, 32, 8, ".1"), (128, 64, 16, "")]
+        read_on_a_card_as_the_reference_reads(model, reference, how, split=split)
+    # what a job remembers, in bytes: each layer's own, as the processor's core counts them
+    job = model.job(64)
+    assert job.a_position_takes() == sum(2 * 2 * kept for kept in KEPT) and model.a_jobs_sizes()[0] == job.a_position_takes()
+    assert model.remembers(0, 3, 64) == sum(2 * 2 * kept * 65 for kept in KEPT) and model.remembers(1, 2, 10) == 2 * 2 * KEPT[1] * 11
+
+
+@pytest.mark.parametrize("first_on", ["a processor", "a card"])
+def test_a_job_of_layers_of_their_own_sizes_goes_between_a_cards_core_and_a_processors(own, files, first_on):
+    """What a job remembers is handed over a layer at a time in the layer's own size, from a processor's core to a
+    card's or the other way, and the job goes on there exactly; and a model cut between the two, before or after
+    the layer that differs, gives what one core gives. A card's chunk of such layers says of itself what one of
+    layers of one size says: every position is kept, so a job may be taken back any number of tokens."""
+    if any(int(n) for n in own["layout"][:, 5]):
+        pytest.skip("a card's core does not compute layers that look at their last positions only")
+    reference = integer_spec.Reference(own)
+    cores = [lambda: Processor((2, 3), laid=None), lambda: card.Card("cpu", kept=None)]
+    here, other = (WholeEngine(files, core(), room=128) for core in (cores if first_on == "a processor" else cores[::-1]))
+    try:
+        ref = ChunkRef(NAME)
+        here.load(ref)
+        other.load(ref)
+        on_card = other if first_on == "a processor" else here
+        assert on_card.keeps_last(ref) == {} and on_card.goes_back(ref) is None and on_card.given_back(ref) is None
+        first = here.run(ref, "here", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(first), wanted(reference, SHORT, list(range(len(SHORT)))))
+        state = here.export_state(ref, "here")
+        assert state.nbytes == len(SHORT) * 2 * 2 * sum(KEPT)
+        assert [tuple(state.layers[n].keys.shape) for n in range(3)] == [(1, len(SHORT), kv_heads, head) for _, head, kv_heads, *_ in LAYOUT]
+        other.import_state(ref, "moved", state)
+        feed, read = list(first.tokens), list(SHORT)
+        for _ in range(4):
+            mine, theirs = here.run(ref, "here", tokens=feed, with_scores=True), other.run(ref, "moved", tokens=feed, with_scores=True)
+            read += feed
+            assert np.array_equal(scores(mine), scores(theirs)) and np.array_equal(scores(mine), wanted(reference, read, [len(read) - 1]))
+            feed = list(mine.tokens)
+        other.rewind(ref, "moved", 3)  # (what it was brought and what it read since are all there to go back over)
+        again = other.run(ref, "moved", tokens=read[-3:], last=3, with_scores=True)
+        assert np.array_equal(scores(again), wanted(reference, read, list(range(len(read) - 3, len(read)))))
+        swapped = type(state)(state.tokens_read, {**state.layers, 1: state.layers[0]}, state.weights, state.quantization, state.compute_dtype, state.version)
+        with pytest.raises(EngineError):
+            other.import_state(ref, "swapped", swapped)  # (a layer's memory in another layer's size is not taken)
+        for cut in (1, 2):
+            front, back = ChunkRef(NAME, Part(0, cut, reads_tokens=True, gives_scores=False)), ChunkRef(NAME, Part(cut, None, reads_tokens=False, gives_scores=True))
+            here.load(front)
+            other.load(back)
+            job = f"cut {cut}"
+            for part in (LONG[:70], LONG[70:75]):
+                out = other.run(back, job, hidden=here.run(front, job, tokens=part).hidden, last=len(part), with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, LONG[:75], list(range(70, 75))))
+            assert other.export_state(back, job).nbytes == 2 * 2 * 75 * sum(KEPT[cut:])
+            here.unload(front)
+            other.unload(back)
+    finally:
+        here.close()
+        other.close()
+
+
 def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
-    """A card's core computes layers of one size: read by the file's "shape" alone the middle layer would be cut in
-    the wrong heads, with no word. So what a core computes is its own to say, and the file is refused there."""
-    assert shifts.of(own, forward.COMPUTES).layers and not card.COMPUTES.own_sizes
+    """Read by the file's "shape" alone the middle layer would be cut in the wrong heads, with no word. So what a
+    core computes is its own to say, and the file is refused by one that does not say it computes such layers."""
+    assert shifts.of(own, forward.COMPUTES).layers and card.COMPUTES.own_sizes
     with pytest.raises(ValueError, match="its layers have sizes of their own"):
-        shifts.of(own, card.COMPUTES)
-    with pytest.raises(ValueError, match="its layers have sizes of their own"):
-        card.Card("cpu", kept=None).open(own)
+        shifts.of(own, dataclasses.replace(card.COMPUTES, own_sizes=False))
     layout = np.array(own["layout"])
     layout[1, 6] = 1  # values that are the key's sums: of a layer of normalised attention only, on a core that computes that
     with pytest.raises(ValueError, match="takes its values from the key's sum .* is not of normalised attention"):

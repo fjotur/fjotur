@@ -30,6 +30,7 @@ The model's sums take 8-bit values ("values.run"), as on every core.
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import time
 import warnings
@@ -45,7 +46,9 @@ from .stored import where_they_lie
 
 TOP, STREAM, LIMIT = 2**15 - 1, 2**23 - 1, 2**24
 NARROW = 127
-COMPUTES = by_grids.EARLIEST  # what a card's core computes of a file's forms (``shifts.Computed``): the first of each
+# What a card's core computes of a file's forms (``shifts.Computed``): the first of each, in layers of one size or
+# each of its own.
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True)
 MIXING = (("q", True), ("k", True), ("v", True), ("o", False))  # the products of what mixes a layer's positions, and whether each has a bias
 FEED = (("gate", False), ("up", False), ("down", False))  # those of a feed-forward step: a layer's own, or each of its experts'
 # A kept pass is of one of a few sizes, so that requests of every length are served by the same few recordings
@@ -452,6 +455,9 @@ class Card:
             from .card_own import OwnKernels
 
             self.own = OwnKernels.here(self.t, self.device)
+        at = by_grids.layouts(arrays)
+        if any(layer != at[0] for layer in at):  # (the kernels made of runs of small steps are of one size for every layer)
+            return OnCard(arrays, self, lying, tables)
         return Fused(arrays, self, self.products, self.own, lying, tables)
 
     def close(self) -> None:
@@ -580,9 +586,16 @@ class Memory:
         of 28 layers; when the job grew, the ones it left stayed with PyTorch among others still in use and could
         not be handed back to the card, and a card with gigabytes free in such pieces had no room for a pass."""
         t, model = self.model.card.t, self.model
+        # (each layer's in the layer's own size: its remembered heads and a head's width; one after another in the piece)
+        shapes = [(2, model.at[number].kv_heads, size + 1, model.at[number].head) for number in self.looking]
         with t.inference_mode(False):  # it may be made in the middle of a pass, and is written to outside one
-            whole = t.zeros((len(self.looking), 2, model.kv_heads, size + 1, model.head), dtype=t.int16, device=model.card.device)
-        return [(layer[0], layer[1]) for layer in whole]
+            whole = t.zeros(sum(int(np.prod(shape)) for shape in shapes), dtype=t.int16, device=model.card.device)
+        made, begins = [], 0
+        for shape in shapes:
+            layer = whole[begins:begins + int(np.prod(shape))].view(shape)
+            made.append((layer[0], layer[1]))
+            begins += int(np.prod(shape))
+        return made
 
     def _made_once(self) -> list:
         if not self.keeping:
@@ -678,7 +691,7 @@ class Memory:
 
     def a_position_takes(self) -> int:
         """As ``forward.Job.a_position_takes``: bytes it remembers of each position read."""
-        return self.model.a_position_takes(len(self.looking))
+        return self.model.a_position_takes(self.looking)
 
     def marked_and_given_back_take(self) -> int:
         """Bytes giving positions back and a mark of the job (``marked``) come to at most, over what it remembers by
@@ -777,7 +790,7 @@ class Memory:
             self.chosen[0][self.looking[number], :whole] = t.from_numpy(np.ascontiguousarray(groups, dtype=np.int16).reshape(whole, -1).copy()).to(device)
             self.chosen[1][self.looking[number]] = t.from_numpy(np.ascontiguousarray(filling, dtype=np.int64).copy()).to(device)
         for kept, mine in zip(self.kept[self.looking[number]], given, strict=True):
-            mine = t.from_numpy(np.ascontiguousarray(mine, dtype=np.int16).reshape(read, model.kv_heads, model.head).copy())
+            mine = t.from_numpy(np.ascontiguousarray(mine, dtype=np.int16).reshape(read, model.at[number].kv_heads, model.at[number].head).copy())
             kept[:, :read] = mine.permute(1, 0, 2).to(model.card.device)
 
 
@@ -911,10 +924,10 @@ class _Seats:
                 self.side_by_side[key] = ([(keys.cpu(), values.cpu()) for keys, values in old], who)
             old = None  # the card's memory for them is free once nothing here names them
             gc.collect()
-        shape = (count + 1, model.kv_heads, first.size + 1, model.head)
+        shapes = [(count + 1, model.at[number].kv_heads, first.size + 1, model.at[number].head) for number in range(first.first, first.last)]
         try:
             with t.inference_mode(False):
-                made = [tuple(t.zeros(shape, dtype=t.int16, device=device) for _ in range(2)) for _ in range(first.first, first.last)]
+                made = [tuple(t.zeros(shape, dtype=t.int16, device=device) for _ in range(2)) for shape in shapes]
         except t.OutOfMemoryError:
             made = None
         if made is None:  # as it was: what waited goes back to the card, where it fitted before
@@ -962,6 +975,15 @@ class _Seats:
             v.copy_(values)
 
 
+def _turning(rows, at):
+    """What a layer's heads are turned by at each position of a pass: by the layer's own table of turnings, where it
+    is not the model's first (``shifts.At.table``)."""
+    if not at.table:
+        return rows.cos, rows.sin
+    t, a = rows.model.card.t, rows.model.always
+    return tuple(t.cat([turn, turn], -1) for turn in (a["cos" + at.table].index_select(0, rows.seen), a["sin" + at.table].index_select(0, rows.seen)))
+
+
 class _OfOneJob:
     """The positions of a pass as one job's: one after another in its text, all remembered in the same memory.
     ``kept``: each layer's keys and values, written at the real positions' places (what is not real goes to the
@@ -977,15 +999,21 @@ class _OfOneJob:
             self.real = each < count
             self.place = t.where(self.real, at, at * 0 + room)
             self.last = t.clamp(at, max=room)  # the last place each position looks at (one that is not real: whatever is there)
-            seen = t.clamp(at, max=model.positions - 1)
+            self.seen = seen = t.clamp(at, max=model.positions - 1)
             self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
             # A position looks at the places up to its own (one that is not real, at whatever there is).
             self.hidden = t.arange(looks_over, device=start.device)[None, :] > t.clamp(at, max=looks_over - 1)[:, None]
 
-    def asking(self, q):
-        """Heads x positions x head, as attention takes what asks: remembered heads x heads sharing one x positions x head."""
-        m = self.model
-        return q.reshape(m.kv_heads, m.heads // m.kv_heads, self.n, m.head)
+    turning = _turning
+
+    def hiding(self, at):
+        """Where each position may not look, as attention in a layer of these sizes takes it."""
+        return self.hidden
+
+    def asking(self, q, at):
+        """Heads x positions x head, as attention takes what asks: remembered heads x heads sharing one x positions x head
+        (``at``: the layer's own sizes)."""
+        return q.reshape(at.kv_heads, at.heads // at.kv_heads, self.n, at.head)
 
     def write(self, number, k, v):
         """Write the positions' keys and values (remembered heads x positions x head) where layer ``number`` of the
@@ -1000,10 +1028,9 @@ class _OfOneJob:
         keys, values = self.kept[number]
         return keys[:, :self.looks_over].long(), values[:, :self.looks_over].long()
 
-    def back(self, mixed):
-        """What attention gives, as positions x width."""
-        m = self.model
-        return mixed.reshape(m.heads, self.n, m.head).swapaxes(0, 1).reshape(self.n, m.heads * m.head)
+    def back(self, mixed, at):
+        """What attention gives, as positions x the layer's heads' widths together."""
+        return mixed.reshape(at.heads, self.n, at.head).swapaxes(0, 1).reshape(self.n, at.across)
 
 
 class _OfSeveralJobs:
@@ -1019,31 +1046,34 @@ class _OfSeveralJobs:
         self.seat = t.where(real, seat, seat * 0 + (kept[0][0].shape[0] - 1))  # what is not real: the one more, at its place more
         self.place = t.where(real, start, start * 0 + (kept[0][0].shape[2] - 1))
         self.last = t.where(real, t.clamp(start, max=kept[0][0].shape[2] - 1), start * 0)  # the last place each job looks at
-        self.heads = t.arange(model.kv_heads, device=start.device)[None, :]
-        seen = t.clamp(start, max=model.positions - 1)
+        self.seen = seen = t.clamp(start, max=model.positions - 1)
         self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
-        hidden = t.arange(looks_over, device=start.device)[None, :] > t.clamp(start, max=looks_over - 1)[:, None]
-        self.hidden = hidden.repeat_interleave(model.kv_heads, 0).reshape(n * model.kv_heads, 1, 1, looks_over)
+        self.hidden = t.arange(looks_over, device=start.device)[None, :] > t.clamp(start, max=looks_over - 1)[:, None]  # jobs x places
 
-    def asking(self, q):
-        m = self.model
-        return q.swapaxes(0, 1).reshape(self.n * m.kv_heads, m.heads // m.kv_heads, 1, m.head)
+    turning = _turning
+
+    def hiding(self, at):
+        """For each (job, remembered head of the layer): the places it may not look at."""
+        return self.hidden.repeat_interleave(at.kv_heads, 0).reshape(self.n * at.kv_heads, 1, 1, self.looks_over)
+
+    def asking(self, q, at):
+        return q.swapaxes(0, 1).reshape(self.n * at.kv_heads, at.heads // at.kv_heads, 1, at.head)
 
     def write(self, number, k, v):
         t, (keys, values) = self.model.card.t, self.kept[number]
-        at = (self.seat[:, None], self.heads, self.place[:, None])
+        at = (self.seat[:, None], t.arange(keys.shape[1], device=keys.device)[None, :], self.place[:, None])  # (each job's, every remembered head of the layer)
         keys.index_put_(at, k.swapaxes(0, 1).to(t.int16))
         values.index_put_(at, v.swapaxes(0, 1).to(t.int16))
 
     def remember(self, number, k, v):
         self.write(number, k, v)
-        m, (keys, values) = self.model, self.kept[number]
-        over = (self.n * m.kv_heads, self.looks_over, m.head)
+        keys, values = self.kept[number]
+        over = (self.n * keys.shape[1], self.looks_over, keys.shape[3])  # (the layer's own remembered heads and head's width)
         return (keys[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long(),
                 values[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long())
 
-    def back(self, mixed):
-        return mixed.reshape(self.n, self.model.heads * self.model.head)
+    def back(self, mixed, at):
+        return mixed.reshape(self.n, at.across)
 
 
 class _OfOneJobWhereItLies:
@@ -1064,10 +1094,10 @@ class _OfOneJobWhereItLies:
         self.place = t.where(self.real, place, place * 0 + room)
         # for each (remembered head, position); one that is not real looks at the first place and no further
         self.last = t.where(self.real, t.clamp(place, max=looks_over - 1), place * 0).repeat(model.kv_heads)
-        seen = t.clamp(place, max=model.positions - 1)
+        self.seen = seen = t.clamp(place, max=model.positions - 1)
         self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
 
-    asking, back = _OfOneJob.asking, _OfOneJob.back
+    asking, back, turning = _OfOneJob.asking, _OfOneJob.back, _turning
 
     def write(self, number, k, v):
         """The positions' keys and values (remembered heads x positions x head) to where layer ``number`` remembers them."""
@@ -1117,10 +1147,10 @@ class _OfSeveralJobsWhereTheyLie:
         self.real = real = self.each < count
         self.place = t.where(real, start, start * 0)
         self.last = t.where(real, t.clamp(start, max=looks_over - 1), start * 0).repeat_interleave(model.kv_heads)  # for each (job, remembered head)
-        seen = t.clamp(start, max=model.positions - 1)
+        self.seen = seen = t.clamp(start, max=model.positions - 1)
         self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
 
-    asking, back = _OfSeveralJobs.asking, _OfSeveralJobs.back
+    asking, back, turning = _OfSeveralJobs.asking, _OfSeveralJobs.back, _turning
 
     def write(self, number, k, v):
         m = self.model
@@ -1187,8 +1217,13 @@ class OnCard:
             raise ValueError(f"a run of {self.run} columns of 8-bit values against 8-bit weights can pass 2^24")
         if self.mix * TOP >= LIMIT:
             raise ValueError(f"a block of {self.mix} 16-bit values can add up past 2^24")
-        if self.head * 255 * 255 >= LIMIT:  # each of a score's four sums of halves is taken in floating point
-            raise ValueError(f"a head of {self.head} columns is too wide for attention's scores to be summed in halves below 2^24")
+        # Each layer's own sizes where it looks back: the same in every layer ("shape", "head") or each layer's own
+        # ("layout"), which the steps below take a layer at a time.
+        self.at = by_grids.layouts(arrays)
+        self.alike = all(at == self.at[0] for at in self.at)
+        widest = max(at.head for at in self.at)
+        if widest * 255 * 255 >= LIMIT:  # each of a score's four sums of halves is taken in floating point
+            raise ValueError(f"a head of {widest} columns is too wide for attention's scores to be summed in halves below 2^24")
         # The matrices kept in runs of small whole numbers (name -> kind; ``runs``): they stay packed on the card
         self.in_runs = by_runs.refuse_unless_computed(arrays, self.run, self.mix)
         self.shapes = shapes_with_runs(arrays, self.in_runs)
@@ -1197,7 +1232,8 @@ class OnCard:
         # A model whose attention looks only at positions chosen for it (at how many, in groups of how many, by how many
         # small queries, how wide): chosen here where the card's own kernels are there to keep the groups' keys where
         # jobs remember them, and the file has the grids to choose by. Otherwise a text ends where choosing would begin.
-        said, own = by_grids.chosen_said(arrays), card.own if card.own is not None and card.own is not ... else None
+        # (the card's own kernels are told one size for every layer: a model whose layers differ goes by the library's steps)
+        said, own = by_grids.chosen_said(arrays), card.own if card.own is not None and card.own is not ... and self.alike else None
         self.chooses = said[:4] if said is not None and said[4] and hasattr(own, "remembered") and hasattr(own, "group_keys") else None
         if self.chooses and not self.turned <= self.chooses[3] <= 1024:
             raise ValueError(f"positions are chosen by keys {self.chooses[3]} wide, where {self.turned} columns are turned by the position and the card's kernel takes 1024 at most")
@@ -1209,7 +1245,6 @@ class OnCard:
         if tables:
             self.head_key = tables[0].head_key
         self.shifts = by_grids.of(arrays, COMPUTES)  # every shift its steps take, as the model's grids give them: none is added up here
-        self.at = by_grids.layouts(arrays)  # each layer's own sizes where it looks back (the same in every layer of what this core computes)
         self.enters = by_grids.entering_said(arrays)  # of a layer for guessing at tokens to come: the shifts of what enters it (None: a model)
         if tables and (self.enters is None or tables[0].width != self.width or tables[0].run != self.run or tables[0].mix != self.mix):
             raise ValueError("its file does not say what enters it ('enter.kind'), or it is not of a model laid out as this one is: no layer for guessing of this model")
@@ -1231,7 +1266,7 @@ class OnCard:
             raise ValueError(f"layers that keep a matrix: {value_heads} heads of values to {key_heads} of keys, or columns summed over positions that are not the queries', keys' and values'")
         whole = lambda value: t.from_numpy(np.asarray(value).astype(np.int64)).to(card.device)  # noqa: E731
         self.whole = whole
-        self.always = {"cos": whole(arrays["cos"]), "sin": whole(arrays["sin"]), "exp": whole(arrays["exp"]),
+        self.always = {**{turn + at.table: whole(arrays[turn + at.table]) for at in self.at for turn in ("cos", "sin")}, "exp": whole(arrays["exp"]),
                        "rows_fit": whole([2 ** (14 + 2 * i) for i in range(5)]), "sum_fits": whole([2 ** (20 - 2 * i) for i in range(7)]),
                        "totals": whole([2 ** (12 + i) for i in range(30)])}
         if self.streams == 1:  # the gains of each normalisation (several streams are mixed where one is normalised: their gains are each piece's own)
@@ -1273,7 +1308,7 @@ class OnCard:
         # What reads and writes what jobs remember where it lies (``card_own.OwnKernels``, or anything with its
         # ``looked_back``, ``remembered`` and ``at``): with it a pass is told each job's memory by address, and no
         # job is moved anywhere to share one. Without it, jobs sit side by side and a pass gathers what they remember.
-        self.lies = card.own if card.own is not None and card.own is not ... and hasattr(card.own, "remembered") else None
+        self.lies = own if own is not None and hasattr(own, "remembered") else None
         if self.lies is not None:
             self.always["exp_32"] = self.always["exp"].to(t.int32).contiguous()
             self._check_written()
@@ -1636,7 +1671,8 @@ class OnCard:
         where a layer looks back, the same whatever was read where it keeps a matrix."""
         keeping = sum(self.kinds[n] == by_grids.MATRIX for n in range(first, last))
         fixed = sum(int(np.prod(shape)) * int(kind[3:]) // 8 for shape, kind in self.kept_shapes()) if keeping else 0
-        return (last - first - keeping) * 2 * self.kv_heads * (size + 1) * self.head * 2 + keeping * fixed
+        looking = [self.at[n] for n in range(first, last) if self.kinds[n] != by_grids.MATRIX]
+        return sum(2 * at.kv_heads * (size + 1) * at.head * 2 for at in looking) + keeping * fixed
 
     def let_go(self, piece) -> None:
         self.kept.pop(piece, None)
@@ -1711,11 +1747,11 @@ class OnCard:
         more += sum(product(names, bias) for _, names, bias, _ in self._experts(piece))
         return 8 * self.shapes[f"{piece}.curve"][0] + more + sum(product(f"{piece}.{short}", bias) for short, bias, _ in self._products(piece))
 
-    def a_position_takes(self, looking: int) -> int:
-        """Bytes a job remembers of each position read, of so many layers that look back: a position's keys and
-        values, and where positions are chosen its share of its group's key (rounded up)."""
+    def a_position_takes(self, looking) -> int:
+        """Bytes a job remembers of each position read, of these layers that look back (their numbers): a position's
+        keys and values in each layer's own size, and where positions are chosen its share of its group's key (rounded up)."""
         chosen_by = -(-2 * self.chooses[3] // self.chooses[1]) if self.chooses else 0
-        return looking * (2 * 2 * self.kv_heads * self.head + chosen_by)
+        return sum(2 * 2 * self.at[number].kv_heads * self.at[number].head + chosen_by for number in looking)
 
     def marked_and_given_back_take(self, stands_only: int, reads_tokens: bool) -> int:
         most = max(A_FEW[-1], MOST_TAKEN_BACK) * (8 if reads_tokens else 8 * self.stream_width)
@@ -1725,9 +1761,9 @@ class OnCard:
         """As ``forward.Passes.a_jobs_sizes``, of a job that is handed its stream: said from the model's shapes,
         with no job made for it (one takes the card's memory, and may be refused)."""
         keeping = sum(kind == by_grids.MATRIX for kind in self.kinds)
-        looking = self.layers - keeping
+        looking = [number for number, kind in enumerate(self.kinds) if kind != by_grids.MATRIX]
         stands_only = (keeping * sum(int(np.prod(shape)) * int(kind[3:]) // 8 for shape, kind in self.kept_shapes()) if keeping else 0) + (
-            looking * self.chooses[3] * 8 if self.chooses else 0)
+            len(looking) * self.chooses[3] * 8 if self.chooses else 0)
         return self.a_position_takes(looking), self.marked_and_given_back_take(stands_only, False)
 
     def job(self, room: int, first: int = 0, last: int | None = None, reads_tokens: bool | None = None, gives_scores: bool | None = None) -> Memory:
@@ -1833,10 +1869,11 @@ class OnCard:
         if name[0] == "scores":
             return HOLDS_AT_LEAST + 18 * self.vocab * name[1]
         positions, looks_over, jobs = (name[2], name[3], name[2]) if name[0] == "together" else (name[4], name[5], 1)
-        gathered = 0 if self.lies is not None else 40 * jobs * self.kv_heads * looks_over * self.head
+        kept, asks = max(at.kept for at in self.at), max(at.heads for at in self.at)  # (of the layer that keeps the most of a position, and has the most heads)
+        gathered = 0 if self.lies is not None else 40 * jobs * kept * looks_over
         key_heads, heads, key_wide, wide, _ = self.matrices  # (where layers keep a matrix: a position's sums, values and what it reads, several times over)
         several = STREAMS_HOLD * positions * self.stream_width if self.streams > 1 else 0  # (the streams normalised, narrowed, and a weight for every number of each)
-        return (HOLDS_AT_LEAST + (128 if self.experts else 52) * self.fed * positions + 4 * positions * self.heads * (looks_over + 1) + gathered
+        return (HOLDS_AT_LEAST + (128 if self.experts else 52) * self.fed * positions + 4 * positions * asks * (looks_over + 1) + gathered
                 + 40 * positions * (key_heads * key_wide + heads * wide) + several)
 
     def passes_to_come(self) -> int:
@@ -1999,11 +2036,13 @@ class OnCard:
         t, half = self.card.t, v.shape[-1] // 2
         return t.clamp(self._shift(v * cos + t.cat([-v[..., half:], v[..., :half]], -1) * sin, 14), -TOP, TOP)
 
-    def _turned(self, v, cos, sin):
-        """A head's first columns turned by the position (all of them, unless the file says how many); the rest pass as they are."""
-        if self.turned == self.head:
+    def _turned(self, v, cos, sin, turned=None):
+        """A head's first columns turned by the position (all of them, unless the file says how many: ``turned``, a
+        layer's own; the model's where none is given); the rest pass as they are."""
+        turned = self.turned if turned is None else turned
+        if turned == v.shape[-1]:
             return self._turn(v, cos, sin)
-        return self.card.t.cat([self._turn(v[..., :self.turned], cos, sin), v[..., self.turned:]], -1)
+        return self.card.t.cat([self._turn(v[..., :turned], cos, sin), v[..., turned:]], -1)
 
     def _attend(self, q, keys, values, layer, hidden):
         """``q``: remembered heads x heads sharing one x positions x head; ``keys``, ``values``: remembered heads x
@@ -2047,7 +2086,7 @@ class OnCard:
         of them that counts (``_places_chosen``), where that is not every place up to its own."""
         if self.lies is None:
             keys, values = rows.remember(number, k, v)
-            return self._attend(q, keys, values, layer, rows.hidden)
+            return self._attend(q, keys, values, layer, rows.hiding(self.at[layer]))
         rows.write(number, k, v)
         key_at, value_at, last, row = rows.where(number)
         if looks is not None:
@@ -2214,15 +2253,17 @@ class OnCard:
                 h = self._fed_forward(h, held, of, layer)
                 continue
             q, k, v = (self._product_of(x, held[short]) for short in "qkv")
-            q, k = q.reshape(n, self.heads, self.head), k.reshape(n, self.kv_heads, self.head)
+            at = self.at[layer]  # the layer's own heads, head's width, remembered heads, columns turned and table of turnings
+            q, k = q.reshape(n, at.heads, at.head), k.reshape(n, at.kv_heads, at.head)
             gated = of.kind == by_grids.GATED
             if gated:  # each head's query and key brought to length one, with their gains; a gate summed beside them
                 q, k = self._length_one(q, held["q.gain"], of.by_gain_q), self._length_one(k, held["k.gain"], of.by_gain_k)
                 let = self._product_of(x, held["let"])
-            q = rows.asking(self._turned(q.swapaxes(0, 1), rows.cos, rows.sin))
-            k = self._turned(k.swapaxes(0, 1), rows.cos, rows.sin)
+            cos, sin = rows.turning(at)
+            q = rows.asking(self._turned(q.swapaxes(0, 1), cos, sin, at.turned), at)
+            k = self._turned(k.swapaxes(0, 1), cos, sin, at.turned)
             looks = self._places_chosen(x, held, of, rows, number, n) if gated and self.chooses else None
-            mixed = rows.back(self._looked_back(q, rows, number, layer, k, v.reshape(n, self.kv_heads, self.head).swapaxes(0, 1), looks))
+            mixed = rows.back(self._looked_back(q, rows, number, layer, k, v.reshape(n, at.kv_heads, at.head).swapaxes(0, 1), looks), at)
             if gated:  # what attention gave (still on the values' grid) times what its gate lets through, of 2^16
                 mixed = t.clamp(self._shift(mixed * a["sigmoid"][let + TOP], of.by_let), -TOP, TOP)
             h = self._joined(h, of.stream_in, self._product_of(self._narrowed(mixed), held["o"], None), back)
