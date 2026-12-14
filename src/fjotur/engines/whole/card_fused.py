@@ -235,7 +235,9 @@ class Fused(OnCard):
         low, high = t.aminmax(runs, dim=-1, keepdim=True)
         return kernel("narrow")(runs, low, high), kernel("step")(low, high).long()
 
-    def _product_of(self, narrowed, held, limit=TOP, which=None):
+    def _product_of(self, narrowed, held, limit=TOP, which=None, less=None):
+        if less is not None:  # each position's sums by a shift of its own: no kernel here ends them so, the library's steps do
+            return OnCard._product_of(self, tuple(narrowed), held, limit, which, less)
         if "runs" in held:  # weights kept in runs of small whole numbers
             if getattr(self.own, "runs_ended", None) is None:
                 return OnCard._product_of(self, tuple(narrowed), held, limit, which)  # no kernel of the card's own: by the library's steps

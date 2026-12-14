@@ -490,3 +490,20 @@ def test_scores_are_cut_off_at_24_bits_however_wide_the_stream_is(one, lib, pool
     assert np.array_equal(model.part(model.job(64), tokens=SHORT, wanted=len(SHORT), scores=True)[1], want)
     results = engine.checked(loaded(large, lib, pool), large, reference, SHORT, LONG, threads=THREADS)
     assert not [what for what, same in results if not same]
+
+
+def test_a_kernels_step_takes_what_the_librarys_step_it_stands_for_takes():
+    """A card's core with kernels (``card_fused.Fused``) puts a step of its own in place of the library's step of
+    the same name, and the rest of the core calls either the same way: so every parameter the library's step has,
+    the kernel's has too, in the same order. (A machine without a card opens no model that way: nothing else here
+    would see a step handed what its stand-in does not take, as the last product's shift a position was.)"""
+    import inspect
+
+    from fjotur.engines.whole import card_fused
+
+    stand_ins = {name: (getattr(card.OnCard, name), mine) for name, mine in vars(card_fused.Fused).items()
+                 if name != "__init__" and callable(mine) and callable(getattr(card.OnCard, name, None))}
+    assert {"_product_of", "_norm", "_over_root", "_shift", "_narrowed", "_attend", "_turn", "_length_one", "_read_to_length_one", "hold"} <= set(stand_ins)
+    for name, (base, mine) in stand_ins.items():
+        takes = list(inspect.signature(base).parameters)
+        assert list(inspect.signature(mine).parameters)[:len(takes)] == takes, name
