@@ -142,6 +142,21 @@ def test_a_model_written_as_its_arrays_come_is_the_model_written_at_the_end(name
         assert torch.equal(integer_spec.Reference(coming).forward(text), integer_spec.Reference(at_the_end).forward(text))
 
 
+@pytest.mark.parametrize("name", MODELS)
+def test_a_model_written_with_its_last_reading_sampled_everywhere_differs_in_that_readings_grids_alone(name, tmp_path):
+    """Every kind of model, written with the last reading of its stream sampled at every position of the texts
+    and without: no array of the file is another, but the grids of that reading."""
+    make, text, how = MODELS[name]
+    make(tmp_path)
+    texts, files = [text(24, seed) for seed in range(6)], []
+    for everywhere in (False, True):
+        torch.manual_seed(0)
+        with torch.no_grad():
+            files.append(integer_spec.whole_numbers(integer_model.Model(tmp_path), texts, ends_everywhere=everywhere, **how)[0])
+    assert set(files[0]) == set(files[1])
+    assert {key for key in files[0] if not np.array_equal(files[0][key], files[1][key])} <= {"g_last.f", "x_last.f"}
+
+
 def test_a_large_model_written_with_its_last_reading_sampled_everywhere_is_another_file_and_takes_no_samples_read_otherwise(tmp_path, monkeypatch, capsys):
     """``--last-reading-everywhere``: the file differs from the one written without it in the grid of the last
     reading alone. The samples a run keeps say how the texts were read for them, and a run asked for the other

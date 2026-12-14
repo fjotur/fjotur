@@ -30,6 +30,7 @@ questions answered by both, and where free writing first parts.
 """
 
 import argparse
+import contextlib
 import csv
 import dataclasses
 import json
@@ -1345,7 +1346,9 @@ class Model:
         self.recording = self.checking = False
         # While recording: whether the last reading of the stream (before the scores) is sampled at every position
         # of a text, as every other site is, or only where scores are asked (a text's last position, unless said).
-        self.ends_everywhere = False
+        # Those samples are kept apart, and drawn by a generator of their own, until the texts are read
+        # (``sampled_apart``, ``apart_joined``).
+        self.ends_everywhere, self.apart, self.drawing_apart = False, {}, torch.Generator().manual_seed(0)
         self.drawing = None  # what a site's sample is drawn by: the library's own generator, unless texts are read a layer at a time (``forward_each``)
         self.checked = 0
         self.clipped = {}
@@ -1385,6 +1388,24 @@ class Model:
     def take_recorded(self, kept):
         """What ``recorded`` gave, of this model and the same texts read the same way, as if read here."""
         self.samples, self.samples_share, self.grids, self.clipped = kept["samples"], kept["share"], kept["grids"], kept["clipped"]
+
+    @contextlib.contextmanager
+    def sampled_apart(self):
+        """What is read within is sampled beside what the reading of a text leaves anyway (into ``apart``), by a
+        generator of its own and never thinned: so that every sample drawn outside it, at every site and of
+        every text after, is the one drawn where nothing is read within."""
+        outside = self.samples, self.samples_share, self.samples_most, self.drawing
+        self.samples, self.samples_share, self.samples_most, self.drawing = self.apart, {}, None, self.drawing_apart
+        try:
+            yield
+        finally:
+            self.samples, self.samples_share, self.samples_most, self.drawing = outside
+
+    def apart_joined(self):
+        """The samples kept apart go to their sites, once nothing more is drawn: a site's grid is then chosen on both."""
+        for site, more in self.apart.items():
+            self.samples[site] = self.samples.get(site, []) + more
+        self.apart = {}
 
     def gain(self, name):
         """A normalisation's gain by its tensor's name."""
@@ -1604,11 +1625,10 @@ class Model:
             h, fh = self.step(layer, "mlp", h, fh, how, lambda x, fx: self.feed.forward(self, layer, x, fx, how, w, h))
             yield
         at = [len(tokens) - 1] if at is None else at
-        if self.recording and self.ends_everywhere:  # (a position's reading is its own: those asked for are the same either way)
-            x, fx = self.streams.ended(self, h, fh, how)
-            x = x[at]
-        else:
-            x, fx = self.streams.ended(self, h[at], fh, how)
+        x, fx = self.streams.ended(self, h[at], fh, how)
+        if self.recording and self.ends_everywhere:
+            with self.sampled_apart():
+                self.streams.ended(self, h, fh, how)
         scores = self.product(x, fx, w[self.head_name])
         scores = scores if self.scores_over is None else scores / self.scores_over
         return scores if self.cap is None else torch.tanh(scores / self.cap) * self.cap

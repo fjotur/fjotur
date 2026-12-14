@@ -478,6 +478,7 @@ def record(model, texts, a_layer_at_a_time=False, ends_everywhere=False):
                 model.forward(tokens, plain)
     finally:
         model.recording = model.ends_everywhere = False
+    model.apart_joined()
 
 
 def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_time=False, recorded=False, out=None, once_made=None, ends_everywhere=False):
@@ -492,7 +493,10 @@ def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_ti
     model that gives scores at other positions has there numbers the grid was never shown: on a Gemma 4 with
     experts, written so, a sixth of the positions of other texts had a column of that reading cut off. It is
     another file, so, like the other, said by whoever writes a model; the files written before there was such a
-    choice are those without. ``recorded``: the model has read these texts for its
+    choice are those without. Every other site's samples are the ones drawn without it
+    (``Model.sampled_apart``), so the two files differ in that reading's grids ("g_last.f", and "x_last.f" where a
+    file has one) and nowhere else.
+    ``recorded``: the model has read these texts for its
     samples already (``record``, here or in a run before: ``Model.take_recorded``), and does not read them again.
     ``out``: where the arrays go, as ``export`` takes it. ``once_made``: called when the arrays are made of the
     original and before they are read back (from there on the original is not asked anything).

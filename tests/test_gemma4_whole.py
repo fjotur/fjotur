@@ -85,17 +85,19 @@ def test_the_last_reading_sampled_at_every_position_has_a_grid_no_position_passe
     while it reads the calibration texts. It is asked for scores at a text's last position, so that one grid is
     chosen on eight positions, and at other positions a column of the reading is past it and is cut off. Sampled
     at every position (``ends_everywhere``), the grid is a bit coarser, no reading is cut off, on the calibration
-    texts or on others, the scores are nearer the original's, and no other number of the file is another."""
+    texts or on others, the scores are nearer the original's, and no other number of the file is another: the
+    samples of every other site are the very ones drawn without it, whichever way the texts are read and whether
+    or not a site's samples are thinned as they come."""
     a_gemma4(tmp_path, change=asking_softly())
     texts, others = [tokens(40, seed) for seed in range(10, 18)], [tokens(40, seed) for seed in range(30, 38)]
-    files, cut, held, off = {}, {}, {}, {}
+    files, cut, held, off, drawn = {}, {}, {}, {}, {}
     for everywhere in (False, True):
         torch.manual_seed(0)
         with torch.no_grad():
             model = integer_model.Model(tmp_path)
             files[everywhere] = integer_spec.whole_numbers(model, texts, run=16, mix=0, positions=64, ends_everywhere=everywhere)[0]
-            assert model.recording is False and model.ends_everywhere is False  # (as it was before the texts were read: scores asked of it later are read as asked)
-            held[everywhere] = [len(part) for part in model.samples["norm_last", 0]]
+            assert model.recording is False and model.ends_everywhere is False and not model.apart  # (as it was before the texts were read: scores asked of it later are read as asked)
+            held[everywhere], drawn[everywhere] = [len(part) for part in model.samples["norm_last", 0]], model.samples
             reference, far = integer_spec.Reference(files[everywhere]), []
             reference.cut = {}
             for text in texts + others:
@@ -103,11 +105,33 @@ def test_the_last_reading_sampled_at_every_position_has_a_grid_no_position_passe
                 far.append((whole.double() / 4096 - uncapped(model, model.forward(text, PLAIN, at=list(range(len(text)))))).abs().mean(-1))
             cut[everywhere], off[everywhere] = reference.cut.get("a reading of the stream", [0, 0])[0], float(torch.cat(far).mean())
     width = int(files[False]["shape"][1])
-    assert held[False] == [width, 1] * 8 and held[True] == [40 * width, 1] * 8  # a position of each text; every position of each (and the largest of what was seen, each time)
+    # a position of each text (and the largest of what was seen there, each time); and after those, every position of each
+    assert held[False] == [width, 1] * 8 and held[True] == [width, 1] * 8 + [40 * width, 1] * 8
+    assert set(drawn[False]) == set(drawn[True]) and len(drawn[False]) > 100
+    last = [site for site in drawn[False] if site[0].startswith("norm_last")]  # the reading itself, and before its gain
+    assert len(last) >= 2 and all(len(drawn[True][site]) == 2 * len(drawn[False][site]) for site in last)
+    assert all(len(kept) == len(drawn[True][site]) or site in last for site, kept in drawn[False].items())
+    assert all(torch.equal(one, other) for site, kept in drawn[False].items() for one, other in zip(kept, drawn[True][site]))  # (the last reading's too, as far as those go)
     assert {key for key in files[False] if not np.array_equal(files[False][key], files[True][key])} == {"g_last.f"}
     assert int(files[True]["g_last.f"][0]) == int(files[False]["g_last.f"][0]) - 1
     assert cut[False] > 20 and cut[True] == 0
     assert off[True] < off[False]
+    # The same of texts read a layer at a time, and of sites whose samples are thinned as they come (where a site's
+    # share decides how many are drawn of it from then on): every other site keeps what it kept.
+    for each, most in ((True, None), (False, 100), (True, 100)):
+        kept = {}
+        for everywhere in (False, True):
+            torch.manual_seed(0)
+            with torch.no_grad():
+                model = integer_model.Model(tmp_path)
+                model.samples_most = most
+                integer_spec.record(model, texts, each, everywhere)
+            kept[everywhere] = model.samples, dict(model.samples_share)
+        (without, share), (within, share_within) = kept[False], kept[True]
+        assert share == share_within and (most is None) == (not share)
+        assert all(len(parts) == len(within[site]) and all(torch.equal(one, other) for one, other in zip(parts, within[site])) for site, parts in without.items() if site not in last)
+        assert all(sum(len(part) for part in within[site]) == sum(len(part) for part in without[site]) + 8 * (40 * width + 1) for site in last if site in without)
+        assert ("norm_last", 0) in without
 
 
 def test_a_window_in_whole_numbers_is_the_positions_a_layer_looks_at(written):
