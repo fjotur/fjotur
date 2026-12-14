@@ -235,6 +235,10 @@ def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
     with pytest.raises(ValueError, match="its layers have sizes of their own"):
         shifts.of(own, dataclasses.replace(card.COMPUTES, own_sizes=False))
     layout = np.array(own["layout"])
+    layout[1, 1] = 512  # a head too wide for a card's sums of halves, in one layer only: looked for in every layer, and said
+    with pytest.raises(ValueError, match="a head of 512 columns is too wide"):
+        card.Card("cpu", kept=None).open({**own, "layout": layout})
+    layout = np.array(own["layout"])
     layout[1, 6] = 1  # values that are the key's sums: of a layer of normalised attention only, on a core that computes that
     with pytest.raises(ValueError, match="takes its values from the key's sum .* is not of normalised attention"):
         shifts.of({**own, "layout": layout}, forward.COMPUTES)
