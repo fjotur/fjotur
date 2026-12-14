@@ -144,7 +144,7 @@ def test_which_way_pieces_spell_bytes_is_said_by_the_tokenizers_decoder():
 
 
 def test_what_a_template_refuses_in_its_own_words_is_what_a_wording_cannot_write():
-    from jinja2.exceptions import TemplateError
+    TemplateError = pytest.importorskip("jinja2").exceptions.TemplateError  # (it comes with the front's other needs)
 
     class Refusing:
         def apply_chat_template(self, messages, **asked):
@@ -198,6 +198,8 @@ def test_the_real_tokenizer_has_gemmas_ways_and_ends_where_its_settings_say(code
     assert codec.decode(codec.encode("Hi", thinking=True)).endswith("<|turn>model\n")
     assert codec.decode(codec.encode("Hi", thinking=False)).endswith("<|turn>model\n<|channel>thought\n<channel|>")
     assert codec.encode("Hi") == codec.encode("Hi", thinking=False)  # (left to itself the template asks for none)
+    for tokens in (codec.encode("Hi"), codec.encode(ASKED, thinking=True, tools=TOOLS)):
+        assert tokens[0] == 2 and list(tokens).count(2) == 1  # one <bos>: the template writes it, and the tokenizer adds none
 
 
 def test_thinking_and_calls_are_read_back_as_the_template_writes_them(codec):
@@ -240,8 +242,8 @@ def test_arguments_the_template_does_not_take_are_refused_in_words(codec):
 
 
 def test_every_token_of_the_real_vocabulary_spells_what_the_tokenizer_decodes_it_to(codec):
-    """Each token alone; texts with blanks of every kind, other scripts and ``▁`` itself; and tokens drawn at
-    random, a few together: the bytes of a piece do not depend on where it stands."""
+    """Each token alone; texts with blanks of every kind and other scripts; and tokens drawn at random, a few
+    together: the bytes of a piece do not depend on where it stands."""
     import random
 
     spelled, special = codec.spelled()
