@@ -689,18 +689,23 @@ class MeetingPoint:
                 why = str(error)
         with self._came:
             contended = why is None and self._ids.get(name, instance) != instance
+            held_by = self._ids.get(name)
         if contended and self.here(name, wait=0.0):
             # Another process holds the name and answers. (Its connections looking open would not be enough: a
             # device that lost power or its network leaves them looking open for a long time. So it was asked.)
             why = "another device holds that name"
         with self._came:
             # The same machine come back, by its own credential (its unit restarted: a host that changes what a unit
-            # offers starts it again at once): the one before did not answer, so it is taken as gone at once. Only
-            # another device's hold is kept for its last moments, against two of them taking turns with a name.
+            # offers starts it again at once): the one before did not answer, so it is taken as gone at once, even
+            # while its connections still look open here (a busy machine notices a closed one only a moment later).
+            # Only another device's hold is kept for its last moments, against two of them taking turns with a name.
             same_machine = bool(self._members) and self._identities.get(name) == identity
-            if why is None and self._ids.get(name, instance) != instance and (
-                    self._links.get(name) or (not same_machine and self._clock() - self._seen.get(name, -STILL_HERE) < STILL_HERE)):
-                why = "another device holds that name"  # it took the name meanwhile, or was heard from a moment ago
+            if why is None and self._ids.get(name, instance) != instance:
+                if same_machine:
+                    if self._ids.get(name) != held_by:
+                        why = "another device holds that name"  # another of its own took the name meanwhile
+                elif self._links.get(name) or self._clock() - self._seen.get(name, -STILL_HERE) < STILL_HERE:
+                    why = "another device holds that name"  # it took the name meanwhile, or was heard from a moment ago
             if why is None:
                 if self._ids.get(name) != instance:  # a new holder: nothing of the old one's is kept
                     for other in [*self._links.pop(name, []), *filter(None, [self._probe.pop(name, None)])]:
