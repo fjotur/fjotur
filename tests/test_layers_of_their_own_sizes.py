@@ -415,6 +415,8 @@ def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
     layout[1, 1] = 512  # sizes a layer's matrices are not of, in one layer only: looked for in every layer, and said
     with pytest.raises(ValueError, match="layer 1 is said to have 3 heads of 512 columns, 1 of them remembered .* and its matrices are not of those sizes"):
         card.Card("cpu", kept=None).open({**own, "layout": layout})
+    with pytest.raises(ValueError, match="layer 1 is said to have 3 heads of 32 columns, 1 of them remembered .* and its matrices are not of those sizes"):
+        card.Card("cpu", kept=None).open({**own, "1.o.w": own["1.o.w"][:, :-1]})  # (the last product's columns, which are the heads' too)
     everywhere = {**own, "layout": np.array(LAYOUT)}  # (every layer looking at every position: what a card's core computes)
     for short in ({"cos.1": own["cos.1"][:-1]}, {"sin.1": own["sin.1"][:, :-1]}):  # a layer's own table with a position or a column too few
         with pytest.raises(ValueError, match="layer 1 turns 8 columns .* its table of turnings"):

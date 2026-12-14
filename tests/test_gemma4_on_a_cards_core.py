@@ -20,7 +20,8 @@ import integer_spec  # noqa: E402
 from test_gemma4 import a_gemma4  # noqa: E402
 from test_gemma4_on_the_processor import LONG, SHORT, pushed, scores, wanted  # noqa: E402
 from test_gemma4_whole import asking_softly, tokens  # noqa: E402
-from test_integer_forward import CARDS, cards_core, read_on_a_card_as_the_reference_reads  # noqa: E402
+from test_integer_forward import CARDS, cards_core, random_weights, read_on_a_card_as_the_reference_reads  # noqa: E402
+from test_integer_forward import tokens as first_kind_tokens  # noqa: E402
 
 from fjotur.contract import ChunkRef, Part  # noqa: E402
 from fjotur.engine import EngineError  # noqa: E402
@@ -31,24 +32,35 @@ from fjotur.engines.whole.forward import Processor  # noqa: E402
 WIDE = 512  # a head of the layers that look at everything, in the real models
 
 
-def wide_heads(arrays, heads=2):
+def wide_heads(arrays, heads=2, coarser=0):
     """The file with heads of ``WIDE`` columns in the layers that look at everything (another model, as good as
     any: what the file says is what is computed). Each new column of a head is one of the columns the head had,
-    with its row of the query's and the key's matrix, its gain and its column of the last product's; the first
-    are the ones it had, in order, the turned ones among them."""
-    out, drawn = {key: np.array(value) for key, value in arrays.items()}, np.random.default_rng(7)
-    for layer in np.flatnonzero(out["layout"][:, 5] == 0):
-        had_heads, had, kv_heads = (int(n) for n in out["layout"][layer, :3])
-        assert kv_heads == 1 and int(out["layout"][layer, 6]) == 1  # (one remembered head, its value the key's sum)
+    with its row of the query's, the key's and the value's matrix (and bias), its gain and its column of the last
+    product's; the first are the ones it had, in order, the turned ones among them. ``heads``: how many heads
+    such a layer then has (None: as many as it had). ``coarser``: by how many bits those layers' scores are kept
+    less finely, where a query and a key are not brought to length one and their sum grows with the head."""
+    out, drawn, at = {key: np.array(value) for key, value in arrays.items()}, np.random.default_rng(7), shifts.layouts(arrays)
+    layout = np.array(out["layout"]) if "layout" in out else np.array([[layer.heads, layer.head, layer.kv_heads, layer.turned, 0, 0, 0] for layer in at])
+    fine = np.array(out["score.f"]) if "score.f" in out else np.full(len(at), integer_spec.SCORE)
+    widest = 0
+    for layer in [number for number, of in enumerate(at) if not of.window]:
+        had_heads, had, kv_heads = at[layer].heads, at[layer].head, at[layer].kv_heads
+        now = had_heads if heads is None else heads
         columns = np.concatenate([np.arange(had), drawn.integers(0, had, size=WIDE - had)])
-        asked = np.concatenate([(head % had_heads) * had + columns for head in range(heads)])
-        for short, rows in (("q", asked), ("k", columns)):
-            out[f"{layer}.{short}.w"], out[f"{layer}.{short}.f"] = out[f"{layer}.{short}.w"][rows], out[f"{layer}.{short}.f"][rows]
-            out[f"{layer}.{short}.gain"] = out[f"{layer}.{short}.gain"][columns]
+        asked, kept = (np.concatenate([(head % among) * had + columns for head in range(count)]) for among, count in ((had_heads, now), (kv_heads, kv_heads)))
+        for short, rows in (("q", asked), ("k", kept), ("v", kept)):
+            for part in ("w", "f", "b"):
+                if f"{layer}.{short}.{part}" in out:  # (a layer whose values are its keys' sums has no matrix for them; not every model has biases)
+                    out[f"{layer}.{short}.{part}"] = out[f"{layer}.{short}.{part}"][rows]
+            if f"{layer}.{short}.gain" in out:
+                out[f"{layer}.{short}.gain"] = out[f"{layer}.{short}.gain"][columns]
         out[f"{layer}.o.w"] = out[f"{layer}.o.w"][:, asked]
-        out["layout"][layer, :2] = (heads, WIDE)
-    if "mix.signs" in out and len(out["mix.signs"]) < heads * WIDE:  # (where values are mixed in blocks: a sign for every column of the widest product)
-        more = drawn.choice([-1, 1], size=heads * WIDE - len(out["mix.signs"])).astype(out["mix.signs"].dtype)
+        layout[layer, :2], fine[layer], widest = (now, WIDE), fine[layer] - coarser, max(widest, now * WIDE)
+    out["layout"] = layout
+    if coarser:
+        out["score.f"] = fine
+    if "mix.signs" in out and len(out["mix.signs"]) < widest:  # (where values are mixed in blocks: a sign for every column of the widest product)
+        more = drawn.choice([-1, 1], size=widest - len(out["mix.signs"])).astype(out["mix.signs"].dtype)
         out["mix.signs"] = np.concatenate([out["mix.signs"], more])
     return out
 
@@ -86,7 +98,7 @@ def test_the_file_is_a_gemma4s_and_a_cards_core_says_it_computes_it(gemma, reque
     assert len({layer.sizes for layer in at}) > 1 and {layer.window for layer in at} == {0, 5} and {layer.v_from_k for layer in at} == {False, True}
     assert all(of.each_attn is not None and of.each_back_mlp is not None and ("v" in of.products) != layer.v_from_k for of, layer in zip(said.layers, at))
     wide = "512" in request.node.callspec.id
-    assert max(layer.head for layer in at) == (WIDE if wide else 16) and card.SCORED == 258 and (WIDE > card.SCORED)
+    assert max(layer.head for layer in at) == (WIDE if wide else 16) and WIDE > card.SCORED  # (so the wide heads are summed in pieces)
     assert shifts.NORMED in card.COMPUTES.kinds and card.COMPUTES.windows == (shifts.ATTENTION, shifts.NORMED) and card.COMPUTES.values_from_keys
     assert not card.COMPUTES.capped
     for refused in (lambda: shifts.of({**gemma, "cap": np.arange(8)}, card.COMPUTES), lambda: card.Card("cpu", kept=None).open({**gemma, "cap": np.arange(8)})):
@@ -141,6 +153,56 @@ def test_a_gemma_written_as_a_large_one_is_the_specs_on_a_cards_core(run, mix, t
         read_on_a_card_as_the_reference_reads(cards_core("step by step").open(file), integer_spec.Reference(file), "step by step", split=3, tokens=tokens)
 
 
+@pytest.mark.parametrize("how", CARDS)
+def test_layers_alike_that_bring_their_heads_to_length_one_go_without_a_cards_kernels(tmp_path_factory, how):
+    """A model of this kind whose layers are all of one size and look at everything is what the card's own kernels
+    take of the first kinds of attention: of this kind they have been set against nothing, so it goes by the
+    library's steps there too, and gives the spec's scores."""
+    directory, drawn, change = tmp_path_factory.mktemp("gemma4_alike"), torch.Generator().manual_seed(11), {}
+    for layer in range(3):  # (gains that leave attention soft, as ``asking_softly`` gives a model of both kinds of layer)
+        for short in "qk":
+            change[f"model.layers.{layer}.self_attn.{short}_norm.weight"] = (torch.rand(16, generator=drawn) * 1.5 + 0.25) * 0.4
+        change[f"model.layers.{layer}.layer_scalar"] = torch.rand(1, generator=drawn) * 0.3 + 0.6
+    a_gemma4(directory, kinds=["full_attention"] * 3, change=change)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 18)], run=16, mix=0, positions=384)[0]
+    arrays = {key: value for key, value in arrays.items() if key != "cap"}
+    model = cards_core(how).open(arrays)
+    assert model.alike and not any(at.window for at in model.at) and set(model.kinds) == {shifts.NORMED}
+    assert type(model) is card.OnCard and model.lies is None
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(arrays), how, tokens=tokens)
+
+
+@pytest.fixture(scope="module")
+def first_kind_wide(tmp_path_factory):
+    """A model of the first kind of attention (a query and a key are their sums, cut off) with heads of 512 columns
+    in every layer: one a card's core refused until a head's scores were summed in pieces."""
+    directory = tmp_path_factory.mktemp("first_kind_wide")
+    random_weights(directory)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(directory), [first_kind_tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+    return wide_heads(arrays, heads=None, coarser=5)
+
+
+@pytest.mark.parametrize("how", CARDS)
+def test_heads_wider_than_one_sum_holds_are_the_specs_in_the_first_kind_of_attention_too(first_kind_wide, how):
+    """Heads of 512 columns in a model whose layers are alike and look at everything: the scores are the spec's
+    each way the core can go, and where a card has kernels of its own the model goes without them (they sum a
+    head's scores in one piece). The scores are not all at their limit, where every sum would agree."""
+    reference = integer_spec.Reference(first_kind_wide)
+    model = cards_core(how).open(first_kind_wide)
+    assert model.alike and {at.head for at in model.at} == {WIDE} and set(model.kinds) == {shifts.ATTENTION}
+    assert type(model) is card.OnCard and model.lies is None
+    read_on_a_card_as_the_reference_reads(model, reference, how, tokens=first_kind_tokens)
+    reference.reach = [0] * model.layers
+    with torch.no_grad():
+        reference.forward(first_kind_tokens(40, 3))
+    by = [int(first_kind_wide["q.f"][layer] + first_kind_wide["k.f"][layer]) + 3 - reference.score_f[layer] for layer in range(model.layers)]
+    assert all(2**8 < (far >> shift) < integer_spec.STREAM // 2**8 for far, shift in zip(reference.reach, by)), (reference.reach, by)  # (far from nothing and from the limit)
+
+
 STEP_BY_STEP = ["step by step"] + (["on a card, step by step"] if torch.cuda.is_available() else [])
 
 
@@ -180,7 +242,7 @@ def test_a_heads_scores_are_summed_to_the_last_unit_however_wide_the_head(writte
     and not 259: that is where a head is taken in pieces, and what says so here."""
     model, drawn, top = cards_core(how).open(written), np.random.default_rng(5), integer_spec.TOP
     there = model.card.device
-    assert 258 * 255 * 255 < 2**24 < 259 * 255 * 255 and card.SCORED == 258
+    assert 258 * 255 * 255 < 2**24 < 259 * 255 * 255
     for head in (1, 2, 257, 258, 259, 300, WIDE, 516, 517, 1024):
         ends = [np.full(head, -1), np.full(head, top), np.full(head, -top), np.full(head, 255), np.where(np.arange(head) % 2, -1, top), np.where(np.arange(head) % 3, 255, -top)]
         positions = np.stack(ends + [drawn.integers(-top, top + 1, size=head) for _ in range(6)] + [drawn.integers(-300, 301, size=head) for _ in range(3)])
