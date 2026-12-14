@@ -46,6 +46,13 @@ def progress(marker: dict, status: dict | None, pool: dict | None) -> dict | Non
     roles = ((status or {}).get("models") or {}).get(model) or {}
     failed = [r for r in roles.values() if r.get("state") in ("failed", "unknown", "different")]
     getting = [r for r in roles.values() if r.get("state") != "ready"]
+    # The meeting point turned a unit away for good ("refused: ..."): it tries again and is turned away again, while
+    # the page would show it measuring for ever. One that could not reach it yet goes on trying, and is not said.
+    turned_away = {name: p["cannot_join"] for name, p in processes.items()
+                   if p.get("state") == "running" and str(p.get("cannot_join") or "").startswith("refused")}
+    if turned_away:
+        name, why = next(iter(turned_away.items()))
+        return {**said, "step": "starting", "error": {"code": "cannot_join", "error": f"{name}: {why}"}}
     if gave_up:
         name, why = next(iter(gave_up.items()))
         return {**said, "step": "starting", "error": {"code": "gave_up", "error": f"{name}: {why}"}}

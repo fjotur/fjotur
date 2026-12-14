@@ -52,6 +52,7 @@ class _Worker:
     waiting: str | None = None  # not started yet, and why: it has nothing to do until something comes (a model downloaded)
     started_at: float | None = None  # when the running process was started (the supervisor's clock)
     starts: int = 0
+    cannot_join: str | None = None  # why it could not join the pool, as it said last; None once it joined
     last: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=20))  # its latest lines
 
 
@@ -72,6 +73,10 @@ class Supervisor:
     def _pass_on(self, worker: _Worker, process: Process) -> None:
         for line in process.stdout:
             worker.last.append(line.rstrip())
+            if line.startswith("CANNOT JOIN: "):
+                worker.cannot_join = line[len("CANNOT JOIN: "):].strip()
+            elif line.startswith("JOINED"):
+                worker.cannot_join = None
             if self.heard is not None:
                 try:
                     self.heard(worker.name, line.rstrip())
@@ -121,7 +126,8 @@ class Supervisor:
             found[worker.name] = {"state": state, "pid": getattr(worker.process, "pid", None) if worker.process else None,
                                   "running_s": round(now - worker.started_at, 1) if worker.process and worker.started_at else None,
                                   "starts": worker.starts, "recent_ends": len([t for t in worker.ends if now - t < self.rules.window]),
-                                  "gave_up": worker.gave_up, "waiting_for": worker.waiting, "last": list(worker.last)[-5:]}
+                                  "gave_up": worker.gave_up, "waiting_for": worker.waiting, "last": list(worker.last)[-5:],
+                                  "cannot_join": worker.cannot_join if worker.process else None}
         return found
 
     def step(self) -> None:

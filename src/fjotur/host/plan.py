@@ -14,7 +14,8 @@ import dataclasses
 import re
 import tomllib
 
-NAME = re.compile(r"^[A-Za-z0-9._-]+$")  # what the meeting point takes as a device's name
+NAME = re.compile(r"^[A-Za-z0-9._-]+$")  # the characters the meeting point takes in a device's name
+from ..transport import NAME as POOL_NAME  # noqa: E402 - and how long a name it takes
 GIB = 2**30
 
 
@@ -374,6 +375,9 @@ def plan(settings: Settings, stock: dict, ports: dict[str, int] | None = None) -
         check = {"usable": True} if unit.engine == "program" else _engine_check(stock, _needs(unit))  # a program brings its own
         if not NAME.match(unit.name):
             refused.append((unit.name, "a unit's name may hold only letters, digits, '.', '-' and '_'"))
+        elif not POOL_NAME.match(device):
+            refused.append((unit.name, f"'{device}' is longer than the pool takes (64 characters): this machine's name "
+                                       "is too long for its units; leave the pool and join it again with a shorter one"))
         elif unit.name in seen:
             refused.append((unit.name, "another unit has this name"))
         elif check["usable"] is False:

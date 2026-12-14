@@ -37,6 +37,11 @@ NAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # A machine's own name has no '.': its units are <machine>.<unit>, so a machine called "lab" must not be able to
 # say it is a unit of one called "lab.gpu".
 MACHINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+# A unit is known in the pool as <machine>.<unit>, and the meeting point takes names of 64 characters at most: a new
+# machine's name leaves room for a unit's name of up to 12 (``programs``, ``commands``). One named before this keeps
+# its name.
+UNIT_NAME_ROOM = 13
+MACHINE_NAME_MOST = 64 - UNIT_NAME_ROOM
 FORMAT = 1
 # What a member may do, by the role its invite gave it; decided on the driver, never by the member.
 # owner: a machine of the pool's own owner (every machine of a personal pool); supplier: one lent in by someone else.
@@ -129,6 +134,9 @@ def invite(folder: pathlib.Path, machine: str, address: str, hours: float | None
     hours = INVITE_HOURS if hours is None else hours
     if not MACHINE.match(machine):
         raise ValueError(f"a machine's name is letters, digits, '_', '-', starting with a letter or digit: {machine!r}")
+    if len(machine) > MACHINE_NAME_MOST:
+        raise ValueError(f"a machine's name is {MACHINE_NAME_MOST} characters at most, so that its units' names fit: "
+                         f"{machine!r} has {len(machine)}")
     if role not in ROLES:
         raise ValueError(f"no role {role!r}: one of {', '.join(ROLES)}")
     pool = (_read(folder / "members.json") or {}).get("pool")

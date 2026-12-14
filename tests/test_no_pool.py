@@ -302,3 +302,13 @@ def test_a_unit_held_while_the_pool_is_made_says_why_on_the_page():
     said = creating.progress(MARKER, have, {"models": {MODEL: {"measuring": {"since": 1}}}})
     assert said["step"] == "measuring" and said["error"]["code"] == "held" and said["error"]["for"] == "memory"
     assert said["error"]["error"].startswith("0.5 GiB short of what the owner keeps") and "Keep for myself" in said["error"]["error"]
+
+
+def test_a_unit_the_meeting_point_turns_away_is_said_while_the_pool_is_made_not_one_still_trying():
+    turned = {"processes": {**RUNNING, "cpu": {"state": "running", "cannot_join": "refused: not a plain name"}},
+              "models": {MODEL: {"whole": {"state": "ready"}}}}
+    said = creating.progress(MARKER, turned, {"models": {MODEL: {"why_not": "no device has come yet"}}})
+    assert said["error"] == {"code": "cannot_join", "error": "cpu: refused: not a plain name"}
+    trying = {"processes": {**RUNNING, "cpu": {"state": "running", "cannot_join": "cannot reach 10.0.0.2:47311"}},
+              "models": {MODEL: {"whole": {"state": "ready"}}}}
+    assert creating.progress(MARKER, trying, {"models": {MODEL: {"why_not": "no device has come yet"}}})["error"] is None

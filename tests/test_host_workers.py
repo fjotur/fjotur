@@ -337,3 +337,25 @@ def test_a_unit_on_one_of_several_cards_sees_only_that_card():
     assert one_card("cuda:1", environ) == "cuda" and environ == {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "1"}
     environ = {}
     assert one_card("cuda", environ) == "cuda" and one_card(None, environ) is None and environ == {}
+
+
+def test_a_unit_turned_away_by_the_meeting_point_says_so_while_it_runs_until_it_joins():
+    import time as _time
+
+    lines = ["JOINING x\n", "CANNOT JOIN: refused: not a plain name\n"]
+    sup = Supervisor({"m.cpu": ["serve"]}, lambda c: FakeProcess(lines), lambda s: None)
+    sup.step()
+    for _ in range(50):
+        if sup.snapshot()["m.cpu"]["cannot_join"]:
+            break
+        _time.sleep(0.01)
+    assert sup.snapshot()["m.cpu"]["cannot_join"] == "refused: not a plain name"
+    lines += ["JOINED x\n"]
+    sup.workers["m.cpu"].process = FakeProcess(["JOINED x\n"])
+    sup._pass_on(sup.workers["m.cpu"], sup.workers["m.cpu"].process)
+    assert sup.snapshot()["m.cpu"]["cannot_join"] is None
+
+
+def test_a_unit_whose_full_name_the_pool_would_not_take_is_refused_saying_so():
+    planned = plan(read_settings(SETTINGS.replace('machine = "pc"', 'machine = "' + "m" * 61 + '"')), PC)
+    assert planned.workers == () and all("longer than the pool takes" in why for _, why in planned.refused)

@@ -150,6 +150,8 @@ def status_lines(state: dict | None, age: float | None, settings: pathlib.Path) 
         lines.append(line)
         if process.get("gave_up"):
             lines.append(f"    {process['gave_up']}")
+        if process["state"] == "running" and process.get("cannot_join"):  # running, but kept out of the pool
+            lines.append(f"    cannot join the pool: {process['cannot_join']}")
         # A held unit's last words are its stopping when it was held ("standard input has ended"), which reads as a
         # failure: why it is held is said above (stepping aside), and that is the reason.
         if process["state"] not in ("running", "held") and process.get("last"):
@@ -586,6 +588,8 @@ def progress_lines(status: dict | None, pool: dict | None) -> list[str]:
             elif state.get("state") in ("failed", "unknown", "different"):
                 lines.append(f"{name} cannot be had here: {state.get('error')}")
     for name, process in ((status or {}).get("processes") or {}).items():
+        if process.get("state") == "running" and process.get("cannot_join"):
+            lines.append(f"{name} cannot join the pool: {process['cannot_join']}")
         if process.get("state") == "waiting":
             lines.append(f"{name} waits: {process.get('waiting_for')}")
         elif process.get("state") == "gave up":

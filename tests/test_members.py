@@ -434,3 +434,13 @@ def test_a_unit_restarted_on_its_own_machine_takes_its_name_back_at_once(pool):
     finally:
         for server in servers:
             server.close()
+
+
+def test_a_machine_named_from_a_long_system_name_leaves_room_for_its_units(tmp_path):
+    from fjotur.setup import machine_name
+    from fjotur.transport import NAME
+
+    long = "lvl10-bj367-f774251d-daf5-40b4-aabe-2edc72e4d184-b656538dbe06"  # a CI Mac: 62 characters
+    name = machine_name(long)
+    assert len(name) <= members.MACHINE_NAME_MOST and not name.endswith("-")
+    assert all(NAME.match(f"{name}.{unit}") for unit in ("cpu", "card", "metal", "programs", "commands"))

@@ -20,7 +20,9 @@ def machine_name(node: str) -> str:
     """A machine's name in the pool from what the system calls it: letters, digits, '-' and '_' only (a '.' parts a
     machine from its units, so a dotted host name keeps its first part)."""
     name = re.sub(r"\.local$", "", node.strip(), flags=re.IGNORECASE).split(".")[0]
-    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-_").lower()[:64]
+    from .members import MACHINE_NAME_MOST
+
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-_").lower()[:MACHINE_NAME_MOST].strip("-_")
     return name or "machine"
 
 
