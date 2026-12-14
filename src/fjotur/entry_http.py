@@ -79,13 +79,14 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Protocol
 
 from .contract import MOST_SEED, MOST_TOP_K, Sampling, penalty_of, top_p_of
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought
 from .jobs import LineLost, Outside, Reading
+from .own_port import OwnPortServer
 
 MAX_BODY = 4 * 2**20
 WATCH_EVERY = 1.0  # seconds between looks at whether the caller is still there, while its answer is awaited
@@ -313,7 +314,7 @@ class EntryServer:
             def do_DELETE(self) -> None:
                 outer._handle(self, body=False)
 
-        class Server(ThreadingHTTPServer):
+        class Server(OwnPortServer):
             # How many connections may wait to be taken. The library's own five turned away one of eight who
             # asked at the same moment (seen with a real front): they are to wait in the line, not be refused.
             request_queue_size = 256

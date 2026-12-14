@@ -27,9 +27,10 @@ import mimetypes
 import pathlib
 import re
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Callable, Protocol
 
+from ..own_port import OwnPortServer
 from .asks import DRAWN
 
 PAGE_PORT = 47315
@@ -126,7 +127,7 @@ class PageServer:
     def __init__(self, actions: Actions, files: pathlib.Path, token: str, *, port: int = PAGE_PORT, say: Callable[[str], None] = print):
         self.actions, self.files, self.token, self.say = actions, files.resolve(), token, say
         handler = _handler(self)
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        self._server = OwnPortServer(("127.0.0.1", port), handler)
         self._server.daemon_threads = True
         self.port = self._server.server_address[1]
         self.hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
