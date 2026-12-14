@@ -75,25 +75,29 @@
   footer a { color: var(--muted); }
   .brand { display: inline-flex; align-items: center; gap: 10px; }
   .mark { width: 32px; height: 32px; }
-  /* The mark: one block, split along the cut, then stitched across it; it holds still when motion is reduced. */
-  .hero-mark { display: block; width: 56px; height: 56px; margin: 96px 0 -64px; }
-  .hero-mark .top { animation: top 4s cubic-bezier(.4,0,.2,1) infinite; }
-  .hero-mark .bot { animation: bot 4s cubic-bezier(.4,0,.2,1) infinite; }
-  .hero-mark .thread { stroke-dasharray: 6 8; animation: thread 4s cubic-bezier(.4,0,.2,1) infinite; }
-  @keyframes top { 0%,12% { transform: translate(1.4px,1.4px) } 36%,88% { transform: translate(0,0) } 100% { transform: translate(1.4px,1.4px) } }
-  @keyframes bot { 0%,12% { transform: translate(-1.4px,-1.4px) } 36%,88% { transform: translate(0,0) } 100% { transform: translate(-1.4px,-1.4px) } }
-  @keyframes thread { 0%,36% { stroke-dashoffset: 6 } 56%,84% { stroke-dashoffset: 0 } 94%,100% { stroke-dashoffset: 6 } }
-  @media (prefers-reduced-motion: reduce) { .hero-mark .top, .hero-mark .bot, .hero-mark .thread { animation: none; } }
 
-  .hero h1 { font-size: 56px; letter-spacing: -0.03em; max-width: 680px; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  .hero h1 { font-size: 72px; line-height: 1.12; letter-spacing: -0.035em; max-width: 880px; margin: 120px 0 0; }
   html[lang^="zh"] .hero h1 { word-break: keep-all; }
+  /* The model strip: the Mac's layers dark, the PC's light, and a word in blue passing through all forty. */
+  .flow { margin-top: 96px; }
+  .who, .bar { display: grid; grid-template-columns: repeat(40, minmax(0, 1fr)); gap: 4px; }
+  .who { font-size: 14px; font-weight: 500; margin-bottom: 12px; }
+  .who .pa { grid-column: 1 / 20; } .who .pb { grid-column: 20 / 41; }
+  .bar i { height: 64px; border-radius: 4px; background: var(--text); }
+  .bar i.b { background: var(--seg-b); }
+  .bar i { animation: pass 1.6s linear infinite; animation-delay: calc(var(--i) * 24ms); }
+  @keyframes pass { 0%, 6% { background: var(--accent); } 6.01%, 100% { background: var(--base); } }
+  .bar i { --base: var(--text); } .bar i.b { --base: var(--seg-b); }
+  .out { font-size: 20px; margin-top: 24px; min-height: 64px; max-width: 880px; }
+  @media (prefers-reduced-motion: reduce) { .bar i { animation: none; } }
   .cta { display: flex; gap: 12px; margin-top: 32px; }
   .btn { font-size: 16px; font-weight: 500; text-decoration: none; border-radius: 12px; padding: 12px 20px; background: var(--soft); color: var(--text); }
   .btn.primary { background: var(--accent); color: #fff; }
 
   /* The story: the steps scroll past while the pool beside them stays put and changes with each one. */
-  .story { max-width: 1080px; margin: 64px auto 0; padding: 0 24px; display: grid; grid-template-columns: 5fr 6fr; gap: 64px; }
-  .scene { min-height: 88vh; display: flex; flex-direction: column; justify-content: center; }
+  .story { max-width: 1080px; margin: 160px auto 0; padding: 0 24px; display: grid; grid-template-columns: 5fr 6fr; gap: 64px; }
+  .scene { min-height: 64vh; display: flex; flex-direction: column; justify-content: center; }
   .scene h2 { font-size: 32px; line-height: 1.25; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 16px; }
   .scene p { color: var(--muted); font-size: 18px; max-width: 420px; }
   .js .scene { opacity: .2; transition: opacity .5s; }
@@ -142,9 +146,13 @@
   .plans .feats li { margin: 4px 0; }
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
-  @media (max-width: 420px) { html[lang^="zh"] .hero h1 { font-size: 32px; } }
   @media (max-width: 800px), (max-height: 520px) and (orientation: landscape) {
-    .hero h1 { font-size: 36px; }
+    .hero h1 { font-size: 32px; margin-top: 64px; }
+    .flow { margin-top: 56px; }
+    .who, .bar { gap: 2px; }
+    .who { font-size: 12px; }
+    .bar i { height: 40px; border-radius: 2px; }
+    .out { font-size: 16px; }
     header nav a.opt { display: none; }
     .story { grid-template-columns: 1fr; gap: 0; }
     .stage { order: -1; top: 72px; height: auto; padding: 16px 0 24px; background: var(--bg); z-index: 2; gap: 16px; }
@@ -208,11 +216,15 @@
   </nav>
 </header>
 <main>
-  <div class="col hero">
-  <svg class="hero-mark" viewBox="0 0 24 24" aria-hidden="true"><path class="top" d="M3.5 6 L6 3.5 H16.5 L3.5 16.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path class="bot" d="M20.5 7.5 V18 L18 20.5 H7.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path class="thread" d="M10.2 10.2 L13.8 13.8" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round"/></svg>
+  <div class="wrap hero">
   <h1 data-t="title">把你的裝置接起來，跑一台跑不動的模型。</h1>
-  <p class="lead" data-t="lead">Fjotur 把你手上的裝置接在一起，例如 Mac 和裝了 NVIDIA 顯示卡的 PC，跑任何一台單獨都放不下的模型；一大批工作也能分給幾台一起做。不管在哪一台算，寫出來的字都一樣；中途關掉一台，只要別台放得下，回答會接著寫，字也跟沒事時一樣。它開源、免費，資料始終留在你自己的機器上。</p>
   <div class="cta"><a class="btn primary" href="#install" data-t="installTitle">安裝</a><a class="btn" data-link="source" href="https://github.com/fjotur/fjotur">GitHub</a></div>
+  <!-- One model's 40 layers, the first part on the Mac, the rest on the PC: each word passes through all of them. -->
+  <div class="flow" aria-hidden="true">
+    <div class="who"><span class="pa">Mac mini</span><span class="pb">PC · NVIDIA</span></div>
+    <div class="bar" id="bar"></div>
+    <p class="out" id="out"></p>
+  </div>
   <div class="video" hidden></div>
   </div>
 
@@ -368,6 +380,18 @@ for (const cells of stage.querySelectorAll(".cells")) {
   for (let i = 0; i < 40; i++) { const c = document.createElement("i"); c.style.setProperty("--i", i); cells.append(c); }
 }
 let scene = 0, shown = 0, target = 0, timer;
+
+// The strip at the top: built once, and its answer typed out, paused, and typed again.
+const bar = document.getElementById("bar");
+for (let i = 0; i < 40; i++) { const c = document.createElement("i"); c.style.setProperty("--i", i); if (i >= A[1]) c.className = "b"; bar.append(c); }
+const out = document.getElementById("out");
+const words = Array.from(PAGE.answer);
+if (still.matches) out.textContent = PAGE.answer;
+else (function write(n) {
+  out.textContent = words.slice(0, n).join("");
+  out.classList.toggle("caret", n < words.length);
+  setTimeout(() => write(n < words.length ? n + 1 : 0), n < words.length ? 80 : 4000);
+})(0);
 
 function paintAnswer() {
   const chars = Array.from(PAGE.answer);
