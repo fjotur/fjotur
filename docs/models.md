@@ -85,7 +85,7 @@ it then opens a private repo, puts the model card, the original model's LICENSE 
 are passed to `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`. Making the repo public is a separate step.
 
 How close a file is to the original model is said only of the file that was measured. `reference/integer_quality_positions.py` has the file and
-the original read the same conversations and compares them at every position, and its report (`--out`) carries the sha256 of the file it read. Uploading a file needs
+the original read the same conversations and compares them at every position, and its report (`--out`) carries the sha256 of the file it read and says which weights the original read them with (the model's own files, or a GGUF file's). Uploading a file needs
 `--measured <report>`, and the model card then gives the counts (at how many positions both gave the same most likely next token, and how far apart the two distributions were).
 For a file uploaded before it was measured, `--card-only` writes the card again, with the report or with `--not-measured`; with `--not-measured` the card says the file hasn't been
 measured, and says nothing about how close it is. Pinning takes the same

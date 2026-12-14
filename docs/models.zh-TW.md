@@ -85,7 +85,7 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 交給 `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`。repo 改成公開是另外一步。
 
 一個檔跟原模型有多接近,只對量過的那個檔說。`reference/integer_quality_positions.py` 讓這個檔與原模型讀同樣的幾段對話、
-每個位置都比,它寫出的報告(`--out`)帶著它讀的那個檔的 sha256。上傳一個檔一定要給 `--measured <報告>`,
+每個位置都比,它寫出的報告(`--out`)帶著它讀的那個檔的 sha256,也記下原模型那一邊是用哪一份權重讀的(模型自己的檔,或某個 GGUF 檔)。上傳一個檔一定要給 `--measured <報告>`,
 model card 就寫出數字(幾個位置上兩邊最可能的下一個字相同、兩邊的分布差多遠)。還沒量就已經上傳的檔,用 `--card-only` 重寫 card,給報告或給 `--not-measured`;
 給 `--not-measured` 時 card 寫的是這個檔還沒量過,不講它有多接近。
 釘的時候同樣給 `--measured <報告>`,數字記在清單的 `whole.measured`。報告的 sha256 不是這個檔的,兩邊都拒絕;釘了另一個檔,前一個檔的紀錄就拿掉;

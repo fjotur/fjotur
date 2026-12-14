@@ -1656,7 +1656,28 @@ That is, on this machine with up to 16 jobs, the MLX engine shows no difference 
 - **The phone's device** bends scores by the same table, which it has in the file laid out for it, and answers as the Python device does for a small model with a table. It does not open a model whose layers have sizes of their own: it sizes what a job remembers by the first layer.
 - **Refused, because there is nothing to set it against**: Gemma's attention without its way back to the stream, or either beside layers of another kind; a 32-bit stream with a mixture of experts or a table read by tokens; a layer for guessing at tokens to come on a model that bends its scores.
 - **A file laid out** (`.img`) is version 14: the records changed. A device with an older one refuses it and loads the model from its numbers until it is laid out again.
-- **Not done, not checked**: a real Gemma 4 on the core (only the spec has been run on the 31B weights so far); the graphics card's core; a real phone; speed.
+- **Not done, not checked**: the graphics card's core; a real phone; speed. The real 31B is in the next section.
+
+## Processor core: the real Gemma 4 31B (2026-12-14)
+
+- **What was run**: `google/gemma-4-31B-it` (60 layers, 5,376 wide, 262,144 tokens, scores bent towards 30), written as whole numbers from its own files and read on the processor's core, on the mini (M4 Pro, 64 GiB; a job there is given about 29 GiB).
+- **The file**: 29.97 GiB in 1,352 arrays, `whole numbers 19d448e889911d21; arithmetic 2`. Values are mixed in blocks of 64 and scaled a run of 1,024 columns at a time; the grids were chosen on a calibration text of 557 tokens; every layer keeps its attention scores to 10 bits. Written twice from the start, its numbers came out the same both times.
+- **The core against the spec**: after a short text of 18 tokens, all 262,144 scores the core gives are the spec's. The best token is the original's too, and so are the five best, in the same order.
+- **Against the original**, on the eight conversations (1,762 positions; the report is `results/measured/gemma-4-31b-it.json`):
+
+  | | Positions | The same best token | Distributions apart (nats, mean) | Middle | Most |
+  |---|---|---|---|---|---|
+  | All positions | 1,762 | 1,707 (96.9%) | 0.0091 | 0.0004 | 0.728 |
+  | The last answers | 1,358 | 1,337 (98.5%) | 0.0035 | 0.0002 | 0.297 |
+
+  Where the best token of an answer differs, the original's best had led its second by 0.78 at most, and by under 0.35 everywhere but once.
+- **Beside the simulation**: the same form simulated in floating point on the same texts (values on their grids, the weights left as they are) had given 98.9% and 0.0025 over all positions, 99.2% and 0.0011 over the answers (it counted 1,350 positions as answers, the report 1,358). The file is 0.0066 further over all positions. What the simulation leaves in floating point is the weights in 8 bits and the steps that only whole numbers have (roots, the table of exponentials, the curve's table); how much each of them costs was not taken apart. On Qwen2.5-14B the file had been 0.007 further than its simulation too (0.386 against 0.379), which at that distance says little.
+- **How it fits a machine that gives a job 29 GiB**:
+  - Writing: each array goes into the file when it is made and is read back from where it lies there; a matrix is made whole numbers some rows at a time (the token table alone is 11 GiB as the 64-bit numbers it is made of, and each step made another of them); the original lets go of its samples and weights before the arrays are read back. 41 minutes (05:43 to 06:24), 35 of them the original reading the calibration texts one after another; 26.1 GiB at most.
+  - The first run was stopped at 35.8 GiB with its file written, and the file went with the run. Three things had stayed in memory that nothing needed any more (the matrices under 64 MiB, 6 GiB of them; the calibration samples; the original's weights). The run itself had said 20.5 GiB all along: the most it had resident, which leaves out what the system had compressed. It now says what the system counts as its own.
+  - Reading on the core: there is no room on the disk for a file laid out (`.img`) beside the file of numbers (31 GiB free), and held from its numbers the model is 30 GiB. So the engine held a third of the layers at a time, every text going through a part before the next was held, as the devices of a pool each hold a part. 13.9 GiB at most for the short text (50 seconds), 20.2 GiB for the eight texts (94 seconds; reading the 1,762 tokens took 33 of them on 8 threads, with the machine's load not looked at, so this is not a speed).
+  - The original reading the eight texts in one pass over its weights: 6 minutes, 21.5 GiB at most.
+- **Not done, not checked**: the model held whole in one process, or mapped from a file laid out; a token written at a time (on the real weights only reading in one pass was run; writing was checked on the small model); speed; the graphics card's core; a phone. The model is not in the list of models and has not been given out.
 
 ## Still unknown
 
