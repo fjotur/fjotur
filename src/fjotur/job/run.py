@@ -474,6 +474,11 @@ class Runner:
             write_whole(self.folder.root / MACHINES_FILE, {"at": self.clock().timestamp(), "machines": [here, *units]})
         except OSError as e:  # noqa: PERF203 - said, and the jobs go on
             self.say(f"MACHINES not written: {e}")
+        # For its host, which shows the pool's page this machine working while a job runs here: the jobs running on
+        # this machine, those queued (every caller's), and what those running hold now (as their peaks are measured).
+        queued = sum(1 for _, _, state in self._states() if state.get("state") == "queued")
+        self.say("JOBS NOW " + json.dumps({"running": len(self.here), "queued": queued,
+                                           "memory_bytes": int(sum(a.holding for a in self.here.values()) * 2**30)}))
 
     def step(self) -> None:
         self.take_requests()

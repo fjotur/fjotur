@@ -359,3 +359,14 @@ def test_a_unit_turned_away_by_the_meeting_point_says_so_while_it_runs_until_it_
 def test_a_unit_whose_full_name_the_pool_would_not_take_is_refused_saying_so():
     planned = plan(read_settings(SETTINGS.replace('machine = "pc"', 'machine = "' + "m" * 61 + '"')), PC)
     assert planned.workers == () and all("longer than the pool takes" in why for _, why in planned.refused)
+
+
+def test_the_job_service_says_its_jobs_for_the_host_and_not_for_its_log():
+    said = []
+    sup = Supervisor({"jobs": ["jobs"]}, lambda c: FakeProcess([]), said.append)
+    sup.step()
+    worker = sup.workers["jobs"]
+    worker.process = FakeProcess(['JOBS NOW {"running": 1, "queued": 6, "memory_bytes": 9126805504}\n', "JOB a/b RUNNING\n"])
+    sup._pass_on(worker, worker.process)
+    assert sup.snapshot()["jobs"]["jobs_now"] == {"running": 1, "queued": 6, "memory_bytes": 9126805504}
+    assert not any("JOBS NOW" in line for line in said) and any("JOB a/b RUNNING" in line for line in said)

@@ -429,6 +429,8 @@ def main(argv=None) -> None:
                 # Only what it lends: not the front, the meeting point or the job service it runs as the driver
                 "units": {name: {"state": p["state"], "waiting_for": p.get("waiting_for"),
                                  "memory_bytes": lent_bytes(lent), "does": lent["does"],
+                                 # the unit lent to command jobs: what runs and waits there, so the page shows it working
+                                 **({"jobs": p["jobs_now"]} if lent["does"] == "commands" and p.get("jobs_now") else {}),
                                  # what it runs on (nvidia, mac, cpu) and its model as the system says it: each card its own
                                  **{k: hardware[name][k] for k in ("kind", "model") if hardware.get(name, {}).get(k)}}
                           for name, lent in lending.items() if (p := processes.get(process_of[name]))}}

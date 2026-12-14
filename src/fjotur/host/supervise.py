@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import json
 import threading
 import time
 from typing import Callable, Protocol
@@ -53,6 +54,7 @@ class _Worker:
     started_at: float | None = None  # when the running process was started (the supervisor's clock)
     starts: int = 0
     cannot_join: str | None = None  # why it could not join the pool, as it said last; None once it joined
+    jobs_now: dict | None = None  # the job service's jobs as it said them last (``JOBS NOW {…}``): running, queued, memory
     last: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=20))  # its latest lines
 
 
@@ -77,12 +79,18 @@ class Supervisor:
                 worker.cannot_join = line[len("CANNOT JOIN: "):].strip()
             elif line.startswith("JOINED"):
                 worker.cannot_join = None
+            elif line.startswith("JOBS NOW "):
+                try:
+                    said = json.loads(line[len("JOBS NOW "):])
+                    worker.jobs_now = said if isinstance(said, dict) else None
+                except ValueError:
+                    worker.jobs_now = None
             if self.heard is not None:
                 try:
                     self.heard(worker.name, line.rstrip())
                 except Exception as e:  # noqa: BLE001 - a listener's mistake must not stop the worker's output
                     self.say(f"[{worker.name}] (not heard: {e})")
-            if not line.startswith("WORKING "):  # said whenever it starts or stops working: for the host, not its log
+            if not line.startswith(("WORKING ", "JOBS NOW ")):  # said for the host every few seconds, not for its log
                 self.say(f"[{worker.name}] {line.rstrip()}")
 
     def pid_of(self, name: str) -> int | None:
@@ -127,7 +135,8 @@ class Supervisor:
                                   "running_s": round(now - worker.started_at, 1) if worker.process and worker.started_at else None,
                                   "starts": worker.starts, "recent_ends": len([t for t in worker.ends if now - t < self.rules.window]),
                                   "gave_up": worker.gave_up, "waiting_for": worker.waiting, "last": list(worker.last)[-5:],
-                                  "cannot_join": worker.cannot_join if worker.process else None}
+                                  "cannot_join": worker.cannot_join if worker.process else None,
+                                  "jobs_now": worker.jobs_now if worker.process else None}
         return found
 
     def step(self) -> None:

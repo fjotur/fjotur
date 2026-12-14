@@ -847,6 +847,12 @@ def test_status_with_no_key_lists_what_runs_and_waits_here_every_callers_for_the
     for _ in range(3):
         runner.step()
         time.sleep(0.05)
+    runner._said_machines = -10.0  # said every five seconds: said now
+    said = []
+    runner.say = said.append
+    runner.step()
+    now = [json.loads(line[len("JOBS NOW "):]) for line in said if line.startswith("JOBS NOW ")]
+    assert now and now[-1]["running"] == 1 and now[-1]["queued"] == 1 and now[-1]["memory_bytes"] >= 0  # for its host
     seen = desk.open_jobs("owner")
     assert [(j["job"], j["state"], j["memory_gib"]) for j in seen] == [("research-project/long", "running", 2),
                                                                        ("research-project/next", "queued", 3)]
