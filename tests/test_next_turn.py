@@ -416,9 +416,47 @@ class KeepsAMatrix(FakeEngine):
         super().fork(ref, job, as_job, upto)
 
 
-def matrix_queue(keeps_read):
+def matrix_queue(goes_back):
     engine = KeepsAMatrix()
-    return engine, JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=keeps_read)
+    return engine, JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=goes_back)
+
+
+class KeepsItsLast(FakeEngine):
+    """Takes a job back only so many tokens from the furthest it has read, or whole: as an engine does whose layers
+    keep the last positions they look at and a few more. A copy counts from where the job it was made of had read."""
+
+    def __init__(self, back):
+        super().__init__()
+        self.back, self.far, self.forked, self.refused = back, {}, [], []
+
+    def _furthest(self, key):
+        self.far[key] = max(self.far.get(key, 0), len(self.history.get(key, ())))
+        return self.far[key]
+
+    def _reaches(self, key, keep, asked):
+        if keep and self._furthest(key) - keep > self.back:
+            self.refused.append(asked)
+            raise CannotTakeBack(f"{key[1]} goes back to {self.far[key] - self.back} tokens read at the least, not to {keep}")
+
+    def rewind(self, ref, job, tokens):
+        keep = len(self.history.get((ref, job), ())) - tokens
+        if tokens > 0:
+            self._reaches((ref, job), keep, ("rewind", job, keep))
+        super().rewind(ref, job, tokens)
+        if keep == 0:
+            self.far.pop((ref, job), None)  # the text begins again
+
+    def fork(self, ref, job, as_job, upto=None):
+        self.forked.append((job, as_job, upto))
+        if upto is not None:
+            self._reaches((ref, job), upto, ("fork", job, upto))
+        super().fork(ref, job, as_job, upto)
+        self.far[(ref, as_job)] = self._furthest((ref, job)) if upto != 0 else 0
+
+
+def ring_queue(back):
+    engine = KeepsItsLast(back)
+    return engine, JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=back)
 
 
 def turn(queue, name, tokens, n=5):
@@ -431,7 +469,7 @@ def kept_on(engine):
 
 
 def test_where_jobs_cannot_be_taken_back_a_next_turn_that_writes_the_answer_otherwise_carries_on_from_the_prompt():
-    engine, queue = matrix_queue(keeps_read=True)
+    engine, queue = matrix_queue(goes_back=0)
     one, _ = turn(queue, "one", FIRST)
     assert one == fresh(FIRST, 5) and kept_on(engine) == ["one", "one@read"]
     trimmed = FIRST + one[1:] + [40, 41]  # the last answer written back otherwise than it was written
@@ -441,8 +479,59 @@ def test_where_jobs_cannot_be_taken_back_a_next_turn_that_writes_the_answer_othe
     assert kept_on(engine) == ["two", "two@read"]  # the conversation has moved on: the first turn's are let go
 
 
+def test_where_jobs_go_back_a_few_tokens_a_next_turn_without_the_prompts_last_ones_carries_on_from_before_them():
+    """A chat format that ends a prompt with tokens the next turn's does not have (an empty stretch of thinking it
+    writes for the model): the prompt as it was read is taken back over those, which are within what a job at rest
+    goes back, and only what follows is read."""
+    engine, queue = ring_queue(3)
+    prompt = FIRST + [90, 91, 92]
+    one, _ = turn(queue, "one", prompt)
+    assert one == fresh(prompt, 5) and kept_on(engine) == ["one", "one@read"]
+    then = FIRST + one + [40, 41]
+    two, reused = turn(queue, "two", then)
+    assert two == fresh(then, 5)
+    assert reused == len(FIRST)  # from the prompt as read (all but its last token), taken back the two that differ
+    assert ("one@read", "two", len(FIRST)) in engine.forked and not engine.refused
+    assert kept_on(engine) == ["two", "two@read"]  # the conversation has moved on
+    # ... and the answered job itself is within reach where the answer is short enough: a prompt that goes on from it
+    longer = then + two[:-2] + [50, 51]  # all the job had read (its answer but the last token) but one
+    three, reused = turn(queue, "three", longer)
+    assert three == fresh(longer, 5) and reused == len(then) + len(two) - 2
+
+
+def test_a_next_turn_that_differs_further_back_than_jobs_go_reads_everything_and_asks_for_no_copy():
+    engine, queue = ring_queue(3)
+    prompt = FIRST + [90, 91, 92, 93, 94]  # the prompt as read ends with four the next does not have: one too many
+    one, _ = turn(queue, "one", prompt)
+    then = FIRST + one + [40, 41]
+    asked = len(engine.forked)
+    two, reused = turn(queue, "two", then)
+    assert two == fresh(then, 5) and reused == 0
+    assert [made for made in engine.forked[asked:] if made[1] == "two"] == [] and not engine.refused
+
+
+def test_a_kept_job_that_had_been_taken_back_before_is_refused_and_the_turn_reads_everything():
+    """How far a job goes back is counted from the furthest it has read, which whoever kept it does not know: where
+    that is further than it stands, the device refuses, the turn is answered from the start, and that kept job is
+    from then on used only where all of it is shared."""
+    engine, queue = ring_queue(3)
+    prompt = FIRST + [90, 91, 92]
+    turn(queue, "one", prompt)
+    engine.far[(WHOLE, "one@read")] += 5  # as if it had read five tokens more and been taken back over them
+    then = FIRST + [30, 31, 40, 41]
+    two, reused = turn(queue, "two", then)
+    assert two == fresh(then, 5) and reused == 0
+    assert engine.refused == [("fork", "one@read", len(FIRST))]
+    asked = len(engine.forked)
+    nearer = FIRST + [90, 77, 78]  # shares the most with the one that was refused: it is not asked again
+    again, reused = turn(queue, "three", nearer)
+    assert again == fresh(nearer, 5) and len(engine.refused) == 1
+    assert [made for made in engine.forked[asked:] if made[0] == "one@read"] == []
+    assert reused == len(FIRST)  # (from the second turn's prompt as read, which reaches that far back)
+
+
 def test_where_the_answer_is_written_back_as_it_was_written_the_next_turn_carries_on_from_all_of_it():
-    engine, queue = matrix_queue(keeps_read=True)
+    engine, queue = matrix_queue(goes_back=0)
     one, _ = turn(queue, "one", FIRST)
     whole = FIRST + one + [40, 41]
     two, reused = turn(queue, "two", whole)
@@ -450,7 +539,7 @@ def test_where_the_answer_is_written_back_as_it_was_written_the_next_turn_carrie
 
 
 def test_without_keeping_what_was_read_a_next_turn_that_differs_reads_everything_again():
-    engine, queue = matrix_queue(keeps_read=False)
+    engine, queue = matrix_queue(goes_back=None)
     one, _ = turn(queue, "one", FIRST)
     assert kept_on(engine) == ["one"]
     trimmed = FIRST + one[1:] + [40, 41]
@@ -461,7 +550,7 @@ def test_without_keeping_what_was_read_a_next_turn_that_differs_reads_everything
 def test_over_several_devices_reading_in_pieces_the_prompt_is_kept_as_read_and_the_answer_is_the_same():
     engines = KeepsAMatrix(), KeepsAMatrix()
     line = [(device("a", (FRONT,), engines[0]), FRONT), (device("b", (BACK,), engines[1]), BACK)]
-    queue = JobQueue(HelpTheWaiting(), line, 1, keep=4, keep_least=1, keeps_read=True, read_in=2)
+    queue = JobQueue(HelpTheWaiting(), line, 1, keep=4, keep_least=1, goes_back=0, read_in=2)
     prompt = FIRST + [11, 12, 13]
     one, _ = turn(queue, "one", prompt)
     assert one == fresh(prompt, 5)
@@ -474,7 +563,7 @@ def test_over_several_devices_reading_in_pieces_the_prompt_is_kept_as_read_and_t
 @pytest.mark.parametrize("keeps_read", [False, True])
 def test_two_conversations_that_begin_alike_each_carry_on_from_their_own_last_turn(keeps_read):
     engine = KeepsAMatrix() if keeps_read else FakeEngine()
-    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=keeps_read)
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=0 if keeps_read else None)
     shared_start = list(range(100, 140))  # the same long beginning: a system text, the tools
     a1, b1 = shared_start + [1, 2, 3], shared_start + [7, 8, 9]
     a_one, _ = turn(queue, "a1", a1)
@@ -508,7 +597,7 @@ def test_a_job_carried_on_with_what_it_wrote_keeps_its_prompt_as_read_and_counts
         writing = False
 
     engine = Seen()
-    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=True)
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=0)
     prompt, written = FIRST, [20, 21, 22]
     counting = Sampling(presence=4096, counted_from=len(prompt))
     list(queue.submit("j+1", prompt + written, 3, counting, prompt_ends=len(prompt)))
@@ -525,14 +614,14 @@ def test_a_job_with_no_room_is_not_started_again_and_again_to_keep_its_read_prom
             raise NoRoom("no room to write")
 
     engine = NoRoomToWrite()
-    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=True)
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=0)
     with pytest.raises(Exception, match="no room"):
         list(queue.submit("j", FIRST + [11, 12], 3))
     assert queue.let_go_for_room == 1  # its own read prompt, once, and then it said there was no room
 
 
 def test_the_same_prompt_again_lets_none_of_the_read_prompt_go_and_a_trimmed_next_turn_still_carries_on():
-    engine, queue = matrix_queue(keeps_read=True)
+    engine, queue = matrix_queue(goes_back=0)
     one, _ = turn(queue, "one", FIRST)
     again, reused = turn(queue, "again", FIRST)  # asked again: begun from where the prompt was read, no new one kept
     assert again == one and reused == len(FIRST) - 1
@@ -552,7 +641,7 @@ def test_a_job_started_again_for_room_keeps_its_read_prompt_for_the_next_turn():
             yield from super().generate(*args, **kwargs)
 
     engine = RoomAtSecondTry()
-    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, keeps_read=True)
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=0)
     turn(queue, "zero", [30, 31, 32, 33, 34])  # another conversation's, kept before: let go first for room
     engine.refuse = True
     one, _ = turn(queue, "one", FIRST)

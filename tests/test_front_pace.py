@@ -203,6 +203,27 @@ def test_nothing_is_guessed_with_a_guesser_whose_jobs_cannot_be_taken_back_part_
     assert pool.made.serving.guesser is None and any(line.startswith("nothing is guessed") for line in pool.made.rests_on)
 
 
+def test_a_kept_job_is_taken_back_the_least_the_models_devices_say_and_the_prompt_as_read_is_kept_where_that_is_a_number():
+    from dataclasses import replace
+
+    pool = _guessing_pool()
+    assert pool._goes_back() is None  # nothing is kept
+    pool._keep = 3
+    assert pool._goes_back() is None and pool._kept() == 3  # any number: only the answered jobs
+    _as_if(pool, "m", takes_back=False, given_back=64, goes_back=64)
+    assert pool._goes_back() == 64 and pool._kept() == 6  # ... and each as its prompt was read
+    pool._keep = 0
+    assert pool._goes_back() is None and pool._kept() == 0  # (nothing kept: nothing to say of it)
+    pool._keep = 3
+    _as_if(pool, "small", takes_back=False, given_back=64, goes_back=5)
+    assert pool._goes_back() == 64  # (another model's devices say nothing of this one)
+    (key, (facts, source)), = [item for item in pool._cap.models.items() if item[0][1][0] == "m"]
+    pool._cap.models[("another", key[1])] = (replace(facts, goes_back=7), source)
+    assert pool._goes_back() == 7  # the least of the devices that hold it
+    pool._cap.models[("another", key[1])] = (replace(facts, goes_back=None), source)  # a layer keeps a matrix there
+    assert pool._goes_back() == 0 and pool._kept() == 6
+
+
 def test_nothing_is_guessed_on_a_main_line_that_takes_back_none_of_a_passs_guesses():
     pool = _guessing_pool()
     _as_if(pool, "m", takes_back=False)  # as measured before devices said what they give back: none, then

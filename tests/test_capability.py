@@ -140,6 +140,45 @@ def test_a_pass_checks_no_more_guesses_than_the_main_line_takes_back_and_none_wh
     assert isinstance(made(giving_back(takes_back=False)).rule, HelpTheWaiting)
 
 
+def test_what_devices_measure_of_jobs_at_rest_reaches_the_facts_and_the_queue_keeps_jobs_by_what_it_is_told():
+    agents = {name: DeviceAgent(name, FakeEngine(), 10**7) for name in "ab"}  # (room for a prompt worth keeping)
+    for agent in agents.values():
+        agent._engine.gives_back = agent._engine.rests_back = 3  # as a core whose layers keep their last positions
+    cap = Capabilities()
+    for agent in agents.values():
+        survey(cap, agent, "m", 4, [[5, 6, 7]] * 4, when="2026-12-14 12:00", counts=(1, 2), steady=lambda: True)
+    assert {(facts.takes_back, facts.back_at_rest()) for facts, _ in cap.models.values()} == {(False, 3)}
+    cap.put_link("a", "b", Link(10.0, 0.2), Source("2026-12-14", given=True))
+    made = plan_from(cap, WHOLE, agents, "a", HelpTheWaiting(), main_seats=1, min_gain=0.99, context_tokens=400)
+    prompt = [5 + n % 50 for n in range(300)]  # (long enough to be worth keeping)
+    for back, kept in ((None, ["one"]), (3, ["one", "one@read"])):
+        for agent in agents.values():
+            agent._engine.history.clear()
+        queue = open_queue(made.serving, agents, made.rule, keep=2, goes_back=back)
+        assert len([token for token in queue.submit("one", prompt, 3) if isinstance(token, tuple)]) == 3
+        assert sorted({job for agent in agents.values() for _, job in agent._engine.history}) == kept
+
+
+def test_how_far_a_job_at_rest_goes_back_is_any_number_none_or_what_its_device_said():
+    import json
+    from dataclasses import replace
+
+    assert MODEL.back_at_rest() is None  # every position's memory is its own
+    assert replace(MODEL, takes_back=False).back_at_rest() == 0  # a layer keeps a matrix; or measured before devices said
+    assert replace(MODEL, takes_back=False, goes_back=0).back_at_rest() == 0
+    assert replace(MODEL, takes_back=False, given_back=64).back_at_rest() == 0  # (what a pass gives back is not it)
+    cap = described()
+    for key, (facts, source) in list(cap.models.items()):
+        if key[1][0] == "m":
+            cap.models[key] = (replace(facts, takes_back=False, given_back=64, goes_back=64), source)
+    again = loads(dumps(cap))
+    assert again == cap and {facts.back_at_rest() for (_, key), (facts, _) in again.models.items() if key[0] == "m"} == {64}
+    older = json.loads(dumps(cap))
+    assert sum(entry.pop("goes_back", 0) for entry in older["models"]) == 2 * 64  # (said of the model on both devices)
+    read = loads(json.dumps(older))
+    assert {facts.back_at_rest() for (_, key), (facts, _) in read.models.items() if key[0] == "m"} == {0}
+
+
 def test_a_survey_writes_what_it_measured_and_the_result_assembles_and_runs():
     agents = devices()
     cap = Capabilities()

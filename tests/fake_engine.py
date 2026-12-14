@@ -228,6 +228,9 @@ class FakeEngine:
     def given_back(self, ref):
         return getattr(self, "gives_back", None)  # set by a test: as a core that keeps so few to give back
 
+    def goes_back(self, ref):
+        return getattr(self, "rests_back", None)  # set by a test: as a core whose jobs at rest go back so far
+
     def room_bytes(self):
         return self.room
 

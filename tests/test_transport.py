@@ -402,6 +402,14 @@ def test_a_device_behind_a_connection_measures_its_own_concurrency_curve(net):
     engine.most_positions, engine.pieces = 2048, False  # a file of so many positions, read by floating point
     layers = remote.time_layers("m", 4, layers=2)
     assert layers.positions == 2048 and not layers.pieces  # said across the connection as on the device itself
+    assert (layers.takes_back, layers.given_back, layers.goes_back) == (True, None, None)
+    engine.gives_back = engine.rests_back = 64  # a core whose layers keep the last positions they look at, and so many more
+    layers = remote.time_layers("m", 4, layers=2)
+    assert (layers.takes_back, layers.given_back, layers.goes_back) == (False, 64, 64)
+    engine.rests_back = 0  # one whose layers keep a matrix: none at rest, which is what not saying it reads as
+    layers = remote.time_layers("m", 4, layers=2)
+    assert (layers.takes_back, layers.given_back, layers.goes_back) == (False, 64, None)
+    del engine.gives_back, engine.rests_back
     cap = Capabilities()
     survey(cap, remote, "m", 4, [PROMPT, PROMPT], when="now", counts=(1, 2), steady=lambda: True)
     assert {(device, batch) for device, _, batch in cap.curves} == {("d", False), ("d", True)}

@@ -382,7 +382,7 @@ def test_an_engine_keeps_the_last_positions_and_says_what_it_gives_back(written,
         ref = ChunkRef("gemma")
         here.load(ref)
         other.load(ref)
-        assert here.given_back(ref) == gives
+        assert here.given_back(ref) == gives and here.goes_back(ref) == gives  # of a pass, and of a job at rest
         for part in (long[:70], long[70:200], long[200:201]):
             out = here.run(ref, "job", tokens=part, last=len(part), with_scores=True)
         assert np.array_equal(scores(out), wanted(reference, long[:201], [200]))
@@ -426,6 +426,7 @@ def test_an_engine_keeps_the_last_positions_and_says_what_it_gives_back(written,
             here.load(front)
             other.load(back)
             assert here.given_back(front) == gives and other.given_back(back) == (gives if cut < 5 else None)  # (the last layer alone looks at every position)
+            assert here.goes_back(front) == gives and other.goes_back(back) == (gives if cut < 5 else None)
             job = f"cut {cut}"
             for part in (long[:3], long[3:150], long[150:155], long[155:155 + gives + 1]):
                 out = other.run(back, job, hidden=here.run(front, job, tokens=part).hidden, last=len(part), with_scores=True)
@@ -440,8 +441,8 @@ def test_an_engine_keeps_the_last_positions_and_says_what_it_gives_back(written,
 
 def test_a_device_measures_that_such_a_job_is_not_taken_back_any_number_of_tokens(written, tmp_path):  # noqa: F811
     """What a device says of itself for whoever plans with it: a job on this model is given back the positions of
-    a pass and cannot be taken back part of the way at any time, so a front keeps it as it stood when its prompt
-    was read (``front._keeps_read``) and does not count on cutting a kept job back to where two prompts part."""
+    a pass and cannot be taken back any number of tokens at any time, but so many from the furthest it has read:
+    a front keeps it as it stood when its prompt was read and cuts a kept job back no further (``front._goes_back``)."""
     from fjotur.agent import DeviceAgent
     from fjotur.measure import time_layers
 
@@ -461,6 +462,52 @@ def test_a_device_measures_that_such_a_job_is_not_taken_back_any_number_of_token
     engine = WholeEngine(lambda weights: tmp_path / "gemma.npz", Processor((2, 3), laid=None), room=ROOM)
     try:
         timing = time_layers(Small(DeviceAgent("d", engine, 2**30)), "gemma", 6, layers=4, repeats=2, warmup=1)
-        assert timing.given_back == forward.MOST_TAKEN_BACK and not timing.takes_back
+        assert timing.given_back == timing.goes_back == forward.MOST_TAKEN_BACK and not timing.takes_back
     finally:
         engine.close()
+
+
+def test_a_next_turn_carries_on_from_the_prompt_as_read_taken_back_the_tokens_its_format_ended_it_with(written, tmp_path):  # noqa: F811
+    """Through a queue, on the engine: a prompt longer than a layer's rows that ends with four tokens the next turn's
+    does not have (as Gemma 4's template ends one where no thinking is asked for). The next turn starts from the
+    prompt as it was read, taken back over those, reads only what follows, and writes what a device that
+    remembers nothing writes. One whose prompt ended with more than a job at rest goes back reads everything."""
+    from fjotur.agent import DeviceAgent
+    from fjotur.contract import Slot
+    from fjotur.coordinate import generate
+    from fjotur.dispatch import HelpTheWaiting
+    from fjotur.jobs import JobQueue
+    from fjotur.starts import shared
+
+    np.savez(tmp_path / "gemma.npz", **written)
+    ref, engines = ChunkRef("gemma"), []
+
+    def device(name):
+        engines.append(WholeEngine(lambda weights: tmp_path / "gemma.npz", Processor((2, 3), laid=None), room=ROOM))
+        agent = DeviceAgent(name, engines[-1], 2**30)
+        agent.assign([Slot("0", 1, None, frozenset({ref}))])
+        return agent
+
+    def turn(queue, name, prompt):
+        answer = queue.submit(name, prompt, 5)
+        return [item[0] for item in answer if isinstance(item, tuple)], answer.reused
+
+    try:
+        main, alone = device("main"), device("alone")
+        back = main.goes_back(ref)
+        assert back == forward.MOST_TAKEN_BACK and WINDOW - 1 + back < 150  # (the prompts go round the rows)
+        queue = JobQueue(HelpTheWaiting(), [(main, ref)], 1, keep=4, keep_least=1, goes_back=back)
+        for n, (text, ended_with) in enumerate(((TEXT, 4), (OTHER, back + 2))):
+            prompt = text[:150] + text[200:200 + ended_with]
+            one, _ = turn(queue, f"one {n}", prompt)
+            assert one == list(generate([(alone, ref)], f"alone one {n}", prompt, 5))
+            then = text[:150] + one + text[280:284]
+            two, reused = turn(queue, f"two {n}", then)
+            assert two == list(generate([(alone, ref)], f"alone two {n}", then, 5))
+            kept = shared(prompt[:-1], then)  # (150, or more where the answer happens to begin as the prompt ended)
+            assert len(prompt) - 1 - kept == ended_with - 1 or kept > 150
+            assert reused == (kept if len(prompt) - 1 - kept <= back else 0)
+            assert reused == (150 if n == 0 else 0) or kept > 150
+    finally:
+        for engine in engines:
+            engine.close()

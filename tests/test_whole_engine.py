@@ -3285,6 +3285,7 @@ def test_a_line_of_two_chunks_on_layers_that_keep_a_matrix_gives_back_what_a_pas
     try:
         here.load(front), there.load(back)
         assert here.given_back(front) == there.given_back(back) == MOST_TAKEN_BACK
+        assert here.goes_back(front) == there.goes_back(back) == 0  # (of the pass just read only: at rest, all of it or none)
 
         def through(job, tokens, **how):
             return there.run(back, job, hidden=here.run(front, job, tokens=tokens, **how).hidden, **how, with_scores=True)
@@ -3551,7 +3552,7 @@ def test_the_layer_probe_counts_what_a_matrix_holds_once_a_job_with_its_room_to_
             room = probe.take_back_bytes(ref, "j")
         finally:
             probe.close()
-        assert not timing.takes_back
+        assert not timing.takes_back and timing.goes_back == 0
         # The matrices, and the room a job comes to keep to give positions back (which the exported state leaves out):
         # a line that guesses ahead holds both for every job it remembers.
         assert room > 0

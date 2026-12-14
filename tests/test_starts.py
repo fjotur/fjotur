@@ -12,8 +12,8 @@ class Clock:
 
 def test_the_longest_beginning_a_prompt_shares_is_found_and_the_last_token_is_always_read():
     starts = Starts(Clock(), least=4)
-    starts.keep("a", "me", "line", [1, 2, 3, 4, 5, 6], rewinds=True, held=100)
-    starts.keep("b", "me", "line", [1, 2, 3, 4, 5, 6, 7, 8, 9], rewinds=True, held=150)
+    starts.keep("a", "me", "line", [1, 2, 3, 4, 5, 6], back=None, held=100)
+    starts.keep("b", "me", "line", [1, 2, 3, 4, 5, 6, 7, 8, 9], back=None, held=150)
     found = starts.find("me", "line", [1, 2, 3, 4, 5, 6, 7, 8, 0, 0])
     assert found.kept.key == "b" and found.upto == 8  # b shares 8, then takes it back to 8
     whole = starts.find("me", "line", [1, 2, 3, 4, 5, 6, 7, 8, 9])
@@ -23,15 +23,35 @@ def test_the_longest_beginning_a_prompt_shares_is_found_and_the_last_token_is_al
 
 def test_a_beginning_that_cannot_be_taken_back_is_used_only_where_all_of_it_is_shared():
     starts = Starts(Clock(), least=2)
-    starts.keep("m", "me", "line", [1, 2, 3, 4], rewinds=False, held=10)
+    starts.keep("m", "me", "line", [1, 2, 3, 4], back=0, held=10)
     assert starts.find("me", "line", [1, 2, 3, 9, 9]) is None  # shares 3 of 4: it cannot be cut back to 3
     assert starts.find("me", "line", [1, 2, 3, 4, 7]).upto == 4
     assert starts.find("me", "line", [1, 2, 3, 4]) is None  # all of it, but the last token must be read again
 
 
+def test_a_beginning_taken_back_only_so_many_tokens_is_used_where_all_but_so_many_are_shared():
+    starts = Starts(Clock(), least=2)
+    starts.keep("r", "me", "line", [1, 2, 3, 4, 5, 6], back=2, held=10)
+    assert starts.find("me", "line", [1, 2, 3, 4, 5, 6, 7]).upto == 6  # all of it
+    assert starts.find("me", "line", [1, 2, 3, 4, 5, 9, 9]).upto == 5
+    assert starts.find("me", "line", [1, 2, 3, 4, 9, 9]).upto == 4  # cut back the two it goes back
+    assert starts.find("me", "line", [1, 2, 3, 9, 9, 9]) is None  # three: one more than it goes back
+    assert starts.find("me", "line", [1, 2, 3, 4, 5, 6]).upto == 5  # all of it, its last token read again: one back
+    starts.keep("none", "me", "line", [1, 2, 3, 4, 5, 6], back=0, held=10)
+    assert starts.find("me", "line", [1, 2, 3, 4, 5, 6]).kept.key == "r"  # (the one that goes back none cannot give its last)
+
+
+def test_only_a_beginning_taken_back_any_number_takes_the_place_of_those_it_begins_with():
+    starts = Starts(Clock(), least=2, most_on_a_line=8)
+    starts.keep("read", "me", "line", [1, 2, 3], back=2, held=10)
+    assert starts.keep("answered", "me", "line", [1, 2, 3, 4, 5, 6, 7, 8], back=2, held=10) == []  # it does not reach back to 3
+    assert starts.find("me", "line", [1, 2, 9, 9]).kept.key == "read"
+    assert [k.key for k in starts.keep("any", "me", "line", [1, 2, 3, 4], back=None, held=10)] == ["read"]
+
+
 def test_another_callers_or_another_lines_beginning_is_never_started_from():
     starts = Starts(Clock(), least=2)
-    starts.keep("a", "me", "line", [1, 2, 3, 4], rewinds=True, held=10)
+    starts.keep("a", "me", "line", [1, 2, 3, 4], back=None, held=10)
     assert starts.find("you", "line", [1, 2, 3, 4, 5]) is None
     assert starts.find("me", "other line", [1, 2, 3, 4, 5]) is None
     assert starts.find("me", "line", [1, 2, 3, 4, 5]) is not None
@@ -39,14 +59,14 @@ def test_another_callers_or_another_lines_beginning_is_never_started_from():
 
 def test_a_line_keeps_at_most_so_many_and_gives_way_to_a_job_the_least_lately_used_first():
     starts = Starts(Clock(), least=1, most_on_a_line=2)
-    starts.keep("a", "me", "line", [1, 2], rewinds=True, held=100)
-    starts.keep("b", "me", "line", [3, 4], rewinds=True, held=100)
+    starts.keep("a", "me", "line", [1, 2], back=None, held=100)
+    starts.keep("b", "me", "line", [3, 4], back=None, held=100)
     starts.find("me", "line", [1, 2, 9])  # a was used last
-    let_go = starts.keep("c", "me", "line", [5, 6], rewinds=True, held=100)
+    let_go = starts.keep("c", "me", "line", [5, 6], back=None, held=100)
     assert [k.key for k in let_go] == ["b"]
     assert [k.key for k in starts.give_way("line", 150)] == ["a", "c"] and len(starts) == 0
-    starts.keep("d", "me", "line", [1], rewinds=True, held=50)
-    starts.keep("e", "me", "elsewhere", [1], rewinds=True, held=50)
+    starts.keep("d", "me", "line", [1], back=None, held=50)
+    starts.keep("e", "me", "elsewhere", [1], back=None, held=50)
     assert [k.key for k in starts.forget_line("line")] == ["d"] and starts.held("elsewhere") == 50
 
 
@@ -56,8 +76,8 @@ def test_shared_counts_the_tokens_two_sequences_begin_with_alike():
 
 def test_a_turn_kept_lets_go_of_the_turn_before_it_whose_whole_beginning_it_holds():
     starts = Starts(Clock(), least=1)
-    starts.keep("one", "me", "line", [1, 2, 3], rewinds=True, held=10)
-    starts.keep("other", "you", "line", [1, 2, 3], rewinds=True, held=10)  # another caller's: not this one's to let go
-    let_go = starts.keep("two", "me", "line", [1, 2, 3, 4, 5], rewinds=True, held=10)
+    starts.keep("one", "me", "line", [1, 2, 3], back=None, held=10)
+    starts.keep("other", "you", "line", [1, 2, 3], back=None, held=10)  # another caller's: not this one's to let go
+    let_go = starts.keep("two", "me", "line", [1, 2, 3, 4, 5], back=None, held=10)
     assert [k.key for k in let_go] == ["one"] and "other" in starts and "two" in starts
-    assert starts.keep("branch", "me", "line", [1, 2, 9], rewinds=True, held=10) == []  # an edited history: both stay
+    assert starts.keep("branch", "me", "line", [1, 2, 9], back=None, held=10) == []  # an edited history: both stay
