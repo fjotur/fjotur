@@ -385,3 +385,13 @@ def test_a_model_that_does_not_fit_says_what_would_make_it_fit():
     with pytest.raises(NoPlacement) as raised:
         plan_from(described(), WHOLE, small, "a", HelpTheWaiting(), min_gain=0.99)
     assert set(raised.value.missing["lend_more"]) == {"a", "b"} and raised.value.missing["another_machine"] > 0
+
+
+def test_how_much_slower_a_device_is_after_waiting_is_kept_and_read_back():
+    cap = Capabilities()
+    cap.put_timing("card", MODEL, Timing(1.0, 0.5, 0.2, ((20.0, 1.0), (40.0, 6.2))), MEASURED)
+    cap.put_timing("cpu", MODEL, Timing(3.0), MEASURED)
+    again = loads(dumps(cap))
+    timing = {device: t for (device, _), (t, _) in again.timings.items()}
+    assert timing["card"].after_wait == ((20.0, 1.0), (40.0, 6.2)) and timing["cpu"].after_wait == ()
+    assert "after_wait" not in dumps(Capabilities(timings={k: v for k, v in cap.timings.items() if k[0] == "cpu"}))

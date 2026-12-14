@@ -50,6 +50,13 @@ class LayerTiming:
     drafts: bool = False  # the chunk that gives scores has a guessing layer of its own (``Engine.guesses_itself``)
     draft_state_bytes: int = 0  # what that layer remembers per position read, per job (``Engine.guessing_bytes``)
     draft_job_bytes: int = 0  # and per job however long its text
+    after_wait: tuple = ()  # (ms idle before a pass, how many times slower that pass is), as measured here (``time_layers``)
+
+
+# Idle gaps a pass is timed after, besides none: a device that slows down while it waits (a card whose driver lowers its
+# clocks when it has been idle a while, docs/card-clocks.md) is slower on a line where it waits for others each token.
+WAITS_MS = (20.0, 40.0, 60.0)
+WAIT_REPEATS = 4
 
 
 def time_layers(
@@ -65,6 +72,8 @@ def time_layers(
     quantization: str = "",
     compute_dtype: str = "",
     version: str = "base",
+    waits_ms: Sequence[float] = WAITS_MS,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> LayerTiming:
     """Time one device on one model. The probe chunks are added to the
     device's table for the duration and removed afterwards.
@@ -80,6 +89,10 @@ def time_layers(
     run. Whoever relies on a timing can check it against a measured
     concurrency curve, whose figure for one job is the device really
     writing; ``plan_from`` says so when the two disagree.
+
+    The deeper probe is also timed after each of ``waits_ms`` idle, its
+    input made before the wait so that nothing is computed here meanwhile:
+    how many times slower it is then than at its fastest (``after_wait``).
     """
     if layers is None:
         layers = max(2, total_layers // 2)
@@ -135,6 +148,15 @@ def time_layers(
                 samples["one_layer"].append(a)
                 samples["many_layers"].append(b)
                 samples["score"].append(c)
+        waited = {}
+        for gap in waits_ms:
+            times = []
+            for _ in range(WAIT_REPEATS):
+                kwargs = given([1000])
+                sleep(gap / 1000)
+                times.append(timed(many, **kwargs)[0])
+            samples[f"many_after_{gap:g}ms"] = times
+            waited[gap] = sorted(times)[len(times) // 2]
         state = agent.export_state(many, job)
         # A layer that looks back remembers every token read; one that keeps a matrix, the same however many; one
         # that keeps only its last positions, no more than those, which it is counted as holding from the first (so
@@ -186,6 +208,7 @@ def time_layers(
         drafts=drafts,
         draft_state_bytes=draft_state_bytes,
         draft_job_bytes=draft_job_bytes,
+        after_wait=tuple((gap, round(max(ms / fastest_many, 1.0), 3)) for gap, ms in sorted(waited.items())) if fastest_many > 0 else (),
     )
 
 
@@ -344,7 +367,7 @@ def time_concurrency(
 
 def device_facts(name: str, free_bytes: int, timing: LayerTiming) -> DeviceFacts:
     """What placement needs to know about a device, from a timing of it."""
-    return DeviceFacts(name, free_bytes, timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score)
+    return DeviceFacts(name, free_bytes, timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, after_wait=timing.after_wait)
 
 
 def model_facts(
@@ -444,7 +467,7 @@ def survey(
     model = model_facts(agent, weights, total_layers, timing, **{
         key: layer_options[key] for key in ("quantization", "compute_dtype", "version") if key in layer_options
     })
-    cap.put_timing(agent.name, model, Timing(timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score), source())
+    cap.put_timing(agent.name, model, Timing(timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, timing.after_wait), source())
     whole = ChunkRef(weights, Part.whole(), model.quantization, model.compute_dtype, model.version)
     known, now = cap.profiles.get((agent.name, model_key(whole))), tuple(agent.numerics(whole))
     # A tolerance test already recorded is kept, unless the device no longer computes as it did then.

@@ -53,6 +53,10 @@ class DeviceFacts:
         card): having kept back already what its passes take and what is
         never taken, so placement fills it to the full, and no more than
         ``headroom`` of what is lent all the same.
+    after_wait: (ms idle before a pass, how many times slower the pass is
+        then), as measured there, in order. A card whose driver lowers its
+        clocks while it waits (docs/card-clocks.md) computes its part of a
+        line more slowly the longer the rest of the line takes each token.
     """
 
     name: str
@@ -62,6 +66,17 @@ class DeviceFacts:
     ms_to_score: float = 0.0
     model: ModelFacts | None = None
     holds_bytes: int | None = None
+    after_wait: tuple = ()
+
+    def slower_after(self, idle_ms: float) -> float:
+        """How many times slower a pass is here after ``idle_ms`` idle: between the points measured, a straight line
+        from none slower at no wait; past the last, as at the last."""
+        before = (0.0, 1.0)
+        for gap, times in self.after_wait:
+            if idle_ms <= gap:
+                return before[1] + (times - before[1]) * (idle_ms - before[0]) / (gap - before[0]) if gap > before[0] else times
+            before = (gap, times)
+        return before[1]
 
 
 def _usable(device: DeviceFacts, headroom: float) -> float:
@@ -442,18 +457,18 @@ def plan_line(
         )
 
     def cost(stages: tuple[Stage, ...], by_name: Mapping[str, DeviceFacts]) -> float:
-        total = 0.0
-        for stage in stages:
-            device = by_name[stage.device]
-            total += device.ms_per_pass + stage.layers * device.ms_per_layer
-        total += by_name[stages[-1].device].ms_to_score
+        busy = [by_name[stage.device].ms_per_pass + stage.layers * by_name[stage.device].ms_per_layer for stage in stages]
+        busy[-1] += by_name[stages[-1].device].ms_to_score
         if len(stages) == 1:
-            return total  # a whole model writes on its own device; nothing crosses per token
-        total += hop(coordinator, stages[0].device, TOKEN_BYTES)
+            return busy[0]  # a whole model writes on its own device; nothing crosses per token
+        total = sum(busy) + hop(coordinator, stages[0].device, TOKEN_BYTES) + hop(stages[-1].device, coordinator, TOKEN_BYTES)
         for here, there in zip(stages, stages[1:]):
             total += hop(here.device, there.device, held_as[here.device].hidden_bytes)
-        total += hop(stages[-1].device, coordinator, TOKEN_BYTES)
-        return total
+        # A device idle while the rest of the line works on a token may be slower when that token reaches it: counted
+        # once, from the waits at its measured speed, for one job a pass (with several jobs passing through, it waits
+        # less, so this is the most it comes to).
+        return total + sum(part * (by_name[stage.device].slower_after(total - part) - 1.0)
+                           for stage, part in zip(stages, busy) if by_name[stage.device].after_wait)
 
     def staged(order, cuts) -> tuple[Stage, ...]:
         edges = (0, *cuts, model.layers)

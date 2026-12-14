@@ -325,3 +325,21 @@ def test_the_jobs_a_main_line_keeps_for_the_next_turn_take_memory_as_its_seats_d
     serving = plan_serving(model(), both, FAST_LINK, coordinator="a", main_seats=2, kept=2, context_tokens=8192)
     assert len(serving.plan.chosen.stages) == 2 and serving.main_seats == 2
     assert {row.max_concurrency for rows in serving.plan.table.values() for row in rows} == {2}
+
+
+def test_a_device_slower_after_waiting_is_counted_so_where_it_waits_for_the_rest_of_the_line():
+    # The same pair that cuts above (b faster but small); b's passes come 6 times slower after 40 ms idle, as a card's do
+    # whose driver lowers its clocks (docs/card-clocks.md). On the cut b waits about 60 ms for a each token: no gain.
+    fast_while_busy = DeviceFacts("b", 12 * GB, ms_per_layer=1.0)
+    slows_down = DeviceFacts("b", 12 * GB, ms_per_layer=1.0, after_wait=((20.0, 1.0), (40.0, 6.0)))
+    a = DeviceFacts("a", 64 * GB, ms_per_layer=3.0)
+    assert dict(shape(plan_line(model(), [a, fast_while_busy], FAST_LINK, coordinator="a"))).get("b")
+    assert shape(plan_line(model(), [a, slows_down], FAST_LINK, coordinator="a")) == [("a", 40)]
+
+
+def test_how_much_slower_after_a_wait_runs_straight_between_the_points_measured():
+    device = DeviceFacts("b", GB, ms_per_layer=1.0, after_wait=((20.0, 1.0), (40.0, 2.0), (60.0, 6.0)))
+    assert device.slower_after(0.0) == 1.0 and device.slower_after(10.0) == 1.0
+    assert device.slower_after(30.0) == pytest.approx(1.5) and device.slower_after(50.0) == pytest.approx(4.0)
+    assert device.slower_after(500.0) == 6.0
+    assert DeviceFacts("c", GB, ms_per_layer=1.0).slower_after(500.0) == 1.0

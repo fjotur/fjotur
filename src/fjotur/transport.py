@@ -460,6 +460,7 @@ class AgentServer:
             beyond |= {"pieces": True} if timing.pieces else {}
             beyond |= {"table_before": timing.table_before} if timing.table_before is not None else {}
             beyond |= {"computes_table": True} if timing.computes_table else {}
+            beyond |= {"after_wait": [list(point) for point in timing.after_wait]} if timing.after_wait else {}
             beyond |= {"scored": timing.scored} if timing.scored is not None else {}
             beyond |= ({"drafts": True, "draft_state_bytes": timing.draft_state_bytes, "draft_job_bytes": timing.draft_job_bytes}
                        if timing.drafts else {})
@@ -1425,7 +1426,10 @@ class RemoteAgent:
         answer = self._ask("time_layers", timeout=self._loading_timeout, weights=weights, total_layers=total_layers,
                            options=options)
         known = {f.name for f in dataclasses.fields(LayerTiming)}
-        return LayerTiming(**{name: value for name, value in answer.items() if name in known})  # a later device may say more
+        said = {name: value for name, value in answer.items() if name in known}  # a later device may say more
+        if "after_wait" in said:
+            said["after_wait"] = tuple((float(gap), float(times)) for gap, times in said["after_wait"])
+        return LayerTiming(**said)
 
     def time_concurrency(self, ref: ChunkRef, prompts, *, batch: bool, counts=(1, 2, 3, 4, 8), tokens: int = 64,
                          repeats: int = 3, budget_ms: float | None = None):

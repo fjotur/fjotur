@@ -440,3 +440,18 @@ def test_each_layers_own_size_is_kept_where_the_layers_add_up_to_the_whole():
     engine.sizes[ChunkRef("m", Part(0, LAYERS, reads_tokens=False, gives_scores=False))] = sum(each)
     facts = model_facts(agent, "m", LAYERS, timing)
     assert facts.layer_sizes == tuple(each) and facts.layers_bytes(0, 2) == 201 and facts.layer_bytes == -(-sum(each) // LAYERS)
+
+
+def test_a_pass_after_idle_is_timed_too_and_how_many_times_slower_it_is_said():
+    clock, ended = Clock(), [0.0]
+
+    def slows_when_left_idle(ref, call):  # three times slower after 40 ms or more with nothing to do, as a card may be
+        seconds = plain(ref, call) * (3.0 if clock.now - ended[0] >= 0.040 else 1.0)
+        ended[0] = clock.now + seconds
+        return seconds
+
+    agent = DeviceAgent("x", FakeEngine(clock=clock, cost=slows_when_left_idle), 1000)
+    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock, sleep=clock.advance)
+    assert dict(timing.after_wait) == {20.0: 1.0, 40.0: 3.0, 60.0: 3.0}
+    assert round(timing.ms_per_layer, 6) == 2.0  # what it costs while kept busy is not moved by it
+    assert device_facts("x", 1000, timing).slower_after(50.0) == 3.0

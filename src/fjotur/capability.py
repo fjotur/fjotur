@@ -62,11 +62,13 @@ class Source:
 
 @dataclass(frozen=True)
 class Timing:
-    """One device on one model: what a token costs in a layer, per pass, and to score."""
+    """One device on one model: what a token costs in a layer, per pass, and to score; and how many times slower a
+    pass is after the device has been idle so long (``measure.LayerTiming.after_wait``)."""
 
     ms_per_layer: float
     ms_per_pass: float = 0.0
     ms_to_score: float = 0.0
+    after_wait: tuple = ()
 
 
 def model_key(ref: ChunkRef | ModelFacts) -> tuple[str, str, str, str]:
@@ -122,7 +124,8 @@ class Capabilities:
     def device_facts(self, device: str, model: ChunkRef, free_bytes: int, holds_bytes: int | None = None) -> DeviceFacts:
         timing, _ = self.timings[(device, model_key(model))]
         held, _ = self.models[(device, model_key(model))]
-        return DeviceFacts(device, free_bytes, timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, held, holds_bytes)
+        return DeviceFacts(device, free_bytes, timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, held, holds_bytes,
+                           after_wait=timing.after_wait)
 
 
 # -- the file format
@@ -167,7 +170,8 @@ def dumps(cap: Capabilities) -> str:
         ],
         "timings": [
             {"device": device, "model": list(key), "ms_per_layer": t.ms_per_layer, "ms_per_pass": t.ms_per_pass,
-             "ms_to_score": t.ms_to_score, "source": _source(source)}
+             "ms_to_score": t.ms_to_score, **({"after_wait": [list(point) for point in t.after_wait]} if t.after_wait else {}),
+             "source": _source(source)}
             for (device, key), (t, source) in sorted(cap.timings.items())
         ],
         "curves": [
@@ -210,7 +214,8 @@ def loads(text: str) -> Capabilities:
             model = ModelFacts(**{**entry, "layer_sizes": tuple(entry.get("layer_sizes", ()))})
             cap.models[(device, model_key(model))] = (model, source)
         for entry in data["timings"]:
-            timing = Timing(entry["ms_per_layer"], entry["ms_per_pass"], entry["ms_to_score"])
+            timing = Timing(entry["ms_per_layer"], entry["ms_per_pass"], entry["ms_to_score"],
+                            tuple((float(gap), float(times)) for gap, times in entry.get("after_wait", ())))
             cap.timings[(entry["device"], tuple(entry["model"]))] = (timing, Source(**entry["source"]))
         for entry in data["curves"]:
             chunk = _unref(entry["chunk"])
