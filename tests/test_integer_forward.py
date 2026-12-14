@@ -4687,10 +4687,54 @@ def test_a_whole_number_model_is_set_against_floating_point_at_every_position_th
     # what was found is said of the file that was read and of those texts: the report names both
     assert report["sha256"] == hashlib.sha256((tmp_path / "whole.npz").read_bytes()).hexdigest()
     assert report["texts_sha256"] == hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest()
+    # ... and of the weights the original read the texts with
+    assert report["original"] == {"weights": "a GGUF file's", "files": {"model.gguf": file.stat().st_size}} and report["parts"] == 1
     (tmp_path / "other.json").write_text(json.dumps({**texts, "format": "another"}), encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["integer_quality_positions.py", "--texts", str(tmp_path / "other.json"), "--original", str(tmp_path / "theirs"), "--model", str(tmp_path / "whole.npz")])
     with pytest.raises(SystemExit, match="other texts than"):
         positions.main()
+    # A model the machine has no room for at once is held a part at a time: what is found is the same.
+    for parts in (2, integer_spec.Reference(arrays).layers):
+        monkeypatch.setattr(sys, "argv", [*shared, "--model", str(tmp_path / "whole.npz"), "--out", str(tmp_path / "in_parts.json"), "--threads", "1,1", "--parts", str(parts)])
+        positions.main()
+        assert json.loads((tmp_path / "in_parts.json").read_text(encoding="utf-8")) == {**report, "parts": parts}
+    monkeypatch.setattr(sys, "argv", [*shared, "--model", str(tmp_path / "whole.npz"), "--parts", "99"])
+    with pytest.raises(SystemExit, match="is held in 1 to"):
+        positions.main()
+    monkeypatch.setattr(sys, "argv", [*shared, "--model", str(tmp_path / "whole.npz"), "--weights", str(tmp_path)])
+    with pytest.raises(SystemExit, match="one of"):
+        positions.main()
+
+
+def test_the_original_reads_the_texts_from_its_own_files_too(tmp_path, monkeypatch):
+    """A model given out as its own files is read from those: the scores kept are the original's, and what is
+    found says which weights read the texts."""
+    import integer_quality_positions as positions
+
+    random_weights(tmp_path, inner=512, heads=4, kv_heads=2, width=256)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        source = integer_model.Model(tmp_path)
+        arrays = integer_spec.whole_numbers(source, [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+    np.savez(tmp_path / "whole.npz", **arrays)
+    texts = {"format": "none", "texts": {"one": {"tokens": tokens(30, 21), "answer": 12}, "another": {"tokens": tokens(17, 22), "answer": 1}}}
+    (tmp_path / "texts.json").write_text(json.dumps(texts), encoding="utf-8")
+    shared = ["integer_quality_positions.py", "--texts", str(tmp_path / "texts.json"), "--original", str(tmp_path / "theirs")]
+    monkeypatch.setattr(sys, "argv", [*shared, "--weights", str(tmp_path), "--room-gib", "1"])
+    positions.main()
+    with torch.no_grad():
+        for number, text in enumerate(texts["texts"].values()):
+            theirs = source.forward(text["tokens"], integer_model.How("as the library computes it"), at=list(range(len(text["tokens"]))))
+            assert np.array_equal(np.load(tmp_path / "theirs" / f"{number}.npy"), theirs.to(torch.float32).numpy())
+    monkeypatch.setattr(sys, "argv", [*shared, "--model", str(tmp_path / "whole.npz"), "--out", str(tmp_path / "found.json"), "--threads", "1,1", "--parts", "2"])
+    positions.main()
+    report = json.loads((tmp_path / "found.json").read_text(encoding="utf-8"))
+    own = {file.name: file.stat().st_size for file in tmp_path.glob("*.safetensors")}
+    assert own and report["original"] == {"weights": "the original's own files", "files": own} and report["all positions"]["positions"] == 47
+    # (what an earlier form of this kept of the original does not say which weights read it: then nothing is said)
+    (tmp_path / "theirs" / "read.json").unlink()
+    positions.main()
+    assert json.loads((tmp_path / "found.json").read_text(encoding="utf-8")) == {**report, "original": None}
 
 
 def test_what_floating_point_would_write_is_found_with_the_whole_numbers_drafts_through_the_engine(tmp_path, monkeypatch, capsys):

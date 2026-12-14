@@ -3,14 +3,17 @@ in the model's own chat format.
 
     python reference/integer_quality_positions.py --prepare TOKENIZER_DIR --format qwen4 --texts FILE          (where the tokenizer is)
     python reference/integer_quality_positions.py --texts FILE --original DIR --gguf PART.gguf [PART.gguf ...] --config CONFIG.json
-    python reference/integer_quality_positions.py --texts FILE --original DIR --model FILE.npz [--out FILE.json] [--threads 8,16]
+    python reference/integer_quality_positions.py --texts FILE --original DIR --weights MODEL_DIR                (the original's own files)
+    python reference/integer_quality_positions.py --texts FILE --original DIR --model FILE.npz [--out FILE.json] [--threads 8,16] [--parts 3]
 
 Three steps, each on the machine that has what it needs. The first writes the texts as tokens: a handful of
 conversations kept here (two languages; explaining, code, steps of reasoning, a list, several turns), each worded
 as the model's own chat format words it (``FORMATS``). The second reads them with the floating-point model, the
-weights its GGUF file keeps under the original's own steps (``integer_model.Model``): the scores at every position
-of every text, kept in DIR. The third reads them with the whole-number model through the pool's engine and sets
-the two side by side at every position:
+weights its GGUF file keeps or the ones in the original's own files, under the original's own steps
+(``integer_model.Model``): the scores at every position of every text, kept in DIR with which weights read them.
+The third reads them with the whole-number model through the pool's engine and sets the two side by side at every
+position (``--parts``: the engine holds the model a part of its layers at a time, as the devices of a pool each
+hold a part, where the machine has no room for all of it at once; what is found is the same):
 
 - whether both give the same best next token;
 - how many of floating point's five best are among the whole numbers' five;
@@ -200,15 +203,28 @@ def prepare(args):
     args.texts.write_text(json.dumps({"format": args.format, "texts": texts}, ensure_ascii=False), encoding="utf-8")
 
 
-def original(args, texts):
-    """The floating-point model reads every text; its scores at every position are kept in ``--original``."""
+def its_own_files(args):
+    """The original's weights as its own files keep them, and those files by name and size."""
+    files = sorted(args.weights.glob("*.safetensors"))
+    return before.Model(args.weights, room=int(args.room_gib * 2**30)), {"weights": "the original's own files", "files": {file.name: file.stat().st_size for file in files}}
+
+
+def a_gguf_files(args):
+    """The weights a GGUF file keeps (rounded as that file rounds them), under the original's own steps."""
     import gguf
 
-    args.original.mkdir(parents=True, exist_ok=True)
     said = json.loads(args.config.read_text(encoding="utf-8"))
     source = gguf.InParts(args.gguf) if len(args.gguf) > 1 else gguf.File(args.gguf[0])
-    model, plain = before.Model(gguf.AsItsOriginal(source, said), room=int(args.room_gib * 2**30)), before.How("as the library computes it")
+    return before.Model(gguf.AsItsOriginal(source, said), room=int(args.room_gib * 2**30)), {"weights": "a GGUF file's", "files": {file.name: file.stat().st_size for file in args.gguf}}
+
+
+def original(args, texts, read=a_gguf_files):
+    """The floating-point model reads every text; its scores at every position are kept in ``--original``, with
+    which weights read them (``read``: what gives the model and says so)."""
+    args.original.mkdir(parents=True, exist_ok=True)
+    (model, by), plain = read(args), before.How("as the library computes it")
     (args.original / "texts.json").write_text(json.dumps(texts, ensure_ascii=False), encoding="utf-8")
+    (args.original / "read.json").write_text(json.dumps(by, ensure_ascii=False), encoding="utf-8")
     for number, (name, text) in enumerate(texts["texts"].items()):
         kept = args.original / f"{number}.npy"
         if kept.exists():
@@ -219,41 +235,65 @@ def original(args, texts):
         print(f"  floating point read '{name}' ({len(text['tokens'])} tokens) in {time.time() - began:.0f} s", flush=True)
 
 
+def in_parts(layers, count):
+    """A model of ``layers`` layers as ``count`` parts one after another, as near in size as they come: the first
+    reads the tokens, the last gives the scores."""
+    from fjotur.contract import Part
+
+    if not 1 <= count <= layers:
+        raise SystemExit(f"a model of {layers} layers is held in 1 to {layers} parts, not {count}")
+    edges = [layers * n // count for n in range(count + 1)]
+    return [Part(edges[n], None if n == count - 1 else edges[n + 1], reads_tokens=n == 0, gives_scores=n == count - 1) for n in range(count)]
+
+
 def whole_numbers(args, texts):
     """The whole-number model reads every text through the pool's engine, and each is set against what the
-    original gave."""
+    original gave. The engine holds one part of the model at a time (``--parts``; one part: all of it): every text
+    goes through a part before the next part is held, each text's stream kept for it."""
     from fjotur.contract import ChunkRef
     from fjotur.engines.whole.engine import WholeEngine
     from fjotur.engines.whole.forward import Processor
 
     if json.loads((args.original / "texts.json").read_text(encoding="utf-8")) != texts:
         raise SystemExit(f"{args.original} holds what the original gave for other texts than {args.texts}")
-    engine, ref = WholeEngine(lambda weights: args.model, Processor(tuple(int(n) for n in args.threads.split(",")))), ChunkRef("model")
-    began = time.time()
-    engine.load(ref)
-    print(f"the whole-number model {args.model.name} ({' '.join(engine.numerics(ref))}) held after {time.time() - began:.0f} s", flush=True)
+    with np.load(args.model) as arrays:
+        layers = int(arrays["shape"][0])
+    engine, refs = WholeEngine(lambda weights: args.model, Processor(tuple(int(n) for n in args.threads.split(",")))), [ChunkRef("model", part) for part in in_parts(layers, args.parts)]
+    read_by = args.original / "read.json"  # (which weights the original read the texts with; not said by what an earlier form of this left)
     # (which file was read and which texts: what is found is of those and no others)
     everywhere, answers, report = [], [], {"model": args.model.name, "sha256": sha256_of(args.model), "texts_sha256": hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest(),
-                                           "numerics": list(engine.numerics(ref)), "format": texts["format"], "texts": {}}
-    try:
-        for number, (name, text) in enumerate(texts["texts"].items()):
-            tokens, began = text["tokens"], time.time()
-            out = engine.run(ref, "a", tokens=tokens, last=len(tokens), with_scores=True)
-            engine.drop(ref, "a")
-            whole = torch.frombuffer(bytearray(out.scores.data), dtype=torch.float32).reshape(len(tokens), -1)
-            took = time.time() - began
-            found = compared(whole, torch.from_numpy(np.load(args.original / f"{number}.npy")))
-            writing = {key: value[max(text["answer"] - 1, 0):] for key, value in found.items()}  # the position before the answer's first token chooses it
-            everywhere.append(found)
-            answers.append(writing)
-            line, numbers = said_of(found)
-            report["texts"][name] = {"all": numbers, "answer": said_of(writing)[1], "same": [int(same) for same in found["same"]], "apart": [round(float(apart), 5) for apart in found["apart"]],
-                                     "led": [round(float(lead), 3) for lead in found["led"]], "theirs": found["theirs"].tolist(), "whole": found["whole"].tolist()}  # (per position: where the two differ, on which tokens, and how sure floating point was)
-            print(f"  '{name}' (read in {took:.1f} s): {line}", flush=True)
-            del whole, found
-            gc.collect()
-    finally:
-        engine.unload(ref)
+                                           "numerics": None, "format": texts["format"], "original": json.loads(read_by.read_text(encoding="utf-8")) if read_by.exists() else None,
+                                           "parts": len(refs), "texts": {}}
+    streams, took, scores = {}, {name: 0.0 for name in texts["texts"]}, {}
+    for ref in refs:
+        began = time.time()
+        engine.load(ref)
+        try:
+            report["numerics"] = report["numerics"] or list(engine.numerics(ref))
+            print(f"the whole-number model {args.model.name} ({' '.join(report['numerics'])}), its layers from {ref.part.first_layer} to {ref.part.last_layer or layers}, "
+                  f"held after {time.time() - began:.0f} s", flush=True)
+            for name, text in texts["texts"].items():
+                tokens, began = text["tokens"], time.time()
+                out = engine.run(ref, "a", tokens=tokens if ref.part.reads_tokens else None, hidden=streams.get(name), last=len(tokens), with_scores=ref.part.gives_scores)
+                engine.drop(ref, "a")
+                streams[name], scores[name] = out.hidden, out.scores
+                took[name] += time.time() - began
+        finally:
+            engine.unload(ref)
+    del streams
+    for number, (name, text) in enumerate(texts["texts"].items()):
+        tokens = text["tokens"]
+        whole = torch.frombuffer(bytearray(scores.pop(name).data), dtype=torch.float32).reshape(len(tokens), -1)
+        found = compared(whole, torch.from_numpy(np.load(args.original / f"{number}.npy")))
+        writing = {key: value[max(text["answer"] - 1, 0):] for key, value in found.items()}  # the position before the answer's first token chooses it
+        everywhere.append(found)
+        answers.append(writing)
+        line, numbers = said_of(found)
+        report["texts"][name] = {"all": numbers, "answer": said_of(writing)[1], "same": [int(same) for same in found["same"]], "apart": [round(float(apart), 5) for apart in found["apart"]],
+                                 "led": [round(float(lead), 3) for lead in found["led"]], "theirs": found["theirs"].tolist(), "whole": found["whole"].tolist()}  # (per position: where the two differ, on which tokens, and how sure floating point was)
+        print(f"  '{name}' (read in {took[name]:.1f} s): {line}", flush=True)
+        del whole, found
+        gc.collect()
     for where, each in (("all positions", everywhere), ("the last answers", answers)):
         line, numbers = said_of(joined(each))
         report[where] = numbers
@@ -270,9 +310,11 @@ def main():
     parser.add_argument("--original", type=pathlib.Path, help="a folder: what the floating-point model gave for the texts")
     parser.add_argument("--gguf", type=pathlib.Path, nargs="+", help="the model's GGUF file (every part of it): read the texts with its weights in floating point, into --original")
     parser.add_argument("--config", type=pathlib.Path, help="what the original says of itself (its config.json), with --gguf")
+    parser.add_argument("--weights", type=pathlib.Path, help="the original's own files (a folder): read the texts with those, into --original")
     parser.add_argument("--room-gib", type=float, default=8.0, help="the file's weights kept in memory at once, in floating point")
     parser.add_argument("--model", type=pathlib.Path, help="the whole-number model: read the texts with it and set them against --original")
     parser.add_argument("--threads", default="8,16")
+    parser.add_argument("--parts", type=int, default=1, help="with --model: the engine holds the model so many parts of its layers one after another (a model larger than the memory there is)")
     parser.add_argument("--out", type=pathlib.Path, help="what was found, as numbers (JSON)")
     parser.add_argument("--stop-below-gib", type=float, help="end the run before the machine has less memory than this free")
     args = parser.parse_args()
@@ -281,16 +323,16 @@ def main():
             raise SystemExit("--prepare goes with --format: the texts are worded as the model's own chat format words them")
         prepare(args)
         return
-    if args.original is None or (args.gguf is None) == (args.model is None) or (args.gguf is not None and args.config is None):
-        raise SystemExit("with --original: either --gguf and --config (the floating-point model reads the texts) or --model (the whole-number model is set against it)")
+    if args.original is None or sum(given is not None for given in (args.gguf, args.weights, args.model)) != 1 or (args.gguf is not None and args.config is None):
+        raise SystemExit("with --original, one of: --gguf and --config, or --weights (the floating-point model reads the texts); --model (the whole-number model is set against it)")
     if args.stop_below_gib is not None:
         memory_watch.watch(args.stop_below_gib, str(args.original) + ".trace.log")
     texts = json.loads(args.texts.read_text(encoding="utf-8"))
     with torch.no_grad():
-        if args.gguf is not None:
-            original(args, texts)
-        else:
+        if args.model is not None:
             whole_numbers(args, texts)
+        else:
+            original(args, texts, a_gguf_files if args.gguf is not None else its_own_files)
 
 
 if __name__ == "__main__":
