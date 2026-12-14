@@ -58,6 +58,13 @@ describe("command jobs", () => {
     const warm = { ...pool, models: { m14: { ...pool.models!.m14, warmth: { state: "warm" as const } } } } as Pool;
     expect(withJobs({ running: 1 }, warm).rows).toEqual({ "mini.gpu": "loaded", "mini.commands": "jobs" });
   });
+  test("on the driver its own report in the pool carries the jobs, when its status does not", () => {
+    const s: Status = { ...status, lent: { ...status.lent, "mini.commands": { state: "running", does: "commands" } } };
+    const p = { ...cold, machines: { ...cold.machines, mini: { reported_at: NOW, paused: false, held: null, models: {}, units: { "mini.commands": { state: "running", does: "commands", jobs: { running: 1, queued: 2, memory_bytes: 4 * G } } } } } } as Pool;
+    const mini = view.machines(s, p, NOW).find((m) => m.name === "mini")!;
+    expect(mini.state).toBe("jobs");
+    expect(mini.units.find((u) => u.commands)?.jobs).toEqual({ running: 1, queued: 2, usedBytes: 4 * G });
+  });
   test("paused or yielded says so on every row", () => {
     const s: Status = { ...status, paused: true, lent: { ...status.lent, "mini.commands": { state: "running", does: "commands", jobs: { running: 1 } } } };
     const mini = view.machines(s, cold, NOW).find((m) => m.name === "mini")!;

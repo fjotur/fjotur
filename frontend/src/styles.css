@@ -51,7 +51,7 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .link { border: none; padding: 0; color: var(--muted); text-decoration: underline; }
 .round { width: 44px; height: 44px; padding: 0; border-radius: 20px; }
 
-.machine { display: grid; grid-template-columns: 24px minmax(160px, 1fr) minmax(0, 2fr) 96px 160px; gap: 24px; align-items: center; min-height: 48px; }
+.machine { display: grid; grid-template-columns: 24px minmax(160px, 1fr) minmax(0, 2fr) 128px 160px; gap: 24px; align-items: center; min-height: 48px; }
 .machine .name, .model .name { font-weight: 500; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #B0B0B0; justify-self: center; }
 .dot.computing, .dot.jobs { background: var(--accent); }
