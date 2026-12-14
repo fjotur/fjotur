@@ -159,9 +159,11 @@ def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
     with pytest.raises(ValueError, match="its layers have sizes of their own"):
         card.Card("cpu", kept=None).open(own)
     layout = np.array(own["layout"])
-    layout[1, 6] = 1  # (what no core computes yet)
-    with pytest.raises(ValueError, match="take their values from the key's sum"):
+    layout[1, 6] = 1  # values that are the key's sums: of a layer of normalised attention only, on a core that computes that
+    with pytest.raises(ValueError, match="takes its values from the key's sum .* is not of normalised attention"):
         shifts.of({**own, "layout": layout}, forward.COMPUTES)
+    with pytest.raises(ValueError, match="take their values from the key's sum"):
+        shifts.of({**own, "layout": layout}, dataclasses.replace(forward.COMPUTES, values_from_keys=False))
     layout = np.array(own["layout"])
     layout[0, 5] = 7  # a window where this core looks at every position: said, not passed over
     with pytest.raises(ValueError, match="look at their last positions only"):

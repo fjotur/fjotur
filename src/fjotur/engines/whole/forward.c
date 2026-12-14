@@ -163,10 +163,22 @@ typedef struct {
        position's own halvings are taken off it. The product's own shifts are then nothing: its sums come as they
        are, and are rounded once, here. */
     const int32_t *down_by;
+    /* Of a layer of normalised attention (``NORMED``; its gains are ``gain_q``, ``gain_k``, and ``by_gain_q``,
+       ``by_gain_k`` what is added to a row's own shift once it took them): what stands under the root of a head's
+       query, key and value, with its root rounded up; and what is added to a value's own shift (it takes no gain). */
+    int64_t floor_q[2], floor_k[2], floor_v[2];
+    int64_t by_value;
+    /* Where what each step makes is normalised before it is added to the stream (0: it is added as it is): its
+       gains, for each column what is added to the row's own shift once it took them, and what stands under the
+       root. The step's last product then sums onto a grid of what it makes, not the stream's. */
+    const int32_t *gain_back_attn, *gain_back_mlp, *each_back_attn, *each_back_mlp;
+    int64_t floor_back_attn[2], floor_back_mlp[2];
 } layer_t;
 #define ATTENTION 0
 #define GATED 1
 #define MATRIX 2
+#define NORMED 3   /* attention whose queries, keys and values are each brought to length one, a head at a time, and rounded once */
+#define WRITTEN 2147483647  /* what a step makes is cut off at this either way, where it is normalised before it joins the stream */
 
 /* A model that keeps several streams to a position mixes them into what a step reads, at each place (two to a
    layer, one before the scores), where a model of one stream normalises it: each stream is brought to length one
@@ -1959,6 +1971,28 @@ static inline void length_one_of(const int64_t *row, int64_t n, const int32_t *g
 }
 static void length_one(const int64_t *row, int64_t n, const int32_t *gain, int by, int16_t *out) { length_one_of(row, n, gain, by, 0, out); }
 void length_one_alone(const int64_t *row, int64_t n, const int32_t *gain, int by, int16_t *out) { length_one(row, n, gain, by, out); }  /* for setting it against the reference's */
+/* A row over the root of its squares and ``floor``, each number by its gain (``gain`` 0: by none), as the division
+   leaves it, rounded once: onto the grid ``by`` bits past the row's own (and for each column ``each`` more, if
+   given), cut off at ``most``. No grid stands between the root and the gain. ``out`` may be the row. */
+static void once_over_root(const int64_t *row, int64_t n, const int64_t *floor, int wide, const int32_t *gain, const int32_t *each, int64_t by, int64_t most,
+                           int64_t *out) {
+    const unit_t u = to_length_one(row, n, floor, wide);
+    const int64_t own = u.first + UNIT + 12 + by;  /* (the row over its root is row * u.by / 2^(u.first + UNIT + 12)) */
+    for (int64_t i = 0; i < n; i++) out[i] = onto(row[i] * u.by * (gain ? gain[i] : 1), own + (each ? each[i] : 0), most);
+}
+void once_over_root_alone(const int64_t *row, int64_t n, const int64_t *floor, int wide, const int32_t *gain, const int32_t *each, int64_t by, int64_t most,
+                          int64_t *out) {  /* for setting it against the reference's */
+    once_over_root(row, n, floor, wide, gain, each, by, most, out);
+}
+/* What a step made (``made``: its last product's sums), onto a position's stream brought to the grid after the
+   step: as it is, or normalised first where the layer does that (``gain``; see ``layer_t``). */
+static inline void joins(const model_t *m, int32_t *h, int64_t *made, int64_t width, int64_t by_stream, const int32_t *gain, const int32_t *each, const int64_t *floor) {
+    if (gain) {
+        for (int64_t i = 0; i < width; i++) made[i] = clamp(made[i], WRITTEN);
+        once_over_root(made, width, floor, 1, gain, each, 0, m->most, made);
+    }
+    for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], by_stream) + made[i], m->most);
+}
 /* The same without gains, with what a layer that keeps a matrix has besides (see ``to_length_one``). */
 void to_length_one_alone(const int64_t *row, int64_t n, const int64_t *floor, int wide, int16_t *out) {
     const unit_t u = to_length_one(row, n, floor, wide);
@@ -2511,10 +2545,10 @@ static void before_mlp(const pass_t *c, int64_t part, int64_t parts) {
     (void)part; (void)parts;
     POSITIONS(c, j) {
         int32_t *h = c->h + j * width;
-        const int64_t *o = c->big + j * c->widest;
+        int64_t *o = c->big + j * c->widest;
         int16_t *x = c->x + j * width;
         int64_t *note = note_of(c, j);
-        for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], c->y->stream_in) + o[i], c->m->most);
+        joins(c->m, h, o, width, c->y->stream_in, c->y->gain_back_attn, c->y->each_back_attn, c->y->floor_back_attn);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_after(c->m, c->y) + i] = h[i];
         reading(c->m, h, width, read_mlp(c->y), x);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_after(c->m, c->y) + width + i] = x[i];
@@ -2611,7 +2645,7 @@ static void after_mlp(const pass_t *c, int64_t part, int64_t parts) {
         int64_t *note = note_of(c, j);
         const int32_t *by = c->y->down_by;  /* the sums as they are, onto the stream's grid from the position's own: rounded once */
         if (by) for (int64_t i = 0; i < width; i++) down[i] = shift(down[i], (int64_t)by[i] - c->halved[j]);
-        for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], c->y->stream_mid) + down[i], c->m->most);
+        joins(c->m, h, down, width, c->y->stream_mid, c->y->gain_back_mlp, c->y->each_back_mlp, c->y->floor_back_mlp);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_inner(c->m, c->y) + c->y->gate.outs + i] = h[i];
     }
 }
@@ -3076,20 +3110,53 @@ static void table_step(pass_t *c, int64_t count) {
    a kind of layer; ``looked``: the positions looked back over, all told. */
 typedef void (*mixes_fn)(pass_t *c, int64_t count, int64_t looked);
 
-/* Attention as the first models have it: every position's query against the keys of the positions before it. */
-static void attention_mixes(pass_t *c, int64_t count, int64_t looked) {
+/* A position's queries, keys and values of a layer of normalised attention, from their sums: each head's row of
+   each over the root of its squares (and the layer's small number), a query and a key by their gains, each
+   rounded once onto its grid; the queries and keys turned by the position; keys and values into what the job
+   remembers. A value is the key's sum where the layer has no product for it. */
+static void normed_all(const pass_t *c, int64_t part, int64_t parts) {
+    const model_t *m = c->m;
+    const layer_t *y = c->y;
+    const int64_t width = m->width, across = heads_width(y), kv_width = kept_width(y), head = y->head;
+    (void)part; (void)parts;
+    POSITIONS(c, j) {
+        state_t *s = whose(c, j);
+        int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
+        const int64_t at = place_of(c, j);
+        int64_t *q = c->big + j * c->widest, *k = c->more + j * c->widest, *v = y->v_from_k ? k : c->third + j * c->kept, *note = note_of(c, j);
+        int64_t one[head];
+        for (int64_t i = 0; i < across; i++) q[i] = clamp(q[i], TOP);
+        for (int64_t hd = 0; hd < y->heads; hd++) once_over_root(q + hd * head, head, y->floor_q, 0, y->gain_q, 0, y->by_gain_q, TOP, q + hd * head);
+        if (note) for (int64_t i = 0; i < across; i++) note[width + i] = q[i];
+        turn(y, q, y->heads, at, c->q + j * across);
+        if (note) for (int64_t i = 0; i < across; i++) note[width + across + i] = c->q[j * across + i];
+        for (int64_t i = 0; i < kv_width; i++) k[i] = clamp(k[i], TOP);
+        if (!y->v_from_k) for (int64_t i = 0; i < kv_width; i++) v[i] = clamp(v[i], TOP);
+        for (int64_t hd = 0; hd < y->kv_heads; hd++) {  /* (the values first: where they are the key's sums, before those are replaced) */
+            once_over_root(v + hd * head, head, y->floor_v, 0, 0, 0, y->by_value, TOP, one);
+            for (int64_t i = 0; i < head; i++) values[at * kv_width + hd * head + i] = (int16_t)one[i];
+        }
+        for (int64_t hd = 0; hd < y->kv_heads; hd++) once_over_root(k + hd * head, head, y->floor_k, 0, y->gain_k, 0, y->by_gain_k, TOP, k + hd * head);
+        turn(y, k, y->kv_heads, at, keys + at * kv_width);
+    }
+}
+
+/* Attention: every position's query against the keys of the positions the layer looks at. ``made``: what makes a
+   position's queries, keys and values of their sums (the kinds of attention differ in that). */
+static void attention_by(pass_t *c, int64_t count, int64_t looked, void (*made)(const pass_t *, int64_t, int64_t)) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
     const int64_t width = m->width, widest = c->widest, kv_width = c->kept;
+    const product_t *v = y->v_from_k ? 0 : &y->v;  /* (a layer whose values are its keys' sums has no product for them) */
     given_t g;
     c->choosing = 0;
-    c->needs = needs_of(m, &y->q, 0, count) | needs_of(m, &y->k, &y->v, count);
+    c->needs = needs_of(m, &y->q, 0, count) | needs_of(m, &y->k, v, count);
     first_half_reads(c, count);
     g = given(c, c->big, widest, 0, 0);
     TIMED(0, product2(m, &y->q, 0, &g));
-    g = given(c, c->more, widest, c->third, kv_width);
-    TIMED(1, product2(m, &y->k, &y->v, &g));
-    each_position(c, count, turn_all);
+    g = given(c, c->more, widest, v ? c->third : 0, v ? kv_width : 0);
+    TIMED(1, product2(m, &y->k, v, &g));
+    each_position(c, count, made);
     c->needs = needs_of(m, &y->o, 0, count);
     /* By head up to half as many positions as threads. Timed again with the steps around it handed out, two
        models: against keeping a position's heads together, 2 to 4 jobs after 1000 tokens take 0.78 to 0.93 of
@@ -3103,6 +3170,10 @@ static void attention_mixes(pass_t *c, int64_t count, int64_t looked) {
     g = given(c, c->big, widest, 0, 0);
     TIMED(0, product2(m, &y->o, 0, &g));
 }
+/* As the first models have it: a query, a key and a value are their sums cut off, the first two turned. */
+static void attention_mixes(pass_t *c, int64_t count, int64_t looked) { attention_by(c, count, looked, turn_all); }
+/* With each head of each brought to length one (``normed_all``). */
+static void normed_mixes(pass_t *c, int64_t count, int64_t looked) { attention_by(c, count, looked, normed_all); }
 
 /* Attention with a gate. The query's and the gate's sums come first (``big`` and ``more``): each head's query is
    brought to length one, takes its gains and is turned; the gate is kept for when attention has given. */
@@ -3525,7 +3596,7 @@ static void matrix_mixes(pass_t *c, int64_t count, int64_t looked) {
 }
 
 /* How a layer mixes its positions: by its kind's number. */
-static const mixes_fn mixes[] = {attention_mixes, gated_mixes, matrix_mixes};
+static const mixes_fn mixes[] = {attention_mixes, gated_mixes, matrix_mixes, normed_mixes};
 int64_t kinds_known(void) { return (int64_t)(sizeof(mixes) / sizeof(mixes[0])); }  /* for whoever loads a model to refuse a layer of a kind this build has not */
 static inline int looks_back(const layer_t *y) { return y->kind != MATRIX; }
 
@@ -4128,9 +4199,12 @@ void *image_open(const char *path, int threads_one, int threads, char *why, size
             for (int i = 0; whole && i < 7; i++) whole = image_product(g, each[i], way);
             whole = whole && image_put_back(g, (const void **)&y->gain_attn) && image_put_back(g, (const void **)&y->gain_mlp) && image_put_back(g, (const void **)&y->curve) &&
                     image_put_back(g, (const void **)&y->cos) && image_put_back(g, (const void **)&y->sin) &&
-                    image_put_back(g, (const void **)&y->each_attn) && image_put_back(g, (const void **)&y->each_mlp) && image_put_back(g, (const void **)&y->down_by);
+                    image_put_back(g, (const void **)&y->each_attn) && image_put_back(g, (const void **)&y->each_mlp) && image_put_back(g, (const void **)&y->down_by) &&
+                    image_put_back(g, (const void **)&y->gain_q) && image_put_back(g, (const void **)&y->gain_k) &&
+                    image_put_back(g, (const void **)&y->gain_back_attn) && image_put_back(g, (const void **)&y->gain_back_mlp) &&
+                    image_put_back(g, (const void **)&y->each_back_attn) && image_put_back(g, (const void **)&y->each_back_mlp);
             if (y->mixture) wrong = "a model whose feed-forward step is a mixture of experts is not read from a file laid out yet";
-            if (y->kind != ATTENTION) wrong = "a model whose layers mix their positions another way than the first models is not read from a file laid out yet";
+            if (y->kind != ATTENTION && y->kind != NORMED) wrong = "a model whose layers mix their positions by a gate or a matrix is not read from a file laid out yet";
         }
         if (!whole && !wrong) wrong = "the file points outside itself";
         m->layer = g->layers;

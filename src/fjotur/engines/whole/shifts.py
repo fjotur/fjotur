@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 ARITHMETIC = 2
 SCORE, LOGIT = 10, 12  # attention's scores are kept to 2^-10 where a layer does not say otherwise ("score.f"); a token's score to 2^-12
 GATE, UNIT = 11, 15  # a gate is summed to 2^-11 (the grid its sigmoid's table is read by); a row brought to length one is kept to 2^-15
-ATTENTION, GATED, MATRIX = 0, 1, 2  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds")
+ATTENTION, GATED, MATRIX, NORMED = 0, 1, 2, 3  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds")
 ORDERS = 2  # the orders known in which a layer that keeps a matrix gives its heads of values to its last product (``heads_at``)
 FINER = 6  # in a mixture of experts: an expert's sums are kept this many bits finer than the stream until they are added up (the spec's)
 REACH = 8  # ... and may be this many bits past the stream's limit before they are cut off: each counts for a share of itself (the spec's)
@@ -200,6 +200,11 @@ class OfLayer:
     # a file that gives one scale (None there).
     each_attn: tuple | None = None
     each_mlp: tuple | None = None
+    by_value: int = 0  # of a layer of normalised attention (``NORMED``): what is added to a value's own shift over its root (``by_gain_q``, ``by_gain_k`` likewise, with the gains' scale)
+    # Where what a step makes is normalised before it is added (``Shifts.normed_back``): for each column, what is
+    # added to the row's own shift once it took its gain (``products``' "o" and "down" then sum onto a grid of what is made).
+    each_back_attn: tuple | None = None
+    each_back_mlp: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -273,6 +278,7 @@ class Shifts:
     rows: int = 0  # how the stream over its root goes to its gains: on a grid of its own (0), or as the division leaves it, rounded once (1)
     bits: int = 24  # how many bits a position's stream is kept to
     inner: int = 0  # what goes into a feed-forward step's last product: on a grid of the layer's (0), or of each position's own (1; ``by_inner`` is then nothing)
+    normed_back: int = 0  # whether what a step makes is normalised before it is added to the stream (the file's "back" 1: see ``OfLayer.each_back_attn``)
 
 
 def streams_said(arrays) -> int:
@@ -411,7 +417,13 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     chosen = chosen_said(arrays)
     if chosen is not None and any(layer.window for layer in at):  # (which positions a layer looks at is said one way or the other)
         raise ValueError("its layers look at positions chosen for them and at their last ones only: no program computes both")
-    rows, bits, inner = (int(arrays[key][0]) if key in arrays else first for key, first in (("rows", 0), ("resid.bits", 24), ("inner", 0)))
+    rows, bits, inner, normed_back = (int(arrays[key][0]) if key in arrays else first for key, first in (("rows", 0), ("resid.bits", 24), ("inner", 0), ("back", 0)))
+    if normed_back and (mixed is not None or streams > 1):  # (what the experts make is added as it is; several streams have a way back of their own)
+        raise ValueError("what its steps make is normalised before it is added, in a model with a mixture of experts or several streams: no program computes both")
+    if any(kind == NORMED for kind in kinds) and (chosen is not None or streams > 1):
+        raise ValueError("layers of normalised attention in a model with positions chosen for a layer or several streams: no program computes both")
+    if any(layer.v_from_k and kind != NORMED for layer, kind in zip(at, kinds)):
+        raise ValueError("a layer takes its values from the key's sum (the file's 'layout') and is not of normalised attention: no program computes that")
     if inner and (mixed is not None or streams > 1):  # (an expert's values, and what goes back to several streams, are on a layer's grid)
         raise ValueError("its feed-forward steps are mixtures of experts, or go back to several streams, with values on a grid of each position's own: no program computes both")
     floors = any(f"floor_{which}" in arrays for which in ("attn", "mlp", "last"))
@@ -445,9 +457,23 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
                 if columns is not None:
                     each["each_" + which] = tuple(g["x_" + which] + column - g["g_" + which] for column in columns)
         g.update({kind: 0 for kind in ("x_attn", "x_mlp", "G_attn", "G_mlp") if kind not in g})
-        products = {"q": g["g_attn"] - g["q"], "k": g["g_attn"] - g["k"], "v": g["g_attn"] - g["v"], "o": g["o_in"] - middle - finer,
-                    "gate": g["g_mlp"] - g["gate"], "up": g["g_mlp"] - g["up"], "down": g["down_in"] - after - finer}
+        # what each step's last product sums onto: the stream's grid after the step, or (where it is normalised before
+        # it is added) a grid of what the step makes; then, for each column, what is added to the row's own shift once
+        # it took its gain there
+        made = (grid("made_attn", n), grid("made_mlp", n)) if normed_back else (middle, after)
+        if normed_back:
+            each.update(each_back_attn=tuple(int(column) - middle for column in arrays["G_back_attn.f"][n]),
+                        each_back_mlp=tuple(int(column) - after for column in arrays["G_back_mlp.f"][n]))
+        products = {"q": g["g_attn"] - g["q"], "k": g["g_attn"] - g["k"], "v": g["g_attn"] - g["v"], "o": g["o_in"] - made[0] - finer,
+                    "gate": g["g_mlp"] - g["gate"], "up": g["g_mlp"] - g["up"], "down": g["down_in"] - made[1] - finer}
         own = {"by_mixed": 16 + g["v"] - g["o_in"]}
+        if kinds[n] == NORMED:  # each is summed onto a grid of its own, and reaches "q.f", "k.f", "v.f" over its root (a query and a key with their gains)
+            products.update(q=g["g_attn"] - grid("q_sum", n), k=g["g_attn"] - grid("k_sum", n))
+            if at[n].v_from_k:
+                del products["v"]
+            else:
+                products.update(v=g["g_attn"] - grid("v_sum", n))
+            own.update(kind=NORMED, by_gain_q=int(arrays[f"{n}.q.gain.f"][0]) - g["q"], by_gain_k=int(arrays[f"{n}.k.gain.f"][0]) - g["k"], by_value=-g["v"])
         if kinds[n] == GATED:  # queries and keys are summed onto grids of their own and reach "q.f" and "k.f" only with their gains
             products.update(q=g["g_attn"] - grid("q_sum", n), k=g["g_attn"] - grid("k_sum", n), let=g["g_attn"] - GATE)
             own = {"by_mixed": 16, "kind": GATED, "by_gain_q": UNIT + int(arrays[f"{n}.q.gain.f"][0]) - g["q"], "by_gain_k": UNIT + int(arrays[f"{n}.k.gain.f"][0]) - g["k"],
@@ -486,7 +512,7 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     if streams == 1:
         x_last, (one, columns) = grid("x_last") if "x_last.f" in arrays else 0, scale("G_last", 0)
         return Shifts(tuple(layers), grid("resid"), x_last, x_last + one - grid("g_last"), grid("g_last") - LOGIT,
-                      each_last=None if columns is None else tuple(x_last + column - grid("g_last") for column in columns), rows=rows, bits=bits, inner=inner)
+                      each_last=None if columns is None else tuple(x_last + column - grid("g_last") for column in columns), rows=rows, bits=bits, inner=inner, normed_back=normed_back)
     halvings = streams.bit_length() - 1
     mixings = []
     for place in range(2 * count + 1):

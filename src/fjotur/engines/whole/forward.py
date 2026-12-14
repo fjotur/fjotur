@@ -49,7 +49,11 @@ class Layer(ctypes.Structure):
         ("heads", c_int64), ("kv_heads", c_int64), ("head", c_int64), ("turned", c_int64), ("cos", ptr), ("sin", ptr), ("window", c_int64), ("v_from_k", c_int64),
         # what the stream's two readings have besides: a shift after the gain for each column, and what stands under the root with its root
         ("each_attn", ptr), ("each_mlp", ptr), ("floor_attn", c_int64 * 2), ("floor_mlp", c_int64 * 2),
-        ("down_by", ptr)]  # where a position's inner values are on a grid of its own: the shift after each row's sum of the last product
+        ("down_by", ptr),  # where a position's inner values are on a grid of its own: the shift after each row's sum of the last product
+        # of a layer of normalised attention: what stands under the root of a head's query, key and value, and what is added to a value's own shift
+        ("floor_q", c_int64 * 2), ("floor_k", c_int64 * 2), ("floor_v", c_int64 * 2), ("by_value", c_int64),
+        # where what a step makes is normalised before it is added: its gains, each column's shift once it took them, what stands under the root
+        ("gain_back_attn", ptr), ("gain_back_mlp", ptr), ("each_back_attn", ptr), ("each_back_mlp", ptr), ("floor_back_attn", c_int64 * 2), ("floor_back_mlp", c_int64 * 2)]
 
 
 class Matrix(ctypes.Structure):
@@ -231,6 +235,7 @@ def build(plain=False, less=()) -> ctypes.CDLL:
     lib.scratch_alone.argtypes, lib.scratch_alone.restype = [c_int64], ctypes.c_int64
     lib.norm_alone.argtypes, lib.norm_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ctypes.c_int, ptr], None
     lib.reading_alone.argtypes, lib.reading_alone.restype = [ptr, c_int64, ctypes.c_int, ptr, ptr], None
+    lib.once_over_root_alone.argtypes, lib.once_over_root_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ptr, ptr, c_int64, c_int64, ptr], None
     lib.turn_alone.argtypes, lib.turn_alone.restype = [ptr, c_int64, ptr, c_int64, c_int64, ptr], None
     lib.length_one_alone.argtypes, lib.length_one_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ptr], None
     lib.attend_alone.argtypes, lib.attend_alone.restype = [ptr, c_int64, ptr, ptr, ptr, c_int64, ptr], None
@@ -1121,9 +1126,11 @@ class Passes:
 # What this core computes of a file's forms (``shifts.Computed``): layers of sizes of their own, where one of plain
 # attention may look at its last positions only; a stream of 24 bits or of 32, read with or without a small number
 # under the root, through gains with one scale or a scale to each column, on a grid of its own before the gains or not;
-# what goes into a feed-forward step's last product on a grid of the layer's, or of each position's own.
-COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, windows=(by_grids.ATTENTION,), floors=True, scales=True,
-                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1)})
+# what goes into a feed-forward step's last product on a grid of the layer's, or of each position's own; what a step
+# makes added as it is, or normalised first; and layers of normalised attention, whose values may be their keys' sums.
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, kinds=(*by_grids.EARLIEST.kinds, by_grids.NORMED), own_sizes=True, windows=(by_grids.ATTENTION, by_grids.NORMED),
+                               floors=True, scales=True, values_from_keys=True,
+                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1)})
 PIECES = {"table": -1, "scores": -2}  # as the C side numbers the pieces of a model's file that are not layers
 SAME_PRODUCTS = ("from_", "from_below", "below", "block", "run", "mix", "dot8")  # what two models' records agree on where a product goes the same way in both
 ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "most", "wide_rows", "as_left", "least", "from_", "block", "run", "mix",
@@ -1337,7 +1344,7 @@ class Whole(Passes):
         several = [self.stream_width, self.shapes["hc0.down.w"][0]] if self.streams > 1 else []  # what mixing several streams sums over
         self.paired = not self.mix and not self.in_runs and all(cols % self.run == 0 and cols % 8 == 0 for cols in (width, *mixings, *inners, *several))
         keep = self._keeper("always")
-        gated = any(kind != by_grids.ATTENTION for kind in self.kinds)
+        gated = any(kind in (by_grids.GATED, by_grids.MATRIX) for kind in self.kinds)
         # what a shared expert's score counts for, what a gate lets through, and what several streams are weighted by
         self.sigmoid = keep(a["sigmoid"], np.int32) if self.shared or gated or self.streams > 1 else None
         fading = (keep(a["soft"], np.int32), keep(a["keep"], np.int32)) if keeping else (None, None)  # what a head's fading is read by
@@ -1385,7 +1392,8 @@ class Whole(Passes):
         self.scores = np.zeros(vocab, dtype=np.int32)
         # numbers noted for a position in each layer, for setting every step against the reference (``noted_of`` in forward.c)
         keys, values = key_heads * key_wide, value_heads * wide
-        mixing = [{by_grids.ATTENTION: width + 3 * at.across, by_grids.GATED: width + 4 * at.across, by_grids.MATRIX: width + 2 * keys + 4 * values + 2 * value_heads}[kind]
+        mixing = [{by_grids.ATTENTION: width + 3 * at.across, by_grids.GATED: width + 4 * at.across, by_grids.MATRIX: width + 2 * keys + 4 * values + 2 * value_heads,
+                   by_grids.NORMED: width + 3 * at.across}[kind]
                   for kind, at in zip(self.kinds, self.at)]
         self.noted = [mixed + 2 * self.stream_width + (2 * width + self.experts if self.experts else width + self.inner) for mixed in mixing]
 
@@ -1589,6 +1597,10 @@ class Whole(Passes):
                                 (c_int64 * 2)(*(int(number) for number in a[f"{n}.read.floor"])), own.gate_to_table, own.by_given, int(own.gate_alone))
                 self.kept[piece].append(matrix)
                 own = (of.kind, Product(), None, None, 0, 0, 0, ctypes.addressof(matrix))
+            elif of.kind == by_grids.NORMED:  # (a layer whose values are its keys' sums has no product for them)
+                asked = products(("q", more["q"]))[0]
+                rest = [products(("k", more["k"]))[0], Product()] if self.at[n].v_from_k else products(("k", more["k"]), ("v", more["v"]))
+                own = (of.kind, Product(), keep(a[f"{n}.q.gain"], np.int32), keep(a[f"{n}.k.gain"], np.int32), of.by_gain_q, of.by_gain_k, 0)
             else:
                 asked, own = products(("q", more["q"]))[0], ()
                 rest = products(("k", more["k"]), ("v", more["v"]))
@@ -1602,6 +1614,15 @@ class Whole(Passes):
             at, made = self.at[n], self.made[n]
             made.heads, made.kv_heads, made.head, made.turned, made.window, made.v_from_k = at.heads, at.kv_heads, at.head, at.turned, at.window, int(at.v_from_k)
             made.cos, made.sin = self.turnings[at.table]
+            if of.kind == by_grids.NORMED:
+                made.by_value = of.by_value
+                for short in "qkv":
+                    setattr(made, "floor_" + short, (c_int64 * 2)(*(int(number) for number in a[f"{n}.{short}.floor"])))
+            if self.shifts.normed_back:  # what each step makes is normalised before it is added
+                for which in ("attn", "mlp"):
+                    setattr(made, "gain_back_" + which, keep(a["G_back_" + which][n], np.int32))
+                    setattr(made, "each_back_" + which, keep(np.array(getattr(of, "each_back_" + which)), np.int32))
+                    setattr(made, "floor_back_" + which, (c_int64 * 2)(*(int(number) for number in a["floor_back_" + which][n])))
             if self.shifts.inner:  # the last product's sums come as they are; each row's shift is kept beside, for a position's own halvings to be taken off
                 made.down_by = keep(np.asarray(a[f"{n}.down.f"]).astype(np.int64) + more["down"], np.int32)
             for which in ("attn", "mlp"):  # what the stream's readings have besides, in a file that says so
@@ -1711,8 +1732,11 @@ class Whole(Passes):
             total += 2 * self.shapes[f"{piece}.shared.curve"][0]
         kind = self.kinds[piece]
         mixing = {by_grids.ATTENTION: (("q",), ("k", "v"), ("o",)), by_grids.GATED: (("q", "let"), ("k", "v"), ("o",)),
-                  by_grids.MATRIX: (("q", "k"), ("v", "z"), ("write", "fade"), ("o",))}[kind]
-        if kind == by_grids.GATED:  # the gains a head's query and key take
+                  by_grids.MATRIX: (("q", "k"), ("v", "z"), ("write", "fade"), ("o",)),
+                  by_grids.NORMED: (("q",), ("k",) if self.at[piece].v_from_k else ("k", "v"), ("o",))}[kind]
+        if self.shifts.normed_back:  # two sets of gains and of shifts, a column each
+            total += 4 * 4 * self.width
+        if kind in (by_grids.GATED, by_grids.NORMED):  # the gains a head's query and key take
             total += 4 * 2 * self.at[piece].head
         if kind == by_grids.MATRIX:  # each column's weights over positions and its shift, each head's own number in its fading, the gains of what is read
             columns, taps = self.shapes[f"{piece}.taps.w"]

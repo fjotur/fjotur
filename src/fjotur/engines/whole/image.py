@@ -29,7 +29,7 @@ import struct
 
 import numpy as np
 
-from . import forward, holds as what
+from . import forward, holds as what, shifts as by_grids
 from .image_format import MAGIC, VERSION
 ALIGNED = 64  # numbers start on a multiple of this many bytes in the file
 NOT_THE_FILES = ("layer", "pool", "spent", "done", "below", "mixture")  # addresses the C side makes for itself when it opens the file
@@ -47,8 +47,8 @@ def written_as_one_file(whole) -> None:
         raise ValueError("a model whose attention looks only at positions chosen for it is not written as one file yet: it is loaded from its numbers")
     if whole.in_runs:
         raise ValueError("a model whose weights are kept in runs of small whole numbers is not written as one file yet: it is loaded from its numbers")
-    if any(of.kind for of in whole.shifts.layers):
-        raise ValueError("a model whose layers mix their positions another way than the first models is not written as one file yet: it is loaded from its numbers")
+    if any(of.kind in (by_grids.GATED, by_grids.MATRIX) for of in whole.shifts.layers):
+        raise ValueError("a model whose layers mix their positions by a gate or a matrix is not written as one file yet: it is loaded from its numbers")
 
 
 def write(whole, path, holds: str = "") -> int:

@@ -388,8 +388,9 @@ def test_a_gain_next_to_nothing_and_a_gain_past_all_measure_are_carried():
 
 
 def test_the_engines_refuse_a_file_in_forms_they_do_not_compute(written):
-    """Neither core computes these yet: a Gemma 4's file is refused for its kind of layer, and a file of the
-    kinds they do compute is refused as soon as it names a later form of any step, in words that say which."""
+    """A core that computes only the first form of each step (a card's, for one): a Gemma 4's file is refused for
+    its kind of layer, and a file of the kinds it does compute is refused as soon as it names a later form of any
+    step, in words that say which. (What a processor's core computes of them: ``test_gemma4_on_the_processor``.)"""
     from fjotur.engines.whole import shifts
 
     with pytest.raises(ValueError, match="'kinds'.*later"):
