@@ -219,7 +219,7 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 - "Who is calling" is read from the `BRUNNA_CALLER` brunna gives (brunna's reply of 2026-11-30) (the calling project's name; when the maintainer calls from his own terminal it is `owner`). **Limit**: only for projects shut in a sandbox
   is this name decided by the platform from the folder and impossible for the project to change; projects without a sandbox run as the maintainer, and the name is only what they claim. So accepting
   `command` uses an allowlist, knowing that the allowlist only stops projects in a sandbox.
-- A command's reach on a device is the same as now: only in that device's dedicated folder, one subfolder per job, cleaned up when done (all that is left is the caches of environments and downloaded inputs).
+- A command's reach on a device is the same as now: only in that device's dedicated folder, one subfolder per job, cleaned up when done (all that is left is the caches of environments and downloaded inputs). An input to unpack (`unpack: true`) is unpacked once on a machine by its hash, and each job gets a copy-on-write clone of it (APFS on macOS, a Linux file system with reflink; a full copy where neither), so a job that changes its own copy changes no other's. What the cache keeps (downloaded inputs, unpacked folders, environments, projects' layers) is removed once no job has used it for a week and none is using it now (since 2026-12-14).
 - When the machine's owner or another project wants to use the machine, the pool steps aside: queued jobs wait, and running ones finish within `max_minutes` or are cancelled and redone.
 
 ## Relation to the unit contract
@@ -334,7 +334,7 @@ The code is in `src/fjotur/job/`. Done:
 - All three kinds of input are done (public URL, path on the same machine, another job's output), always copied first (on APFS a copy-on-write copy, so even large files take no space) and then
   verified by sha256, so later changes the caller makes to the original don't get mixed in. `unpack` unpacks tars with Python's `data` filter (no escaping the folder).
 - Environment: built from `pyproject.toml` plus `uv.lock` with `uv sync --frozen --no-install-project`, the same pair of hashes built only once.
-- Commands don't go through a shell, and run in a folder of their own per job: `HOME` and `TMPDIR` point to that folder, `PATH` has only the environment's `bin` and the system's, and the thread variables
+- Commands don't go through a shell, and run in a folder of their own per job: `HOME` and `TMPDIR` point to that folder, `PATH` has only the environment's `bin` and the system's (with no environment given, on a system that has `python3` but no `python`, one more folder comes first, in which `python` is the system's `python3`; since 2026-12-14), and the thread variables
   (`OMP_NUM_THREADS` and four others) are set to `threads`, all recorded. Each job is its own process group, and the whole group is stopped on cancel, timeout, exceeding memory when the memory is needed back, or the host agent stopping.
 - `memory_gib`: the resident memory of the whole group is measured once a second; past it, the job is warned and goes on, and is the first stopped when the memory is needed back (see above). Before starting it also looks at how much the machine has available,
   and waits if there isn't enough (the status's `waiting` says what it waits for).

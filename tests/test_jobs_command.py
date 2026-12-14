@@ -1004,3 +1004,51 @@ def test_room_says_now_usually_and_at_most_and_how_many_of_a_size_fit(place):
     assert main(["room", "--folder", str(folder.root), "--memory", "22"], environ={}, out=out) == 0 and '"usual": 1' in out.getvalue()
     desk.cancel("owner", "held")
     drive(runner, folder, "owner", "held")
+
+
+def test_an_unpacked_input_is_unpacked_once_here_and_each_job_changes_only_its_own_copy(place):
+    folder, desk, runner, tools, tmp = place
+    (tmp / "code").mkdir()
+    (tmp / "code" / "a.txt").write_text("hi")
+    shutil.make_archive(str(tmp / "code"), "tar", tmp, "code")
+    blob = (tmp / "code.tar").read_bytes()
+    for key in ("one", "two"):
+        desk.submit("owner", job(key, ["/bin/sh", "-c", f"echo {key} >> {{in:code}}/code/a.txt; cp {{in:code}}/code/a.txt {{out:seen}}"],
+                                 inputs={"code": {"path": str(tmp / "code.tar"), "sha256": sha(blob), "unpack": True}},
+                                 outputs={"seen": {"max_bytes": 1000, "return": True}}))
+    for key in ("one", "two"):
+        state = drive(runner, folder, "owner", key)
+        assert state["state"] == "done", state
+        assert pathlib.Path(state["outputs"]["seen"]["path"]).read_text() == f"hi{key}\n"
+    unpacked = list((folder.cache / "unpacked").iterdir())
+    assert [u.name for u in unpacked] == [sha(blob)] and (unpacked[0] / "code" / "a.txt").read_text() == "hi"
+
+
+@pytest.mark.skipif(os.path.exists("/usr/bin/python") or not os.path.exists("/usr/bin/python3"),
+                    reason="the system names python itself, or has no python3")
+def test_a_command_with_no_environment_finds_python_where_the_system_has_only_python3(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("py", ["python", "-c", "open('{out:o}', 'w').write(str(6 * 7))"], outputs={"o": {"max_bytes": 100, "return": True}}))
+    state = drive(runner, folder, "owner", "py")
+    assert state["state"] == "done", state
+    assert pathlib.Path(state["outputs"]["o"]["path"]).read_text() == "42"
+
+
+def test_what_the_cache_keeps_goes_once_unused_for_a_week_unless_an_attempt_uses_it(tmp_path):
+    from fjotur.job.execute import CACHE_KEPT_S, Execution
+
+    now = [1_000_000_000.0]
+    execution = Execution(Tools(), tmp_path, now=lambda: now[0])
+    old, recent, in_use = tmp_path / "inputs" / "old", tmp_path / "environments" / "recent", tmp_path / "unpacked" / "in-use"
+    for entry in (old, recent, in_use):
+        entry.mkdir(parents=True)
+    for entry in (old, in_use):
+        os.utime(entry, (now[0] - CACHE_KEPT_S - 60,) * 2)
+    os.utime(recent, (now[0] - 60,) * 2)
+    held = []
+    execution._use(in_use, held)
+    os.utime(in_use, (now[0] - CACHE_KEPT_S - 60,) * 2)  # (as if it had been in use all week)
+    assert execution.prune() == [old]
+    assert recent.exists() and in_use.exists()
+    assert execution.prune() == []  # at most once an hour
+    execution._let_go(held)

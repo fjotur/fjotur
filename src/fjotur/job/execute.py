@@ -18,6 +18,7 @@ import shutil
 import tarfile
 import threading
 import time
+from collections.abc import Sequence
 from typing import Callable, Protocol
 
 from .spec import PLACEHOLDER, Command, Refused, Source
@@ -87,6 +88,23 @@ def unstaged(received: pathlib.Path, into: pathlib.Path, directory: bool) -> Non
     received.unlink()
 
 
+def python_named(work: pathlib.Path) -> tuple[pathlib.Path, ...]:
+    """A folder in which ``python`` is this system's ``python3``, for a command not given an environment on a system
+    that has only ``python3`` (macOS, many Linux systems): what a script's ``python`` means there. None where the
+    system has a ``python`` of its own, or no ``python3``."""
+    if any(pathlib.Path(folder, "python").exists() for folder in ("/usr/bin", "/bin")):
+        return ()
+    three = next((pathlib.Path(folder, "python3") for folder in ("/usr/bin", "/bin") if pathlib.Path(folder, "python3").exists()), None)
+    if three is None:
+        return ()
+    named = work / "bin"
+    named.mkdir(exist_ok=True)
+    # A script, not a link: macOS's /usr/bin/python3 finds the tool to run by the name it is called by.
+    (named / "python").write_text(f'#!/bin/sh\nexec {three} "$@"\n')
+    (named / "python").chmod(0o755)
+    return (named,)
+
+
 def input_path(name: str, source: Source) -> str:
     """Where an input is put, in the work folder: in/<name>, or in/<name>/<its own file name> when that is kept."""
     return f"in/{name}/{source.file_name}" if source.file_name else f"in/{name}"
@@ -133,12 +151,64 @@ class Stopped(Exception):
     """The attempt is to stop now (raised with why), for instance while its inputs are still on their way."""
 
 
+# What this machine keeps for jobs (fetched inputs, unpacked folders, environments, projects' layers) is let go once
+# no attempt has used it for this long: each use marks it, and an attempt that is using it keeps it.
+CACHE_KEPT_S = 7 * 24 * 3600
+CACHE_KINDS = {"inputs": "input", "unpacked": "unpacked", "environments": "environment", "projects": "project"}  # folder: its lock's name
+PRUNE_EVERY_S = 3600
+
+
 class Execution:
     def __init__(self, tools, cache: pathlib.Path, tick: Callable[[], float] = time.monotonic, every: float = 1.0,
-                 clock=lambda: time.strftime("%Y-%m-%dT%H:%M:%S")):
-        self.tools, self.cache, self.tick, self.every, self.clock = tools, cache, tick, every, clock
+                 clock=lambda: time.strftime("%Y-%m-%dT%H:%M:%S"), now: Callable[[], float] = time.time):
+        self.tools, self.cache, self.tick, self.every, self.clock, self.now = tools, cache, tick, every, clock, now
         self._locks: dict[str, threading.Lock] = {}  # several attempts at once: one builds an environment, one fetches a file
         self._locks_lock = threading.Lock()
+        self._using: dict[pathlib.Path, int] = {}  # what attempts going on use of the cache, and how many
+        self._pruned_at: float | None = None
+
+    def _use(self, path: pathlib.Path, held: list) -> pathlib.Path:
+        """Mark a thing of the cache as used now, and kept while this attempt goes on (``held`` is the attempt's)."""
+        with self._locks_lock:
+            self._using[path] = self._using.get(path, 0) + 1
+        held.append(path)
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+        return path
+
+    def _let_go(self, held: list) -> None:
+        with self._locks_lock:
+            for path in held:
+                self._using[path] -= 1
+                if not self._using[path]:
+                    del self._using[path]
+
+    def prune(self) -> list[pathlib.Path]:
+        """Remove what the cache keeps that no attempt has used for ``CACHE_KEPT_S`` and none is using now. At most once
+        an hour; what was removed is said."""
+        if self._pruned_at is not None and self.tick() - self._pruned_at < PRUNE_EVERY_S:
+            return []
+        self._pruned_at, gone = self.tick(), []
+        for kind, lock in CACHE_KINDS.items():
+            folder = self.cache / kind
+            if not folder.is_dir():
+                continue
+            for entry in folder.iterdir():
+                if entry.name.endswith((".part", ".unpacking")):
+                    continue  # being made now, by an attempt holding its lock
+                with self._only_one(f"{lock} {entry.name}"), self._locks_lock:
+                    if entry in self._using:
+                        continue
+                    try:
+                        if self.now() - entry.stat().st_mtime < CACHE_KEPT_S:
+                            continue
+                    except OSError:
+                        continue
+                    (shutil.rmtree if entry.is_dir() else os.unlink)(entry)
+                    gone.append(entry)
+        return gone
 
     def _only_one(self, what: str) -> threading.Lock:
         with self._locks_lock:
@@ -155,19 +225,20 @@ class Execution:
         the command is told of (FJOTUR_CHECKPOINT) to write what lets it carry on where the one before was stopped.
         ``over`` is told, once, that the command holds more than the job asked: it goes on (what decides whether it is
         stopped is whether the memory is needed, which is not asked here), and is said in its log."""
-        outcome, process, grace = Outcome("failed"), None, job.stop_grace_s
+        outcome, process, grace, held = Outcome("failed"), None, job.stop_grace_s, []
+        self.prune()
         try:
             shutil.rmtree(work, ignore_errors=True)
             for part in ("in", "out", "home", "tmp"):
                 (work / part).mkdir(parents=True)
-            given = {name: self._input(inputs, name, source, work / input_path(name, source)) for name, source in job.sources.items()}
+            given = {name: self._input(inputs, name, source, work / input_path(name, source), held) for name, source in job.sources.items()}
             outcome.inputs = {n: g["sha256"] for n, g in given.items()}
             if stop():
                 raise Stopped(stop())
-            bin_folder = self._environment(job, given) if job.environment else None
+            bin_folder = self._environment(job, given, held) if job.environment else None
             bins = [bin_folder] if bin_folder else []
             if bin_folder and job.environment.get("project"):  # the project's own layer over the shared one
-                bins.insert(0, self._project_environment(job, given, bin_folder, work))
+                bins.insert(0, self._project_environment(job, given, bin_folder, work, held))
             outcome.engine = self._engine(job, bins)
             where = work / job.workdir if job.workdir else work
             if not where.is_dir():
@@ -184,7 +255,7 @@ class Execution:
 
             argv = [PLACEHOLDER.sub(path_of, word) for word in job.command]
             outcome.command = argv
-            variables = self._variables(job, work, bins)
+            variables = self._variables(job, work, bins, python_named(work) if not bins else ())
             if checkpoint is not None:
                 checkpoint.mkdir(parents=True, exist_ok=True)
                 variables["FJOTUR_CHECKPOINT"] = str(checkpoint)
@@ -246,30 +317,54 @@ class Execution:
         finally:
             if process is not None:
                 self.tools.end(process, grace)
+            self._let_go(held)
         return outcome
 
-    def _input(self, inputs: InputSource, name: str, source: Source, into: pathlib.Path) -> dict:
+    def _input(self, inputs: InputSource, name: str, source: Source, into: pathlib.Path, held: list | None = None) -> dict:
         origin, expected = inputs.origin(name, source)
-        placed = into.with_name(into.name + ".placed") if source.unpack else into
-        placed.parent.mkdir(parents=True, exist_ok=True)
-        self.tools.place(origin, placed)
-        found = sha256_of(placed)  # the copy is what the command reads: a caller rewriting its file cannot slip past this
+        into.parent.mkdir(parents=True, exist_ok=True)
+        if source.unpack:
+            # Unpacked once on this machine by its hash, and each attempt given a copy-on-write clone of that: many
+            # jobs of one batch read the same code and data, which would otherwise be unpacked again for each.
+            unpacked = self.cache / "unpacked" / expected
+            with self._only_one(f"unpacked {expected}"):
+                if not unpacked.is_dir():
+                    self._unpack_once(name, origin, expected, unpacked)
+                self._use(unpacked, held if held is not None else [])
+            self.tools.place(unpacked, into)
+            return {"sha256": expected, "path": into}
+        self.tools.place(origin, into)
+        found = sha256_of(into)  # the copy is what the command reads: a caller rewriting its file cannot slip past this
         if found != expected:
             raise Failed("input_mismatch", f"{name}: sha256 is {found}, not {expected}")
-        if source.unpack:
-            if not tarfile.is_tarfile(placed):
-                raise Failed("input_mismatch", f"{name}: unpack asked, but it is not a tar file")
-            into.mkdir()
-            with tarfile.open(placed) as tar:
-                tar.extractall(into, filter="data")
-            placed.unlink()
         return {"sha256": found, "path": into}
+
+    def _unpack_once(self, name: str, origin: pathlib.Path, expected: str, unpacked: pathlib.Path) -> None:
+        making = unpacked.with_name(unpacked.name + ".unpacking")
+        shutil.rmtree(making, ignore_errors=True)  # one left half made
+        making.mkdir(parents=True)
+        tar_copy = making.with_name(making.name + ".tar")
+        try:
+            self.tools.place(origin, tar_copy)
+            found = sha256_of(tar_copy)  # what is unpacked is what was checked: a caller rewriting its file cannot slip past
+            if found != expected:
+                raise Failed("input_mismatch", f"{name}: sha256 is {found}, not {expected}")
+            if not tarfile.is_tarfile(tar_copy):
+                raise Failed("input_mismatch", f"{name}: unpack asked, but it is not a tar file")
+            with tarfile.open(tar_copy) as tar:
+                tar.extractall(making, filter="data")
+            os.replace(making, unpacked)
+        finally:
+            tar_copy.unlink(missing_ok=True)
+            shutil.rmtree(making, ignore_errors=True)
 
     def fetched(self, name: str, source: Source) -> pathlib.Path:
         """A public input, from this machine's cache, fetched once by its hash."""
         cached = self.cache / "inputs" / source.sha256
         with self._only_one(f"input {source.sha256}"):
-            return self._fetch_once(name, source, cached)
+            found = self._fetch_once(name, source, cached)
+            os.utime(found)  # used now: kept a while longer (``prune``)
+            return found
 
     def _fetch_once(self, name: str, source: Source, cached: pathlib.Path) -> pathlib.Path:
         if not cached.exists():
@@ -287,12 +382,13 @@ class Execution:
             os.replace(part, cached)
         return cached
 
-    def _environment(self, job: Command, given: dict) -> pathlib.Path:
+    def _environment(self, job: Command, given: dict, held: list) -> pathlib.Path:
         e = job.environment
         identity = hashlib.sha256(f"{e['python']}\0{given['environment:pyproject']['sha256']}\0{given['environment:lock']['sha256']}".encode()).hexdigest()
         folder = self.cache / "environments" / identity
         with self._only_one(f"environment {identity}"):  # another attempt half way through building it is not half built
             self._build_once(e, given, folder)
+            self._use(folder, held)
         return folder / ".venv" / "bin"
 
     def _build_once(self, e: dict, given: dict, folder: pathlib.Path) -> None:
@@ -307,7 +403,7 @@ class Execution:
                 raise EnvironmentFailed(f"could not build from the uv.lock given: {error}") from error
             (folder / ".built").write_text(self.clock())
 
-    def _project_environment(self, job: Command, given: dict, shared: pathlib.Path, work: pathlib.Path) -> pathlib.Path:
+    def _project_environment(self, job: Command, given: dict, shared: pathlib.Path, work: pathlib.Path, held: list) -> pathlib.Path:
         """The project installed (not editable) in a thin environment that sees the shared one's packages: one for
         each shared environment, code and folder, built once on a machine. Code changed under the same lock is another
         one, so a command never imports an older copy of its own project."""
@@ -324,6 +420,7 @@ class Execution:
                 except Exception as error:  # noqa: BLE001
                     raise EnvironmentFailed(f"could not install the project in {project}: {error}") from error
                 (folder / ".built").write_text(self.clock())
+            self._use(folder, held)
         return folder / ".venv" / "bin"
 
     def _engine(self, job: Command, bins: list[pathlib.Path]) -> dict:
@@ -337,9 +434,10 @@ class Execution:
         return engine
 
     @staticmethod
-    def _variables(job: Command, work: pathlib.Path, bins: list[pathlib.Path]) -> dict:
-        """``bins``: the environments' program folders, the one the command is in first."""
-        path = ":".join([*map(str, bins), "/usr/bin:/bin:/usr/sbin:/sbin"])
+    def _variables(job: Command, work: pathlib.Path, bins: list[pathlib.Path], also: Sequence[pathlib.Path] = ()) -> dict:
+        """``bins``: the environments' program folders, the one the command is in first; ``also``: folders before the
+        system's that are not an environment (``python_named``)."""
+        path = ":".join([*map(str, bins), *map(str, also), "/usr/bin:/bin:/usr/sbin:/sbin"])
         env = {"PATH": path, "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
                "LANG": "en_US.UTF-8", **{v: str(job.threads) for v in THREAD_VARIABLES}}
         if bins:
