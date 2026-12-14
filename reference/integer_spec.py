@@ -557,6 +557,15 @@ def shift(n, by):
     return ((n + half) >> down) << up
 
 
+def seen_within(window, count):
+    """Which positions each of ``count`` looks at (positions x positions) in a layer that looks at itself and the
+    ``window`` - 1 before it; None where it looks at every one up to itself (``window`` 0)."""
+    if not window:
+        return None
+    back = torch.arange(count)[:, None] - torch.arange(count)[None, :]  # how far before the asking position the offering one is
+    return (back >= 0) & (back < window)
+
+
 def onto(n, by, most):
     """n / 2^by rounded to the nearest whole number (halves upward) and cut off at +-most, whatever ``by`` is
     (it may differ per element). Where a number's own scale is part of ``by`` (a gain's, a row's), ``by`` has
@@ -606,7 +615,7 @@ class Attention:
         k = ref.turn(k.reshape(count, at.kv_heads, at.head).transpose(0, 1), count, by=at)
         v = v.reshape(count, at.kv_heads, at.head).transpose(0, 1)
         share = at.heads // at.kv_heads
-        mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["o_in"])
+        mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["o_in"], seen_within(at.window, count))
         mixed = ref.note(f"{layer} mixed", mixed).transpose(0, 1).reshape(count, at.heads * at.head)
         return ref.product(mixed, layer, "o", f["o_in"], f_out, None)
 
@@ -1022,9 +1031,8 @@ class NormedAttention:
         q = ref.note(f"{layer} q", of_length_one(ref.product(x, layer, "q", f["g_attn"], f["q_sum"]), "q", at.heads))
         k, v = of_length_one(k_sum, "k", at.kv_heads), of_length_one(v_sum, "v", at.kv_heads, gained=False)
         q, k = ref.note(f"{layer} q turned", ref.turn(q, count, by=at)), ref.turn(k, count, by=at)
-        share, back = at.heads // at.kv_heads, torch.arange(count)[:, None] - torch.arange(count)[None, :]  # (how far before the asking position the offering one is)
-        seen = (back >= 0) & (back < at.window) if at.window else back >= 0
-        mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["o_in"], seen)
+        share = at.heads // at.kv_heads
+        mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["o_in"], seen_within(at.window, count))
         mixed = ref.note(f"{layer} mixed", mixed).transpose(0, 1).reshape(count, at.heads * at.head)
         return ref.product(mixed, layer, "o", f["o_in"], f_out, None)
 

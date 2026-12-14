@@ -1113,8 +1113,9 @@ class Passes:
         return f"calls of {self.model.from_} positions or more by {self.way.label}{fewer}" + (f" (not {', '.join(own)}: this program's own sums)" if own else "")
 
 
-# What this core computes of a file's forms (``shifts.Computed``): the first of each, in layers of sizes of their own.
-COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True)
+# What this core computes of a file's forms (``shifts.Computed``): the first of each, in layers of sizes of their own;
+# a layer of plain attention may look at its last positions only.
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, windows=(by_grids.ATTENTION,))
 PIECES = {"table": -1, "scores": -2}  # as the C side numbers the pieces of a model's file that are not layers
 SAME_PRODUCTS = ("from_", "from_below", "below", "block", "run", "mix", "dot8")  # what two models' records agree on where a product goes the same way in both
 ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "least", "from_", "block", "run", "mix",

@@ -356,13 +356,14 @@ class Computed:
 
     ``kinds``: what may mix a layer's positions. ``forms``: for each step that has several forms, the numbers of
     those computed (a file that says nothing is in the first), and the stream's widths in bits. Then whether it
-    computes layers of sizes of their own (the file's "layout"), layers that look at their last positions only,
-    values taken from the key's sum, and scores bent towards a limit before they are given out ("cap")."""
+    computes layers of sizes of their own (the file's "layout"), in which kinds of layer one may look at its last
+    positions only (``windows``), and whether values taken from the key's sum and scores bent towards a limit
+    before they are given out ("cap")."""
 
     kinds: tuple = (ATTENTION, GATED, MATRIX)
     forms: dict = field(default_factory=lambda: {"inner": (0,), "rows": (0,), "back": (0,), "feed": (0,), "resid.bits": (24,)})
     own_sizes: bool = False
-    windows: bool = False
+    windows: tuple = ()
     values_from_keys: bool = False
     capped: bool = False
 
@@ -388,7 +389,7 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     at = layouts(arrays)
     if "layout" in arrays and not computed.own_sizes:
         raise ValueError("its layers have sizes of their own (the file's 'layout'), which this core does not compute")
-    if any(layer.window for layer in at) and not computed.windows:
+    if any(layer.window and kind not in computed.windows for layer, kind in zip(at, kinds)):
         raise ValueError("some of its layers look at their last positions only (the file's 'layout'), which this core does not compute")
     if any(layer.v_from_k for layer in at) and not computed.values_from_keys:
         raise ValueError("some of its layers take their values from the key's sum (the file's 'layout'), which this core does not compute")
@@ -398,6 +399,8 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     finer = FINER if streams > 1 else 0  # what a step makes comes that much finer where it goes back to several streams
     a_sigmoid = gate_is_a_sigmoid(arrays)
     chosen = chosen_said(arrays)
+    if chosen is not None and any(layer.window for layer in at):  # (which positions a layer looks at is said one way or the other)
+        raise ValueError("its layers look at positions chosen for them and at their last ones only: no program computes both")
     normalised = ("x_attn", "x_mlp", "G_attn", "G_mlp") if streams == 1 else ()  # (several streams are mixed where one is normalised: ``OfMixing``)
     layers = []
     for n in range(count):

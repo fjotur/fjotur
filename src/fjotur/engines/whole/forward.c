@@ -2373,26 +2373,28 @@ static void attend(const pass_t *c, int64_t part, int64_t parts) {
             int64_t best = -((int64_t)1 << 62);
             /* the positions looked at: every one up to its own; or, in a layer that chooses, the ones chosen for it */
             const int32_t *looks = c->choosing && c->looking[j] >= 0 ? c->looks + j * (m->budget + m->group) : 0;
-            const int64_t reach = looks ? c->looking[j] : at + 1;
+            /* ... or, in a layer that looks at its last positions only, itself and the ones just before it */
+            const int64_t since = !looks && y->window && at + 1 > y->window ? at + 1 - y->window : 0;
+            const int64_t reach = looks ? c->looking[j] : at + 1 - since;
             if (looks)
                 for (int64_t i = 0; i < reach; i++) {
                     score[i] = clamp(shift(sum16(mine, theirs + looks[i] * kv_width, head), y->by_scores), STREAM);
                     if (score[i] > best) best = score[i];
                 }
             else if (head == 64)  /* the usual sizes: said outright, so that nothing is asked on the way through a head */
-                for (int64_t t = 0; t <= at; t++) {
-                    score[t] = clamp(shift(sum16(mine, theirs + t * kv_width, 64), y->by_scores), STREAM);
-                    if (score[t] > best) best = score[t];
+                for (int64_t t = since; t <= at; t++) {
+                    score[t - since] = clamp(shift(sum16(mine, theirs + t * kv_width, 64), y->by_scores), STREAM);
+                    if (score[t - since] > best) best = score[t - since];
                 }
             else if (head == 128)
-                for (int64_t t = 0; t <= at; t++) {
-                    score[t] = clamp(shift(sum16(mine, theirs + t * kv_width, 128), y->by_scores), STREAM);
-                    if (score[t] > best) best = score[t];
+                for (int64_t t = since; t <= at; t++) {
+                    score[t - since] = clamp(shift(sum16(mine, theirs + t * kv_width, 128), y->by_scores), STREAM);
+                    if (score[t - since] > best) best = score[t - since];
                 }
             else
-                for (int64_t t = 0; t <= at; t++) {
-                    score[t] = clamp(shift(sum16(mine, theirs + t * kv_width, head), y->by_scores), STREAM);
-                    if (score[t] > best) best = score[t];
+                for (int64_t t = since; t <= at; t++) {
+                    score[t - since] = clamp(shift(sum16(mine, theirs + t * kv_width, head), y->by_scores), STREAM);
+                    if (score[t - since] > best) best = score[t - since];
                 }
             /* what each key counts for, before they are made to add up to one; a key that counts for nothing is
                written over by the next */
@@ -2402,7 +2404,7 @@ static void attend(const pass_t *c, int64_t part, int64_t parts) {
                 int64_t index = shift(best - score[t], y->fine - 7);  /* how far under the best, in 128ths */
                 const int32_t e = m->exp[index > 2560 ? 2560 : index];
                 all += e;
-                kept[some] = looks ? looks[t] : t; weight[some] = e;
+                kept[some] = looks ? looks[t] : since + t; weight[some] = e;
                 some += e != 0;
             }
             const int k_ = (int)bits_past_12(all);

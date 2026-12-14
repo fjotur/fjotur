@@ -3,6 +3,7 @@ head is turned by (a file's "layout"), on a processor's core: every step is the 
 over layer by layer in each layer's own size, the model laid out in a file is mapped, and a core that does not
 compute such layers refuses the file in words."""
 
+import dataclasses
 import sys
 
 import numpy as np
@@ -28,6 +29,7 @@ from fjotur.engines.whole.forward import Processor  # noqa: E402
 # is narrower across its heads (96 numbers, where the others have 128) and keeps half as much of a position.
 LAYOUT = [[8, 16, 4, 16, 0, 0, 0], [3, 32, 1, 8, 1, 0, 0], [8, 16, 4, 16, 0, 0, 0]]
 KEPT = [kv_heads * head for _, head, kv_heads, *_ in LAYOUT]
+WINDOWS = {"every position before": (0, 0, 0), "the last positions only": (0, 5, 40)}  # how many positions each layer looks at, itself among them (0: all)
 NAME = "layers of their own sizes"
 
 
@@ -54,12 +56,14 @@ def of_their_own_sizes(arrays) -> dict:
     return made
 
 
-@pytest.fixture(scope="module")
-def own(tmp_path_factory):
+@pytest.fixture(scope="module", params=list(WINDOWS))
+def own(request, tmp_path_factory):
     directory = tmp_path_factory.mktemp("own_sizes")
     random_weights(directory, heads=LAYOUT[0][0], kv_heads=LAYOUT[0][2])
     torch.manual_seed(0)
-    return of_their_own_sizes(integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16)[0])
+    made = of_their_own_sizes(integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 16)], run=16)[0])
+    made["layout"][:, 5] = WINDOWS[request.param]
+    return made
 
 
 @pytest.fixture(scope="module")
@@ -87,6 +91,7 @@ def test_every_step_of_layers_of_their_own_sizes(own, lib, pool):  # noqa: F811
     model = loaded(own, lib, pool)
     assert [(at.across, at.kept, at.turned, at.table) for at in model.at] == [(128, 64, 16, ""), (96, 32, 8, ".1"), (128, 64, 16, "")]
     assert model.noted[1] == model.noted[0] - 3 * 32  # (a layer notes its queries twice and what its heads gave: each as wide as its own heads together)
+    assert [at.window for at in model.at] == [at.window for at in reference.at] == [int(n) for n in own["layout"][:, 5]]
     results = engine.checked(model, own, reference, SHORT, LONG, threads=THREADS)
     assert not [what for what, same in results if not same]
 
@@ -153,10 +158,14 @@ def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
         shifts.of(own, card.COMPUTES)
     with pytest.raises(ValueError, match="its layers have sizes of their own"):
         card.Card("cpu", kept=None).open(own)
-    for column, said in ((5, "look at their last positions only"), (6, "take their values from the key's sum")):  # what no core computes yet
-        layout = np.array(LAYOUT)
-        layout[1, column] = 1
-        with pytest.raises(ValueError, match=said):
-            shifts.of({**own, "layout": layout}, forward.COMPUTES)
+    layout = np.array(own["layout"])
+    layout[1, 6] = 1  # (what no core computes yet)
+    with pytest.raises(ValueError, match="take their values from the key's sum"):
+        shifts.of({**own, "layout": layout}, forward.COMPUTES)
+    layout = np.array(own["layout"])
+    layout[0, 5] = 7  # a window where this core looks at every position: said, not passed over
+    with pytest.raises(ValueError, match="look at their last positions only"):
+        shifts.of({**own, "layout": layout}, dataclasses.replace(forward.COMPUTES, windows=()))
+    assert shifts.of({**own, "layout": layout}, forward.COMPUTES).layers
     with pytest.raises(ValueError, match="written by a later one"):
         shifts.layouts({**own, "layout": np.array(LAYOUT)[:, :6]})
