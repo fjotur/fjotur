@@ -1,6 +1,7 @@
 """The forms a file can say its stream is kept and read in, each on its own on a processor's core: a stream of 32
 bits; the original's small number under the root; gains with a scale to each column; and a row multiplied by its
-gains as the division leaves it, rounded once. A small model of a family that is written in none of them is
+gains as the division leaves it, rounded once. With them, the form in which what goes into a feed-forward step's
+last product is on a grid of each position's own. A small model of a family that is written in none of them is
 written in one at a time (and in all together), and the core is set against the spec on that file: every step,
 and each reading of the stream on rows no text brings. A core that computes none of them refuses each in words."""
 
@@ -18,7 +19,7 @@ import integer_forward as engine  # noqa: E402, I001
 import integer_model  # noqa: E402
 import integer_spec  # noqa: E402
 from integer_spec import Forms  # noqa: E402
-from test_integer_forward import LONG, SHORT, THREADS, WIDTH, lib, loaded, pool, random_mixture, random_weights, tokens  # noqa: E402, F401
+from test_integer_forward import LONG, SHORT, THREADS, WIDTH, lib, loaded, pool, random_mixture, random_weights, tokens, ways_for  # noqa: E402, F401
 
 from fjotur.engines.whole import card, forward, shifts  # noqa: E402
 
@@ -27,7 +28,8 @@ WRITTEN = {"a stream of 32 bits": (Forms(bits=32, past=4), "the file's 'resid.bi
            "a small number under the root": (Forms(small=True), "a small number under the root"),
            "a scale to each column": (Forms(a_scale_to_a_column=True), "a scale to each column"),
            "rounded once after the gains": (Forms(rows=1), "the file's 'rows'"),
-           "all of them": (Forms(rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True), "the file's")}
+           "an inner grid to each position": (Forms(inner=1), "the file's 'inner'"),
+           "all of them": (Forms(inner=1, rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True), "the file's")}
 
 
 def written(source, forms, run=16):
@@ -69,9 +71,10 @@ def test_every_step_of_a_model_written_in_one_form(one, lib, pool):  # noqa: F81
     said = shifts.of(arrays, forward.COMPUTES)
     assert (said.bits, said.rows) == ((32 if name in ("a stream of 32 bits", "all of them") else 24), int(name in ("rounded once after the gains", "all of them")))
     assert (said.each_last is not None) == (said.layers[0].each_attn is not None) == (name in ("a scale to each column", "all of them"))
-    model = loaded(arrays, lib, pool)
-    results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
-    assert not [what for what, same in results if not same]
+    assert said.inner == int(name in ("an inner grid to each position", "all of them")) == int("down_in.f" not in arrays)
+    for way, handle in ways_for(lib, arrays):  # (however the products' sums are done: a last product's come as they are where a position has its own grid)
+        results = engine.checked(loaded(arrays, lib, pool, way, handle, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
 
 
 def test_each_reading_of_the_stream_on_rows_of_every_size(one, lib, pool):  # noqa: F811
@@ -182,3 +185,65 @@ def test_a_model_kept_in_runs_written_in_every_one_of_these_forms(tmp_path, lib,
     assert "embed.runs" in arrays and reference.most == 2**31 - 1
     results = engine.checked(loaded(arrays, lib, pool, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)
     assert not [what for what, same in results if not same]
+
+
+def test_a_positions_inner_values_are_on_the_finest_grid_its_largest_fits(one, lib, pool):  # noqa: F811
+    """Where a file says so, what goes into a feed-forward step's last product is halved, a position at a time, as
+    many times as brings the position's largest product within 15 bits (15 times at most: a curve's value times an
+    up is under 2^30), and rounded once. Gates and ups no text brings: a largest product on either side of each
+    such power of two, on it where the curve has a value that gives it, and past every limit."""
+    name, arrays = one
+    if "inner" not in arrays:
+        pytest.skip("the layer has one grid for these values")
+    model, curve = loaded(arrays, lib, pool), torch.from_numpy(arrays["0.curve"]).to(torch.int64)
+    top, seen, drawn = integer_spec.TOP, set(), np.random.default_rng(23)
+    best = int(curve.abs().argmax()) - top  # the gate whose curve is largest
+    high = int(curve.abs().max())
+    rows = [(np.zeros(64, dtype=np.int64), np.zeros(64, dtype=np.int64)), (np.full(64, 2**40), np.full(64, -(2**40))), (np.full(64, -(2**40)), np.full(64, 2**40))]
+    for times in range(18):
+        for edge in (-1, 0, 1):  # an up that brings the largest product just under, onto and just over 2^(15 + times) (as near as the curve's value lets it)
+            up = max(1, min(top, (2 ** (15 + times) + edge * high) // high))
+            gate, ups = drawn.integers(-200, 200, size=64), drawn.integers(-3, 4, size=64)
+            gate[11], ups[11] = best, up
+            rows.append((gate, ups))
+    exact = set()
+    for power in range(15):  # a curve's value that is a power of two, times an up that is one: the largest product is the power of two itself
+        at = (curve.abs() == 2**power).nonzero()
+        for other in range(15) if len(at) else ():
+            gate, ups = np.zeros(64, dtype=np.int64), np.zeros(64, dtype=np.int64)
+            gate[5], ups[5] = int(at[0]) - top, -(2**other)
+            rows.append((gate, ups))
+            exact.add(power + other)
+    assert exact >= set(range(15, 24)), exact
+    for gate, up in rows:
+        product = curve[torch.from_numpy(gate).clamp(-top, top) + top] * torch.from_numpy(up).clamp(-top, top)
+        halved = sum(int(product.abs().max()) >= 2 ** (15 + bit) for bit in range(17))
+        want = integer_spec.shift(product, halved).clamp(-top, top).numpy()
+        inner, times = model.curve_alone(0, gate, up, halved=True)
+        assert times == halved and np.array_equal(inner, want), (halved, int(product.abs().max()))
+        seen.add(times)
+    assert seen >= set(range(0, 16)), seen
+
+
+def test_positions_of_one_call_are_halved_each_as_often_as_it_needs(one, lib, pool):  # noqa: F811
+    """The texts the model is set against the spec on have positions on grids of their own that differ (else one
+    grid for a call would pass for a grid to a position)."""
+    name, arrays = one
+    if "inner" not in arrays:
+        pytest.skip("the layer has one grid for these values")
+    reference, products = integer_spec.Reference(arrays), []
+    kept = reference.inner
+
+    class Watched:
+        @staticmethod
+        def of(ref, product, f):
+            products.append(product)
+            return kept.of(ref, product, f)
+
+    reference.inner = Watched
+    with torch.no_grad():
+        reference.forward(LONG, at=[len(LONG) - 1])
+    assert len(products) == 2
+    for product in products:
+        halvings = {sum(int(row.abs().max()) >= 2 ** (15 + bit) for bit in range(17)) for row in product}
+        assert len(halvings) > 1, halvings

@@ -158,6 +158,11 @@ typedef struct {
        stands under the root beside the row's squares, with its root rounded up (0, 0: nothing). */
     const int32_t *each_attn, *each_mlp;
     int64_t floor_attn[2], floor_mlp[2];
+    /* Where what goes into the feed-forward step's last product is on a grid of each position's own (0 where the
+       layer has one grid for it, ``by_inner``): the shift after each row's sum of that product, before the
+       position's own halvings are taken off it. The product's own shifts are then nothing: its sums come as they
+       are, and are rounded once, here. */
+    const int32_t *down_by;
 } layer_t;
 #define ATTENTION 0
 #define GATED 1
@@ -2004,6 +2009,7 @@ typedef struct {
     int64_t slot;                           /* which of the part's layers of its sort this one is (those that look back, those that keep a matrix): where the job's memory has it */
     int32_t *h;                          /* n x the stream's width (``stream_width``): the stream */
     int16_t *x, *q, *mixed, *inner;      /* n x width, n x the heads' widths together (twice), n x the gate's outs */
+    int32_t *halved;                     /* n: how many times a position's inner values were halved onto its own grid (``curve_of``) */
     int16_t *let;                        /* n x the heads' widths together: a layer with a gate, what each number of what attention gives is let through by
                                             (a layer that keeps a matrix: n x its values, the gate's sums) */
     /* a layer that keeps a matrix: */
@@ -2538,8 +2544,19 @@ static inline int32x4_t within(int64x2_t a, int64x2_t b) {  /* four 64-bit numbe
 #endif
 /* One position's feed-forward step between its products: the curve of the gate (looked up), times up, on the
    grid of what goes into down. */
-static void curve_of(const layer_t *y, const int64_t *gate, const int64_t *up, int64_t outs, int16_t *inner) {
+static void curve_of(const layer_t *y, const int64_t *gate, const int64_t *up, int64_t outs, int16_t *inner, int32_t *halved) {
     int64_t i = 0;
+    if (y->down_by) {  /* on the finest 16-bit grid the position's largest number fits: halved so many times, rounded once from the product as it is */
+        int64_t largest = 0;
+        for (i = 0; i < outs; i++) {
+            const int64_t p = (int64_t)y->curve[clamp(gate[i], TOP) + TOP] * clamp(up[i], TOP), size = p < 0 ? -p : p;
+            if (size > largest) largest = size;
+        }
+        const int64_t times = halved_to_15_bits(largest);
+        for (i = 0; i < outs; i++) inner[i] = (int16_t)clamp(shift((int64_t)y->curve[clamp(gate[i], TOP) + TOP] * clamp(up[i], TOP), times), TOP);
+        *halved = (int32_t)times;
+        return;
+    }
 #ifdef NEON
     /* Eight at a time around the looking up. The curve's value times up (cut off at TOP) is below 2^30, so a 32-bit
        lane holds it. The shift rounds halves upward as ``shift`` does; where it is to the left and the lane would
@@ -2564,8 +2581,11 @@ static void curve_of(const layer_t *y, const int64_t *gate, const int64_t *up, i
         inner[i] = (int16_t)clamp(shift(curve * clamp(up[i], TOP), y->by_inner), TOP);
     }
 }
-void curve_alone(const model_t *m, int64_t layer, const int64_t *gate, const int64_t *up, int64_t outs, int16_t *inner) {  /* for setting it against plain arithmetic */
-    curve_of(&m->layer[layer], gate, up, outs, inner);
+/* For setting it against plain arithmetic. Gives how many times the position's values were halved (0 in a layer with one grid for them). */
+int64_t curve_alone(const model_t *m, int64_t layer, const int64_t *gate, const int64_t *up, int64_t outs, int16_t *inner) {
+    int32_t halved = 0;
+    curve_of(&m->layer[layer], gate, up, outs, inner, &halved);
+    return halved;
 }
 
 static void curve_all(const pass_t *c, int64_t part, int64_t parts) {
@@ -2575,7 +2595,7 @@ static void curve_all(const pass_t *c, int64_t part, int64_t parts) {
     POSITIONS(c, j) {
         const int64_t *gate = c->big + j * c->widest, *up = c->more + j * c->widest;
         int16_t *inner = c->inner + j * outs;
-        curve_of(y, gate, up, outs, inner);
+        curve_of(y, gate, up, outs, inner, c->halved + j);
         int64_t *note = note_of(c, j);
         if (note) for (int64_t i = 0; i < outs; i++) note[noted_inner(c->m, c->y) + i] = inner[i];
         narrowed(c, c->inner, j, outs);
@@ -2587,8 +2607,10 @@ static void after_mlp(const pass_t *c, int64_t part, int64_t parts) {
     (void)part; (void)parts;
     POSITIONS(c, j) {
         int32_t *h = c->h + j * width;
-        const int64_t *down = c->big + j * c->widest;
+        int64_t *down = c->big + j * c->widest;
         int64_t *note = note_of(c, j);
+        const int32_t *by = c->y->down_by;  /* the sums as they are, onto the stream's grid from the position's own: rounded once */
+        if (by) for (int64_t i = 0; i < width; i++) down[i] = shift(down[i], (int64_t)by[i] - c->halved[j]);
         for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], c->y->stream_mid) + down[i], c->m->most);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_inner(c->m, c->y) + c->y->gate.outs + i] = h[i];
     }
@@ -2699,7 +2721,7 @@ static void expert_over(const chosen_t *g, const model_t *m, expert_room_t *r, i
     TIMED(2, product2(m, gate, up, &given1));
     e.needs = needs_of(m, down, 0, n);
     for (int64_t j = 0; j < n; j++) {
-        curve_of(y, r->gate + j * inner, r->up + j * inner, inner, r->inner + j * inner);
+        curve_of(y, r->gate + j * inner, r->up + j * inner, inner, r->inner + j * inner, 0);  /* (an expert's values are on the layer's grid: whoever loads a model sees to it) */
         narrowed(&e, r->inner, j, inner);
     }
     given1 = given(&e, r->down, width, 0, 0);
@@ -2740,7 +2762,7 @@ static void shared_inner(const pass_t *c, int64_t part, int64_t parts) {
     as.curve = x->shared_curve; as.by_inner = x->by_shared_inner;
     (void)part; (void)parts;
     POSITIONS(c, j) {
-        curve_of(&as, c->big + j * c->widest, c->more + j * c->widest, outs, c->inner + j * outs);
+        curve_of(&as, c->big + j * c->widest, c->more + j * c->widest, outs, c->inner + j * outs, 0);
         narrowed(c, c->inner, j, outs);
     }
 }
@@ -3590,7 +3612,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
         c.looks = grab(sizeof(int32_t) * count * (m->budget + m->group)); c.looking = grab(sizeof(int64_t) * count);
     }
     c.x = grab(sizeof(int16_t) * count * width); c.q = grab(sizeof(int16_t) * count * across);
-    c.mixed = grab(sizeof(int16_t) * count * across); c.inner = grab(sizeof(int16_t) * count * widest);
+    c.mixed = grab(sizeof(int16_t) * count * across); c.inner = grab(sizeof(int16_t) * count * widest); c.halved = grab(sizeof(int32_t) * count);
     c.let = grab(sizeof(int16_t) * count * across);
     if (keeping) {
         c.entering = grab(sizeof(int16_t) * count * entering_width(m));
@@ -3700,7 +3722,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
         drop(all);
     }
     if (m->spent) m->spent[6] += now() - began;  /* the whole call: what the others leave is norms, turning, the curve, and the rest */
-    drop(c.steps); drop(c.h); drop(c.x); drop(c.q); drop(c.mixed); drop(c.let); drop(c.inner); drop(c.high); drop(c.big); drop(c.more); drop(c.third); room_free(&room);
+    drop(c.steps); drop(c.h); drop(c.x); drop(c.q); drop(c.mixed); drop(c.let); drop(c.inner); drop(c.halved); drop(c.high); drop(c.big); drop(c.more); drop(c.third); room_free(&room);
     drop(c.made); drop(c.normed); drop(c.back); drop(c.added); drop(c.again); drop(c.small_q); drop(c.looks); drop(c.looking);
     drop(c.entering); drop(c.unit_q); drop(c.unit_k); drop(c.value); drop(c.written); drop(c.keeps);
     for (int64_t i = 0; i < expert_rooms; i++) expert_room_free(&c.expert_room[i]);
@@ -4106,7 +4128,7 @@ void *image_open(const char *path, int threads_one, int threads, char *why, size
             for (int i = 0; whole && i < 7; i++) whole = image_product(g, each[i], way);
             whole = whole && image_put_back(g, (const void **)&y->gain_attn) && image_put_back(g, (const void **)&y->gain_mlp) && image_put_back(g, (const void **)&y->curve) &&
                     image_put_back(g, (const void **)&y->cos) && image_put_back(g, (const void **)&y->sin) &&
-                    image_put_back(g, (const void **)&y->each_attn) && image_put_back(g, (const void **)&y->each_mlp);
+                    image_put_back(g, (const void **)&y->each_attn) && image_put_back(g, (const void **)&y->each_mlp) && image_put_back(g, (const void **)&y->down_by);
             if (y->mixture) wrong = "a model whose feed-forward step is a mixture of experts is not read from a file laid out yet";
             if (y->kind != ATTENTION) wrong = "a model whose layers mix their positions another way than the first models is not read from a file laid out yet";
         }

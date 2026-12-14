@@ -56,6 +56,13 @@ ROUNDS whole doubled_to_14_bits(whole largest) {
 
 /* A row of numbers of up to 32 bits (what a layer that keeps a matrix reads) is shifted down by up to 18 bits:
    0, 2, ... 18. For a row within 24 bits this is ``down_to_14_bits``. */
+/* How many times a position's products (a curve's value times an up's) are halved so that the largest of them,
+   either way, is within 15 bits: 17 at most, for a largest of 2^31 or more (which no such product is: 15, then). */
+ROUNDS whole halved_to_15_bits(whole largest) {
+    whole times = 0;
+    for (whole fits = 32768; times < 17 && largest >= fits; fits *= 2) times += 1;
+    return times;
+}
 ROUNDS whole down_to_14_bits_of_32(whole largest) {
     whole down = 0;
     for (whole fits = 16384; down < 18 && largest >= fits; fits *= 4) down += 2;

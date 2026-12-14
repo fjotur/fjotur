@@ -48,7 +48,8 @@ class Layer(ctypes.Structure):
         # the layer's own sizes where it looks back, and the table its heads' first columns are turned by (``shifts.At``)
         ("heads", c_int64), ("kv_heads", c_int64), ("head", c_int64), ("turned", c_int64), ("cos", ptr), ("sin", ptr), ("window", c_int64), ("v_from_k", c_int64),
         # what the stream's two readings have besides: a shift after the gain for each column, and what stands under the root with its root
-        ("each_attn", ptr), ("each_mlp", ptr), ("floor_attn", c_int64 * 2), ("floor_mlp", c_int64 * 2)]
+        ("each_attn", ptr), ("each_mlp", ptr), ("floor_attn", c_int64 * 2), ("floor_mlp", c_int64 * 2),
+        ("down_by", ptr)]  # where a position's inner values are on a grid of its own: the shift after each row's sum of the last product
 
 
 class Matrix(ctypes.Structure):
@@ -233,7 +234,7 @@ def build(plain=False, less=()) -> ctypes.CDLL:
     lib.turn_alone.argtypes, lib.turn_alone.restype = [ptr, c_int64, ptr, c_int64, c_int64, ptr], None
     lib.length_one_alone.argtypes, lib.length_one_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ptr], None
     lib.attend_alone.argtypes, lib.attend_alone.restype = [ptr, c_int64, ptr, ptr, ptr, c_int64, ptr], None
-    lib.curve_alone.argtypes, lib.curve_alone.restype = [ptr, c_int64, ptr, ptr, c_int64, ptr], None
+    lib.curve_alone.argtypes, lib.curve_alone.restype = [ptr, c_int64, ptr, ptr, c_int64, ptr], c_int64
     lib.mixings_known.argtypes, lib.mixings_known.restype = [], c_int64
     lib.image_open.argtypes, lib.image_open.restype = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t], ptr
     lib.image_model.argtypes, lib.image_model.restype = [ptr], ptr
@@ -921,12 +922,14 @@ class Passes:
         self.lib.attend_alone(ctypes.byref(self.model), layer, q.ctypes.data, keys.ctypes.data, values.ctypes.data, len(q), mixed.ctypes.data)
         return mixed
 
-    def curve_alone(self, layer, gate, up):
-        """A layer's step between its products on its own: the gate's and up's sums in (64-bit), what goes into down out."""
+    def curve_alone(self, layer, gate, up, halved=False):
+        """A layer's step between its products on its own: the gate's and up's sums in (64-bit), what goes into down
+        out. ``halved``: with how many times the values were halved onto the position's own grid (0 in a layer that
+        has one grid for them)."""
         gate, up = np.ascontiguousarray(gate, dtype=np.int64), np.ascontiguousarray(up, dtype=np.int64)
         inner = np.zeros(len(gate), dtype=np.int16)
-        self.lib.curve_alone(ctypes.byref(self.model), layer, gate.ctypes.data, up.ctypes.data, len(gate), inner.ctypes.data)
-        return inner
+        times = self.lib.curve_alone(ctypes.byref(self.model), layer, gate.ctypes.data, up.ctypes.data, len(gate), inner.ctypes.data)
+        return (inner, int(times)) if halved else inner
 
     entering = None  # of a layer a model carries for guessing at tokens to come, while that piece is held: the C side's record of what enters it
 
@@ -1117,9 +1120,10 @@ class Passes:
 
 # What this core computes of a file's forms (``shifts.Computed``): layers of sizes of their own, where one of plain
 # attention may look at its last positions only; a stream of 24 bits or of 32, read with or without a small number
-# under the root, through gains with one scale or a scale to each column, on a grid of its own before the gains or not.
+# under the root, through gains with one scale or a scale to each column, on a grid of its own before the gains or not;
+# what goes into a feed-forward step's last product on a grid of the layer's, or of each position's own.
 COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, windows=(by_grids.ATTENTION,), floors=True, scales=True,
-                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32)})
+                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1)})
 PIECES = {"table": -1, "scores": -2}  # as the C side numbers the pieces of a model's file that are not layers
 SAME_PRODUCTS = ("from_", "from_below", "below", "block", "run", "mix", "dot8")  # what two models' records agree on where a product goes the same way in both
 ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "most", "wide_rows", "as_left", "least", "from_", "block", "run", "mix",
@@ -1480,7 +1484,9 @@ class Whole(Passes):
             made = []
             for (short, more), w, mine in zip(each, weights, laid):
                 name = f"{of}.{short}"
-                by, bias = np.asarray(a[name + ".f"]).astype(np.int64) + more, a[name + ".b"] if short in BIASED and name + ".b" in self.shapes else None
+                # (``more`` None: the sums as they are, for whoever puts them on their grid itself)
+                by = np.asarray(a[name + ".f"]).astype(np.int64) + more if more is not None else np.zeros(len(a[name + ".f"]), dtype=np.int64)
+                bias = a[name + ".b"] if short in BIASED and name + ".b" in self.shapes else None
                 made.append(self._product_in_runs(piece, name, name, by, bias, by_the_way=bool(mine)) if w is None else self._product(keep, name, w, by, bias, mine))
             return made
 
@@ -1563,7 +1569,7 @@ class Whole(Passes):
                     self.kept[piece].append(shared)
                 feed = [Product()] * 3
             else:
-                feed = [*products(("gate", more["gate"]), ("up", more["up"])), *products(("down", more["down"]))]
+                feed = [*products(("gate", more["gate"]), ("up", more["up"])), *products(("down", None if self.shifts.inner else more["down"]))]
             if of.kind == by_grids.GATED:  # the query and its gate take the same values in one hand-out
                 asked, let = products(("q", more["q"]), ("let", more["let"]))
                 rest = products(("k", more["k"]), ("v", more["v"]))
@@ -1596,6 +1602,8 @@ class Whole(Passes):
             at, made = self.at[n], self.made[n]
             made.heads, made.kv_heads, made.head, made.turned, made.window, made.v_from_k = at.heads, at.kv_heads, at.head, at.turned, at.window, int(at.v_from_k)
             made.cos, made.sin = self.turnings[at.table]
+            if self.shifts.inner:  # the last product's sums come as they are; each row's shift is kept beside, for a position's own halvings to be taken off
+                made.down_by = keep(np.asarray(a[f"{n}.down.f"]).astype(np.int64) + more["down"], np.int32)
             for which in ("attn", "mlp"):  # what the stream's readings have besides, in a file that says so
                 if getattr(of, "each_" + which) is not None:
                     setattr(made, "each_" + which, keep(np.array(getattr(of, "each_" + which)), np.int32))

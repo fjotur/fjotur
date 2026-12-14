@@ -272,6 +272,7 @@ class Shifts:
     each_last: tuple | None = None  # (as a layer's ``each_attn``)
     rows: int = 0  # how the stream over its root goes to its gains: on a grid of its own (0), or as the division leaves it, rounded once (1)
     bits: int = 24  # how many bits a position's stream is kept to
+    inner: int = 0  # what goes into a feed-forward step's last product: on a grid of the layer's (0), or of each position's own (1; ``by_inner`` is then nothing)
 
 
 def streams_said(arrays) -> int:
@@ -410,7 +411,9 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     chosen = chosen_said(arrays)
     if chosen is not None and any(layer.window for layer in at):  # (which positions a layer looks at is said one way or the other)
         raise ValueError("its layers look at positions chosen for them and at their last ones only: no program computes both")
-    rows, bits = (int(arrays[key][0]) if key in arrays else first for key, first in (("rows", 0), ("resid.bits", 24)))
+    rows, bits, inner = (int(arrays[key][0]) if key in arrays else first for key, first in (("rows", 0), ("resid.bits", 24), ("inner", 0)))
+    if inner and (mixed is not None or streams > 1):  # (an expert's values, and what goes back to several streams, are on a layer's grid)
+        raise ValueError("its feed-forward steps are mixtures of experts, or go back to several streams, with values on a grid of each position's own: no program computes both")
     floors = any(f"floor_{which}" in arrays for which in ("attn", "mlp", "last"))
 
     def scale(kind, n):
@@ -430,7 +433,10 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     layers = []
     for n in range(count):
         before, middle, after = (grid("resid", 2 * n + i) for i in range(3))
-        g = {kind: grid(kind, n) for kind in ("g_attn", "g_mlp", "q", "k", "v", "o_in", "gate", "up", "curve", "down_in")}
+        g = {kind: grid(kind, n) for kind in ("g_attn", "g_mlp", "q", "k", "v", "o_in", "gate", "up", "curve")}
+        # what goes into the feed-forward step's last product: on a grid the layer has for it, or on the product's own
+        # (the curve's and the up's together), from which each position's halvings are still to be taken
+        g["down_in"] = g["curve"] + g["up"] if inner else grid("down_in", n)
         each = {}
         if streams == 1:  # the row on its own grid (in a file that has one: else nothing stands between the root and the gains), and the gains' scale
             g.update({kind: grid(kind, n) if kind + ".f" in arrays else 0 for kind in ("x_attn", "x_mlp")})
@@ -480,7 +486,7 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     if streams == 1:
         x_last, (one, columns) = grid("x_last") if "x_last.f" in arrays else 0, scale("G_last", 0)
         return Shifts(tuple(layers), grid("resid"), x_last, x_last + one - grid("g_last"), grid("g_last") - LOGIT,
-                      each_last=None if columns is None else tuple(x_last + column - grid("g_last") for column in columns), rows=rows, bits=bits)
+                      each_last=None if columns is None else tuple(x_last + column - grid("g_last") for column in columns), rows=rows, bits=bits, inner=inner)
     halvings = streams.bit_length() - 1
     mixings = []
     for place in range(2 * count + 1):

@@ -148,7 +148,12 @@ def checked(model, arrays, reference, short, long, threads=(1, 6), written=8):
                 for count in threads:
                     model.use(count)
                     with torch.no_grad():
-                        theirs = reference.product(torch.from_numpy(x), of, short_name, int(arrays[f_in + ".f"][0]), f_out, None).numpy()
+                        if short_name == "down" and model.shifts.inner:
+                            # its input is on a grid of each position's own: the sums come as they are, and are rounded
+                            # once where they join the stream (every step of a text is set against that)
+                            theirs = reference.sum_of(torch.from_numpy(x), f"{of}.down.w").numpy()
+                        else:
+                            theirs = reference.product(torch.from_numpy(x), of, short_name, int(arrays[f_in + ".f"][0]), f_out, None).numpy()
                     if not np.array_equal(model.sums_alone(0, short_name, x, expert), theirs):
                         wrong.append((of, short_name, kind, positions, count))
     found.append(("against the reference, products on their own of the largest values there can be" + (f": the first DIFFERENT at {wrong[0]}" if wrong else ""), not wrong))
