@@ -246,11 +246,20 @@ class Runner:
                 last.update(end="runner stopped", ended=self.clock().isoformat(),
                             why=self._stopping_said() or "the runner ended without stopping it (killed, or the machine went down)")
             self._write(caller, key, attempts=attempts)
-            self._again_or_fail(caller, key, attempts)
+            handed = read_json(self.folder.job(caller, key) / "job.json") or {}
+            external = (handed.get("handed") or {}).get("effects") == "external"
+            self._again_or_fail(caller, key, attempts, external)
 
-    def _again_or_fail(self, caller: str, key: str, attempts: list) -> None:
+    def _again_or_fail(self, caller: str, key: str, attempts: list, external: bool = False) -> None:
         interrupted = sum(1 for a in attempts if a.get("end") in ("runner stopped", "device lost"))
-        if interrupted >= MOST_INTERRUPTED:
+        if external and attempts and attempts[-1].get("pgid"):
+            # Its command had begun: what it changed outside before it stopped is not known here, and running it again
+            # could do it twice. Someone looks first.
+            why = STOPPED_PART_WAY.get(attempts[-1].get("end"), "it was stopped with the runner")
+            self._end(caller, key, "failed", "unknown",
+                      f"{why} after its command had begun; it says it may change things outside its outputs (effects: "
+                      "external), so it is not run again unasked: look at what it did, then hand it in again if it should run")
+        elif interrupted >= MOST_INTERRUPTED:
             self._end(caller, key, "failed", "device_lost", f"stopped or lost {interrupted} times before it could finish")
         else:
             why = STOPPED_PART_WAY.get(attempts[-1].get("end") if attempts else None, "the last attempt was stopped with the runner")
@@ -737,7 +746,7 @@ class Runner:
         elif outcome.reason == "cancelled":
             self._end(caller, key, "cancelled")
         else:  # runner stopped, device lost, yielded: back in the line
-            self._again_or_fail(caller, key, attempts)
+            self._again_or_fail(caller, key, attempts, attempt.job.effects == "external")
 
     def _attempt(self, attempt: _Attempt) -> None:
         """One attempt on this machine."""

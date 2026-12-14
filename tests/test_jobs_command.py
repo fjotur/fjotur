@@ -1052,3 +1052,18 @@ def test_what_the_cache_keeps_goes_once_unused_for_a_week_unless_an_attempt_uses
     assert recent.exists() and in_use.exists()
     assert execution.prune() == []  # at most once an hour
     execution._let_go(held)
+
+
+def test_a_job_that_may_change_things_outside_is_not_run_again_once_its_command_had_begun(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("outside", ["/bin/sleep", "30"], effects="external"))
+    drive(runner, folder, "owner", "outside", until=("running",))
+    end = time.monotonic() + 10
+    while not (folder.state("owner", "outside")["attempts"][-1].get("pgid")) and time.monotonic() < end:
+        time.sleep(0.02)
+    runner.stop()
+    state = folder.state("owner", "outside")
+    assert (state["state"], state["reason"]) == ("failed", "unknown"), state
+    assert "effects: external" in state["detail"]
+    with pytest.raises(Refused, match="effects"):
+        read(job("x", ["/bin/true"], effects="sometimes"), NOW)

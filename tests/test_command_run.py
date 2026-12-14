@@ -205,3 +205,81 @@ def test_python_with_no_project_is_said_to_be_the_machines_own(project):
     assert "macOS has no `python`" in said, said
     said = fjotur(root, jobs, "run", "--memory", "1", "--dry-run", "--exclude-untracked", "--", "/bin/sh", "count.sh")[1]
     assert "macOS has no" not in said and "machine's own programs only" in said, said
+
+
+def run_stepping(root, jobs, runner, *words):
+    """``fjotur run`` that waits for its jobs, the runner taking a step each time it waits."""
+    out = io.StringIO()
+
+    def step(_):
+        runner.step()
+        time.sleep(0.05)
+
+    code = main(["run", "--folder", str(jobs), *words], cwd=root, out=out, ask=lambda q: "", interactive=False,
+                here_platform="macos-arm64", sleep=step)
+    for a in list(runner.here.values()):
+        a.thread and a.thread.join(5)
+    return code, out.getvalue()
+
+
+def test_a_canary_runs_first_alone_and_the_rest_reserve_what_it_needed_or_are_not_handed_in(project):
+    root, jobs, runner = project
+    (root / "fails_on_a.sh").write_text('#!/bin/sh\ncase "$1" in *a.txt) exit 3;; esac\nwc -c < "$1" > "$2"\n')
+    (root / "fails_on_a.sh").chmod(0o755)
+    git(root, "add", "fails_on_a.sh")
+    git(root, "commit", "-qm", "two")
+    code, said = run_stepping(root, jobs, runner, "--each", "data/*.txt", "--memory", "4", "--canary", "--yes",
+                              "--exclude-untracked", "--", "./fails_on_a.sh", "{each}", "{out:n}")
+    assert code == 1 and "the other 2 are not handed in" in said, said
+    batch = said.split("first item alone first: ")[1].split("-0001")[0]
+    assert len(Desk(Folder(jobs)).status("owner", batch)) == 1
+    code, said = run_stepping(root, jobs, runner, "--each", "data/*.txt", "--memory", "4", "--canary", "--yes",
+                              "--exclude-untracked", "--", "./count.sh", "{each}", "{out:n}")
+    assert code == 0 and "it worked: the other 2 reserve" in said, said
+    states = Desk(Folder(jobs)).status("owner", said.split("handed in: ")[1].split(" ")[0])
+    handed = [json.loads((jobs / "jobs" / "owner" / s["key"] / "job.json").read_text())["handed"] for s in states]
+    # (it ends before its memory is first measured, so the others keep --memory: no smaller figure is guessed)
+    assert all(h["resources"]["memory_gib"] <= 4 for h in handed)
+    assert all(h["resources"]["max_minutes"] < 60 for h in handed[1:])
+
+
+def test_follow_shows_what_the_jobs_write_and_external_effects_go_in_each_job(project):
+    root, jobs, runner = project
+    (root / "say.sh").write_text('#!/bin/sh\necho "reading $1"\nwc -c < "$1" > "$2"\n')
+    (root / "say.sh").chmod(0o755)
+    git(root, "add", "say.sh")
+    git(root, "commit", "-qm", "say")
+    code, said = run_stepping(root, jobs, runner, "--each", "data/b.txt", "--memory", "1", "--yes", "--follow",
+                              "--effects", "external", "--exclude-untracked", "--", "./say.sh", "{each}", "{out:n}")
+    assert code == 0 and "-0001  reading ../../each/b.txt" in said or "reading" in said, said
+    batch = said.split("handed in: ")[1].split(" ")[0]
+    key = Desk(Folder(jobs)).status("owner", batch)[0]["key"]
+    assert json.loads((jobs / "jobs" / "owner" / key / "job.json").read_text())["handed"]["effects"] == "external"
+
+
+def test_a_file_hashed_before_is_not_read_again_until_it_changes(tmp_path):
+    from fjotur.job.command_run import Hashes, _sha_file
+
+    data = tmp_path / "big.bin"
+    data.write_bytes(b"x" * 1000)
+    hashes = Hashes(tmp_path / "hashes.json")
+    first = _sha_file(data, hashes)
+    hashes.save()
+    again = Hashes(tmp_path / "hashes.json")
+    assert again.get(data) == first
+    data.write_bytes(b"y" * 1001)
+    assert again.get(data) is None and _sha_file(data, again) != first
+
+
+def test_what_a_canary_was_seen_to_need_is_what_the_rest_reserve():
+    import argparse
+
+    from fjotur.job.command_run import canary_sized
+
+    job = {"key": "k", "resources": {"threads": 1, "memory_gib": 8.0, "max_minutes": 60.0}}
+    seen = {"peak_memory_gib": 2.0, "attempts": [{"started": "2026-12-14T10:00:00+00:00", "ended": "2026-12-14T10:05:00+00:00"}]}
+    sized = canary_sized(seen, argparse.Namespace(memory=8.0, max_minutes_given=None), job)["resources"]
+    assert (sized["memory_gib"], sized["max_minutes"]) == (2.5, 10)
+    given = canary_sized(seen, argparse.Namespace(memory=8.0, max_minutes_given=30.0), job)["resources"]
+    assert given["max_minutes"] == 60.0  # --max-minutes given: kept as given
+    assert canary_sized({**seen, "peak_memory_gib": 20.0}, argparse.Namespace(memory=8.0, max_minutes_given=None), job)["resources"]["memory_gib"] == 8.0

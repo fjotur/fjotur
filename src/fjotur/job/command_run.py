@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Sequence
 from typing import Callable
 
 from .execute import sha256_of
@@ -63,13 +64,63 @@ class Plan:
     warnings: list[str]
 
 
-def _sha_file(path: pathlib.Path) -> tuple[str, int]:
+def _sha_file(path: pathlib.Path, hashes: Hashes | None = None) -> tuple[str, int]:
+    if hashes is not None:
+        known = hashes.get(path)
+        if known:
+            return known
     hashed, size = hashlib.sha256(), 0
     with open(path, "rb") as f:
         while chunk := f.read(1 << 20):
             hashed.update(chunk)
             size += len(chunk)
+    if hashes is not None:
+        hashes.put(path, hashed.hexdigest(), size)
     return hashed.hexdigest(), size
+
+
+class Hashes:
+    """Files hashed before, by where they are, their size, when they last changed and their inode: a large input is not
+    read again at each hand-in. A file changed in a way none of these shows (rare) would be handed in with its old
+    hash; the job service reads the file against that hash before running, so the job then fails (input_mismatch)
+    rather than running on what was not handed in."""
+
+    MOST = 20_000
+
+    def __init__(self, path: pathlib.Path) -> None:
+        self.path = path
+        try:
+            self._known = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._known = {}
+
+    @staticmethod
+    def _mark(stat: os.stat_result) -> list:
+        return [stat.st_size, stat.st_mtime_ns, stat.st_ino]
+
+    def get(self, path: pathlib.Path) -> tuple[str, int] | None:
+        found = self._known.get(str(path.resolve()))
+        if not found:
+            return None
+        try:
+            mark = self._mark(path.stat())
+        except OSError:
+            return None
+        return (found["sha256"], mark[0]) if found["mark"] == mark else None
+
+    def put(self, path: pathlib.Path, sha: str, size: int) -> None:
+        try:
+            self._known[str(path.resolve())] = {"sha256": sha, "mark": self._mark(path.stat())}
+        except OSError:
+            return
+        if len(self._known) > self.MOST:  # the oldest first: dicts keep the order things were put in
+            self._known = dict(list(self._known.items())[-self.MOST:])
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        part = self.path.with_name(self.path.name + f".{secrets.token_hex(4)}")
+        part.write_text(json.dumps(self._known), encoding="utf-8")
+        os.replace(part, self.path)
 
 
 def _git_root(cwd: pathlib.Path, run) -> pathlib.Path | None:
@@ -175,7 +226,7 @@ def _folder_input(folder: pathlib.Path, name: str, blobs: pathlib.Path) -> dict:
 
 
 def make_plan(cwd: pathlib.Path, argv: list[str], a, listing: Listing, root: pathlib.Path, blobs: pathlib.Path,
-              untracked: bool | None, run, here_platform: str) -> Plan:
+              untracked: bool | None, run, here_platform: str, hashes: Hashes | None = None) -> Plan:
     if not argv:
         raise Stop("no command: put it after --, e.g. fjotur run --each 'data/*.csv' -- python score.py {each} {out:result.csv}")
     command = list(argv)
@@ -212,7 +263,7 @@ def make_plan(cwd: pathlib.Path, argv: list[str], a, listing: Listing, root: pat
             continue
         if not file.is_file():
             raise Stop(f"--in {name}: {path} is neither a file nor a folder")
-        sha, size = _sha_file(file)
+        sha, size = _sha_file(file, hashes)
         shared[name] = {"source": {"path": str(file), "sha256": sha, "file_name": file.name}, "sha256": sha, "bytes": size}
         if file.is_relative_to(root):
             apart.add(file.relative_to(root).as_posix())
@@ -241,7 +292,7 @@ def make_plan(cwd: pathlib.Path, argv: list[str], a, listing: Listing, root: pat
 
     items, sized = [], {}
     for path in each:
-        sha, size = _sha_file(path)
+        sha, size = _sha_file(path, hashes)
         sized[sha] = size
         items.append((UNSAFE.sub("_", path.relative_to(cwd).as_posix()), {"path": str(path.resolve()), "sha256": sha,
                                                                           "file_name": path.name}))
@@ -256,7 +307,8 @@ def make_plan(cwd: pathlib.Path, argv: list[str], a, listing: Listing, root: pat
         k: (v["sha256"] if isinstance(v, dict) else v) for k, v in environment.items()},
         "items": [[n, i and i["sha256"]] for n, i in items], "shared": {k: v["sha256"] for k, v in sorted(shared.items())},
         "outputs": outputs, "threads": a.threads, "memory_gib": a.memory, "max_minutes": a.max_minutes, "platforms": platforms,
-        "same_conditions": a.same_conditions, "again": secrets.token_hex(8) if a.again else None}
+        "same_conditions": a.same_conditions, "again": secrets.token_hex(8) if a.again else None,
+        **({"effects": "external"} if a.effects == "external" else {})}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     batch = f"run-{digest[:12]}"
     jobs = []
@@ -274,6 +326,8 @@ def make_plan(cwd: pathlib.Path, argv: list[str], a, listing: Listing, root: pat
             job["environment"] = environment
         if a.same_conditions:
             job["group"] = batch
+        if a.effects == "external":
+            job["effects"] = "external"
         jobs.append(job)
     each_bytes = sum(sized.get(i["sha256"], 0) for _, i in items if i)
     total = each_bytes + sum(s["bytes"] for s in shared.values()) * len(items)
@@ -287,7 +341,7 @@ def make_plan(cwd: pathlib.Path, argv: list[str], a, listing: Listing, root: pat
 
 def small(plan: Plan, a) -> bool:
     return (len(plan.jobs) <= SMALL_ITEMS and plan.unique_bytes <= SMALL_BYTES and not plan.code["untracked_went"]
-            and not a.allow_file and not a.confirm)
+            and not a.allow_file and not a.confirm and a.effects != "external")
 
 
 def machine_lines(said: dict | None, plan: Plan, a, now: float) -> list[str]:
@@ -344,11 +398,17 @@ def shown(plan: Plan, a, said_machines: dict | None = None, now: float | None = 
     return lines
 
 
-def follow(desk: Desk, caller: str, batch: str, say, sleep=time.sleep, every: float = 2.0) -> int:
-    said = None
+def follow(desk: Desk, caller: str, batch: str, say, sleep=time.sleep, every: float = 2.0, output: bool = False,
+           keys: Sequence[str] | None = None) -> int:
+    """Say how the batch stands each time that changes, until every job has ended. ``output``: also each new line the
+    running jobs write, after their key. ``keys``: only these of the batch."""
+    said, read_to = None, {}
     try:
         while True:
-            states = desk.status(caller, batch)
+            states = [s for s in desk.status(caller, batch) if keys is None or s["key"] in keys]
+            if output:
+                for s in states:
+                    _say_new_lines(desk, caller, s["key"], read_to, say)
             counts: dict[str, int] = {}
             where: dict[str, int] = {}
             for s in states:
@@ -371,6 +431,37 @@ def follow(desk: Desk, caller: str, batch: str, say, sleep=time.sleep, every: fl
     except KeyboardInterrupt:
         say(f"stopped watching; the jobs go on. Again: fjotur wait {batch}   cancel: fjotur cancel {batch}")
         return 0
+
+
+def _say_new_lines(desk: Desk, caller: str, key: str, read_to: dict, say) -> None:
+    """What the job's log has grown by since last read, each whole line after the job's key."""
+    log = desk.folder.job(caller, key) / "log.txt"
+    try:
+        with open(log, "rb") as f:
+            f.seek(read_to.get(key, 0))
+            grown = f.read()
+    except OSError:
+        return
+    whole = grown[: grown.rfind(b"\n") + 1]
+    read_to[key] = read_to.get(key, 0) + len(whole)
+    for line in whole.decode("utf-8", "replace").splitlines():
+        say(f"{key}  {line}")
+
+
+def canary_sized(state: dict, a, job: dict) -> dict:
+    """``job`` reserving what the canary was seen to need (its memory at its peak, with a quarter more, and no more than
+    --memory) and, unless --max-minutes was given, twice the time it took (at least a minute)."""
+    resources = dict(job["resources"])
+    peak = state.get("peak_memory_gib") or 0.0
+    if peak > 0:
+        resources["memory_gib"] = min(a.memory, max(0.1, round(peak * 1.25 + 0.05, 1)))
+    attempt = (state.get("attempts") or [{}])[-1]
+    if a.max_minutes_given is None and attempt.get("started") and attempt.get("ended"):
+        import datetime
+
+        took = (datetime.datetime.fromisoformat(attempt["ended"]) - datetime.datetime.fromisoformat(attempt["started"])).total_seconds()
+        resources["max_minutes"] = max(1.0, round(took * 2 / 60 + 0.5))
+    return {**job, "resources": resources}
 
 
 def get(desk: Desk, caller: str, batch: str, dest: pathlib.Path, runs: pathlib.Path, say) -> int:
@@ -425,7 +516,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--in", dest="inputs", action="append", default=[], metavar="NAME=PATH", help="a file every item gets ({in:NAME})")
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--memory", type=float, default=None, metavar="GIB", help="what one item needs at most (required)")
-    p.add_argument("--max-minutes", type=float, default=60)
+    p.add_argument("--max-minutes", dest="max_minutes_given", type=float, default=None, metavar="MINUTES", help="default 60")
+    p.add_argument("--canary", action="store_true",
+                   help="run the first item alone; hand the rest in only if it worked, reserving what it was seen to need")
+    p.add_argument("--effects", choices=("local_outputs", "external"), default="local_outputs",
+                   help="external: it may change things outside its outputs, so it is never run again unasked")
+    p.add_argument("--follow", action="store_true", help="also show what the running jobs write, as they write it")
     p.add_argument("--max-output-mib", type=int, default=1024, help="what one output may be at most")
     p.add_argument("--python", default=None, help="the environment's Python (else .python-version or requires-python)")
     p.add_argument("--platform", action="append", default=[], help="only these (macos-arm64, linux-x86_64, …); default: any")
@@ -476,6 +572,7 @@ def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: 
             return 2
     before, command = _split(argv)
     a, extra = parser().parse_known_args(before)
+    a.max_minutes = 60.0 if a.max_minutes_given is None else a.max_minutes_given
     try:
         if a.memory is None:
             raise Stop("--memory GIB: what one item needs at most, so that machines are not given more than they hold")
@@ -493,14 +590,16 @@ def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: 
             from .here import tools_here
             here_platform = tools_here("here").platform()
         try:
-            plan = make_plan(cwd, command, a, listing, root, folder.blobs, untracked, run, here_platform)
+            hashes = Hashes(folder.root / "runs" / "hashes.json")
+            plan = make_plan(cwd, command, a, listing, root, folder.blobs, untracked, run, here_platform, hashes)
         except Undecided as e:
             if not interactive or a.json:
                 raise Stop(f"{len(e.untracked)} new files not in git ({', '.join(e.untracked[:5])}"
                            f"{' …' if len(e.untracked) > 5 else ''}): say --include-untracked or --exclude-untracked") from None
             say(f"{len(e.untracked)} new files are not in git: " + ", ".join(e.untracked[:10]) + (" …" if len(e.untracked) > 10 else ""))
             take = ask("take them too? [y/N] ").strip().lower() in ("y", "yes")
-            plan = make_plan(cwd, command, a, listing, root, folder.blobs, take, run, here_platform)
+            plan = make_plan(cwd, command, a, listing, root, folder.blobs, take, run, here_platform, hashes)
+        hashes.save()
         if a.json:
             say(json.dumps({"batch": plan.batch, "digest": plan.digest, "items": plan.items, "code": plan.code,
                             "environment": plan.environment, "outputs": plan.outputs, "warnings": plan.warnings,
@@ -524,14 +623,26 @@ def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: 
         (runs / f"{plan.batch}.json").write_text(json.dumps({"items": plan.items, "digest": plan.digest, "cwd": str(cwd)},
                                                             ensure_ascii=False), encoding="utf-8")
         say("handing in; Ctrl-C now leaves what is in so far in, and `fjotur cancel` takes it back")
-        for job in plan.jobs:
+        rest = plan.jobs
+        if a.canary and len(plan.jobs) > 1:
+            first, rest = plan.jobs[0], plan.jobs[1:]
+            desk.submit(caller, first)
+            say(f"the first item alone first: {first['key']}")
+            if follow(desk, caller, plan.batch, say, sleep, output=a.follow, keys=[first["key"]]) != 0:
+                say(f"the first item did not work: the other {len(rest)} are not handed in")
+                return 1
+            seen = desk.status(caller, first["key"])[0]
+            rest = [canary_sized(seen, a, job) for job in rest]
+            r = rest[0]["resources"]
+            say(f"it worked: the other {len(rest)} reserve {r['memory_gib']:g} GiB and {r['max_minutes']:g} minutes each")
+        for job in rest:
             desk.submit(caller, job)
         say(f"handed in: {plan.batch} ({len(plan.jobs)} jobs)")
         say("closing this only stops watching; the jobs go on")
         say(f"cancel: fjotur cancel {plan.batch}")
         if a.detach or a.json:
             return 0
-        return follow(desk, caller, plan.batch, say, sleep)
+        return follow(desk, caller, plan.batch, say, sleep, output=a.follow)
     except (Stop, PackRefused) as e:
         say(f"fjotur run: {e}")
         return 2

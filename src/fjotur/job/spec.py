@@ -73,6 +73,7 @@ class Command:
     platforms: tuple[str, ...] = ()  # any of these (``requires.platform`` given as a list): results may differ across them
     stop_grace_s: float = 60.0  # how long a command is given, once asked to stop (SIGTERM), before it is ended
     replaces: str | None = None  # a queued job of the same caller this one takes the place of (cancelled for it)
+    effects: str = "local_outputs"  # "external": it may change things outside its outputs, so it is never run again unasked
 
     def may_run_on(self, platform: str) -> bool:
         """On a program unit of ``platform``: one named, or one of those named. A job that names none stays on the
@@ -143,7 +144,7 @@ def _inside_unpacked(where: str, path, inputs: dict[str, Source]) -> str | None:
 def read(data: dict, now: datetime.datetime) -> Command:
     """A job from what a caller handed in (already parsed from JSON or YAML)."""
     top = _fields("the job", data, {"v", "kind", "key", "group", "batch", "workdir", "after", "class", "deadline", "environment", "command", "inputs",
-                                    "outputs", "resources", "requires", "seed", "deterministic", "notify", "replaces"},
+                                    "outputs", "resources", "requires", "seed", "deterministic", "notify", "replaces", "effects"},
                   {"v", "kind", "key", "command", "resources"})
     if top["v"] != 1:
         raise Refused("refused", f"this is version 1 of the job contract, not {top['v']!r}")
@@ -229,12 +230,15 @@ def read(data: dict, now: datetime.datetime) -> Command:
     notify = top.get("notify", "info")
     if notify not in ("info", "request", "none"):
         raise Refused("refused", "notify: info, request or none")
+    effects = top.get("effects", "local_outputs")
+    if effects not in ("local_outputs", "external"):
+        raise Refused("refused", "effects: local_outputs (it writes only its outputs) or external (it may change things outside)")
 
     digest = hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
     return Command(key, None if group is None else str(group), after, deadline, tuple(command), environment, inputs, outputs, threads,
                    float(r["memory_gib"]), float(r.get("disk_gib", 0)), float(r["max_minutes"]), q.get("platform"), q.get("engine"),
                    top.get("seed"), deterministic, notify, digest, None if batch is None else str(batch), workdir, platforms,
-                   float(grace), None if replaces is None else str(replaces))
+                   float(grace), None if replaces is None else str(replaces), effects)
 
 
 def format_text() -> str:
