@@ -1,11 +1,11 @@
 // What the pages show, worked out from what the host reports. No I/O and no React here: given this machine's status,
 // the driver's pool view (or null on a member), the catalog and the time, it returns plain objects the pages draw.
 // Fields the host does not report yet come out null, and the pages leave them out.
-import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, HeldFor, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan, Setup } from "./host";
+import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, JobsNow, HeldFor, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan, Setup } from "./host";
 
 export const STALE_SECONDS = 45; // a machine that has not reported for longer is shown as last known
 
-export type MachineStateName = "offline" | "paused" | "yielded" | "stalled" | "computing" | "downloading" | "loaded" | "idle";
+export type MachineStateName = "offline" | "paused" | "yielded" | "stalled" | "computing" | "jobs" | "downloading" | "loaded" | "idle";
 
 export interface ModelOnMachine {
   state: string;
@@ -23,6 +23,7 @@ export interface UnitView {
   state: string;
   waitingFor: string | null;
   lentBytes: number | null;
+  jobs: { running: number; queued: number; usedBytes: number | null } | null; // command jobs on it now; null when not said
 }
 
 export interface MachineView {
@@ -39,6 +40,7 @@ export interface MachineView {
   models: Record<string, ModelOnMachine>;
   diskFree: number | null;
   computing: boolean; // answering a request now
+  runningJobs: boolean; // a unit lent to command jobs is running one now
   loaded: boolean; // holds part of a loaded model, working or not
   state: MachineStateName;
   lentBytes: number | null;
@@ -121,12 +123,13 @@ export function modelState(roles: ModelRoles | undefined): ModelOnMachine {
 }
 
 // The state one machine is shown in, the most telling first.
-export function machineState(m: { stale: boolean; paused: boolean; held: boolean; unitStates: string[]; computing: boolean; downloading: boolean; loaded?: boolean }): MachineStateName {
+export function machineState(m: { stale: boolean; paused: boolean; held: boolean; unitStates: string[]; computing: boolean; runningJobs?: boolean; downloading: boolean; loaded?: boolean }): MachineStateName {
   if (m.stale) return "offline";
   if (m.paused) return "paused";
   if (m.held) return "yielded";
   if (m.unitStates.some((s) => s === "failed" || s === "gave_up")) return "stalled";
   if (m.computing) return "computing";
+  if (m.runningJobs) return "jobs";
   if (m.downloading) return "downloading";
   if (m.loaded) return "loaded";
   return "idle";
@@ -172,10 +175,14 @@ export function unitLabels(list: UnitView[], kindName: (kind: string) => string)
   });
 }
 
-function units(map: Record<string, Unit> | undefined, hardware: (name: string) => { kind?: string; model?: string } = () => ({})): UnitView[] {
+function units(map: Record<string, Unit> | undefined, hardware: (name: string) => { kind?: string; model?: string; jobs?: JobsNow | null } = () => ({})): UnitView[] {
   return Object.entries(map || {}).map(([name, u]) => {
     const known = { ...hardware(name), ...(u.kind ? { kind: u.kind } : {}), ...(u.model ? { model: u.model } : {}) };
-    return { name, kind: known.kind ?? null, hardware: shortModel(known.model), commands: u.does === "commands", state: u.state || "running", waitingFor: u.waiting_for || null, lentBytes: u.memory_bytes ?? null };
+    const jobs = u.jobs ?? known.jobs ?? null;
+    return {
+      name, kind: known.kind ?? null, hardware: shortModel(known.model), commands: u.does === "commands", state: u.state || "running", waitingFor: u.waiting_for || null, lentBytes: u.memory_bytes ?? null,
+      jobs: jobs ? { running: jobs.running || 0, queued: jobs.queued || 0, usedBytes: jobs.memory_bytes ?? null } : null,
+    };
   });
 }
 
@@ -187,7 +194,7 @@ function modelsOn(map: Record<string, ModelRoles> | undefined): Record<string, M
   return Object.fromEntries(Object.entries(map || {}).map(([name, roles]) => [name, modelState(roles)]));
 }
 
-type Partial = Omit<MachineView, "state" | "lentBytes">;
+type Partial = Omit<MachineView, "state" | "lentBytes" | "runningJobs">;
 
 function own(status: Status, pool: Pool | null, now: number): Partial {
   const report = pool?.machines?.[status.machine];
@@ -264,21 +271,35 @@ export function machines(status: Status | null, pool: Pool | null, now: number):
   const list: Partial[] = [];
   if (status) list.push(own(status, pool, now));
   for (const [name, report] of Object.entries(pool?.machines || {})) if (name !== status?.machine) list.push(remote(name, report, pool, now));
-  return list.map((m) => ({
+  return list.map((m) => {
+    const runningJobs = m.units.some((u) => u.commands && (u.jobs?.running ?? 0) > 0);
+    return {
     ...m,
+    runningJobs,
     state: machineState({
       stale: m.stale,
       paused: m.paused,
       held: m.held,
       unitStates: m.units.map((u) => u.state),
       computing: m.computing,
+      runningJobs,
       loaded: m.loaded,
       downloading: Object.values(m.models).some((s) => s.state === "downloading"),
     }),
     // What a model can be placed on: a unit lent to command jobs holds none of a model's layers, and its amount is the
     // room it has now, not an amount set aside.
     lentBytes: m.units.some((u) => !u.commands && u.lentBytes != null) ? m.units.reduce((n, u) => n + (u.commands ? 0 : u.lentBytes || 0), 0) : null,
-  }));
+    };
+  });
+}
+
+// The state one row of a machine shows. A unit lent to command jobs says whether it is running one; a model's unit
+// on the same machine does not take that as its own work.
+export function unitState(m: MachineView, u: UnitView): MachineStateName {
+  if (["offline", "paused", "yielded", "stalled"].includes(m.state)) return m.state;
+  if (u.commands) return (u.jobs?.running ?? 0) > 0 ? "jobs" : "idle";
+  if (m.state !== "jobs") return m.state;
+  return Object.values(m.models).some((s) => s.state === "downloading") ? "downloading" : m.loaded ? "loaded" : "idle";
 }
 
 // A name the host has just confirmed for a machine (null: its own name again), with when, in seconds. On a member the

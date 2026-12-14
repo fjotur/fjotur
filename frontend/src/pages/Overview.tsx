@@ -9,6 +9,8 @@ export function Overview() {
   const { machines, models, summary, driver, noPool, poolStale, isDriver, otherVersions, driverVersion, labelOf } = usePoolView();
   const { batches } = useBatches();
   const running = models.find((m) => m.running) || null;
+  // The layer scale sits on the first row that draws layers: a unit lent to command jobs holds none.
+  const firstLayerRow = machines.flatMap((m) => m.units).find((u) => !u.commands)?.name ?? machines[0]?.name;
   const measuring = models.find((m) => m.measuring) || null;
   const title = summary.lentBytes != null && summary.largest
     ? t("summary", { devices: summary.devices, lent: view.gib(summary.lentBytes), largest: view.shortName(summary.largest) })
@@ -59,16 +61,18 @@ export function Overview() {
         </section>
       ) : null}
       <section className="list" aria-label={t("devices")}>
-        {machines.flatMap((m, mi) => {
-          const units = m.units.length ? m.units : [{ name: m.name, kind: null, hardware: null, commands: false, state: m.state, waitingFor: null, lentBytes: null }];
+        {machines.flatMap((m) => {
+          const units = m.units.length ? m.units : [{ name: m.name, kind: null, hardware: null, commands: false, state: m.state, waitingFor: null, lentBytes: null, jobs: null }];
           const names = view.unitLabels(units, (kind) => t(`kind.${kind}`, { defaultValue: kind }));
           return units.map((u, i) => {
             // A machine that lends nothing is in the pool but has nothing to be idle or busy with.
-            const state = m.stale && m.reportedAt ? t("lastKnown", { ago: ago(t, now - m.reportedAt) }) : m.units.length ? t(`state.${m.state}`) : t("notSharing");
+            const rowState = view.unitState(m, u);
+            const state = m.stale && m.reportedAt ? t("lastKnown", { ago: ago(t, now - m.reportedAt) }) : m.units.length ? t(`state.${rowState}`) : t("notSharing");
+            const jobs = rowState === "jobs" ? u.jobs : null;
             const label = u.name === m.name ? m.label : `${m.label} · ${names[i]}`;
             return (
               <div className="machine" key={u.name}>
-                <span className={`dot ${m.state}`} aria-hidden="true" />
+                <span className={`dot ${rowState}`} aria-hidden="true" />
                 <div>
                   <div className="name">{label}</div>
                   {running?.warmth?.state === "warming" && running.warmth.devices[u.name] ? (
@@ -76,22 +80,23 @@ export function Overview() {
                   ) : null}
                   {m.state === "yielded" && m.heldFor ? <div className="muted small">{t(`heldFor.${m.heldFor}`)}</div> : null}
                   {m.supplier ? <div className="muted small">{t("supplier.note")}</div> : null}
+                  {u.commands && u.jobs?.queued && !["offline", "paused"].includes(rowState) ? <div className="muted small">{t("jobsQueued", { count: u.jobs.queued })}</div> : null}
                   {i === 0 && m.network ? (
                     <div className="muted small">
                       {t(`network.${m.network.kind}`)}{m.network.round_trip_ms != null ? ` · ${t("network.rtt", { ms: Math.round(m.network.round_trip_ms) })}` : ""}
                     </div>
                   ) : null}
                 </div>
-                {running?.layerRanges ? (
+                {running?.layerRanges && !u.commands ? (
                   <Cells
                     values={view.layerCells(running.layers, running.layerRanges, u.name)}
                     label={u.name}
                     working={m.state === "computing"}
-                    ends={mi === 0 && i === 0 ? [t("layerN", { n: 1 }), t("layerN", { n: running.layers })] : undefined}
+                    ends={u.name === firstLayerRow ? [t("layerN", { n: 1 }), t("layerN", { n: running.layers })] : undefined}
                   />
                 ) : <span />}
-                <span className="small right">{u.commands && u.lentBytes != null ? t("roomNow", { gib: view.gib(u.lentBytes) }) : view.gib(u.lentBytes) ?? ""}</span>
-                <span className={`small right state ${m.state}`}>{state}</span>
+                <span className="small right">{jobs?.usedBytes != null ? t("jobsUsing", { gib: view.gib(jobs.usedBytes) }) : u.commands && u.lentBytes != null ? t("roomNow", { gib: view.gib(u.lentBytes) }) : view.gib(u.lentBytes) ?? ""}</span>
+                <span className={`small right state ${rowState}`}>{state}</span>
               </div>
             );
           });

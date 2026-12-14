@@ -32,6 +32,13 @@
     }
   },
   "lent": {
+    "mini.commands": {
+      "state": "running",
+      "waiting_for": null,
+      "memory_bytes": 22548578304,
+      "does": "commands",
+      "jobs": { "running": 1, "queued": 6, "memory_bytes": 9126805504 }
+    },
     "mini.gpu": {
       "state": "running",
       "waiting_for": null,

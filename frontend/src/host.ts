@@ -19,6 +19,14 @@ export interface Unit {
   kind?: string; // nvidia, mac, cpu
   model?: string; // as the system names it, e.g. "NVIDIA GeForce RTX 4070 Ti"
   does?: "model" | "commands"; // what it is lent for: a model's layers (unsaid) or command jobs
+  jobs?: JobsNow | null; // a unit lent to command jobs: what it is running now (unsaid by older hosts)
+}
+
+// The command jobs on one machine now: running, waiting their turn, and the memory the running ones use.
+export interface JobsNow {
+  running: number;
+  queued?: number;
+  memory_bytes?: number | null;
 }
 
 export interface YieldRules {

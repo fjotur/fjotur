@@ -34,6 +34,37 @@ describe("machines", () => {
   });
 });
 
+describe("command jobs", () => {
+  const cold = { ...pool, models: { m14: { ...pool.models!.m14, warmth: { state: "cold" as const } } } } as Pool;
+  const withJobs = (jobs: { running: number; queued?: number; memory_bytes?: number } | undefined, p: Pool = cold) => {
+    const s: Status = { ...status, lent: { ...status.lent, "mini.commands": { state: "running", does: "commands", memory_bytes: 21 * G, ...(jobs ? { jobs } : {}) } } };
+    const mini = view.machines(s, p, NOW).find((m) => m.name === "mini")!;
+    return { mini, rows: Object.fromEntries(mini.units.map((u) => [u.name, view.unitState(mini, u)])) };
+  };
+  test("a machine running a command job is not idle, and only the unit lent to them says so", () => {
+    const { mini, rows } = withJobs({ running: 1, queued: 6, memory_bytes: 8.5 * G });
+    expect(mini.state).toBe("jobs");
+    expect(rows).toEqual({ "mini.gpu": "idle", "mini.commands": "jobs" });
+    expect(mini.units.find((u) => u.commands)?.jobs).toEqual({ running: 1, queued: 6, usedBytes: 8.5 * G });
+  });
+  test("with none running, or a host that does not say, it stays as before", () => {
+    expect(withJobs({ running: 0, queued: 6 }).mini.state).toBe("idle");
+    expect(withJobs(undefined).mini.state).toBe("idle");
+    expect(withJobs(undefined).mini.units.find((u) => u.commands)?.jobs).toBe(null);
+  });
+  test("a model answering comes first, and a model's unit keeps its own state", () => {
+    const working = { ...pool, models: { m14: { ...pool.models!.m14, warmth: { state: "warm" as const }, working: true } } } as Pool;
+    expect(withJobs({ running: 1 }, working).mini.state).toBe("computing");
+    const warm = { ...pool, models: { m14: { ...pool.models!.m14, warmth: { state: "warm" as const } } } } as Pool;
+    expect(withJobs({ running: 1 }, warm).rows).toEqual({ "mini.gpu": "loaded", "mini.commands": "jobs" });
+  });
+  test("paused or yielded says so on every row", () => {
+    const s: Status = { ...status, paused: true, lent: { ...status.lent, "mini.commands": { state: "running", does: "commands", jobs: { running: 1 } } } };
+    const mini = view.machines(s, cold, NOW).find((m) => m.name === "mini")!;
+    expect(mini.units.map((u) => view.unitState(mini, u))).toEqual(["paused", "paused"]);
+  });
+});
+
 test("a held machine carries the code of why, which the page translates", () => {
   const list = view.machines(status, { ...pool, machines: { ...pool.machines, pc: { ...pool.machines!.pc, held_for: "full_screen" } } }, NOW);
   expect(list.find((m) => m.name === "pc")?.heldFor).toBe("full_screen");
@@ -339,13 +370,13 @@ describe("hardware and given names", () => {
   });
 
   it("numbers two of the same on one machine, and falls back to the kind", () => {
-    const u = (name: string, hardware: string | null, kind: string | null = "nvidia", commands = false) => ({ name, kind, hardware, commands, state: "running", waitingFor: null, lentBytes: null });
+    const u = (name: string, hardware: string | null, kind: string | null = "nvidia", commands = false) => ({ name, kind, hardware, commands, state: "running", waitingFor: null, lentBytes: null, jobs: null });
     expect(view.unitLabels([u("pc.card0", "RTX 3060"), u("pc.card1", "RTX 3060"), u("pc.cpu", "Ryzen 9", "cpu")], (k) => k)).toEqual(["RTX 3060 #1", "RTX 3060 #2", "Ryzen 9"]);
     expect(view.unitLabels([u("pc.card", null)], (k) => `kind:${k}`)).toEqual(["kind:nvidia"]);
   });
 
   it("calls a unit lent to command jobs by that use, not a second processor", () => {
-    const u = (name: string, commands: boolean) => ({ name, kind: "cpu", hardware: "Intel Core i7-12700K", commands, state: "running", waitingFor: null, lentBytes: null });
+    const u = (name: string, commands: boolean) => ({ name, kind: "cpu", hardware: "Intel Core i7-12700K", commands, state: "running", waitingFor: null, lentBytes: null, jobs: null });
     expect(view.unitLabels([u("pc.cpu", false), u("pc.programs", true)], (k) => `kind:${k}`)).toEqual(["Intel Core i7-12700K", "kind:commands"]);
   });
 
