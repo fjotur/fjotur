@@ -54,6 +54,16 @@ def test_time_per_layer_is_the_slope_and_the_rest_is_the_cost_of_a_pass():
     assert len(timing.samples["one_layer"]) == 8
 
 
+def test_a_layer_that_keeps_only_its_last_positions_is_weighed_as_the_most_it_holds_and_not_by_the_token():
+    agent, engine, clock = device(plain)
+    whole = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    assert (whole.state_bytes, whole.job_bytes) == (STATE_BYTES, 0)
+    engine.last_kept = {1: 50, 2: 7, LAYERS - 1: 9}  # (the last of them is not among the layers probed)
+    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    assert timing.state_bytes == STATE_BYTES // 3  # one of the three probed still grows with the text
+    assert timing.job_bytes == -(-(50 + 7) * STATE_BYTES // 3)  # the other two: all they come to keep, though the probe read fewer than 50
+
+
 def test_bursts_of_other_work_do_not_move_the_result():
     def bursty(ref, call):
         return plain(ref, call) + (0.050 if call % 4 == 0 else 0.0)  # every fourth pass is 50 ms late

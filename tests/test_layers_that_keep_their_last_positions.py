@@ -383,6 +383,7 @@ def test_an_engine_keeps_the_last_positions_and_says_what_it_gives_back(written,
         here.load(ref)
         other.load(ref)
         assert here.given_back(ref) == gives and here.goes_back(ref) == gives  # of a pass, and of a job at rest
+        assert here.keeps_last(ref) == {number: rows for number, layer in enumerate(at) if layer.window} and len(here.keeps_last(ref)) == 4
         for part in (long[:70], long[70:200], long[200:201]):
             out = here.run(ref, "job", tokens=part, last=len(part), with_scores=True)
         assert np.array_equal(scores(out), wanted(reference, long[:201], [200]))
@@ -427,6 +428,7 @@ def test_an_engine_keeps_the_last_positions_and_says_what_it_gives_back(written,
             other.load(back)
             assert here.given_back(front) == gives and other.given_back(back) == (gives if cut < 5 else None)  # (the last layer alone looks at every position)
             assert here.goes_back(front) == gives and other.goes_back(back) == (gives if cut < 5 else None)
+            assert (sorted(here.keeps_last(front)), sorted(other.keeps_last(back))) == ([n for n in (0, 1, 3, 4) if n < cut], [n for n in (0, 1, 3, 4) if n >= cut])
             job = f"cut {cut}"
             for part in (long[:3], long[3:150], long[150:155], long[155:155 + gives + 1]):
                 out = other.run(back, job, hidden=here.run(front, job, tokens=part).hidden, last=len(part), with_scores=True)
@@ -461,8 +463,24 @@ def test_a_device_measures_that_such_a_job_is_not_taken_back_any_number_of_token
     np.savez(tmp_path / "gemma.npz", **written)
     engine = WholeEngine(lambda weights: tmp_path / "gemma.npz", Processor((2, 3), laid=None), room=ROOM)
     try:
-        timing = time_layers(Small(DeviceAgent("d", engine, 2**30)), "gemma", 6, layers=4, repeats=2, warmup=1)
+        timing = time_layers(Small(DeviceAgent("d", engine, 2**30)), "gemma", 6, layers=3, repeats=2, warmup=1)
         assert timing.given_back == timing.goes_back == forward.MOST_TAKEN_BACK and not timing.takes_back
+        # What a job takes, as whoever places the model weighs it: a layer that keeps its last positions as the most
+        # it comes to hold, whatever the text; the layer that looks at every position by the token. The probe's three
+        # layers are two of the one sort and one of the other, as the model's six are four and two.
+        at = shifts.layouts(written)
+        a_position = [2 * 2 * layer.kv_heads * layer.head for layer in at]
+        rows = WINDOW - 1 + forward.MOST_TAKEN_BACK
+        assert timing.state_bytes == a_position[2] // 3
+        assert timing.job_bytes == -(-(a_position[0] + a_position[1]) * rows // 3)
+        ref = ChunkRef("gemma")
+        engine.load(ref)
+        engine.run(ref, "job", tokens=tokens(10, 1))
+        held = engine.job_bytes(ref, "job")  # a job of ROOM positions, as the engine gave it room
+        weighed = 6 * (timing.state_bytes * ROOM + timing.job_bytes)
+        assert held == sum(size * (rows if layer.window else ROOM) for size, layer in zip(a_position, at))
+        assert held <= weighed + 6 * ROOM and weighed <= held + 6  # (the same but for what dividing by the layers rounds off)
+        assert 6 * sum(a_position) // 6 * ROOM > 2 * held  # (weighed as every layer growing with the text: more than twice that)
     finally:
         engine.close()
 
