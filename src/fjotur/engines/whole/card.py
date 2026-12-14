@@ -748,8 +748,12 @@ class Memory:
                              f"so all of them or none{OR_OF_SUCH_A_PASS}")
         self.read = keep
         if not self.read:
-            self.reads_to = None  # (it begins again: the keys are made from the first position on)
-            self.oldest = {}  # (and every position it reads from here on is kept)
+            self.stands_at_nothing()
+
+    def stands_at_nothing(self) -> None:
+        """It has read nothing (any more), and begins again: the keys its positions are chosen by are made from the
+        first position on, and every position it reads from here on is kept, whatever it was brought here without."""
+        self.read, self.reads_to, self.oldest = 0, None, {}
 
     def goes_back_to(self) -> int:
         """As ``forward.Job.goes_back_to``: the earliest position, short of the first, that the job can be taken back
@@ -786,19 +790,20 @@ class Memory:
             raise ValueError("a job of layers that look back is marked: where one keeps a matrix, what stands only as it is would be copied whole")
         back = self.back
         return (self.read, self.reads_to, [kept.clone() for kept in self._stands_only()],
-                None if back is None else (back.start, back.first, back.end, back.given.copy(), back.at, [kept.clone() for kept in self._stood]))
+                None if back is None else (back.start, back.first, back.end, back.given.copy(), back.at, [kept.clone() for kept in self._stood]),
+                dict(self.oldest))  # (and the earliest it has of a layer it was brought here with the last positions of)
 
     @staticmethod
     def mark_takes(mark) -> int:
         """Bytes a mark holds (``marked``), on the card and in the machine's own memory."""
-        _, _, stands, back = mark
+        _, _, stands, back, _ = mark
         copies = [*stands, *(back[5] if back is not None else ())]
         return sum(kept.numel() * kept.element_size() for kept in copies) + (back[3].nbytes if back is not None else 0)
 
     def back_to(self, mark) -> None:
         """As ``forward.Job.back_to``: put the job where it stood when ``mark`` was taken, having read no further
         than that since but for positions past it, which are forgotten."""
-        read, reads_to, stands, back = mark
+        read, reads_to, stands, back, oldest = mark
         for kept, had in zip(self._stands_only(), stands, strict=True):
             kept.copy_(had)
         if back is None:
@@ -810,7 +815,7 @@ class Memory:
                 kept.copy_(had)
             self.back = _Back(start, first, end, given)
             self.back.at = at
-        self.read, self.reads_to = read, reads_to
+        self.read, self.reads_to, self.oldest = read, reads_to, dict(oldest)
 
     def stands_as(self, other: "Memory") -> None:
         """As ``forward.Job.stands_as``: come to stand as ``other`` does, a job of the same part of the same model
@@ -2592,7 +2597,8 @@ class OnCard:
                 self._pass(job, some, len(some), 0)
                 job.read += len(some)
         except (t.OutOfMemoryError, MemoryError):
-            job.read, job.back, job.reads_to = 0, None, None  # (as a pass that failed leaves such a job: ``part``)
+            job.back = None
+            job.stands_at_nothing()  # (as a pass that failed leaves such a job: ``part``)
             self._forget_recordings()
             raise MemoryError("the card has no memory left to read again the positions a job kept of a pass it gave some back of: "
                               "it stands at nothing read") from None
@@ -2685,7 +2691,7 @@ class OnCard:
             # and that is said.
             job.read = 0 if stands_only else began
             if not job.read:
-                job.reads_to = None  # (it begins again: the keys are made from the first position on)
+                job.stands_at_nothing()
             out = None
             self._forget_recordings()
             raise MemoryError("the card has no memory left for this pass" + (
@@ -2931,7 +2937,7 @@ class OnCard:
                 self.short_at[this] = max(self.short_at.get(this, 0), free)
             lost = [job for job in jobs if job.keeping or job.chosen]  # (what stands only as it is may have been changed in some layers and not in others: see ``part``)
             for job in lost:
-                job.read, job.reads_to = 0, None
+                job.stands_at_nothing()
             raise MemoryError("the card has no memory left for this pass" + (
                 "; what the jobs remember that stands only as it is is no longer what it was: they stand at nothing read" if lost else "")) from None
         for job in jobs:

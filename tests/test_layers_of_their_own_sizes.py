@@ -284,8 +284,20 @@ def test_a_layers_last_positions_come_to_a_cards_job_and_go_from_it(own, lib, po
     with pytest.raises(ValueError, match="cannot take back 19 of the 75 tokens read"):
         copy.take_back(19)
     assert np.array_equal(read_on(on_card, copy, text, (2,)), want[75:77])
+    mark = copy.marked()  # where it stands, with what it lacks: put there again, it lacks the same
+    assert mark[4] == {1: 53, 2: 18} and mark[4] is not copy.oldest  # (the mark's own: what the job is brought later does not change it)
+    copy.take_back(copy.read)
+    assert copy.oldest == {} and copy.read == 0
+    copy.back_to(mark)
+    assert copy.read == 77 and copy.oldest == {1: 53, 2: 18} and copy.oldest is not mark[4] and [len(copy.layer(number)[0]) for number in range(3)] == [77, 24, 59]
+    with pytest.raises(ValueError, match="cannot take back 21 of the 77 tokens read"):
+        copy.take_back(21)
+    assert np.array_equal(read_on(on_card, copy, text, (3,)), want[77:80])
     copy.take_back(copy.read)  # to nothing: what it reads from here on is all kept
     assert copy.oldest == {} and copy.goes_back_to() == 0
+    copy.oldest = {1: 53}
+    copy.stands_at_nothing()  # (what a pass that failed leaves of a job whose memory stands only as it is: it begins again whole)
+    assert (copy.read, copy.reads_to, copy.oldest) == (0, None, {})
     assert np.array_equal(read_on(on_card, copy, text, (70,)), want[:70])
     copy.take_back(69)
     assert np.array_equal(read_on(on_card, copy, text, (50,)), want[1:51])
