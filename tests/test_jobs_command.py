@@ -856,6 +856,15 @@ def test_status_with_no_key_lists_what_runs_and_waits_here_every_callers_for_the
     now = [json.loads(line[len("JOBS NOW "):]) for line in said if line.startswith("JOBS NOW ")]
     assert now and now[-1]["running"] == 1 and now[-1]["queued"] == 1 and now[-1]["memory_bytes"] >= 0  # for its host
     seen = desk.open_jobs("owner")
+    queued = seen[1]
+    assert queued["place"] == 1 and queued["caller"] == "research-project" and queued["key"] == "next"
+    by = datetime.datetime.fromisoformat(queued["start_by"]) - datetime.datetime.now(datetime.timezone.utc)
+    assert datetime.timedelta(minutes=4) < by <= datetime.timedelta(minutes=5)  # the running one's 5 minutes, less what it ran
+    from fjotur.host.actions import HostActions
+
+    actions = HostActions.__new__(HostActions)
+    actions.job_desk = desk
+    assert [j["key"] for j in actions.jobs()["jobs"]] == ["long", "next"]  # what the page's /api/jobs gives
     assert [(j["job"], j["state"], j["memory_gib"]) for j in seen] == [("research-project/long", "running", 2),
                                                                        ("research-project/next", "queued", 3)]
     lines = open_lines(seen)

@@ -164,12 +164,16 @@ class Desk:
         return [summary(s) if not full else {k: v for k, v in s.items() if k not in ("record",)} for s in found]
 
     def open_jobs(self, caller: str) -> list[dict]:
-        """The jobs running or queued here, the running first: every caller's for this machine's owner (to see what a
-        large run of its own would crowd out), else the caller's own. Each: job, state, memory_gib and threads asked,
-        held_gib (what a running one held when last measured, a 30 s point), and waiting (why a queued one waits)."""
+        """The jobs running or queued here, the running first, then the queued in the order they start in: every
+        caller's for this machine's owner (to see what a large run of its own would crowd out), else the caller's own.
+        Each: job, caller, key, state, memory_gib and threads asked, held_gib (what a running one held at its last 30 s
+        point), started (a running one's attempt), waiting (why a queued one waits), place (1 for the next to start,
+        among every caller's) and start_by: when it starts at the latest if nothing but the jobs here keep it waiting,
+        as though they ran one at a time each for its whole max_minutes (a bound, not a forecast: they often end sooner,
+        and memory other programs hold may keep it waiting longer)."""
         self._caller(caller)
         found = []
-        callers = sorted(p.name for p in self.folder.jobs.iterdir()) if caller == "owner" and self.folder.jobs.exists() else [caller]
+        callers = sorted(p.name for p in self.folder.jobs.iterdir()) if self.folder.jobs.exists() else []
         for who in callers:
             mine = self.folder.jobs / who
             for path in sorted(mine.iterdir()) if mine.exists() else []:
@@ -177,11 +181,31 @@ class Desk:
                 if state.get("state") not in ("running", "queued"):
                     continue
                 resources = ((read_json(path / "job.json") or {}).get("handed") or {}).get("resources") or {}
-                trace = ((state.get("attempts") or [{}])[-1].get("memory") or []) if state["state"] == "running" else []
-                found.append({"job": state.get("job") or f"{who}/{path.name}", "state": state["state"],
+                last = (state.get("attempts") or [{}])[-1] if state["state"] == "running" else {}
+                trace = last.get("memory") or []
+                found.append({"job": state.get("job") or f"{who}/{path.name}", "caller": who, "key": path.name, "state": state["state"],
                               "memory_gib": resources.get("memory_gib"), "threads": resources.get("threads"),
-                              "held_gib": trace[-1][1] if trace else None, "waiting": state.get("waiting")})
-        return sorted(found, key=lambda j: j["state"] != "running")
+                              "max_minutes": resources.get("max_minutes"), "held_gib": trace[-1][1] if trace else None,
+                              "started": last.get("started"), "waiting": state.get("waiting"), "received": state.get("received") or ""})
+        found.sort(key=lambda j: (j["state"] != "running", j["received"]))
+        now = self.clock()
+        ahead = 0.0  # seconds the jobs before this one may still take, one at a time
+        for job in found:
+            whole = float(job["max_minutes"] or 0) * 60
+            if job["state"] == "running":
+                try:
+                    ran = (now - datetime.datetime.fromisoformat(job["started"])).total_seconds() if job["started"] else 0.0
+                except ValueError:
+                    ran = 0.0
+                ahead += max(0.0, whole - ran)
+        place = 0
+        for job in found:
+            if job["state"] == "queued":
+                place += 1
+                job["place"], job["start_by"] = place, (now + datetime.timedelta(seconds=ahead)).isoformat()
+                ahead += float(job["max_minutes"] or 0) * 60
+        return [{k: v for k, v in j.items() if k not in ("received", "max_minutes")} for j in found
+                if caller == "owner" or j["caller"] == caller]
 
     def listed(self, caller: str) -> list[dict]:
         """This caller's jobs, small: key (as job_id), state, group, batch, when it was received."""

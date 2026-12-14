@@ -647,9 +647,11 @@ def main(argv=None) -> None:
             from ..job.store import Folder as JobFolder
 
             jobs_words = list(planned.jobs)
-            actions.command_batches = CommandBatches(
-                JobFolder((settings_path.parent / pathlib.Path(jobs_words[jobs_words.index("--folder") + 1]).expanduser()).resolve()),
-                settings.machine)
+            jobs_folder = JobFolder((settings_path.parent / pathlib.Path(jobs_words[jobs_words.index("--folder") + 1]).expanduser()).resolve())
+            actions.command_batches = CommandBatches(jobs_folder, settings.machine)
+            from ..job.store import Desk as JobDesk
+
+            actions.job_desk = JobDesk(jobs_folder)
         if planned.front:  # questions to the pool's models, run and kept here (the driver's front answers them)
             from .asks import Asks, entry_stream
 

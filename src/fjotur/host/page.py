@@ -150,7 +150,8 @@ def _collects_usage(page: PageServer) -> bool:
 
 
 def _handler(page: PageServer):
-    routes_get = {"/api/status": "status", "/api/pool": "pool", "/api/catalog": "catalog", "/api/usage": "usage", "/api/record": "record", "/api/setup": "setup"}
+    routes_get = {"/api/status": "status", "/api/pool": "pool", "/api/catalog": "catalog", "/api/usage": "usage", "/api/record": "record", "/api/setup": "setup",
+                  "/api/jobs": "jobs"}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"

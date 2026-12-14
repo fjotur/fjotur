@@ -101,6 +101,7 @@ class HostActions:
         self.batches = None  # the batches this host runs (``batch.desk.Desk``): on the driver only, set by whoever starts it
         self.memory = None  # how this machine lends its memory now (``memory.Lending``), set by whoever starts it
         self.command_batches = None  # command jobs handed in together (``job.batches.CommandBatches``), where they are run
+        self.job_desk = None  # the job service's desk here (``job.store.Desk``): every command job running or queued
         self.openai_batches = None  # the same batches as the OpenAI batch API has them (``batch.openai.OpenAIBatches``)
         self.path, self.settings, self._catalog, self.pause_file = settings_path, settings, catalog_text, pause_file
         self.yielding, self._restart, self._invite, self._clock = yielding, restart, invite, clock
@@ -118,6 +119,20 @@ class HostActions:
 
     # reading
 
+
+    def jobs(self) -> dict:
+        """Every command job running or queued here, for this machine's owner: what runs, what waits and why, its place
+        in line and when it starts at the latest if only these jobs keep it waiting (``Desk.open_jobs``), and what jobs
+        may have here now, usually and at most (``Desk.room``)."""
+        if self.job_desk is None:
+            return {"jobs": [], "room": None}
+        from ..job.spec import Refused
+
+        try:
+            room = self.job_desk.room()
+        except Refused:
+            room = None
+        return {"jobs": self.job_desk.open_jobs("owner"), "room": room}
     def status(self) -> dict:
         """This machine's ``status.json``; on the driver also the network the pool's machines join it over (``pool_network``,
         "home network" or "tailnet"), for the page to say how a new machine gets there."""

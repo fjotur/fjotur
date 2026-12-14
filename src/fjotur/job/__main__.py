@@ -196,7 +196,14 @@ def open_lines(jobs: list[dict]) -> list[str]:
             held = f", {j['held_gib']:g} GiB held at the last 30 s point" if j.get("held_gib") is not None else ""
             lines.append(f"{j['job']}  running  {asked}{held}")
         else:
-            lines.append(f"{j['job']}  queued  {asked}: {j.get('waiting') or 'in line'}")
+            by = ""
+            if j.get("start_by"):
+                import datetime
+
+                at = datetime.datetime.fromisoformat(j["start_by"]).astimezone().strftime("%H:%M")
+                by = f" (next but {j['place'] - 1}; by {at} at the latest if only the jobs here keep it waiting)" if j["place"] > 1 \
+                    else f" (next; by {at} at the latest if only the jobs here keep it waiting)"
+            lines.append(f"{j['job']}  queued  {asked}{by}: {j.get('waiting') or 'in line'}")
     return lines
 
 
