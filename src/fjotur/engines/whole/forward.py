@@ -121,7 +121,7 @@ class Model(ctypes.Structure):
 
 class State(ctypes.Structure):
     _fields_ = [("read", c_int64), ("room", c_int64), ("keys", ptr), ("values", ptr), ("matrix", ptr), ("share", ptr), ("coarser", ptr), ("tail", ptr),
-                ("table_tail", ptr), ("chose", ptr), ("filling", ptr), ("back", ptr), ("before", ptr)]
+                ("table_tail", ptr), ("chose", ptr), ("filling", ptr), ("back", ptr), ("start", ptr), ("rows", ptr), ("oldest", ptr)]
 
 
 class Entering(ctypes.Structure):
@@ -467,7 +467,11 @@ def nothing_yet(count, dtype):
 
 class Job:
     """What one job remembers of a part of the model (layers ``first`` up to ``last``), by what mixes each layer's
-    positions. A layer that looks back: its keys and values, with room for so many tokens. A layer that keeps a
+    positions. A layer that looks back: its keys and values, with room for so many tokens; or, where it looks at
+    its last positions only and ``gives_back`` is said, of the last of them: the ones a position looks at and so many
+    less one to spare, written round a ring, so that as many positions as that can be read in one go or given back
+    before a position still looked at is written over (None: every position's, and any number given back). What
+    the rows no longer hold is refused in words, here and by the C side, never read. A layer that keeps a
     matrix: each head's matrix, how much of it counts and how coarse it stands, and what the last few positions'
     queries, keys and values were summed to: the same room however long the text, and a way back to how it stood
     a token ago only through the last pass, where that was read to be taken back (``take_back``,
@@ -475,7 +479,7 @@ class Job:
     starts or ends the model, also turns tokens into the stream and the stream into scores (a part can start at
     the first layer and still be handed the stream, or end at the last and hand it on)."""
 
-    def __init__(self, whole, room, first=0, last=None, reads_tokens=None, gives_scores=None):
+    def __init__(self, whole, room, first=0, last=None, reads_tokens=None, gives_scores=None, gives_back=None):
         self.first, self.last, self.room = first, whole.layers if last is None else last, room
         self.reads_tokens = first == 0 if reads_tokens is None else reads_tokens
         self.gives_scores = self.last == whole.layers if gives_scores is None else gives_scores
@@ -487,10 +491,19 @@ class Job:
         self.looking = {first + at: sum(not kept for kept in keeping[:at]) for at, kept in enumerate(keeping) if not kept}
         self.keeping = {first + at: sum(keeping[:at]) for at, kept in enumerate(keeping) if kept}
         # numbers each layer that looks back remembers of one token (keys, and as many values), in the part's order;
-        # and how many the ones before it do together: its own lie room times that far in
+        # how many positions it looks at (0: every one), how many it has rows for, and where its rows begin
         self.each = [whole.at[number].kept for number in sorted(self.looking)]
-        self.before = np.array([sum(self.each[:slot]) for slot in range(max(len(self.each), 1))], dtype=np.int64)
-        count = room * max(sum(self.each), 1)
+        self.windows = [int(whole.at[number].window) for number in sorted(self.looking)]
+        self.gives_back = gives_back
+        some = max(len(self.each), 1)
+        self.rows = np.full(some, room, dtype=np.int64)
+        for slot, window in enumerate(self.windows):
+            if gives_back is not None and window and window - 1 + max(gives_back, 1) < room:
+                self.rows[slot] = window - 1 + max(gives_back, 1)
+        self.start = np.zeros(some, dtype=np.int64)
+        self.start[1:len(self.each)] = np.cumsum(self.rows[:len(self.each)] * np.array(self.each, dtype=np.int64))[:-1]
+        self.oldest = np.zeros(some, dtype=np.int64)  # the earliest position each still has (the C side moves it)
+        count = max(int(sum(int(rows) * each for rows, each in zip(self.rows, self.each))), 1)
         self.keys, self.values = nothing_yet(count, np.int16), nothing_yet(count, np.int16)
         self.kept = []  # what the layers that keep a matrix remember, and the shape of a layer's: matrices, shares, coarseness, last positions
         if self.keeping:
@@ -499,7 +512,7 @@ class Job:
             shapes = ((heads, int(m.wide), int(m.key_wide)), (heads,), (heads,), (int(m.taps) - 1, entering))  # (a matrix: a value's column after another)
             self.kept = [(nothing_yet(len(self.keeping) * int(np.prod(shape)), dtype), shape) for shape, dtype in zip(shapes, (np.int32, np.int64, np.int64, np.int16))]
         self.state = State(0, room, self.keys.ctypes.data, self.values.ctypes.data, *(numbers.ctypes.data for numbers, _ in self.kept))
-        self.state.before = self.before.ctypes.data
+        self.state.start, self.state.rows, self.state.oldest = self.start.ctypes.data, self.rows.ctypes.data, self.oldest.ctypes.data
         # A part with the layer a table is read before: what the last positions added from it, brought to length one
         # (so many positions x the stream's width, the earliest first), which the next pass's sums over positions take.
         # ... and the last tokens it read, by which (with the next ones) the next positions' rows of the table are found:
@@ -630,6 +643,8 @@ class Job:
         stood at each token, and the positions of such a pass are brought to it again as far as is kept. Likewise
         what a table gave the last positions, and a group's keys added up."""
         keep = max(self.read - tokens, 0)
+        if tokens > 0:
+            self._still_has(keep, f"cannot take back {tokens} of the {self.read} tokens read")
         if self.back is None:
             if tokens < 0:
                 self.state.read = keep
@@ -645,6 +660,27 @@ class Job:
             self.table_last[:] = through[-len(self.table_last):] if keep else self._no_token
         if not self.read:
             self.reads_to = None  # (it begins again: the keys its positions are chosen by are made from the first position on)
+
+    def goes_back_to(self):
+        """The earliest position, short of the first, that the job can be taken back to and read on from: where
+        a layer keeps its last positions only, one whose every layer still has the earliest position it looks at
+        (0: any position; past the room: none, a layer that looks at every position having lost some). By what the
+        job itself knows of its layers: positions are taken back while the model's layers are out of memory too.
+        (The C side asks the same of the layers a pass goes through before it reads: ``goes_on``.)"""
+        return max((int(oldest) + window - 1 if window else self.room + 1 for window, oldest in zip(self.windows, self.oldest) if oldest), default=0)
+
+    def _still_has(self, at, doing):
+        """Refuse, in words, to stand at position ``at`` (other than the first) where a layer no longer has what
+        that position looks at."""
+        least = self.goes_back_to()
+        if 0 < at < least:
+            raise ValueError(f"{doing}: its layers that look at their last positions only keep those"
+                             + (f" and {self.gives_back - 1} more" if self.gives_back else "") + f", and what a job that has read {at} "
+                             f"tokens looks at has been written over since (it goes back to {least} tokens read at the least, or to none)")
+
+    def stands_kept(self):
+        """Refuse a job that stands where its layers no longer have what its next position looks at."""
+        self._still_has(self.read, f"cannot read on from the {self.read} tokens read")
 
     def marked(self):
         """Where the job stands, to be put there again (``back_to``) whatever it reads meanwhile: how many
@@ -664,6 +700,7 @@ class Job:
         """Put the job where it stood when ``mark`` was taken (``marked``), having read no further than that since
         but for positions past it, which are forgotten."""
         read, *kept = mark
+        self._still_has(read, f"cannot go back to the {read} tokens read when it was marked")
         if kept:
             filling, counts, record = kept
             self.filling[:] = filling
@@ -680,10 +717,11 @@ class Job:
         """Come to stand as ``other`` does, a job of the same part of the same model with the same room: what it
         remembers of every position read is copied, and what its last pass kept to give positions back by, so
         that this one gives them back as that one would. Of jobs whose layers all look back, as ``marked``."""
-        if (other.first, other.last, other.room, other.reads_tokens, other.gives_scores) != (self.first, self.last, self.room, self.reads_tokens, self.gives_scores):
+        if ((other.first, other.last, other.room, other.reads_tokens, other.gives_scores, list(other.rows))
+                != (self.first, self.last, self.room, self.reads_tokens, self.gives_scores, list(self.rows))):
             raise ValueError("a job comes to stand as another of the same part and with the same room does")
         mark = other.marked()
-        self.keys[:], self.values[:] = other.keys, other.values
+        self.keys[:], self.values[:], self.oldest[:] = other.keys, other.values, other.oldest
         if self.chooses:
             self.chose[:] = other.chose
         if other.back is not None and int(other.back.rows) > (int(self.back.rows) if self._back else 0):
@@ -708,7 +746,8 @@ class Job:
 
     def layer(self, number):
         """What layer ``number`` remembers of the tokens read. A layer that looks back: keys and values, each tokens
-        x numbers a token. A layer that keeps a matrix: every head's matrix (heads x a value's width x a key's: a
+        x numbers a token, the earliest first: of every token read, or, where it has kept its last positions only,
+        of the last so many it still has. A layer that keeps a matrix: every head's matrix (heads x a value's width x a key's: a
         value's column after another, as the core keeps it), share and coarseness, and what the last positions
         were summed to (all of which stand as they are only once a token has been read)."""
         of_table = [self.table_tail, self.table_last] if self.reads_table and number == self.table_at else []  # (after the layer's own: what the table's step remembers)
@@ -718,16 +757,24 @@ class Job:
         if self.chooses:
             at = self.looking[number]
             chosen_by = [self.chose.reshape(-1, self.room // self.group, self.small)[at, :self.read // self.group], self.filling.reshape(-1, self.small)[at]]
-        return [self._of(kept, number)[:self.read] for kept in (self.keys, self.values)] + chosen_by + of_table
+        slot = self.looking[number]
+        rows, oldest = int(self.rows[slot]), int(self.oldest[slot])
+        if not oldest and self.read <= rows:  # (every position read, each in its own row)
+            return [self._of(kept, number)[:self.read] for kept in (self.keys, self.values)] + chosen_by + of_table
+        still = np.arange(oldest, self.read) % rows
+        return [self._of(kept, number)[still] for kept in (self.keys, self.values)] + chosen_by + of_table
 
     def _of(self, kept, number):
-        """Layer ``number``'s rows of the keys or the values the job remembers: a position a row, with room for all."""
+        """Layer ``number``'s rows of the keys or the values the job remembers: a position in the row its number
+        leaves when divided by the rows there are (its own, where there is one for every position)."""
         slot = self.looking[number]
-        start = self.room * int(self.before[slot])
-        return kept[start:start + self.room * self.each[slot]].reshape(self.room, self.each[slot])
+        start, rows = int(self.start[slot]), int(self.rows[slot])
+        return kept[start:start + rows * self.each[slot]].reshape(rows, self.each[slot])
 
     def put(self, number, *given):
-        """Take what a layer remembered elsewhere (as ``layer`` gives it, and then how many tokens had been read)."""
+        """Take what a layer remembered elsewhere (as ``layer`` gives it, and then how many tokens had been read). Of a
+        layer that looks back the keys and values of the last positions read will do where it looks at its last ones
+        only: at least those the next position looks at, and the job then goes back no further than they allow."""
         *given, read = given
         if self.reads_table and number == self.table_at:
             *given, tail, last = given
@@ -741,8 +788,17 @@ class Job:
             at = self.looking[number]
             self.chose.reshape(-1, self.room // self.group, self.small)[at, :read // self.group] = np.asarray(groups, dtype=np.int16).reshape(read // self.group, self.small)
             self.filling.reshape(-1, self.small)[at] = np.asarray(filling, dtype=np.int64).reshape(self.small)
+        slot = self.looking[number]
+        rows, window = int(self.rows[slot]), self.windows[slot]
         for kept, mine in zip((self.keys, self.values), given, strict=True):
-            self._of(kept, number)[:read] = np.asarray(mine, dtype=np.int16).reshape(read, self.each[self.looking[number]])
+            mine = np.asarray(mine, dtype=np.int16).reshape(-1, self.each[slot])
+            came = len(mine)
+            if not (min(read, window - 1) if window else read) <= came <= read:
+                raise ValueError(f"layer {number} came with {came} of the {read} positions read: " + (
+                    f"it looks at its last {window}, so the last {min(read, window - 1)} at least" if window else "it looks at every one, so all of them"))
+            lie = min(came, rows)  # (the last so many: all that came, where every position has a row)
+            self._of(kept, number)[np.arange(read - lie, read) % rows] = mine[came - lie:]
+            self.oldest[slot] = read - lie
 
 
 PRODUCTS = (("q", True), ("k", True), ("v", True), ("o", False), ("gate", False), ("up", False), ("down", False))  # a layer's, and whether each has a bias
@@ -1045,9 +1101,17 @@ class Passes:
         """How many positions a text can have at most."""
         return int(self.model.positions)
 
-    def job(self, room, first=0, last=None, reads_tokens=None, gives_scores=None):
-        """Memory for one job on a part of the model: see ``Job``."""
-        return Job(self, room, first, last, reads_tokens, gives_scores)
+    def job(self, room, first=0, last=None, reads_tokens=None, gives_scores=None, every=False):
+        """Memory for one job on a part of the model: see ``Job``. A layer that looks at its last positions only
+        keeps those and as many less one as a pass gives back (``gives_back``), where that is less than the room;
+        ``every``: every position, as the model's own job does (which is what such a job is set against)."""
+        return Job(self, room, first, last, reads_tokens, gives_scores, gives_back=None if every else self.gives_back)
+
+    def last_only(self, first=0, last=None):
+        """The layers of a part that look at their last positions only: a job on them made here (``job``) keeps
+        those and gives back no more than ``gives_back`` positions at a time."""
+        return [number for number in range(first, self.layers if last is None else last)
+                if self.kinds[number] != by_grids.MATRIX and self.at[number].window]
 
     def a_jobs_sizes(self):
         """Of a job of all the layers that is handed its stream (as one of a layer for guessing is): the bytes it
@@ -1073,6 +1137,7 @@ class Passes:
             raise ValueError("this part reads " + ("tokens" if job.reads_tokens else "the stream the part before it left"))
         count = len(tokens) if tokens is not None else len(hidden)
         job.past_what_it_reads(count)
+        job.stands_kept()
         read = self._rows(job, tokens)
         given = None if tokens is None else np.ascontiguousarray(tokens, dtype=np.int64)
         stream = None if hidden is None else np.ascontiguousarray(hidden, dtype=np.int32).reshape(count, self.stream_width)
@@ -1125,6 +1190,7 @@ class Passes:
             raise ValueError("a token for each job")
         for job in jobs:
             job.past_what_it_reads(1)
+            job.stands_kept()
         each = (ctypes.c_void_p * count)(*(ctypes.addressof(job.state) for job in jobs))
         best = np.zeros(count, dtype=np.int64)
         chance = chance if chance and any(chance) else None

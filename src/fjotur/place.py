@@ -88,7 +88,7 @@ class ModelFacts:
         (``contract.MatrixState``), spread over all the layers. Both are averages over the model's layers, which may
         be of two sorts; a stage is taken to hold them in the same mix.
     takes_back: a job can be taken back part of the way, any number of tokens at any time. Not where a layer keeps
-        a matrix.
+        a matrix, or anything else as it stands only, or only the last positions it looks at.
     given_back: how many positions of a pass asked about several the next pass may take back (``Engine.given_back``):
         what guessing and checking takes back of the guesses that did not hold. None: any number. See ``gives_back``.
     positions: the most positions a job can fill on the model as this device holds it (its file's table); None:

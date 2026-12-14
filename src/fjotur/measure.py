@@ -39,7 +39,7 @@ class LayerTiming:
     samples: dict = field(default_factory=dict)  # every raw time, in ms, by what was timed
     conditions: tuple = ()  # what the machine-state check found before and after
     job_bytes: int = 0  # what one layer remembers per job however long its text (a layer that keeps a matrix, and room to give positions back)
-    takes_back: bool = True  # a job can be taken back part of the way (no layer keeps a matrix)
+    takes_back: bool = True  # a job can be taken back part of the way, any number of tokens (no layer keeps a matrix, or its last positions only)
     given_back: int | None = None  # positions of a pass asked about several that the next pass may take back (``Engine.given_back``); None: any
     positions: int | None = None  # the most a job can fill on this model here (its file's table); None: nothing fixes it
     pieces: bool = False  # a prompt read over several passes changes nothing here (``Engine.reads_in_pieces``)
@@ -166,7 +166,8 @@ def time_layers(
         samples=samples,
         conditions=tuple(conditions),
         job_bytes=-(-fixed // layers),
-        takes_back=not any(isinstance(kept, MatrixState) for kept in state.layers.values()),
+        # (any number of tokens at any time: what the device says of positions given back is None then, ``Engine.given_back``)
+        takes_back=given_back is None and not any(isinstance(kept, MatrixState) for kept in state.layers.values()),
         given_back=given_back,
         positions=positions,
         pieces=pieces,

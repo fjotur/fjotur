@@ -391,13 +391,15 @@ typedef struct back {
     int64_t *small;             /* ... x the layers that look back x small width: the position's small key, as it joins its group's sum */
 } back_t;
 
-/* What a job remembers. A layer that looks back keeps every position's keys and values; a layer that keeps a
-   matrix keeps that, however long the text: so it gives back positions it has read only by what ``back`` keeps
-   of the pass that read them (``rewind_to``, ``stand_at``). The
+/* What a job remembers. A layer that looks back keeps its positions' keys and values: every position's, or, where
+   it looks at its last positions only and the memory was made for that, the last so many, written round a ring (a
+   position in the row its own number leaves when divided by the rows there are; ``oldest``: the earliest it still
+   has). A layer that keeps a matrix keeps that, however long the text: so it gives back positions it has read only
+   by what ``back`` keeps of the pass that read them (``rewind_to``, ``stand_at``). The
    layers of each sort lie one after another, in the order of the part of the model the memory is for. */
 typedef struct {
     int64_t read, room;            /* positions read, positions there is room for */
-    int16_t *keys, *values;     /* the layers that look back, one after another: room x kv_heads x head of each (``before``) */
+    int16_t *keys, *values;     /* the layers that look back, one after another: rows x kv_heads x head of each (``start``, ``rows``) */
     int32_t *matrix;            /* the layers that keep a matrix (none: 0) x value heads x a value's width x a key's width: a head's matrix lies a
                                    value's column after another, so that what it gives for a key or a query is a row of plain sums */
     int64_t *share, *coarser;   /* ... x value heads: how much of a head's matrix counts (of 2^31), and how many times it has been halved */
@@ -408,11 +410,13 @@ typedef struct {
     int16_t *chose;             /* ... x (room / group) x small width: the key of every group of positions read whole */
     int64_t *filling;           /* ... x small width: the small keys of the group not yet read whole, added up */
     back_t *back;               /* what is kept to give back positions of the last pass by (0: nothing is) */
-    const int64_t *before;      /* for each layer that looks back, in the part's order: how many numbers of one position's keys the ones
-                                   before it keep together (its own keys start room times that far in; its values likewise) */
+    /* For each layer that looks back, in the part's order: */
+    const int64_t *start;       /* how many numbers into ``keys`` its own begin (its values likewise) */
+    const int64_t *rows;        /* how many positions it has rows for: ``room``, or fewer where it keeps its last ones only */
+    int64_t *oldest;            /* the earliest position whose keys and values its rows still hold (0 until a row is written over) */
 } state_t;
-static inline int16_t *keys_of(const state_t *s, int64_t slot) { return s->keys + s->room * s->before[slot]; }
-static inline int16_t *values_of(const state_t *s, int64_t slot) { return s->values + s->room * s->before[slot]; }
+static inline int16_t *keys_of(const state_t *s, int64_t slot) { return s->keys + s->start[slot]; }
+static inline int16_t *values_of(const state_t *s, int64_t slot) { return s->values + s->start[slot]; }
 
 static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 #define TIMED(slot, what) do { double began_ = m->spent ? now() : 0; what; if (m->spent) m->spent[slot] += now() - began_; } while (0)
@@ -2118,6 +2122,11 @@ typedef struct {
     int32_t *steps;                      /* with 8-bit values: what each run of each position was divided by */
     int64_t *big, *more, *third;         /* sums coming out of products; position j's start at j * widest (third: j * kept) */
     int64_t widest, kept;                /* (kept: the most numbers any layer of the pass keeps of a position's keys) */
+    /* a layer that keeps its last positions only, in a pass of more positions than it has rows to spare (``kept_ready``): */
+    int16_t *apart_keys, *apart_values;  /* its keys and values from position ``apart_from`` on, a row each, until it has looked (0: in the job's memory) */
+    int64_t apart_from, apart_rows;
+    int16_t *lent;                       /* ... which lie in this, taken once for the pass */
+    size_t lent_size;
     int64_t *seen;
     room_t *room;                        /* what the ways of doing products keep between one product and the next */
     int needs;                           /* what the product this step prepares values for wants besides the narrowing */
@@ -2158,6 +2167,14 @@ typedef struct {
 /* Whose position j is, and where in that job's text. */
 static inline state_t *whose(const pass_t *c, int64_t j) { return c->each ? c->each[j] : c->s; }
 static inline int64_t place_of(const pass_t *c, int64_t j) { return c->each ? c->where[j] : c->at0 + j; }
+/* Where a layer's keys and values of a job's positions lie: a position's in the row its own number, counted from
+   ``from``, leaves when divided by ``rows`` (every position's in its own row where there are that many rows). */
+typedef struct { int16_t *keys, *values; int64_t rows, from; } kept_t;
+static inline kept_t kept_of(const pass_t *c, const state_t *s) {
+    if (c->apart_keys) return (kept_t){c->apart_keys, c->apart_values, c->apart_rows, c->apart_from};
+    return (kept_t){keys_of(s, c->slot), values_of(s, c->slot), s->rows[c->slot], 0};
+}
+static inline int64_t row_of(const kept_t *k, int64_t at) { return (at - k->from) % k->rows; }
 
 typedef void (*part_fn)(const pass_t *, int64_t part, int64_t parts);
 
@@ -2360,17 +2377,17 @@ static void turn_all(const pass_t *c, int64_t part, int64_t parts) {
     const int64_t width = m->width, across = heads_width(y), kv_width = kept_width(y);
     (void)part; (void)parts;
     POSITIONS(c, j) {
-        state_t *s = whose(c, j);
-        int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
         const int64_t at = place_of(c, j);
+        const kept_t kept = kept_of(c, whose(c, j));
+        int16_t *keys = kept.keys + row_of(&kept, at) * kv_width, *values = kept.values + row_of(&kept, at) * kv_width;  /* (the position's own) */
         int64_t *q = c->big + j * c->widest, *k = c->more + j * c->widest, *v = c->third + j * c->kept, *note = note_of(c, j);
         for (int64_t i = 0; i < across; i++) q[i] = clamp(q[i], TOP);
         if (note) for (int64_t i = 0; i < across; i++) note[width + i] = q[i];
         turn(y, q, y->heads, at, c->q + j * across);
         if (note) for (int64_t i = 0; i < across; i++) note[width + across + i] = c->q[j * across + i];
         for (int64_t i = 0; i < kv_width; i++) k[i] = clamp(k[i], TOP);
-        turn(y, k, y->kv_heads, at, keys + at * kv_width);
-        for (int64_t i = 0; i < kv_width; i++) values[at * kv_width + i] = (int16_t)clamp(v[i], TOP);
+        turn(y, k, y->kv_heads, at, keys);
+        for (int64_t i = 0; i < kv_width; i++) values[i] = (int16_t)clamp(v[i], TOP);
     }
 }
 
@@ -2503,6 +2520,26 @@ static inline void looked_back(const pass_t *c, int64_t j) {
     if (note) for (int64_t i = 0; i < across; i++) note[NOTED_MIXED(m, c->y) + i] = mixed[i];
     narrowed(c, c->mixed, j, across);
 }
+/* A query's sums with ``count`` keys that lie a row after another, each brought to the scores' grid: into ``score``,
+   and the best of them and of ``best`` given back. */
+static inline int64_t scored(const int16_t *mine, const int16_t *theirs, int64_t kv_width, int64_t head, int by, int64_t count, int64_t *score, int64_t best) {
+    if (head == 64)  /* the usual sizes: said outright, so that nothing is asked on the way through a head */
+        for (int64_t t = 0; t < count; t++) {
+            score[t] = clamp(shift(sum16(mine, theirs + t * kv_width, 64), by), STREAM);
+            if (score[t] > best) best = score[t];
+        }
+    else if (head == 128)
+        for (int64_t t = 0; t < count; t++) {
+            score[t] = clamp(shift(sum16(mine, theirs + t * kv_width, 128), by), STREAM);
+            if (score[t] > best) best = score[t];
+        }
+    else
+        for (int64_t t = 0; t < count; t++) {
+            score[t] = clamp(shift(sum16(mine, theirs + t * kv_width, head), by), STREAM);
+            if (score[t] > best) best = score[t];
+        }
+    return best;
+}
 static void attend(const pass_t *c, int64_t part, int64_t parts) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
@@ -2518,8 +2555,8 @@ static void attend(const pass_t *c, int64_t part, int64_t parts) {
     for (int64_t first; (first = atomic_fetch_add(c->next, c->some)) < units; )
         for (int64_t unit = first; unit < first + c->some && unit < units; unit++) {
             const int64_t j = unit / y->heads, hd = unit % y->heads;
-            const state_t *s = whose(c, j);
-            const int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
+            const kept_t of = kept_of(c, whose(c, j));
+            const int16_t *keys = of.keys, *values = of.values;
             const int64_t at = place_of(c, j);
             int16_t *mixed = c->mixed + j * width;
             const int64_t from = (hd / share) * head;
@@ -2530,37 +2567,32 @@ static void attend(const pass_t *c, int64_t part, int64_t parts) {
             /* ... or, in a layer that looks at its last positions only, itself and the ones just before it */
             const int64_t since = !looks && y->window && at + 1 > y->window ? at + 1 - y->window : 0;
             const int64_t reach = looks ? c->looking[j] : at + 1 - since;
+            /* ... which lie one row after another from the first of them, and, where the rows are a ring that these
+               positions go round the end of, from its first row on: ``lap`` is the position in the first row as the
+               first of them has it, ``round`` the first of them to lie in it again (past ``at`` where none does) */
+            const int64_t lap = since - (since - of.from) % of.rows, round = lap + of.rows < at + 1 ? lap + of.rows : at + 1;
             if (looks)
                 for (int64_t i = 0; i < reach; i++) {
                     score[i] = clamp(shift(sum16(mine, theirs + looks[i] * kv_width, head), y->by_scores), STREAM);
                     if (score[i] > best) best = score[i];
                 }
-            else if (head == 64)  /* the usual sizes: said outright, so that nothing is asked on the way through a head */
-                for (int64_t t = since; t <= at; t++) {
-                    score[t - since] = clamp(shift(sum16(mine, theirs + t * kv_width, 64), y->by_scores), STREAM);
-                    if (score[t - since] > best) best = score[t - since];
-                }
-            else if (head == 128)
-                for (int64_t t = since; t <= at; t++) {
-                    score[t - since] = clamp(shift(sum16(mine, theirs + t * kv_width, 128), y->by_scores), STREAM);
-                    if (score[t - since] > best) best = score[t - since];
-                }
-            else
-                for (int64_t t = since; t <= at; t++) {
-                    score[t - since] = clamp(shift(sum16(mine, theirs + t * kv_width, head), y->by_scores), STREAM);
-                    if (score[t - since] > best) best = score[t - since];
-                }
+            else {  /* the rows from the first of them to the last row, then (if any) those from the first row on */
+                best = scored(mine, theirs + (since - lap) * kv_width, kv_width, head, y->by_scores, round - since, score, best);
+                best = scored(mine, theirs, kv_width, head, y->by_scores, at + 1 - round, score + (round - since), best);
+            }
             /* what each key counts for, before they are made to add up to one; a key that counts for nothing is
                written over by the next */
             int64_t all = 0;
             int64_t some = 0;
-            for (int64_t t = 0; t < reach; t++) {
-                int64_t index = shift(best - score[t], y->fine - 7);  /* how far under the best, in 128ths */
-                const int32_t e = m->exp[index > 2560 ? 2560 : index];
-                all += e;
-                kept[some] = looks ? looks[t] : since + t; weight[some] = e;
-                some += e != 0;
-            }
+            /* (``kept``: the row each lies in; the rows up to the last one, then those from the first on) */
+            for (int64_t t = 0, turns = looks ? reach : round - since, row = since - lap; t < reach; row = -turns, turns = reach)
+                for (; t < turns; t++) {
+                    int64_t index = shift(best - score[t], y->fine - 7);  /* how far under the best, in 128ths */
+                    const int32_t e = m->exp[index > 2560 ? 2560 : index];
+                    all += e;
+                    kept[some] = looks ? looks[t] : row + t; weight[some] = e;
+                    some += e != 0;
+                }
             const int k_ = (int)bits_past_12(all);
             const int64_t r = over_total(all, k_);
             /* a weight is under 2^18 (at most all * r >> (k + 7), with all >> k under 2^12 and r at most 2^12), so it
@@ -2604,7 +2636,7 @@ static void after_attention(const pass_t *c, int64_t part, int64_t parts) {
 void attend_alone(const model_t *m, int64_t layer, const int16_t *q, int16_t *keys, int16_t *values, int64_t n, int16_t *mixed) {
     static const int64_t first = 0;  /* (the one layer's keys begin where the memory does) */
     const layer_t *y = &m->layer[layer];
-    state_t s = {.read = 0, .room = n, .keys = keys, .values = values, .before = &first};
+    state_t s = {.read = 0, .room = n, .keys = keys, .values = values, .start = &first, .rows = &n};
     atomic_long next = 0;
     room_t room = {{0, 0}, {0, 0}};
     pass_t c = {.m = m, .s = &s, .y = y, .n = n, .q = (int16_t *)q, .mixed = mixed, .widest = heads_width(y), .room = &room, .next = &next, .some = n * y->heads};
@@ -3303,6 +3335,75 @@ static void table_step(pass_t *c, int64_t count) {
    a kind of layer; ``looked``: the positions looked back over, all told. */
 typedef void (*mixes_fn)(pass_t *c, int64_t count, int64_t looked);
 
+/* -- what a layer that keeps its last positions only has rows for ----------------------------------------------
+   Such a layer has rows for the positions it looks at and some to spare, and a position's keys and values are
+   written over those of the position as many rows before it. Nothing a position still looks at may be written
+   over before it has looked: a pass of no more positions than the rows to spare, and one more, writes them where
+   they belong and looks. A longer pass has the layer's keys and values lie apart while it looks (the positions
+   before the pass that its first position looks at, then its own, a row each), and its last ones are written
+   into the rows after. Either way each position looks at the same keys and values as where every one is kept. */
+/* The rows of a job's layer are about to hold ``count`` positions from ``at`` on: the earliest it then still has. */
+static inline void kept_through(state_t *s, int64_t slot, int64_t at, int64_t count) {
+    if (!at) s->oldest[slot] = 0;  /* (the text starts again: what the rows held is no position of it) */
+    if (at + count - s->rows[slot] > s->oldest[slot]) s->oldest[slot] = at + count - s->rows[slot];
+}
+/* A layer's keys and values from position ``from`` up to ``to``, between the rows of a job (``in``: into them) and
+   rows that hold them one after another from position ``first`` on. */
+static void kept_moved(const state_t *s, int64_t slot, int64_t kv_width, int16_t *keys, int16_t *values, int64_t first, int64_t from, int64_t to, int in) {
+    const int64_t rows = s->rows[slot];
+    for (int64_t at = from; at < to; ) {
+        const int64_t row = at % rows, run = to - at < rows - row ? to - at : rows - row;
+        int16_t *ours[2] = {keys_of(s, slot) + row * kv_width, values_of(s, slot) + row * kv_width};
+        int16_t *theirs[2] = {keys + (at - first) * kv_width, values + (at - first) * kv_width};
+        for (int i = 0; i < 2; i++) memcpy(in ? ours[i] : theirs[i], in ? theirs[i] : ours[i], sizeof(int16_t) * (size_t)(run * kv_width));
+        at += run;
+    }
+}
+/* Whether a pass of ``count`` positions from ``at`` on is more than a layer of ``rows`` rows that looks at its last
+   ``window`` positions writes where they belong before it looks. */
+static inline int lies_apart(int64_t window, int64_t rows, int64_t at, int64_t count) {
+    return window && at + count > rows && count > rows - window + 1;
+}
+static void kept_ready(pass_t *c, int64_t count) {
+    const layer_t *y = c->y;
+    c->apart_keys = c->apart_values = 0;
+    if (c->each) {  /* one position of each job: the row it is written in is of a position it does not look at */
+        for (int64_t j = 0; j < count; j++) kept_through(c->each[j], c->slot, c->where[j], 1);
+        return;
+    }
+    state_t *s = c->s;
+    const int64_t at = c->at0, kv_width = kept_width(y);
+    if (!lies_apart(y->window, s->rows[c->slot], at, count)) { kept_through(s, c->slot, at, count); return; }
+    const int64_t carried = at < y->window - 1 ? at : y->window - 1;  /* the positions before the pass that its first looks at */
+    c->apart_from = at - carried; c->apart_rows = carried + count;
+    c->apart_keys = c->lent; c->apart_values = c->lent + c->apart_rows * kv_width;
+    kept_moved(s, c->slot, kv_width, c->apart_keys, c->apart_values, c->apart_from, c->apart_from, at, 0);
+}
+static void kept_settled(pass_t *c, int64_t count) {
+    if (!c->apart_keys) return;
+    state_t *s = c->s;
+    const int64_t to = c->at0 + count, rows = s->rows[c->slot];
+    kept_through(s, c->slot, c->at0, count);
+    kept_moved(s, c->slot, kept_width(c->y), c->apart_keys, c->apart_values, c->apart_from, count < rows ? c->at0 : to - rows, to, 1);
+    c->apart_keys = c->apart_values = 0;
+}
+/* Whether what a job remembers lets it read ``count`` positions from ``at`` on through layers ``first`` to ``last``:
+   each layer that looks back has a row for every position it is to keep, and still has the earliest that
+   position ``at`` looks at. */
+static inline int looks_back(const layer_t *y);
+static int goes_on(const model_t *m, const state_t *s, int64_t first, int64_t last, int64_t at, int64_t count) {
+    int64_t slot = 0;
+    for (int64_t l = first; l < last; l++) {
+        const layer_t *y = &m->layer[l];
+        if (!looks_back(y)) continue;
+        const int64_t rows = s->rows[slot], window = y->window;
+        if ((!window || rows < window) && at + count > rows) return 0;  /* (it keeps every position, or cannot keep those it looks at) */
+        if (at && s->oldest[slot] > (window && at + 1 > window ? at + 1 - window : 0)) return 0;
+        slot++;
+    }
+    return 1;
+}
+
 /* A position's queries, keys and values of a layer of normalised attention, from their sums: each head's row of
    each over the root of its squares (and the layer's small number), a query and a key by their gains, each
    rounded once onto its grid; the queries and keys turned by the position; keys and values into what the job
@@ -3313,9 +3414,9 @@ static void normed_all(const pass_t *c, int64_t part, int64_t parts) {
     const int64_t width = m->width, across = heads_width(y), kv_width = kept_width(y), head = y->head;
     (void)part; (void)parts;
     POSITIONS(c, j) {
-        state_t *s = whose(c, j);
-        int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
         const int64_t at = place_of(c, j);
+        const kept_t kept = kept_of(c, whose(c, j));
+        int16_t *keys = kept.keys + row_of(&kept, at) * kv_width, *values = kept.values + row_of(&kept, at) * kv_width;  /* (the position's own) */
         int64_t *q = c->big + j * c->widest, *k = c->more + j * c->widest, *v = y->v_from_k ? k : c->third + j * c->kept, *note = note_of(c, j);
         int64_t one[head];
         for (int64_t i = 0; i < across; i++) q[i] = clamp(q[i], TOP);
@@ -3327,10 +3428,10 @@ static void normed_all(const pass_t *c, int64_t part, int64_t parts) {
         if (!y->v_from_k) for (int64_t i = 0; i < kv_width; i++) v[i] = clamp(v[i], TOP);
         for (int64_t hd = 0; hd < y->kv_heads; hd++) {  /* (the values first: where they are the key's sums, before those are replaced) */
             once_over_root(v + hd * head, head, y->floor_v, 0, 0, 0, y->by_value, TOP, one);
-            for (int64_t i = 0; i < head; i++) values[at * kv_width + hd * head + i] = (int16_t)one[i];
+            for (int64_t i = 0; i < head; i++) values[hd * head + i] = (int16_t)one[i];
         }
         for (int64_t hd = 0; hd < y->kv_heads; hd++) once_over_root(k + hd * head, head, y->floor_k, 0, y->gain_k, 0, y->by_gain_k, TOP, k + hd * head);
-        turn(y, k, y->kv_heads, at, keys + at * kv_width);
+        turn(y, k, y->kv_heads, at, keys);
     }
 }
 
@@ -3396,17 +3497,16 @@ static void gated_keys(const pass_t *c, int64_t part, int64_t parts) {
     const int64_t head = y->head, kv_width = kept_width(y);
     (void)part; (void)parts; (void)m;
     POSITIONS(c, j) {
-        state_t *s = whose(c, j);
-        int16_t *keys = keys_of(s, c->slot), *values = values_of(s, c->slot);
         const int64_t at = place_of(c, j);
+        const kept_t kept = kept_of(c, whose(c, j));
         int64_t *k = c->more + j * c->widest;
         const int64_t *v = c->third + j * c->kept;
-        int16_t *mine = keys + at * kv_width;
+        int16_t *mine = kept.keys + row_of(&kept, at) * kv_width, *values = kept.values + row_of(&kept, at) * kv_width;  /* (the position's own) */
         for (int64_t i = 0; i < kv_width; i++) k[i] = clamp(k[i], TOP);
         for (int64_t hd = 0; hd < y->kv_heads; hd++) length_one(k + hd * head, head, y->gain_k, y->by_gain_k, mine + hd * head);
         for (int64_t i = 0; i < kv_width; i++) k[i] = mine[i];
         turn(y, k, y->kv_heads, at, mine);
-        for (int64_t i = 0; i < kv_width; i++) values[at * kv_width + i] = (int16_t)clamp(v[i], TOP);
+        for (int64_t i = 0; i < kv_width; i++) values[i] = (int16_t)clamp(v[i], TOP);
     }
 }
 /* -- choosing: attention that looks only at positions chosen for it ------------------------------------------
@@ -3852,10 +3952,24 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
         if (y->beside && y->beside->chosen > most_chosen) most_chosen = y->beside->chosen;
         beside |= y->beside != 0;
     }
+    /* What each job remembers lets it go on from where it stands; and where the pass is more than a layer that
+       keeps its last positions only writes before it looks, room for that layer's keys and values to lie apart. */
+    for (int64_t j = 0; j < (each ? count : 1); j++)
+        if (!goes_on(m, each ? each[j] : s, first, last, each ? each[j]->read : at0, each ? 1 : count)) return -1;
+    size_t lent_size = 0;
+    if (!each)
+        for (int64_t l = first, slot = 0; l < last; l++) {
+            const layer_t *y = &m->layer[l];
+            if (!looks_back(y)) continue;
+            const size_t apart = lies_apart(y->window, s->rows[slot++], at0, count) ? (size_t)(2 * ((at0 < y->window - 1 ? at0 : y->window - 1) + count) * kept_width(y)) : 0;
+            if (apart > lent_size) lent_size = apart;
+        }
+    int16_t *lent = lent_size ? grab(sizeof(int16_t) * lent_size) : 0;
+    if (lent_size && !lent) return -1;
     atomic_long next = 0;
     room_t room = {{0, 0}, {0, 0}};
     pass_t c = {.m = m, .s = s, .n = count, .at0 = at0, .from = from, .l0 = first, .widest = widest, .kept = kv_width, .seen = seen, .room = &room, .next = &next, .some = 1,
-                .noted = noted, .note_at = note_first};
+                .noted = noted, .note_at = note_first, .lent = lent, .lent_size = lent_size};
     /* A pass of one position has its products on the threads for one position (as many as the machine's memory
        serves: more only wait for it). Its steps go to the same ones, which are awake for it: the threads kept for
        many positions may be many more, and waking them for a step of one position costs more than the step. */
@@ -3937,7 +4051,9 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
                 memcpy(c.save->again, c.again + c.save_from * all, sizeof(int16_t) * (count - c.save_from) * all);
             }
         }
+        if (looks_back(y)) kept_ready(&c, count);
         mixes[y->kind](&c, count, looked);
+        if (looks_back(y)) kept_settled(&c, count);
         if (c.save && looks_back(y)) c.save->chooses[c.slot] = chooses(m, y);
         if (c.save && !looks_back(y)) {  /* what each kept position brought to this layer's matrices, and to what its last positions leave */
             const int64_t keys = keys_width(m), ins = entering_width(m), heads = m->value_heads, before = m->taps - 1;
@@ -3999,7 +4115,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     if (m->spent) m->spent[6] += now() - began;  /* the whole call: what the others leave is norms, turning, the curve, and the rest */
     drop(c.steps); drop(c.h); drop(c.x); drop(c.q); drop(c.mixed); drop(c.let); drop(c.inner); drop(c.halved); drop(c.high); drop(c.big); drop(c.more); drop(c.third); room_free(&room);
     drop(c.made); drop(c.asked); drop(c.read); drop(c.dense); drop(c.normed); drop(c.back); drop(c.added); drop(c.again); drop(c.small_q); drop(c.looks); drop(c.looking);
-    drop(c.entering); drop(c.unit_q); drop(c.unit_k); drop(c.value); drop(c.written); drop(c.keeps);
+    drop(c.entering); drop(c.unit_q); drop(c.unit_k); drop(c.value); drop(c.written); drop(c.keeps); drop(c.lent);
     for (int64_t i = 0; i < expert_rooms; i++) expert_room_free(&c.expert_room[i]);
     free(c.expert_room);
     free(where);
@@ -4515,20 +4631,23 @@ state_t *state_of(const model_t *m, int64_t layers, int64_t room) {
     const int64_t each = m->layers ? kept_width(&m->layer[0]) : 0;
     const size_t count = (size_t)(layers * room * each);
     state_t *s = calloc(1, sizeof(state_t));
-    int64_t *before = calloc((size_t)(layers ? layers : 1), sizeof(int64_t));
-    if (!s || !before) { free(s); free(before); return 0; }
-    for (int64_t l = 0; l < layers; l++) before[l] = l * each;
-    s->room = room; s->before = before; s->keys = calloc(count ? count : 1, sizeof(int16_t)); s->values = calloc(count ? count : 1, sizeof(int16_t));
-    if (!s->keys || !s->values) { free(s->keys); free(s->values); free(before); free(s); return 0; }
+    int64_t *lies = calloc((size_t)(3 * (layers ? layers : 1)), sizeof(int64_t));  /* where each layer's begin, its rows, the earliest it has */
+    if (!s || !lies) { free(s); free(lies); return 0; }
+    const int64_t some = layers ? layers : 1;
+    for (int64_t l = 0; l < layers; l++) { lies[l] = l * room * each; lies[some + l] = room; }  /* (a row for every position) */
+    s->room = room; s->start = lies; s->rows = lies + some; s->oldest = lies + 2 * some;
+    s->keys = calloc(count ? count : 1, sizeof(int16_t)); s->values = calloc(count ? count : 1, sizeof(int16_t));
+    if (!s->keys || !s->values) { free(s->keys); free(s->values); free(lies); free(s); return 0; }
     return s;
 }
 state_t *state_new(const model_t *m, int64_t room) { return state_of(m, m->layers, room); }
-void state_free(state_t *s) { if (s) { free(s->keys); free(s->values); free((void *)s->before); free(s); } }
+void state_free(state_t *s) { if (s) { free(s->keys); free(s->values); free((void *)s->start); free(s); } }
 int64_t state_read(const state_t *s) { return s->read; }
 int64_t state_room(const state_t *s) { return s->room; }
 /* Say how many tokens it has read (after their layers' memory was brought from elsewhere). */
 void state_stands_at(state_t *s, int64_t read) { s->read = read < 0 ? 0 : (read > s->room ? s->room : read); }
-/* What the ``at``-th of its layers remembers: room x (kv_heads * head) numbers each, the tokens read first. */
+/* What the ``at``-th of its layers remembers: its rows x (kv_heads * head) numbers each; where it has a row for every
+   position (as what ``state_of`` makes has), the tokens read first. */
 int16_t *state_keys(state_t *s, const model_t *m, int64_t at) { (void)m; return keys_of(s, at); }
 int16_t *state_values(state_t *s, const model_t *m, int64_t at) { (void)m; return values_of(s, at); }
 int64_t model_vocab(const model_t *m) { return m->vocab; }

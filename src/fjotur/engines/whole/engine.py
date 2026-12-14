@@ -128,11 +128,18 @@ class _Chunk:
             return []
         return [n for n in range(self.first, self.last) if kinds[n] != MATRIX]
 
+    def last_only(self) -> list[int]:
+        """Its layers that look at their last positions only, on a core whose jobs then keep those and a few more
+        (not every position's keys and values): a job on them goes back as far as what is kept allows, which is at
+        least the positions of a pass that the core gives back."""
+        said = getattr(self.source.whole, "last_only", None)
+        return said(self.first, self.last) if said is not None else []
+
     def given_back(self) -> int | None:
         """How many of the last positions of a pass a job on it can be given back, the pass read for that: None,
-        any number (every layer keeps each position's own); where a layer keeps something as it stands only, as
-        many as the core says it gives back (``gives_back``), which may be none."""
-        if not (self.keeping() or self.choosing() or WholeEngine._table_before(self) is not None):
+        any number (every layer keeps each position's own); where a layer keeps something as it stands only, or
+        its last positions only, as many as the core says it gives back (``gives_back``), which may be none."""
+        if not (self.keeping() or self.choosing() or WholeEngine._table_before(self) is not None or self.last_only()):
             return None
         return int(getattr(self.source.whole, "gives_back", 0))
 
@@ -1039,7 +1046,8 @@ class WholeEngine:
                 if number in keeping:  # as the core keeps it: matrix, share, coarseness, the last positions
                     layers[number] = MatrixState(*(Array(tuple(a.shape), str(a.dtype), a.tobytes()) for a in kept), MATRIX_LAYOUT)
                 else:
-                    layers[number] = LayerState(*(Array((1, memory.read, whole.at[number].kv_heads, whole.at[number].head), "int16", a.tobytes()) for a in kept))
+                    # (every position read; or the last ones, the earliest first, of a layer that has kept only those)
+                    layers[number] = LayerState(*(Array((1, len(a), whole.at[number].kv_heads, whole.at[number].head), "int16", a.tobytes()) for a in kept))
             written = chunk.written.get(job)
             if written is not None:
                 written.upto(memory.read)
@@ -1102,10 +1110,17 @@ class WholeEngine:
                                       f"lays it out as {MATRIX_LAYOUT}: the same numbers would be read in the wrong places")
                 wanted = kept if n in keeping else [((1, state.tokens_read, whole.at[n].kv_heads, whole.at[n].head), "int16")] * 2
                 arrays = (layer.matrix, layer.share, layer.coarseness, layer.last) if n in keeping else (layer.keys, layer.values)
+                # A layer that looks at its last positions only may come with those: the ones the next position looks
+                # at, or more, up to every position read (both its keys and its values of the same ones).
+                window = 0 if n in keeping else int(getattr(whole.at[n], "window", 0) or 0)
+                least = min(state.tokens_read, window - 1) if window else state.tokens_read
                 for array, (should, dtype) in zip(arrays, wanted):
-                    if array.dtype != dtype or tuple(array.shape) != tuple(should):
-                        raise EngineError(f"state for {job}, layer {n}: {tuple(array.shape)} in {array.dtype}, where this engine "
-                                          f"remembers {tuple(should)} in {dtype}")
+                    shape = tuple(array.shape)
+                    last_ones = window and len(shape) == 4 and least <= shape[1] <= state.tokens_read and shape[1] == tuple(arrays[0].shape)[1]
+                    if array.dtype != dtype or (shape != tuple(should) and not (last_ones and shape[:1] + shape[2:] == tuple(should)[:1] + tuple(should)[2:])):
+                        raise EngineError(f"state for {job}, layer {n}: {shape} in {array.dtype}, where this engine "
+                                          f"remembers {tuple(should)} in {dtype}"
+                                          + (f" (or of its last positions only, {least} of them at least)" if window else ""))
             self._forgotten(chunk.jobs.pop(job, None))
             memory = self._job(chunk, job)
             if state.tokens_read > memory.room:

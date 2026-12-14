@@ -46,9 +46,10 @@ class NoRoom(EngineError):
 
 class CannotTakeBack(EngineError):
     """The job cannot be taken back that far: a layer of it keeps a matrix (``contract.MatrixState``), which is not
-    kept as it stood at each token. It can be taken back whole (forgotten, and read again), or not at all; whoever
-    asked chooses which. (An engine may still give back the last positions of a pass it read in order to: what it
-    guessed ahead itself. That is its own, and nothing a caller can count on.)"""
+    kept as it stood at each token; or a layer keeps only the last positions it looks at, and the ones a job taken
+    back so far would look at have been written over. It can be taken back whole (forgotten, and read again), or
+    not at all; whoever asked chooses which. (An engine may still give back the last positions of a pass it read
+    in order to: what it guessed ahead itself, as many as ``given_back`` says.)"""
 
 
 class Trainer(Protocol):
@@ -202,7 +203,9 @@ class Engine(Protocol):
         about more than its last position (``run``'s ``last``): all but the first of those are positions that may
         not hold (each the token the one before is asked about), and the next pass may take some of them back
         (``rewind``). None: any number, as every position's memory is its own (and such a job is taken back any
-        number of tokens at any time). Otherwise as many as this, of the pass just read and until the job reads on;
+        number of tokens at any time). Otherwise as many as this, of the pass just read and until the job reads on
+        (a layer that keeps a matrix, or a layer that looks at its last positions only on a device that keeps no
+        more than those and these: such a job goes back as far as what is kept allows, ``CannotTakeBack`` past it);
         0 where a job stands only as it is and nothing is kept for it (``CannotTakeBack`` for anything but all).
         Whoever has a model's next tokens guessed and checked asks this of every chunk on the way, and guesses no
         more at once than the least of them gives back."""

@@ -230,8 +230,11 @@ class Output:
 
 @dataclass(frozen=True)
 class LayerState:
-    """What one layer that looks back over every position remembers about one job: the keys and values of each
-    position read. It grows with the text, and can be cut back to any length."""
+    """What one layer that looks back remembers about one job: the keys and values of each position read, the
+    earliest first. It grows with the text, and can be cut back to any length. Of a layer that looks at its last
+    positions only, a device that keeps no more than those hands over the last positions it has (the shape says how
+    many: at least the ones the next position looks at), and a job that came so is cut back no further than they
+    reach (``Engine.given_back``, ``CannotTakeBack``)."""
 
     keys: Array
     values: Array
