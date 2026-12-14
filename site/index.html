@@ -35,6 +35,7 @@
   @media (prefers-color-scheme: dark) {
     :root { --text: #F2F2F2; --muted: #9A9A9A; --line: #2A2A2A; --bg: #111111; --soft: #1A1A1A; --seg-b: #5E5E5E; }
   }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 96px; } /* iOS would otherwise enlarge the text when the phone turns sideways */
   * { box-sizing: border-box; }
   body { margin: 0; font-size: 16px; line-height: 1.6; }
   header, footer { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
@@ -142,7 +143,7 @@
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
   @media (max-width: 420px) { html[lang^="zh"] .hero h1 { font-size: 32px; } }
-  @media (max-width: 800px) {
+  @media (max-width: 800px), (max-height: 520px) and (orientation: landscape) {
     .hero h1 { font-size: 36px; }
     header nav a.opt { display: none; }
     .story { grid-template-columns: 1fr; gap: 0; }
@@ -155,6 +156,21 @@
     .scene h2 { font-size: 24px; }
     .scene p { font-size: 16px; }
     .plans { grid-template-columns: 1fr; gap: 32px; }
+  }
+
+  /* A phone on its side: too short for the header and the pool both to stay, so only the pool stays. */
+  @media (max-height: 520px) and (orientation: landscape) {
+    header { position: static; }
+    html { scroll-padding-top: 16px; }
+    .stage { top: 0; padding-top: 8px; }
+    .scene { min-height: 90vh; padding-bottom: 8vh; }
+  }
+  /* Fingers, not a mouse: every link and control gets a target at least 44px tall, without moving anything. */
+  @media (pointer: coarse) {
+    header nav a, footer a { padding: 11px 0; }
+    select { min-height: 44px; }
+    .tabs button, .copy { min-height: 44px; }
+    #check summary { padding: 11px 0; }
   }
 
   /* Scroll-linked touches where the browser can do them; without them every part simply stands as it is. */
@@ -224,7 +240,7 @@
   </div>
 
   <div class="col">
-  <section id="install" class="reveal">
+  <section id="install"><div class="reveal">
     <h2 data-t="installTitle">Install</h2>
     <div class="tabs" role="tablist">
       <button role="tab" data-os="mac" aria-selected="true">macOS</button>
@@ -237,7 +253,7 @@
       <pre class="cmd"><code id="checkCmd"></code></pre>
       <p class="note"><span data-t="checkHash">The hash the second line prints must be exactly this; if it doesn't, don't run the third:</span> <code id="hash"></code></p>
     </details>
-  </section>
+  </div></section>
 
   <section class="reveal">
     <h2 data-t="stepsTitle">About 15 minutes</h2>
@@ -254,13 +270,13 @@
     <p data-t="need">You need two or more computers, which can be Macs with Apple silicon or Windows PCs with an NVIDIA card (Linux support is coming), on one network, with nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.</p>
   </section>
 
-  <section id="pricing" class="reveal">
+  <section id="pricing"><div class="reveal">
     <h2 class="big" data-t="priceTitle">Pricing</h2>
     <div class="plans">
       <div><h3 data-t="freeTitle">Personal: free</h3><p data-t="free">Pooling your own machines stays free: the pool, the local page, the OpenAI-compatible endpoint and the MCP server will not be taken out of the free edition and sold back to you. The engine and the personal pool stay Apache 2.0, with no account to sign up for.</p></div>
       <div><h3 data-t="teamTitle">Teams and companies</h3><p data-t="team">Run work on the Macs and PCs your company already has, with the data staying on your own machines.</p><p class="pays" data-t="teamPays">Teams will pay for what they use together:</p><ul class="feats"><li data-t="teamF1">A job queue and history the whole team shares</li><li data-t="teamF2">Pinned models and settings, so everyone uses the same ones</li><li data-t="teamF3">Rerunning a job on another machine in one click</li><li data-t="teamF4">Checking results against each other on different devices, as a step in your workflow</li><li data-t="teamF5">Usage across the team</li></ul><p data-contact hidden data-t="teamAsk">If you'd like to use it in your team, write to us.</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">Email us</a></div>
     </div>
-  </section>
+  </div></section>
   </div>
 
 </main>

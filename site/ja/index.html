@@ -35,6 +35,7 @@
   @media (prefers-color-scheme: dark) {
     :root { --text: #F2F2F2; --muted: #9A9A9A; --line: #2A2A2A; --bg: #111111; --soft: #1A1A1A; --seg-b: #5E5E5E; }
   }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 96px; } /* iOS would otherwise enlarge the text when the phone turns sideways */
   * { box-sizing: border-box; }
   body { margin: 0; font-size: 16px; line-height: 1.6; }
   header, footer { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
@@ -142,7 +143,7 @@
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
   @media (max-width: 420px) { html[lang^="zh"] .hero h1 { font-size: 32px; } }
-  @media (max-width: 800px) {
+  @media (max-width: 800px), (max-height: 520px) and (orientation: landscape) {
     .hero h1 { font-size: 36px; }
     header nav a.opt { display: none; }
     .story { grid-template-columns: 1fr; gap: 0; }
@@ -155,6 +156,21 @@
     .scene h2 { font-size: 24px; }
     .scene p { font-size: 16px; }
     .plans { grid-template-columns: 1fr; gap: 32px; }
+  }
+
+  /* A phone on its side: too short for the header and the pool both to stay, so only the pool stays. */
+  @media (max-height: 520px) and (orientation: landscape) {
+    header { position: static; }
+    html { scroll-padding-top: 16px; }
+    .stage { top: 0; padding-top: 8px; }
+    .scene { min-height: 90vh; padding-bottom: 8vh; }
+  }
+  /* Fingers, not a mouse: every link and control gets a target at least 44px tall, without moving anything. */
+  @media (pointer: coarse) {
+    header nav a, footer a { padding: 11px 0; }
+    select { min-height: 44px; }
+    .tabs button, .copy { min-height: 44px; }
+    #check summary { padding: 11px 0; }
   }
 
   /* Scroll-linked touches where the browser can do them; without them every part simply stands as it is. */
@@ -224,7 +240,7 @@
   </div>
 
   <div class="col">
-  <section id="install" class="reveal">
+  <section id="install"><div class="reveal">
     <h2 data-t="installTitle">インストール</h2>
     <div class="tabs" role="tablist">
       <button role="tab" data-os="mac" aria-selected="true">macOS</button>
@@ -237,7 +253,7 @@
       <pre class="cmd"><code id="checkCmd"></code></pre>
       <p class="note"><span data-t="checkHash">2 行目に出るハッシュがこれと同じでなければ、3 行目は実行しないでください：</span> <code id="hash"></code></p>
     </details>
-  </section>
+  </div></section>
 
   <section class="reveal">
     <h2 data-t="stepsTitle">約 15 分</h2>
@@ -254,13 +270,13 @@
     <p data-t="need">必要なのは 2 台以上のパソコンで、Apple シリコンの Mac でも NVIDIA の GPU を積んだ Windows でもかまいません（Linux にも今後対応します）。同じネットワークにつながっていれば、登録も、ほかのソフトのインストールも要りません。外から家のマシンを使う場合は、今のところ無料の Tailscale が必要です。パソコンが一台だけだと、Fjotur はお役に立てません。</p>
   </section>
 
-  <section id="pricing" class="reveal">
+  <section id="pricing"><div class="reveal">
     <h2 class="big" data-t="priceTitle">料金</h2>
     <div class="plans">
       <div><h3 data-t="freeTitle">個人：無料</h3><p data-t="free">自分のマシンをつなぐのはずっと無料です。プール、ローカルのページ、OpenAI 互換のエンドポイント、MCP サーバーを無料版から外して売り直すことはありません。エンジンと個人版はずっと Apache 2.0 のままで、アカウント登録もいりません。</p></div>
       <div><h3 data-t="teamTitle">チームと企業</h3><p data-t="team">会社にすでにある Mac と PC で作業を動かし、データは自社のマシンの中にとどまります。</p><p class="pays" data-t="teamPays">有料になるのは、チームで一緒に使う部分です：</p><ul class="feats"><li data-t="teamF1">チーム全員で共有するジョブのキューと履歴</li><li data-t="teamF2">モデルと設定を固定して、全員が同じものを使う</li><li data-t="teamF3">別のマシンでワンクリック再実行</li><li data-t="teamF4">異なるデバイスで結果を照合し、ワークフローのチェックとして使う</li><li data-t="teamF5">チーム全体の使用量</li></ul><p data-contact hidden data-t="teamAsk">チームで使いたい方は、メールでご連絡ください。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">メールする</a></div>
     </div>
-  </section>
+  </div></section>
   </div>
 
 </main>
