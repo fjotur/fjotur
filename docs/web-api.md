@@ -199,7 +199,9 @@ When the client leaves partway, the front stops that work, including while it is
 
 ## OpenAI's Responses format
 
-The front also accepts OpenAI's Responses format, which is the only format Codex CLI speaks (the code is in `entry_responses.py`; how each field is handled is written in the notes at its top).
+The front also accepts OpenAI's Responses format, which is the only format Codex CLI speaks, and the one n8n's OpenAI Chat Model node uses by default from its version 1.3 ("Use Responses API"; the code is in `entry_responses.py`; how each field is handled is written in the notes at its top).
+
+n8n 2.50.9 was checked against a real pool (Qwen4-35B-A3B) on 2026-12-14: an OpenAI credential with the Base URL `http://<driver>:47312/v1` and the endpoint's key, the model given by ID. A Basic LLM Chain answered through the Responses API, through Chat Completions ("Use Responses API" off) and through the Ollama Chat Model node; an AI Agent with the Calculator tool called it and gave the right product.
 
 | Interface | Content |
 | --- | --- |

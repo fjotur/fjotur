@@ -199,7 +199,9 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 ## OpenAI 的 Responses 格式
 
-前台也收 OpenAI 的 Responses 格式,這是 Codex CLI 唯一會講的格式(程式在 `entry_responses.py`,每一欄怎麼處理寫在它開頭的說明)。
+前台也收 OpenAI 的 Responses 格式,這是 Codex CLI 唯一會講的格式，也是 n8n 的 OpenAI Chat Model 節點從 1.3 版起預設用的格式(「Use Responses API」;程式在 `entry_responses.py`,每一欄怎麼處理寫在它開頭的說明)。
+
+2026-12-14 用 n8n 2.50.9 接真的池子(Qwen4-35B-A3B)試過:OpenAI 憑證的 Base URL 填 `http://<主控機>:47312/v1` 和入口的金鑰，模型用 ID 指定。Basic LLM Chain 經 Responses API、經 Chat Completions(關掉「Use Responses API」)、經 Ollama Chat Model 節點都答對;AI Agent 接 Calculator 工具時會呼叫它，算出正確的乘積。
 
 | 介面 | 內容 |
 | --- | --- |
