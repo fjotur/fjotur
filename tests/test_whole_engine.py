@@ -4556,3 +4556,22 @@ def test_the_cards_kernels_for_choosing_keep_each_groups_key_and_score_the_group
         want = torch.where(torch.arange(groups) < full[p], each * 2**bits + (2**bits - 1 - torch.arange(groups)), torch.full((groups,), -1))
         assert torch.equal(order[p], want), p
     assert order[2, 2] > order[2, 4] and (order[2, 2] >> bits) == (order[2, 4] >> bits) and order[3].tolist() == [2**bits - 1 - g for g in range(groups)]
+
+
+@pytest.mark.parametrize("piece", [1, 3, 7, 16])
+def test_layers_that_keep_a_matrix_read_in_pieces_of_any_size_stand_where_one_pass_leaves_them(two_kinds, piece):
+    """What a prompt is read in pieces of is the front's to choose as it goes (smaller while others are writing):
+    whatever the size, each layer stands to the byte where one pass over the whole prompt leaves it, and the next
+    token's scores are the same."""
+    engine = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128)
+    try:
+        ref = ChunkRef("two_kinds")
+        engine.load(ref)
+        text = [(7 * n + 3) % 50 + 1 for n in range(40)]
+        whole = engine.run(ref, "whole", tokens=text, with_scores=True)
+        for at in range(0, len(text), piece):
+            out = engine.run(ref, "pieces", tokens=text[at:at + piece], with_scores=True)
+        assert out.tokens == whole.tokens and np.array_equal(scores(out), scores(whole))
+        assert engine.export_state(ref, "pieces") == engine.export_state(ref, "whole")
+    finally:
+        engine.close()

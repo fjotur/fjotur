@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from .contract import ChunkRef, Sampling
 from .coordinate import (
     Line, Within, check_helper, check_numerics, chooses_within, draws_narrowed, ended_for_sure, scored_by, generate, guess_ahead, guess_and_check, hedged, helper_job,
-    stop_and_forget, stopped_and_remembered, stopped_for_sure, fork_from, read_only,
+    stop_and_forget, stopped_and_remembered, stopped_for_sure, fork_from, read_only, Pieces,
 )
 from .engine import CannotTakeBack, NoRoom
 from .place import DraftCosts
@@ -190,7 +190,9 @@ class JobQueue:
     a pass and says how far it has read (``Reading``) after each but the
     last. Only for a main line whose every chunk reads in pieces exactly
     (``Engine.reads_in_pieces``); 0 reads it in one pass. Said only for a
-    job the main line writes by itself, without guesses.
+    job the main line writes by itself, without guesses. While another job
+    holds a seat of the main line, a prompt's pieces are shorter, so that
+    one writing there is not kept waiting behind them (``Pieces``).
 
     With helpers, the main line's copy of a job carries on from kept state
     exactly as it would alone, so each job is still never later than on the
@@ -713,7 +715,7 @@ class JobQueue:
                     # Read so far, keep the job as it stands then, and write from there. Once: a job started again for
                     # room does not keep it again, or it would take the room it was started again for.
                     job.read_kept = True
-                    reach = read_only(self._main, job.name, feed[:upto - before], read_in=self._read_in, start=before,
+                    reach = read_only(self._main, job.name, feed[:upto - before], read_in=self._pieces(), start=before,
                                       read=lambda done: job.out.put(Reading(before + done, total)), sampling=job.sampling,
                                       sharing=self._main_seats)
                     self._keep_read(job, reach)
@@ -723,7 +725,7 @@ class JobQueue:
                     # from there it is written checking the line's own drafts.
                     job.drafted = True
                     if len(feed) > 1:
-                        before = read_only(self._main, job.name, feed[:-1], read_in=self._read_in, start=before,
+                        before = read_only(self._main, job.name, feed[:-1], read_in=self._pieces(), start=before,
                                            read=lambda done: job.out.put(Reading(before + done, total)), sampling=job.sampling,
                                            sharing=self._main_seats)
                     yield from (token for token, _ in guess_ahead(
@@ -731,7 +733,7 @@ class JobQueue:
                         stop=job.ends_at, pass_ms=drafts.pass_ms, drafting=True, draft_ms=drafts.draft_ms,
                         sure_above=drafts.sure_above))
                     return
-                yield from generate(self._main, job.name, feed, job.max_tokens, job.sampling, job.ends_at, read_in=self._read_in,
+                yield from generate(self._main, job.name, feed, job.max_tokens, job.sampling, job.ends_at, read_in=self._pieces(),
                                     read=lambda done: job.out.put(Reading(before + done, total)), start=before, within=job.within,
                                     sharing=self._main_seats)
 
@@ -796,6 +798,10 @@ class JobQueue:
                 except Exception as error:
                     with self._lock:
                         self.cleanup_errors.append(error)
+
+    def _pieces(self) -> Pieces:
+        """How a prompt about to be read on the main line is cut: shorter while another job holds a seat there."""
+        return Pieces(self._read_in, others=lambda: len(self._on_main) > 1)
 
     def _room_made(self, job: _Job, start):
         """The tokens ``start()``'s writing gives. Where the main line's devices have no room for the job before it has

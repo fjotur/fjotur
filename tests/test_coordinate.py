@@ -10,7 +10,7 @@ from fake_engine import After, FakeEngine, Stepped
 
 from fjotur.agent import DeviceAgent
 from fjotur.contract import ChunkRef, Part, Slot
-from fjotur.coordinate import generate, guess_and_check, helper_job, hedged, move_cut, one_pass, take_over
+from fjotur.coordinate import Pieces, generate, guess_and_check, helper_job, hedged, move_cut, one_pass, read_only, take_over
 
 WHOLE = ChunkRef("m")
 FRONT = ChunkRef("m", Part(0, 2, True, False))
@@ -55,6 +55,47 @@ def test_a_prompt_read_in_pieces_is_followed_as_it_is_read_and_changes_nothing_t
     assert list(generate([(z, WHOLE)], "short", prompt[:3], 6, read_in=3, read=said.append)) == \
         list(generate([(z, WHOLE)], "short again", prompt[:3], 6))
     assert said == []  # no longer than a piece: read in one pass, and nothing to say before the answer
+
+
+def test_a_prompt_is_read_in_pieces_as_long_as_its_slowest_device_reads_in_a_second_while_others_are_on_the_line():
+    others = [False]
+    pieces = Pieces(512, others=lambda: others[0], wait_s=1.0, least=64)
+    assert pieces.next() == 512  # alone on the line: the fastest way to read
+    others[0] = True
+    assert pieces.next() == 64  # nothing read yet to go by
+    pieces.took(64, 0.96)  # 15 ms a position: 66 fit in a second
+    assert pieces.next() == 64
+    pieces.took(64, 0.32)  # 5 ms a position: 200 fit, a whole number of 64
+    assert pieces.next() == 192
+    pieces.took(64, 0.01)
+    assert pieces.next() == 512  # never longer than alone
+    pieces.took(64, 30.0)
+    assert pieces.next() == 64  # never shorter than the least
+    others[0] = False
+    assert pieces.next() == 512
+    assert Pieces(0, others=lambda: True).next() == 0  # not read in pieces at all
+    assert Pieces(2, others=lambda: True).next() == 2  # a piece shorter than the least is the least
+
+
+def test_a_prompt_read_beside_another_job_in_pieces_timed_as_it_goes_changes_nothing_that_is_written(devices):
+    y, x, z, *_ = devices
+    prompt = [5 + n % 9 for n in range(40)]
+    whole = list(generate([(z, WHOLE)], "whole", prompt, 6))
+    for line, job in (([(z, WHOLE)], "alone"), ([(y, FRONT), (x, BACK)], "over two")):
+        now = [0.0]
+
+        def clock():
+            now[0] += 0.5  # each look at the clock half a second on: a piece's length changes with how fast it came back
+            return now[0]
+
+        pieces, said = Pieces(16, others=lambda: True, wait_s=1.0, least=4, clock=clock), []
+        assert list(generate(line, job, prompt, 6, read_in=pieces, read=said.append, start=0)) == whole
+        steps = [b - a for a, b in zip([0, *said], said)]
+        assert steps[0] == 4 and len(set(steps)) > 1 and all(step % 4 == 0 for step in steps), steps
+    said = []
+    reach = read_only([(y, FRONT), (x, BACK)], "read only", prompt, read_in=Pieces(16, others=lambda: True, least=4),
+                      read=said.append, start=0)
+    assert reach == len(prompt) and said[0] == 4
 
 
 def test_the_hidden_state_goes_from_device_to_device_not_back_to_whoever_asked(devices):

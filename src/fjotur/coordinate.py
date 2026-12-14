@@ -118,6 +118,41 @@ class Within(Protocol):
 
 
 WAIT_PER_POSITION_S = 0.05  # what a piece may wait on a device for each position read ahead of it (a slow processor's)
+LEAST_PIECE = 64  # the shortest piece of a prompt, and what longer ones are a whole number of: few trips, a card's passes whole
+WRITING_WAITS_S = 1.0  # about the longest a job writing on a line waits between its tokens behind a piece of another's prompt
+
+
+class Pieces:
+    """How long each piece of a prompt read in pieces is. With nothing else on the line, ``most`` positions, the
+    fastest way to read it. With others on it, a piece is a pass every device takes before any of their next
+    tokens, so it is as long as the slowest device reads in ``wait_s``, going by the pieces of this prompt read so far
+    (``least`` until one has been): a job writing beside it then waits about that long between two tokens, not the
+    seconds a whole piece of ``most`` takes on a processor. A piece's length changes nothing it reads: a position is
+    read the same in a piece of any length (``Engine.reads_in_pieces``). One for each prompt read."""
+
+    def __init__(self, most: int, others: Callable[[], bool] = lambda: False, wait_s: float = WRITING_WAITS_S,
+                 least: int = LEAST_PIECE, clock: Callable[[], float] = time.monotonic):
+        self.most, self.clock = most, clock
+        self._others, self._wait_s, self._least = others, wait_s, max(1, min(least, most))
+        self._per_position_s: float | None = None
+
+    def next(self) -> int:
+        """How long the next piece is (0: the prompt is not read in pieces)."""
+        if self.most <= 0 or not self._others():
+            return self.most
+        if self._per_position_s is None:
+            return self._least
+        fits = int(self._wait_s / self._per_position_s) // self._least * self._least
+        return max(self._least, min(self.most, fits))
+
+    def took(self, positions: int, seconds: float) -> None:
+        """A piece of ``positions`` came back ``seconds`` after the one before it (or after it was sent)."""
+        if positions > 0 and seconds > 0:
+            self._per_position_s = seconds / positions
+
+
+def _pieces(read_in: int | Pieces) -> Pieces:
+    return read_in if isinstance(read_in, Pieces) else Pieces(read_in)
 
 
 def chooses_within(line: Line) -> bool:
@@ -160,46 +195,58 @@ def _stop_everywhere(line: Line, job: str) -> None:
             pass
 
 
-def _read_overlapping(line: Line, job: str, pieces: list[tuple[int, list[int]]], first: tuple[int, list[int]],
-                      sampling: Sampling, read: Callable[[int], None] | None, done_after: list[int],
-                      sharing: int = 1) -> Output:
-    """Read ``pieces`` (each its position and its tokens) down the line, the next sent while those ahead of it are
-    still on later devices, and then ``first``, the pass that writes the first token; that pass's output. A window of
-    one piece more than the line has devices keeps each of them busy and bounds what waits. ``read`` is told how many
-    have been read, in order, as the pieces come back. If any fails, the job is stopped on every device (nothing is
-    left waiting there) and the error is raised. ``sharing``: how many jobs the line may be serving at once, each
-    of whose passes a device reads between this job's: a piece waits on a device that much longer for those ahead of
-    it (8 jobs reading 7,400 tokens each on a PC's processor and card went past the wait of one job alone)."""
+def _read_overlapping(line: Line, job: str, tokens: list[int], start: int, pieces: Pieces, sampling: Sampling,
+                      read: Callable[[int], None] | None, sharing: int = 1) -> Output:
+    """Read ``tokens`` down the line in pieces (``pieces``), the job standing at ``start``: the next sent while those
+    ahead of it are still on later devices, the last being the pass that writes the first token; that pass's output.
+    A window of one piece more than the line has devices keeps each of them busy and bounds what waits. ``read`` is
+    told how many have been read, in order, as the pieces but the last come back. If any fails, the job is stopped on
+    every device (nothing is left waiting there) and the error is raised. ``sharing``: how many jobs the line may be
+    serving at once, each of whose passes a device reads between this job's: a piece waits on a device that much
+    longer for those ahead of it (8 jobs reading 7,400 tokens each on a PC's processor and card went past the wait of
+    one job alone)."""
     from concurrent.futures import ThreadPoolExecutor
 
     window = len(line) + 1
-    wait_for = window * max(len(tokens) for _, tokens in [*pieces, first]) * WAIT_PER_POSITION_S * max(1, sharing)
-    sent: deque = deque()
+    wait_for = window * pieces.most * WAIT_PER_POSITION_S * max(1, sharing)
+    sent: deque = deque()  # (read when it is back, its length, the pass, whether it writes)
+    back_at = [pieces.clock()]
+
+    def back() -> Output:
+        upto, length, future, last = sent.popleft()
+        result = future.result()
+        now = pieces.clock()
+        pieces.took(length, now - back_at[0])  # the slowest device's time for it, once the line is full
+        back_at[0] = now
+        if read is not None and not last:
+            read(upto)
+        return result
+
+    # The pieces' chosen tokens are not used; what a penalty counts is read in them all the same.
+    counted = Sampling(presence=sampling.presence, frequency=sampling.frequency, counted_from=sampling.counted_from)
     with ThreadPoolExecutor(max_workers=window, thread_name_prefix=f"read-{job}") as pool:
         try:
-            for n, (at, tokens) in enumerate([*pieces, first]):
+            done, last = 0, False
+            while not last:
                 while len(sent) >= window:
-                    k, future = sent.popleft()
-                    future.result()
-                    if read is not None and k < len(pieces):
-                        read(done_after[k])
-                # The pieces' chosen tokens are not used; what a penalty counts is read in them all the same.
-                scores = sampling if n == len(pieces) else Sampling(
-                    presence=sampling.presence, frequency=sampling.frequency, counted_from=sampling.counted_from)
-                sent.append((n, pool.submit(one_pass, line, job, tokens, sampling=scores, at=at, wait_for=wait_for)))
+                    back()
+                size = pieces.next()
+                last = len(tokens) - done <= size
+                piece = tokens[done:] if last else tokens[done:done + size]
+                future = pool.submit(one_pass, line, job, piece, sampling=sampling if last else counted, at=start + done,
+                                     wait_for=wait_for)
+                done += len(piece)
+                sent.append((done, len(piece), future, last))
             out = None
             while sent:
-                k, future = sent.popleft()
-                result = future.result()
-                if k < len(pieces):
-                    if read is not None:
-                        read(done_after[k])
-                else:
+                writes = sent[0][3]
+                result = back()
+                if writes:
                     out = result
             return out
         except BaseException:
             _stop_everywhere(line, job)
-            for _, future in sent:
+            for _, _, future, _ in sent:
                 future.cancel()
             raise
 
@@ -211,7 +258,7 @@ def generate(
     max_tokens: int,
     sampling: Sampling = Sampling(),
     stop: Collection[int] = (),
-    read_in: int = 0,
+    read_in: int | Pieces = 0,
     read: Callable[[int], None] | None = None,
     start: int | None = None,
     within: Within | None = None,
@@ -239,13 +286,11 @@ def generate(
     if within is not None:
         yield from _written_within(line, job, tokens, max_tokens, sampling, stop, within, read_in, read, start, sharing)
         return
-    tokens, at = list(tokens), None  # the first pass takes the job wherever it stands
-    if (read_in > 0 and max_tokens > 0 and start is not None and len(line) > 1 and len(tokens) > read_in
+    tokens, at, pieces = list(tokens), None, _pieces(read_in)  # the first pass takes the job wherever it stands
+    if (max_tokens > 0 and start is not None and len(line) > 1 and 0 < pieces.next() < len(tokens)
             and waits_in_order(line)):
         # Over several devices, with where the job stands known: the pieces overlap down the line.
-        ends = list(range(read_in, len(tokens), read_in))  # where each piece but the last ends; the last writes
-        pieces = [(start + begin, tokens[begin:end]) for begin, end in zip([0, *ends], ends)]
-        out = _read_overlapping(line, job, pieces, (start + ends[-1], tokens[ends[-1]:]), sampling, read, ends, sharing)
+        out = _read_overlapping(line, job, tokens, start, pieces, sampling, read, sharing)
         feed, at = list(out.tokens), out.read
         yield feed[0]
         if feed[0] in stop:
@@ -257,13 +302,8 @@ def generate(
             if feed[0] in stop:
                 return
         return
-    if read_in > 0 and max_tokens > 0:
-        done = 0
-        while len(tokens) - done > read_in:
-            at = one_pass(line, job, tokens[done:done + read_in], sampling=sampling, at=at).read
-            done += read_in
-            if read is not None:
-                read(done)
+    if max_tokens > 0:
+        done, at = _read_in_turn(line, job, tokens, pieces, sampling, read)
         tokens = tokens[done:]
     if len(line) == 1:
         agent, ref = line[0]
@@ -278,7 +318,22 @@ def generate(
             return
 
 
-def read_only(line: Line, job: str, tokens: Sequence[int], read_in: int = 0, read: Callable[[int], None] | None = None,
+def _read_in_turn(line: Line, job: str, tokens: list[int], pieces: Pieces, sampling: Sampling,
+                  read: Callable[[int], None] | None) -> tuple[int, int | None]:
+    """Read all but the last piece of ``tokens``, a piece through the whole line before the next is sent; how many
+    were read and where the job then stands (None where nothing was)."""
+    done, at = 0, None
+    while 0 < (size := pieces.next()) < len(tokens) - done:
+        began = pieces.clock()
+        at = one_pass(line, job, tokens[done:done + size], sampling=sampling, at=at).read
+        pieces.took(size, pieces.clock() - began)
+        done += size
+        if read is not None:
+            read(done)
+    return done, at
+
+
+def read_only(line: Line, job: str, tokens: Sequence[int], read_in: int | Pieces = 0, read: Callable[[int], None] | None = None,
               start: int | None = None, sampling: Sampling = Sampling(), sharing: int = 1) -> int:
     """Read ``tokens`` and write nothing; where the job stands after (how many tokens of it its line has read). Read
     as ``generate`` reads a prompt: in pieces of ``read_in`` where it is longer, overlapping down a line of several
@@ -286,23 +341,16 @@ def read_only(line: Line, job: str, tokens: Sequence[int], read_in: int = 0, rea
     each piece but the last. The token chosen at the end is not used, and nothing is read after it: the job stands as
     it did when its last token was read. ``sampling``: the job's, of which only what a penalty counts is used (what is
     read is counted as when it is written on)."""
-    tokens = list(tokens)
+    tokens, pieces = list(tokens), _pieces(read_in)
     sampling = Sampling(presence=sampling.presence, frequency=sampling.frequency, counted_from=sampling.counted_from)
-    if read_in > 0 and start is not None and len(line) > 1 and len(tokens) > read_in and waits_in_order(line):
-        ends = list(range(read_in, len(tokens), read_in))
-        pieces = [(start + begin, tokens[begin:end]) for begin, end in zip([0, *ends], ends)]
-        return _read_overlapping(line, job, pieces, (start + ends[-1], tokens[ends[-1]:]), sampling, read, ends, sharing).read
-    done, at = 0, None
-    while read_in > 0 and len(tokens) - done > read_in:
-        at = one_pass(line, job, tokens[done:done + read_in], at=at, sampling=sampling).read
-        done += read_in
-        if read is not None:
-            read(done)
+    if start is not None and len(line) > 1 and 0 < pieces.next() < len(tokens) and waits_in_order(line):
+        return _read_overlapping(line, job, tokens, start, pieces, sampling, read, sharing).read
+    done, at = _read_in_turn(line, job, tokens, pieces, sampling, read)
     return one_pass(line, job, tokens[done:], at=at, sampling=sampling).read
 
 
 def _written_within(line: Line, job: str, tokens: Sequence[int], max_tokens: int, sampling: Sampling,
-                    stop: Collection[int], within: Within, read_in: int, read, start, sharing: int = 1) -> Iterator[int]:
+                    stop: Collection[int], within: Within, read_in: int | Pieces, read, start, sharing: int = 1) -> Iterator[int]:
     """``generate`` with a form (``Within``): the model's own writing stops at a token that opens it; that token,
     chosen but not yet read, is read by the first pass under the form. A token the form alone allows is not chosen:
     it is read with the next pass. Once the form is complete, its last token goes back to the model's own writing,
