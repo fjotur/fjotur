@@ -124,7 +124,8 @@ def test_a_model_written_in_one_form_is_the_references_on_a_cards_core(one, how)
     model = cards_core(how).open(arrays)
     assert type(model) is card.OnCard and (model.most, model.wide) == (reference.most, name in ("a stream of 32 bits", "all of them"))
     assert (model.to_gains is card.RowsAsTheyAre) == (name in ("rounded once after the gains", "all of them")) and model.to_gains in card.ROWS
-    assert (model.inner is card.APositionsGrid) == (name in ("an inner grid to each position", "all of them")) and model.inner in card.INNERS
+    assert (model.inner_on is card.APositionsGrid) == (name in ("an inner grid to each position", "all of them")) and model.inner_on in card.INNERS
+    assert model.inner == arrays["0.gate.w"].shape[0]  # (the step's inner size is still what the kernels' own checks size their rows by)
     assert bool(model.floors) == (name in ("a small number under the root", "all of them")) == (not card.in_the_first_forms(arrays) and "floor_last" in arrays)
     assert ("each_attn" in model.always) == ("each_last" in model.always) == (name in ("a scale to each column", "all of them"))
     read_on_a_card_as_the_reference_reads(model, reference, how)

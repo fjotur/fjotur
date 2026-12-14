@@ -1317,7 +1317,7 @@ class OnCard:
         # The stream's limit, and whether its rows are past 24 bits where they are normalised; how a row over its root
         # goes to its gains, and how a feed-forward step's last product is given its values: as the file says each.
         self.most, self.wide = 2 ** (self.shifts.bits - 1) - 1, self.shifts.bits > 24
-        self.to_gains, self.inner = ROWS[self.shifts.rows], INNERS[self.shifts.inner]
+        self.to_gains, self.inner_on = ROWS[self.shifts.rows], INNERS[self.shifts.inner]
         if self.enters is not None and not in_the_first_forms(arrays):  # (what enters is read as the first form reads: such a layer has been set against nothing)
             raise ValueError("a layer for guessing whose stream is kept or read in another form than the first (the file's 'rows', 'resid.bits', 'inner', "
                              "'floor_attn', a scale to each column): a card's core computes no such layer")
@@ -1352,7 +1352,7 @@ class OnCard:
         self.floors = {which: [[int(n) for n in pair] for pair in arrays["floor_" + which]] for which in READINGS if "floor_" + which in arrays}
         if self.wide:  # how far a row of up to 32 bits is brought down
             self.always["rows_fit_wide"] = whole([2 ** (14 + 2 * i) for i in range(9)])
-        if self.inner is APositionsGrid:  # how many times a position's inner values are halved (a product of two 16-bit numbers has at most 31 bits)
+        if self.inner_on is APositionsGrid:  # how many times a position's inner values are halved (a product of two 16-bit numbers has at most 31 bits)
             self.always["inner_fits"] = whole([2 ** (15 + bit) for bit in range(17)])
         # what a gate lets through (and a shared expert counts for, and several streams are weighted by), and under what a row of small numbers is doubled
         if self.shared or self.streams > 1 or any(kind != by_grids.ATTENTION for kind in self.kinds):
@@ -2427,7 +2427,7 @@ class OnCard:
         """What a gate, an up and a down make of the positions: the gate through its curve times the up, and the
         down's sums of that (not cut off). ``which``: as ``_product_of`` takes it, for each of the three."""
         gate, up = self._product_of(x, gate, which=which), self._product_of(x, up, which=which)
-        inner, less = self.inner.of(self, curve[gate + TOP] * up, by_inner)  # on the layer's grid, or on each position's own
+        inner, less = self.inner_on.of(self, curve[gate + TOP] * up, by_inner)  # on the layer's grid, or on each position's own
         return self._product_of(self._narrowed(inner), down, None, which=which, less=less)
 
     def _dense(self, x, held, of):
