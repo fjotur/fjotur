@@ -164,7 +164,7 @@ class Execution:
             outcome.engine = self._engine(job, bins)
             where = work / job.workdir if job.workdir else work
             if not where.is_dir():
-                raise Failed("input_mismatch", f"workdir {job.workdir} is not a folder in what was unpacked")
+                raise Failed("input_mismatch", f"workdir {job.workdir} is not a folder in the inputs given")
             check_engine(outcome.engine)
             for name, out in job.outputs.items():
                 if out.directory:

@@ -55,14 +55,22 @@ def handed_in(text: str):
 
 
 def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    command = argv[argv.index("--") + 1:] if "--" in argv else []  # run: the command, every word after --
+    argv = argv[:argv.index("--")] if "--" in argv else argv
     parser = argparse.ArgumentParser(description="Jobs handed in to fjotur.")
-    parser.add_argument("what", choices=["submit", "status", "result", "cancel", "format", "hash", "work", "unit"])
+    parser.add_argument("what", choices=["submit", "run", "status", "result", "cancel", "format", "hash", "work", "unit"])
     parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch (none: every job running or queued here); result, cancel: a key")
     parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else " + DEFAULT_FOLDER + ")")
     parser.add_argument("--files", action="store_true", help="hash: a folder's files too, each with its sha256")
+    parser.add_argument("--memory", type=float, help="run: GiB the command may hold at most")
+    parser.add_argument("--minutes", type=int, default=60, help="run: minutes it may run at most (default 60)")
+    parser.add_argument("--key", default=None, help="run: the job's key (default: run- and the time)")
+    parser.add_argument("--out", action="append", default=[], metavar="NAME",
+                        help="run: a folder the command writes into, named {out:NAME} in the command; kept with the job")
     parser.add_argument("--output", default=None, help="result: send back this output's bytes instead of the record")
     parser.add_argument("--machine", help="work: what the record calls this machine")
-    parser.add_argument("--threads", type=int, help="work: threads lent to command jobs")
+    parser.add_argument("--threads", type=int, help="work: threads lent to command jobs; run: threads the command uses (default 1)")
     parser.add_argument("--memory-gib", type=float, help="work: memory lent to command jobs")
     parser.add_argument("--callers", default="owner", help="work: projects whose command jobs are taken, comma separated")
     parser.add_argument("--uv", default="uv", help="work, unit: the uv that builds environments")
@@ -102,6 +110,11 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     try:
         if caller is None:
             raise Refused("refused", "the caller is not known (brunna named none): nothing is taken in no one's name")
+        if args.what == "run":  # this folder and a command, as a job: no file to write, no tar to make
+            answer = desk.submit(caller, run_job(args, command, cwd or pathlib.Path.cwd(), environ))
+            print(json.dumps(answer, ensure_ascii=False, indent=1, default=str), file=out)
+            print(f"its state: python -m fjotur.job status {answer['key']}", file=out)
+            return 0
         if args.which is None and args.what == "status":  # no key: what runs and waits here now, one line each
             for line in open_lines(desk.open_jobs(caller)):
                 print(line, file=out)
@@ -135,6 +148,28 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
         return 2
     print(json.dumps(answer, ensure_ascii=False, indent=1, default=str), file=out)
     return 0
+
+
+def run_job(args, command: list[str], here: pathlib.Path, environ) -> dict:
+    """A job of the folder the command is run from: given as a folder input (cloned for the command, which runs in it
+    and changes only its own copy), with each --out a folder the job keeps."""
+    import datetime
+    import secrets as _secrets
+
+    from .execute import sha256_of
+
+    if not command:
+        raise Refused("refused", "run: the command goes after --, one argument each (python -m fjotur.job run --memory 8 -- python x.py)")
+    if args.memory is None:
+        raise Refused("refused", "run: --memory, the GiB it may hold at most (it is stopped past that)")
+    here = here.resolve()
+    if here == pathlib.Path.home().resolve() or here == pathlib.Path("/"):
+        raise Refused("refused", f"run: {here} would all be copied for the command: run it from the project's own folder")
+    key = args.key or "run-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + _secrets.token_hex(2)
+    return {"v": 1, "kind": "command", "key": key, "command": command, "workdir": "in/here",
+            "inputs": {"here": {"path": str(here), "sha256": sha256_of(here)}},
+            "outputs": {name: {"max_bytes": 100 * 2**30, "directory": True} for name in args.out},
+            "resources": {"threads": args.threads or 1, "memory_gib": args.memory, "max_minutes": args.minutes}}
 
 
 def secret_from(args, environ) -> bytes:

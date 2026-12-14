@@ -213,14 +213,14 @@ TOOLS = [
     {"name": "job_status", "description": "Returns a job's state (queued, running, done, failed, cancelled, lost) and how far it is; "
      "waits up to wait_seconds (at most 60) for the state to change. For a command job, also the jobs of a group by its name.",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}, "wait_seconds": {"type": "number"},
-                                                       "which": {"type": "string", "description": "a command job's key or group (as before)"}}}},
+                                                       "which": {"type": "string", "description": "for a command job, in place of job_id: the key it was handed in with, or the name of its group or batch for all of their jobs"}}}},
     {"name": "job_result", "description": f"Returns, for an ask, {ANSWER} (a long text in parts with from_char and max_chars); for a "
      "command job, its record, where each output's path is on this machine (it is read there, not moved), and with output that "
      "output's bytes (base64) for outputs marked return.",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}, "from_char": {"type": "integer"}, "max_chars": {"type": "integer"},
-                                                       "key": {"type": "string", "description": "a command job's key (as before)"}, "output": {"type": "string"}}}},
+                                                       "key": {"type": "string", "description": "for a command job, in place of job_id: the key it was handed in with"}, "output": {"type": "string", "description": "the name of one of the job's outputs marked return, to get its bytes"}}}},
     {"name": "cancel_job", "description": "Returns the job's state after cancelling it. What an ask wrote is kept.",
-     "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}, "key": {"type": "string"}}}},
+     "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}, "key": {"type": "string", "description": "for a command job, in place of job_id: the key it was handed in with"}}}},
     {"name": "list_jobs", "description": "Returns this caller's jobs, the newest first: job_id, state, kind (ask or command).",
      "inputSchema": {"type": "object", "properties": {"state": {"type": "string"}}}},
     {"name": "job_format", "description": "Returns how a command job is written: every field (inputs, outputs, environment, "
@@ -231,7 +231,7 @@ TOOLS = [
      "each file's relative path and sha256. Reads the path on the machine this server runs on, where the job would read it. Read only.",
      "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "absolute"},
                                                        "files": {"type": "boolean"}}, "required": ["path"]}},
-    {"name": "submit_job", "description": "The former name of start_job with command: hands in one command job, or a list of them.",
+    {"name": "submit_job", "description": "Hands in one command job, or a list of them, and returns each one's state at once: the same as start_job with command, under the name some callers already use.",
      "inputSchema": {"type": "object", "properties": {"job": {"description": "the job as JSON: an object, or a list of objects"}}, "required": ["job"]}},
 ]
 

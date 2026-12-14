@@ -560,7 +560,11 @@ def test_a_command_runs_where_its_workdir_says_and_its_placeholders_are_paths_fr
     for bad in ("in/code/../x", "in/nope/x", "/abs", "in/plain/x", "in/code/proj//x"):
         with pytest.raises(Refused, match="workdir"):
             read(job("bad", ["x"], workdir=bad, inputs={"code": {"path": str(tar), "sha256": digest, "unpack": True},
-                                                       "plain": {"path": str(tar), "sha256": digest}}), NOW)
+                                                       "plain": {"url": "https://example.org/x.tar", "sha256": digest}}), NOW)
+    # An input by path may be a folder, which is told only when the job runs: a file there is no place to run in.
+    desk.submit("owner", job("wd-file", ["/usr/bin/true"], inputs={"plain": {"path": str(tar), "sha256": digest}}, workdir="in/plain"))
+    state = drive(runner, folder, "owner", "wd-file")
+    assert state["state"] == "failed" and "not a folder in the inputs given" in state["detail"]
 
 
 class Building(Tools):
@@ -865,3 +869,22 @@ def test_status_with_no_key_lists_what_runs_and_waits_here_every_callers_for_the
         desk.cancel("research-project", key)
         drive(runner, folder, "research-project", key)
     assert open_lines(desk.open_jobs("owner")) == ["no command job is running or queued here"]
+
+
+def test_run_hands_in_this_folder_and_a_command_as_a_job_with_no_file_to_write(place):
+    folder, desk, runner, tools, tmp = place
+    project = tmp / "project"
+    project.mkdir()
+    (project / "data.txt").write_text("from the folder\n")
+    out = io.StringIO()
+    argv = ["run", "--folder", str(folder.root), "--memory", "1", "--key", "here-run", "--out", "res", "--",
+            "/bin/sh", "-c", "cat data.txt > {out:res}/x && echo changed > data.txt"]
+    assert main(argv, environ={}, out=out, cwd=project) == 0 and "status here-run" in out.getvalue()
+    state = drive(runner, folder, "owner", "here-run")
+    assert state["state"] == "done", state
+    result = desk.result("owner", "here-run")
+    assert (pathlib.Path(result["outputs"]["res"]["path"]) / "x").read_text() == "from the folder\n"
+    assert (project / "data.txt").read_text() == "from the folder\n"  # the command changed its own copy only
+    out = io.StringIO()
+    assert main(["run", "--folder", str(folder.root), "--memory", "1"], environ={}, out=out, cwd=project) == 2
+    assert "after --" in out.getvalue()

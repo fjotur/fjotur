@@ -124,13 +124,15 @@ def _source(where: str, data) -> Source:
 
 
 def _inside_unpacked(where: str, path, inputs: dict[str, Source]) -> str | None:
-    """A folder inside an input that is unpacked, as ``in/<name>/...``: the code a job carries."""
+    """A folder inside an input that is a folder, as ``in/<name>/...``: the code a job carries, as a tar file unpacked or
+    as a folder on this machine by its path (which is a folder is known only once it is looked at, when the job runs)."""
     if path is None:
         return None
     parts = str(path).split("/")
     if (len(parts) < 2 or parts[0] != "in" or any(p in ("", ".", "..") for p in parts) or "\\" in str(path)
-            or parts[1] not in inputs or not inputs[parts[1]].unpack):
-        raise Refused("refused", f"{where}: a folder inside an input that is unpacked, as in/<name>/... ({path!r})")
+            or parts[1] not in inputs or not (inputs[parts[1]].unpack or inputs[parts[1]].path)):
+        raise Refused("refused", f"{where}: a folder inside an input that is a folder (unpacked, or a folder by its path), "
+                                 f"as in/<name>/... ({path!r})")
     return str(path)
 
 

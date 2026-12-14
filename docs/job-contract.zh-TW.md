@@ -61,7 +61,7 @@ environment:
   pyproject: {path: /…/research-project/pyproject.toml, sha256: 9a…}   # uv 要 pyproject.toml 與 uv.lock 兩個才建得出環境
   lock: {path: /…/research-project/uv.lock, sha256: 3f…}   # 兩個都跟輸入一樣給(url、path 或 from);同一組雜湊只建一次、留著重用
   project: in/code/research-project   # 可以不給:專案本身在哪(某個 unpack 的輸入裡);給了就另外裝一層(見下)
-workdir: in/code/research-project/experiments/e1b   # 可以不給:指令在哪裡跑(某個 unpack 的輸入裡);不給就是工作資料夾
+workdir: in/code/research-project/experiments/e1b   # 可以不給:指令在哪裡跑(某個 unpack 的輸入或資料夾輸入裡);不給就是工作資料夾
 command: [python, -m, cell_eval, score,             # 一個參數一格,不經過 shell
           --pred, "{in:pred}", --real, "{in:real}", --out, "{out:scores}"]
 inputs:
@@ -86,7 +86,7 @@ deterministic: same-engine                          # same-engine | across-devic
 notify: info                                        # 做完寄信的種類:info(預設)| request | none
 ```
 
-- `{in:名字}`、`{out:名字}` 在裝置上換成**相對於指令執行位置**的路徑,所以程式寫進輸出裡的路徑在哪台跑都一樣(研究專案 2026-11-30 的回饋);寫了工作沒有的名字就拒收。沒給 `workdir` 時指令在工作資料夾裡跑,路徑就是 `in/名字`、`out/名字`(跟以前一樣);給了 `workdir` 時,指令在那個資料夾裡跑(腳本裡寫的相對路徑,例如 `open("config.yaml")`,照樣找得到),佔位符換成從那裡出發的路徑,例如 `../../../../out/名字`。`workdir` 必須是 `in/<某個 unpack 的輸入>/…`,不能有 `..`。輸入加 `unpack: true` 時是一個 tar 檔,解開成一個資料夾給指令(放程式碼用)。
+- `{in:名字}`、`{out:名字}` 在裝置上換成**相對於指令執行位置**的路徑,所以程式寫進輸出裡的路徑在哪台跑都一樣(研究專案 2026-11-30 的回饋);寫了工作沒有的名字就拒收。沒給 `workdir` 時指令在工作資料夾裡跑,路徑就是 `in/名字`、`out/名字`;給了 `workdir` 時,指令在那個資料夾裡跑(腳本裡寫的相對路徑,例如 `open("config.yaml")`,照樣找得到),佔位符換成從那裡出發的路徑,例如 `../../../../out/名字`。`workdir` 必須是 `in/<某個 unpack 的輸入或以 path 給的資料夾>/…`,不能有 `..`;程式碼可以直接用資料夾輸入給，不必包成 tar(2026-12-14 起)。輸入加 `unpack: true` 時是一個 tar 檔,解開成一個資料夾給指令(放程式碼用)。
 - **輸入可以保留原檔名**(2026-12-05 起):輸入加 `file_name: s1.h5ad`,檔案就放在 `in/名字/s1.h5ad`,`{in:名字}` 換成那個檔案的路徑(很多科學資料靠副檔名讀)。`file_name` 只能是一個檔名(不含資料夾、不以 `.` 開頭),不能跟 `unpack` 一起用。沒給的輸入照舊是 `in/名字`。
 - **環境分兩層**(2026-12-05 起):共用的那一層照 `python`、`pyproject.toml`、`uv.lock` 的雜湊建一次、留著重用,用 `uv sync --frozen --no-install-project`,不裝專案本身(只照 lock 快取的環境裝了專案,改了程式、lock 沒變時會跑到舊的那份)。給了 `environment.project` 時,再依「共用那一層 + 程式碼的雜湊 + 專案位置」建一層薄的:用 `.pth` 看得到共用那層的套件,再用 `uv pip install --no-deps` 把專案裝進去(不是 editable)。`src/` 結構的專案匯入得到,`[project.scripts]` 的指令也在 `PATH` 上(薄的那層在前)。同一台、同一份程式碼只裝一次;紀錄裡的套件清單是兩層合起來的。
 - **輸入有三種來源**:
@@ -199,6 +199,7 @@ runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner �
 | 看狀態(一份、一組或一批) | `job_status`(還沒做) | `… status <key、group 或 batch>` |
 | 拿紀錄與要拿回的輸出(最多 16 MB) | `job_result`(還沒做) | `… result <key>`;`--output <名字>` 送回那個輸出的位元組(資料夾是 tar) |
 | 取消 | `cancel_job`(還沒做) | `… cancel <key>` |
+| 把這個資料夾和一個指令直接排進來，不用寫工作檔(呼叫的人是 owner,只在這台跑;資料夾以資料夾輸入給、在複本裡跑;`--out 名字` 是指令寫進 `{out:名字}` 的資料夾) | — | `… run --memory <GiB> [--threads N] [--minutes M] [--key K] [--out 名字] -- <指令>`(2026-12-14 起) |
 | 這台現在在跑與排隊的工作，一份一行(要的記憶體、跑的最近一點用量、排隊的原因;這台的主人看得到每個呼叫的人的) | — | `… status`(不給 key;2026-12-13 起) |
 
 **每個動作都有 CLI**:呼叫的人的程式(例如研究專案的 `compute.py`)叫不了 MCP 工具,只能叫 CLI(經
