@@ -197,7 +197,7 @@ def test_layers_of_their_own_sizes_are_the_references_on_a_cards_core(own, how):
     such a model goes without them, as a model of one size goes on a card that has none. A layer that looks at its
     last positions only keeps every position as the others do, and is not shown the earlier ones (the text read
     here is longer than both such layers look at)."""
-    assert card.COMPUTES.windows == (shifts.ATTENTION,)
+    assert shifts.ATTENTION in card.COMPUTES.windows
     reference = integer_spec.Reference(own)
     for split in (1, 2):
         model = cards_core(how).open(own)
@@ -412,8 +412,8 @@ def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
     with pytest.raises(ValueError, match="its layers have sizes of their own"):
         shifts.of(own, dataclasses.replace(card.COMPUTES, own_sizes=False))
     layout = np.array(own["layout"])
-    layout[1, 1] = 512  # a head too wide for a card's sums of halves, in one layer only: looked for in every layer, and said
-    with pytest.raises(ValueError, match="a head of 512 columns is too wide"):
+    layout[1, 1] = 512  # sizes a layer's matrices are not of, in one layer only: looked for in every layer, and said
+    with pytest.raises(ValueError, match="layer 1 is said to have 3 heads of 512 columns, 1 of them remembered .* and its matrices are not of those sizes"):
         card.Card("cpu", kept=None).open({**own, "layout": layout})
     everywhere = {**own, "layout": np.array(LAYOUT)}  # (every layer looking at every position: what a card's core computes)
     for short in ({"cos.1": own["cos.1"][:-1]}, {"sin.1": own["sin.1"][:, :-1]}):  # a layer's own table with a position or a column too few

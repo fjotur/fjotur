@@ -187,8 +187,11 @@ def test_what_the_router_reads_and_its_sums_alone_are_the_specs(gemma, request, 
 
 
 def test_a_core_that_does_not_compute_it_says_so(gemma):
+    with pytest.raises(ValueError, match="'kinds'"):
+        shifts.of(gemma, shifts.EARLIEST)
+    # (a card's core computes this kind of layer, and not experts beside a dense step: said by that)
     for refused in (lambda: shifts.of(gemma, card.COMPUTES), lambda: card.Card("cpu", kept=None).open(gemma)):
-        with pytest.raises(ValueError, match="'kinds'"):
+        with pytest.raises(ValueError, match="the file's 'feed'"):
             refused()
     without = dataclasses.replace(forward.COMPUTES, forms={**forward.COMPUTES.forms, "feed": (shifts.DENSE_OR_MIXTURE,)})  # (one that computes all the rest of a Gemma 4)
     with pytest.raises(ValueError, match="'feed'.*later"):

@@ -118,8 +118,12 @@ def test_the_model_is_not_an_empty_one(gemma, request):
 
 
 def test_a_core_that_does_not_compute_it_says_so(gemma):
+    """A core that does not know this kind of layer refuses the file by that; a card's core computes the layers
+    (``test_gemma4_on_a_cards_core``) and not yet the bending of the scores, and refuses it by that."""
+    with pytest.raises(ValueError, match="'kinds'"):
+        shifts.of(gemma, shifts.EARLIEST)
     for refused in (lambda: shifts.of(gemma, card.COMPUTES), lambda: card.Card("cpu", kept=None).open(gemma)):
-        with pytest.raises(ValueError, match="'kinds'"):
+        with pytest.raises(ValueError, match="the file's 'cap'"):
             refused()
 
 

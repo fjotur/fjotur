@@ -1,0 +1,265 @@
+"""A small Gemma 4 on a card's core, set against the spec: its scores however the core is used (a text read in
+calls of several sizes, several jobs in a pass, a job read in two parts of the model, each way a card's core can
+go), a job carried between a card's core and a processor's, and the steps such a model has that no earlier one
+had, on rows made for them: a row over its root rounded once at every size, and a head's scores where a head is
+wider than one sum in floating point holds. The file here has no table for bending its scores (a card's core does
+not bend them yet, and refuses a file that has one)."""
+
+import sys
+
+import pytest
+
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+pytest.importorskip("safetensors")
+
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "reference"))
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import integer_model  # noqa: E402, I001
+import integer_spec  # noqa: E402
+from test_gemma4 import a_gemma4  # noqa: E402
+from test_gemma4_on_the_processor import LONG, SHORT, pushed, scores, wanted  # noqa: E402
+from test_gemma4_whole import asking_softly, tokens  # noqa: E402
+from test_integer_forward import CARDS, cards_core, read_on_a_card_as_the_reference_reads  # noqa: E402
+
+from fjotur.contract import ChunkRef, Part  # noqa: E402
+from fjotur.engine import EngineError  # noqa: E402
+from fjotur.engines.whole import card, forward, shifts  # noqa: E402
+from fjotur.engines.whole.engine import WholeEngine  # noqa: E402
+from fjotur.engines.whole.forward import Processor  # noqa: E402
+
+WIDE = 512  # a head of the layers that look at everything, in the real models
+
+
+def wide_heads(arrays, heads=2):
+    """The file with heads of ``WIDE`` columns in the layers that look at everything (another model, as good as
+    any: what the file says is what is computed). Each new column of a head is one of the columns the head had,
+    with its row of the query's and the key's matrix, its gain and its column of the last product's; the first
+    are the ones it had, in order, the turned ones among them."""
+    out, drawn = {key: np.array(value) for key, value in arrays.items()}, np.random.default_rng(7)
+    for layer in np.flatnonzero(out["layout"][:, 5] == 0):
+        had_heads, had, kv_heads = (int(n) for n in out["layout"][layer, :3])
+        assert kv_heads == 1 and int(out["layout"][layer, 6]) == 1  # (one remembered head, its value the key's sum)
+        columns = np.concatenate([np.arange(had), drawn.integers(0, had, size=WIDE - had)])
+        asked = np.concatenate([(head % had_heads) * had + columns for head in range(heads)])
+        for short, rows in (("q", asked), ("k", columns)):
+            out[f"{layer}.{short}.w"], out[f"{layer}.{short}.f"] = out[f"{layer}.{short}.w"][rows], out[f"{layer}.{short}.f"][rows]
+            out[f"{layer}.{short}.gain"] = out[f"{layer}.{short}.gain"][columns]
+        out[f"{layer}.o.w"] = out[f"{layer}.o.w"][:, asked]
+        out["layout"][layer, :2] = (heads, WIDE)
+    if "mix.signs" in out and len(out["mix.signs"]) < heads * WIDE:  # (where values are mixed in blocks: a sign for every column of the widest product)
+        more = drawn.choice([-1, 1], size=heads * WIDE - len(out["mix.signs"])).astype(out["mix.signs"].dtype)
+        out["mix.signs"] = np.concatenate([out["mix.signs"], more])
+    return out
+
+
+@pytest.fixture(scope="module")
+def written(tmp_path_factory):
+    """A small Gemma 4 as whole numbers, without the table its scores are bent by."""
+    directory = tmp_path_factory.mktemp("gemma4_card")
+    a_gemma4(directory, change=asking_softly())
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 18)], run=16, mix=0, positions=384)[0]
+    assert "cap" in arrays
+    return {key: value for key, value in arrays.items() if key != "cap"}
+
+
+FILES = {"as it is written": lambda arrays: arrays, "pushed to where a small model does not come": pushed, "heads of 512 columns": wide_heads}
+
+
+@pytest.fixture(scope="module", params=list(FILES))
+def gemma(request, written):
+    """Six layers, two that look at their last 5 positions to one that looks at all, heads of two widths, and in
+    the layers that look at all, values that are their keys' sums: as it is written; with what each step makes
+    pushed past 24 and 32 bits and a number of the rows' own size under every root (``pushed``); and with heads
+    of 512 columns in the layers that look at all (``wide_heads``)."""
+    return FILES[request.param](written)
+
+
+def test_the_file_is_a_gemma4s_and_a_cards_core_says_it_computes_it(gemma, request):
+    """What the test is of: every form that is not the first, layers of two sizes, a window, values from keys, and
+    in one file a head wider than one sum holds. A file that bends its scores is still refused, in words."""
+    said = shifts.of(gemma, card.COMPUTES)
+    assert {of.kind for of in said.layers} == {shifts.NORMED} and (said.bits, said.rows, said.inner, said.normed_back) == (32, 1, 1, 1)
+    at = shifts.layouts(gemma)
+    assert len({layer.sizes for layer in at}) > 1 and {layer.window for layer in at} == {0, 5} and {layer.v_from_k for layer in at} == {False, True}
+    assert all(of.each_attn is not None and of.each_back_mlp is not None and ("v" in of.products) != layer.v_from_k for of, layer in zip(said.layers, at))
+    wide = "512" in request.node.callspec.id
+    assert max(layer.head for layer in at) == (WIDE if wide else 16) and card.SCORED == 258 and (WIDE > card.SCORED)
+    assert shifts.NORMED in card.COMPUTES.kinds and card.COMPUTES.windows == (shifts.ATTENTION, shifts.NORMED) and card.COMPUTES.values_from_keys
+    assert not card.COMPUTES.capped
+    for refused in (lambda: shifts.of({**gemma, "cap": np.arange(8)}, card.COMPUTES), lambda: card.Card("cpu", kept=None).open({**gemma, "cap": np.arange(8)})):
+        with pytest.raises(ValueError, match="the file's 'cap'"):
+            refused()
+
+
+def test_the_wide_heads_are_neither_nothing_nor_cut_off(written):
+    """Numbers all nothing or all at their limit would agree whatever a core did: in the file with heads of 512
+    columns the queries are spread over their 16 bits, few at the limit, the stream passes 24 bits, and the
+    positions end in different tokens."""
+    reference = integer_spec.Reference(wide_heads(written))
+    reference.seen = []
+    with torch.no_grad():
+        given = reference.forward(LONG[:64], at=list(range(64)))
+    seen = dict(reference.seen)
+    assert len({int(row.argmax()) for row in given}) > 8
+    for layer in (2, 5):
+        q = seen[f"{layer} q"].abs()
+        assert q.shape[-1] == WIDE and 0 < int(q.float().median()) and float((q >= integer_spec.TOP).float().mean()) < 0.01
+        assert int(seen[f"{layer} mixed"].abs().float().median()) > 0
+    assert int(torch.cat([seen[f"{layer} stream"].reshape(-1) for layer in range(6)]).abs().max()) > 2**23
+
+
+@pytest.mark.parametrize("how", CARDS)
+def test_a_gemma4_is_the_specs_on_a_cards_core(gemma, how):
+    """A card's core computes such a model by the library's steps: a text read in calls of several sizes (longer
+    than the layers that look at their last 5 positions look at), several jobs sharing passes after texts of
+    their own and a job read in two parts of the model, cut in three places, give the spec's scores, each way the
+    core can go. Where a card has kernels of its own such a model goes without them: they are told one size for
+    every layer and sum a head's scores as the first kinds of attention have them."""
+    reference = integer_spec.Reference(gemma)
+    for split in (1, 3, 5):
+        model = cards_core(how).open(gemma)
+        assert type(model) is card.OnCard and model.lies is None and not model.alike
+        read_on_a_card_as_the_reference_reads(model, reference, how, split=split, tokens=tokens)
+    job = model.job(64)  # what a job remembers, in bytes: each layer's own
+    assert job.a_position_takes() == sum(2 * 2 * at.kept for at in model.at) == model.a_jobs_sizes()[0]
+
+
+@pytest.mark.parametrize("run, mix", [(16, 8), (1024, 16), (1024, 0)], ids=["runs of 16, mixed by 8", "one run, mixed by 16", "one run"])
+def test_a_gemma_written_as_a_large_one_is_the_specs_on_a_cards_core(run, mix, tmp_path):
+    """Written as a large model is, its values mixed in blocks and scaled a run at a time: the same steps with that
+    under them give the spec's scores."""
+    a_gemma4(tmp_path, change=asking_softly())
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(tmp_path), [tokens(40, seed) for seed in range(10, 18)], run=run, mix=mix, positions=384)[0]
+    arrays = {key: value for key, value in arrays.items() if key != "cap"}
+    assert int(arrays["values.run"][0]) == run and (int(arrays["values.mix"][0]) if "values.mix" in arrays else 0) == mix
+    for file in (arrays, wide_heads(arrays)):
+        read_on_a_card_as_the_reference_reads(cards_core("step by step").open(file), integer_spec.Reference(file), "step by step", split=3, tokens=tokens)
+
+
+STEP_BY_STEP = ["step by step"] + (["on a card, step by step"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("how", STEP_BY_STEP)
+def test_a_row_over_its_root_rounded_once_is_the_specs_at_every_size_on_a_cards_core(written, how):
+    """What every head's query, key and value and everything a step makes goes through, on rows no text brings:
+    of nothing, of every size to 16, 24 and 32 bits, a single column, with a number under the root far over a row
+    and far under it and none, by gains of either sign and none, onto grids far finer and far coarser (shifts
+    past what 64 bits hold), a column its own, cut off at 16 bits and at 32."""
+    reference, model, drawn = integer_spec.Reference(written), cards_core(how).open(written), np.random.default_rng(31)
+    there, cut, nothing, between = model.card.device, 0, 0, 0
+    for n, wide, bits in ((8, False, 16), (16, False, 24), (48, True, 32)):
+        rows = [np.zeros(n, dtype=np.int64), np.full(n, 2 ** (bits - 1) - 1), np.full(n, -(2 ** (bits - 1) - 1)), np.where(np.arange(n) == 3, 1, 0)]
+        for size in [2**k for k in range(1, bits)]:
+            rows += [drawn.integers(-size, size + 1, size=n), np.where(np.arange(n) == 5, -size, 0), np.where(np.arange(n) == 2, size, drawn.integers(-2, 3, size=n))]
+        rows = torch.from_numpy(np.stack(rows).astype(np.int64))
+        for root in (None, 0, 1, 37, 2**9 + 3, 2**15 + 11, 2**22 + 5, 2**30):  # (a root past 31 bits has no square in 64)
+            floor = (0, 0) if not root else (root * root, root)
+            for gains in (None, drawn.integers(-2047, 2048, size=n), np.full(n, 2047)):
+                for each in (None, drawn.integers(-70, 70, size=n)):
+                    for by, most in ((int(drawn.integers(-8, 30)), 2**15 - 1), (int(drawn.integers(-30, 8)), 2**31 - 1), (int(drawn.integers(40, 90)), 2**15 - 1)):
+                        gain, column = (None if given is None else torch.from_numpy(given.astype(np.int64)) for given in (gains, each))
+                        with torch.no_grad():
+                            z, f = reference.over_its_root(rows, None if root is None else list(floor), lifted=True, wide=wide)
+                            want = integer_spec.onto(z if gain is None else z * gain, f + by + (0 if column is None else column), most)
+                            got = model._once_over_root(rows.to(there), floor, None if gain is None else gain.to(there), by if column is None else by + column.to(there), most, wide=wide)
+                        assert torch.equal(got.cpu(), want), (bits, root, by, most)
+                        cut, nothing, between = cut + int((want.abs() == most).sum()), nothing + int((want == 0).sum()), between + int(((want != 0) & (want.abs() < most)).sum())
+    assert min(cut, nothing, between) > 10000  # (numbers cut off, numbers of which nothing is left, and numbers between: each in plenty)
+
+
+@pytest.mark.parametrize("how", STEP_BY_STEP)
+def test_a_heads_scores_are_summed_to_the_last_unit_however_wide_the_head(written, how):
+    """Every query against every key, over heads from one column to 1024, of numbers at the ends of their 16 bits
+    and of any: the sum of the products to the last unit, as whole numbers of 64 bits add it up. A head of all
+    -1 (each half of each number as large as a half gets) is what one sum in floating point holds 258 columns of
+    and not 259: that is where a head is taken in pieces, and what says so here."""
+    model, drawn, top = cards_core(how).open(written), np.random.default_rng(5), integer_spec.TOP
+    there = model.card.device
+    assert 258 * 255 * 255 < 2**24 < 259 * 255 * 255 and card.SCORED == 258
+    for head in (1, 2, 257, 258, 259, 300, WIDE, 516, 517, 1024):
+        ends = [np.full(head, -1), np.full(head, top), np.full(head, -top), np.full(head, 255), np.where(np.arange(head) % 2, -1, top), np.where(np.arange(head) % 3, 255, -top)]
+        positions = np.stack(ends + [drawn.integers(-top, top + 1, size=head) for _ in range(6)] + [drawn.integers(-300, 301, size=head) for _ in range(3)])
+        q = torch.from_numpy(np.stack([positions, positions[::-1], drawn.permutation(positions)]).astype(np.int64)).reshape(1, 3, len(positions), head)
+        keys = torch.from_numpy(drawn.permutation(positions).astype(np.int64)).reshape(1, len(positions), head)
+        want = torch.matmul(q, keys.swapaxes(1, 2)[:, None])  # (whole numbers of 64 bits, on the processor)
+        assert int(want.abs().max()) >= head * 255 * 255 and torch.equal(model._asked_of(q.to(there), keys.to(there)).cpu(), want), head
+    # (and one sum over all of a head's columns is not it: what the pieces are for)
+    alone = [torch.matmul(part.float(), other.float().swapaxes(1, 2)[:, None]).long() for part in model._halves(q) for other in model._halves(keys)]
+    assert not torch.equal(alone[0] * 65536 + (alone[1] + alone[2]) * 256 + alone[3], want)
+
+
+@pytest.fixture(scope="module")
+def files(gemma, tmp_path_factory):
+    directory = tmp_path_factory.mktemp("gemma_card_files")
+    np.savez(directory / "gemma.npz", **gemma)
+    return lambda weights: directory / "gemma.npz"
+
+
+@pytest.mark.parametrize("first_on", ["a processor", "a card"])
+def test_a_job_goes_between_a_cards_core_and_a_processors(gemma, files, first_on):
+    """What a job remembers of each layer (in the layer's own size: keys and values over their roots, a value the
+    key's sum where the layer has no matrix for it) is handed from a processor's core to a card's or the other
+    way, and the job goes on there exactly, past what the layers that look at their last 5 positions look at; a
+    job long enough for the processor to have let go of some of those comes to the card with what the processor
+    kept, and goes on; and the model cut between the two, wherever the cut lies, gives what one core gives."""
+    reference, at = integer_spec.Reference(gemma), shifts.layouts(gemma)
+    cores = [lambda: Processor((2, 3), laid=None), lambda: card.Card("cpu", kept=None)]
+    here, other = (WholeEngine(files, core(), room=128) for core in (cores if first_on == "a processor" else cores[::-1]))
+    try:
+        ref = ChunkRef("gemma")
+        here.load(ref)
+        other.load(ref)
+        on_card = other if first_on == "a processor" else here
+        assert isinstance(on_card._models[("gemma", "", "", "base")].whole, card.OnCard)
+        first = here.run(ref, "here", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(scores(first), wanted(reference, SHORT, list(range(len(SHORT)))))
+        state = here.export_state(ref, "here")
+        assert [tuple(state.layers[n].keys.shape) for n in range(len(at))] == [(1, len(SHORT), layer.kv_heads, layer.head) for layer in at]
+        other.import_state(ref, "moved", state)
+        feed, read = list(first.tokens), list(SHORT)
+        for _ in range(8):  # (past the window of the layers that look at their last 5)
+            mine, theirs = here.run(ref, "here", tokens=feed, with_scores=True), other.run(ref, "moved", tokens=feed, with_scores=True)
+            read += feed
+            assert np.array_equal(scores(mine), scores(theirs)) and np.array_equal(scores(mine), wanted(reference, read, [len(read) - 1]))
+            feed = list(mine.tokens)
+        other.rewind(ref, "moved", 3)
+        again = other.run(ref, "moved", tokens=read[-3:], last=3, with_scores=True)
+        assert np.array_equal(scores(again), wanted(reference, read, list(range(len(read) - 3, len(read)))))
+        swapped = type(state)(state.tokens_read, {**state.layers, 1: state.layers[2]}, state.weights, state.quantization, state.compute_dtype, state.version)
+        with pytest.raises(EngineError):
+            other.import_state(ref, "swapped", swapped)  # (a layer's memory in another layer's size is not taken)
+        here.run(ref, "long", tokens=LONG[:100])
+        state = here.export_state(ref, "long")
+        kept = [state.layers[n].keys.shape[1] for n in range(len(at))]
+        # (a processor has let go of the earliest positions of the layers that look at their last 5; a card of none)
+        assert all(count == 100 for count, layer in zip(kept, at) if not layer.window) and all((count < 100) == (first_on == "a processor") for count, layer in zip(kept, at) if layer.window)
+        other.import_state(ref, "long", state)
+        out = other.run(ref, "long", tokens=LONG[100:104], last=4, with_scores=True)
+        assert np.array_equal(scores(out), wanted(reference, LONG[:104], list(range(100, 104))))
+        back = here.export_state(ref, "long")
+        here.import_state(ref, "long again", other.export_state(ref, "long"))
+        one, copy = (engine.run(ref, job, tokens=LONG[104:106], last=2, with_scores=True) for engine, job in ((other, "long"), (here, "long again")))
+        assert back.tokens_read == 100 and np.array_equal(scores(one), scores(copy)) and np.array_equal(scores(one), wanted(reference, LONG[:106], [104, 105]))
+        for cut in (1, 3, 5):
+            front, end = ChunkRef("gemma", Part(0, cut, reads_tokens=True, gives_scores=False)), ChunkRef("gemma", Part(cut, None, reads_tokens=False, gives_scores=True))
+            here.load(front)
+            other.load(end)
+            job = f"cut {cut}"
+            for part in (LONG[:70], LONG[70:75]):
+                out = other.run(end, job, hidden=here.run(front, job, tokens=part).hidden, last=len(part), with_scores=True)
+            assert np.array_equal(scores(out), wanted(reference, LONG[:75], list(range(70, 75))))
+            here.unload(front)
+            other.unload(end)
+    finally:
+        here.close()
+        other.close()
+
+
+def test_a_processors_core_computes_the_same_files(gemma):
+    """The files here are ones both cores say they compute (the processor's, bent scores too)."""
+    assert shifts.of(gemma, forward.COMPUTES).layers and shifts.of(gemma, card.COMPUTES).layers
