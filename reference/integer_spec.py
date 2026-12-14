@@ -1794,6 +1794,17 @@ FEED_OF = {before.Dense: Dense, before.Mixture: Mixture, before.DenseBesideMixtu
 #
 # The allowed are said as one bit to a token, in bytes: token t is bit t % 8 (the lowest first) of byte t // 8;
 # as many bytes as hold every token scored, the bits past the last token 0.
+#
+# A model that bends its scores towards a limit before it gives them out (a file's "cap": ``Reference.bent``) is
+# drawn from by the bent scores: s[t] in all of the above is the bent score, so a penalty is taken from it and a
+# weight is read by how far it is under the best bent score. Bending puts no score above one it was under, but it
+# makes equals of scores that were not (at a limit of 30, two scores a step apart near 20 about one time in three,
+# and every score past the table's end). For such a model the standing (d and e) is therefore: by s', the best
+# first; of equals, the one whose score before bending was better; of those equal too, the lower number (``raw``
+# below). It follows that with no temperature and no penalty the token chosen is the best-scoring before bending,
+# the first of equals: what a core that never reads the table chooses. Tokens of equal s' weigh the same whichever
+# stands first; the rule decides who stays (f, h) and who is first, not what anyone weighs. A model that does not
+# bend its scores has no scores before bending, and nothing of the above changes for it.
 
 _M, _W, _WORD = (0xD2511F53, 0xCD9E8D57), (0x9E3779B9, 0xBB67AE85), 0xFFFFFFFF
 
@@ -1857,10 +1868,11 @@ def allowed_by(mask, tokens):
     return allowed[:tokens]
 
 
-def best_of(scores, allowed=None):
-    """The best-scoring token of a row, the first of equals; with ``allowed`` (``allowed_by``), of those."""
+def best_of(scores, allowed=None, raw=None):
+    """The best-scoring token of a row, the first of equals; with ``allowed`` (``allowed_by``), of those. ``raw``:
+    of a model that bends its scores, the row before bending, by which equals stand before their numbers do."""
     among = [token for token in range(len(scores)) if allowed is None or allowed[token]]
-    return max(among, key=lambda token: (scores[token], -token))
+    return max(among, key=lambda token: (scores[token], 0 if raw is None else raw[token], -token))
 
 
 def top_p_of(given):
@@ -1886,11 +1898,13 @@ def penalized(scores, written, presence=0, frequency=0):
     return [score - (presence + frequency * counts[token] if token in counts else 0) for token, score in enumerate(scores)]
 
 
-def stays(scores, temperature, allowed=None, top_k=None, top_p=None):
+def stays(scores, temperature, allowed=None, top_k=None, top_p=None, raw=None):
     """The tokens a draw is among and what each weighs, in the order of their numbers: of a row of scores (after
     any penalties) at a temperature; with ``allowed`` (``allowed_by``) among those only, with ``top_k`` the best
-    few of them, with ``top_p`` (``top_p_of``) those of them that carry that share of the weights."""
-    standing = sorted((token for token in range(len(scores)) if allowed is None or allowed[token]), key=lambda token: (-scores[token], token))
+    few of them, with ``top_p`` (``top_p_of``) those of them that carry that share of the weights. ``raw``: of a
+    model that bends its scores, the row before bending (``scores`` being the bent ones, after any penalties)."""
+    standing = sorted((token for token in range(len(scores)) if allowed is None or allowed[token]),
+                      key=lambda token: (-scores[token], 0 if raw is None else -raw[token], token))
     if top_k is not None:
         assert top_k >= 1, top_k
         standing = standing[:top_k]
@@ -1908,11 +1922,12 @@ def stays(scores, temperature, allowed=None, top_k=None, top_p=None):
     return sorted(zip(standing, weighs))
 
 
-def sampled(scores, temperature, u, allowed=None, top_k=None, top_p=None):
+def sampled(scores, temperature, u, allowed=None, top_k=None, top_p=None, raw=None):
     """The token drawn from a row of scores (whole numbers of 2^-LOGIT; after any penalties: ``penalized``) at a
     temperature (a whole number of 2^-TEMPERATURE) by the number ``u`` (64 bits), among the tokens that stay
-    (``stays``): all of them, or the allowed, the best few, those that carry a share of the chance."""
-    among = stays(scores, temperature, allowed, top_k, top_p)
+    (``stays``): all of them, or the allowed, the best few, those that carry a share of the chance. Of a model
+    that bends its scores, ``scores`` are the bent ones and ``raw`` the row before bending."""
+    among = stays(scores, temperature, allowed, top_k, top_p, raw)
     total, running = 0, []
     for _, weight in among:
         total += weight

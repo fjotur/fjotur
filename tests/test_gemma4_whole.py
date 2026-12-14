@@ -446,3 +446,74 @@ def test_a_model_that_does_not_bend_its_scores_has_no_table_and_an_engine_refuse
     assert integer_spec.Reference(earlier).bent(scores) is scores
     with pytest.raises(ValueError, match="'cap'.*later"):
         shifts.of({**earlier, "cap": integer_spec.bent_towards(30.0)})
+
+
+@pytest.mark.parametrize("mix", [8, 16])
+def test_a_gemma4_written_with_its_values_mixed(tmp_path, mix):
+    """The same model with its values mixed in blocks before they are narrowed, as large models are written: every
+    sum the specification takes is still exact, and the scores keep up with the float original's as the unmixed
+    file's do."""
+    a_gemma4(tmp_path, change=asking_softly())
+    torch.manual_seed(0)
+    with torch.no_grad():
+        model = integer_model.Model(tmp_path)
+        arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 18)], run=16, mix=mix, positions=64)[0]
+    assert int(arrays["values.mix"][0]) == mix and "mix.signs" in arrays
+    reference, same = integer_spec.Reference(arrays), []
+    reference.checking = True
+    with torch.no_grad():
+        for seed in range(30, 40):
+            text = tokens(40, seed)
+            whole = reference.forward(text, at=list(range(len(text))))
+            theirs = uncapped(model, model.forward(text, PLAIN, at=list(range(len(text)))))
+            same.append((whole.argmax(-1) == theirs.argmax(-1)).double())
+            assert float((whole.double() / 4096 - theirs).abs().mean()) < 0.2
+    assert float(torch.cat(same).mean()) > 0.85 and reference.checked > 300
+
+
+def test_a_token_is_drawn_from_bent_scores_and_equals_stand_by_the_scores_before(written):
+    """Bending makes equals of scores that were not. A draw goes by the bent scores, and among equals the one
+    that scored better before bending stands first, then the lower number: so with nothing asked for, the token
+    chosen is the best before bending, and what stays among the best few does not turn on tokens' numbers."""
+    _, arrays = written
+    reference, table = integer_spec.Reference(arrays), arrays["cap"]
+    bent = lambda raw: reference.bent(torch.tensor(raw)).tolist()  # noqa: E731
+    near = next(i for i in range(20 * 4096, 21 * 4096) if table[i] == table[i + 1] and table[i - 1] < table[i])
+    raw = [near, 0, near + 1, near + 1, -3000, near - 1]
+    row, hot = bent(raw), integer_spec.temperature_of(1.0)
+    assert row[0] == row[2] == row[3] > row[5] and row[4] < 0
+    assert integer_spec.best_of(row, raw=raw) == 2 == integer_spec.best_of(raw)  # the better before bending; of those, the lower number
+    assert integer_spec.best_of(row) == 0  # (by numbers alone it would be another token: the rule decides)
+    assert [token for token, _ in integer_spec.stays(row, hot, top_k=1, raw=raw)] == [2]
+    assert [token for token, _ in integer_spec.stays(row, hot, top_k=2, raw=raw)] == [2, 3] and [token for token, _ in integer_spec.stays(row, hot, top_k=2)] == [0, 2]
+    assert [token for token, _ in integer_spec.stays(row, hot, top_k=3, raw=raw)] == [0, 2, 3]
+    everyone = dict(integer_spec.stays(row, hot, raw=raw))
+    assert everyone == dict(integer_spec.stays(row, hot)) and everyone[0] == everyone[2] == everyone[3] > everyone[5] > everyone[1]  # equals weigh the same; the rule changes no weight
+    numbers = [integer_spec.drawn(5, position) for position in range(200)]
+    assert [integer_spec.sampled(row, hot, u, raw=raw) for u in numbers] == [integer_spec.sampled(row, hot, u) for u in numbers]  # all stay: the same draw
+    few = [integer_spec.sampled(row, hot, u, top_k=2, raw=raw) for u in numbers]
+    assert set(few) == {2, 3} and set(integer_spec.sampled(row, hot, u, top_k=2) for u in numbers) == {0, 2}
+    part = integer_spec.top_p_of(0.2)  # a fifth of the chance, where four tokens weigh nearly all of it alike: the first by standing alone
+    assert {integer_spec.sampled(row, hot, u, top_p=part, raw=raw) for u in numbers} == {2} and {integer_spec.sampled(row, hot, u, top_p=part) for u in numbers} == {0}
+    assert {integer_spec.sampled(row, hot, u, top_p=integer_spec.top_p_of(0.4), raw=raw) for u in numbers} == {2, 3}
+    # past the table's end every score bends to one number: the standing is the one before bending
+    far = [len(table) + 5, len(table) + 900, len(table) + 5, 0]
+    assert len(set(bent(far)[:3])) == 1 and integer_spec.best_of(bent(far), raw=far) == 1 and integer_spec.best_of(bent(far)) == 0
+    assert bent([-n for n in far]) == [-n for n in bent(far)] and integer_spec.best_of(bent([-n for n in far]), raw=[-n for n in far]) == 3
+    # a penalty is taken from the bent score; where that makes equals, the scores before bending decide too
+    high, low = 9 * 4096, 8 * 4096
+    cost = bent([high])[0] - bent([low])[0]
+    raw = [low, high, 0]
+    after = integer_spec.penalized(bent(raw), [1], presence=cost)
+    assert after[0] == after[1] and integer_spec.best_of(after, raw=raw) == 1 and integer_spec.best_of(after) == 0
+    assert integer_spec.best_of(integer_spec.penalized(bent(raw), [1], presence=cost + 1), raw=raw) == 0  # (a step more and the bent scores decide)
+    # with nothing asked for, the choice is the best before bending, whatever the row
+    drawn = torch.Generator().manual_seed(3)
+    for _ in range(50):
+        wide = torch.randint(-len(table) - 2000, len(table) + 2000, (64,), generator=drawn)
+        close = near + torch.randint(-3, 4, (64,), generator=drawn)
+        for raw in (wide.tolist(), close.tolist(), torch.where(torch.rand(64, generator=drawn) < 0.5, wide, close).tolist()):
+            assert integer_spec.best_of(bent(raw), raw=raw) == integer_spec.best_of(raw)
+    # a model that does not bend its scores: nothing to stand equals by, and nothing changes
+    plain = [5, 9, 9, 2]
+    assert integer_spec.best_of(plain) == 1 and dict(integer_spec.stays(plain, hot, top_k=2)) == dict(integer_spec.stays(plain, hot, top_k=2, raw=None))

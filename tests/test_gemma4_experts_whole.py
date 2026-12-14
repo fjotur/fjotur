@@ -23,12 +23,12 @@ F = torch.float64
 CALIBRATION = [tokens(40, seed) for seed in range(10, 18)]
 
 
-def made(directory, small=1e-6, change=None):
+def made(directory, small=1e-6, change=None, mix=0):
     a_gemma4(directory, experts=True, change={**asking_softly(), **(change or {})}, small=small)
     torch.manual_seed(0)
     with torch.no_grad():
         model = integer_model.Model(directory)
-        return model, integer_spec.whole_numbers(model, CALIBRATION, run=16, mix=0, positions=64)[0]
+        return model, integer_spec.whole_numbers(model, CALIBRATION, run=16, mix=mix, positions=64)[0]
 
 
 @pytest.fixture(scope="module")
@@ -152,14 +152,16 @@ def test_each_number_of_the_experts_step_decides_it(written, folder, monkeypatch
     assert first_layer(model, without, text)["the experts' total"] > 0.2
 
 
-def test_a_router_reads_the_small_columns_of_a_stream_with_a_few_large_ones(tmp_path):
+@pytest.mark.parametrize("mix", [0, 4])
+def test_a_router_reads_the_small_columns_of_a_stream_with_a_few_large_ones(tmp_path, mix):
     """A model whose stream has three columns 300 times the rest from the first layer's attention on (what
     attention makes comes back through gains that large), whose readings' gains bring those columns down again,
     and whose router, with its flat gains, does not look at them: what a real Gemma 4's stream and gains are
     like. The router's scores are the original's as nearly as the other readings are, and its choices the
     original's at nearly every position of the first layer. With the router's reading 18 bits coarser (8 bits,
     as a product's values are where they are summed) the scores are several times as far; 10 bits coarser (16,
-    as the other readings are kept) they are not yet."""
+    as the other readings are kept) they are not yet. So too in a file whose values are mixed before they are
+    narrowed (``mix``): the router's rows are summed against its reading as it is, and are the unmixed file's."""
     from test_gemma4 import WIDTH
 
     drawn, change, large = torch.Generator().manual_seed(77), {}, [3, 11, 20]
@@ -174,8 +176,9 @@ def test_a_router_reads_the_small_columns_of_a_stream_with_a_few_large_ones(tmp_
         rows = torch.randn(8, WIDTH, generator=drawn) / math.sqrt(WIDTH) * 2
         rows[:, large] = 0
         change[f"model.layers.{layer}.router.proj.weight"] = rows
-    model, arrays = made(tmp_path, change=change)
+    model, arrays = made(tmp_path, change=change, mix=mix)
     assert int(arrays["g_route.f"][0]) > 16 and arrays["0.route.w"][:, large].any() == 0
+    assert ("mix.signs" in arrays) == bool(mix) and int(arrays["values.mix"][0] if mix else 0) == mix
     in_8_bits, in_16_bits = {**arrays, "g_route.f": arrays["g_route.f"] - 18}, {**arrays, "g_route.f": arrays["g_route.f"] - 10}
     same, routed, kept_coarser, kept_to_16 = [0, 0], [], [], []
     for seed in range(30, 38):
@@ -228,3 +231,54 @@ def test_a_feed_forward_step_of_no_known_kind_is_not_written(written):
             integer_spec.export(model, CALIBRATION, positions=64)
     finally:
         model.feed = feed
+
+
+def test_experts_of_equal_scores_are_chosen_by_their_number(written):
+    """Whole-number scores can be equal, where floating point's hardly ever are: the lower-numbered expert is then
+    the one chosen, at every position, so that every engine chooses the same. Here the first layer's router has one
+    row for all its experts (every score equal), and then one row for experts 5 and 2 alone."""
+    _, arrays = written
+    keys = [key for key in arrays if key.startswith("0.route.") and arrays[key].ndim and arrays[key].shape[0] == int(arrays["moe"][0])]
+    assert "0.route.w" in keys  # the router's rows, an expert a row (and whatever else is kept a row beside them)
+    text, chosen = tokens(24, 31), int(arrays["moe"][1])
+
+    def first_choices(same):
+        changed = dict(arrays)
+        for key in keys:  # (a row's numbers and whatever is kept a row beside them)
+            changed[key] = arrays[key].copy()
+            changed[key][same[1:]] = arrays[key][same[0]]
+        reference = integer_spec.Reference(changed)
+        reference.feed.picked = []
+        with torch.no_grad():
+            reference.forward(text, at=list(range(len(text))))
+        return reference.feed.picked[0]
+
+    everyone = first_choices(list(range(int(arrays["moe"][0]))))
+    assert everyone.tolist() == [list(range(chosen))] * len(text)
+    two = first_choices([5, 2])
+    both = [(row.index(2), row.index(5)) for row in two.tolist() if 2 in row and 5 in row]
+    only = [row for row in two.tolist() if (2 in row) != (5 in row)]
+    assert both and all(first + 1 == second for first, second in both)  # equal: side by side, the lower number first
+    assert all(2 in row and row[-1] == 2 for row in only)  # where one place is left for the two, the lower number has it
+
+
+def test_a_gemma4_with_experts_written_with_its_values_mixed(tmp_path, written):
+    """The same model with its values mixed in blocks before they are narrowed, as large models are written: every
+    sum is still exact, the first layer's step is as near the original's, and the router's rows are the unmixed
+    file's to the number (they take the reading as it is)."""
+    _, plain = written
+    model, arrays = made(tmp_path, mix=4)
+    assert int(arrays["values.mix"][0]) == 4 and "mix.signs" in arrays and "mix.signs" not in plain
+    assert all(np.array_equal(arrays[key], plain[key]) for key in plain if ".route." in key)
+    assert not np.array_equal(arrays["0.e0.gate.w"], plain["0.e0.gate.w"])  # (an expert's rows are laid against mixed values)
+    worst, same, apart = {}, [0, 0], []
+    for seed in range(30, 38):
+        text = tokens(40, seed)
+        for step, off in first_layer(model, arrays, text).items():
+            worst[step] = max(worst.get(step, 0.0), off)
+        _, chosen, theirs, _, _, mine = read_both(model, arrays, text)
+        apart.append(float((mine.to(F) / 4096 - uncapped(model, theirs)).abs().mean()))
+        _, _, _, _, picked, _ = read_both(model, arrays, text, own_choices=True)
+        same = [same[0] + int((chosen[0].sort(-1).values == picked[0].sort(-1).values).all(-1).sum()), same[1] + len(text)]
+    assert max(worst.values()) < 0.1 and worst["routed"] < 0.03, worst
+    assert sum(apart) / len(apart) < 0.25 and same[0] / same[1] > 0.95, (apart, same)
