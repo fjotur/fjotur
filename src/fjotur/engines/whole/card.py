@@ -1264,6 +1264,12 @@ class OnCard:
         self.heads_out = by_grids.heads_at(heads_out, key_heads, value_heads) if heads_out else None
         if keeping and (value_heads % key_heads or any(self.shapes[f"{n}.taps.w"] != (2 * key_heads * key_wide + value_heads * wide, taps) for n in keeping)):
             raise ValueError(f"layers that keep a matrix: {value_heads} heads of values to {key_heads} of keys, or columns summed over positions that are not the queries', keys' and values'")
+        # Each layer's table of turnings has a row for every position and a column for every pair of the columns the
+        # layer turns: one that has fewer would be read past its end on the card, with no word.
+        for number, at in enumerate(self.at):
+            if tuple(self.shapes["cos" + at.table]) != (self.shapes["cos"][0], at.turned // 2) or self.shapes["sin" + at.table] != self.shapes["cos" + at.table]:
+                raise ValueError(f"layer {number} turns {at.turned} columns of a head by the position, and its table of turnings (the file's 'cos{at.table}', 'sin{at.table}') "
+                                 f"is not of {self.shapes['cos'][0]} positions by {at.turned // 2} pairs of columns")
         whole = lambda value: t.from_numpy(np.asarray(value).astype(np.int64)).to(card.device)  # noqa: E731
         self.whole = whole
         self.always = {**{turn + at.table: whole(arrays[turn + at.table]) for at in self.at for turn in ("cos", "sin")}, "exp": whole(arrays["exp"]),

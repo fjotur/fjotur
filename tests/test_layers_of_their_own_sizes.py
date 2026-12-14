@@ -209,6 +209,9 @@ def test_a_job_of_layers_of_their_own_sizes_goes_between_a_cards_core_and_a_proc
         other.rewind(ref, "moved", 3)  # (what it was brought and what it read since are all there to go back over)
         again = other.run(ref, "moved", tokens=read[-3:], last=3, with_scores=True)
         assert np.array_equal(scores(again), wanted(reference, read, list(range(len(read) - 3, len(read)))))
+        other.fork(ref, "moved", "copied")  # (a copy of it, as a queue makes one each turn: every layer's memory in the layer's own size)
+        one, copy = (other.run(ref, job, tokens=feed, with_scores=True) for job in ("moved", "copied"))
+        assert np.array_equal(scores(one), scores(copy)) and np.array_equal(scores(copy), wanted(reference, read + feed, [len(read)]))
         swapped = type(state)(state.tokens_read, {**state.layers, 1: state.layers[0]}, state.weights, state.quantization, state.compute_dtype, state.version)
         with pytest.raises(EngineError):
             other.import_state(ref, "swapped", swapped)  # (a layer's memory in another layer's size is not taken)
@@ -238,6 +241,10 @@ def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
     layout[1, 1] = 512  # a head too wide for a card's sums of halves, in one layer only: looked for in every layer, and said
     with pytest.raises(ValueError, match="a head of 512 columns is too wide"):
         card.Card("cpu", kept=None).open({**own, "layout": layout})
+    everywhere = {**own, "layout": np.array(LAYOUT)}  # (every layer looking at every position: what a card's core computes)
+    for short in ({"cos.1": own["cos.1"][:-1]}, {"sin.1": own["sin.1"][:, :-1]}):  # a layer's own table with a position or a column too few
+        with pytest.raises(ValueError, match="layer 1 turns 8 columns .* its table of turnings"):
+            card.Card("cpu", kept=None).open({**everywhere, **short})
     layout = np.array(own["layout"])
     layout[1, 6] = 1  # values that are the key's sums: of a layer of normalised attention only, on a core that computes that
     with pytest.raises(ValueError, match="takes its values from the key's sum .* is not of normalised attention"):
