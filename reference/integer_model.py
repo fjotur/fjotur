@@ -1501,8 +1501,7 @@ class Model:
             root = torch.where(root * root > square, root - 1, root)
             root = torch.where((root + 1) * (root + 1) <= square, root + 1, root).clamp_min(1)  # 2^8 times the root of the mean square
             y = ((n * (2**36 // root)) >> (14 + narrow)).to(F) / 2.0**14  # n / root to 14 fractional bits, by one division per token
-        if self.recording:
-            self.site(kind + ", before the gain", number, y, None)
+        y, _ = self.site(kind + ", before the gain", number, y, None)
         if how.fold:
             kind += ", before the gain"
         else:
