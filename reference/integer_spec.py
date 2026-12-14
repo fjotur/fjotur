@@ -203,15 +203,31 @@ class Written:
         blocks = self.model.source.blocks(name)
         if blocks is None:
             value = self.model.raw[name]
-            value = (value if rows is None else value[torch.as_tensor(rows) if isinstance(rows, np.ndarray) else rows]) * by
+            if rows is not None:
+                value = value[torch.as_tensor(rows) if isinstance(rows, np.ndarray) else rows]
             if self.source_in_runs and value.ndim == 2 and value.shape[1] % runs.KINDS[3].run == 0:
-                return in_runs_of_bytes(value)
-            return dict(zip(("w", "f"), rows_of(self.for_mixed(value) if against_mixed else value)))
+                return in_runs_of_bytes(value * by)
+
+            def made(part):
+                part = part * by
+                return rows_of(self.for_mixed(part) if against_mixed else part)
+
+            # A row is written by itself (its scale is its own, and mixing stays within a row), so a matrix that
+            # memory does not hold several times over (a token table: eight bytes a weight, and each step here
+            # another of them) is written some rows at a time. The same numbers.
+            some = max(1, PIECE // (8 * value.shape[1])) if value.ndim == 2 else len(value)
+            if len(value) <= some:
+                return dict(zip(("w", "f"), made(value)))
+            parts = [made(value[first:first + some]) for first in range(0, len(value), some)]
+            return dict(zip(("w", "f"), (np.concatenate(part) for part in zip(*parts))))
         if self.mix and against_mixed:
             raise ValueError(f"{name} is kept in runs with scales of their own: such weights are not mixed (mixing makes every weight of a block out of all of them)")
         if rows is not None:
             blocks = blocks.rows(rows)
         return runs.arrays_of(blocks.kind, blocks.small, blocks.d, blocks.less, blocks.scale, blocks.offset, blocks.shape[0], by)
+
+
+PIECE = 1 << 28  # bytes of a matrix (eight bytes a weight) made whole numbers at once: of a larger one, as many rows at a time
 
 
 def put(out, name, parts):
@@ -338,9 +354,11 @@ def turnings(part, theta, positions, span=None):
     return tuple(torch.floor(of(angles) * 2.0**14 + 0.5).to(torch.int16).numpy() for of in (torch.cos, torch.sin))
 
 
-def export(model, texts, positions=POSITIONS, mix=0, tables=True):
+def export(model, texts, positions=POSITIONS, mix=0, tables=True, out=None):
     """The whole numbers of the model. ``model`` has read the calibration text already. ``tables``: without them,
-    the token table and the scores' own weights are not written (a layer that reads another model's has none)."""
+    the token table and the scores' own weights are not written (a layer that reads another model's has none).
+    ``out``: where the arrays go by name, if not a dict made here (for a model too large to hold whole: one
+    that writes the large ones away as they come, ``written_as_they_come``)."""
     width, layers, forms = model.width, model.layers, forms_of(model)
     scale = math.sqrt(width)  # the normalisation here divides by the root of the sum, not of the mean: the rest goes into the weights
     for (kind, number), kept in list(model.samples.items()):
@@ -348,7 +366,7 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
             model.samples[kind + ", unit", number] = [sample / scale for sample in kept]
         if kind == "delta_read":  # the reading divides a query by the root of its width before the matrix is read; here that is done after
             model.samples[kind + ", with keys of length one", number] = [sample * math.sqrt(model.mix[number].key_wide) for sample in kept]
-    out = {}
+    out = {} if out is None else out
 
     def grid(kind, number, bits=16):
         return model.grid(kind, number, bits)
@@ -462,7 +480,7 @@ def record(model, texts, a_layer_at_a_time=False):
         model.recording = False
 
 
-def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_time=False, recorded=False):
+def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_time=False, recorded=False, out=None):
     """The whole-number model of ``model`` (an ``integer_model.Model``), its grids chosen on ``texts`` (lists of
     tokens): the sums take 8-bit values scaled per ``run`` columns, mixed in blocks of ``mix`` columns first if
     given; ``positions``: how long a text the model's table of turnings is for; ``a_layer_at_a_time``: the original
@@ -475,7 +493,7 @@ def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_ti
         raise ValueError("the sums take 8-bit values in runs of 1 to 1024 columns: past that, a run's sum of 8-bit values against 8-bit weights no longer stays below 2^24")
     if not recorded:
         record(model, texts, a_layer_at_a_time)
-    arrays = export(model, None, positions=positions, mix=mix)
+    arrays = export(model, None, positions=positions, mix=mix, out=out)  # (``out``: as ``export`` takes it)
     arrays["values.run"] = np.array([run])
     # Scores that pass the stream's limit are cut off there, and then the best of them no longer stands out. So a
     # layer whose scores reach further on the calibration text (with as much room again) keeps them less finely.

@@ -41,6 +41,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import integer_model as before  # noqa: E402
 import integer_spec as spec  # noqa: E402
 import memory_watch  # noqa: E402
+import written_as_they_come  # noqa: E402
 
 
 def original(args, room):
@@ -147,15 +148,24 @@ def main():
     with torch.no_grad():
         read_for_samples(model, texts["calibration"], args.a_layer_at_a_time, args.samples)
         print(f"the texts read for the samples after {time.time() - began:.0f} s (peak {memory_watch.peak_gib():.1f} GiB): {len(model.samples)} sites", flush=True)
-        arrays, reach, fine = spec.whole_numbers(model, texts["calibration"], run=args.run, mix=args.mix, positions=args.positions, a_layer_at_a_time=args.a_layer_at_a_time, recorded=True)
+        # (the large arrays go into the file as each is made, and are read back from there: never the whole model in memory)
+        coming = written_as_they_come.AsTheyCome(args.out)
+        try:
+            arrays, reach, fine = spec.whole_numbers(model, texts["calibration"], run=args.run, mix=args.mix, positions=args.positions, a_layer_at_a_time=args.a_layer_at_a_time,
+                                                     recorded=True, out=coming)
+        except BaseException:
+            coming.abandon()
+            raise
     print(f"made in {time.time() - began:.0f} s (peak {memory_watch.peak_gib():.1f} GiB); attention scores are kept to this many bits after the point: " + " ".join(str(f) for f in fine), flush=True)
-    np.savez(args.out, **arrays)
+    arrays.close()
     print(f"the whole-number model: {sum(value.nbytes for value in arrays.values()) / 2**30:.2f} GiB, digest {spec.digest_of(arrays)}", flush=True)
     with torch.no_grad():  # one text through both: do the whole numbers choose what the original chooses?
         reference = spec.Reference(arrays)
         reference.cut = {}
         whole = reference.forward(texts["short"])[0]
         np.save(str(args.out) + ".short_scores.npy", whole.numpy())  # (what a core's scores for the same text are set against)
+        reference.w.held.clear()  # (its weights, eight bytes each, are not kept beside the original's: a table of scores is as large in both)
+        gc.collect()
         theirs = model.forward(texts["short"], before.How("as the library computes it"))[0]
     print(f"after a short question the original's best token is {int(theirs.argmax())}, the whole numbers' {int(whole.argmax())}; "
           f"its five best are {theirs.topk(5).indices.tolist()} and {whole.topk(5).indices.tolist()}")
