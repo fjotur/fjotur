@@ -50,6 +50,7 @@ resources:
   disk_gib: 20
   gpu: none                                         # none | cuda
   max_minutes: 120
+  stop_grace_s: 60                                  # 可以不給:要停時先送 SIGTERM,給這麼多秒收尾再強制結束(1–300,預設 60)
 requires:                                           # 指定的條件:做不到就失敗(見上)
   platform: macos-arm64                             # macos-arm64 | windows-x86_64 | linux-x86_64 …;也可以是一串
                                                     # [macos-arm64, linux-x86_64]:哪一台有空就去哪一台(結果可能因平台不同而不同)
@@ -131,7 +132,9 @@ equivalence: distribution   # distribution | quality(單位契約的兩級等價
 `key` 認的是整份內容(整個 JSON,包括 `resources`)。同一個 `key`、內容一個字都沒改，再交一次不會重做，回的是原本那份工作現在的狀態;已經失敗的，回的還是那筆失敗。
 內容改了(例如把 `memory_gib` 調高)又沿用同一個 `key`,會被拒收:`was handed in before with other content: a new job needs a new key`。
 所以失敗後要重做，一律換一個新的 `key`(例如加 `-b`、`-c`)。不是工作本身的錯而被中斷的(機器掉線、主人拿回、記憶體被別的程式佔走、
-runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner 被停下的那次 attempt 有 `why`,寫是誰、為什麼停的(例如部署新版而重開);部署新版期間不會開始新的工作：排隊的工作照樣寫出自己真正在等什麼，只有本來就能開始的那份會寫「would start now, but …」,並寫出最晚到幾點;因為機器被別的工作佔滿(busy)或主人要回記憶體(memory)而停下的 attempt,`why` 會寫負載或原因，以及當時最忙的幾個程式(名稱、pid、CPU、記憶體);紀錄的 `attempts` 會多一筆，等待訊息也會說上一次做到一半被停下。工作在跑的時候,`status` 的 `log` 是這次 attempt 從開頭(`--- attempt N …` 那行)到現在的輸出。
+runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner 被停下的那次 attempt 有 `why`,寫是誰、為什麼停的(例如部署新版而重開);部署新版期間不會開始新的工作：排隊的工作照樣寫出自己真正在等什麼，只有本來就能開始的那份會寫「would start now, but …」,並寫出最晚到幾點;因為主人要回記憶體(memory)而停下的 attempt,`why` 會寫原因，以及當時最忙的幾個程式(名稱、pid、CPU、記憶體);紀錄的 `attempts` 會多一筆，等待訊息也會說上一次做到一半被停下。工作在跑的時候,`status` 的 `log` 是這次 attempt 從開頭(`--- attempt N …` 那行)到現在的輸出。
+
+**停下的時候先問、再收尾(2026-12-14 起)。** 要停一份在跑的工作時，先對它整個行程群組送 SIGTERM,給 `resources.stop_grace_s` 秒(預設 60,最多 300)自己結束，時間到了才送 SIGKILL。有兩種情況給的時間比較短：主人要回記憶體時最多 20 秒(主機等記憶體回來只等 30 秒),服務本身重啟時最多 8 秒(系統只給主機 20 秒停下)。指令的環境變數 `FJOTUR_CHECKPOINT` 是一個資料夾，同一份工作的每次 attempt 都是同一個：收到 SIGTERM 時把能接著做的東西寫進去，下次 attempt 開始時先看裡面有沒有東西。工作結束(done、failed、cancelled)後就刪掉。這個資料夾只在收件的那台機器上;派到別台 program 單位跑的工作沒有這一項。已經在跑的工作，不會因為服務要開新工作而被停，也不再因為機器忙(負載高)而被停，只會跑得慢一點;會停的只有：取消、超過時間、服務重啟、主人拿回機器、主機要回記憶體。
 
 ### 記憶體怎麼量
 

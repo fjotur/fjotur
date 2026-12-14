@@ -84,9 +84,9 @@ class PosixTools:
             return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                     start_new_session=True)
 
-    def end(self, process) -> None:
-        """Ask the whole group to stop, then end it: well inside the host's own grace when it is stopped."""
-        self.end_group(process.pid, reap=process.poll)
+    def end(self, process, grace_s: float = 4.0) -> None:
+        """Ask the whole group to stop (SIGTERM), and end it (SIGKILL) if it has not within ``grace_s``."""
+        self.end_group(process.pid, reap=process.poll, grace_s=grace_s)
 
     def finished(self, process) -> tuple[int | None, float | None]:
         """Its exit code once it has ended (None while it runs), and the most memory it held, as the system kept it
@@ -99,8 +99,8 @@ class PosixTools:
         process.returncode = os.waitstatus_to_exitcode(status)  # waited for here: the Popen must not wait for it again
         return process.returncode, usage.ru_maxrss / (2**30 if self.system == "macos" else 2**20)  # bytes; kilobytes on Linux
 
-    def end_group(self, pgid: int, reap=lambda: None) -> None:
-        for sig, wait in ((signal.SIGTERM, 4.0), (signal.SIGKILL, 2.0)):
+    def end_group(self, pgid: int, reap=lambda: None, grace_s: float = 4.0) -> None:
+        for sig, wait in ((signal.SIGTERM, grace_s), (signal.SIGKILL, 2.0)):
             try:
                 os.killpg(pgid, sig)
             except (ProcessLookupError, PermissionError):  # gone; macOS says "not permitted" of a group of the dead

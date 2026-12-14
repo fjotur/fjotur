@@ -471,27 +471,21 @@ def test_a_job_waiting_for_a_busy_machine_still_ends_at_its_deadline(place):
     assert state["state"] == "failed" and state["reason"] == "cannot_meet" and "deadline" in state["detail"]
 
 
-def test_a_job_steps_aside_uncounted_when_other_work_fills_the_machine_for_long(place, monkeypatch):
-    import fjotur.job.run as run_module
-
+def test_a_running_job_is_not_stopped_when_other_work_fills_the_machine_only_slowed(place):
     folder, desk, runner, tools, tmp = place
-    monkeypatch.setattr(run_module, "BUSY_GRACE_S", 0.3)  # in place of five minutes
     desk.submit("owner", job("crowded-out", ["/bin/sleep", "30"]))
     drive(runner, folder, "owner", "crowded-out", until=("running",))
     tools.loads = (20.0, 17.0, 14)  # without this job's two threads, 15 over five minutes: more than the 14 cores
-    state = drive(runner, folder, "owner", "crowded-out", until=("queued",))
-    assert state["attempts"][-1]["end"] == "busy"
-    assert state["attempts"][-1]["why"].startswith("other work kept a load of 15 beside this job's 2 threads on 14 cores")
-    assert "busiest then: " in state["attempts"][-1]["why"]  # what this machine runs, as ps says it
-    runner.step()  # the job's own thread wrote "to start again" as it stopped; the runner's next look says why it waits
+    desk.submit("owner", job("after", ["/bin/sleep", "30"]))
+    for _ in range(5):
+        runner.step()
+        time.sleep(0.05)
     state = folder.state("owner", "crowded-out")
-    assert state["waiting"].startswith("waiting for this machine to be less busy")  # not started again while it is
-    tools.loads = (1.0, 15.0, 14)
-    state = drive(runner, folder, "owner", "crowded-out", until=("running",))
-    assert len(state["attempts"]) == 2  # back once there is room; the step aside did not count against it
-    seen = desk.status("owner", "crowded-out")[0]  # the log said is the running attempt's, not the one before's
-    assert seen["log"].startswith("--- attempt 2 on ") and "attempt 1" not in seen["log"]
+    assert state["state"] == "running" and len(state["attempts"]) == 1  # it goes on, only slower
+    assert folder.state("owner", "after")["waiting"].startswith("waiting for this machine to be less busy")  # none starts
+    tools.loads = (1.0, 1.0, 14)
     desk.cancel("owner", "crowded-out")
+    desk.cancel("owner", "after")
     drive(runner, folder, "owner", "crowded-out")
 
 
@@ -888,3 +882,33 @@ def test_run_hands_in_this_folder_and_a_command_as_a_job_with_no_file_to_write(p
     out = io.StringIO()
     assert main(["run", "--folder", str(folder.root), "--memory", "1"], environ={}, out=out, cwd=project) == 2
     assert "after --" in out.getvalue()
+
+
+def test_a_stopped_job_is_asked_first_and_finds_its_checkpoint_when_tried_again(place):
+    folder, desk, runner, tools, tmp = place
+    script = ('trap \'echo saved > "$FJOTUR_CHECKPOINT/s"; exit 0\' TERM; '
+              'if [ -f "$FJOTUR_CHECKPOINT/s" ]; then cat "$FJOTUR_CHECKPOINT/s" > "$0"; exit 0; fi; '
+              'echo begun; sleep 30 & wait')
+    desk.submit("owner", job("resumes", ["/bin/sh", "-c", script, "{out:o}"], outputs={"o": {"max_bytes": 100}},
+                             resources={"threads": 1, "memory_gib": 1, "max_minutes": 1, "stop_grace_s": 10}))
+    drive(runner, folder, "owner", "resumes", until=("running",))
+    time.sleep(0.5)  # its trap is set
+    held = runner.held
+    runner.held = lambda: "its owner is using it"  # stopped as a yield: asked with SIGTERM, given its grace to save
+    state = drive(runner, folder, "owner", "resumes", until=("queued",))
+    assert state["attempts"][-1]["end"] == "yielded"
+    assert (folder.job("owner", "resumes") / "checkpoint" / "s").read_text() == "saved\n"  # kept for the next attempt
+    runner.held = held
+    state = drive(runner, folder, "owner", "resumes")
+    assert state["state"] == "done" and len(state["attempts"]) == 2
+    assert pathlib.Path(state["outputs"]["o"]["path"]).read_text() == "saved\n"  # it carried on from what it saved
+    assert not (folder.job("owner", "resumes") / "checkpoint").exists()  # let go once the job has ended
+    log = (folder.job("owner", "resumes") / "log.txt").read_text()
+    assert log.count("--- attempt ") == 2 and "begun" in log
+
+
+def test_a_job_may_ask_for_a_stop_grace_within_bounds():
+    for grace in (0, 301, "60", True):
+        with pytest.raises(Refused, match="stop_grace_s"):
+            read(job("g", ["x"], resources={"threads": 1, "memory_gib": 1, "max_minutes": 1, "stop_grace_s": grace}), NOW)
+    assert read(job("g", ["x"]), NOW).stop_grace_s == 60.0

@@ -76,7 +76,7 @@ class Tools(Protocol):
     def build_environment(self, python: str, folder: pathlib.Path) -> pathlib.Path: ...  # -> the environment's bin folder
     def packages(self, bin_folder: pathlib.Path) -> dict: ...  # python version and every package's version
     def start(self, argv: list[str], cwd: pathlib.Path, env: dict, log: pathlib.Path) -> Process: ...  # in a process group of its own
-    def end(self, process: Process) -> None: ...  # the whole group
+    def end(self, process: Process, grace_s: float = 4.0) -> None: ...  # the whole group: SIGTERM, then SIGKILL past grace_s
     def started_at(self, pid: int) -> str | None: ...  # when this process began, as the system says it (None: gone)
     def end_group(self, pgid: int) -> None: ...  # a group left by a runner that was ended without being told
     def memory_gib(self, process: Process) -> float: ...  # the whole group's resident memory
@@ -98,7 +98,6 @@ class _Attempt:
     began: float | None = None  # when its command started (the runner's tick), on this machine
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     memory_stop: int | None = None  # the host asked for it to be stopped for memory, by this stop's id
-    stop_why: str | None = None  # what stopped it, in words, when the machine itself did (busy, memory)
 
 
 SUMMARY = ("job", "key", "group", "batch", "state", "reason", "detail", "waiting", "received", "ended")
@@ -131,7 +130,6 @@ class LocalInputs:
         return pathlib.Path(out["path"]), out["sha256"]
 
 
-BUSY_GRACE_S = 300.0  # a job running here is not stopped for the machine being busy before it has run this long
 # A pack in the blobs folder that no open job names is let go once it has lain untouched this long: `fjotur run` packs
 # before it asks "hand it in?" (and a dry run packs and hands nothing in), so a fresh one may be about to be named.
 # Every hand-in packs again from the caller's own files, so one let go is never lost.
@@ -202,6 +200,7 @@ class Runner:
             yield caller, key, state
 
     def _end(self, caller: str, key: str, state: str, reason: str | None = None, detail: str | None = None) -> dict:
+        shutil.rmtree(self.folder.job(caller, key) / "checkpoint", ignore_errors=True)  # kept only while it may run again
         written = self._write(caller, key, state=state, reason=reason, detail=detail, waiting=None, ended=self.clock().isoformat())
         self.say(f"JOB {caller}/{key} {state.upper()}" + (f" ({reason}: {detail})" if reason else ""))
         self._notify(caller, key, written)
@@ -638,17 +637,8 @@ class Runner:
             return "yielded"  # this machine's owner is using it: not counted against the job, which waits to start again
         if attempt.memory_stop is not None:
             return "memory"  # the owner needs the memory back: not counted against the job either
-        if attempt.unit is None and attempt.began is not None and self.tick() - attempt.began >= BUSY_GRACE_S:
-            # Over five minutes, what is not this job's own threads more than fills the machine: it steps aside (not
-            # counted) and waits for the start rule above, a lower line than this one, so it does not start and stop in turn.
-            # Of several here, the one that began last steps aside first: one at a time, the load is looked at again.
-            newest = max((a for a in self.here.values() if a.began is not None), key=lambda a: a.began, default=None)
-            load = self._load() if newest is attempt else None
-            if load is not None and load[1] - attempt.job.threads > load[2]:
-                attempt.stop_why = (f"other work kept a load of {load[1] - attempt.job.threads:.0f} beside this job's "
-                                    f"{attempt.job.threads} threads on {load[2]} cores for five minutes"
-                                    + self._busiest("cpu"))
-                return "busy"
+        # Other work keeping the machine busy does not stop a job that runs: it only goes slower. (It did, past five
+        # minutes; what was done was lost for a machine that was only slower meanwhile.) The busy start rule stays.
         return None
 
     def _group_check(self, caller: str, job: Command):
@@ -684,8 +674,6 @@ class Runner:
             attempts[-1]["why"] = self._stopping_said() or self.why_stopped()
         elif end == "memory":
             attempts[-1]["why"] = "this machine's owner needed the memory back" + self._busiest("memory")
-        elif attempt.stop_why:
-            attempts[-1]["why"] = attempt.stop_why
         self._write(caller, key, attempts=attempts, **{k: v for k, v in changes.items() if v is not None})
         if outcome.end == "done":
             self._end(caller, key, "done")
@@ -719,7 +707,7 @@ class Runner:
         try:
             outcome = self.execution.run(job, work, LocalInputs(self.folder, caller, self.execution), where / "log.txt",
                                          lambda: self._stop_why(attempt), self._group_check(caller, job), started,
-                                         lambda gib: setattr(attempt, "holding", gib))
+                                         lambda gib: setattr(attempt, "holding", gib), checkpoint=where / "checkpoint")
             self._settle(attempt, attempts, outcome, where / "log.txt", keep_outputs)
         finally:
             shutil.rmtree(work, ignore_errors=True)

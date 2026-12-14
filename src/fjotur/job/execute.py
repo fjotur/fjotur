@@ -124,6 +124,9 @@ class Outcome:
 
 
 TRACE_EVERY_S = 30.0
+# How long a command is given to stop when it is stopped for these, whatever it asked: the host waits 30 s for memory
+# to come back, and a service manager gives the host 20 s to stop, of which the job service has 12.
+STOP_GRACE_CAPPED_S = {"memory": 20.0, "runner stopped": 8.0}
 
 
 class Stopped(Exception):
@@ -144,11 +147,12 @@ class Execution:
     def run(self, job: Command, work: pathlib.Path, inputs: InputSource, log: pathlib.Path,
             stop: Callable[[], str | None], check_engine: Callable[[dict], None] = lambda engine: None,
             started: Callable[[int, str | None], None] = lambda pid, began: None,
-            measured: Callable[[float], None] = lambda gib: None) -> Outcome:
+            measured: Callable[[float], None] = lambda gib: None, checkpoint: pathlib.Path | None = None) -> Outcome:
         """One attempt. ``stop`` says whether to stop now, and why; ``check_engine`` may raise ``Failed`` before the
         command starts (a group that ran with something else); ``started`` is told the process group; ``measured`` the
-        memory it holds now, each time it is measured."""
-        outcome, process = Outcome("failed"), None
+        memory it holds now, each time it is measured. ``checkpoint``: a folder kept from one attempt to the next, which
+        the command is told of (FJOTUR_CHECKPOINT) to write what lets it carry on where the one before was stopped."""
+        outcome, process, grace = Outcome("failed"), None, job.stop_grace_s
         try:
             shutil.rmtree(work, ignore_errors=True)
             for part in ("in", "out", "home", "tmp"):
@@ -177,7 +181,11 @@ class Execution:
 
             argv = [PLACEHOLDER.sub(path_of, word) for word in job.command]
             outcome.command = argv
-            process = self.tools.start(argv, where, self._variables(job, work, bins), log)
+            variables = self._variables(job, work, bins)
+            if checkpoint is not None:
+                checkpoint.mkdir(parents=True, exist_ok=True)
+                variables["FJOTUR_CHECKPOINT"] = str(checkpoint)
+            process = self.tools.start(argv, where, variables, log)
             started(process.pid, self.tools.started_at(process.pid))
             begun = self.tick()
             window = 0.0  # the most held in the 30 s now going
@@ -201,6 +209,8 @@ class Execution:
                 why = stop()
                 if why:
                     point(final=True)
+                    # Within what whoever stops it waits: the host for memory, the service manager for a restart.
+                    grace = min(grace, STOP_GRACE_CAPPED_S.get(why, grace))
                     raise Stopped(why)
                 if self.tick() - begun > job.max_minutes * 60:
                     point(final=True)
@@ -228,7 +238,7 @@ class Execution:
             outcome.end, outcome.reason, outcome.detail = "failed", reason, f"{type(e).__name__}: {e}"
         finally:
             if process is not None:
-                self.tools.end(process)
+                self.tools.end(process, grace)
         return outcome
 
     def _input(self, inputs: InputSource, name: str, source: Source, into: pathlib.Path) -> dict:

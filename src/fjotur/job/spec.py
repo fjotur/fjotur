@@ -27,6 +27,8 @@ class Refused(ValueError):
         self.reason, self.detail = reason, detail
 
 
+STOP_GRACE_MOST_S = 300.0  # the most a command may ask to be given to stop: its machine's owner is waiting meanwhile
+
 @dataclasses.dataclass(frozen=True)
 class Source:
     """Where an input comes from: a public address, a file of the caller's on this machine, or another job's output."""
@@ -69,6 +71,7 @@ class Command:
     batch: str | None = None  # handed in together: looked at together; what it runs with is ``group``'s, not this
     workdir: str | None = None  # where the command runs, inside an unpacked input; None: the work folder itself
     platforms: tuple[str, ...] = ()  # any of these (``requires.platform`` given as a list): results may differ across them
+    stop_grace_s: float = 60.0  # how long a command is given, once asked to stop (SIGTERM), before it is ended
 
     def may_run_on(self, platform: str) -> bool:
         """On a program unit of ``platform``: one named, or one of those named. A job that names none stays on the
@@ -191,13 +194,16 @@ def read(data: dict, now: datetime.datetime) -> Command:
                        "project": _inside_unpacked("environment.project", e.get("project"), inputs)}
     workdir = _inside_unpacked("workdir", top.get("workdir"), inputs)
 
-    r = _fields("resources", top["resources"], {"threads", "memory_gib", "disk_gib", "gpu", "max_minutes"},
+    r = _fields("resources", top["resources"], {"threads", "memory_gib", "disk_gib", "gpu", "max_minutes", "stop_grace_s"},
                 {"threads", "memory_gib", "max_minutes"})
     if r.get("gpu", "none") != "none":
         raise Refused("cannot_meet", "no card is lent to command jobs yet: gpu none only")
     threads = int(r["threads"])
     if threads < 1:
         raise Refused("refused", "resources.threads: 1 or more")
+    grace = r.get("stop_grace_s", 60)
+    if not isinstance(grace, (int, float)) or isinstance(grace, bool) or not 1 <= grace <= STOP_GRACE_MOST_S:
+        raise Refused("refused", f"resources.stop_grace_s: seconds from 1 to {STOP_GRACE_MOST_S:g}")
     q = _fields("requires", top.get("requires") or {}, {"platform", "engine"})
     platforms: tuple[str, ...] = ()
     if isinstance(q.get("platform"), list):
@@ -223,7 +229,8 @@ def read(data: dict, now: datetime.datetime) -> Command:
     digest = hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
     return Command(key, None if group is None else str(group), after, deadline, tuple(command), environment, inputs, outputs, threads,
                    float(r["memory_gib"]), float(r.get("disk_gib", 0)), float(r["max_minutes"]), q.get("platform"), q.get("engine"),
-                   top.get("seed"), deterministic, notify, digest, None if batch is None else str(batch), workdir, platforms)
+                   top.get("seed"), deterministic, notify, digest, None if batch is None else str(batch), workdir, platforms,
+                   float(grace))
 
 
 def format_text() -> str:
