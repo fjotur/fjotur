@@ -80,6 +80,23 @@ def test_every_step_is_the_specs_however_the_core_is_used(gemma, lib, pool):  # 
         assert not [what for what, same in results if not same], way.name if way else "own"
 
 
+@pytest.mark.parametrize("run, mix", [(16, 8), (1024, 16), (1024, 0)], ids=["runs of 16, mixed by 8", "one run, mixed by 16", "one run"])
+def test_a_gemma_written_as_a_large_one_is(run, mix, tmp_path, lib, pool):  # noqa: F811
+    """A model too large for its values to go into a product as they are is written with them mixed in blocks
+    and scaled a run at a time: every form above, with that under it, is the spec's at every step too (the inner
+    values on a grid of each position's own are mixed like any others, and a head's query, key and value are
+    summed from mixed values of the stream)."""
+    a_gemma4(tmp_path, change=asking_softly())
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(tmp_path), [tokens(40, seed) for seed in range(10, 18)], run=run, mix=mix, positions=384)[0]
+    assert int(arrays["values.run"][0]) == run and (int(arrays["values.mix"][0]) if "values.mix" in arrays else 0) == mix
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        results = engine.checked(loaded(arrays, lib, pool, way, handle, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
+
+
 def test_the_model_is_not_an_empty_one(gemma, request):
     """Numbers that are all nothing, or all at their limit, would agree whatever the core did: the texts end in
     different tokens, a stream passes 24 bits, and what a step makes is neither nothing nor cut off. In the file
