@@ -83,11 +83,15 @@ in gain (Gemma 4; ``FORMS`` says which family is written in which):
 - what a step makes brought to length one and multiplied by gains before it is added ("back": ``BACKS``);
 - attention whose layers have numbers of their own, every head's query, key and value normalised
   ("layout", ``NormedAttention``).
+
+A model that bends its scores towards a limit before it gives them out has a table for that ("cap":
+``bent_towards``, ``Reference.bent``); the scores a file's steps end in are the ones before it.
 """
 
 import argparse
 import collections
 import dataclasses
+import decimal
 import fractions
 import functools
 import hashlib
@@ -239,6 +243,29 @@ FORMS = {before.StepsNormedBack: Forms(inner=1, rows=1, bits=32, past=4, a_scale
 
 def forms_of(model):
     return FORMS.get(type(model.family), Forms())
+
+
+def bent_towards(limit):
+    """The table of a model that bends its scores towards a limit before it gives them out (tanh(score / limit) x
+    limit): for every whole number a score's size can be on the scores' grid (2^-12), from 0 up, what it is bent
+    to on that grid, as far as the first that is as near the limit as the grid tells apart; every score larger
+    is bent to that one. (At a limit of 30: 805 thousand numbers.) A score under 0 is bent as its size is, and
+    is under 0.
+
+    The table is the definition: an engine reads it and computes no tanh. Each number is the nearest on the grid,
+    halves upward, of the function itself: taken in 64-bit floating point, and where that lands within a
+    millionth of halfway between two, taken again in 60 digits, so that the same table is written anywhere."""
+    by = limit * 4096.0
+    whole = torch.arange(math.ceil(by * 20) + 1, dtype=F)  # (tanh of 20 is 1 to all of 64 bits)
+    exact = torch.tanh(whole / by) * by
+    table = torch.floor(exact + 0.5)
+    with decimal.localcontext() as context:
+        context.prec = 60
+        wide = decimal.Decimal(repr(float(by)))
+        for at in torch.nonzero(((exact - torch.floor(exact)) - 0.5).abs() < 1e-6).flatten().tolist():
+            twice = (2 * decimal.Decimal(at) / wide).exp()
+            table[at] = int(((twice - 1) / (twice + 1) * wide + decimal.Decimal("0.5")).to_integral_value(decimal.ROUND_FLOOR))
+    return table[: int(torch.nonzero(table == table[-1])[0]) + 1].to(torch.int32).numpy()
 
 
 def gains_as_whole(gains, to_a_column):
@@ -410,6 +437,8 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
         out["layout"] = np.array([[mixer.at.heads, mixer.at.head, mixer.at.kv_heads, 2 * mixer.at.pairs, own[layer], mixer.at.window or 0, int(mixer.at.v_from_k)]
                                   for layer, mixer in enumerate(model.mix)])
     out["exp"] = torch.floor(torch.exp(-torch.arange(2561, dtype=F) / 128) * 2.0**16 + 0.5).to(torch.int32).numpy()
+    if model.cap is not None:
+        out["cap"] = bent_towards(model.cap)
     out["shape"] = np.array([layers, width, model.heads, model.kv_heads])
     if (model.head, part) != (width // model.heads, width // model.heads):  # a head of a width of its own, or turned only in part
         out["head"] = np.array([model.head, part])
@@ -1837,6 +1866,7 @@ class Reference:
             if runs.columns_of(arrays, name) > runs.EXACT_COLUMNS:
                 raise ValueError(f"{name} has rows of {runs.columns_of(arrays, name)} weights of 24 bits: past {runs.EXACT_COLUMNS} a row's sum is not exact as it is taken here")
         self.head_key = "head" if "head.w" in self.w else "embed"  # the scores have weights of their own where the values are mixed, or the model has a table for them
+        self.cap = torch.from_numpy(np.asarray(arrays["cap"]).astype(np.int64)) if "cap" in arrays else None  # what scores are bent to, where the model bends them (``bent``)
         # The feed-forward step of every layer: a mixture of experts where the file says so ("moe"), else dense.
         if "moe" in arrays:
             experts, chosen, mixing, shared = ([int(n) for n in arrays["moe"]] + [0])[:4]  # three numbers: written before a model could have a shared expert
@@ -1899,6 +1929,16 @@ class Reference:
         cut off at 16 bits."""
         z, f = self.over_its_root(h, floor, lifted, wide)
         return shift(z >> 12, f - 12 - f_out).clamp(-TOP, TOP)
+
+    def bent(self, scores):
+        """The scores as the model gives them out: bent towards its limit by the file's table ("cap":
+        ``bent_towards``), where it has one. ``forward`` gives the scores before this, and which token is
+        best is said of those; whatever turns scores into chances, or takes something off a score, reads these.
+        Bent, two tokens' scores can be one number where they were two: tokens are then ranked by these, of
+        equal ones by the scores before, and of equal ones again the lower-numbered first."""
+        if self.cap is None:
+            return scores
+        return torch.sign(scores) * self.cap[scores.abs().clamp(max=len(self.cap) - 1)]
 
     def over_its_root(self, h, floor=None, lifted=False, wide=False):
         """Each row over the root of the sum of its squares, as the division leaves it: the row's numbers times

@@ -408,3 +408,49 @@ def test_the_engines_refuse_a_file_in_forms_they_do_not_compute(written):
         with pytest.raises(ValueError, match=f"'{key}'.*later"):
             shifts.of({**earlier, key: np.array([value])})
     shifts.of({**earlier, "inner": np.array([0]), "resid.bits": np.array([24])})  # (the first forms, said)
+
+
+def test_the_table_scores_are_bent_by_is_the_function_to_the_last_bit():
+    """tanh(score / limit) x limit on the scores' grid, every entry the nearest whole number of the function
+    itself (set against 50 digits), never falling, ending at the first entry the grid cannot tell from the limit."""
+    import decimal
+
+    table = integer_spec.bent_towards(30.0)
+    assert table.dtype == np.int32 and 800_000 < len(table) < 810_000 and table[0] == 0 and table[-1] == 30 * 4096
+    assert table[-2] == table[-1] - 1 and (np.diff(table) >= 0).all() and (np.diff(table) <= 1).all()
+    drawn = np.random.default_rng(3)
+    with decimal.localcontext() as context:
+        context.prec = 50
+        for at in [1, 2, 4095, 4096, len(table) - 2, len(table) - 1, *drawn.integers(0, len(table), 300).tolist()]:
+            twice = (2 * decimal.Decimal(at) / (30 * 4096)).exp()
+            assert abs((twice - 1) / (twice + 1) * 30 * 4096 - int(table[at])) <= decimal.Decimal("0.5"), at
+    assert len(integer_spec.bent_towards(2.5)) < len(table) / 10 and integer_spec.bent_towards(2.5)[-1] == 10240
+
+
+def test_a_gemma4s_scores_are_bent_as_the_model_bends_them(written):
+    """The file of a model that bends its scores has the table, and scores read through it are the float
+    original's own (which are bent) as nearly as the ones before were the unbent ones; a score under 0 is bent
+    as its size is, one past the table is the limit, and the best token is the one it was."""
+    model, arrays = written
+    assert model.cap == 30.0 and np.array_equal(arrays["cap"], integer_spec.bent_towards(30.0))
+    reference, text = integer_spec.Reference(arrays), tokens(40, 33)
+    with torch.no_grad():
+        before = reference.forward(text, at=list(range(40)))
+        theirs = model.forward(text, PLAIN, at=list(range(40)))
+    bent = reference.bent(before)
+    assert float((bent.to(F) / 4096 - theirs).abs().mean()) < 0.2 and float((bent.to(F) / 4096 - theirs).abs().mean()) <= float((before.to(F) / 4096 - uncapped(model, theirs)).abs().mean())
+    assert torch.equal(bent.argmax(-1), before.argmax(-1)) and int(bent.abs().max()) < int(before.abs().max())
+    edges = torch.tensor([0, 1, -1, 4096, -4096, 30 * 4096, 900_000, -900_000, 2**40])
+    assert reference.bent(edges).tolist() == [0, 1, -1, 4094, -4094, 93585, 122880, -122880, 122880]  # (a score of 1 is bent to 1 - 1/2700 and a bit; one of 30 to 30 tanh 1)
+    assert round(math.tanh(1.0) * 30 * 4096) == 93585
+
+
+def test_a_model_that_does_not_bend_its_scores_has_no_table_and_an_engine_refuses_one_that_does():
+    from fjotur.engines.whole import shifts
+
+    earlier = dict(np.load(pathlib.Path(__file__).parent / "whole_files" / "dense_mixed.npz"))
+    assert "cap" not in earlier and integer_spec.Reference(earlier).cap is None
+    scores = torch.tensor([[5, -7, 2**30]])
+    assert integer_spec.Reference(earlier).bent(scores) is scores
+    with pytest.raises(ValueError, match="'cap'.*later"):
+        shifts.of({**earlier, "cap": integer_spec.bent_towards(30.0)})

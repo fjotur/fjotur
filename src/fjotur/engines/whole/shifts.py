@@ -321,6 +321,8 @@ def of(arrays) -> Shifts:
     for key, first in FORMS_COMPUTED.items():
         if key in arrays and int(arrays[key][0]) != first:
             raise ValueError(f"one of its steps is in a form this program does not know (the file's '{key}'): it was written by a later one")
+    if "cap" in arrays:  # (its scores read as they are would be other chances than the model's)
+        raise ValueError("its scores are bent towards a limit before they are given out (the file's 'cap'), which this program does not do: it was written by a later one")
     fine = [int(n) for n in arrays["score.f"]] if "score.f" in arrays else [SCORE] * count
     mixed = mixture_said(arrays)
     streams = streams_said(arrays)
