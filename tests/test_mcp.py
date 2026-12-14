@@ -30,7 +30,7 @@ class FakeDesk:
         self.submitted.append((caller, job))
         return {"job": f"{caller}/{job['key']}", "key": job["key"], "state": "received"}
 
-    def status(self, caller, which):
+    def status(self, caller, which, full=False):
         return [{"key": which, "state": "running"}]
 
     def result(self, caller, key):

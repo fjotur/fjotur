@@ -607,6 +607,9 @@ def test_the_project_is_installed_in_a_layer_of_its_own_built_once_for_each_code
     bins = path.split(":")
     assert "/projects/" in bins[0] and "/environments/" in bins[1] and venv.endswith("/.venv") and "/projects/" in venv
     assert first["engine"]["environment"]["packages"] == {"numpy": "1", "proj": "1"}
+    seen = desk.status("owner", "p1")[0]  # a summary: how many packages, not each
+    assert "packages" not in seen["engine"]["environment"] and seen["engine"]["environment"]["packages_left_out"].startswith("2 packages")
+    assert desk.status("owner", "p1", full=True)[0]["engine"]["environment"]["packages"] == {"numpy": "1", "proj": "1"}
     assert run("p2", "1")["state"] == "done"  # the same code: nothing built again
     assert run("p3", "2")["state"] == "done"  # other code, the same lock: its own layer, the shared one kept
     assert tools.built == [("shared", tools.built[0][1]), ("project", "1"), ("project", "2")]

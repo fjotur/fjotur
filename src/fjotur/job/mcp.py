@@ -34,8 +34,9 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"job": {"description": "the job as JSON: an object, or a list of objects"}},
                      "required": ["job"]}},
     {"name": "job_status", "action": "status",
-     "description": "Where one job (by its key) or every job of a group or a batch stands.",
-     "inputSchema": {"type": "object", "properties": {"which": {"type": "string", "description": "a job's key, a group or a batch"}},
+     "description": "Where one job (by its key) or every job of a group or a batch stands; with full, the environment's whole package list too.",
+     "inputSchema": {"type": "object", "properties": {"which": {"type": "string", "description": "a job's key, a group or a batch"},
+                                                       "full": {"type": "boolean", "description": "the environment's package list too (left out by default)"}},
                      "required": ["which"]}},
     {"name": "job_result", "action": "result",
      "description": "A job's record; with output, that output's bytes (base64; a folder as a tar), for outputs marked return.",
@@ -62,7 +63,7 @@ def call(desk: Desk, caller: str | None, name: str, arguments: dict):
             job = json.loads(job)
         return [desk.submit(caller, j) for j in job] if isinstance(job, list) else desk.submit(caller, job)
     if name == "job_status":
-        return desk.status(caller, str(arguments["which"]))
+        return desk.status(caller, str(arguments["which"]), bool(arguments.get("full")))
     if name == "job_result":
         if arguments.get("output"):
             path = desk.output(caller, str(arguments["key"]), str(arguments["output"]))

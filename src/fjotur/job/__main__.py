@@ -63,6 +63,7 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch (none: every job running or queued here); result, cancel: a key")
     parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else " + DEFAULT_FOLDER + ")")
     parser.add_argument("--files", action="store_true", help="hash: a folder's files too, each with its sha256")
+    parser.add_argument("--full", action="store_true", help="status: the environment's whole package list too (left out by default)")
     parser.add_argument("--memory", type=float, help="run: GiB the command may hold at most")
     parser.add_argument("--minutes", type=int, default=60, help="run: minutes it may run at most (default 60)")
     parser.add_argument("--key", default=None, help="run: the job's key (default: run- and the time)")
@@ -128,7 +129,7 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
                 raise Refused("refused", f"cannot read the job from {args.which}: {e}") from None
             answer = [desk.submit(caller, d) for d in data] if isinstance(data, list) else desk.submit(caller, data)
         elif args.what == "status":
-            answer = desk.status(caller, args.which)
+            answer = desk.status(caller, args.which, args.full)
         elif args.what == "cancel":
             answer = desk.cancel(caller, args.which)
         elif args.output:

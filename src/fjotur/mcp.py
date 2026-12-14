@@ -213,7 +213,8 @@ TOOLS = [
     {"name": "job_status", "description": "Returns a job's state (queued, running, done, failed, cancelled, lost) and how far it is; "
      "waits up to wait_seconds (at most 60) for the state to change. For a command job, also the jobs of a group by its name.",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}, "wait_seconds": {"type": "number"},
-                                                       "which": {"type": "string", "description": "for a command job, in place of job_id: the key it was handed in with, or the name of its group or batch for all of their jobs"}}}},
+                                                       "which": {"type": "string", "description": "for a command job, in place of job_id: the key it was handed in with, or the name of its group or batch for all of their jobs"},
+                                                       "full": {"type": "boolean", "description": "for a command job: its environment's whole package list too (left out by default)"}}}},
     {"name": "job_result", "description": f"Returns, for an ask, {ANSWER} (a long text in parts with from_char and max_chars); for a "
      "command job, its record, where each output's path is on this machine (it is read there, not moved), and with output that "
      "output's bytes (base64) for outputs marked return.",
@@ -318,7 +319,7 @@ class Tools:
         if which.startswith(ASK_ID_PREFIX):
             wait = arguments.get("wait_seconds", 0) or 0
             return self.host.call("GET", f"/api/asks/{which}?wait={max(0.0, min(float(wait), 60.0)):g}", timeout=90)
-        return self._desk(lambda: self.desk.status(self.caller, which))
+        return self._desk(lambda: self.desk.status(self.caller, which, bool(arguments.get("full"))))
 
     def job_result(self, arguments: dict):
         which = self._id(arguments, "key")

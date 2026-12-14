@@ -46,6 +46,17 @@ def read_json(path: pathlib.Path):
         return None
 
 
+def summary(state: dict) -> dict:
+    """A job's state without its record nor its environment's package list (how many packages there are is said)."""
+    state = {k: v for k, v in state.items() if k not in ("record",)}
+    environment = (state.get("engine") or {}).get("environment")
+    if isinstance(environment, dict) and isinstance(environment.get("packages"), dict):
+        left = {k: v for k, v in environment.items() if k != "packages"}
+        left["packages_left_out"] = f"{len(environment['packages'])} packages: ask with full for the list"
+        state["engine"] = {**state["engine"], "environment": left}
+    return state
+
+
 def running_log(log: pathlib.Path, most: int = 8000) -> str:
     """The end of the log from the running attempt's own first line on (``--- attempt N …``)."""
     try:
@@ -119,8 +130,9 @@ class Desk:
         self._drop({"what": "submit", "caller": caller, "job": data, "at": self.clock().isoformat()})
         return {"job": f"{caller}/{job.key}", "key": job.key, "state": "received"}
 
-    def status(self, caller: str, which: str) -> list[dict]:
-        """One job by its key, or every job of a group or of a batch."""
+    def status(self, caller: str, which: str, full: bool = False) -> list[dict]:
+        """One job by its key, or every job of a group or of a batch. Without ``full``, the environment's package list
+        is left out (hundreds of lines, the same for every job of a group) and only how many there are is said."""
         self._caller(caller)
         self._key(which)
         mine = self.folder.jobs / caller
@@ -141,7 +153,7 @@ class Desk:
         for s in found:
             if s.get("state") == "running":  # what the attempt running now has said so far, its own line at the top
                 s["log"] = running_log(self.folder.job(caller, s["key"]) / "log.txt")
-        return [{k: v for k, v in s.items() if k not in ("record",)} for s in found]
+        return [summary(s) if not full else {k: v for k, v in s.items() if k not in ("record",)} for s in found]
 
     def open_jobs(self, caller: str) -> list[dict]:
         """The jobs running or queued here, the running first: every caller's for this machine's owner (to see what a

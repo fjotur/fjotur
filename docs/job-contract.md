@@ -199,7 +199,7 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 | Action | MCP tool | CLI |
 | --- | --- | --- |
 | Hand in (one job or a batch) | `submit_job` (not done yet) | `… submit <file>` (JSON; `-` is standard input; a list is a batch) |
-| Look at status (one job, a group or a batch) | `job_status` (not done yet) | `… status <key, group or batch>` |
+| Look at status (one job, a group or a batch; the environment's package list is left out by default, only how many is said; add `--full` for it) | `job_status` (not done yet) | `… status <key, group or batch> [--full]` |
 | Get the record and the outputs to take back (at most 16 MB) | `job_result` (not done yet) | `… result <key>`; `--output <name>` sends back that output's bytes (a folder as tar) |
 | Cancel | `cancel_job` (not done yet) | `… cancel <key>` |
 | Hand in this folder and a command directly, with no job file to write (the caller is owner, and it runs only here; the folder is given as a folder input and the command runs in a copy; `--out name` is a folder the command writes into as `{out:name}`) | — | `… run --memory <GiB> [--threads N] [--minutes M] [--key K] [--out name] -- <command>` (from 2026-12-14) |

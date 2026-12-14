@@ -199,7 +199,7 @@ runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner �
 | 動作 | MCP 工具 | CLI |
 | --- | --- | --- |
 | 交件(一份或一批) | `submit_job`(還沒做) | `… submit <檔案>`(JSON;`-` 是標準輸入;一個清單就是一批) |
-| 看狀態(一份、一組或一批) | `job_status`(還沒做) | `… status <key、group 或 batch>` |
+| 看狀態(一份、一組或一批;環境的套件清單預設不列，只寫有幾個，要的話加 `--full`) | `job_status`(還沒做) | `… status <key、group 或 batch> [--full]` |
 | 拿紀錄與要拿回的輸出(最多 16 MB) | `job_result`(還沒做) | `… result <key>`;`--output <名字>` 送回那個輸出的位元組(資料夾是 tar) |
 | 取消 | `cancel_job`(還沒做) | `… cancel <key>` |
 | 把這個資料夾和一個指令直接排進來，不用寫工作檔(呼叫的人是 owner,只在這台跑;資料夾以資料夾輸入給、在複本裡跑;`--out 名字` 是指令寫進 `{out:名字}` 的資料夾) | — | `… run --memory <GiB> [--threads N] [--minutes M] [--key K] [--out 名字] -- <指令>`(2026-12-14 起) |
