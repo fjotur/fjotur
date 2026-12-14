@@ -6,11 +6,11 @@ compute such layers refuses the file in words."""
 import dataclasses
 import sys
 
-import numpy as np
 import pytest
 
-pytest.importorskip("torch")
-import torch  # noqa: E402
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+pytest.importorskip("safetensors")
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "reference"))
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
