@@ -80,6 +80,36 @@ def test_a_gemma4_as_whole_numbers(written):
     assert not reference.cut.get("what a step makes", [0])[0] and "inner" not in reference.cut  # nothing a step made was past 32 bits; a position's own grid cuts nothing off
 
 
+def test_the_last_reading_sampled_at_every_position_has_a_grid_no_position_passes(tmp_path):
+    """The grid of the last reading of the stream, before the scores, is chosen on what the original has there
+    while it reads the calibration texts. It is asked for scores at a text's last position, so that one grid is
+    chosen on eight positions, and at other positions a column of the reading is past it and is cut off. Sampled
+    at every position (``ends_everywhere``), the grid is a bit coarser, no reading is cut off, on the calibration
+    texts or on others, the scores are nearer the original's, and no other number of the file is another."""
+    a_gemma4(tmp_path, change=asking_softly())
+    texts, others = [tokens(40, seed) for seed in range(10, 18)], [tokens(40, seed) for seed in range(30, 38)]
+    files, cut, held, off = {}, {}, {}, {}
+    for everywhere in (False, True):
+        torch.manual_seed(0)
+        with torch.no_grad():
+            model = integer_model.Model(tmp_path)
+            files[everywhere] = integer_spec.whole_numbers(model, texts, run=16, mix=0, positions=64, ends_everywhere=everywhere)[0]
+            assert model.recording is False and model.ends_everywhere is False  # (as it was before the texts were read: scores asked of it later are read as asked)
+            held[everywhere] = [len(part) for part in model.samples["norm_last", 0]]
+            reference, far = integer_spec.Reference(files[everywhere]), []
+            reference.cut = {}
+            for text in texts + others:
+                whole = reference.forward(text, at=list(range(len(text))))
+                far.append((whole.double() / 4096 - uncapped(model, model.forward(text, PLAIN, at=list(range(len(text)))))).abs().mean(-1))
+            cut[everywhere], off[everywhere] = reference.cut.get("a reading of the stream", [0, 0])[0], float(torch.cat(far).mean())
+    width = int(files[False]["shape"][1])
+    assert held[False] == [width, 1] * 8 and held[True] == [40 * width, 1] * 8  # a position of each text; every position of each (and the largest of what was seen, each time)
+    assert {key for key in files[False] if not np.array_equal(files[False][key], files[True][key])} == {"g_last.f"}
+    assert int(files[True]["g_last.f"][0]) == int(files[False]["g_last.f"][0]) - 1
+    assert cut[False] > 20 and cut[True] == 0
+    assert off[True] < off[False]
+
+
 def test_a_window_in_whole_numbers_is_the_positions_a_layer_looks_at(written):
     """Another token where a position's window no longer reaches leaves the position's scores as they were, to the
     last bit; one at the window's far edge does not. (Layers 0 and 1 look at 5 positions, layer 2 at all: so this

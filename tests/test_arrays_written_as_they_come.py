@@ -142,6 +142,34 @@ def test_a_model_written_as_its_arrays_come_is_the_model_written_at_the_end(name
         assert torch.equal(integer_spec.Reference(coming).forward(text), integer_spec.Reference(at_the_end).forward(text))
 
 
+def test_a_large_model_written_with_its_last_reading_sampled_everywhere_is_another_file_and_takes_no_samples_read_otherwise(tmp_path, monkeypatch, capsys):
+    """``--last-reading-everywhere``: the file differs from the one written without it in the grid of the last
+    reading alone. The samples a run keeps say how the texts were read for them, and a run asked for the other
+    reading refuses them, in words, before it writes anything (it would write the other file under this name)."""
+    a_gemma4(tmp_path, change=asking_softly())
+    (tmp_path / "texts.json").write_text(json.dumps({"calibration": [of_a_gemma(40, seed) for seed in range(10, 16)], "short": of_a_gemma(9, 3)}), encoding="utf-8")
+    shared = ["integer_spec_large.py", "--weights", str(tmp_path), "--texts", str(tmp_path / "texts.json"), "--run", "1024", "--mix", "16", "--positions", "64", "--step", "write"]
+
+    def ran(*more):
+        monkeypatch.setattr(sys, "argv", [*shared, *more])
+        integer_spec_large.main()
+        return capsys.readouterr().out
+
+    ran("--out", str(tmp_path / "ends.npz"), "--samples", str(tmp_path / "ends.pt"))
+    ran("--out", str(tmp_path / "everywhere.npz"), "--samples", str(tmp_path / "everywhere.pt"), "--last-reading-everywhere")
+    with np.load(tmp_path / "ends.npz") as one, np.load(tmp_path / "everywhere.npz") as other:
+        assert set(one.files) == set(other.files) and {key for key in one.files if not np.array_equal(one[key], other[key])} == {"g_last.f"}
+        assert int(other["g_last.f"][0]) < int(one["g_last.f"][0])
+        again = {key: one[key] for key in ("g_last.f", "G_last")}
+    for kept, asked, said in (("ends.pt", ["--last-reading-everywhere"], "at each text's last position only"), ("everywhere.pt", [], "at every position")):
+        with pytest.raises(SystemExit, match=f"{kept} holds samples read with the last reading sampled {said}"):
+            ran("--out", str(tmp_path / "refused.npz"), "--samples", str(tmp_path / kept), *asked)
+        assert not (tmp_path / "refused.npz").exists()
+    assert "the samples read from ends.pt" in ran("--out", str(tmp_path / "ends_again.npz"), "--samples", str(tmp_path / "ends.pt"))  # (asked as they were read: taken)
+    with np.load(tmp_path / "ends_again.npz") as written:
+        assert all(np.array_equal(written[key], again[key]) for key in again)
+
+
 def test_a_large_model_is_written_in_one_run_and_its_short_text_read_in_another(tmp_path, monkeypatch, capsys):
     """A machine with no room for the original beside what reads the arrays back: the original lets go of its
     samples and of the weights it holds once the arrays are made of it; and the file can be written in one run

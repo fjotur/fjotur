@@ -465,11 +465,11 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True, out=None):
     return out
 
 
-def record(model, texts, a_layer_at_a_time=False):
+def record(model, texts, a_layer_at_a_time=False, ends_everywhere=False):
     """The original reads ``texts`` and keeps, at every site, the samples a whole-number model's grids are chosen
-    by (``Model.recorded``). ``a_layer_at_a_time``: as ``whole_numbers`` says."""
+    by (``Model.recorded``). ``a_layer_at_a_time``, ``ends_everywhere``: as ``whole_numbers`` says."""
     plain = before.How("as the library computes it")
-    model.recording = True
+    model.recording, model.ends_everywhere = True, ends_everywhere
     try:
         if a_layer_at_a_time:
             model.forward_each(texts, plain)
@@ -477,16 +477,22 @@ def record(model, texts, a_layer_at_a_time=False):
             for tokens in texts:
                 model.forward(tokens, plain)
     finally:
-        model.recording = False
+        model.recording = model.ends_everywhere = False
 
 
-def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_time=False, recorded=False, out=None, once_made=None):
+def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_time=False, recorded=False, out=None, once_made=None, ends_everywhere=False):
     """The whole-number model of ``model`` (an ``integer_model.Model``), its grids chosen on ``texts`` (lists of
     tokens): the sums take 8-bit values scaled per ``run`` columns, mixed in blocks of ``mix`` columns first if
     given; ``positions``: how long a text the model's table of turnings is for; ``a_layer_at_a_time``: the original
     reads the texts a layer at a time (``Model.forward_each``: for an original slow to read, as one kept in a
     GGUF file is; the samples the grids are chosen on are then drawn otherwise, so this is said by whoever
-    writes a model and kept to when it is written again). ``recorded``: the model has read these texts for its
+    writes a model and kept to when it is written again). ``ends_everywhere``: the last reading of the stream,
+    before the scores, is sampled at every position of the texts. Without it that one grid is chosen on each
+    text's last position alone (the only place the original is asked for scores while it reads the texts), and a
+    model that gives scores at other positions has there numbers the grid was never shown: on a Gemma 4 with
+    experts, written so, a sixth of the positions of other texts had a column of that reading cut off. It is
+    another file, so, like the other, said by whoever writes a model; the files written before there was such a
+    choice are those without. ``recorded``: the model has read these texts for its
     samples already (``record``, here or in a run before: ``Model.take_recorded``), and does not read them again.
     ``out``: where the arrays go, as ``export`` takes it. ``once_made``: called when the arrays are made of the
     original and before they are read back (from there on the original is not asked anything).
@@ -494,7 +500,7 @@ def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_ti
     if not 1 <= run <= 1024:
         raise ValueError("the sums take 8-bit values in runs of 1 to 1024 columns: past that, a run's sum of 8-bit values against 8-bit weights no longer stays below 2^24")
     if not recorded:
-        record(model, texts, a_layer_at_a_time)
+        record(model, texts, a_layer_at_a_time, ends_everywhere)
     arrays = export(model, None, positions=positions, mix=mix, out=out)  # (``out``: as ``export`` takes it)
     arrays["values.run"] = np.array([run])
     if once_made is not None:  # (whoever has no room for the original beside what reads the arrays back lets go of it here)

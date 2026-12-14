@@ -65,17 +65,23 @@ def holding(model):
     return f"samples {samples / 2**30:.2f} GiB in {len(model.samples)} sites, weights read {read / 2**30:.2f} GiB"
 
 
-def read_for_samples(model, texts, a_layer_at_a_time, kept):
+def read_for_samples(model, texts, a_layer_at_a_time, kept, ends_everywhere=False):
     """The original reads the calibration texts for the grids' samples; with ``kept`` (a path), once: what the
     reading left is written there, and read from there where the file is. What it read of the weights is let go
-    after (the arrays are made of the files again, a matrix at a time)."""
+    after (the arrays are made of the files again, a matrix at a time). ``ends_everywhere``: as
+    ``integer_spec.whole_numbers`` says; samples kept from a reading that sampled the last reading otherwise are
+    refused (they would write the other file under this one's name)."""
     if kept is not None and kept.exists():
-        model.take_recorded(torch.load(kept, weights_only=False))
+        left = torch.load(kept, weights_only=False)
+        if bool(left.get("ends_everywhere", False)) != ends_everywhere:
+            raise SystemExit(f"{kept.name} holds samples read with the last reading sampled " + ("at every position" if not ends_everywhere else "at each text's last position only")
+                             + ", and this run is asked for the other: read the texts again (another --samples), or ask as that reading was made")
+        model.take_recorded(left)
         print(f"the samples read from {kept.name}: {len(model.samples)} sites", flush=True)
     else:
-        spec.record(model, texts, a_layer_at_a_time)
+        spec.record(model, texts, a_layer_at_a_time, ends_everywhere)
         if kept is not None:
-            torch.save(model.recorded(), kept)
+            torch.save({**model.recorded(), "ends_everywhere": ends_everywhere}, kept)
     if isinstance(model.raw, before.Kept):
         model.raw.held.clear()
         gc.collect()
@@ -115,6 +121,8 @@ def main():
     parser.add_argument("--positions", type=int, default=spec.POSITIONS, help="how long a text the model's table of turnings is for")
     parser.add_argument("--a-layer-at-a-time", action="store_true", help="the original reads every text through a layer before the next (changes which samples are drawn, so which file is written)")
     parser.add_argument("--samples-most", type=int, help="of each site's samples, so many are kept at most (changes which file is written)")
+    parser.add_argument("--last-reading-everywhere", action="store_true", help="the last reading of the stream, before the scores, is sampled at every position of the texts and not at each text's "
+                        "last only: for a model that gives scores at positions unlike a text's last (changes which file is written)")
     parser.add_argument("--samples", type=pathlib.Path, help="what reading the texts leaves is kept here the first time and read from here after (the file written is the same)")
     parser.add_argument("--kept-gib", type=float, default=spec.WEIGHTS_KEPT / 2**30, help="weights the reference keeps in the form its sums take; for a model of experts, more than a layer's experts (the file written is the same)")
     parser.add_argument("--stop-below-gib", type=float, help="end the run before the machine has less memory than this free")
@@ -166,13 +174,13 @@ def written(args, model, texts, began):
         gc.collect()
 
     with torch.no_grad():
-        read_for_samples(model, texts["calibration"], args.a_layer_at_a_time, args.samples)
+        read_for_samples(model, texts["calibration"], args.a_layer_at_a_time, args.samples, args.last_reading_everywhere)
         print(f"the texts read for the samples after {time.time() - began:.0f} s ({memory_watch.held()}): {len(model.samples)} sites", flush=True)
         # (the large arrays go into the file as each is made, and are read back from there: never the whole model in memory)
         coming = written_as_they_come.AsTheyCome(args.out)
         try:
             arrays, reach, fine = spec.whole_numbers(model, texts["calibration"], run=args.run, mix=args.mix, positions=args.positions, a_layer_at_a_time=args.a_layer_at_a_time,
-                                                     recorded=True, out=coming, once_made=let_go)
+                                                     recorded=True, out=coming, once_made=let_go, ends_everywhere=args.last_reading_everywhere)
         except BaseException:
             coming.abandon()
             raise

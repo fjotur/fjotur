@@ -1343,6 +1343,9 @@ class Model:
         # of times over; all of them kept come to more than the model (``site``).
         self.samples_most, self.samples_share = None, {}
         self.recording = self.checking = False
+        # While recording: whether the last reading of the stream (before the scores) is sampled at every position
+        # of a text, as every other site is, or only where scores are asked (a text's last position, unless said).
+        self.ends_everywhere = False
         self.drawing = None  # what a site's sample is drawn by: the library's own generator, unless texts are read a layer at a time (``forward_each``)
         self.checked = 0
         self.clipped = {}
@@ -1601,7 +1604,11 @@ class Model:
             h, fh = self.step(layer, "mlp", h, fh, how, lambda x, fx: self.feed.forward(self, layer, x, fx, how, w, h))
             yield
         at = [len(tokens) - 1] if at is None else at
-        x, fx = self.streams.ended(self, h[at], fh, how)
+        if self.recording and self.ends_everywhere:  # (a position's reading is its own: those asked for are the same either way)
+            x, fx = self.streams.ended(self, h, fh, how)
+            x = x[at]
+        else:
+            x, fx = self.streams.ended(self, h[at], fh, how)
         scores = self.product(x, fx, w[self.head_name])
         scores = scores if self.scores_over is None else scores / self.scores_over
         return scores if self.cap is None else torch.tanh(scores / self.cap) * self.cap
