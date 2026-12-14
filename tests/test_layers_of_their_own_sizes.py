@@ -142,7 +142,9 @@ def test_a_job_is_handed_over_and_a_model_cut_in_two_with_each_layers_own_memory
             for part in (LONG[:70], LONG[70:75]):
                 out = other.run(back, job, hidden=here.run(front, job, tokens=part).hidden, last=len(part), with_scores=True)
             assert np.array_equal(scores(out), wanted(reference, LONG[:75], list(range(70, 75))))
-            assert other.export_state(back, job).nbytes == 75 * 2 * 2 * sum(KEPT[cut:])
+            # (a layer that looks at its last positions only hands over what it keeps: those and the ones a pass gives back)
+            handed = [min(75, int(window) - 1 + forward.MOST_TAKEN_BACK) if window else 75 for window in own["layout"][cut:, 5]]
+            assert other.export_state(back, job).nbytes == 2 * 2 * sum(count * kept for count, kept in zip(handed, KEPT[cut:]))
             here.unload(front)
             other.unload(back)
     finally:
