@@ -423,6 +423,8 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
         raise ValueError("its stream is read with a small number under the root (the file's 'floor_attn', 'floor_mlp', 'floor_last'), which this core does not compute")
     if any(scaled.values()) and not computed.scales:
         raise ValueError("its stream is read through gains with a scale to each column (the file's 'G_attn.f', 'G_mlp.f', 'G_last.f'), which this core does not compute")
+    if bits != 24 and (mixed is not None or "table" in arrays):  # (what the experts make, and a table's rows, are cut off at 24 bits where they join the stream)
+        raise ValueError(f"a stream kept to {bits} bits in a model with a mixture of experts or a table read by tokens: no program computes both")
     if streams > 1 and (rows or bits != 24 or floors or any(scaled.values())):  # (several streams are mixed where one is read: nothing of this is theirs)
         raise ValueError("it keeps several streams to a position, and says how one stream is read: no program computes both")
     layers = []

@@ -18,7 +18,7 @@ import integer_forward as engine  # noqa: E402, I001
 import integer_model  # noqa: E402
 import integer_spec  # noqa: E402
 from integer_spec import Forms  # noqa: E402
-from test_integer_forward import LONG, SHORT, THREADS, WIDTH, lib, loaded, pool, random_weights, tokens  # noqa: E402, F401
+from test_integer_forward import LONG, SHORT, THREADS, WIDTH, lib, loaded, pool, random_mixture, random_weights, tokens  # noqa: E402, F401
 
 from fjotur.engines.whole import card, forward, shifts  # noqa: E402
 
@@ -30,33 +30,37 @@ WRITTEN = {"a stream of 32 bits": (Forms(bits=32, past=4), "the file's 'resid.bi
            "all of them": (Forms(rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True), "the file's")}
 
 
-def written(directory, forms):
-    """The model in ``directory`` as whole numbers, written in ``forms`` (a family's forms are the spec's to say:
-    its table is given this family's for the writing, and left as it was)."""
-    model = integer_model.Model(directory)
+def written(source, forms, run=16):
+    """A model (``source``: its folder, or what reads it) as whole numbers, written in ``forms`` (a family's forms
+    are the spec's to say: its table is given this family's for the writing, and left as it was)."""
+    model = integer_model.Model(source)
     family, before = type(model.family), dict(integer_spec.FORMS)
     integer_spec.FORMS[family] = forms
     try:
         torch.manual_seed(0)
-        return integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+        with torch.no_grad():
+            return scales_apart(integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 16)], run=run)[0])
     finally:
         integer_spec.FORMS.clear()
         integer_spec.FORMS.update(before)
+
+
+def scales_apart(arrays):
+    """Gains drawn near one have the same scale in every column. So that a column's own scale is what is read, some
+    columns' are moved (which is another model, as good as any: what the file says is what is computed)."""
+    for key, columns, by in (("G_attn.f", slice(0, None, 3), 2), ("G_mlp.f", slice(1, None, 4), -1), ("G_last.f", slice(2, None, 5), 3)):
+        if np.ndim(arrays[key]) == 2:
+            scales = np.array(arrays[key])
+            scales[:, columns] += by
+            arrays[key] = scales
+    return arrays
 
 
 @pytest.fixture(scope="module", params=list(WRITTEN))
 def one(request, tmp_path_factory):
     directory = tmp_path_factory.mktemp("readings")
     random_weights(directory)
-    arrays = written(directory, WRITTEN[request.param][0])
-    if WRITTEN[request.param][0].a_scale_to_a_column:
-        # Gains drawn near one have the same scale in every column. So that a column's own scale is what is read,
-        # some columns' are moved (which is another model, as good as any: what the file says is what is computed).
-        for key, columns, by in (("G_attn.f", slice(0, None, 3), 2), ("G_mlp.f", slice(1, None, 4), -1), ("G_last.f", slice(2, None, 5), 3)):
-            scales = np.array(arrays[key])
-            scales[:, columns] += by
-            arrays[key] = scales
-    return request.param, arrays
+    return request.param, written(directory, WRITTEN[request.param][0])
 
 
 def test_every_step_of_a_model_written_in_one_form(one, lib, pool):  # noqa: F811
@@ -100,7 +104,7 @@ def test_the_model_laid_out_in_a_file_is_mapped_and_reads_the_same(one, tmp_path
     """What the readings have besides (each column's shift, what stands under the root, the stream's limit) is in
     the file a processor's core lays the model out in: mapped, it gives the spec's scores, and a job handed over
     from a core that loaded the numbers goes on there."""
-    from fjotur.contract import ChunkRef
+    from fjotur.contract import ChunkRef, Part
     from fjotur.engines.whole import image
     from fjotur.engines.whole.engine import WholeEngine
     from fjotur.engines.whole.forward import Processor
@@ -125,6 +129,56 @@ def test_the_model_laid_out_in_a_file_is_mapped_and_reads_the_same(one, tmp_path
         feed = list(out.tokens)
         mine, theirs = mapped.run(ref, "a", tokens=feed, with_scores=True), mapped.run(ref, "moved", tokens=feed, with_scores=True)
         assert mine.scores.data == theirs.scores.data
+        # cut between the two: the stream goes from one to the other as wide as the file keeps it
+        front, back = ChunkRef("model", Part(0, 1, reads_tokens=True, gives_scores=False)), ChunkRef("model", Part(1, None, reads_tokens=False, gives_scores=True))
+        from_numbers.load(front)
+        mapped.load(back)
+        passed = from_numbers.run(front, "cut", tokens=LONG[:70]).hidden
+        stream = np.frombuffer(passed.data, dtype=np.int32)
+        assert (int(np.abs(stream).max()) > 2**23) == (reference.most > 2**23)  # (a stream of 32 bits is past 24 here, so the cut is of what it is said to be)
+        out = mapped.run(back, "cut", hidden=passed, last=5, with_scores=True)
+        with torch.no_grad():
+            want = reference.forward(LONG[:70], at=list(range(65, 70))).numpy().astype(np.float32) / 4096.0
+        assert np.array_equal(np.frombuffer(out.scores.data, dtype=np.float32).reshape(out.scores.shape), want)
     finally:
         mapped.close()
         from_numbers.close()
+
+
+EVERY = WRITTEN["all of them"][0]
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["experts in one array", "experts named apart, and one every position goes through"])
+def test_a_mixture_of_experts_written_in_these_forms(named, tmp_path, lib, pool):  # noqa: F811
+    """A stream that the experts' sums are added to is read in each of these forms as one that a single step adds
+    to. All but its width: what the experts make is cut off at 24 bits where it joins the stream, so a file that
+    keeps such a model's stream to 32 is no model of the spec's, and the core says so."""
+    random_mixture(tmp_path, named=named)
+    arrays = written(tmp_path, Forms(rows=1, a_scale_to_a_column=True, small=True))
+    reference = integer_spec.Reference(arrays)
+    assert isinstance(reference.feed, integer_spec.Mixture) and "floor_mlp" in arrays and np.ndim(arrays["G_mlp.f"]) == 2 and int(arrays["rows"][0]) == 1
+    results = engine.checked(loaded(arrays, lib, pool), arrays, reference, SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]
+    wider = {**arrays, "resid.bits": np.array([32])}
+    with pytest.raises(ValueError, match="32 bits in a model with"):
+        integer_spec.Reference(wider)
+    with pytest.raises(ValueError, match="32 bits in a model with a mixture of experts"):
+        shifts.of(wider, forward.COMPUTES)
+
+
+def test_a_model_kept_in_runs_written_in_every_one_of_these_forms(tmp_path, lib, pool):  # noqa: F811
+    """A token's row multiplied out of a table kept in runs enters a stream as wide as the file keeps it."""
+    import json
+
+    import gguf
+    from gguf_files import a_gguf_of
+    from test_integer_forward import IN_RUNS
+
+    random_weights(tmp_path, inner=512, heads=4, kv_heads=2, width=256)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    source = gguf.AsItsOriginal(gguf.File(a_gguf_of(tmp_path, tmp_path / "model.gguf", {**IN_RUNS, "embed_tokens.weight": "Q4_K"})), said)
+    arrays = written(source, EVERY, run=32)
+    reference = integer_spec.Reference(arrays)
+    assert "embed.runs" in arrays and reference.most == 2**31 - 1
+    results = engine.checked(loaded(arrays, lib, pool, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]
