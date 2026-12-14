@@ -68,10 +68,26 @@ products and the sums of a matrix's column against a key or a query take 64. The
 (128 numbers), not the sums over a model's width that a device takes in floating point.
 
     uv run --group torch python reference/integer_spec.py --weights DIR --out FILE --run N [--mix B] [--data DIR]
+
+A file says in which form each of these is written, by a number ("inner", "rows", "back", a layer's kind in
+"kinds") or the width itself ("resid.bits"); a file that says nothing is in the first form, as every file
+written before there was a second is, and a number past those known is refused: the file was written by a
+later program. The second forms are what a family needs whose columns differ by hundreds of times in size and
+in gain (Gemma 4; ``FORMS`` says which family is written in which):
+
+- the stream in 32 bits, its grid reaching some bits past what the calibration text needed ("resid.bits");
+- a normalisation's gains with a power-of-two scale to each column ("G_WHICH.f" a row of them), and the row
+  over its root multiplied by them as the division leaves it, rounded once after ("rows": ``ROWS``);
+- what a feed-forward step's last product takes on a 16-bit grid of each position's own ("inner": ``INNERS``);
+- the original's small number under every root ("floor_WHICH", and a head's "N.q.floor");
+- what a step makes brought to length one and multiplied by gains before it is added ("back": ``BACKS``);
+- attention whose layers have numbers of their own, every head's query, key and value normalised
+  ("layout", ``NormedAttention``).
 """
 
 import argparse
 import collections
+import dataclasses
 import fractions
 import functools
 import hashlib
@@ -105,7 +121,7 @@ PENALTY_MOST = 8  # the most a penalty for having been written is, either way, i
 MIXINGS = ("softmax of the chosen", "softmax of all, the chosen as they are")  # how a position's chosen experts are weighted, by the number a model's file says ("moe")
 SHARE = 11  # the score a shared expert is counted by is kept to 2^-11 (16 either way: its sigmoid is 0 or 1 to seven places beyond that)
 SHARED = ("gate", "up", "curve", "down_in")  # the grids of a shared expert's values, apart from the chosen experts' ("shared_gate.f" ...)
-KINDS = ("attention", "attention with a gate", "a matrix kept")  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds"; a file that says nothing: attention in every layer)
+KINDS = ("attention", "attention with a gate", "a matrix kept", "attention with every head normalised")  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds"; a file that says nothing: attention in every layer)
 UNIT = 15  # a row brought to length one is kept to 2^-15
 # In a layer that keeps a matrix:
 FADE = 10  # what a head's fading is made of is summed to 2^-10 (32 either way)
@@ -195,25 +211,89 @@ def put(out, name, parts):
     return parts
 
 
+@dataclasses.dataclass(frozen=True)
+class Forms:
+    """In which of the forms a file can have them a model's values are written (a file says each, and is read by
+    what it says):
+
+    - ``inner``: how a feed-forward step's last product is given its values (a number of ``INNERS``);
+    - ``bits``, ``past``: how many bits a position's stream is kept to, and how many bits past what the
+      calibration text reached its grid has room for (a stream of 24 bits has none to give);
+    - ``a_scale_to_a_column``: the gains of the normalisations the stream is read through, and of those a step
+      is added through, have a power-of-two scale each (one to a normalisation leaves the small gains of a row
+      whose largest is hundreds of times larger a bit or two of their twelve);
+    - ``small``: every normalisation of the stream keeps the original's small number under its root;
+    - ``rows``: how the stream over its root goes to its gains (a number of ``ROWS``)."""
+
+    inner: int = 0
+    rows: int = 0
+    bits: int = 24
+    past: int = 0
+    a_scale_to_a_column: bool = False
+    small: bool = False
+
+
+# The forms a family's models are written in; a family not named here is written as every file so far has been.
+FORMS = {before.StepsNormedBack: Forms(inner=1, rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True)}
+
+
+def forms_of(model):
+    return FORMS.get(type(model.family), Forms())
+
+
+def gains_as_whole(gains, to_a_column):
+    """Gains (normalisations x columns) as 12-bit whole numbers and their power-of-two scales: one scale to a
+    normalisation, by its largest gain; or one to each column, by that gain (a gain of nothing, or next to it,
+    has the finest scale there is, 2^-30)."""
+    if to_a_column:
+        f = torch.floor(torch.log2(2047 / gains.abs().clamp_min(2.0**-40))).clamp(max=30)
+        return torch.floor(gains * 2.0**f + 0.5).to(torch.int64).numpy(), f.to(torch.int64).numpy()
+    f = torch.floor(torch.log2(2047 / gains.abs().amax(1)))
+    return torch.floor(gains * 2.0 ** f[:, None] + 0.5).to(torch.int64).numpy(), f.to(torch.int64).numpy()
+
+
 POSITIONS = 2048  # how many positions a model's table of turnings has where nobody says: a text cannot be longer than the table
 
 
 def turned_by(model):
-    """How many of a head's columns are turned by the position, and the base of the angles: as the model's attention has it."""
-    return next(turning for turning in (STEP_OF[type(mixer)].turning(model, mixer) for mixer in model.mix) if turning)
+    """How a model's layers turn a head's columns by the position: the different ways, in the order the layers
+    first have them (each: how many of a head's first columns, the base of the angles, and what a pair's number
+    is counted against: ``turnings``), and for every layer which of them is its own (the first, where a layer
+    turns nothing)."""
+    ways, own = [], []
+    for mixer in model.mix:
+        turning = STEP_OF[type(mixer)].turning(model, mixer)
+        if turning:
+            turning = (*turning, turning[0] // 2)[:3]
+            if turning not in ways:
+                ways.append(turning)
+        own.append(ways.index(turning) if turning else 0)
+    return ways, own
 
 
-def turnings(part, theta, positions):
-    """The cosine and the sine each position turns a head's first ``part`` columns by (positions x part / 2, to 2^-14)."""
+def turnings_of(model, positions):
+    """A model's tables of turnings for texts of ``positions`` positions, by their names in a file (a table to
+    each way its layers turn by: the first "cos" and "sin", the rest numbered after, "cos.1" ...); with the ways
+    and every layer's own (``turned_by``)."""
+    ways, own = turned_by(model)
+    tables = {}
+    for number, (turned, theta, span) in enumerate(ways):
+        tables["cos" + (f".{number}" if number else "")], tables["sin" + (f".{number}" if number else "")] = turnings(turned, theta, positions, span)
+    return tables, ways, own
+
+
+def turnings(part, theta, positions, span=None):
+    """The cosine and the sine each position turns a head's first ``part`` columns by (positions x part / 2, to
+    2^-14): pair j by the position times theta^(-j / span), ``span`` being the number of pairs unless said."""
     half = part // 2
-    angles = torch.arange(positions, dtype=F)[:, None] * (theta ** (-torch.arange(half, dtype=F) / half))[None]
+    angles = torch.arange(positions, dtype=F)[:, None] * (theta ** (-torch.arange(half, dtype=F) / (span or half)))[None]
     return tuple(torch.floor(of(angles) * 2.0**14 + 0.5).to(torch.int16).numpy() for of in (torch.cos, torch.sin))
 
 
 def export(model, texts, positions=POSITIONS, mix=0, tables=True):
     """The whole numbers of the model. ``model`` has read the calibration text already. ``tables``: without them,
     the token table and the scores' own weights are not written (a layer that reads another model's has none)."""
-    width, layers = model.width, model.layers
+    width, layers, forms = model.width, model.layers, forms_of(model)
     scale = math.sqrt(width)  # the normalisation here divides by the root of the sum, not of the mean: the rest goes into the weights
     for (kind, number), kept in list(model.samples.items()):
         if kind.endswith("before the gain"):
@@ -238,7 +318,9 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
     # the scores' own weights: the table mixed, or a table of their own, or the table without what a token's row is multiplied by
     if tables and (mix or model.head_name != "embed_tokens.weight" or model.embed_by is not None or model.scores_over is not None):
         put(out, "head", weights.named(model.head_name, 1.0 if model.scores_over is None else 1 / model.scores_over))
-    out["resid.f"] = np.array([grid("resid", site, 24) for site in range(2 * layers + 1)])
+    out["resid.f"] = np.array([grid("resid", site, forms.bits) - forms.past for site in range(2 * layers + 1)])
+    if forms.bits != 24:
+        out["resid.bits"] = np.array([forms.bits])
     steps = [STEP_OF[type(mixer)] for mixer in model.mix]  # what mixes each layer's positions
     if any(step.kind != KINDS[0] for step in steps):
         out["kinds"] = np.array([KINDS.index(step.kind) for step in steps])
@@ -248,15 +330,21 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
     for kind in sorted({kind for step in steps for kind in (*step.grids, *step.wide)}):  # (a name can be a 16-bit value in one kind of layer and a wide one in another)
         out[kind + ".f"] = np.array([grid(step.grids[kind], layer, 16) if kind in step.grids else grid(step.wide[kind], layer, 24) - SPARE if kind in step.wide else 0
                                      for layer, step in enumerate(steps)])
-    for kind in ("gate", "up", "curve", "down_in"):
+    for kind in ("gate", "up", "curve") + (("down_in",) if forms.inner == 0 else ()):  # (a layer has a grid for what its last product takes in the first form alone)
         out[kind + ".f"] = np.array([grid(kind, layer) for layer in range(layers)])
+    if forms.inner:
+        out["inner"] = np.array([forms.inner])
+    if forms.rows:
+        out["rows"] = np.array([forms.rows])
     streams = STREAMS_OF[type(model.streams)]
-    streams.written(out, model, grid, weights)
+    streams.written(out, model, grid, weights, forms)
     for layer, table in enumerate(model.tables):
         if table:
             if "table" in out:
                 raise NotImplementedError("a model that reads more than one table by its tokens is not written as whole numbers")
             TABLE.written(out, model, layer, table, grid, weights)
+    if not isinstance(model.feed, (before.Dense, before.Mixture)):  # (written as one of these two it would be another model's file)
+        raise NotImplementedError(f"a feed-forward step of this kind ({type(model.feed).__name__}) is not written as whole numbers")
     mixture = model.feed if isinstance(model.feed, before.Mixture) else None
     if mixture:
         out["moe"] = np.array([mixture.experts, mixture.chosen, MIXINGS.index(mixture.mixing.name), int(mixture.where.shared)])
@@ -309,9 +397,18 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
             for short, where in FEED.items():
                 put(out, f"{layer}.{short}", weights.named(name + where + ".weight", back if short == "down" else 1.0))
         gate = torch.arange(-TOP, TOP + 1, dtype=F) / 2.0 ** int(out["gate.f"][layer])
-        out[f"{layer}.curve"] = torch.floor(gate * torch.sigmoid(gate) * 2.0 ** int(out["curve.f"][layer]) + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()
-    part, theta = turned_by(model)
-    out["cos"], out["sin"] = turnings(part, theta, positions)
+        out[f"{layer}.curve"] = torch.floor(model.feed.curve(gate) * 2.0 ** int(out["curve.f"][layer]) + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()  # the curve the model names, as a table
+    tables, ways, own = turnings_of(model, positions)
+    out.update(tables)
+    part = ways[0][0]
+    if len(ways) > 1 and not all(step.kind == KINDS[3] for step in steps):  # (the other kinds of layer are all turned by the first table)
+        raise NotImplementedError("layers that turn by the position in more than one way are written only where every layer says its own numbers of attention")
+    if any(step.kind == KINDS[3] for step in steps):
+        # A layer's own numbers of attention, where layers differ in them: heads that ask, a head's width, heads of
+        # keys and values, how many of a head's first columns are turned, by which table of turnings, how many
+        # positions a position looks at with itself (0: every one up to itself), whether a value is the key's sum.
+        out["layout"] = np.array([[mixer.at.heads, mixer.at.head, mixer.at.kv_heads, 2 * mixer.at.pairs, own[layer], mixer.at.window or 0, int(mixer.at.v_from_k)]
+                                  for layer, mixer in enumerate(model.mix)])
     out["exp"] = torch.floor(torch.exp(-torch.arange(2561, dtype=F) / 128) * 2.0**16 + 0.5).to(torch.int32).numpy()
     out["shape"] = np.array([layers, width, model.heads, model.kv_heads])
     if (model.head, part) != (width // model.heads, width // model.heads):  # a head of a width of its own, or turned only in part
@@ -459,12 +556,13 @@ class Attention:
         q = ref.note(f"{layer} q", ref.product(x, layer, "q", f["g_attn"], f["q"]))
         k = ref.product(x, layer, "k", f["g_attn"], f["k"])
         v = ref.product(x, layer, "v", f["g_attn"], f["v"])
-        q = ref.note(f"{layer} q turned", ref.turn(q.reshape(count, ref.heads, ref.head).transpose(0, 1), count))
-        k = ref.turn(k.reshape(count, ref.kv_heads, ref.head).transpose(0, 1), count)
-        v = v.reshape(count, ref.kv_heads, ref.head).transpose(0, 1)
-        share = ref.heads // ref.kv_heads
+        at = ref.at[layer]
+        q = ref.note(f"{layer} q turned", ref.turn(q.reshape(count, at.heads, at.head).transpose(0, 1), count, by=at))
+        k = ref.turn(k.reshape(count, at.kv_heads, at.head).transpose(0, 1), count, by=at)
+        v = v.reshape(count, at.kv_heads, at.head).transpose(0, 1)
+        share = at.heads // at.kv_heads
         mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["o_in"])
-        mixed = ref.note(f"{layer} mixed", mixed).transpose(0, 1).reshape(count, ref.heads * ref.head)
+        mixed = ref.note(f"{layer} mixed", mixed).transpose(0, 1).reshape(count, at.heads * at.head)
         return ref.product(mixed, layer, "o", f["o_in"], f_out, None)
 
 
@@ -520,24 +618,25 @@ class GatedAttention:
         """What the positions make of what they read: each its queries (turned), the gate of what attention will
         give it, and the key and the value it offers to those that look at it (heads of keys x positions x a
         head's width; the keys turned). ``at``: the positions they are turned as, where not the first in order."""
-        a = ref.a
+        a, own = ref.a, ref.at[layer]
 
         def of_length_one(y, short, heads):
-            unit = ref.bare(y.reshape(count, heads, ref.head), UNIT, lifted=True)
+            unit = ref.bare(y.reshape(count, heads, own.head), UNIT, lifted=True)
             return shift(unit * a[f"{layer}.{short}.gain"], UNIT + int(a[f"{layer}.{short}.gain.f"]) - f[short]).clamp(-TOP, TOP).transpose(0, 1)
 
-        q = ref.note(f"{layer} q", of_length_one(ref.product(x, layer, "q", f["g_attn"], f["q_sum"]), "q", ref.heads))
-        k = of_length_one(ref.product(x, layer, "k", f["g_attn"], f["k_sum"]), "k", ref.kv_heads)
-        v = ref.product(x, layer, "v", f["g_attn"], f["v"]).reshape(count, ref.kv_heads, ref.head).transpose(0, 1)
+        q = ref.note(f"{layer} q", of_length_one(ref.product(x, layer, "q", f["g_attn"], f["q_sum"]), "q", own.heads))
+        k = of_length_one(ref.product(x, layer, "k", f["g_attn"], f["k_sum"]), "k", own.kv_heads)
+        v = ref.product(x, layer, "v", f["g_attn"], f["v"]).reshape(count, own.kv_heads, own.head).transpose(0, 1)
         let = ref.note(f"{layer} let", ref.product(x, layer, "let", f["g_attn"], SHARE))
-        return ref.note(f"{layer} q turned", ref.turn(q, count, at)), let, ref.turn(k, count, at), v
+        return ref.note(f"{layer} q turned", ref.turn(q, count, at, own)), let, ref.turn(k, count, at, own), v
 
     def looked(self, ref, q, let, k, v, layer, f, f_out, seen):
         """What the queries' positions are given of the values, through their gates. ``seen``: queries' positions x
         the keys', which of them each looks at (nothing said: every one up to itself)."""
-        share = ref.heads // ref.kv_heads
+        own = ref.at[layer]
+        share = own.heads // own.kv_heads
         mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["v"], seen)  # on the values' own grid: nothing lost before the gate
-        mixed = mixed.transpose(0, 1).reshape(q.shape[1], ref.heads * ref.head)
+        mixed = mixed.transpose(0, 1).reshape(q.shape[1], own.heads * own.head)
         passed = shift(mixed * ref.a["sigmoid"][let + TOP], 16 + f["v"] - f["o_in"]).clamp(-TOP, TOP)
         return ref.product(ref.note(f"{layer} mixed", passed), layer, "o", f["o_in"], f_out, None)
 
@@ -828,8 +927,65 @@ class Matrix:
         return ref.product(out, layer, "o", f["o_in"], f_out, None)
 
 
-STEPS = (Attention(), GatedAttention(), Matrix())  # by a layer's number in the file
-STEP_OF = {before.Attention: STEPS[0], before.GatedAttention: STEPS[1], before.GatedDelta: STEPS[2]}  # by how the reading of the original mixes that layer's positions
+class NormedAttention:
+    """Attention as Gemma 4 has it, a layer by its own numbers ("layout": ``At``).
+
+    - a query, a key and (where the layer has a matrix for it) a value are summed onto 16-bit grids of their own
+      ("q_sum.f", "k_sum.f", "v_sum.f"); a value is the key's sum itself where the layer has no such matrix;
+    - each head's row of each is divided by the root of its squares and the original's small number, where that
+      comes to anything on the sums' grid ("N.q.floor" ...: ``small_or_nothing``); a query and a key are
+      multiplied, as the division leaves them, by 12-bit gains with one power-of-two scale ("N.q.gain",
+      "N.q.gain.f": the root of a head's width that a mean takes and a length does not is in them, and the 8
+      the reference divides a score by is in the query's), a value by none; each is rounded once, onto its
+      16-bit grid;
+    - a query's and a key's first columns are turned by the position, by the layer's table of turnings;
+    - a position looks at the positions of the layer's window (itself and so many before it, or all before it),
+      and what attention gives goes to the last product as it is."""
+
+    kind, gated = KINDS[3], False
+    grids = {"q": "q", "k": "k", "v": "v", "o_in": "o_in", "q_sum": "q_sum", "k_sum": "k_sum"}
+    wide = {}
+
+    def turning(self, model, mixer):
+        return 2 * mixer.at.pairs, mixer.at.theta, mixer.at.head // 2
+
+    def written(self, out, model, layer, weights, back):
+        at, name, small = model.mix[layer].at, f"layers.{layer}.self_attn.", model.config["rms_norm_eps"]
+        for short in ("q", "k", "o") + (() if at.v_from_k else ("v",)):
+            put(out, f"{layer}.{short}", weights.named(name + f"{short}_proj.weight", back if short == "o" else 1.0))
+        out["q.f"][layer] -= 3  # a query is kept times 8: room for it
+        if not at.v_from_k:  # (a grid only the layers with a matrix for values have)
+            out.setdefault("v_sum.f", np.zeros(model.layers, dtype=np.int64))[layer] = model.grid("v_sum", layer, 16)
+        for short, by in (("q", 8.0), ("k", 1.0)):
+            gains = model.gain(name + f"{short}_norm.weight") * math.sqrt(at.head) * by
+            f = math.floor(math.log2(2047 / float(gains.abs().max())))
+            out[f"{layer}.{short}.gain"], out[f"{layer}.{short}.gain.f"] = torch.floor(gains * 2.0**f + 0.5).to(torch.int64).numpy(), np.array([f])
+        for short, sum_of in (("q", "q_sum"), ("k", "k_sum"), ("v", "k_sum" if at.v_from_k else "v_sum")):
+            out[f"{layer}.{short}.floor"] = np.array(small_or_nothing(small, at.head, int(out[sum_of + ".f"][layer])))
+
+    def forward(self, ref, x, layer, f, count, f_out):
+        a, at = ref.a, ref.at[layer]
+
+        def of_length_one(sums, short, heads, gained=True):
+            z, after = ref.over_its_root(sums.reshape(count, heads, at.head), [int(n) for n in a[f"{layer}.{short}.floor"]], lifted=True)
+            if gained:
+                z, after = z * a[f"{layer}.{short}.gain"], after + int(a[f"{layer}.{short}.gain.f"])
+            return shift(z, after - f[short]).clamp(-TOP, TOP).transpose(0, 1)
+
+        k_sum = ref.product(x, layer, "k", f["g_attn"], f["k_sum"])
+        v_sum = k_sum if at.v_from_k else ref.product(x, layer, "v", f["g_attn"], int(a["v_sum.f"][layer]))
+        q = ref.note(f"{layer} q", of_length_one(ref.product(x, layer, "q", f["g_attn"], f["q_sum"]), "q", at.heads))
+        k, v = of_length_one(k_sum, "k", at.kv_heads), of_length_one(v_sum, "v", at.kv_heads, gained=False)
+        q, k = ref.note(f"{layer} q turned", ref.turn(q, count, by=at)), ref.turn(k, count, by=at)
+        share, back = at.heads // at.kv_heads, torch.arange(count)[:, None] - torch.arange(count)[None, :]  # (how far before the asking position the offering one is)
+        seen = (back >= 0) & (back < at.window) if at.window else back >= 0
+        mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["o_in"], seen)
+        mixed = ref.note(f"{layer} mixed", mixed).transpose(0, 1).reshape(count, at.heads * at.head)
+        return ref.product(mixed, layer, "o", f["o_in"], f_out, None)
+
+
+STEPS = (Attention(), GatedAttention(), Matrix(), NormedAttention())  # by a layer's number in the file
+STEP_OF = {before.Attention: STEPS[0], before.GatedAttention: STEPS[1], before.GatedDelta: STEPS[2], before.NormedAttention: STEPS[3]}  # by how the reading of the original mixes that layer's positions
 
 
 # How many bits past the stream's limit an expert's sums may be before they are cut off. What an expert makes
@@ -840,29 +996,36 @@ STEP_OF = {before.Attention: STEPS[0], before.GatedAttention: STEPS[1], before.G
 REACH = 8
 
 
+def reads_written(out, model, grid, forms, before_feed, small_at):
+    """The normalisations a single stream is read through, into ``out``: before each layer's two steps and before
+    the scores. Their grids after the gain and (in the form that has them: ``ROWS``) before it, and their gains as
+    12-bit whole numbers with power-of-two scales (``gains_as_whole``). ``before_feed``: what the model calls the one before a layer's feed-forward step.
+    ``small_at``: the original's small number under the root at each place of the stream (two to a layer and one
+    after the last), kept where ``forms`` says so ("floor_WHICH": ``under_the_root``, on the stream's grid there)."""
+    width, layers = model.width, model.layers
+    scale = math.sqrt(width)  # the normalisation here divides by the root of the sum, not of the mean: the rest goes into the gains
+    ROWS[forms.rows].grids(out, grid, layers)
+    out["g_attn.f"] = np.array([grid("norm_attn", layer) for layer in range(layers)])  # after the gain
+    out["g_mlp.f"] = np.array([grid("norm_mlp", layer) for layer in range(layers)])
+    out["g_last.f"] = np.array([grid("norm_last", 0)])
+    for which, keys, places in (("attn", [f"layers.{layer}.input_layernorm.weight" for layer in range(layers)], range(0, 2 * layers, 2)),
+                                ("mlp", [f"layers.{layer}.{before_feed}.weight" for layer in range(layers)], range(1, 2 * layers, 2)),
+                                ("last", ["norm.weight"], [2 * layers])):
+        out[f"G_{which}"], out[f"G_{which}.f"] = gains_as_whole(torch.stack([model.gain(key) for key in keys]) * scale, forms.a_scale_to_a_column)
+        if forms.small:
+            out[f"floor_{which}"] = np.array([under_the_root(small_at(place), width, int(out["resid.f"][place])) for place in places])
+
+
 class OneStream:
     """A position's stream as one row of whole numbers. Before a step it is brought to length one and multiplied by
-    12-bit gains (one power-of-two scale to a normalisation); what the step makes is added to it; and it is
-    normalised once more before the scores."""
+    12-bit gains (one power-of-two scale to a normalisation, or one to a column); what the step makes is added
+    to it; and it is normalised once more before the scores."""
 
     finer = 0  # what a step makes is given on the stream's own grid
     reach = REACH  # ... and an expert's sums are cut off so many bits past the stream's limit (``REACH``)
 
-    def written(self, out, model, grid, weights):
-        width, layers = model.width, model.layers
-        scale = math.sqrt(width)  # the normalisation here divides by the root of the sum, not of the mean: the rest goes into the gains
-        out["x_attn.f"] = np.array([grid("norm_attn, before the gain, unit", layer) for layer in range(layers)])
-        out["x_mlp.f"] = np.array([grid("norm_mlp, before the gain, unit", layer) for layer in range(layers)])
-        out["x_last.f"] = np.array([grid("norm_last, before the gain, unit", 0)])
-        out["g_attn.f"] = np.array([grid("norm_attn", layer) for layer in range(layers)])  # after the gain
-        out["g_mlp.f"] = np.array([grid("norm_mlp", layer) for layer in range(layers)])
-        out["g_last.f"] = np.array([grid("norm_last", 0)])
-        for which, keys in (("attn", [f"layers.{layer}.input_layernorm.weight" for layer in range(layers)]),
-                            ("mlp", [f"layers.{layer}.post_attention_layernorm.weight" for layer in range(layers)]), ("last", ["norm.weight"])):
-            gains = torch.stack([model.gain(key) for key in keys]) * scale  # 12-bit gains, one power-of-two scale per normalisation
-            f = torch.floor(torch.log2(2047 / gains.abs().amax(1)))
-            out[f"G_{which}"] = torch.floor(gains * 2.0 ** f[:, None] + 0.5).to(torch.int64).numpy()
-            out[f"G_{which}.f"] = f.to(torch.int64).numpy()
+    def written(self, out, model, grid, weights, forms):
+        reads_written(out, model, grid, forms, "post_attention_layernorm", lambda place: model.config["rms_norm_eps"])
 
     def begun(self, ref, h):
         return h
@@ -915,7 +1078,7 @@ class SeveralStreams:
     def __init__(self, count=0):
         self.count = count
 
-    def written(self, out, model, grid, weights):
+    def written(self, out, model, grid, weights, forms):
         count, layers, width = model.streams.count, model.layers, model.width
         if count & (count - 1):
             raise ValueError(f"{count} streams to a position: the mean of them is taken by a shift here, and that is for a power of two")
@@ -981,7 +1144,52 @@ class SeveralStreams:
         return self.read(ref, h, 2 * ref.layers, int(ref.a["g_last.f"][0]))[0]
 
 
-STREAMS_OF = {before.OneStream: OneStream(), before.SeveralStreams: SeveralStreams()}  # by how the reading of the original keeps a position's stream
+class OneStreamNormedBack:
+    """A position's stream as one row of whole numbers, in the models that normalise what a step makes before it
+    is added (Gemma 4). The stream is read as ``OneStream``'s is. What a step makes is given on a grid of its own
+    ("made_attn.f", "made_mlp.f": to 24 bits on the calibration text, with ``SPARE`` bits of room, and cut off
+    at 32), divided by the root of its squares and the original's small number ("floor_back_*", on that grid),
+    and multiplied, as the division leaves it, by 12-bit gains with a power-of-two scale to each column
+    ("G_back_*", "G_back_*.f"). That product is rounded once, onto the stream's grid, a column by its own shift,
+    and added: no grid stands between the root and the gain that a small column with a large gain could be lost
+    on, and none between the gain and the stream that a large one could be cut off at."""
+
+    finer, reach = 0, REACH
+
+    def written(self, out, model, grid, weights, forms):
+        width, layers, streams = model.width, model.layers, model.streams
+        reads_written(out, model, grid, forms, "pre_feedforward_layernorm", lambda place: streams.small[place // 2])
+        out["back"] = np.array([BACKS.index(self)])
+        for step, named, smalls in (("attn", "post_attention_layernorm", streams.small_back), ("mlp", "post_feedforward_layernorm", [streams.own] * layers)):
+            out[f"made_{step}.f"] = np.array([grid(f"made_{step}", layer, 24) - SPARE for layer in range(layers)])
+            gains = torch.stack([model.gain(f"layers.{layer}.{named}.weight") for layer in range(layers)]) * math.sqrt(width)
+            out[f"G_back_{step}"], out[f"G_back_{step}.f"] = gains_as_whole(gains, True)
+            out[f"floor_back_{step}"] = np.array([small_or_nothing(smalls[layer], width, int(out[f"made_{step}.f"][layer])) for layer in range(layers)])
+
+    def begun(self, ref, h):
+        return h
+
+    def before(self, ref, h, layer, step):
+        return ref.norm(h, ("attn", "mlp")[step], layer), (h, layer, ("attn", "mlp")[step])
+
+    def given_on(self, ref, layer, step, f_to):
+        return int(ref.a[("made_attn.f", "made_mlp.f")[step]][layer]), 0
+
+    def after(self, ref, kept, added, f_from, f_to):
+        (h, layer, step), a = kept, ref.a
+        ref.counted("what a step makes", added, WRITTEN)
+        z, f = ref.over_its_root(added.clamp(-WRITTEN, WRITTEN), [int(n) for n in a[f"floor_back_{step}"][layer]], lifted=True, wide=True)
+        back = ref.note(f"{layer} {step} back", shift(z * a[f"G_back_{step}"][layer], f + a[f"G_back_{step}.f"][layer] - f_to))
+        return (shift(h, f_from - f_to) + back).clamp(-ref.most, ref.most)
+
+    def ended(self, ref, h):
+        return ref.norm(h, "last", 0)
+
+
+# How what a step makes is added to a single stream, by the number a model's file says ("back"; a file that says
+# nothing: the first): as it is; or brought to length one and multiplied by gains first.
+BACKS = (OneStream(), OneStreamNormedBack())
+STREAMS_OF = {before.OneStream: BACKS[0], before.OneStreamNormedBack: BACKS[1], before.SeveralStreams: SeveralStreams()}  # by how the reading of the original keeps a position's stream
 
 
 def under_the_root(small, width, f):
@@ -991,6 +1199,14 @@ def under_the_root(small, width, f):
     A whole number of at least 1."""
     floor = max(1, int(small * width * 4.0**f + 0.5))
     return [floor, math.isqrt(floor - 1) + 1]
+
+
+def small_or_nothing(small, width, f):
+    """As ``under_the_root``, for a row that may be on a grid so coarse that the small number comes to less than
+    half of one of its squares' units: then nothing stands under the root (0 and 0), which is as near as a whole
+    number comes to it. (``under_the_root`` makes it 1 there, as the files written with it have it.)"""
+    floor = int(small * width * 4.0**f + 0.5)
+    return [floor, math.isqrt(floor - 1) + 1 if floor else 0]
 
 
 def signed_root(n):
@@ -1181,6 +1397,39 @@ class APositionsGrid:
 # How the last product of a feed-forward step is given its values, by the number a model's file says ("inner"; a
 # file that says nothing: the first).
 INNERS = (ALayersGrid(), APositionsGrid())
+
+
+class RowsOnAGrid:
+    """The stream over its root is put on a 16-bit grid the normalisation has for it ("x_WHICH.f"), and that is
+    multiplied by the gains."""
+
+    def grids(self, out, grid, layers):
+        out["x_attn.f"] = np.array([grid("norm_attn, before the gain, unit", layer) for layer in range(layers)])
+        out["x_mlp.f"] = np.array([grid("norm_mlp, before the gain, unit", layer) for layer in range(layers)])
+        out["x_last.f"] = np.array([grid("norm_last, before the gain, unit", 0)])
+
+    def gained(self, ref, h, which, layer, floor, gains, gains_f, f_out):
+        on = int(ref.a[f"x_{which}.f"][layer])
+        return shift(ref.bare(h, on, floor=floor, wide=ref.wide) * gains, on + gains_f - f_out)
+
+
+class RowsAsTheyAre:
+    """The stream over its root is multiplied by the gains as the division leaves it, and rounded once, onto the
+    grid after the gains. A row on a grid of its own before its gains keeps a column's number to what the row's
+    largest leaves of 16 bits; where the columns the model keeps small are the ones it gives large gains (Gemma
+    4: a gain hundreds of times the middle one), those columns reach the gain with two or three bits."""
+
+    def grids(self, out, grid, layers):
+        pass
+
+    def gained(self, ref, h, which, layer, floor, gains, gains_f, f_out):
+        z, f = ref.over_its_root(h, floor, wide=ref.wide)
+        return shift(z * gains, f + gains_f - f_out)
+
+
+# How a stream over its root goes to its gains, by the number a model's file says ("rows"; a file that says
+# nothing: the first).
+ROWS = (RowsOnAGrid(), RowsAsTheyAre())
 
 
 class Dense:
@@ -1475,6 +1724,13 @@ def one_of(forms, arrays, key, what):
     return forms[number]
 
 
+# A layer's own numbers of attention: how many heads ask, a head's width, how many heads of keys and values answer,
+# how many of a head's first columns are turned by the position, which table of turnings they are turned by (what
+# follows "cos" and "sin" in its name), how many positions a position looks at with itself (0: every one up to
+# itself), and whether a head's value is its key's sum.
+At = collections.namedtuple("At", "heads head kv_heads turned table window v_from_k")
+
+
 class Reference:
     """The exported model computed plainly. Every value is a 64-bit integer."""
 
@@ -1505,6 +1761,14 @@ class Reference:
         self.layers, self.width, self.heads, self.kv_heads = (int(n) for n in arrays["shape"])
         # A head's width and how many of its columns are turned by the position: the width over the heads, all turned, unless the file says
         self.head, self.turned = (int(n) for n in arrays["head"]) if "head" in arrays else (self.width // self.heads,) * 2
+        # ... or says them layer by layer ("layout": ``At``), for a model whose layers differ in them
+        if "layout" in arrays:
+            rows = np.asarray(arrays["layout"])
+            if rows.shape != (self.layers, len(At._fields)):
+                raise ValueError(f"a layer's numbers of attention are said in {rows.shape[-1]} numbers, where {len(At._fields)} are known: the file was written by a later program")
+            self.at = [At(*(int(n) for n in row[:4]), f".{int(row[4])}" if row[4] else "", int(row[5]), bool(row[6])) for row in rows]
+        else:
+            self.at = [At(self.heads, self.head, self.kv_heads, self.turned, "", 0, False)] * self.layers
         # What mixes each layer's positions: attention, in a model whose file says nothing
         self.steps = [STEPS[int(n)] for n in arrays["kinds"]] if "kinds" in arrays else [STEPS[0]] * self.layers
         self.grids = sorted({kind for step in self.steps for kind in (*step.grids, *step.wide)} | {"g_attn", "g_mlp", "gate", "up", "curve"} | ({"down_in"} if "down_in.f" in arrays else set()))
@@ -1518,6 +1782,7 @@ class Reference:
             before.heads_at(self.heads_out, kept[0], kept[1])  # (an order not known is refused here)
         self.checking, self.checked, self.seen = False, 0, None
         self.inner = one_of(INNERS, arrays, "inner", "what a feed-forward step's last product takes, kept in a way")
+        self.to_gains = one_of(ROWS, arrays, "rows", "a row over its root brought to its gains in a way")
         # How many bits a position's stream is kept to: 24 unless the file says ("resid.bits").
         bits = int(arrays["resid.bits"][0]) if "resid.bits" in arrays else 24
         if bits not in (24, 32):
@@ -1526,7 +1791,7 @@ class Reference:
             raise ValueError(f"a stream kept to {bits} bits in a model with several streams to a position, a mixture of experts or a table read by tokens: not computed here")
         self.most, self.wide = 2 ** (bits - 1) - 1, bits > 24  # the stream's limit, and whether its rows are past 24 bits where they are normalised
         # How a position's stream is kept: several beside one another where the file says how many ("streams"), else one.
-        self.streams = SeveralStreams(int(arrays["streams"][0])) if "streams" in arrays else OneStream()
+        self.streams = SeveralStreams(int(arrays["streams"][0])) if "streams" in arrays else one_of(BACKS, arrays, "back", "a step added to the stream in a way")
         self.gate_is_a_sigmoid = "kept.gate" in arrays and int(arrays["kept.gate"][0]) == 1
         if "kept.gate" in arrays and int(arrays["kept.gate"][0]) not in (0, 1):
             raise ValueError(f"a gate put through what is numbered {int(arrays['kept.gate'][0])}: the file was written by a later program")
@@ -1608,17 +1873,23 @@ class Reference:
     def norm(self, h, which, layer):
         """Each row divided by the root of the sum of its squares, then every column by its gain: 12 bits and a
         power-of-two scale, one to the normalisation or (where the file has a row of them) one to each column.
+        Between the two the row is on a grid of its own, or is not (``ROWS``, as the file says).
         Where the file has the original's small number for this normalisation ("floor_WHICH": the number and its
         root, ``under_the_root``), it stands under the root beside the squares."""
         a = self.a
-        bare, f_out = int(a[f"x_{which}.f"][layer]), int(a[f"g_{which}.f"][layer])
         floor = [int(n) for n in a[f"floor_{which}"][layer]] if f"floor_{which}" in a else None
-        x = self.bare(h, bare, floor=floor, wide=self.wide)
-        return shift(x * a[f"G_{which}"][layer], bare + a[f"G_{which}.f"][layer] - f_out).clamp(-TOP, TOP)
+        return self.to_gains.gained(self, h, which, layer, floor, a[f"G_{which}"][layer], a[f"G_{which}.f"][layer], int(a[f"g_{which}.f"][layer])).clamp(-TOP, TOP)
 
     def bare(self, h, f_out, floor=None, lifted=False, wide=False):
-        """Each row over the root of the sum of its squares, to 2^-f_out. A row's numbers have at most 24 bits, or
-        with ``wide`` 32.
+        """Each row over the root of the sum of its squares (``over_its_root``), on a 16-bit grid: to 2^-f_out,
+        cut off at 16 bits."""
+        z, f = self.over_its_root(h, floor, lifted, wide)
+        return shift(z >> 12, f - 12 - f_out).clamp(-TOP, TOP)
+
+    def over_its_root(self, h, floor=None, lifted=False, wide=False):
+        """Each row over the root of the sum of its squares, as the division leaves it: the row's numbers times
+        12 bits of the root's reciprocal (so 12 bits more than the row's own), and how many bits of them are
+        after the point (a row its own count). A row's numbers have at most 24 bits, or with ``wide`` 32.
 
         ``lifted``: a row of small numbers is doubled first until its largest has 14 bits. (Without it the root of
         a row whose squares add up to less than 2^20 has a reciprocal past the 12 bits it is kept to, and the row
@@ -1644,14 +1915,16 @@ class Reference:
         root = torch.where(root * root > u, root - 1, root)
         root = torch.where((root + 1) * (root + 1) <= u, root + 1, root).clamp(min=1)
         q = (2**22 // root).clamp(max=4096)  # 2^22 over the root: 12 bits
-        z = (h * q) >> 12
-        return shift(z, 17 - j + a - f_out).clamp(-TOP, TOP)  # the row over its root is z / 2^(17 - j + a)
+        return h * q, 29 - j + a  # the row over its root is the first / 2^(the second)
 
-    def turn(self, x, count, at=None):
+    def turn(self, x, count, at=None, by=None):
         """A head's first columns turned by the position (all of them, unless the file says how many); the rest pass
-        as they are. ``at``: the positions the rows are turned as, where they are not the first ``count`` in order."""
-        part, half = self.turned, self.turned // 2
-        cos, sin = (self.a["cos"][:count], self.a["sin"][:count]) if at is None else (self.a["cos"][at], self.a["sin"][at])
+        as they are. ``at``: the positions the rows are turned as, where they are not the first ``count`` in order.
+        ``by``: the layer's own numbers (``At``), in a model whose layers differ in them."""
+        by = self.at[0] if by is None else by
+        part, half = by.turned, by.turned // 2
+        cos, sin = self.a["cos" + by.table], self.a["sin" + by.table]
+        cos, sin = (cos[:count], sin[:count]) if at is None else (cos[at], sin[at])
         cos, sin = torch.cat([cos, cos], -1), torch.cat([sin, sin], -1)
         front = x[..., :part]
         front = shift(front * cos + torch.cat([-front[..., half:], front[..., :half]], -1) * sin, 14).clamp(-TOP, TOP)

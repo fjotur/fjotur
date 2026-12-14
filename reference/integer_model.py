@@ -286,6 +286,8 @@ class Mixture:
     Here it is only computed as the library computes it (and the values that pass are kept, for the grids): its
     whole-number form is ``integer_spec``'s."""
 
+    curve = staticmethod(CURVES["silu"])  # the curve every expert puts its gate through
+
     def __init__(self, where, chosen, mixing):
         self.where, self.experts, self.chosen, self.mixing = where, where.experts, chosen, mixing
         self.picked = None  # with a list: every layer's choices (positions x chosen) are added to it, in the order computed
@@ -833,6 +835,7 @@ class OneStreamNormedBack:
     def after(self, model, layer, step, kept, added, how):
         first = step == "attn"
         small = self.small_back[layer] if first else self.own
+        added, _ = model.site(f"made_{step}", layer, added, None)
         back, _ = model.site(f"back_{step}, before the gain", layer, added * torch.rsqrt((added * added).mean(-1, keepdim=True) + small), None)
         back, _ = model.site(f"back_{step}", layer, back * model.gain(f"layers.{layer}." + ("post_attention_layernorm.weight" if first else "post_feedforward_layernorm.weight")), None)
         return model.site("resid", 2 * layer + (1 if first else 2), kept + back, how.resid)

@@ -83,8 +83,7 @@ def read_for_samples(model, texts, a_layer_at_a_time, kept):
 def longer(model, written, out, positions):
     """``written`` (a model's file) as ``out`` with a table of turnings for ``positions`` positions. The table there
     is has to be the start of the one made here: it is the same model's."""
-    part, theta = spec.turned_by(model)
-    tables = dict(zip(("cos", "sin"), spec.turnings(part, theta, positions)))
+    tables = spec.turnings_of(model, positions)[0]
     with zipfile.ZipFile(written) as theirs, zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as mine:
         for member in theirs.infolist():
             name = member.filename.removesuffix(".npy")
