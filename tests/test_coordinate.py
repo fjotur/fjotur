@@ -67,6 +67,7 @@ def test_a_prompt_is_read_in_pieces_as_long_as_its_slowest_device_reads_in_a_sec
     assert pieces.next() == 64
     pieces.took(64, 0.32)  # 5 ms a position: 200 fit, a whole number of 64
     assert pieces.next() == 192
+    assert pieces.next(ahead=3) == 64  # three may wait ahead of another's pass on one device: a third as long each
     pieces.took(64, 0.01)
     assert pieces.next() == 512  # never longer than alone
     pieces.took(64, 30.0)
@@ -85,13 +86,13 @@ def test_a_prompt_read_beside_another_job_in_pieces_timed_as_it_goes_changes_not
         now = [0.0]
 
         def clock():
-            now[0] += 0.5  # each look at the clock half a second on: a piece's length changes with how fast it came back
+            now[0] += 0.5  # each look at the clock half a second on, whatever was read in between
             return now[0]
 
         pieces, said = Pieces(16, others=lambda: True, wait_s=1.0, least=4, clock=clock), []
         assert list(generate(line, job, prompt, 6, read_in=pieces, read=said.append, start=0)) == whole
         steps = [b - a for a, b in zip([0, *said], said)]
-        assert steps[0] == 4 and len(set(steps)) > 1 and all(step % 4 == 0 for step in steps), steps
+        assert steps[0] == 4 and all(step % 4 == 0 for step in steps), steps  # short at first, whole leasts
     said = []
     reach = read_only([(y, FRONT), (x, BACK)], "read only", prompt, read_in=Pieces(16, others=lambda: True, least=4),
                       read=said.append, start=0)

@@ -118,7 +118,7 @@ class Within(Protocol):
 
 
 WAIT_PER_POSITION_S = 0.05  # what a piece may wait on a device for each position read ahead of it (a slow processor's)
-LEAST_PIECE = 64  # the shortest piece of a prompt, and what longer ones are a whole number of: few trips, a card's passes whole
+LEAST_PIECE = 16  # the shortest piece of a prompt, and what longer ones are a whole number of: a card's passes whole
 WRITING_WAITS_S = 1.0  # about the longest a job writing on a line waits between its tokens behind a piece of another's prompt
 
 
@@ -126,8 +126,9 @@ class Pieces:
     """How long each piece of a prompt read in pieces is. With nothing else on the line, ``most`` positions, the
     fastest way to read it. With others on it, a piece is a pass every device takes before any of their next
     tokens, so it is as long as the slowest device reads in ``wait_s``, going by the pieces of this prompt read so far
-    (``least`` until one has been): a job writing beside it then waits about that long between two tokens, not the
-    seconds a whole piece of ``most`` takes on a processor. A piece's length changes nothing it reads: a position is
+    (``least`` until one has been), shared among as many of them as may wait on one device at once: a job writing
+    beside it then waits about that long between two tokens, not the seconds a whole piece of ``most`` takes on a
+    processor (or three of them, on a line of two devices whose pieces overlap). A piece's length changes nothing it reads: a position is
     read the same in a piece of any length (``Engine.reads_in_pieces``). One for each prompt read."""
 
     def __init__(self, most: int, others: Callable[[], bool] = lambda: False, wait_s: float = WRITING_WAITS_S,
@@ -136,13 +137,14 @@ class Pieces:
         self._others, self._wait_s, self._least = others, wait_s, max(1, min(least, most))
         self._per_position_s: float | None = None
 
-    def next(self) -> int:
-        """How long the next piece is (0: the prompt is not read in pieces)."""
+    def next(self, ahead: int = 1) -> int:
+        """How long the next piece is (0: the prompt is not read in pieces). ``ahead``: how many of this prompt's
+        pieces may be waiting on one device at once, before another job's pass there."""
         if self.most <= 0 or not self._others():
             return self.most
         if self._per_position_s is None:
             return self._least
-        fits = int(self._wait_s / self._per_position_s) // self._least * self._least
+        fits = int(self._wait_s / max(1, ahead) / self._per_position_s) // self._least * self._least
         return max(self._least, min(self.most, fits))
 
     def took(self, positions: int, seconds: float) -> None:
@@ -230,7 +232,7 @@ def _read_overlapping(line: Line, job: str, tokens: list[int], start: int, piece
             while not last:
                 while len(sent) >= window:
                     back()
-                size = pieces.next()
+                size = pieces.next(window)
                 last = len(tokens) - done <= size
                 piece = tokens[done:] if last else tokens[done:done + size]
                 future = pool.submit(one_pass, line, job, piece, sampling=sampling if last else counted, at=start + done,
