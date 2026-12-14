@@ -225,14 +225,14 @@ def original(args, texts, read=a_gguf_files):
     (model, by), plain = read(args), before.How("as the library computes it")
     (args.original / "texts.json").write_text(json.dumps(texts, ensure_ascii=False), encoding="utf-8")
     (args.original / "read.json").write_text(json.dumps(by, ensure_ascii=False), encoding="utf-8")
-    for number, (name, text) in enumerate(texts["texts"].items()):
-        kept = args.original / f"{number}.npy"
-        if kept.exists():
-            continue
-        began = time.time()
-        scores = model.forward(text["tokens"], plain, at=list(range(len(text["tokens"]))))
+    # The texts not read yet go through the model together, a layer at a time: a layer's weights are read once for
+    # all of them (a large model's are read from its files as they are asked for, each text over again otherwise).
+    left = [(args.original / f"{number}.npy", name, text["tokens"]) for number, (name, text) in enumerate(texts["texts"].items()) if not (args.original / f"{number}.npy").exists()]
+    began = time.time()
+    reading = model.each_read([tokens for _, _, tokens in left], plain, [list(range(len(tokens))) for _, _, tokens in left])
+    for (kept, name, tokens), scores in zip(left, reading):
         np.save(kept, scores.to(torch.float32).numpy())
-        print(f"  floating point read '{name}' ({len(text['tokens'])} tokens) in {time.time() - began:.0f} s", flush=True)
+        print(f"  floating point read '{name}' ({len(tokens)} tokens), {time.time() - began:.0f} s from the start", flush=True)
 
 
 def in_parts(layers, count):

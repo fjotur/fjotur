@@ -1553,9 +1553,14 @@ class Model:
         (seeded from the library's, once), so that the samples do not depend on the order the texts are taken in.
         They are therefore not the samples ``forward`` text after text would draw: a whole-number model whose grids
         are chosen this way is another file than one chosen that way, to the last bit of a grid here and there."""
+        return list(self.each_read(texts, how, [at] * len(texts)))
+
+    def each_read(self, texts, how, ats):
+        """``forward_each``, every text with positions of its own (``ats``), and each text's scores given as they
+        are made: the scores at every position of several texts are not all held at once."""
         first = int(torch.randint(2**31 - 1, (1,))) if self.recording else 0
         drawing = [torch.Generator().manual_seed(first + number) for number in range(len(texts))]
-        running = [self.a_layer_at_a_time(tokens, how, at) for tokens in texts]
+        running = [self.a_layer_at_a_time(tokens, how, at) for tokens, at in zip(texts, ats, strict=True)]
 
         def gone_on(number):
             self.drawing = drawing[number]
@@ -1567,14 +1572,13 @@ class Model:
         for _ in range(self.layers + 1):  # where each begins, then a layer at a time
             for number in range(len(texts)):
                 gone_on(number)
-        scores = []
         for number, each in enumerate(running):
             self.drawing = drawing[number]
             try:
-                scores.append(ended(each))
+                scores = ended(each)
             finally:
                 self.drawing = None
-        return scores
+            yield scores
 
     def step(self, layer, which, h, fh, how, made):
         """One of a layer's two steps ("attn", "mlp") on the stream as it comes to it: the stream after it. ``made``
