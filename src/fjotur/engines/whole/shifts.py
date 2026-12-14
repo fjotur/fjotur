@@ -306,7 +306,7 @@ def positions_said(arrays, turnings: int, chooses: bool = False) -> int:
 
 # The steps a file can have in more than one form, each named by a number (a file that says nothing: the first), and
 # the stream's width; with what this program computes of each. A file in another is refused, whatever its layers are.
-FORMS_COMPUTED = {"inner": 0, "rows": 0, "back": 0, "resid.bits": 24}
+FORMS_COMPUTED = {"inner": 0, "rows": 0, "back": 0, "feed": 0, "resid.bits": 24}
 
 
 def of(arrays) -> Shifts:

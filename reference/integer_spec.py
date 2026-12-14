@@ -84,6 +84,10 @@ in gain (Gemma 4; ``FORMS`` says which family is written in which):
 - attention whose layers have numbers of their own, every head's query, key and value normalised
   ("layout", ``NormedAttention``).
 
+- the feed-forward step of every layer ("feed"): a dense step, or a mixture of experts where the file has one
+  ("moe"); or a dense step and a mixture beside it, each normalised before the two are added
+  (``DenseBesideExperts``).
+
 A model that bends its scores towards a limit before it gives them out has a table for that ("cap":
 ``bent_towards``, ``Reference.bent``); the scores a file's steps end in are the ones before it.
 """
@@ -388,15 +392,11 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
             if "table" in out:
                 raise NotImplementedError("a model that reads more than one table by its tokens is not written as whole numbers")
             TABLE.written(out, model, layer, table, grid, weights)
-    if not isinstance(model.feed, (before.Dense, before.Mixture)):  # (written as one of these two it would be another model's file)
+    if type(model.feed) not in FEED_OF:  # (written as one of the others it would be another model's file)
         raise NotImplementedError(f"a feed-forward step of this kind ({type(model.feed).__name__}) is not written as whole numbers")
+    feed = FEED_OF[type(model.feed)]
     mixture = model.feed if isinstance(model.feed, before.Mixture) else None
-    if mixture:
-        out["moe"] = np.array([mixture.experts, mixture.chosen, MIXINGS.index(mixture.mixing.name), int(mixture.where.shared)])
-        out["route.f"] = np.array([grid("route", layer) for layer in range(layers)])
-        if mixture.where.shared:
-            for kind in SHARED:
-                out[f"shared_{kind}.f"] = np.array([grid("shared_" + kind, layer) for layer in range(layers)])
+    feed.told(out, model, grid, forms)
     if any(getattr(mixer, "gate_is_a_sigmoid", False) for mixer in model.mix):
         out["kept.gate"] = np.array([1])  # what a layer that keeps a matrix puts its gate through: 1, a sigmoid (nothing said: the curve)
     chosen = next((mixer.chosen for mixer in model.mix if getattr(mixer, "chosen", None)), None)
@@ -423,24 +423,7 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
     for layer in range(layers):
         name = f"layers.{layer}."
         steps[layer].written(out, model, layer, weights, back)
-        if mixture:  # each matrix where the model's files have it (the tensor, and which part of it): kept in runs where the source keeps it so
-            def lying(what, expert=None, by=1.0):
-                found, part = mixture.where.lies(layer, what, expert)
-                return weights.named(found, by, rows=part)
-
-            put(out, f"{layer}.route", lying("route"))
-            for expert in range(mixture.experts):
-                for short in FEED:
-                    put(out, f"{layer}.e{expert}.{short}", lying(short, expert, back if short == "down" else 1.0))
-            if mixture.where.shared:
-                for short in FEED:
-                    put(out, f"{layer}.shared.{short}", lying(short, "shared", back if short == "down" else 1.0))
-                put(out, f"{layer}.share", lying("share"))
-                gate = torch.arange(-TOP, TOP + 1, dtype=F) / 2.0 ** int(out["shared_gate.f"][layer])
-                out[f"{layer}.shared.curve"] = torch.floor(gate * torch.sigmoid(gate) * 2.0 ** int(out["shared_curve.f"][layer]) + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()
-        else:
-            for short, where in FEED.items():
-                put(out, f"{layer}.{short}", weights.named(name + where + ".weight", back if short == "down" else 1.0))
+        feed.written(out, model, layer, weights, back)
         gate = torch.arange(-TOP, TOP + 1, dtype=F) / 2.0 ** int(out["gate.f"][layer])
         out[f"{layer}.curve"] = torch.floor(model.feed.curve(gate) * 2.0 ** int(out["curve.f"][layer]) + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()  # the curve the model names, as a table
     tables, ways, own = turnings_of(model, positions)
@@ -1496,8 +1479,19 @@ ROWS = (RowsOnAGrid(), RowsAsTheyAre())
 class Dense:
     """A layer's feed-forward step as one gate, one up and one down that every position goes through."""
 
-    def forward(self, ref, x, layer, f, after_f, finer=0):
-        """What the step adds to the stream, on the stream's grid after it (or ``finer`` bits finer)."""
+    @staticmethod
+    def told(out, model, grid, forms):
+        """What a model's file says of its feed-forward steps once, before its layers (``export``): nothing."""
+
+    @staticmethod
+    def written(out, model, layer, weights, back):
+        """A layer's matrices of the step, in a model's file (``back``: what the model multiplies a step by before it is added)."""
+        for short, where in FEED.items():
+            put(out, f"{layer}.{short}", weights.named(f"layers.{layer}.{where}.weight", back if short == "down" else 1.0))
+
+    def forward(self, ref, x, layer, f, after_f, finer=0, stream=None):
+        """What the step adds to the stream, on the stream's grid after it (or ``finer`` bits finer). ``x``: the
+        stream as the step reads it; ``stream``: as it stands, for a step that reads it in other ways as well."""
         gate = ref.product(x, layer, "gate", f["g_mlp"], f["gate"])
         up = ref.product(x, layer, "up", f["g_mlp"], f["up"])
         inner, on = ref.curved(gate, up, f"{layer}.curve", f)
@@ -1542,6 +1536,34 @@ class Mixture:
         self.experts, self.chosen, self.mixing, self.shared = experts, chosen, mixing, shared
         self.picked = None  # with a list: every layer's choices (positions x chosen) are added to it, in the order computed
 
+    @staticmethod
+    def told(out, model, grid, forms):
+        mixture, layers = model.feed, model.layers
+        out["moe"] = np.array([mixture.experts, mixture.chosen, MIXINGS.index(mixture.mixing.name), int(mixture.where.shared)])
+        out["route.f"] = np.array([grid("route", layer) for layer in range(layers)])
+        if mixture.where.shared:
+            for kind in SHARED:
+                out[f"shared_{kind}.f"] = np.array([grid("shared_" + kind, layer) for layer in range(layers)])
+
+    @staticmethod
+    def written(out, model, layer, weights, back):
+        mixture = model.feed
+
+        def lying(what, expert=None, by=1.0):  # each matrix where the model's files have it (the tensor, and which part of it): kept in runs where the source keeps it so
+            found, part = mixture.where.lies(layer, what, expert)
+            return weights.named(found, by, rows=part)
+
+        put(out, f"{layer}.route", lying("route"))
+        for expert in range(mixture.experts):
+            for short in FEED:
+                put(out, f"{layer}.e{expert}.{short}", lying(short, expert, back if short == "down" else 1.0))
+        if mixture.where.shared:
+            for short in FEED:
+                put(out, f"{layer}.shared.{short}", lying(short, "shared", back if short == "down" else 1.0))
+            put(out, f"{layer}.share", lying("share"))
+            gate = torch.arange(-TOP, TOP + 1, dtype=F) / 2.0 ** int(out["shared_gate.f"][layer])
+            out[f"{layer}.shared.curve"] = torch.floor(gate * torch.sigmoid(gate) * 2.0 ** int(out["shared_curve.f"][layer]) + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()
+
     def route(self, ref, x, layer, f):
         """Every expert's score for each position, whole numbers of 2^-("route.f" of the layer), within 16 bits."""
         return ref.product(x, layer, "route", f["g_mlp"], int(ref.a["route.f"][layer]))
@@ -1549,7 +1571,7 @@ class Mixture:
     def choose(self, scores):
         return torch.argsort(-scores, dim=-1, stable=True)[:, :self.chosen]
 
-    def forward(self, ref, x, layer, f, after_f, finer=0):
+    def forward(self, ref, x, layer, f, after_f, finer=0, stream=None):
         scores = ref.note(f"{layer} routed", self.route(ref, x, layer, f))
         picked = self.choose(scores)
         if self.picked is not None:
@@ -1576,6 +1598,103 @@ class Mixture:
             made = made.clamp(-most, most)
             total[rows] += weights[rows, slots, None] * made
         return ref.note(f"{layer} mixture", shift(total, 16 + FINER - finer))  # (``finer``: left that much finer than the stream, for a stream that rounds it itself)
+
+
+class DenseBesideExperts:
+    """A layer's feed-forward step as a dense step and, beside it, a mixture of experts, each normalised before
+    the two are added (Gemma 4's models with experts).
+
+    The dense step is ``Dense``'s, and reads what the stream's own normalisation gives it. The router and the
+    experts read the stream itself, over the same root and its small number, each through gains of its own
+    ("G_route" and "G_experts", their grids "g_route.f" and "g_experts.f", "floor_route" and "floor_experts":
+    ``Reference.norm``). A position goes through the ``chosen`` best-scoring experts, of equal scores the
+    lower-numbered, weighted by the softmax of their own scores (``softmax_of_chosen``). An expert is a gate,
+    an up and a down on the experts' own grids and curve ("expert_gate.f" ..., "N.experts.curve"); the number
+    the model multiplies an expert's weight by is in that expert's down, so nothing is done with it here. The
+    experts' sums are kept ``FINER`` bits finer than their total's grid until they are added up.
+
+    What the dense step makes and what the experts make are each on a grid of their own ("beside_dense.f",
+    "beside_experts.f": to 24 bits on the calibration text with ``SPARE`` bits of room, cut off at 32), divided
+    by the root of their squares and the model's small number ("floor_beside_*"), and multiplied as the division
+    leaves them by gains with a scale to each column ("G_beside_*"): each rounded once, onto the grid the step
+    gives what it makes on, and added there. (The stream then normalises that sum once more: its ``after``.)"""
+
+    def __init__(self, experts, chosen):
+        self.dense, self.experts, self.chosen = Dense(), experts, chosen
+        self.picked = None  # with a list: every layer's choices (positions x chosen) are added to it, in the order computed
+
+    @staticmethod
+    def told(out, model, grid, forms):
+        feed, layers, width = model.feed, model.layers, model.width
+        if not (forms.small and ROWS[forms.rows] is ROWS[1]):  # (the three readings of the stream are written as that form of row has them)
+            raise NotImplementedError("a dense step beside a mixture of experts is written for a stream whose rows go to their gains as the division leaves them, with the small number under the root")
+        out["feed"] = np.array([FEEDS.index(DenseBesideExperts)])
+        out["moe"] = np.array([feed.experts, feed.chosen, 0, 0])
+        out["route.f"] = np.array([grid("route", layer) for layer in range(layers)])
+        for which, site, gains in (("route", "route_in", lambda name: model.raw[name + "router.scale"].to(F).expand(width)),
+                                   ("experts", "norm_experts", lambda name: model.gain(name + "pre_feedforward_layernorm_2.weight"))):
+            out[f"g_{which}.f"] = np.array([grid(site, layer) for layer in range(layers)])
+            out[f"G_{which}"], out[f"G_{which}.f"] = gains_as_whole(torch.stack([gains(f"layers.{layer}.") for layer in range(layers)]) * math.sqrt(width), forms.a_scale_to_a_column)
+            out[f"floor_{which}"] = out["floor_mlp"].copy()  # (the root the dense step's reading has)
+        for kind in ("gate", "up", "curve") + (("down_in",) if forms.inner == 0 else ()):
+            out[f"expert_{kind}.f"] = np.array([grid("expert_" + kind, layer) for layer in range(layers)])
+        for branch, named in (("dense", "post_feedforward_layernorm_1"), ("experts", "post_feedforward_layernorm_2")):
+            out[f"beside_{branch}.f"] = np.array([grid(f"beside_{branch}_made", layer, 24) - SPARE for layer in range(layers)])
+            gains = torch.stack([model.gain(f"layers.{layer}.{named}.weight") for layer in range(layers)]) * math.sqrt(width)
+            out[f"G_beside_{branch}"], out[f"G_beside_{branch}.f"] = gains_as_whole(gains, True)
+            out[f"floor_beside_{branch}"] = np.array([small_or_nothing(model.config["rms_norm_eps"], width, int(out[f"beside_{branch}.f"][layer])) for layer in range(layers)])
+
+    @staticmethod
+    def written(out, model, layer, weights, back):
+        feed, name = model.feed, f"layers.{layer}."
+        Dense.written(out, model, layer, weights, back)
+        put(out, f"{layer}.route", weights.named(name + "router.proj.weight"))
+        counted_by = model.raw[name + "router.per_expert_scale"].to(F)  # a number to each expert, which its weight is multiplied by: into its down
+        for expert in range(feed.experts):
+            put(out, f"{layer}.e{expert}.gate", weights.named(name + "experts.gate_up_proj", rows=(expert, slice(0, feed.inner))))
+            put(out, f"{layer}.e{expert}.up", weights.named(name + "experts.gate_up_proj", rows=(expert, slice(feed.inner, None))))
+            put(out, f"{layer}.e{expert}.down", weights.named(name + "experts.down_proj", back * float(counted_by[expert]), rows=expert))
+        gate = torch.arange(-TOP, TOP + 1, dtype=F) / 2.0 ** int(out["expert_gate.f"][layer])
+        out[f"{layer}.experts.curve"] = torch.floor(feed.curve(gate) * 2.0 ** int(out["expert_curve.f"][layer]) + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()
+
+    def choose(self, scores):
+        return torch.argsort(-scores, dim=-1, stable=True)[:, :self.chosen]
+
+    def beside(self, ref, made, branch, layer, f_out):
+        """What one of the two makes, normalised and multiplied by its gains, on the grid ``f_out``."""
+        a = ref.a
+        ref.counted("what a step makes", made, WRITTEN)
+        z, f = ref.over_its_root(made.clamp(-WRITTEN, WRITTEN), [int(n) for n in a[f"floor_beside_{branch}"][layer]], lifted=True, wide=True)
+        return ref.note(f"{layer} beside, {branch}", onto(z * a[f"G_beside_{branch}"][layer], f + a[f"G_beside_{branch}.f"][layer] - f_out, WRITTEN))
+
+    def forward(self, ref, x, layer, f, after_f, finer=0, stream=None):
+        a = ref.a
+        dense = self.beside(ref, self.dense.forward(ref, x, layer, f, int(a["beside_dense.f"][layer])), "dense", layer, after_f + finer)
+        route_f, on = int(a["route.f"][layer]), int(a["beside_experts.f"][layer])
+        scores = ref.note(f"{layer} routed", ref.product(ref.norm(stream, "route", layer), layer, "route", int(a["g_route.f"][layer]), route_f))
+        picked = self.choose(scores)
+        if self.picked is not None:
+            self.picked.append(picked)
+        weights = softmax_of_chosen(ref, scores, picked, route_f)
+        read, read_f = ref.note(f"{layer} x_experts", ref.norm(stream, "experts", layer)), int(a["g_experts.f"][layer])
+        mine = {kind: int(a[f"expert_{kind}.f"][layer]) for kind in ("gate", "up", "curve", "down_in") if f"expert_{kind}.f" in a}
+        total, most = torch.zeros(x.shape[0], ref.width, dtype=torch.int64), STREAM << (FINER + REACH)
+        for expert in torch.unique(picked).tolist():
+            rows, slots = torch.where(picked == expert)
+            part = f"{layer}.e{expert}"
+            gate = ref.product(read[rows], part, "gate", read_f, mine["gate"])
+            up = ref.product(read[rows], part, "up", read_f, mine["up"])
+            made = ref.product(*ref.curved(gate, up, f"{layer}.experts.curve", mine, part, "down"), on + FINER, None)
+            ref.counted("an expert's sums", made, most)
+            total[rows] += weights[rows, slots, None] * made.clamp(-most, most)
+        experts = self.beside(ref, ref.note(f"{layer} mixture", shift(total, 16 + FINER)), "experts", layer, after_f + finer)
+        return dense + experts
+
+
+# The feed-forward step of a model's layers, by the number its file says ("feed"; a file that says nothing: the
+# first): dense, or a mixture of experts where the file has one ("moe"); or a dense step beside a mixture.
+FEEDS = ((Dense, Mixture), DenseBesideExperts)
+FEED_OF = {before.Dense: Dense, before.Mixture: Mixture, before.DenseBesideMixture: DenseBesideExperts}  # by how the reading of the original has it
 
 
 # -- choosing a token by chance ---------------------------------------------------------------------------
@@ -1848,7 +1967,8 @@ class Reference:
         bits = int(arrays["resid.bits"][0]) if "resid.bits" in arrays else 24
         if bits not in (24, 32):
             raise ValueError(f"a stream kept to {bits} bits, where 24 and 32 are known: the file was written by a later program")
-        if bits != 24 and ("streams" in arrays or "moe" in arrays or "table" in arrays):
+        feed = one_of(FEEDS, arrays, "feed", "a feed-forward step")
+        if bits != 24 and ("streams" in arrays or ("moe" in arrays and feed is not DenseBesideExperts) or "table" in arrays):
             raise ValueError(f"a stream kept to {bits} bits in a model with several streams to a position, a mixture of experts or a table read by tokens: not computed here")
         self.most, self.wide = 2 ** (bits - 1) - 1, bits > 24  # the stream's limit, and whether its rows are past 24 bits where they are normalised
         # How a position's stream is kept: several beside one another where the file says how many ("streams"), else one.
@@ -1888,7 +2008,9 @@ class Reference:
         # The feed-forward step of every layer: a mixture of experts where the file says so ("moe"), else dense.
         if "moe" in arrays:
             experts, chosen, mixing, shared = ([int(n) for n in arrays["moe"]] + [0])[:4]  # three numbers: written before a model could have a shared expert
-            self.feed = Mixture(experts, chosen, (softmax_of_chosen, softmax_of_all)[mixing], bool(shared))
+            self.feed = DenseBesideExperts(experts, chosen) if feed is DenseBesideExperts else Mixture(experts, chosen, (softmax_of_chosen, softmax_of_all)[mixing], bool(shared))
+        elif feed is DenseBesideExperts:
+            raise ValueError("a dense step beside a mixture of experts, in a file that does not say how many experts ('moe'): not a model's file")
         else:
             self.feed = Dense()
 
@@ -2071,7 +2193,7 @@ class Reference:
         x, kept = streams.before(self, h, layer, 1)
         self.note(f"{layer} x_mlp", x)
         on, finer = streams.given_on(self, layer, 1, after_f)
-        h = streams.after(self, kept, self.feed.forward(self, x, layer, f, on, finer), middle_f, after_f)
+        h = streams.after(self, kept, self.feed.forward(self, x, layer, f, on, finer, stream=h), middle_f, after_f)
         return self.note(f"{layer} stream", h)
 
     def scores(self, h):

@@ -752,7 +752,8 @@ class DenseBesideMixture:
         def over_root(y):
             return y * torch.rsqrt((y * y).mean(-1, keepdim=True) + small)
 
-        dense, _ = model.site("beside_dense, before the gain", layer, over_root(self.dense.forward(model, layer, x, fx, how, w)), None)
+        made, _ = model.site("beside_dense_made", layer, self.dense.forward(model, layer, x, fx, how, w), None)
+        dense, _ = model.site("beside_dense, before the gain", layer, over_root(made), None)
         dense, _ = model.site("beside_dense", layer, dense * model.gain(name + "post_feedforward_layernorm_1.weight"), None)
         bare = model.streams.bare(model, layer, stream)
         asked, _ = model.site("route_in", layer, bare * raw[name + "router.scale"], None)
@@ -772,6 +773,7 @@ class DenseBesideMixture:
             inner, _ = model.site("expert_down_in", layer, curve * up, None)
             made, _ = model.site("expert", layer, inner @ raw[name + "experts.down_proj"][expert].T, None)
             total[rows] += weights[rows, slots, None] * made
+        total, _ = model.site("beside_experts_made", layer, total, None)
         experts, _ = model.site("beside_experts, before the gain", layer, over_root(total), None)
         experts, _ = model.site("beside_experts", layer, experts * model.gain(name + "post_feedforward_layernorm_2.weight"), None)
         return dense + experts

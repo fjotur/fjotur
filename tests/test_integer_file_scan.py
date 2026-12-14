@@ -148,6 +148,7 @@ def test_a_token_far_larger_and_tokens_at_the_small_number(tmp_path, monkeypatch
         written()
     with pytest.raises(ValueError, match="token 1's row is about .* times what a stream of 32 bits has room for"):
         integer_spec_large.main()
-    a_gemma4(tmp_path, experts=True)
-    with pytest.raises(NotImplementedError, match="DenseBesideMixture"):
-        integer_spec_large.main()
+    a_gemma4(tmp_path, experts=True)  # ... and one with experts, in the form that has them
+    integer_spec_large.main()
+    with_experts = np.load(tmp_path / "large.npz")
+    assert with_experts["feed"].tolist() == [1] and with_experts["moe"].tolist() == [8, 3, 0, 0] and "5.e7.down.w" in with_experts.files

@@ -344,14 +344,6 @@ def test_a_small_column_with_a_large_gain_reaches_its_gain_whole():
     assert off(integer_spec.ROWS[1]) < 5e-3 < 0.05 < off(integer_spec.ROWS[0])
 
 
-def test_a_gemma4_with_experts_beside_its_dense_step_is_not_written_as_a_dense_one(tmp_path):
-    a_gemma4(tmp_path, experts=True)
-    with torch.no_grad():
-        model = integer_model.Model(tmp_path)
-        with pytest.raises(NotImplementedError, match="DenseBesideMixture"):
-            integer_spec.whole_numbers(model, [tokens(40, 10)], run=16, mix=0, positions=64)
-
-
 def test_a_shift_past_what_64_bits_hold_is_said():
     """A column's shift is its row's, its gain's scale and a grid's together, and a model's gains decide how far
     that goes: past 62 bits down nothing is left, and a number doubled past its limit is the limit, with its
