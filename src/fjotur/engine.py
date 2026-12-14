@@ -218,7 +218,9 @@ class Engine(Protocol):
         layer keeps only the last positions it looks at and this many more. Not what ``given_back`` says: a layer
         that keeps a matrix gives back the positions of the pass just read, and nothing once the job has read on.
         Whoever keeps a job for a later one to start from goes by the least of the chunks on its line, and still
-        meets ``CannotTakeBack`` where a job had been taken back before (it counts from the furthest read)."""
+        meets ``CannotTakeBack`` where a job had been taken back before (it counts from the furthest read), or was
+        brought here (``import_state``) from a device that kept only a layer's last positions: a device that keeps
+        every position of what it reads itself has of such a job no more than came."""
         ...
 
     def keeps_last(self, ref: ChunkRef) -> Mapping[int, int]:

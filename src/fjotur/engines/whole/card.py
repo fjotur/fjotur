@@ -50,7 +50,7 @@ NARROW = 127
 # stream of 24 bits or of 32, read with or without the original's small number under the root, through gains with
 # one scale or one to each column, the row on a grid of its own before them or as the division leaves it; and what
 # a feed-forward step's last product takes on a grid of the layer's or of each position's own.
-COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, floors=True, scales=True,
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, windows=(by_grids.ATTENTION,), floors=True, scales=True,
                                forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1)})
 READINGS = ("attn", "mlp", "last")  # the normalisations a single stream is read through: before a layer's two steps, and before the scores
 MIXING = (("q", True), ("k", True), ("v", True), ("o", False))  # the products of what mixes a layer's positions, and whether each has a bias
@@ -516,8 +516,9 @@ class Card:
 
             self.own = OwnKernels.here(self.t, self.device)
         at = by_grids.layouts(arrays)
-        # (the kernels made of runs of small steps are of one size for every layer, and of the first form of each step)
-        if any(layer != at[0] for layer in at) or not in_the_first_forms(arrays):
+        # (the kernels made of runs of small steps are of one size for every layer, of the first form of each step,
+        # and take a position to look at every place up to its own)
+        if any(layer != at[0] for layer in at) or any(layer.window for layer in at) or not in_the_first_forms(arrays):
             return OnCard(arrays, self, lying, tables)
         return Fused(arrays, self, self.products, self.own, lying, tables)
 
@@ -565,6 +566,10 @@ class Memory:
         # make), and the small keys of the group not yet whole, added up. Made once, and kept as it stands only.
         self.chosen = self._made_for_choosing()
         self.reads_to = None  # (a job brought here without those keys reads no further than this: ``forward.Job.reads_to``)
+        # A layer that looks at its last positions only keeps every position here, as the others do, and is not shown
+        # the earlier ones. A job brought from where such a layer keeps only its last comes without the earlier: the
+        # first place it has of each such layer (``put``), where that is not the first of all.
+        self.oldest: dict[int, int] = {}
         # What gives back the last positions of a pass read for that (``OnCard.part``'s ``to_take_back``): a copy of
         # what stands only as it is, in tensors made when a pass first asks; and which pass it is of (``_Back``:
         # None once the job has read on).
@@ -728,6 +733,10 @@ class Memory:
         keep, back = max(self.read - tokens, 0), self.back
         if keep == self.read:
             return
+        if 0 < keep < self.goes_back_to():
+            raise ValueError(f"cannot take back {tokens} of the {self.read} tokens read: its layers that look at their last positions only were "
+                             f"brought here with those, and what a job that has read {keep} tokens looks at is not among them (it goes back to "
+                             f"{self.goes_back_to()} tokens read at the least, or to none)")
         if back is not None and back.first <= keep <= back.end:
             if keep < back.at:
                 self.stand_as_kept()
@@ -740,6 +749,13 @@ class Memory:
         self.read = keep
         if not self.read:
             self.reads_to = None  # (it begins again: the keys are made from the first position on)
+            self.oldest = {}  # (and every position it reads from here on is kept)
+
+    def goes_back_to(self) -> int:
+        """As ``forward.Job.goes_back_to``: the earliest position, short of the first, that the job can be taken back
+        to and read on from. 0, any, but for a job brought here with only the last positions of a layer that looks
+        at those: then one whose every layer has the earliest place it looks at."""
+        return max((oldest + int(self.model.at[number].window) - 1 for number, oldest in self.oldest.items()), default=0)
 
     def past_what_it_reads(self, more: int) -> None:
         """As ``forward.Job.past_what_it_reads``."""
@@ -807,6 +823,7 @@ class Memory:
         self.hold(other.size)
         seats = self.model.seats
         seats.back_to(self)
+        self.oldest = dict(other.oldest)
         upto = other.read if other.back is None else max(other.read, other.back.end)
         for (keys, values), (k, v) in zip(seats.where(other), self.kept, strict=True):
             k[:, :upto].copy_(keys[:, :upto])
@@ -823,8 +840,9 @@ class Memory:
 
     def layer(self, number: int):
         """What layer ``number`` remembers of the tokens read, as ``forward.Job.layer`` gives it, to the byte: keys and
-        values, each tokens x numbers a token; or, of a layer that keeps a matrix, every head's matrix, share and
-        coarseness and what the last positions were summed to."""
+        values, each tokens x numbers a token (of every token read, or, where the job was brought here with only the
+        last positions of a layer that looks at those, from the earliest it has); or, of a layer that keeps a matrix,
+        every head's matrix, share and coarseness and what the last positions were summed to."""
         self.model.reads_what_it_owes(self)
         self.model.seats.back_to(self)
         if number in self.keeping:
@@ -833,10 +851,13 @@ class Memory:
         if self.chosen:
             groups, filling = self.chosen
             chosen_by = [groups[self.looking[number], :self.read // self.model.chooses[1]].cpu().numpy(), filling[self.looking[number]].cpu().numpy()]
-        return [kept[:, :self.read].permute(1, 0, 2).reshape(self.read, -1).cpu().numpy() for kept in self.kept[self.looking[number]]] + chosen_by
+        oldest = self.oldest.get(number, 0)
+        return [kept[:, oldest:self.read].permute(1, 0, 2).reshape(self.read - oldest, -1).cpu().numpy() for kept in self.kept[self.looking[number]]] + chosen_by
 
     def put(self, number: int, *given) -> None:
-        """Take what a layer remembered elsewhere (as ``layer`` gives it, and then how many tokens had been read)."""
+        """Take what a layer remembered elsewhere (as ``layer`` gives it, and then how many tokens had been read). Of
+        a layer that looks at its last positions only, those may be all that comes: the ones the next position looks
+        at, or more, up to every position read."""
         *given, read = given
         t, model = self.model.card.t, self.model
         if number in self.keeping:
@@ -850,9 +871,18 @@ class Memory:
             whole, device = read // model.chooses[1], model.card.device
             self.chosen[0][self.looking[number], :whole] = t.from_numpy(np.ascontiguousarray(groups, dtype=np.int16).reshape(whole, -1).copy()).to(device)
             self.chosen[1][self.looking[number]] = t.from_numpy(np.ascontiguousarray(filling, dtype=np.int64).copy()).to(device)
+        window = int(model.at[number].window)
         for kept, mine in zip(self.kept[self.looking[number]], given, strict=True):
-            mine = t.from_numpy(np.ascontiguousarray(mine, dtype=np.int16).reshape(read, model.at[number].kv_heads, model.at[number].head).copy())
-            kept[:, :read] = mine.permute(1, 0, 2).to(model.card.device)
+            mine = t.from_numpy(np.ascontiguousarray(mine, dtype=np.int16).reshape(-1, model.at[number].kv_heads, model.at[number].head).copy())
+            came = len(mine)
+            if not (min(read, window - 1) if window else read) <= came <= read:
+                raise ValueError(f"layer {number} came with {came} of the {read} positions read: " + (
+                    f"it looks at its last {window}, so the last {min(read, window - 1)} at least" if window else "it looks at every one, so all of them"))
+            kept[:, read - came:read] = mine.permute(1, 0, 2).to(model.card.device)
+        if came < read:
+            self.oldest[number] = read - came
+        else:
+            self.oldest.pop(number, None)
 
 
 class _Seats:
@@ -1045,6 +1075,14 @@ def _turning(rows, at):
     return tuple(t.cat([turn, turn], -1) for turn in (a["cos" + at.table].index_select(0, rows.seen), a["sin" + at.table].index_select(0, rows.seen)))
 
 
+def _hidden_from(model, ahead):
+    """Where positions may not look, for each number of positions a layer of ``model`` looks at (its window; 0:
+    every one): the places after their own, and, of a layer that looks at its last so many, the ones that many
+    before it or more (its own place counts as one of them). ``ahead``: positions x places, how far each place
+    is after the position's own."""
+    return {window: (ahead > 0) | (ahead <= -window) if window else ahead > 0 for window in sorted({int(layer.window) for layer in model.at})}
+
+
 class _OfOneJob:
     """The positions of a pass as one job's: one after another in its text, all remembered in the same memory.
     ``kept``: each layer's keys and values, written at the real positions' places (what is not real goes to the
@@ -1063,13 +1101,13 @@ class _OfOneJob:
             self.seen = seen = t.clamp(at, max=model.positions - 1)
             self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
             # A position looks at the places up to its own (one that is not real, at whatever there is).
-            self.hidden = t.arange(looks_over, device=start.device)[None, :] > t.clamp(at, max=looks_over - 1)[:, None]
+            self.hidden = _hidden_from(model, t.arange(looks_over, device=start.device)[None, :] - t.clamp(at, max=looks_over - 1)[:, None])
 
     turning = _turning
 
     def hiding(self, at):
         """Where each position may not look, as attention in a layer of these sizes takes it."""
-        return self.hidden
+        return self.hidden[at.window]
 
     def asking(self, q, at):
         """Heads x positions x head, as attention takes what asks: remembered heads x heads sharing one x positions x head
@@ -1109,13 +1147,13 @@ class _OfSeveralJobs:
         self.last = t.where(real, t.clamp(start, max=kept[0][0].shape[2] - 1), start * 0)  # the last place each job looks at
         self.seen = seen = t.clamp(start, max=model.positions - 1)
         self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
-        self.hidden = t.arange(looks_over, device=start.device)[None, :] > t.clamp(start, max=looks_over - 1)[:, None]  # jobs x places
+        self.hidden = _hidden_from(model, t.arange(looks_over, device=start.device)[None, :] - t.clamp(start, max=looks_over - 1)[:, None])  # each: jobs x places
 
     turning = _turning
 
     def hiding(self, at):
         """For each (job, remembered head of the layer): the places it may not look at."""
-        return self.hidden.repeat_interleave(at.kv_heads, 0).reshape(self.n * at.kv_heads, 1, 1, self.looks_over)
+        return self.hidden[at.window].repeat_interleave(at.kv_heads, 0).reshape(self.n * at.kv_heads, 1, 1, self.looks_over)
 
     def asking(self, q, at):
         return q.swapaxes(0, 1).reshape(self.n * at.kv_heads, at.heads // at.kv_heads, 1, at.head)
@@ -1293,8 +1331,10 @@ class OnCard:
         # A model whose attention looks only at positions chosen for it (at how many, in groups of how many, by how many
         # small queries, how wide): chosen here where the card's own kernels are there to keep the groups' keys where
         # jobs remember them, and the file has the grids to choose by. Otherwise a text ends where choosing would begin.
-        # (the card's own kernels are told one size for every layer: a model whose layers differ goes by the library's steps)
-        said, own = by_grids.chosen_said(arrays), card.own if card.own is not None and card.own is not ... and self.alike else None
+        # (the card's own kernels are told one size for every layer, and the last place a position looks at, not the
+        # first: a model whose layers differ, or look at their last positions only, goes by the library's steps)
+        every_place = self.alike and not any(layer.window for layer in self.at)
+        said, own = by_grids.chosen_said(arrays), card.own if card.own is not None and card.own is not ... and every_place else None
         self.chooses = said[:4] if said is not None and said[4] and hasattr(own, "remembered") and hasattr(own, "group_keys") else None
         if self.chooses and not self.turned <= self.chooses[3] <= 1024:
             raise ValueError(f"positions are chosen by keys {self.chooses[3]} wide, where {self.turned} columns are turned by the position and the card's kernel takes 1024 at most")
