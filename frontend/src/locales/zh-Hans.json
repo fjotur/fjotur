@@ -406,6 +406,8 @@
   "setup.err.download_failed": "下载失败:{{msg}}",
   "setup.err.disk_full": "磁盘空间不够:{{msg}}",
   "setup.err.gave_up": "启动失败:{{msg}}",
+  "setup.err.cannot_join": "这台有一部分加不进运算池:{{msg}}。重试也不会好,请把这段信息反馈给我们。",
+  "setup.report": "反馈问题",
   "setup.held": "这台暂时停下来了({{why}}),等情况解除就会自己接着测速,不用重试。",
   "setup.heldPlain": "这台暂时停下来了,等情况解除就会自己接着测速,不用重试。",
   "setup.heldMemory": "想早点开始,可以把留给自己的内存调低:",

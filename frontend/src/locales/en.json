@@ -406,6 +406,8 @@
   "setup.err.download_failed": "The download failed: {{msg}}",
   "setup.err.disk_full": "Not enough disk space: {{msg}}",
   "setup.err.gave_up": "It couldn't start: {{msg}}",
+  "setup.err.cannot_join": "Part of this machine couldn't join the pool: {{msg}}. Trying again won't help; please report this message to us.",
+  "setup.report": "Report it",
   "setup.held": "This machine has stepped aside for now ({{why}}). It carries on measuring by itself once that's over, so there's no need to retry.",
   "setup.heldPlain": "This machine has stepped aside for now. It carries on measuring by itself once that's over, so there's no need to retry.",
   "setup.heldMemory": "To start sooner, keep less memory for yourself:",

@@ -137,7 +137,10 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
           <p className="key-text">
             {lost ? t("setup.err.lost") : t(`setup.err.${error!.code}`, { msg: error!.error, defaultValue: error!.error })}
           </p>
-          {error && error.code !== "nothing_to_lend" ? (
+          {error?.code === "cannot_join" ? (
+            // Turned away by the meeting point: trying again gives the same answer, so the way on is a report.
+            <a className="btn" href="https://github.com/fjotur/fjotur/issues/new" target="_blank" rel="noreferrer">{t("setup.report")}</a>
+          ) : error && error.code !== "nothing_to_lend" ? (
             <div className="row">
               <button className="primary" disabled={busy} onClick={retry}>{t("retry")}</button>
               {failed ? <span className="key-text">{failed}</span> : null}

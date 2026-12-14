@@ -1,5 +1,5 @@
 // A made-up machine with no pool, for working on the setup screen without one (?mock&setup=<case>). The cases are the
-// ones docs/web-api.md lists: no_pool, no_network, starting, downloading, measuring, failed, held, held_memory, member; without a case
+// ones docs/web-api.md lists: no_pool, no_network, starting, downloading, measuring, failed, held, held_memory, cannot_join, member; without a case
 // the machine already drives a pool and the page shows its usual screens.
 import { ApiError } from "./api";
 import type { Creating, NewPool, Setup } from "./host";
@@ -12,7 +12,7 @@ const DOWNLOAD_S = 8;
 const MEASURING_S = 4;
 
 export function mockSetup(clock: () => number, start: string | null) {
-  let held = ["starting", "downloading", "measuring", "failed", "held", "held_memory"].includes(start ?? "");
+  let held = ["starting", "downloading", "measuring", "failed", "held", "held_memory", "cannot_join"].includes(start ?? "");
   let stage: Setup["stage"] = start === null ? "driver" : start === "member" ? "member" : held ? "creating" : "no_pool";
   let since = clock();
   let keepFree: number | null = null;
@@ -38,10 +38,11 @@ export function mockSetup(clock: () => number, start: string | null) {
     const at = clock() - since;
     if (held) {
       // A case held still, for looking at one step.
-      const step = start === "failed" ? "downloading" : start?.startsWith("held") ? "measuring" : (start as Creating["step"]);
+      const step = start === "failed" ? "downloading" : start?.startsWith("held") ? "measuring" : start === "cannot_join" ? "starting" : (start as Creating["step"]);
       const error = start === "failed" ? { code: "download_failed", error: "could not reach huggingface.co" }
         : start === "held" ? { code: "held", for: "full_screen", error: "a full-screen app is in front" }
-        : start === "held_memory" ? { code: "held", for: "memory", error: "short of memory" } : null;
+        : start === "held_memory" ? { code: "held", for: "memory", error: "short of memory" }
+        : start === "cannot_join" ? { code: "cannot_join", error: "mbp.cpu: refused: the name is longer than 64 characters" } : null;
       return { model: chosen, step, done_bytes: Math.round(total * 0.43), total_bytes: total, error, started_at: since };
     }
     if (at < STARTING_S) return { model: chosen, step: "starting", error: null, started_at: since };
