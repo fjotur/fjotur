@@ -326,7 +326,7 @@ def test_a_small_column_with_a_large_gain_reaches_its_gain_whole():
     """Columns a thousand times smaller than the rest, with gains a thousand times larger (what Gemma 4's
     normalisations have): multiplied as the division leaves the row, they come out to a part in a thousand; put
     on a 16-bit grid of the row's first, they come out to a tenth, however fine the gains."""
-    width, drawn, stream_f, out_f = 64, torch.Generator().manual_seed(9), 20, 14
+    width, drawn, stream_f, out_f = 64, torch.Generator().manual_seed(9), 20, 12  # (the gained row within 16 bits on its grid)
     sizes = torch.ones(width, dtype=F)
     sizes[::8] = 0.001
     rows = torch.round(torch.randn(12, width, generator=drawn, dtype=F) * sizes * 2.0**18).to(torch.int64)
@@ -350,3 +350,61 @@ def test_a_gemma4_with_experts_beside_its_dense_step_is_not_written_as_a_dense_o
         model = integer_model.Model(tmp_path)
         with pytest.raises(NotImplementedError, match="DenseBesideMixture"):
             integer_spec.whole_numbers(model, [tokens(40, 10)], run=16, mix=0, positions=64)
+
+
+def test_a_shift_past_what_64_bits_hold_is_said():
+    """A column's shift is its row's, its gain's scale and a grid's together, and a model's gains decide how far
+    that goes: past 62 bits down nothing is left, and a number doubled past its limit is the limit, with its
+    sign. Within those it is the rounding every step here has."""
+    n = torch.tensor([2**54 + 5, -(2**54) - 5, 12345, -12345, 1, -1, 0])
+    for by in (0, 1, 13, 40):
+        assert torch.equal(integer_spec.onto(n, torch.tensor(by), 2**62), integer_spec.shift(n, torch.tensor(by)))
+    for by in (56, 62, 63, 64, 70, 500):
+        assert not integer_spec.onto(n, torch.tensor(by), 2**31 - 1).any()
+    most = 2**31 - 1
+    assert integer_spec.onto(n, torch.tensor(-3), most).tolist() == [most, -most, 98760, -98760, 8, -8, 0]
+    assert integer_spec.onto(n, torch.tensor(-17), most).tolist() == [most, -most, 12345 << 17, -(12345 << 17), 2**17, -(2**17), 0]
+    for by in (-18, -31, -62, -63, -64, -500):  # 12345 doubled 18 times is past 31 bits
+        got = integer_spec.onto(n, torch.tensor(by), most).tolist()
+        assert got[:4] == [most, -most, most, -most] and got[6] == 0 and got[4] == -got[5] == min(most, 2 ** min(-by, 40))
+    each = integer_spec.onto(torch.tensor([[7, -7, 2**40]]), torch.tensor([[1, 64, -30]]), most)  # an element its own
+    assert each.tolist() == [[4, 0, most]]
+
+
+def test_a_gain_next_to_nothing_and_a_gain_past_all_measure_are_carried():
+    """A row as large as 32 bits hold, read through gains of which one is a billionth of the rest and one a
+    billion times them: the first column comes out nothing, the second at the limit with the row's sign there,
+    and the rest are as the floating-point product has them."""
+    width, drawn = 32, torch.Generator().manual_seed(2)
+    rows = torch.round(torch.randn(6, width, generator=drawn, dtype=F) * 2.0**28).to(torch.int64).clamp(-(2**31 - 1), 2**31 - 1)
+    gains = torch.rand(width, generator=drawn, dtype=F) + 0.5
+    gains[3], gains[9] = 1e-9, 1e9
+    whole, f = integer_spec.gains_as_whole(gains[None] * math.sqrt(width), True)
+    assert f[0, 3] == 30 and f[0, 9] < -20
+    want = plain_norm(rows, 24, 0.0, gains)
+    ordinary = [column for column in range(width) if column not in (3, 9)]
+    got = integer_spec.ROWS[1].gained(Rows(), rows, "attn", 0, None, torch.from_numpy(whole[0]), torch.from_numpy(f[0]), 12)
+    assert not got[:, 3].any() and torch.equal(got[:, 9], torch.sign(rows[:, 9]) * integer_spec.TOP)
+    assert float((got[:, ordinary].to(F) / 2.0**12 - want[:, ordinary]).abs().max()) < 2e-3
+
+    class Model(Rows):
+        a = {"G_back_attn": torch.from_numpy(whole), "G_back_attn.f": torch.from_numpy(f), "floor_back_attn": torch.tensor([[0, 0]])}
+
+    after = integer_spec.OneStreamNormedBack().after(Model(), (torch.zeros(6, width, dtype=torch.int64), 0, "attn"), rows, 20, 20)
+    assert not after[:, 3].any() and torch.equal(after[:, 9], torch.sign(rows[:, 9]) * (2**31 - 1))
+    assert float((after[:, ordinary].to(F) / 2.0**20 - want[:, ordinary]).abs().max()) < 2e-3
+
+
+def test_the_engines_refuse_a_file_in_forms_they_do_not_compute(written):
+    """Neither core computes these yet: a Gemma 4's file is refused for its kind of layer, and a file of the
+    kinds they do compute is refused as soon as it names a later form of any step, in words that say which."""
+    from fjotur.engines.whole import shifts
+
+    with pytest.raises(ValueError, match="'kinds'.*later"):
+        shifts.of(written[1])
+    earlier = dict(np.load(pathlib.Path(__file__).parent / "whole_files" / "dense_mixed.npz"))
+    shifts.of(earlier)
+    for key, value in (("inner", 1), ("rows", 1), ("back", 1), ("resid.bits", 32)):
+        with pytest.raises(ValueError, match=f"'{key}'.*later"):
+            shifts.of({**earlier, key: np.array([value])})
+    shifts.of({**earlier, "inner": np.array([0]), "resid.bits": np.array([24])})  # (the first forms, said)

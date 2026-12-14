@@ -304,6 +304,11 @@ def positions_said(arrays, turnings: int, chooses: bool = False) -> int:
     return min(turnings, GROUPS_MOST * group) if chooses and has_grids else min(turnings, budget + group - 1)
 
 
+# The steps a file can have in more than one form, each named by a number (a file that says nothing: the first), and
+# the stream's width; with what this program computes of each. A file in another is refused, whatever its layers are.
+FORMS_COMPUTED = {"inner": 0, "rows": 0, "back": 0, "resid.bits": 24}
+
+
 def of(arrays) -> Shifts:
     """``arrays``: a model's file opened (name -> numbers)."""
     def grid(kind, at=0):
@@ -313,6 +318,9 @@ def of(arrays) -> Shifts:
     kinds = [int(kind) for kind in arrays["kinds"]] if "kinds" in arrays else [ATTENTION] * count
     if any(kind not in (ATTENTION, GATED, MATRIX) for kind in kinds):
         raise ValueError("its layers mix their positions in ways this program does not know (the file's 'kinds'): it was written by a later one")
+    for key, first in FORMS_COMPUTED.items():
+        if key in arrays and int(arrays[key][0]) != first:
+            raise ValueError(f"one of its steps is in a form this program does not know (the file's '{key}'): it was written by a later one")
     fine = [int(n) for n in arrays["score.f"]] if "score.f" in arrays else [SCORE] * count
     mixed = mixture_said(arrays)
     streams = streams_said(arrays)

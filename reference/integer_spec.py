@@ -526,6 +526,20 @@ def shift(n, by):
     return ((n + half) >> down) << up
 
 
+def onto(n, by, most):
+    """n / 2^by rounded to the nearest whole number (halves upward) and cut off at +-most, whatever ``by`` is
+    (it may differ per element). Where a number's own scale is part of ``by`` (a gain's, a row's), ``by`` has
+    no bound a model could not pass, and what happens past 64 bits is said here: more than 62 leaves nothing
+    (of a number below 2^61); under 0 the number is doubled -by times, and one that would pass the limit is the
+    limit."""
+    by = torch.as_tensor(by)
+    down, up = by.clamp(0, 62), (-by).clamp(0, 62)
+    half = torch.where(by > 0, torch.ones_like(by) << (down - 1).clamp(min=0), torch.zeros_like(by))
+    n = (n + half) >> down
+    room = torch.full_like(up, most) >> up  # the largest number that is within the limit doubled so many times
+    return torch.where(n > room, most, torch.where(n < -room, -most, n << up)).clamp(-most, most)
+
+
 class Attention:
     """A layer's positions mixed by attention as the first models here have it: a head as wide as the model's
     width over its heads, all of it turned by the position."""
@@ -970,7 +984,7 @@ class NormedAttention:
             z, after = ref.over_its_root(sums.reshape(count, heads, at.head), [int(n) for n in a[f"{layer}.{short}.floor"]], lifted=True)
             if gained:
                 z, after = z * a[f"{layer}.{short}.gain"], after + int(a[f"{layer}.{short}.gain.f"])
-            return shift(z, after - f[short]).clamp(-TOP, TOP).transpose(0, 1)
+            return onto(z, after - f[short], TOP).transpose(0, 1)
 
         k_sum = ref.product(x, layer, "k", f["g_attn"], f["k_sum"])
         v_sum = k_sum if at.v_from_k else ref.product(x, layer, "v", f["g_attn"], int(a["v_sum.f"][layer]))
@@ -1179,7 +1193,7 @@ class OneStreamNormedBack:
         (h, layer, step), a = kept, ref.a
         ref.counted("what a step makes", added, WRITTEN)
         z, f = ref.over_its_root(added.clamp(-WRITTEN, WRITTEN), [int(n) for n in a[f"floor_back_{step}"][layer]], lifted=True, wide=True)
-        back = ref.note(f"{layer} {step} back", shift(z * a[f"G_back_{step}"][layer], f + a[f"G_back_{step}.f"][layer] - f_to))
+        back = ref.note(f"{layer} {step} back", onto(z * a[f"G_back_{step}"][layer], f + a[f"G_back_{step}.f"][layer] - f_to, ref.most))
         return (shift(h, f_from - f_to) + back).clamp(-ref.most, ref.most)
 
     def ended(self, ref, h):
@@ -1424,7 +1438,7 @@ class RowsAsTheyAre:
 
     def gained(self, ref, h, which, layer, floor, gains, gains_f, f_out):
         z, f = ref.over_its_root(h, floor, wide=ref.wide)
-        return shift(z * gains, f + gains_f - f_out)
+        return onto(z * gains, f + gains_f - f_out, TOP)
 
 
 # How a stream over its root goes to its gains, by the number a model's file says ("rows"; a file that says
