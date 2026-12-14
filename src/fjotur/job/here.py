@@ -30,6 +30,17 @@ class PosixTools:
 
     system = ""  # macos | linux
 
+    def busiest(self, by: str, most: int = 3) -> list[str]:
+        """The programs using the most CPU or memory now, as ``ps`` says: name, pid, and how much."""
+        done = subprocess.run(["/bin/ps", "-axo", "pid=,pcpu=,rss=,comm="], capture_output=True, text=True, timeout=10)
+        rows = []
+        for line in done.stdout.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) == 4 and int(parts[0]) != os.getpid():
+                rows.append((int(parts[0]), float(parts[1]), int(parts[2]) / 2**20, os.path.basename(parts[3])))
+        rows.sort(key=lambda r: r[1] if by == "cpu" else r[2], reverse=True)
+        return [f"{name} (pid {pid}, {cpu:.0f}% CPU, {gib:.1f} GiB)" for pid, cpu, gib, name in rows[:most]]
+
     def load(self) -> tuple[float, float, int] | None:
         """Asked of the system itself, not of a program a service's PATH may not reach."""
         one, five, _ = os.getloadavg()

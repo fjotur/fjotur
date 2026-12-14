@@ -481,12 +481,16 @@ def test_a_job_steps_aside_uncounted_when_other_work_fills_the_machine_for_long(
     tools.loads = (20.0, 17.0, 14)  # without this job's two threads, 15 over five minutes: more than the 14 cores
     state = drive(runner, folder, "owner", "crowded-out", until=("queued",))
     assert state["attempts"][-1]["end"] == "busy"
+    assert state["attempts"][-1]["why"].startswith("other work kept a load of 15 beside this job's 2 threads on 14 cores")
+    assert "busiest then: " in state["attempts"][-1]["why"]  # what this machine runs, as ps says it
     runner.step()  # the job's own thread wrote "to start again" as it stopped; the runner's next look says why it waits
     state = folder.state("owner", "crowded-out")
     assert state["waiting"].startswith("waiting for this machine to be less busy")  # not started again while it is
     tools.loads = (1.0, 15.0, 14)
     state = drive(runner, folder, "owner", "crowded-out", until=("running",))
     assert len(state["attempts"]) == 2  # back once there is room; the step aside did not count against it
+    seen = desk.status("owner", "crowded-out")[0]  # the log said is the running attempt's, not the one before's
+    assert seen["log"].startswith("--- attempt 2 on ") and "attempt 1" not in seen["log"]
     desk.cancel("owner", "crowded-out")
     drive(runner, folder, "owner", "crowded-out")
 
@@ -820,10 +824,17 @@ def test_while_a_new_version_is_put_in_place_no_job_starts_and_says_why(place):
         runner.step()
         time.sleep(0.05)
     state = folder.state("owner", "later")
-    assert state["state"] == "queued" and "new version" in state["waiting"]
+    assert state["waiting"].startswith("would start now, but no job starts here for now: a new version")
+    assert "at the latest" in state["waiting"]
+    desk.submit("owner", job("after-it", ["/usr/bin/true"], after=["later"]))
+    for _ in range(4):
+        runner.step()
+        time.sleep(0.05)
+    assert folder.state("owner", "after-it")["waiting"] == "waiting for later"  # what keeps it anyway, not the hold
     old = time.time() - 31 * 60  # one a deploy that died left behind is not heeded for ever
     os.utime(folder.root / "not-starting", (old, old))
     assert drive(runner, folder, "owner", "later")["state"] == "done"
+    assert drive(runner, folder, "owner", "after-it")["state"] == "done"
 
 
 def test_status_with_no_key_lists_what_runs_and_waits_here_every_callers_for_the_owner(place):

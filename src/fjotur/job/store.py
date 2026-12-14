@@ -46,6 +46,18 @@ def read_json(path: pathlib.Path):
         return None
 
 
+def running_log(log: pathlib.Path, most: int = 8000) -> str:
+    """The end of the log from the running attempt's own first line on (``--- attempt N …``)."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(max(0, log.stat().st_size - 4 * 2**20))
+            text = f.read().decode("utf-8", "replace")
+    except FileNotFoundError:
+        return ""
+    begun = text.rfind("--- attempt ")
+    return (text[begun:] if begun >= 0 else text)[-most:]
+
+
 class Folder:
     def __init__(self, root: pathlib.Path):
         self.root = root
@@ -126,6 +138,9 @@ class Desk:
                     found.append({"job": f"{caller}/{key}", "key": key, "state": "received"})
         if not found:
             raise Refused("refused", f"no job, group or batch {which!r} of {caller}")
+        for s in found:
+            if s.get("state") == "running":  # what the attempt running now has said so far, its own line at the top
+                s["log"] = running_log(self.folder.job(caller, s["key"]) / "log.txt")
         return [{k: v for k, v in s.items() if k not in ("record",)} for s in found]
 
     def open_jobs(self, caller: str) -> list[dict]:

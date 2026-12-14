@@ -82,6 +82,7 @@ class Tools(Protocol):
     def memory_gib(self, process: Process) -> float: ...  # the whole group's resident memory
     def finished(self, process: Process) -> tuple[int | None, float | None]: ...  # its code once ended, and the most it held
     def load(self) -> tuple[float, float, int] | None: ...  # the 1- and 5-minute load averages and the cores; None: cannot be told
+    def busiest(self, by: str, most: int = 3) -> list[str]: ...  # the programs using the most "cpu" or "memory" now, each said briefly
     def notify(self, caller: str, kind: str, text: str) -> None: ...
 
 
@@ -97,6 +98,7 @@ class _Attempt:
     began: float | None = None  # when its command started (the runner's tick), on this machine
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     memory_stop: int | None = None  # the host asked for it to be stopped for memory, by this stop's id
+    stop_why: str | None = None  # what stopped it, in words, when the machine itself did (busy, memory)
 
 
 SUMMARY = ("job", "key", "group", "batch", "state", "reason", "detail", "waiting", "received", "ended")
@@ -336,8 +338,9 @@ class Runner:
 
     # -- the line -----------------------------------------------------------------------------------------------------
 
-    def _next(self, unit=None):
-        """The first queued job that can start now here (``unit`` None) or on that unit."""
+    def _next(self, unit=None, held: str | None = None):
+        """The first queued job that can start now here (``unit`` None) or on that unit. With ``held`` (no job starts
+        for now): None, once each queued job says what it waits for, one that would start now that it is held."""
         queued = sorted(((s.get("received", ""), c, k) for c, k, s in self._states() if s.get("state") == "queued"))
         taken = {(a.caller, a.key) for a in self._running()}
         for _, caller, key in queued:
@@ -355,8 +358,10 @@ class Runner:
             if unit is not None and (not job.may_run_on(unit.platform) or self._folders(job)):
                 continue
             waiting = self._waiting(caller, key, job, unit)
-            if waiting is None:
+            if waiting is None and held is None:
                 return caller, key, job
+            if waiting is None:
+                waiting = f"would start now, but no job starts here for now: {held}"
             self._note_waiting(caller, key, waiting)
         return None
 
@@ -482,10 +487,14 @@ class Runner:
         self._stop_for_memory()
         if self.stopping.is_set():
             return
-        if why := self._not_starting():
-            for caller, key, state in self._states():
-                if state.get("state") == "queued":
-                    self._note_waiting(caller, key, f"waiting: {why}")
+        if held := self._not_starting():
+            # Each waits on what it would wait on anyway; only one that would start now says it is held, and until
+            # when at most, so that the hold is not taken for what keeps a job from starting when it is not.
+            while self._next(held=held):
+                pass
+            for unit in (self.units.connected() if self.units else []):
+                while self._next(unit, held=held):
+                    pass
             return
         while chosen := self._next():  # as many as have room here, one choice at a time
             attempt = _Attempt(*chosen)
@@ -567,13 +576,17 @@ class Runner:
             self.stop()
 
     def _not_starting(self) -> str | None:
+        """Why no job starts here for now, and until when at most, or None."""
         path = self.folder.root / NOT_STARTING_FILE
         try:
-            if time.time() - path.stat().st_mtime > NOT_STARTING_S:
+            written = path.stat().st_mtime
+            if time.time() - written > NOT_STARTING_S:
                 return None
-            return path.read_text(encoding="utf-8").strip() or "no job starts here for now"
+            said = path.read_text(encoding="utf-8").strip() or "no reason given"
         except FileNotFoundError:
             return None
+        until = datetime.datetime.fromtimestamp(written + NOT_STARTING_S).astimezone()
+        return f"{said} (until {until.strftime('%H:%M %Z').strip()} at the latest, unless it is said again)"
 
     def _stopping_said(self) -> str | None:
         """Why the runner is stopped, as whoever stops it on purpose wrote it a moment before."""
@@ -584,6 +597,15 @@ class Runner:
             return path.read_text(encoding="utf-8").strip() or None
         except FileNotFoundError:
             return None
+
+    def _busiest(self, by: str) -> str:
+        """The programs that held the most then, for whoever is told the machine stopped a job: a measurement of an
+        agent's, a training, its owner's work."""
+        try:
+            named = self.tools.busiest(by)
+        except Exception:  # what is said of it is no reason to stop it otherwise
+            return ""
+        return f"; busiest then: {', '.join(named)}" if named else ""
 
     def stop(self) -> None:
         self.stopping.set()
@@ -598,6 +620,8 @@ class Runner:
         attempts = state.get("attempts", []) + [{"id": attempt.id, "device": device, "started": self.clock().isoformat(), "end": None}]
         self._write(attempt.caller, attempt.key, state="running", waiting=None, attempts=attempts)
         self.say(f"JOB {attempt.caller}/{attempt.key} RUNNING on {device} (attempt {len(attempts)})")
+        with open(self.folder.job(attempt.caller, attempt.key) / "log.txt", "a", encoding="utf-8") as log:
+            log.write(f"--- attempt {len(attempts)} on {device}, {attempts[-1]['started']} ---\n")
         return attempts
 
     def _stop_why(self, attempt: _Attempt) -> str | None:
@@ -616,6 +640,9 @@ class Runner:
             newest = max((a for a in self.here.values() if a.began is not None), key=lambda a: a.began, default=None)
             load = self._load() if newest is attempt else None
             if load is not None and load[1] - attempt.job.threads > load[2]:
+                attempt.stop_why = (f"other work kept a load of {load[1] - attempt.job.threads:.0f} beside this job's "
+                                    f"{attempt.job.threads} threads on {load[2]} cores for five minutes"
+                                    + self._busiest("cpu"))
                 return "busy"
         return None
 
@@ -650,6 +677,10 @@ class Runner:
                             peak_memory_gib=round(outcome.peak_memory_gib, 2), memory=outcome.memory or None)
         if end == "runner stopped":
             attempts[-1]["why"] = self._stopping_said() or self.why_stopped()
+        elif end == "memory":
+            attempts[-1]["why"] = "this machine's owner needed the memory back" + self._busiest("memory")
+        elif attempt.stop_why:
+            attempts[-1]["why"] = attempt.stop_why
         self._write(caller, key, attempts=attempts, **{k: v for k, v in changes.items() if v is not None})
         if outcome.end == "done":
             self._end(caller, key, "done")
