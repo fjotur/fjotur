@@ -7,7 +7,8 @@ lies there (the file's own bytes, mapped, read only). The small ones (grids, tab
 read back and changed while the model is written) stay in memory and are written when the file is closed.
 
 The file is the one ``numpy.savez`` writes of the same arrays, but for the order they lie in: each array as
-numpy writes one, stored as it is. Whoever reads a model's file reads its arrays by name.
+numpy writes one, stored as it is. Whoever reads a model's file reads its arrays by name. ``AsTheyLie`` reads
+such a file that is written already the same way: its large arrays from where they lie, none of them whole.
 """
 
 from __future__ import annotations
@@ -20,7 +21,50 @@ import zipfile
 
 import numpy as np
 
-LARGE = 64 << 20  # an array of this many bytes or more is written when it comes
+LARGE = 1 << 20  # an array of this many bytes or more is written when it comes (a model's matrices; what is read back and changed is a few numbers a layer)
+
+
+def lying(path, info):
+    """Where the numbers of an array begin in the file at ``path``, their shape and their kind: of the member
+    ``info`` says (stored as it is), past the member's own header in the file and past the array's."""
+    if info.compress_type != zipfile.ZIP_STORED:
+        raise ValueError(f"{info.filename} is not stored as it is in {pathlib.Path(path).name}: its numbers do not lie there to be read")
+    with open(path, "rb") as file:
+        file.seek(info.header_offset)
+        head = file.read(30)
+        file.seek(sum(struct.unpack("<2H", head[26:30])), os.SEEK_CUR)
+        version = np.lib.format.read_magic(file)
+        shape, by_columns, dtype = np.lib.format.read_array_header_1_0(file) if version == (1, 0) else np.lib.format.read_array_header_2_0(file)
+        if by_columns or dtype.hasobject:
+            raise ValueError(f"{info.filename} is not numbers row after row: not an array of a model's file")
+        return file.tell(), shape, dtype
+
+
+class AsTheyLie(collections.abc.Mapping):
+    """The arrays of a model's file that is written, by name: the large ones mapped where they lie (read only),
+    the small ones read once and kept."""
+
+    def __init__(self, path, large: int = LARGE) -> None:
+        self.path, self.large, self.small = pathlib.Path(path), large, {}
+        with zipfile.ZipFile(self.path) as file:
+            self.lying = {info.filename.removesuffix(".npy"): lying(self.path, info) for info in file.infolist()}
+
+    def __getitem__(self, name):
+        if name in self.small:
+            return self.small[name]
+        at, shape, dtype = self.lying[name]
+        if dtype.itemsize * int(np.prod(shape)) >= self.large:
+            return np.memmap(self.path, dtype=dtype, mode="r", offset=at, shape=shape)
+        with open(self.path, "rb") as file:
+            file.seek(at)
+            self.small[name] = np.fromfile(file, dtype=dtype, count=int(np.prod(shape))).reshape(shape)
+        return self.small[name]
+
+    def __iter__(self):
+        return iter(self.lying)
+
+    def __len__(self) -> int:
+        return len(self.lying)
 
 
 class AsTheyCome(collections.abc.MutableMapping):
@@ -49,15 +93,8 @@ class AsTheyCome(collections.abc.MutableMapping):
         self.small.pop(name, None)
         self._write(name, value)
         self.file.fp.flush()
-        # where its numbers lie: past the member's own header in the file, and past the array's
-        with open(self.path, "rb") as file:
-            file.seek(self.file.getinfo(name + ".npy").header_offset)
-            head = file.read(30)
-            file.seek(sum(struct.unpack("<2H", head[26:30])), os.SEEK_CUR)
-            version = np.lib.format.read_magic(file)
-            shape, fortran, dtype = np.lib.format.read_array_header_1_0(file) if version == (1, 0) else np.lib.format.read_array_header_2_0(file)
-            assert not fortran and shape == value.shape and dtype == value.dtype, (name, shape, dtype)
-            self.lying[name] = (file.tell(), shape, dtype)
+        self.lying[name] = lying(self.path, self.file.getinfo(name + ".npy"))
+        assert self.lying[name][1:] == (value.shape, value.dtype), (name, self.lying[name])
 
     def __getitem__(self, name):
         if name in self.small:

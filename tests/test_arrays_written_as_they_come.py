@@ -2,6 +2,7 @@
 large to hold whole: it is the file of the same arrays written at the end, and a model written into it is the
 model written the other way, to the number and to what a device says it holds."""
 
+import json
 import sys
 import zipfile
 
@@ -15,6 +16,7 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
 import integer_model  # noqa: E402, I001
 import integer_spec  # noqa: E402
+import integer_spec_large  # noqa: E402
 import written_as_they_come  # noqa: E402
 from test_gemma4 import a_gemma4  # noqa: E402
 from test_gemma4_whole import asking_softly, tokens as of_a_gemma  # noqa: E402
@@ -62,6 +64,16 @@ def test_arrays_go_into_the_file_as_they_come_and_are_read_from_there(tmp_path):
         assert all(member.compress_type == zipfile.ZIP_STORED for member in file.infolist())
     np.savez(tmp_path / "at_the_end.npz", **want)
     assert holds.of(np.load(tmp_path / "model.npz")) == holds.of(np.load(tmp_path / "at_the_end.npz")) == holds.of(want)
+    # A file that is written is read the same way, whoever wrote it: the large arrays from where they lie.
+    for file in ("model.npz", "at_the_end.npz"):
+        lie = written_as_they_come.AsTheyLie(tmp_path / file, large=1024)
+        assert set(lie) == set(want) and len(lie) == len(want) and all(np.array_equal(lie[name], value) and lie[name].dtype == value.dtype and lie[name].shape == value.shape for name, value in want.items())
+        assert {name for name in lie if isinstance(lie[name], np.memmap)} == {"large", "wide", "numbers"} and not lie["large"].flags.writeable
+        assert lie["one"] is lie["one"] and integer_spec.digest_of(lie) == integer_spec.digest_of(want)
+    np.savez_compressed(tmp_path / "pressed.npz", **want)
+    with pytest.raises(ValueError, match="not stored as it is"):
+        written_as_they_come.AsTheyLie(tmp_path / "pressed.npz")
+    (tmp_path / "pressed.npz").unlink()
     # a run that ends before the file is whole leaves nothing that looks like a model
     other = written_as_they_come.AsTheyCome(tmp_path / "other.npz", large=1024)
     other["large"] = arrays["large"]
@@ -128,3 +140,31 @@ def test_a_model_written_as_its_arrays_come_is_the_model_written_at_the_end(name
     with torch.no_grad():  # and the spec reads the model from the arrays as they lie
         text = tokens_of(30, 5)
         assert torch.equal(integer_spec.Reference(coming).forward(text), integer_spec.Reference(at_the_end).forward(text))
+
+
+def test_a_large_model_is_written_in_one_run_and_its_short_text_read_in_another(tmp_path, monkeypatch, capsys):
+    """A machine with no room for the original beside what reads the arrays back: the original lets go of its
+    samples and of the weights it holds once the arrays are made of it; and the file can be written in one run
+    and the short text read with it in another, which says and keeps what one run for both does."""
+    a_gemma4(tmp_path, change=asking_softly())
+    (tmp_path / "texts.json").write_text(json.dumps({"calibration": [of_a_gemma(40, seed) for seed in range(10, 16)], "short": of_a_gemma(9, 3)}), encoding="utf-8")
+    shared = ["integer_spec_large.py", "--weights", str(tmp_path), "--texts", str(tmp_path / "texts.json"), "--run", "1024", "--mix", "16", "--positions", "64"]
+    models, held = [], []
+    opened, read = integer_spec_large.original, integer_spec.Reference.__init__
+    monkeypatch.setattr(integer_spec_large, "original", lambda *given: models.append(opened(*given)) or models[-1])
+    monkeypatch.setattr(integer_spec.Reference, "__init__", lambda self, arrays: held.append((len(models[-1].samples), len(models[-1].raw.held))) or read(self, arrays))
+
+    def ran(*more):
+        del held[:]
+        monkeypatch.setattr(sys, "argv", [*shared, *more])
+        integer_spec_large.main()
+        return [line for line in capsys.readouterr().out.splitlines() if not line.startswith(("made in", "the texts read"))]
+
+    both = ran("--out", str(tmp_path / "both.npz"))
+    assert held and set(held[:-1]) == {(0, 0)}  # (every reading back of the arrays, and the short text's, found the original holding nothing)
+    only = ran("--out", str(tmp_path / "apart.npz"), "--step", "write")
+    assert only == both[:1] and "digest" in only[0] and not (tmp_path / "apart.npz.short_scores.npy").exists()
+    assert ran("--out", str(tmp_path / "apart.npz"), "--step", "short") == both and len(held) == 1
+    assert np.array_equal(np.load(tmp_path / "apart.npz.short_scores.npy"), np.load(tmp_path / "both.npz.short_scores.npy"))
+    with np.load(tmp_path / "both.npz") as one, np.load(tmp_path / "apart.npz") as other:
+        assert set(one.files) == set(other.files) and all(np.array_equal(one[key], other[key]) for key in one.files)

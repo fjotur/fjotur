@@ -119,6 +119,8 @@ def main():
     parser.add_argument("--kept-gib", type=float, default=spec.WEIGHTS_KEPT / 2**30, help="weights the reference keeps in the form its sums take; for a model of experts, more than a layer's experts (the file written is the same)")
     parser.add_argument("--stop-below-gib", type=float, help="end the run before the machine has less memory than this free")
     parser.add_argument("--longer", type=pathlib.Path, help="a model already written: --out is it with a table of turnings for --positions positions")
+    parser.add_argument("--step", choices=("both", "write", "short"), default="both",
+                        help="write: the model's file, and no more; short: --out is written already, and the short text is read with it and with the original (a machine with no room for both in one run)")
     args = parser.parse_args()
     if args.tokens_of:
         from transformers import AutoTokenizer
@@ -145,6 +147,24 @@ def main():
     model.samples_most = args.samples_most
     if args.stop_below_gib is not None:
         memory_watch.watch(args.stop_below_gib, str(args.out) + ".trace.log", holds=lambda: holding(model))
+    if args.step == "short":
+        arrays = written_as_they_come.AsTheyLie(args.out)
+    else:
+        arrays = written(args, model, texts, began)
+    print(f"the whole-number model: {sum(value.nbytes for value in arrays.values()) / 2**30:.2f} GiB, digest {spec.digest_of(arrays)}", flush=True)
+    if args.step != "write":
+        short(args, model, arrays, texts)
+
+
+def written(args, model, texts, began):
+    """The model's file made of the original: its arrays, as they lie in it."""
+
+    def let_go():  # the original is not asked anything while the arrays are read back: neither its samples nor its weights are kept beside what reads them
+        model.samples.clear()
+        if isinstance(model.raw, before.Kept):
+            model.raw.held.clear()
+        gc.collect()
+
     with torch.no_grad():
         read_for_samples(model, texts["calibration"], args.a_layer_at_a_time, args.samples)
         print(f"the texts read for the samples after {time.time() - began:.0f} s (peak {memory_watch.peak_gib():.1f} GiB): {len(model.samples)} sites", flush=True)
@@ -152,14 +172,20 @@ def main():
         coming = written_as_they_come.AsTheyCome(args.out)
         try:
             arrays, reach, fine = spec.whole_numbers(model, texts["calibration"], run=args.run, mix=args.mix, positions=args.positions, a_layer_at_a_time=args.a_layer_at_a_time,
-                                                     recorded=True, out=coming)
+                                                     recorded=True, out=coming, once_made=let_go)
         except BaseException:
             coming.abandon()
             raise
+    gc.collect()
     print(f"made in {time.time() - began:.0f} s (peak {memory_watch.peak_gib():.1f} GiB); attention scores are kept to this many bits after the point: " + " ".join(str(f) for f in fine), flush=True)
     arrays.close()
-    print(f"the whole-number model: {sum(value.nbytes for value in arrays.values()) / 2**30:.2f} GiB, digest {spec.digest_of(arrays)}", flush=True)
-    with torch.no_grad():  # one text through both: do the whole numbers choose what the original chooses?
+    return arrays
+
+
+def short(args, model, arrays, texts):
+    """One text through both: do the whole numbers choose what the original chooses? What the whole numbers give
+    is kept beside the file."""
+    with torch.no_grad():
         reference = spec.Reference(arrays)
         reference.cut = {}
         whole = reference.forward(texts["short"])[0]

@@ -480,7 +480,7 @@ def record(model, texts, a_layer_at_a_time=False):
         model.recording = False
 
 
-def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_time=False, recorded=False, out=None):
+def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_time=False, recorded=False, out=None, once_made=None):
     """The whole-number model of ``model`` (an ``integer_model.Model``), its grids chosen on ``texts`` (lists of
     tokens): the sums take 8-bit values scaled per ``run`` columns, mixed in blocks of ``mix`` columns first if
     given; ``positions``: how long a text the model's table of turnings is for; ``a_layer_at_a_time``: the original
@@ -488,6 +488,8 @@ def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_ti
     GGUF file is; the samples the grids are chosen on are then drawn otherwise, so this is said by whoever
     writes a model and kept to when it is written again). ``recorded``: the model has read these texts for its
     samples already (``record``, here or in a run before: ``Model.take_recorded``), and does not read them again.
+    ``out``: where the arrays go, as ``export`` takes it. ``once_made``: called when the arrays are made of the
+    original and before they are read back (from there on the original is not asked anything).
     Gives the arrays, how far each layer's attention scores reached on the texts, and how finely each layer keeps them."""
     if not 1 <= run <= 1024:
         raise ValueError("the sums take 8-bit values in runs of 1 to 1024 columns: past that, a run's sum of 8-bit values against 8-bit weights no longer stays below 2^24")
@@ -495,6 +497,8 @@ def whole_numbers(model, texts, run, mix=0, positions=POSITIONS, a_layer_at_a_ti
         record(model, texts, a_layer_at_a_time)
     arrays = export(model, None, positions=positions, mix=mix, out=out)  # (``out``: as ``export`` takes it)
     arrays["values.run"] = np.array([run])
+    if once_made is not None:  # (whoever has no room for the original beside what reads the arrays back lets go of it here)
+        once_made()
     # Scores that pass the stream's limit are cut off there, and then the best of them no longer stands out. So a
     # layer whose scores reach further on the calibration text (with as much room again) keeps them less finely.
     # A layer's scores depend on the layers before it, so this is measured again with what was just settled,
