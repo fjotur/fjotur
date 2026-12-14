@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "./api";
-import { useBatches, useNotice, usePoolView, useRecord, useSetup, useUsage } from "./data";
+import { useBatches, useEndpoint, useNotice, usePoolView, useRecord, useSetup, useUsage } from "./data";
 import { LANGS } from "./i18n";
 import { Overview } from "./pages/Overview";
 import { Models } from "./pages/Models";
@@ -42,6 +42,8 @@ export function App() {
   const { record, error: recordError, loading: recordLoading } = useRecord();
   // A host that takes no batches has no work screen.
   const { batches, loading: batchesLoading } = useBatches();
+  // The API screen draws the entry and key at its top; without them it would be drawn short and then grow.
+  const { loading: endpointLoading } = useEndpoint();
   // A machine with no pool yet shows only the screen that makes one; once it is made, every report is read afresh.
   const { setup, loading: setupLoading } = useSetup();
   const settingUp = setup?.stage === "no_pool" || setup?.stage === "creating";
@@ -61,7 +63,7 @@ export function App() {
     const id = setTimeout(() => setWaited(true), WAIT_MS);
     return () => clearTimeout(id);
   }, []);
-  const settled = !setupLoading && (settingUp || (!statusLoading && !usageLoading && !recordLoading && !batchesLoading));
+  const settled = !setupLoading && (settingUp || (!statusLoading && !usageLoading && !recordLoading && !batchesLoading && !(screen === "api" && endpointLoading)));
   const hasRecord = record !== null || (recordError instanceof ApiError && !["unreachable", "not_allowed"].includes(recordError.code));
   // A restart is over once a host started after it was asked writes its status (the old one writes until it stops).
   useEffect(() => {

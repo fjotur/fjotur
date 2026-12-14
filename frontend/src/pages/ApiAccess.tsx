@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../api";
-import { useApi, useAct, usePoolView } from "../data";
+import { useApi, useAct, useEndpoint, usePoolView } from "../data";
 import { CopyButton } from "../parts";
 
 type Tab = "chat" | "editor" | "coding" | "ollama" | "sdk";
@@ -26,8 +26,8 @@ export function ApiAccess() {
   // With one model, connect picks it; with more, the line names the one in use.
   const named = models.length > 1 ? ` --model ${modelName}` : "";
   const commands = CODING_TOOLS.map(({ tool, open }) => [`fjotur connect ${tool} --write --check${named}`, open]);
-  const endpoint = useQuery({ queryKey: ["endpoint"], queryFn: () => api.endpoint(), retry: false });
-  const ep = endpoint.data;
+  const endpoint = useEndpoint();
+  const ep = endpoint.endpoint;
   const elsewhere = endpoint.error instanceof ApiError && endpoint.error.code === "not_driver" ? String(endpoint.error.data.driver || "") || "?" : null;
   const masked = ep ? (ep.key.length > 8 ? `${ep.key.slice(0, 3)}••••••••${ep.key.slice(-4)}` : ep.key) : "";
   const sample = ep ? {
