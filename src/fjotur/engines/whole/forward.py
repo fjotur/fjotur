@@ -465,6 +465,13 @@ def nothing_yet(count, dtype):
     return np.frombuffer(mmap.mmap(-1, size), dtype=dtype)
 
 
+def kept_at_most(window: int, gives_back: int) -> int:
+    """The most positions a job keeps of a layer that looks at its last ``window``, where ``gives_back`` positions of
+    a pass are given back: the ones the next position looks at, and those given back (one at the least, the
+    position being read)."""
+    return window - 1 + max(gives_back, 1)
+
+
 class Job:
     """What one job remembers of a part of the model (layers ``first`` up to ``last``), by what mixes each layer's
     positions. A layer that looks back: its keys and values, with room for so many tokens; or, where it looks at
@@ -498,8 +505,8 @@ class Job:
         some = max(len(self.each), 1)
         self.rows = np.full(some, room, dtype=np.int64)
         for slot, window in enumerate(self.windows):
-            if gives_back is not None and window and window - 1 + max(gives_back, 1) < room:
-                self.rows[slot] = window - 1 + max(gives_back, 1)
+            if gives_back is not None and window and kept_at_most(window, gives_back) < room:
+                self.rows[slot] = kept_at_most(window, gives_back)
         self.start = np.zeros(some, dtype=np.int64)
         self.start[1:len(self.each)] = np.cumsum(self.rows[:len(self.each)] * np.array(self.each, dtype=np.int64))[:-1]
         self.oldest = np.zeros(some, dtype=np.int64)  # the earliest position each still has (the C side moves it)
@@ -1112,6 +1119,10 @@ class Passes:
         those and gives back no more than ``gives_back`` positions at a time."""
         return [number for number in range(first, self.layers if last is None else last)
                 if self.kinds[number] != by_grids.MATRIX and self.at[number].window]
+
+    def keeps_last(self, first=0, last=None):
+        """Those layers, each with the most positions a job made here keeps of it however long its text."""
+        return {number: kept_at_most(int(self.at[number].window), self.gives_back) for number in self.last_only(first, last)}
 
     def a_jobs_sizes(self):
         """Of a job of all the layers that is handed its stream (as one of a layer for guessing is): the bytes it

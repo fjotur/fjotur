@@ -38,7 +38,7 @@ class LayerTiming:
     hidden_bytes: int  # the hidden state for one token
     samples: dict = field(default_factory=dict)  # every raw time, in ms, by what was timed
     conditions: tuple = ()  # what the machine-state check found before and after
-    job_bytes: int = 0  # what one layer remembers per job however long its text (a layer that keeps a matrix, and room to give positions back)
+    job_bytes: int = 0  # what one layer remembers per job however long its text (a layer that keeps a matrix or only its last positions, and room to give positions back)
     takes_back: bool = True  # a job can be taken back part of the way, any number of tokens (no layer keeps a matrix, or its last positions only)
     given_back: int | None = None  # positions of a pass asked about several that the next pass may take back (``Engine.given_back``); None: any
     goes_back: int | None = None  # tokens a job at rest can be taken back (``Engine.goes_back``); None: any, or none where ``takes_back`` is not so
@@ -136,10 +136,16 @@ def time_layers(
                 samples["many_layers"].append(b)
                 samples["score"].append(c)
         state = agent.export_state(many, job)
-        # A layer that looks back remembers every token read; one that keeps a matrix, the same however many. Each is
-        # counted as what it is, both by the layer, over all the layers probed (which may be of either sort).
-        growing = sum(kept.nbytes for kept in state.layers.values() if isinstance(kept, LayerState))
+        # A layer that looks back remembers every token read; one that keeps a matrix, the same however many; one
+        # that keeps only its last positions, no more than those, which it is counted as holding from the first (so
+        # a short text is weighed as too much, never as too little). Each is counted as what it is, by the layer, over
+        # all the layers probed (which may be of any sort: a probe that holds them in another mix than the model
+        # weighs the model by that mix).
+        last = agent.keeps_last(many)
+        looking = {number: kept for number, kept in state.layers.items() if isinstance(kept, LayerState)}
+        growing = sum(kept.nbytes for number, kept in looking.items() if number not in last)
         fixed = sum(kept.nbytes for kept in state.layers.values() if isinstance(kept, MatrixState))
+        fixed += sum(kept.nbytes // min(state.tokens_read, last[number]) * last[number] for number, kept in looking.items() if number in last)
         # And what a job comes to spend at most on giving positions back (a pass that guesses ahead keeps them so):
         # the same however long its text, so it is counted with the matrices. Not in what is exported, which is only
         # how the job stands.

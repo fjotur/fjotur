@@ -135,6 +135,11 @@ class _Chunk:
         said = getattr(self.source.whole, "last_only", None)
         return said(self.first, self.last) if said is not None else []
 
+    def keeps_last(self) -> dict[int, int]:
+        """Those layers, each with the most positions a job keeps of it however long its text."""
+        said = getattr(self.source.whole, "keeps_last", None)
+        return said(self.first, self.last) if said is not None else {}
+
     def given_back(self) -> int | None:
         """How many of the last positions of a pass a job on it can be given back, the pass read for that: None,
         any number (every layer keeps each position's own); where a layer keeps something as it stands only, or
@@ -1002,6 +1007,9 @@ class WholeEngine:
 
     def goes_back(self, ref: ChunkRef) -> int | None:
         return self._chunk(ref).goes_back()
+
+    def keeps_last(self, ref: ChunkRef) -> dict[int, int]:
+        return self._chunk(ref).keeps_last()
 
     def positions(self, ref: ChunkRef) -> int | None:
         return self._chunk(ref).source.whole.positions  # the model file's own table: a job can grow no longer

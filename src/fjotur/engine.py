@@ -221,6 +221,13 @@ class Engine(Protocol):
         meets ``CannotTakeBack`` where a job had been taken back before (it counts from the furthest read)."""
         ...
 
+    def keeps_last(self, ref: ChunkRef) -> Mapping[int, int]:
+        """The layers of this loaded chunk of which a job keeps only its last positions, by their numbers in the
+        whole model, each with the most positions it keeps however long the text. Empty where every layer that
+        looks back keeps every position. What such a layer takes for a job does not grow with its text past that:
+        whoever weighs what a job takes (``measure.time_layers``) counts it with what a job holds whatever it reads."""
+        ...
+
     def positions(self, ref: ChunkRef) -> int | None:
         """The most positions a job on this loaded chunk can fill, by the model as this engine holds it (a file
         of whole numbers has a table of so many); None where nothing fixes it."""

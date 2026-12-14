@@ -320,6 +320,10 @@ class DeviceAgent:
         """How many tokens a job at rest on this chunk can be taken back (``Engine.goes_back``)."""
         return self._engine.goes_back(ref)
 
+    def keeps_last(self, ref: ChunkRef) -> dict[int, int]:
+        """The layers of this chunk of which a job keeps only so many positions (``Engine.keeps_last``)."""
+        return self._engine.keeps_last(ref)
+
     def take_back_bytes(self, ref: ChunkRef, job: str) -> int:
         """The most memory a job on this chunk comes to spend on giving positions back (``Engine.take_back_bytes``)."""
         return self._engine.take_back_bytes(ref, job)

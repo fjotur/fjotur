@@ -198,9 +198,13 @@ class FakeEngine:
         """Real contract types, so the state can cross a wire: each layer
         "remembers" the token ids themselves, eight bytes apiece."""
         history = list(self.history[(ref, job)])
-        packed = Array((len(history),), "int64", struct.pack(f"{len(history)}q", *history))
-        layer = LayerState(packed, Array((0,), "int64", b""))
-        return JobState(len(history), {number: layer for number in self._layers(ref)}, ref.weights)
+
+        def layer(most):  # (all it read; of a layer said to keep only so many positions, the last of them)
+            kept = history if most is None else history[-most:]
+            return LayerState(Array((len(kept),), "int64", struct.pack(f"{len(kept)}q", *kept)), Array((0,), "int64", b""))
+
+        last = self.keeps_last(ref)
+        return JobState(len(history), {number: layer(last.get(number)) for number in self._layers(ref)}, ref.weights)
 
     def import_state(self, ref, job, state):
         if state.weights != ref.weights:
@@ -230,6 +234,9 @@ class FakeEngine:
 
     def goes_back(self, ref):
         return getattr(self, "rests_back", None)  # set by a test: as a core whose jobs at rest go back so far
+
+    def keeps_last(self, ref):
+        return {number: most for number, most in getattr(self, "last_kept", {}).items() if number in self._layers(ref)}  # set by a test
 
     def room_bytes(self):
         return self.room

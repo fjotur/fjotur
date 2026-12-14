@@ -602,6 +602,9 @@ class TorchEngine:
     def goes_back(self, ref: ChunkRef) -> int | None:
         return None  # likewise
 
+    def keeps_last(self, ref: ChunkRef) -> dict[int, int]:
+        return {}  # every layer keeps every position
+
     def positions(self, ref: ChunkRef) -> int | None:
         return None  # what a job remembers grows as it reads: no table of positions fixes how far
 

@@ -82,10 +82,11 @@ class ModelFacts:
         state into scores, so a cut model needs it at both ends.
     head_bytes: what else giving scores needs (the final norm, and the output
         layer when it is not the table).
-    state_bytes: what one layer remembers per token read, per job.
+    state_bytes: what one layer remembers per token read, per job (of the layers that keep every position).
     hidden_bytes: the hidden state for one token, which is what crosses a cut.
     job_bytes: what one layer remembers per job however long the text: what the layers that keep a matrix hold
-        (``contract.MatrixState``), spread over all the layers. Both are averages over the model's layers, which may
+        (``contract.MatrixState``), and the most the layers that keep only their last positions come to hold
+        (``Engine.keeps_last``), spread over all the layers. Both are averages over the model's layers, which may
         be of two sorts; a stage is taken to hold them in the same mix.
     takes_back: a job can be taken back part of the way, any number of tokens at any time. Not where a layer keeps
         a matrix, or anything else as it stands only, or only the last positions it looks at.
