@@ -85,6 +85,7 @@
   @media (prefers-reduced-motion: reduce) { .hero-mark .top, .hero-mark .bot, .hero-mark .thread { animation: none; } }
 
   .hero h1 { font-size: 56px; letter-spacing: -0.03em; max-width: 680px; }
+  html[lang^="zh"] .hero h1 { word-break: keep-all; }
   .cta { display: flex; gap: 12px; margin-top: 32px; }
   .btn { font-size: 16px; font-weight: 500; text-decoration: none; border-radius: 12px; padding: 12px 20px; background: var(--soft); color: var(--text); }
   .btn.primary { background: var(--accent); color: #fff; }
@@ -140,6 +141,7 @@
   .plans .feats li { margin: 4px 0; }
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
+  @media (max-width: 420px) { html[lang^="zh"] .hero h1 { font-size: 32px; } }
   @media (max-width: 800px) {
     .hero h1 { font-size: 36px; }
     header nav a.opt { display: none; }
@@ -230,14 +232,14 @@
     <details id="check" hidden>
       <summary data-t="checkTitle">実行する前に確かめる</summary>
       <pre class="cmd"><code id="checkCmd"></code></pre>
-      <p class="note"><span data-t="checkHash">2 行目に出るハッシュがこれと同じでなければ、3 行目は実行しないでください:</span> <code id="hash"></code></p>
+      <p class="note"><span data-t="checkHash">2 行目に出るハッシュがこれと同じでなければ、3 行目は実行しないでください：</span> <code id="hash"></code></p>
     </details>
   </section>
 
   <section class="reveal">
     <h2 data-t="stepsTitle">約 15 分</h2>
     <ol class="steps">
-      <li data-t="step1">まず、すべてのマシンを同じネットワーク(同じ Wi-Fi か有線)につなぎます。</li>
+      <li data-t="step1">まず、すべてのマシンを同じネットワーク（同じ Wi-Fi か有線）につなぎます。</li>
       <li data-t="step2">次に、いちばんよく電源が入っているマシンで上の一行を貼り付けます。終わると Fjotur のページが自動で開くので、モデルを選んで「作成」を押すとプールができます。</li>
       <li data-t="step3">続いて、そのページで「デバイスを追加」を押して招待コードを作ります。</li>
       <li data-t="step4">最後に、ほかのマシンでも同じ一行を貼り付けてから fjotur join を実行し、招待コードを貼り付けます。</li>
@@ -246,14 +248,14 @@
 
   <section class="reveal">
     <h2 data-t="needTitle">必要なもの</h2>
-    <p data-t="need">必要なのは 2 台以上のパソコンで、Apple シリコンの Mac でも NVIDIA の GPU を積んだ Windows でもかまいません(Linux にも今後対応します)。同じネットワークにつながっていれば、登録も、ほかのソフトのインストールも要りません。外から家のマシンを使う場合は、今のところ無料の Tailscale が必要です。パソコンが一台だけだと、Fjotur はお役に立てません。</p>
+    <p data-t="need">必要なのは 2 台以上のパソコンで、Apple シリコンの Mac でも NVIDIA の GPU を積んだ Windows でもかまいません（Linux にも今後対応します）。同じネットワークにつながっていれば、登録も、ほかのソフトのインストールも要りません。外から家のマシンを使う場合は、今のところ無料の Tailscale が必要です。パソコンが一台だけだと、Fjotur はお役に立てません。</p>
   </section>
 
   <section id="pricing" class="reveal">
     <h2 class="big" data-t="priceTitle">料金</h2>
     <div class="plans">
-      <div><h3 data-t="freeTitle">個人:無料</h3><p data-t="free">自分のマシンをつなぐのはずっと無料です。プール、ローカルのページ、OpenAI 互換のエンドポイント、MCP サーバーを無料版から外して売り直すことはありません。エンジンと個人版はずっと Apache 2.0 のままで、アカウント登録もいりません。</p></div>
-      <div><h3 data-t="teamTitle">チームと企業</h3><p data-t="team">会社にすでにある Mac と PC で作業を動かし、データは自社のマシンの中にとどまります。</p><p class="pays" data-t="teamPays">有料になるのは、チームで一緒に使う部分です:</p><ul class="feats"><li data-t="teamF1">チーム全員で共有するジョブのキューと履歴</li><li data-t="teamF2">モデルと設定を固定して、全員が同じものを使う</li><li data-t="teamF3">別のマシンでワンクリック再実行</li><li data-t="teamF4">異なるデバイスで結果を照合し、ワークフローのチェックとして使う</li><li data-t="teamF5">チーム全体の使用量</li></ul><p data-contact hidden data-t="teamAsk">チームで使いたい方は、メールでご連絡ください。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">メールする</a></div>
+      <div><h3 data-t="freeTitle">個人：無料</h3><p data-t="free">自分のマシンをつなぐのはずっと無料です。プール、ローカルのページ、OpenAI 互換のエンドポイント、MCP サーバーを無料版から外して売り直すことはありません。エンジンと個人版はずっと Apache 2.0 のままで、アカウント登録もいりません。</p></div>
+      <div><h3 data-t="teamTitle">チームと企業</h3><p data-t="team">会社にすでにある Mac と PC で作業を動かし、データは自社のマシンの中にとどまります。</p><p class="pays" data-t="teamPays">有料になるのは、チームで一緒に使う部分です：</p><ul class="feats"><li data-t="teamF1">チーム全員で共有するジョブのキューと履歴</li><li data-t="teamF2">モデルと設定を固定して、全員が同じものを使う</li><li data-t="teamF3">別のマシンでワンクリック再実行</li><li data-t="teamF4">異なるデバイスで結果を照合し、ワークフローのチェックとして使う</li><li data-t="teamF5">チーム全体の使用量</li></ul><p data-contact hidden data-t="teamAsk">チームで使いたい方は、メールでご連絡ください。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">メールする</a></div>
     </div>
   </section>
   </div>

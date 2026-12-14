@@ -4,8 +4,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fjotur — 把你的设备连起来,跑一台跑不动的模型。</title>
-<meta name="description" content="Fjotur 把你手上的设备连在一起,比如 Mac 和装了 NVIDIA 显卡的 PC,跑任何一台单独都放不下的模型;一大批工作也能分给几台一起做。不管在哪一台算,写出来的字都一样;中途关掉一台,只要别的设备放得下,回答会接着写,字也跟没事时一样。它开源、免费,数据始终留在你自己的机器上。">
+<title>Fjotur — 把你的设备连起来，跑一台跑不动的模型。</title>
+<meta name="description" content="Fjotur 把你手上的设备连在一起，比如 Mac 和装了 NVIDIA 显卡的 PC，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。">
 <link rel="canonical" href="https://fjotur.com/zh-hans/">
 <link rel="alternate" hreflang="en" href="https://fjotur.com/">
 <link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/">
@@ -14,15 +14,15 @@
 <link rel="alternate" hreflang="x-default" href="https://fjotur.com/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Fjotur">
-<meta property="og:title" content="Fjotur — 把你的设备连起来,跑一台跑不动的模型。">
-<meta property="og:description" content="Fjotur 把你手上的设备连在一起,比如 Mac 和装了 NVIDIA 显卡的 PC,跑任何一台单独都放不下的模型;一大批工作也能分给几台一起做。不管在哪一台算,写出来的字都一样;中途关掉一台,只要别的设备放得下,回答会接着写,字也跟没事时一样。它开源、免费,数据始终留在你自己的机器上。">
+<meta property="og:title" content="Fjotur — 把你的设备连起来，跑一台跑不动的模型。">
+<meta property="og:description" content="Fjotur 把你手上的设备连在一起，比如 Mac 和装了 NVIDIA 显卡的 PC，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。">
 <meta property="og:url" content="https://fjotur.com/zh-hans/">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="https://fjotur.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur 把你手上的设备连在一起,比如 Mac 和装了 NVIDIA 显卡的 PC,跑任何一台单独都放不下的模型;一大批工作也能分给几台一起做。不管在哪一台算,写出来的字都一样;中途关掉一台,只要别的设备放得下,回答会接着写,字也跟没事时一样。它开源、免费,数据始终留在你自己的机器上。", "url": "https://fjotur.com/zh-hans/", "inLanguage": "zh-Hans", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.6.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur 把你手上的设备连在一起，比如 Mac 和装了 NVIDIA 显卡的 PC，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。", "url": "https://fjotur.com/zh-hans/", "inLanguage": "zh-Hans", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.6.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
 <link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
@@ -85,6 +85,7 @@
   @media (prefers-reduced-motion: reduce) { .hero-mark .top, .hero-mark .bot, .hero-mark .thread { animation: none; } }
 
   .hero h1 { font-size: 56px; letter-spacing: -0.03em; max-width: 680px; }
+  html[lang^="zh"] .hero h1 { word-break: keep-all; }
   .cta { display: flex; gap: 12px; margin-top: 32px; }
   .btn { font-size: 16px; font-weight: 500; text-decoration: none; border-radius: 12px; padding: 12px 20px; background: var(--soft); color: var(--text); }
   .btn.primary { background: var(--accent); color: #fff; }
@@ -140,6 +141,7 @@
   .plans .feats li { margin: 4px 0; }
   section h2.big { font-size: 32px; letter-spacing: -0.02em; font-weight: 700; margin-bottom: 32px; }
 
+  @media (max-width: 420px) { html[lang^="zh"] .hero h1 { font-size: 32px; } }
   @media (max-width: 800px) {
     .hero h1 { font-size: 36px; }
     header nav a.opt { display: none; }
@@ -189,19 +191,19 @@
 <main>
   <div class="col hero">
   <svg class="hero-mark" viewBox="0 0 24 24" aria-hidden="true"><path class="top" d="M3.5 6 L6 3.5 H16.5 L3.5 16.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path class="bot" d="M20.5 7.5 V18 L18 20.5 H7.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path class="thread" d="M10.2 10.2 L13.8 13.8" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round"/></svg>
-  <h1 data-t="title">把你的设备连起来,跑一台跑不动的模型。</h1>
-  <p class="lead" data-t="lead">Fjotur 把你手上的设备连在一起,比如 Mac 和装了 NVIDIA 显卡的 PC,跑任何一台单独都放不下的模型;一大批工作也能分给几台一起做。不管在哪一台算,写出来的字都一样;中途关掉一台,只要别的设备放得下,回答会接着写,字也跟没事时一样。它开源、免费,数据始终留在你自己的机器上。</p>
+  <h1 data-t="title">把你的设备连起来，跑一台跑不动的模型。</h1>
+  <p class="lead" data-t="lead">Fjotur 把你手上的设备连在一起，比如 Mac 和装了 NVIDIA 显卡的 PC，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。</p>
   <div class="cta"><a class="btn primary" href="#install" data-t="installTitle">安装</a><a class="btn" data-link="source" href="https://github.com/fjotur/fjotur">GitHub</a></div>
   <div class="video" hidden></div>
   </div>
 
   <div class="story">
     <div class="scenes">
-      <div class="scene" data-scene="1"><h2 data-t="f1t">跑放不下的模型</h2><p data-t="f1">Fjotur 会把模型分成几段,让每台各算自己的那一段,所以只要合起来的内存够,模型就跑得动。</p></div>
-      <div class="scene" data-scene="2"><h2 data-t="f2t">走掉一台,接着写</h2><p data-t="f2">如果算到一半有一台离开,只要别的机器放得下它那一份,就会接手把回答写完,而且写出来的内容一个字都不会变。</p></div>
-      <div class="scene" data-scene="3"><h2 data-t="f3t">不同厂商,同一段字</h2><p data-t="f3">只要问题、温度和种子都相同,不管是 Mac、NVIDIA 显卡还是处理器,写出来的都会是同一段文字。</p></div>
-      <div class="scene" data-scene="4"><h2 data-t="f5t">你用的时候会让开</h2><p data-t="f5">当你开着全屏的游戏或视频,或者笔记本拔掉电源改用电池时,那台会自动停下来让给你;等你退出全屏、插回电源,它就会恢复。</p></div>
-      <div class="scene" data-scene="5"><h2 data-t="f4t">接上你的 app</h2><p data-t="f4">Fjotur 会给你一个 OpenAI 格式的网址和密钥,因此聊天界面、代码编辑器,或是你自己写的程序都能直接接上。</p></div>
+      <div class="scene" data-scene="1"><h2 data-t="f1t">跑放不下的模型</h2><p data-t="f1">Fjotur 会把模型分成几段，让每台各算自己的那一段，所以只要合起来的内存够，模型就跑得动。</p></div>
+      <div class="scene" data-scene="2"><h2 data-t="f2t">走掉一台，接着写</h2><p data-t="f2">如果算到一半有一台离开，只要别的机器放得下它那一份，就会接手把回答写完，而且写出来的内容一个字都不会变。</p></div>
+      <div class="scene" data-scene="3"><h2 data-t="f3t">不同厂商，同一段字</h2><p data-t="f3">只要问题、温度和种子都相同，不管是 Mac、NVIDIA 显卡还是处理器，写出来的都会是同一段文字。</p></div>
+      <div class="scene" data-scene="4"><h2 data-t="f5t">你用的时候会让开</h2><p data-t="f5">当你开着全屏的游戏或视频，或者笔记本拔掉电源改用电池时，那台会自动停下来让给你；等你退出全屏、插回电源，它就会恢复。</p></div>
+      <div class="scene" data-scene="5"><h2 data-t="f4t">接上你的 app</h2><p data-t="f4">Fjotur 会给你一个 OpenAI 格式的网址和密钥，因此聊天界面、代码编辑器，或是你自己写的程序都能直接接上。</p></div>
     </div>
     <div class="stage" id="stage" data-scene="1" aria-hidden="true">
       <div class="rows">
@@ -226,34 +228,34 @@
       <button role="tab" data-os="win" aria-selected="false">Windows</button>
     </div>
     <div class="cmd"><code id="cmd"></code><button class="copy" id="copy" data-t="copy">复制</button></div>
-    <p class="note" data-t="installNote">每一台电脑都粘贴这一行就好,不需要管理员权限。</p>
+    <p class="note" data-t="installNote">每一台电脑都粘贴这一行就好，不需要管理员权限。</p>
     <details id="check" hidden>
       <summary data-t="checkTitle">先比对再运行</summary>
       <pre class="cmd"><code id="checkCmd"></code></pre>
-      <p class="note"><span data-t="checkHash">第二行打印的哈希要跟这串一样，不一样就不要运行第三行:</span> <code id="hash"></code></p>
+      <p class="note"><span data-t="checkHash">第二行打印的哈希要跟这串一样，不一样就不要运行第三行：</span> <code id="hash"></code></p>
     </details>
   </section>
 
   <section class="reveal">
     <h2 data-t="stepsTitle">大约 15 分钟</h2>
     <ol class="steps">
-      <li data-t="step1">先让每一台电脑接在同一个网络上,同一个 Wi-Fi 或网线都可以。</li>
-      <li data-t="step2">接着在最常开着的那一台粘贴上面那行命令。装好后 Fjotur 的网页会自己打开,选一个模型,点“创建”,运算池就建好了。</li>
-      <li data-t="step3">然后在网页上点“添加设备”,生成邀请码。</li>
-      <li data-t="step4">最后在其他每一台也粘贴那行命令,装好后输入 fjotur join,粘贴刚才的邀请码。</li>
+      <li data-t="step1">先让每一台电脑接在同一个网络上，同一个 Wi-Fi 或网线都可以。</li>
+      <li data-t="step2">接着在最常开着的那一台粘贴上面那行命令。装好后 Fjotur 的网页会自己打开，选一个模型，点“创建”，运算池就建好了。</li>
+      <li data-t="step3">然后在网页上点“添加设备”，生成邀请码。</li>
+      <li data-t="step4">最后在其他每一台也粘贴那行命令，装好后输入 fjotur join，粘贴刚才的邀请码。</li>
     </ol>
   </section>
 
   <section class="reveal">
     <h2 data-t="needTitle">你需要</h2>
-    <p data-t="need">你需要两台以上的电脑,可以是使用 Apple 芯片的 Mac,也可以是装了 NVIDIA 显卡的 Windows 电脑(Linux 之后也会支持),接在同一个网络上就好,不用注册,也不用另外装别的东西。想在外面也连回家，目前还要用免费的 Tailscale。如果只有一台电脑,Fjotur 就帮不上忙了。</p>
+    <p data-t="need">你需要两台以上的电脑，可以是使用 Apple 芯片的 Mac，也可以是装了 NVIDIA 显卡的 Windows 电脑（Linux 之后也会支持），接在同一个网络上就好，不用注册，也不用另外装别的东西。想在外面也连回家，目前还要用免费的 Tailscale。如果只有一台电脑，Fjotur 就帮不上忙了。</p>
   </section>
 
   <section id="pricing" class="reveal">
     <h2 class="big" data-t="priceTitle">价格</h2>
     <div class="plans">
-      <div><h3 data-t="freeTitle">个人:免费</h3><p data-t="free">把自己的机器连起来,一直都是免费的:运算池、本机网页、OpenAI 兼容的接口和 MCP,不会被拿出免费版再卖回给你。引擎和个人版一直是 Apache 2.0,也不用注册账号。</p></div>
-      <div><h3 data-t="teamTitle">团队与公司</h3><p data-t="team">用公司里现有的 Mac 和 PC 一起跑工作,数据留在公司自己的机器上。</p><p class="pays" data-t="teamPays">要收费的是团队一起用的部分:</p><ul class="feats"><li data-t="teamF1">整个团队共用的任务队列和记录</li><li data-t="teamF2">固定模型和设置,大家用的都一样</li><li data-t="teamF3">一键换另一台机器重跑</li><li data-t="teamF4">用不同设备互相核对结果,作为流程里的一道检查</li><li data-t="teamF5">团队的用量</li></ul><p data-contact hidden data-t="teamAsk">想在团队里用,写信跟我们聊聊。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">写信给我们</a></div>
+      <div><h3 data-t="freeTitle">个人：免费</h3><p data-t="free">把自己的机器连起来，一直都是免费的：运算池、本机网页、OpenAI 兼容的接口和 MCP，不会被拿出免费版再卖回给你。引擎和个人版一直是 Apache 2.0，也不用注册账号。</p></div>
+      <div><h3 data-t="teamTitle">团队与公司</h3><p data-t="team">用公司里现有的 Mac 和 PC 一起跑工作，数据留在公司自己的机器上。</p><p class="pays" data-t="teamPays">要收费的是团队一起用的部分：</p><ul class="feats"><li data-t="teamF1">整个团队共用的任务队列和记录</li><li data-t="teamF2">固定模型和设置，大家用的都一样</li><li data-t="teamF3">一键换另一台机器重跑</li><li data-t="teamF4">用不同设备互相核对结果，作为流程里的一道检查</li><li data-t="teamF5">团队的用量</li></ul><p data-contact hidden data-t="teamAsk">想在团队里用，写信跟我们聊聊。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">写信给我们</a></div>
     </div>
   </section>
   </div>
@@ -289,7 +291,7 @@ const CHECK = {
 };
 
 // Claims here stay within what has been measured (docs/launch.md "能說與不能說的"); the words are in template/strings.json.
-const PAGE = {"lang": "zh-Hans", "paths": {"en": "/", "zh-Hant": "/zh-hant/", "zh-Hans": "/zh-hans/", "ja": "/ja/"}, "copy": "复制", "copied": "已复制", "answer": "传说绑住芬里尔的绳子,是用猫的脚步声、女人的胡子、山的根、熊的筋、鱼的呼吸和鸟的口水做成的。"};
+const PAGE = {"lang": "zh-Hans", "paths": {"en": "/", "zh-Hant": "/zh-hant/", "zh-Hans": "/zh-hans/", "ja": "/ja/"}, "copy": "复制", "copied": "已复制", "answer": "传说绑住芬里尔的绳子，是用猫的脚步声、女人的胡子、山的根、熊的筋、鱼的呼吸和鸟的口水做成的。"};
 if (PAGE.lang === "en" && /^\/(index\.html)?$/.test(location.pathname)) {
   // The English page is the default; a reader whose browser asks for another of our languages is sent to that page,
   // unless they chose English here before. Old links that name a language with ?lang= still land on it.
