@@ -149,6 +149,17 @@
   }
 
   /* A phone on its side: too short for the header and the pool both to stay, so only the pool stays. */
+  /* Between a phone and a laptop (a folding phone open, a small tablet): the headline can stay large. */
+  @media (min-width: 600px) and (max-width: 800px) and (min-height: 521px) {
+    .hero h1 { font-size: 48px; }
+    .bar i { height: 56px; }
+  }
+  /* Wide but short (a folding phone open on its side, a laptop with a small window): the strip comes into the first screen. */
+  @media (min-width: 801px) and (max-height: 760px) {
+    .hero h1 { font-size: 56px; margin-top: 48px; }
+    .flow { margin-top: 48px; }
+    .bar i { height: 48px; }
+  }
   @media (max-height: 520px) and (orientation: landscape) {
     header { position: static; }
     html { scroll-padding-top: 16px; }
