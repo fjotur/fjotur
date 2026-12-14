@@ -21,5 +21,5 @@ mcp.local.toml
 
 # the Vercel CLI keeps which project a folder is linked to here
 .vercel/
-# The site's contact address is personal; it is deployed from the deploying machine, never committed.
+# The site's contact address is personal: Vercel writes it from the CONTACT_EMAIL variable at build; never committed.
 site/contact.json
