@@ -19,7 +19,7 @@ import integer_forward as engine  # noqa: E402, I001
 import integer_model  # noqa: E402
 import integer_spec  # noqa: E402
 from integer_spec import Forms  # noqa: E402
-from test_integer_forward import LONG, SHORT, THREADS, WIDTH, lib, loaded, pool, random_mixture, random_weights, tokens, ways_for  # noqa: E402, F401
+from test_integer_forward import LONG, SHORT, THREADS, WIDTH, lib, loaded, pool, a_model_with_layers_of_two_kinds, random_mixture, random_weights, tokens, ways_for  # noqa: E402, F401
 
 from fjotur.engines.whole import card, forward, shifts  # noqa: E402
 
@@ -247,3 +247,16 @@ def test_positions_of_one_call_are_halved_each_as_often_as_it_needs(one, lib, po
     for product in products:
         halvings = {sum(int(row.abs().max()) >= 2 ** (15 + bit) for bit in range(17)) for row in product}
         assert len(halvings) > 1, halvings
+
+
+@pytest.mark.parametrize("kinds", [["full_attention"] * 3, None], ids=["attention with a gate", "layers that keep a matrix among them"])
+@pytest.mark.parametrize("name", [name for name in WRITTEN if name != "all of them"] + ["all of them"])
+def test_layers_of_the_other_kinds_written_in_these_forms(kinds, name, tmp_path, lib, pool):  # noqa: F811
+    """How a stream is kept and read, and where a step's inner values stand, is not the layer's that mixes the
+    positions to say: a model whose layers mix them by a gate, or keep a matrix, is the spec's in each form too."""
+    a_model_with_layers_of_two_kinds(tmp_path, **({"kinds": kinds} if kinds else {}))
+    arrays = written(tmp_path, WRITTEN[name][0])
+    reference = integer_spec.Reference(arrays)
+    assert set(arrays["kinds"].tolist()) == ({1} if kinds else {1, 2})
+    results = engine.checked(loaded(arrays, lib, pool), arrays, reference, SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]

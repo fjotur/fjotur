@@ -107,6 +107,14 @@ def test_a_core_that_does_not_compute_it_says_so(gemma):
             refused()
 
 
+def test_what_no_file_has_together_is_refused(written):
+    """This kind of layer and this way back to the stream come together, in every layer, in every file there is.
+    A file with one and not the other, or with layers of another kind among these, is set against nothing: said."""
+    for changed in ({"back": np.array([0])}, {"kinds": np.array([3, 3, 0, 3, 3, 3])}, {"kinds": np.array([0] * 6), "layout": np.array(written["layout"]) * [1, 1, 1, 1, 1, 1, 0]}):
+        with pytest.raises(ValueError, match="computed together and in every layer"):
+            shifts.of({**written, **changed}, forward.COMPUTES)
+
+
 def test_a_row_over_its_root_rounded_once_is_the_specs_at_every_size(written, lib):  # noqa: F811
     """What every head's query, key and value and everything a step makes goes through, on rows no text brings:
     of nothing, of every size to 16, 24 and 32 bits, a single column, with a number under the root far over the

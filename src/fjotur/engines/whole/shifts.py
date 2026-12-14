@@ -420,6 +420,10 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     rows, bits, inner, normed_back = (int(arrays[key][0]) if key in arrays else first for key, first in (("rows", 0), ("resid.bits", 24), ("inner", 0), ("back", 0)))
     if normed_back and (mixed is not None or streams > 1):  # (what the experts make is added as it is; several streams have a way back of their own)
         raise ValueError("what its steps make is normalised before it is added, in a model with a mixture of experts or several streams: no program computes both")
+    if any(kind == NORMED for kind in kinds) != bool(normed_back) or len({kind == NORMED for kind in kinds}) > 1:
+        # (every file there is has both, in all its layers: one without the other, or beside layers of another kind, has been set against nothing)
+        raise ValueError("layers of normalised attention, and steps whose making is normalised before it is added, are computed together and in every layer: "
+                         "this file has one without the other, or layers of another kind among them")
     if any(kind == NORMED for kind in kinds) and (chosen is not None or streams > 1):
         raise ValueError("layers of normalised attention in a model with positions chosen for a layer or several streams: no program computes both")
     if any(layer.v_from_k and kind != NORMED for layer, kind in zip(at, kinds)):
