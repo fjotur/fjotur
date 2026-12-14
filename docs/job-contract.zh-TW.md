@@ -199,6 +199,7 @@ runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner �
 | 看狀態(一份、一組或一批) | `job_status`(還沒做) | `… status <key、group 或 batch>` |
 | 拿紀錄與要拿回的輸出(最多 16 MB) | `job_result`(還沒做) | `… result <key>`;`--output <名字>` 送回那個輸出的位元組(資料夾是 tar) |
 | 取消 | `cancel_job`(還沒做) | `… cancel <key>` |
+| 這台現在在跑與排隊的工作，一份一行(要的記憶體、跑的最近一點用量、排隊的原因;這台的主人看得到每個呼叫的人的) | — | `… status`(不給 key;2026-12-13 起) |
 
 **每個動作都有 CLI**:呼叫的人的程式(例如研究專案的 `compute.py`)叫不了 MCP 工具,只能叫 CLI(經
 `brunna service run fjotur -- submit <檔案>` 這樣)。每個動作都馬上回來,回答是 JSON;拒收的離開碼是 2,帶原因。工作在常駐的主機代理上跑,所以不受 brunna 一次呼叫

@@ -199,6 +199,7 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 | Look at status (one job, a group or a batch) | `job_status` (not done yet) | `… status <key, group or batch>` |
 | Get the record and the outputs to take back (at most 16 MB) | `job_result` (not done yet) | `… result <key>`; `--output <name>` sends back that output's bytes (a folder as tar) |
 | Cancel | `cancel_job` (not done yet) | `… cancel <key>` |
+| The jobs running and queued here now, one line each (memory asked, what a running one held at its last point, why a queued one waits; this machine's owner sees every caller's) | — | `… status` (no key; from 2026-12-13) |
 
 **Every action has a CLI**: the caller's programs (for example the research project's `compute.py`) can't call MCP tools, only the CLI (through something like
 `brunna service run fjotur -- submit <file>`). Every action returns right away, answering in JSON; a rejection exits with code 2 and carries the reason. Jobs run on the long-running host agent, so they aren't bound by brunna's limit of

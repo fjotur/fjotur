@@ -824,3 +824,27 @@ def test_while_a_new_version_is_put_in_place_no_job_starts_and_says_why(place):
     old = time.time() - 31 * 60  # one a deploy that died left behind is not heeded for ever
     os.utime(folder.root / "not-starting", (old, old))
     assert drive(runner, folder, "owner", "later")["state"] == "done"
+
+
+def test_status_with_no_key_lists_what_runs_and_waits_here_every_callers_for_the_owner(place):
+    from fjotur.job.__main__ import open_lines
+
+    folder, desk, runner, tools, tmp = place
+    desk.submit("research-project", job("long", ["/bin/sleep", "30"], resources={"threads": 8, "memory_gib": 2, "max_minutes": 5}))
+    desk.submit("research-project", job("next", ["/bin/sleep", "30"], resources={"threads": 8, "memory_gib": 3, "max_minutes": 5}))
+    drive(runner, folder, "research-project", "long", until=("running",))
+    for _ in range(3):
+        runner.step()
+        time.sleep(0.05)
+    seen = desk.open_jobs("owner")
+    assert [(j["job"], j["state"], j["memory_gib"]) for j in seen] == [("research-project/long", "running", 2),
+                                                                       ("research-project/next", "queued", 3)]
+    lines = open_lines(seen)
+    assert lines[0].startswith("research-project/long  running  2 GiB asked") and "waiting for 8 threads" in lines[1]
+    assert desk.open_jobs("research-project") == seen  # a caller sees its own
+    out = io.StringIO()
+    assert main(["status", "--folder", str(folder.root)], environ={}, out=out) == 0 and "research-project/next  queued" in out.getvalue()
+    for key in ("long", "next"):
+        desk.cancel("research-project", key)
+        drive(runner, folder, "research-project", key)
+    assert open_lines(desk.open_jobs("owner")) == ["no command job is running or queued here"]

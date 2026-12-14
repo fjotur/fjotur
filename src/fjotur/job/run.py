@@ -419,7 +419,7 @@ class Runner:
             most = self.memory.most_gib() if self.memory is not None else None
             return (f"waiting for {job.memory_gib:g} GiB of memory to be free ({max(free, 0):.1f} GiB is): other programs "
                     "on this machine hold the rest now, and it starts by itself once they let go"
-                    + (f" (command jobs here may have up to {most:.1f} GiB)" if most is not None else ""))
+                    + (f" (with nothing else running, command jobs here could have up to {most:.1f} GiB together)" if most is not None else ""))
         disk = self.tools.free_disk_gib(self.folder.root)
         if disk < job.disk_gib:
             return f"waiting for {job.disk_gib:g} GiB of disk ({disk:.1f} GiB is free)"

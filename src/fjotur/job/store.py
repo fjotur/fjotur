@@ -128,6 +128,26 @@ class Desk:
             raise Refused("refused", f"no job, group or batch {which!r} of {caller}")
         return [{k: v for k, v in s.items() if k not in ("record",)} for s in found]
 
+    def open_jobs(self, caller: str) -> list[dict]:
+        """The jobs running or queued here, the running first: every caller's for this machine's owner (to see what a
+        large run of its own would crowd out), else the caller's own. Each: job, state, memory_gib and threads asked,
+        held_gib (what a running one held when last measured, a 30 s point), and waiting (why a queued one waits)."""
+        self._caller(caller)
+        found = []
+        callers = sorted(p.name for p in self.folder.jobs.iterdir()) if caller == "owner" and self.folder.jobs.exists() else [caller]
+        for who in callers:
+            mine = self.folder.jobs / who
+            for path in sorted(mine.iterdir()) if mine.exists() else []:
+                state = read_json(path / "state.json") or {}
+                if state.get("state") not in ("running", "queued"):
+                    continue
+                resources = ((read_json(path / "job.json") or {}).get("handed") or {}).get("resources") or {}
+                trace = ((state.get("attempts") or [{}])[-1].get("memory") or []) if state["state"] == "running" else []
+                found.append({"job": state.get("job") or f"{who}/{path.name}", "state": state["state"],
+                              "memory_gib": resources.get("memory_gib"), "threads": resources.get("threads"),
+                              "held_gib": trace[-1][1] if trace else None, "waiting": state.get("waiting")})
+        return sorted(found, key=lambda j: j["state"] != "running")
+
     def listed(self, caller: str) -> list[dict]:
         """This caller's jobs, small: key (as job_id), state, group, batch, when it was received."""
         self._caller(caller)

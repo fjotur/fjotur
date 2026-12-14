@@ -57,7 +57,7 @@ def handed_in(text: str):
 def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jobs handed in to fjotur.")
     parser.add_argument("what", choices=["submit", "status", "result", "cancel", "format", "hash", "work", "unit"])
-    parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch; result, cancel: a key")
+    parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch (none: every job running or queued here); result, cancel: a key")
     parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else " + DEFAULT_FOLDER + ")")
     parser.add_argument("--files", action="store_true", help="hash: a folder's files too, each with its sha256")
     parser.add_argument("--output", default=None, help="result: send back this output's bytes instead of the record")
@@ -102,6 +102,10 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     try:
         if caller is None:
             raise Refused("refused", "the caller is not known (brunna named none): nothing is taken in no one's name")
+        if args.which is None and args.what == "status":  # no key: what runs and waits here now, one line each
+            for line in open_lines(desk.open_jobs(caller)):
+                print(line, file=out)
+            return 0
         if args.which is None:
             raise Refused("refused", f"{args.what} needs {'a file' if args.what == 'submit' else 'a key'}")
         if args.what == "submit":
@@ -140,6 +144,21 @@ def secret_from(args, environ) -> bytes:
     if not secret:
         raise SystemExit("no secret: give --secret-file or set FJOTUR_SECRET")
     return secret.encode()
+
+
+def open_lines(jobs: list[dict]) -> list[str]:
+    """The jobs running or queued here, one line each: for whoever is about to start something large of their own."""
+    if not jobs:
+        return ["no command job is running or queued here"]
+    lines = []
+    for j in jobs:
+        asked = f"{j['memory_gib']:g} GiB asked" if j.get("memory_gib") is not None else "memory not said"
+        if j["state"] == "running":
+            held = f", {j['held_gib']:g} GiB held at the last 30 s point" if j.get("held_gib") is not None else ""
+            lines.append(f"{j['job']}  running  {asked}{held}")
+        else:
+            lines.append(f"{j['job']}  queued  {asked}: {j.get('waiting') or 'in line'}")
+    return lines
 
 
 def ending_on_input_or_signal(memory=None) -> threading.Event:
