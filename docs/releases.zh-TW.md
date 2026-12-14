@@ -29,7 +29,7 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
    tag 必須等於 `pyproject.toml` 的版號,不一樣就不發。私有的 repo 推 tag 不會觸發它。不經 PyPI:那裡的 `fjotur`
    只佔名字(0.0.1),沒發布過的安裝腳本預設裝的是那個名字,所以要裝真的版本,一定要用 release 上的安裝腳本。
 6. **主人自己對過再簽、再發**:在主人的 Mac 上跑 `python3 install/sign_release.py v<版號> --key <簽章金鑰的檔>`。它下載草稿的
-   檔案，從 tag 那個 commit 的乾淨匯出自己再建一次(wheel、原始碼包、兩份安裝腳本在哪裡建都一模一樣;hatchling 釘了版本),
+   檔案，從 tag 那個 commit 的乾淨匯出自己再建一次(wheel、原始碼包、兩份安裝腳本在哪裡建都一模一樣;hatchling 與建置用的 Python 都釘了版本，見 `sign_release.py` 的 `BUILD_PYTHON`:原始碼包是 Python 壓縮的,3.14 與 3.15 壓出來不一樣),
    有一個位元組不同就停下來、不簽。都一樣才寫出清單 `manifest.json`(每個檔的大小與 sha256、版號、發布與到期時間),
    請主人輸入金鑰的密碼簽名，用安裝程式那份程式驗過簽章，才把清單與簽章掛上去、把草稿發出去。要 git、登入過的 gh、ssh-keygen,
    以及 install.sh 釘的那一版 uv 排在 PATH 最前面(版本不對，重建時就不寫套件清單)。tag 只在公開的 repo 上:公開 repo 還不是這個

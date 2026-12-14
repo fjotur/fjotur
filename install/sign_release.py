@@ -43,6 +43,11 @@ def differences(theirs: pathlib.Path, ours: pathlib.Path) -> list[str]:
     return said
 
 
+# The Python both builds run under, CI's and the owner's, as release.yml says too: the source archive is compressed by
+# it, and 3.14 and 3.15 compress the same tar differently.
+BUILD_PYTHON = "3.14.5"
+
+
 def build(repository: pathlib.Path, tag: str, out: pathlib.Path, run=subprocess.run) -> None:
     """Build ``tag`` into ``out`` as CI does, from the tagged commit alone (nothing uncommitted can get in)."""
     with tempfile.TemporaryDirectory() as folder:
@@ -52,7 +57,7 @@ def build(repository: pathlib.Path, tag: str, out: pathlib.Path, run=subprocess.
         run(["git", "-C", str(repository), "archive", "--format=tar", "-o", str(archive), f"{tag}^{{commit}}"], check=True)
         with tarfile.open(archive) as tar:
             tar.extractall(source, filter="data")
-        run(["uv", "build", "-q", "-o", str(out)], cwd=source, check=True)
+        run(["uv", "build", "-q", "--managed-python", "--python", BUILD_PYTHON, "-o", str(out)], cwd=source, check=True)
         run([sys.executable, str(source / "install" / "release.py"), "--tag", tag, "--out", str(out)], check=True)
     (out / ".gitignore").unlink(missing_ok=True)  # uv writes one into a new output folder; it is not a release file
 

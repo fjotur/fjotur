@@ -91,3 +91,8 @@ def test_a_key_installers_do_not_trust_publishes_nothing(tmp_path, owner, monkey
     assert module.main(["v1.5.0", "--key", str(owner), "--keep", str(tmp_path / "work")], run=github) == 1
     assert not github.published and not github.uploaded
     assert "not trusted" in capsys.readouterr().err
+
+
+def test_ci_and_the_owner_build_under_the_same_python():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert f"uv build --managed-python --python {tool().BUILD_PYTHON}\n" in workflow

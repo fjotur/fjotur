@@ -29,7 +29,8 @@ jobs:
         with:
           version: "0.13.13"  # the installers' uv (install.sh UV_VERSION): it writes the release's lists
       - name: Build the wheel and the source archive
-        run: uv build
+        # The Python the owner's rebuild uses too (install/sign_release.py BUILD_PYTHON): it compresses the source archive.
+        run: uv build --managed-python --python 3.14.5
       - name: Write the installers that install this wheel
         run: python3 install/release.py --tag "$GITHUB_REF_NAME" --out dist
       # A draft, which nobody can install: the owner builds the same tag again, compares, signs its manifest and
