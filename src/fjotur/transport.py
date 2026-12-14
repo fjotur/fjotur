@@ -236,7 +236,7 @@ class AgentServer:
                 self._changed.notify_all()
         with self._lock:
             for link in list(self._links):
-                link.close()
+                link.abort()  # a thread reads each: closing alone would leave it waiting, and answering (``_wake``)
 
     def _peer(self, name: str):
         """The device this one hands work on to under that name: one it was
@@ -330,6 +330,8 @@ class AgentServer:
             while True:
                 link.sock.settimeout(None)  # an idle connection may wait for its next request
                 request = link.receive()
+                if self._closed:  # closed while this waited: a unit that has been closed answers nothing more
+                    break
                 if isinstance(request, dict) and "refused" in request:  # the meeting point will not have us
                     why = f"refused: {request['refused']}"
                     self.join_failures[why] = self.join_failures.get(why, 0) + 1
@@ -693,7 +695,11 @@ class MeetingPoint:
         if contended and self.here(name, wait=0.0):
             # Another process holds the name and answers. (Its connections looking open would not be enough: a
             # device that lost power or its network leaves them looking open for a long time. So it was asked.)
-            why = "another device holds that name"
+            # Unless the one that answered is this one: a unit opens several connections at once, and another of
+            # them may have taken the name over from the one before while this asked.
+            with self._came:
+                if self._ids.get(name) != instance:
+                    why = "another device holds that name"
         with self._came:
             # The same machine come back, by its own credential (its unit restarted: a host that changes what a unit
             # offers starts it again at once): the one before did not answer, so it is taken as gone at once, even
