@@ -1981,7 +1981,8 @@ static void reading_asked(const model_t *m, const int32_t *h, int64_t width, con
     for (int64_t i = 0; i < width; i++) out[i] = (int32_t)onto((int64_t)h[i] * u.q * b->gain_asked[i], 29 - u.j + u.a + b->each_asked[i], ASKED_MOST);
 }
 /* Every expert's score for a position, as the sums leave it (cut off at TOP by whoever reads it): what the router
-   read against each of its rows, in 64 bits, exactly, and each row's shift. */
+   read against each of its rows, in 64 bits, exactly, and each row's shift. (A product is under 2^32, a reading
+   being under 2^25 and a weight 8 bits: no width a model has brings the sum near 64 bits.) */
 static void routed(const beside_t *b, const int32_t *asked, int64_t width, int64_t *scores) {
     for (int64_t e = 0; e < b->count; e++) {
         const int8_t *row = b->route + e * width;

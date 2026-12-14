@@ -17,7 +17,7 @@ VOCAB, WIDTH, HEADS = 97, 32, 4
 PLAIN = integer_model.How("as the library computes it")
 
 
-def a_gemma4(directory, experts=False, kinds=None, window=5, change=None, small=1e-6):
+def a_gemma4(directory, experts=False, kinds=None, window=5, change=None, small=1e-6, inner=48, expert_inner=12):
     """A small random Gemma 4 text model, made and saved by the library: two layers that look at the last ``window``
     positions to one that looks at everything, heads of 8 and of 16 columns, a quarter of the wider head turned,
     its value the key's sum. Every gain, every layer's own number and (``experts``) the router's numbers are moved
@@ -31,12 +31,12 @@ def a_gemma4(directory, experts=False, kinds=None, window=5, change=None, small=
         pytest.skip("this library has no Gemma 4")
     kinds = kinds or ["sliding_attention", "sliding_attention", "full_attention"] * 2
     config = Gemma4TextConfig(
-        vocab_size=VOCAB, hidden_size=WIDTH, intermediate_size=48, num_hidden_layers=len(kinds), num_attention_heads=HEADS, num_key_value_heads=2,
+        vocab_size=VOCAB, hidden_size=WIDTH, intermediate_size=inner, num_hidden_layers=len(kinds), num_attention_heads=HEADS, num_key_value_heads=2,
         head_dim=8, global_head_dim=16, num_global_key_value_heads=1, attention_k_eq_v=True, sliding_window=window, layer_types=kinds,
         final_logit_softcapping=30.0, hidden_size_per_layer_input=0, rms_norm_eps=small, max_position_embeddings=64,
         rope_parameters={"full_attention": {"partial_rotary_factor": 0.25, "rope_theta": 1000000.0, "rope_type": "proportional"},
                          "sliding_attention": {"rope_theta": 10000.0, "rope_type": "default"}},
-        enable_moe_block=experts, num_experts=8 if experts else None, top_k_experts=3 if experts else None, moe_intermediate_size=12 if experts else None,
+        enable_moe_block=experts, num_experts=8 if experts else None, top_k_experts=3 if experts else None, moe_intermediate_size=expert_inner if experts else None,
         pad_token_id=0, eos_token_id=1, bos_token_id=2)
     torch.manual_seed(5)
     theirs = Gemma4ForCausalLM(config).eval()

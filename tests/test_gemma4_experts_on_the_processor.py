@@ -32,9 +32,9 @@ LAYERS, EXPERTS, CHOSEN = 6, 8, 3
 ASKED_MOST = 2 ** (integer_spec.ASKED - 1) - 1
 
 
-def a_small_one(directory, run=16, mix=0):
+def a_small_one(directory, run=16, mix=0, **sizes):
     """A small Gemma 4 with experts as whole numbers, with room for texts as long as the checks read."""
-    a_gemma4(directory, experts=True, change=asking_softly(), small=1e-6)
+    a_gemma4(directory, experts=True, change=asking_softly(), small=1e-6, **sizes)
     torch.manual_seed(0)
     with torch.no_grad():
         return integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 18)], run=run, mix=mix, positions=384)[0]
@@ -102,6 +102,23 @@ def test_one_written_as_a_large_one_is(run, mix, tmp_path, lib, pool):  # noqa: 
     for way, handle in ways_for(lib, arrays):
         results = engine.checked(loaded(arrays, lib, pool, way, handle, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)
         assert not [what for what, same in results if not same], way.name if way else "own"
+
+
+@pytest.mark.parametrize("inner, expert_inner", [(24, 12), (24, 40), (48, 64)], ids=["both under the width", "the experts' above the dense step's and the width", "both above the width"])
+def test_inner_sizes_in_every_order_are(inner, expert_inner, tmp_path, lib, pool):  # noqa: F811
+    """The model the other tests read has a dense step wider inside than the model, and experts narrower: one
+    order of the three sizes a pass's room goes by. The real model's is another (both under the width); so are
+    experts wider inside than the dense step."""
+    from test_gemma4 import WIDTH
+
+    arrays = a_small_one(tmp_path, inner=inner, expert_inner=expert_inner)
+    assert (arrays["0.gate.w"].shape[0], arrays["0.e0.gate.w"].shape[0], int(arrays["shape"][1])) == (inner, expert_inner, WIDTH)
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        model = loaded(arrays, lib, pool, way, handle, from_=1)
+        results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
+        assert all(model.held(piece) == model.room_for(piece) > 0 for piece in [*range(LAYERS), "table", "scores"])
 
 
 def test_the_model_is_not_an_empty_one(gemma, request):
