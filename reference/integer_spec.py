@@ -227,7 +227,9 @@ class Forms:
       is added through, have a power-of-two scale each (one to a normalisation leaves the small gains of a row
       whose largest is hundreds of times larger a bit or two of their twelve);
     - ``small``: every normalisation of the stream keeps the original's small number under its root;
-    - ``rows``: how the stream over its root goes to its gains (a number of ``ROWS``)."""
+    - ``rows``: how the stream over its root goes to its gains (a number of ``ROWS``);
+    - ``every_token``: a model is written only if the stream's grid where tokens enter it has room for every
+      token's row, not only for the rows of the tokens the calibration text has (``room_for_every_token``)."""
 
     inner: int = 0
     rows: int = 0
@@ -235,14 +237,28 @@ class Forms:
     past: int = 0
     a_scale_to_a_column: bool = False
     small: bool = False
+    every_token: bool = False
 
 
 # The forms a family's models are written in; a family not named here is written as every file so far has been.
-FORMS = {before.StepsNormedBack: Forms(inner=1, rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True)}
+FORMS = {before.StepsNormedBack: Forms(inner=1, rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True)}
 
 
 def forms_of(model):
     return FORMS.get(type(model.family), Forms())
+
+
+def room_for_every_token(row_scales, entry, bits):
+    """Refuses a model one of whose tokens has a row past the stream's limit where tokens enter it. That grid
+    (``entry``) is chosen on the calibration text's tokens, with the room the form leaves past them; a token the
+    text does not have, with a row larger than that, would be cut off there, and at every place of the stream
+    after. ``row_scales``: the power-of-two scale of every token's 8-bit row ("embed.f": a row's largest weight
+    is at most 127 over 2 to that). What to do about such a row (more room for every place of the stream, at the
+    cost of every other row's bits) is asked, not chosen here."""
+    fits = int(row_scales.min()) + int(math.floor(math.log2((2 ** (bits - 1) - 1) / 127)))
+    if fits < entry:
+        raise ValueError(f"token {int(row_scales.argmin())}'s row is about {2.0 ** (entry - fits):,.0f} times what a stream of {bits} bits has room for where tokens enter it "
+                         f"(the grid chosen on the calibration text, 2^-{entry}): it would be cut off there")
 
 
 def bent_towards(limit):
@@ -348,6 +364,8 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True):
     out["resid.f"] = np.array([grid("resid", site, forms.bits) - forms.past for site in range(2 * layers + 1)])
     if forms.bits != 24:
         out["resid.bits"] = np.array([forms.bits])
+    if forms.every_token:
+        room_for_every_token(out["embed.f"], int(out["resid.f"][0]), forms.bits)
     steps = [STEP_OF[type(mixer)] for mixer in model.mix]  # what mixes each layer's positions
     if any(step.kind != KINDS[0] for step in steps):
         out["kinds"] = np.array([KINDS.index(step.kind) for step in steps])
