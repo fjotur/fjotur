@@ -211,6 +211,16 @@ class Engine(Protocol):
         more at once than the least of them gives back."""
         ...
 
+    def goes_back(self, ref: ChunkRef) -> int | None:
+        """How many of the tokens it has read a job at rest on this loaded chunk can be taken back at any time
+        (``rewind``, ``fork`` with ``upto``), counted from the furthest it has read. None: any number, as every
+        position's memory is its own. 0: all of it or none (a layer keeps something as it stands only). Otherwise a
+        layer keeps only the last positions it looks at and this many more. Not what ``given_back`` says: a layer
+        that keeps a matrix gives back the positions of the pass just read, and nothing once the job has read on.
+        Whoever keeps a job for a later one to start from goes by the least of the chunks on its line, and still
+        meets ``CannotTakeBack`` where a job had been taken back before (it counts from the furthest read)."""
+        ...
+
     def positions(self, ref: ChunkRef) -> int | None:
         """The most positions a job on this loaded chunk can fill, by the model as this engine holds it (a file
         of whole numbers has a table of so many); None where nothing fixes it."""

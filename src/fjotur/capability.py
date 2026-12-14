@@ -154,6 +154,7 @@ def dumps(cap: Capabilities) -> str:
             {"device": device, **{name: getattr(model, name) for name in model_fields},
              **({"positions": model.positions} if model.positions is not None else {}),  # (said only where something fixes it)
              **({"given_back": model.given_back} if model.given_back is not None else {}),  # (likewise: where it is not any number)
+             **({"goes_back": model.goes_back} if model.goes_back else {}),  # (where a job at rest goes back some, not any and not none)
              **({"pieces": True} if model.pieces else {}),
              **({"table_before": model.table_before} if model.table_before is not None else {}),
              **({"computes_table": True} if model.computes_table else {}),

@@ -41,6 +41,7 @@ class LayerTiming:
     job_bytes: int = 0  # what one layer remembers per job however long its text (a layer that keeps a matrix, and room to give positions back)
     takes_back: bool = True  # a job can be taken back part of the way, any number of tokens (no layer keeps a matrix, or its last positions only)
     given_back: int | None = None  # positions of a pass asked about several that the next pass may take back (``Engine.given_back``); None: any
+    goes_back: int | None = None  # tokens a job at rest can be taken back (``Engine.goes_back``); None: any, or none where ``takes_back`` is not so
     positions: int | None = None  # the most a job can fill on this model here (its file's table); None: nothing fixes it
     pieces: bool = False  # a prompt read over several passes changes nothing here (``Engine.reads_in_pieces``)
     table_before: int | None = None  # the layer before which the model reads a table by its tokens (``Engine.table_before``)
@@ -145,6 +146,7 @@ def time_layers(
         fixed += agent.take_back_bytes(many, job)
         state_bytes = growing // (state.tokens_read * layers)
         positions, pieces, given_back = agent.positions(many), agent.reads_in_pieces(many), agent.given_back(many)
+        goes_back = agent.goes_back(many)
         table_before, computes_table = agent.table_before(many), agent.computes_table(many)
         scored = agent.scored_tokens(scorer)
         drafts = agent.guesses_itself(scorer)
@@ -169,6 +171,7 @@ def time_layers(
         # (any number of tokens at any time: what the device says of positions given back is None then, ``Engine.given_back``)
         takes_back=given_back is None and not any(isinstance(kept, MatrixState) for kept in state.layers.values()),
         given_back=given_back,
+        goes_back=goes_back,
         positions=positions,
         pieces=pieces,
         table_before=table_before,
@@ -373,6 +376,7 @@ def model_facts(
         job_bytes=timing.job_bytes,
         takes_back=timing.takes_back,
         given_back=timing.given_back,
+        goes_back=timing.goes_back,
         positions=timing.positions,
         pieces=timing.pieces,
         table_before=timing.table_before,

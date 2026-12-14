@@ -91,6 +91,8 @@ class ModelFacts:
         a matrix, or anything else as it stands only, or only the last positions it looks at.
     given_back: how many positions of a pass asked about several the next pass may take back (``Engine.given_back``):
         what guessing and checking takes back of the guesses that did not hold. None: any number. See ``gives_back``.
+    goes_back: how many tokens a job at rest can be taken back, from the furthest it has read
+        (``Engine.goes_back``): what a kept job a later one starts from can be cut back. See ``back_at_rest``.
     positions: the most positions a job can fill on the model as this device holds it (its file's table); None:
         nothing fixes it.
     pieces: a prompt read over several passes changes nothing on this device (``Engine.reads_in_pieces``).
@@ -116,6 +118,7 @@ class ModelFacts:
     job_bytes: int = 0
     takes_back: bool = True
     given_back: int | None = None
+    goes_back: int | None = None
     positions: int | None = None
     pieces: bool = False
     table_before: int | None = None
@@ -130,6 +133,11 @@ class ModelFacts:
         """How many guesses of a pass the next may take back here: None, any. A model measured before devices said so
         gives back none where it cannot be taken back part of the way (it was then never guessed on)."""
         return 0 if self.given_back is None and not self.takes_back else self.given_back
+
+    def back_at_rest(self) -> int | None:
+        """How many tokens a job at rest can be taken back here: None, any number. Where it cannot be taken back any
+        number and the device said no more (one measured before devices said so; a layer that keeps a matrix), none."""
+        return None if self.takes_back else self.goes_back or 0
 
     def layers_bytes(self, first: int, last: int) -> int:
         """The weights of layers ``first`` to ``last`` (not with it): each its own size where known."""

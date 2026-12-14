@@ -10,8 +10,11 @@ A kept beginning is its caller's: another caller's request never starts from it,
 would tell what someone else had asked. One that cannot be taken back part of the way (a model with layers that keep
 a matrix, or a table step) is of use only where a prompt shares all of it: a next turn that writes the last answer back
 otherwise than the model wrote it (a chat format that trims what it wrote) shares all of its prompt, not of its
-answer. So such a line also keeps each job as it stood when its prompt was read, but for its last token. At least one
-token of a prompt is always left to read: reading it is what gives the scores the answer begins from.
+answer. So such a line also keeps each job as it stood when its prompt was read, but for its last token. One that
+can be taken back only so many tokens (a model whose layers keep the last positions they look at, and a few more) is
+of use where a prompt shares all of it but so many: a next turn whose format ends a prompt with a few tokens the
+turn after does not have shares all but those of the prompt as it was read. At least one token of a prompt is always
+left to read: reading it is what gives the scores the answer begins from.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ class Kept:
     caller: str
     line: Hashable  # the line it is on: its devices and chunks, as the line says them
     tokens: tuple[int, ...]
-    rewinds: bool  # it can be taken back part of the way
+    back: int | None  # how many of its last tokens it can be taken back at the most; None: any number
     bytes: int  # what the line's devices hold for it
     used: float  # when it was kept or last started from
     job: str = ""  # the job it was kept of: a job keeps what it read of its prompt, and what it read of its answer
@@ -66,19 +69,19 @@ class Starts:
         """No longer kept (its devices are to forget it, or already have)."""
         return self._kept.pop(key, None)
 
-    def keep(self, key: str, caller: str, line: Hashable, tokens: Sequence[int], rewinds: bool, held: int,
+    def keep(self, key: str, caller: str, line: Hashable, tokens: Sequence[int], back: int | None, held: int,
              job: str | None = None, replaces: str | None = None) -> list[Kept]:
         """Keep a beginning, of ``job`` (``key`` where not said). Returned, to be let go (their devices are to forget
         them): the caller's kept beginnings on the line that this one begins with all of, where this one can be taken
-        back part of the way (anything they would start, this starts as well: the turn before in the same
-        conversation), but never one of the same job; those of the job ``replaces`` (the one the job began from: the
+        back any number of tokens (``back`` None; anything they would start, this starts as well: the turn before in
+        the same conversation; one taken back only so many does not reach them), but never one of the same job; those of the job ``replaces`` (the one the job began from: the
         conversation has moved on from it); then the least lately used while the line keeps more than its most."""
         tokens, job = tuple(tokens), job or key
         superseded = [k for k in self._kept.values() if k.caller == caller and k.line == line and k.key != key
-                      and (k.job == replaces or (rewinds and k.job != job and len(k.tokens) <= len(tokens)
+                      and (k.job == replaces or (back is None and k.job != job and len(k.tokens) <= len(tokens)
                                                  and tokens[:len(k.tokens)] == k.tokens))]
         let_go = [self._kept.pop(k.key) for k in superseded]
-        self._kept[key] = Kept(key, caller, line, tokens, rewinds, held, self._clock(), job)
+        self._kept[key] = Kept(key, caller, line, tokens, back, held, self._clock(), job)
         on_line = sorted((k for k in self._kept.values() if k.line == line), key=lambda k: k.used)
         return let_go + [self._kept.pop(k.key) for k in on_line[:max(0, len(on_line) - self._most)]]
 
@@ -90,8 +93,8 @@ class Starts:
             if kept.caller != caller or kept.line != line:
                 continue
             upto = min(shared(kept.tokens, tokens), len(tokens) - 1)  # the last token is read again, for its scores
-            if upto < len(kept.tokens) and not kept.rewinds:
-                continue  # only all of it, and all of it is not shared
+            if kept.back is not None and len(kept.tokens) - upto > kept.back:
+                continue  # it goes back only so many, and more than those are not shared
             if upto >= self._least and (best is None or upto > best.upto):
                 best = Found(kept, upto)
         if best is not None:

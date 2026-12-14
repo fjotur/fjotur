@@ -455,6 +455,8 @@ class AgentServer:
             # Likewise said only where they hold: what fixes how far a job can grow, and reading in pieces.
             beyond |= {"positions": timing.positions} if timing.positions is not None else {}
             beyond |= {"given_back": timing.given_back} if timing.given_back is not None else {}
+            # (None and none read alike where ``takes_back`` is not so: said only where it is some)
+            beyond |= {"goes_back": timing.goes_back} if timing.goes_back else {}
             beyond |= {"pieces": True} if timing.pieces else {}
             beyond |= {"table_before": timing.table_before} if timing.table_before is not None else {}
             beyond |= {"computes_table": True} if timing.computes_table else {}

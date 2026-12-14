@@ -634,6 +634,9 @@ class MlxEngine:
     def given_back(self, ref: ChunkRef) -> int | None:
         return None  # every position's memory is its own
 
+    def goes_back(self, ref: ChunkRef) -> int | None:
+        return None  # likewise
+
     def positions(self, ref: ChunkRef) -> int | None:
         return None  # what a job remembers grows as it reads: no table of positions fixes how far
 

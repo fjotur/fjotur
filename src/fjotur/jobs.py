@@ -172,6 +172,12 @@ class JobQueue:
     holds all of one remembered before it lets that one go; the least lately
     used goes when there are more. What they take in the devices' memory is
     not counted here yet.
+    goes_back: how many tokens a job at rest on the main line can be taken
+    back, the least its chunks say (``Engine.goes_back``); None, any number.
+    Where it is a number, a kept job is of use only to a prompt that shares
+    all of it but so many, and each job is also kept as it stood when its
+    prompt was read, but for its last token (``starts``): the line then
+    keeps twice as many.
     slower: helper -> how many times longer than the main line it takes to
     write a token, where that is known; the rule is told, and may hold a slow
     helper back from copies it could not finish in time.
@@ -212,7 +218,7 @@ class JobQueue:
         yields: bool = False,
         read_in: int = 0,
         keep_least: int = LEAST,
-        keeps_read: bool = False,
+        goes_back: int | None = None,
         drafts: DraftCosts | None = None,
     ) -> None:
         self._slower = dict(slower or {})
@@ -256,11 +262,11 @@ class JobQueue:
         # What the main line goes on remembering of answered jobs (``starts``): a later job of the same caller that
         # begins the same is forked from one, and reads only what is new.
         # Two for a job where its read prompt is kept too: ``keep`` still counts conversations.
-        self._starts = Starts(time.monotonic, least=keep_least, most_on_a_line=keep * (2 if keeps_read else 1))
+        self._starts = Starts(time.monotonic, least=keep_least, most_on_a_line=keep * (1 if goes_back is None else 2))
         # A line whose jobs cannot be taken back part of the way also keeps each job as it stood when its prompt was
         # read (``starts``): what it wrote is kept too, but a next turn shares all of it only where the chat format
         # writes it back as it was written.
-        self._keeps_read, self._keep_least = keeps_read, keep_least
+        self._goes_back, self._keeps_read, self._keep_least = goes_back, goes_back is not None, keep_least
         # How work on the main line began: from kept state, or reading everything; "lost" counts
         # those that found kept state and could not take it over. A job a helper answered before
         # the main line began it is in none of them.
@@ -276,7 +282,7 @@ class JobQueue:
         with self._lock:
             job.kept = True
             # Nothing of the job it began from is let go here: only its own read prompt, once kept, takes that place.
-            let_go = self._starts.keep(job.name, job.caller, MAIN, read, rewinds=not self._keeps_read, held=0)
+            let_go = self._starts.keep(job.name, job.caller, MAIN, read, back=self._goes_back, held=0)
         for kept in let_go:
             self._forget(self._main, kept.key)
             with self._lock:
@@ -299,7 +305,7 @@ class JobQueue:
                 self._names.discard(key)
             return
         with self._lock:
-            let_go = self._starts.keep(key, job.caller, MAIN, job.tokens[:reach], rewinds=False, held=0, job=job.name,
+            let_go = self._starts.keep(key, job.caller, MAIN, job.tokens[:reach], back=self._goes_back, held=0, job=job.name,
                                        replaces=job.began_from if job.began_from and job.began_from != job.name else None)
         for kept in let_go:
             self._forget(self._main, kept.key)
@@ -833,7 +839,7 @@ class JobQueue:
         except Exception as error:
             self._forget(self._main, job.name)  # whatever was made of it on the devices that did fork
             if isinstance(error, CannotTakeBack):
-                kept.rewinds = False  # of use only where all of it is shared, from now on
+                kept.back = 0  # of use only where all of it is shared, from now on (it had been taken back before)
             else:  # the devices no longer have it, or not all of it
                 self._forget(self._main, kept.key)
                 with self._lock:

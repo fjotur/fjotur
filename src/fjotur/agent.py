@@ -316,6 +316,10 @@ class DeviceAgent:
         """How many positions of a pass asked about several a job on this chunk gives back (``Engine.given_back``)."""
         return self._engine.given_back(ref)
 
+    def goes_back(self, ref: ChunkRef) -> int | None:
+        """How many tokens a job at rest on this chunk can be taken back (``Engine.goes_back``)."""
+        return self._engine.goes_back(ref)
+
     def take_back_bytes(self, ref: ChunkRef, job: str) -> int:
         """The most memory a job on this chunk comes to spend on giving positions back (``Engine.take_back_bytes``)."""
         return self._engine.take_back_bytes(ref, job)

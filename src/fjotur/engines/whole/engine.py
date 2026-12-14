@@ -143,6 +143,14 @@ class _Chunk:
             return None
         return int(getattr(self.source.whole, "gives_back", 0))
 
+    def goes_back(self) -> int | None:
+        """How many of the tokens it has read a job at rest on it can be taken back, from the furthest it has read:
+        None, any number; 0 where a layer keeps something as it stands only (what such a layer gives back is of
+        the pass just read); else what the layers that keep their last positions keep beyond those."""
+        if self.keeping() or self.choosing() or WholeEngine._table_before(self) is not None:
+            return 0
+        return int(getattr(self.source.whole, "gives_back", 0)) if self.last_only() else None
+
     def stands_whole(self) -> bool:
         """Whether a job on it can only be taken back whole."""
         return self.given_back() == 0
@@ -991,6 +999,9 @@ class WholeEngine:
 
     def given_back(self, ref: ChunkRef) -> int | None:
         return self._chunk(ref).given_back()
+
+    def goes_back(self, ref: ChunkRef) -> int | None:
+        return self._chunk(ref).goes_back()
 
     def positions(self, ref: ChunkRef) -> int | None:
         return self._chunk(ref).source.whole.positions  # the model file's own table: a job can grow no longer

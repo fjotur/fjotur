@@ -463,7 +463,7 @@ class Pool:
                         # (The queue opened here is only for its assigning; it starts nothing, and rows a device was
                         # given a moment ago are not loaded again.)
                         try:
-                            open_queue(made.serving, agents, made.rule, keep=self._keep, keeps_read=self._keeps_read(), admitted=made.admitted)
+                            open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted)
                             line = [(agents[name], ref) for name, ref in line_of(made.serving.plan)]
                             self._passes[standing] = time_checking(line, self._prompts[0], clock=self._clock)
                         except Exception:
@@ -514,7 +514,7 @@ class Pool:
                                         pass
                         return made
                 try:
-                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, keeps_read=self._keeps_read(), admitted=made.admitted,
+                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted,
                                        yields=self._carry_wait > 0,  # its readers (``Carried``) put a job that stepped aside in again
                                        read_in=self._read_in if made.reads_in_pieces else 0)
                     self.no_seat = {}
@@ -524,7 +524,7 @@ class Pool:
                     # Perhaps only the seats for checking did not fit: the layout as it was planned, without them.
                     made = replace(made, serving=replace(made.serving, table={
                         name: tuple(slot for slot in rows if not slot.name.endswith(CHECKS)) for name, rows in made.serving.table.items()}))
-                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, keeps_read=self._keeps_read(), admitted=made.admitted,
+                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted,
                                        yields=self._carry_wait > 0,  # its readers (``Carried``) put a job that stepped aside in again
                                        read_in=self._read_in if made.reads_in_pieces else 0)
                     self.no_seat = {name: str(error) or type(error).__name__ for name in made.serving.helpers}
@@ -701,7 +701,7 @@ class Pool:
             self._measure_later = True
         elif standing not in self._drafting:
             try:
-                open_queue(made.serving, agents, made.rule, keep=self._keep, keeps_read=self._keeps_read(), admitted=made.admitted)
+                open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted)
                 line = DraftingLine([(agents[name], ref) for name, ref in line_of(made.serving.plan)])
                 counts = tuple(range(made.serving.draft_most + 1))
                 self._drafting[standing] = (time_checking(line, self._prompts[0], counts=counts, clock=self._clock),
@@ -723,18 +723,19 @@ class Pool:
     def _kept(self) -> int:
         """How many jobs' memory the main line holds besides its seats: the answered conversations it keeps, and,
         where the prompt as it was read is kept too, as many again (``JobQueue``)."""
-        return self._keep * (2 if self._keeps_read() else 1)
+        return self._keep * (1 if self._goes_back() is None else 2)
 
     def trips(self) -> dict[str, float]:
         """Device -> the round trip to it from here in milliseconds, as measured when it came."""
         with self._lock:
             return dict(self._trips)
 
-    def _keeps_read(self) -> bool:
-        """Whether this model's jobs cannot be taken back part of the way, as its devices measured it
-        (``place.ModelFacts``): then each job is also kept as it stood when its prompt was read (``JobQueue``)."""
-        return self._keep > 0 and any(key[0] == self._weights and not facts.takes_back
-                                      for (_, key), (facts, _) in self._cap.models.items())
+    def _goes_back(self) -> int | None:
+        """How many tokens this model's jobs at rest can be taken back, the least its devices measured
+        (``place.ModelFacts.back_at_rest``); None: any number, or nothing is kept. Where it is a number, each job is
+        also kept as it stood when its prompt was read, and a kept job is used only so far back (``JobQueue``)."""
+        said = [facts.back_at_rest() for (_, key), (facts, _) in self._cap.models.items() if key[0] == self._weights]
+        return min((back for back in said if back is not None), default=None) if self._keep > 0 else None
 
     def _cannot_guess(self) -> str:
         """Why nothing is guessed for this model, if the guesser is there and that is so. The guesser writes a token a
@@ -773,7 +774,7 @@ class Pool:
             trial = plan(None)
             if trial.serving.guesser is None or trial.serving.guesser_apart:
                 return None  # no room beside the line
-            open_queue(trial.serving, agents, trial.rule, keep=self._keep, keeps_read=self._keeps_read(), admitted=trial.admitted)
+            open_queue(trial.serving, agents, trial.rule, keep=self._keep, goes_back=self._goes_back(), admitted=trial.admitted)
             line = [(agents[name], ref) for name, ref in line_of(trial.serving.plan)]
             costs = time_guessing(line, (agents[home], trial.serving.guesser[1]), self._prompts, clock=self._clock)
         except Exception:
