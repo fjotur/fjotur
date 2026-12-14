@@ -52,15 +52,14 @@ def written(tmp_path_factory):
     a_gemma4(directory, change=asking_softly())
     torch.manual_seed(0)
     with torch.no_grad():
-        arrays = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 18)], run=16, mix=0, positions=384)[0]
-    return {key: value for key, value in arrays.items() if key != "cap"}
+        return integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 18)], run=16, mix=0, positions=384)[0]
 
 
 @pytest.fixture(scope="module", params=["as it is written", "pushed to where a small model does not come"])
 def gemma(request, written):
     """A small Gemma 4 as whole numbers: six layers, two that look at their last 5 positions to one that looks at
-    all, heads of two widths, and in the layers that look at all, values that are their keys' sums. (Without the
-    table its scores are bent by where they are given out: that is not a step of reading.)"""
+    all, heads of two widths, and in the layers that look at all, values that are their keys' sums. Its scores are
+    bent towards a limit where they are given out (the file's table: ``test_scores_bent_before_they_are_given``)."""
     return written if request.param == "as it is written" else pushed(written)
 
 
@@ -146,8 +145,9 @@ def test_a_row_over_its_root_rounded_once_is_the_specs_at_every_size(written, li
 
 
 def wanted(reference, read, at):
+    """The scores as the model gives them out: bent by its table."""
     with torch.no_grad():
-        return reference.forward(read, at=at).numpy().astype(np.float32) / 4096.0
+        return reference.bent(reference.forward(read, at=at)).numpy().astype(np.float32) / 4096.0
 
 
 def scores(out):

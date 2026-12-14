@@ -700,17 +700,20 @@ class WholeEngine:
                 if some is None and narrowed is None:
                     unmasked.append(None)  # (a position with no set in a pass that has some: as the core chose it)
                     continue
-                row = rows[at] if written is None else written.lowered(rows[at], presence, frequency)
+                # (of a model that bends its scores: the bent ones, a penalty off those; equals stand by the ones before)
+                row, raw = whole.bends.given(rows[at]), whole.bends.raw(rows[at])
+                row = row if written is None else written.lowered(row, presence, frequency)
                 if by_chance:  # the number drawn goes by the position's place in the text, as without a set
-                    chosen[at] = chance.chosen(row[None], *by_chance, [place], None if some is None else [some], top_k=top_k, top_p=top_p)[0]
+                    chosen[at] = chance.chosen(row[None], *by_chance, [place], None if some is None else [some], top_k=top_k, top_p=top_p,
+                                               raw=None if raw is None else raw[None])[0]
                 else:
-                    chosen[at] = chance.best(row, some)
+                    chosen[at] = chance.best(row, some, raw)
                 if unmasked is not None:
-                    of_all = chance.best(row)
+                    of_all = chance.best(row, raw=raw)
                     unmasked.append(None if some is None else (of_all, int(row[of_all]), int(row[chosen[at]])))
         given = None
         if with_scores:  # a score is within 2^23 and a whole number of 2^-12ths: 32-bit floating point holds it exactly
-            given = Array((last, whole.vocab), "float32", (rows.astype(np.float32) / float(1 << SCORES_AFTER_THE_POINT)).tobytes())
+            given = Array((last, whole.vocab), "float32", (whole.bends.given(rows).astype(np.float32) / float(1 << SCORES_AFTER_THE_POINT)).tobytes())
         drafted: dict = {}
         began = time.perf_counter()
         if followed is not None:

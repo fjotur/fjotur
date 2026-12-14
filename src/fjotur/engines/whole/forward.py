@@ -105,7 +105,9 @@ class Model(ctypes.Structure):
         # a model whose attention looks only at positions chosen for it: at how many, in groups of how many, by how many small queries, how wide
         ("budget", c_int64), ("group", c_int64), ("small_queries", c_int64), ("small_wide", c_int64),
         # the stream's limit, whether its rows are past 24 bits and go to their gains as the division leaves them, and what the last reading has besides
-        ("most", c_int64), ("wide_rows", c_int32), ("as_left", c_int32), ("each_last", ptr), ("floor_last", c_int64 * 2)]
+        ("most", c_int64), ("wide_rows", c_int32), ("as_left", c_int32), ("each_last", ptr), ("floor_last", c_int64 * 2),
+        # of a model that bends its scores before it gives them out: the table they are bent by (``chance.Bent``)
+        ("cap", ptr), ("cap_count", c_int64)]
 
 
 class State(ctypes.Structure):
@@ -250,6 +252,9 @@ def build(plain=False, less=()) -> ctypes.CDLL:
     lib.image_use_pool.argtypes, lib.image_use_pool.restype = [ptr, ptr], None
     lib.image_tied.argtypes, lib.image_tied.restype = [ptr], ctypes.c_int
     lib.image_holds.argtypes, lib.image_holds.restype = [ptr], ctypes.c_char_p
+    lib.model_bends.argtypes, lib.model_bends.restype = [ptr], ctypes.c_int
+    lib.model_layers_alike.argtypes, lib.model_layers_alike.restype = [ptr], ctypes.c_int
+    lib.bent.argtypes, lib.bent.restype = [ptr, ptr, c_int64], None
     return lib
 
 
@@ -814,6 +819,8 @@ class Processor:
             raise ValueError("its file does not say what enters it ('enter.kind'): no layer for guessing, or one written before that was said")
         if isinstance(model, Mapped):  # (no model with such a layer is laid out as one file so far: nothing to set this against)
             raise ValueError("its model is mapped from a file laid out for this core, where a layer for guessing is not computed yet")
+        if model.bends is not by_chance.AS_THEY_ARE or "cap" in arrays.keys():  # (no such model has such a layer: nothing to set it against)
+            raise ValueError("a layer for guessing of a model that bends its scores before it gives them out is not computed yet")
         way = preferred(self.lib, arrays)
         handle = dict((found.name, handle) for found, handle in ways_here(self.lib, run_of(arrays))).get(way.name) if way else None
         return Whole(arrays, self.lib, self.threads, room=1, way=way, handle=handle, pool=self.pool, pieces=[], below=below_of(self.lib, arrays, way),
@@ -1027,6 +1034,8 @@ class Passes:
         where the part ends the model, the next token after each of the last ``wanted`` positions (and their scores if
         asked); else the stream, positions x ``stream_width``. The token is the best-scoring one, or, with ``chance`` (a
         temperature as ``chance.temperature_of`` gives it, and a seed), drawn by the number for its position.
+        The scores are the ones the model's steps end in; of a model that bends them before it gives them out
+        (``bends``) a token is drawn from the bent ones, and whoever gives these out bends them (``bends.given``).
         Where the part has the layer a table is read before, the rows its positions read are found here, by the
         tokens and the last ones the job read (``table``). ``to_take_back``: the job may give back some of the
         last so many of these positions before it reads on (``Job.take_back``), so what that takes is kept.
@@ -1060,7 +1069,8 @@ class Passes:
             return out
         chosen = [int(n) for n in best[:wanted]]
         if chance:
-            chosen = [by_chance.one(row, how, job.read - wanted + at) for at, (row, how) in enumerate(zip(rows, by_chance.each(chance, wanted)))]
+            chosen = [by_chance.one(self.bends.given(row), how, job.read - wanted + at, raw=self.bends.raw(row))
+                      for at, (row, how) in enumerate(zip(rows, by_chance.each(chance, wanted)))]
         given_out = (chosen, rows) if scores else (chosen,)
         return (*given_out, after) if left else given_out if scores else chosen
 
@@ -1101,7 +1111,7 @@ class Passes:
         chosen = [int(n) for n in best]
         for at, how in enumerate(chance or ()):
             if how:
-                chosen[at] = by_chance.one(rows[at], how, jobs[at].read - 1)
+                chosen[at] = by_chance.one(self.bends.given(rows[at]), how, jobs[at].read - 1, raw=self.bends.raw(rows[at]))
         given_out = (chosen, rows) if scores else (chosen,)
         return (*given_out, after) if left else given_out if scores else chosen
 
@@ -1129,11 +1139,11 @@ class Passes:
 # what goes into a feed-forward step's last product on a grid of the layer's, or of each position's own; what a step
 # makes added as it is, or normalised first; and layers of normalised attention, whose values may be their keys' sums.
 COMPUTES = dataclasses.replace(by_grids.EARLIEST, kinds=(*by_grids.EARLIEST.kinds, by_grids.NORMED), own_sizes=True, windows=(by_grids.ATTENTION, by_grids.NORMED),
-                               floors=True, scales=True, values_from_keys=True,
+                               floors=True, scales=True, values_from_keys=True, capped=True,
                                forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1)})
 PIECES = {"table": -1, "scores": -2}  # as the C side numbers the pieces of a model's file that are not layers
 SAME_PRODUCTS = ("from_", "from_below", "below", "block", "run", "mix", "dot8")  # what two models' records agree on where a product goes the same way in both
-ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "most", "wide_rows", "as_left", "least", "from_", "block", "run", "mix",
+ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "most", "wide_rows", "as_left", "cap_count", "least", "from_", "block", "run", "mix",
          "dot8", "pairs", "from_below")  # what a model's record says that does not depend on where its numbers lie
 
 
@@ -1172,6 +1182,8 @@ class Mapped(Passes):
         self.kinds = [int(layer.kind) for layer in self.kept_layers]  # what mixes each layer's positions
         self.tied = bool(lib.image_tied(self.image))
         self.holds = lib.image_holds(self.image).decode()  # what the numbers it was laid out from hold ("": the file does not say)
+        # how it gives its scores out: bent by the table the file has, where it has one (its pages, not a copy)
+        self.bends = by_chance.bending(np.ctypeslib.as_array(ctypes.cast(m.cap, ctypes.POINTER(ctypes.c_int32)), (int(m.cap_count),)) if m.cap else None)
         self.kept = set()  # the pieces held
         by_name = {found.name: found for found in WAYS}
         self.goes = {f"{n}.{short}": lib.way_name(many).decode() if (many := getattr(self.kept_layers[n], short).many) else "own"
@@ -1373,6 +1385,11 @@ class Whole(Passes):
             self.model.each_last = keep(np.array(self.shifts.each_last), np.int32)
         if "floor_last" in a.keys():
             self.model.floor_last = (c_int64 * 2)(*(int(n) for n in a["floor_last"][0]))
+        # How the model gives its scores out. The core's passes give the scores its steps end in, and the best
+        # token by them; a model that bends them has its table here, for whoever gives scores out or draws.
+        self.bends = by_chance.bending(a["cap"] if "cap" in a.keys() else None)
+        if self.bends is not by_chance.AS_THEY_ARE:
+            self.model.cap, self.model.cap_count = keep(self.bends.table, np.int32), len(self.bends.table)
         if self.chooses:
             self.model.budget, self.model.group, self.model.small_queries, self.model.small_wide = self.chooses
         if tables:

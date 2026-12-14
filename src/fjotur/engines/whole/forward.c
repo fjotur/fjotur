@@ -268,6 +268,12 @@ typedef struct {
     int32_t wide_rows, as_left;
     const int32_t *each_last;
     int64_t floor_last[2];
+    /* Of a model that bends its scores towards a limit before it gives them out: the table they are bent by
+       (``cap_count`` numbers: what a score of each size is bent to; one past it, to the last), else 0. Nothing
+       here reads it: the scores a pass gives and the best token are those before bending, and whoever gives the
+       model's scores out, or draws a token from them, bends them first (``bent``). */
+    const int32_t *cap;
+    int64_t cap_count;
 } model_t;
 
 /* What a position's stream takes: its streams side by side. */
@@ -4190,7 +4196,7 @@ void *image_open(const char *path, int threads_one, int threads, char *why, size
         g->layers = malloc(sizeof(layer_t) * (size_t)head->layers);
         memcpy(g->layers, (const char *)base + head->layers_at, sizeof(layer_t) * (size_t)head->layers);
         model_t *m = &g->m;
-        int whole = image_put_back(g, (const void **)&m->embed) && image_put_back(g, (const void **)&m->embed_in) && image_put_back(g, (const void **)&m->gain_last) && image_put_back(g, (const void **)&m->each_last) &&
+        int whole = image_put_back(g, (const void **)&m->embed) && image_put_back(g, (const void **)&m->embed_in) && image_put_back(g, (const void **)&m->gain_last) && image_put_back(g, (const void **)&m->each_last) && image_put_back(g, (const void **)&m->cap) &&
                     image_put_back(g, (const void **)&m->exp) &&
                     image_put_back(g, (const void **)&m->signs) && image_product(g, &m->scores, way);
         for (uint64_t l = 0; whole && l < head->layers; l++) {
@@ -4334,3 +4340,21 @@ int64_t model_width(const model_t *m) { return m->width; }
 /* (of its first layer: for whoever holds a model whose layers are all of one size, as ``state_of`` makes memory for) */
 int64_t model_kv_heads(const model_t *m) { return m->layer[0].kv_heads; }
 int64_t model_head(const model_t *m) { return m->layer[0].head; }
+/* Whether that is so: every layer has as many heads to remember, of the same width, as the first. */
+int model_layers_alike(const model_t *m) {
+    for (int64_t l = 1; l < m->layers; l++) if (m->layer[l].kv_heads != m->layer[0].kv_heads || m->layer[l].head != m->layer[0].head) return 0;
+    return 1;
+}
+
+/* Scores as a model gives them out, where they lie: of one that bends them, each bent by its table (a score
+   under 0 as its size is, and under 0; a size past the table to the table's last); of any other, as they are.
+   For whoever holds a model without the file of its numbers (a device written in another language). */
+int model_bends(const model_t *m) { return m->cap != 0; }
+void bent(const model_t *m, int32_t *scores, int64_t count) {
+    if (!m->cap) return;
+    for (int64_t i = 0; i < count; i++) {
+        const int64_t size = scores[i] < 0 ? -(int64_t)scores[i] : scores[i];
+        const int32_t to = m->cap[size < m->cap_count ? size : m->cap_count - 1];
+        scores[i] = scores[i] < 0 ? -to : to;
+    }
+}

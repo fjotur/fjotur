@@ -72,6 +72,10 @@ final class WholeEngine {
             image_close(image)
             throw Refused.engine("\(weights): its file does not say which file of whole numbers it was laid out from, so this device cannot say which model it computes")
         }
+        if model_layers_alike(model) == 0 {  // (what a job remembers is made, sized and handed over here by the first layer's sizes)
+            image_close(image)
+            throw Refused.engine("\(weights): its layers have sizes of their own, and this device holds models whose layers are all of one size")
+        }
         self.weights = weights; self.image = image; self.model = model; self.holds = holds; self.room = room
         layers = Int(model_layers(model)); width = Int(model_width(model)); vocab = Int(model_vocab(model)); positions = Int(model_positions(model))
         kvHeads = Int(model_kv_heads(model)); head = Int(model_head(model)); tied = image_tied(image) != 0
@@ -225,6 +229,10 @@ final class WholeEngine {
         if !chunk.givesScores {
             return Output(hidden: Numbers(shape: [1, length, width], dtype: "int32", data: out.withUnsafeBytes { Data($0) }), tokens: [], scores: nil, read: memory.read)
         }
+        // A model that bends its scores before it gives them out: a token is drawn from the bent ones, and those are
+        // the scores given. (The best token was said of the scores before, which is the reference's rule: bending
+        // puts no score above one it was under, and of scores it makes equal the better before stands first.)
+        if !rows.isEmpty { rows.withUnsafeMutableBufferPointer { bent(model, $0.baseAddress, Int64($0.count)) } }
         if byChance {  // each position's token by the number drawn for that position: the same in any pass that reads it
             let seed = UInt64(sampling.seed!), vocab = self.vocab, first = memory.read - wanted
             try rows.withUnsafeBufferPointer { rows in

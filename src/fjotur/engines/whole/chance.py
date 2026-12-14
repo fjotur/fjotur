@@ -30,6 +30,12 @@ A draw may also be asked to keep to the best few tokens (``top_k``), to those th
 reference's: the penalties, the allowed, the standing of what is left (by score, the lower number first of equals),
 the best few of it, their weights, the shortest run of them that carries the share, and the draw among those in the
 order of the tokens' numbers. Asked for none of it, a draw is what it was.
+
+A model that bends its scores towards a limit before it gives them out (``Bent``: its file has the table) is
+chosen from by the bent scores, as the reference says: a penalty comes off a bent score and a weight goes by how
+far a bent score is under the best. Bending makes equals of scores that were not, so a token then stands by its
+bent score, of equals by its score before bending (``raw``), and of those equal too by the lower number. Whoever
+chooses hands both rows in; for a model that bends nothing there is no row before, and nothing here changes.
 """
 
 from __future__ import annotations
@@ -129,6 +135,47 @@ def penalized(row, tokens, counts, presence: int, frequency: int) -> np.ndarray:
     return lowered(row, *costs(tokens, counts, presence, frequency))
 
 
+class AsTheyAre:
+    """The scores of a model that gives them out as its steps end in them."""
+
+    def given(self, scores):
+        """The scores as the model gives them out: these."""
+        return scores
+
+    def raw(self, scores):
+        """The scores before bending, for a choice that stands equals by them: there are none."""
+        return None
+
+
+class Bent:
+    """The scores of a model that bends them towards a limit before it gives them out, by its file's table: for
+    every whole number a score's size can be, from 0 up, what it is bent to; every size past the table is bent to
+    the table's last. A score under 0 is bent as its size is, and is under 0."""
+
+    def __init__(self, table) -> None:
+        self.table = np.ascontiguousarray(table, dtype=np.int32)
+        if self.table.ndim != 1 or not len(self.table) or self.table[0] != 0 or (np.diff(self.table) < 0).any():
+            # (a table that put a score above one it was under would make the best token another than the core's)
+            raise ValueError("the table a model's scores are bent by starts at 0 and never comes down: this one does not")
+
+    def given(self, scores):
+        """The scores as the model gives them out: bent (32-bit, whatever shape they come in)."""
+        scores = np.asarray(scores, dtype=np.int32)
+        return (np.sign(scores) * self.table[np.minimum(np.abs(scores), len(self.table) - 1)]).astype(np.int32)
+
+    def raw(self, scores):
+        """The scores before bending, for a choice that stands equals by them: as they came."""
+        return np.asarray(scores)
+
+
+AS_THEY_ARE = AsTheyAre()
+
+
+def bending(table):
+    """How a model gives its scores out: by ``table`` (its file's "cap"), or, with None, as they are."""
+    return AS_THEY_ARE if table is None else Bent(table)
+
+
 def narrowed(temperature: int, seed: int | None, top_k: int | None, top_p: int | None, off=None) -> tuple:
     """A choice asked for more than a temperature and a seed, as a core is told it: the temperature (0: the best
     token is taken), the seed, the best few, the share of the chance, and ``off``: the tokens written already and
@@ -146,20 +193,21 @@ def each(how, rows: int) -> list:
     return [how] * rows
 
 
-def one(row, how, position: int, allowed=None) -> int:
+def one(row, how, position: int, allowed=None, raw=None) -> int:
     """The token chosen from one position's scores as ``how`` says (None, a temperature and a seed, or
-    ``narrowed``); ``allowed``: the tokens it may be (``allowed_tokens``), or None for any."""
+    ``narrowed``); ``allowed``: the tokens it may be (``allowed_tokens``), or None for any. ``raw``: of a model
+    that bends its scores, the row before bending (``row`` being as the model gives it out), or None."""
     if how is None:
-        return best(row, allowed)
-    some = None if allowed is None else [allowed]
+        return best(row, allowed, raw)
+    some, before = None if allowed is None else [allowed], None if raw is None else np.asarray(raw)[None]
     if len(how) == 2:
-        return chosen(np.asarray(row)[None], *how, [position], some)[0]
+        return chosen(np.asarray(row)[None], *how, [position], some, raw=before)[0]
     temperature, seed, top_k, top_p, off = how
     if off is not None:
         row = lowered(row, *off)
     if not temperature:
-        return best(row, allowed)
-    return chosen(np.asarray(row)[None], temperature, seed, [position], some, top_k=top_k, top_p=top_p)[0]
+        return best(row, allowed, raw)
+    return chosen(np.asarray(row)[None], temperature, seed, [position], some, top_k=top_k, top_p=top_p, raw=before)[0]
 
 
 class Written:
@@ -220,9 +268,16 @@ def allowed_tokens(mask, tokens: int) -> np.ndarray:
     return allowed
 
 
-def best(row, allowed=None) -> int:
-    """The best-scoring token of a row (the first of equals); with ``allowed`` (``allowed_tokens``), of those."""
+def best(row, allowed=None, raw=None) -> int:
+    """The best-scoring token of a row (the first of equals); with ``allowed`` (``allowed_tokens``), of those.
+    ``raw``: of a model that bends its scores, the row before bending: of equals the better by it, then the first."""
     row = np.asarray(row)
+    if raw is not None:
+        among = np.arange(len(row)) if allowed is None else np.asarray(allowed)
+        scores = row[among]
+        among = among[scores == scores.max()]  # (in the order of their numbers, as the allowed are)
+        before = np.asarray(raw)[among]
+        return int(among[int(before.argmax())])
     of_all = int(row.argmax())
     if allowed is None:
         return of_all
@@ -258,12 +313,25 @@ def share_of(total: int, top_p: int) -> int:
     return whole * top_p + ((rest * top_p + (1 << TOP_P) - 1) >> TOP_P)
 
 
-def _of_the_few(among, temperature: int, u: int, top_k: int | None, top_p: int | None) -> int:
+def _of_the_few(among, temperature: int, u: int, top_k: int | None, top_p: int | None, raw=None) -> int:
     """The place in ``among`` (one position's scores, of the tokens it may be) of the token drawn by ``u`` when the
-    draw keeps to the best few, to a share of the chance, or both."""
+    draw keeps to the best few, to a share of the chance, or both. ``raw``: those tokens' scores before bending,
+    of a model that bends them."""
     table, twice, count = weights(), 1 << (TEMPERATURE + 1), len(among)
     if count > 1 << _PLACE:
         raise ValueError(f"a row of {count} scores: the best few are told apart for rows of up to {1 << _PLACE}")
+    if raw is not None:
+        # A score, the score before it and a place do not go into one 64-bit number: the few are found by their
+        # scores (every token that scores as the last of the few does comes along), and those are put in order.
+        scores = among.astype(np.int64)
+        if top_k is not None and top_k < count:
+            near = np.flatnonzero(scores >= np.partition(scores, count - top_k)[count - top_k])
+        else:  # (as below: only those near enough the best to weigh anything)
+            near = np.flatnonzero(scores >= int(scores.max()) - ((2 * len(table) - 1) * temperature - 1) // twice)
+        near = near[np.lexsort((near, -np.asarray(raw)[near].astype(np.int64), -scores[near]))]  # by score, by the score before, the lower place first
+        if top_k is not None:
+            near = near[:top_k]
+        return _drawn_among(near, scores[near], temperature, u, top_p)
     # No two tokens have the same key, and by it they stand as the reference has them: by score, the lower place first.
     keys = standing_keys(among.astype(np.int64), np.arange(count, dtype=np.int64))
     if top_k is not None and top_k < count:
@@ -286,9 +354,14 @@ def among_the_few(keys, temperature: int, u: int, top_p: int | None) -> int:
     first: by their weights at the temperature, those of them that carry the share ``top_p`` if one is asked, added
     up in the order of the tokens' numbers. (A core that found the best few where its scores lie, a card, hands
     these over: so many numbers, not a row.)"""
-    table, twice = weights(), 1 << (TEMPERATURE + 1)
     keys = np.asarray(keys, dtype=np.int64)
-    places, scores = (1 << _PLACE) - 1 - (keys & ((1 << _PLACE) - 1)), keys >> _PLACE
+    return _drawn_among((1 << _PLACE) - 1 - (keys & ((1 << _PLACE) - 1)), keys >> _PLACE, temperature, u, top_p)
+
+
+def _drawn_among(places, scores, temperature: int, u: int, top_p: int | None) -> int:
+    """The place of the token drawn by ``u`` among a few, the best-standing first: their ``places`` in the row and
+    their ``scores`` (64-bit), as they stand."""
+    table, twice = weights(), 1 << (TEMPERATURE + 1)
     under = ((int(scores[0]) - scores) * twice + temperature) // (2 * temperature)
     weighs = table[np.minimum(under, len(table) - 1)] * (under < len(table))  # (past the table: no weight)
     if top_p is not None:
@@ -300,12 +373,15 @@ def among_the_few(keys, temperature: int, u: int, top_p: int | None) -> int:
     return int(places[by_number][np.searchsorted(running, at, side="right")])
 
 
-def chosen(rows, temperature: int, seed: int, positions, allowed=None, top_k: int | None = None, top_p: int | None = None) -> list[int]:
+def chosen(rows, temperature: int, seed: int, positions, allowed=None, top_k: int | None = None, top_p: int | None = None, raw=None) -> list[int]:
     """The token drawn at each position. ``rows``: positions x tokens, each position's scores (whole numbers of
     2^-LOGIT; after any penalties: ``penalized``); ``temperature``: as ``temperature_of`` gives it; ``positions``:
     each row's place in the text; ``allowed``: for each row the tokens it may be (``allowed_tokens``) or None for
     any, or None for any at all; ``top_k``: the best so many only (1 or more); ``top_p``: only those that carry
-    this share of the chance (``top_p_of``). A ``top_p`` of all of it is as none: every token that weighs stays."""
+    this share of the chance (``top_p_of``). A ``top_p`` of all of it is as none: every token that weighs stays.
+    ``raw``: of a model that bends its scores, each position's row before bending (``rows`` being the bent ones,
+    after any penalties): who stays among the best few, or carries the share, goes by it where bent scores are
+    equal. Where every token that weighs stays it changes nothing: equals weigh alike."""
     if top_k is not None and top_k < 1:
         raise ValueError(f"the best few a draw keeps to are 1 or more, not {top_k}")
     if top_p is not None and not 1 <= top_p <= 1 << TOP_P:
@@ -321,7 +397,8 @@ def chosen(rows, temperature: int, seed: int, positions, allowed=None, top_k: in
         some = None if allowed is None else allowed[number]
         among = row if some is None else row[some]  # the tokens not allowed are not there: neither compared nor added up
         if top_p is not None or (top_k is not None and top_k < len(among)):
-            token = _of_the_few(among, temperature, drawn(seed, position), top_k, top_p)
+            before = None if raw is None else raw[number] if some is None else np.asarray(raw[number])[some]
+            token = _of_the_few(among, temperature, drawn(seed, position), top_k, top_p, before)
             tokens.append(token if some is None else int(some[token]))
             continue
         best = int(among.max())

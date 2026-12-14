@@ -10,6 +10,8 @@ It needs a Swift compiler and Apple's Network framework (the device's encrypted 
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import hashlib
 import os
 import pathlib
@@ -59,32 +61,32 @@ def program(tmp_path_factory):
     return made / "device"
 
 
-@pytest.fixture(scope="module")
-def pair(program, files, tmp_path_factory):  # noqa: F811
-    """A Python device ("py") and the Swift one ("sw") at one meeting point, each holding the same model."""
-    folder = tmp_path_factory.mktemp("pair")
-    arrays = np.load(locate_in(files)(NAME))
+@contextlib.contextmanager
+def a_pair(program, locate, name, folder, rows):
+    """A Python device ("py") and the Swift one ("sw") at one meeting point, each holding the model ``name`` (its
+    file of numbers where ``locate`` says), the Swift one from that file laid out in ``folder``."""
+    arrays = np.load(locate(name))
     lib = forward.build()
     ways = {way.name: (way, handle) for way, handle in forward.ways_here(lib, forward.run_of(arrays))}
     way, handle = next(iter(ways.values())) if ways else (None, None)  # as a phone's file is laid out: for a way this processor has
     laid = forward.Whole(arrays, lib, (1, 2), room=400, way=way, handle=handle, from_=1 if way else None)
     image.write(laid, folder / "model.img", holds.of(arrays))
     point = MeetingPoint(SECRET)
-    agent = DeviceAgent("py", WholeEngine(locate_in(files), forward.Processor((1, 2), laid=None)), 1 << 30)
-    server = AgentServer(agent, SECRET, allowed_weights=[NAME], join=point.address)
+    agent = DeviceAgent("py", WholeEngine(locate, forward.Processor((1, 2), laid=None)), 1 << 30)
+    server = AgentServer(agent, SECRET, allowed_weights=[name], join=point.address)
     notes = open(folder / "notes.txt", "w")
-    swift = subprocess.Popen([str(program), "--join", f"127.0.0.1:{point.address[1]}", "--name", "sw", "--weights", NAME, "--image", str(folder / "model.img"),
+    swift = subprocess.Popen([str(program), "--join", f"127.0.0.1:{point.address[1]}", "--name", "sw", "--weights", name, "--image", str(folder / "model.img"),
                               "--threads", "1,2", "--memory-gb", "1", "--machine", "pocket"],
                              env={**os.environ, "FJOTUR_SECRET": SECRET.decode()}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=notes)
     try:
         assert swift.stdout.readline().startswith(b"READY")
-        for name in ("py", "sw"):
+        for who in ("py", "sw"):
             began = time.monotonic()
-            while not point.here(name, wait=1.0):
-                assert time.monotonic() - began < 30, f"{name} did not come: {(folder / 'notes.txt').read_text()[-600:]}"
+            while not point.here(who, wait=1.0):
+                assert time.monotonic() - began < 30, f"{who} did not come: {(folder / 'notes.txt').read_text()[-600:]}"
         both = {"py": point.agent("py"), "sw": point.agent("sw")}
         for one in both.values():
-            one.assign(ROWS)
+            one.assign(rows)
         yield both, point, folder / "notes.txt"
     finally:
         swift.stdin.close()
@@ -95,6 +97,13 @@ def pair(program, files, tmp_path_factory):  # noqa: F811
         server.close()
         point.close()
         notes.close()
+
+
+@pytest.fixture(scope="module")
+def pair(program, files, tmp_path_factory):  # noqa: F811
+    """The two devices, each holding the same small model."""
+    with a_pair(program, locate_in(files), NAME, tmp_path_factory.mktemp("pair"), ROWS) as both:
+        yield both
 
 
 def shown(value):
@@ -306,3 +315,60 @@ def test_a_caller_that_stops_listening(pair):
         assert [r.outcome for r in one.settled_since(0, 5000)["records"] if r.chunk_id == f"c {name}"] == ["cancelled"], name
         assert len(first) == 3
     assert ", then: " in notes.read_text()  # and its own notes say the writing was cut off, not that it ended
+
+
+BENDS = "a model that bends its scores"
+
+
+def test_a_model_that_bends_its_scores_is_answered_alike(program, files, tmp_path):  # noqa: F811
+    """A model whose scores are bent towards a limit before they are given out: the phone's device has the table
+    in the file laid out for it, gives the bent scores and draws from them, as the Python device does."""
+    import integer_spec  # (its folder is on the path: the tests this one takes its model from put it there)
+    import torch
+
+    arrays = {**np.load(locate_in(files)(NAME)), "cap": integer_spec.bent_towards(0.5)}
+    np.savez(locate_in(tmp_path)(BENDS), **arrays)
+    whole = ChunkRef(BENDS)
+    with a_pair(program, locate_in(tmp_path), BENDS, tmp_path, [Slot("main", 2, None, frozenset({whole}), True, room=2048)]) as (both, _, _):
+        prompt = SHORT[:12]
+        requests = {
+            "writing": lambda one: list(one.generate("b1", whole, "a", prompt, 9)),
+            "writing by chance": lambda one: list(one.generate("b2", whole, "c", prompt, 12, Sampling(1.5, 1))),
+            "reading that again by chance, with its scores": lambda one: one.run("b3", whole, "c", tokens=[31, 32, 33, 34, 35], rewind=4, last=5, sampling=Sampling(0.6, 2**53 - 1), with_scores=True),
+            "the scores it gives": lambda one: one.run("b4", whole, "d", tokens=prompt, last=len(prompt), with_scores=True),
+        }
+        got = {what: asked(both, ask) for what, ask in requests.items()}
+        assert all(each["py"][0] == "ok" and each["py"] == each["sw"] for each in got.values()), got
+        # and the scores given are the bent ones, which are not the ones the model's steps end in
+        reference = integer_spec.Reference(arrays)
+        with torch.no_grad():
+            raw = reference.forward(prompt, at=list(range(len(prompt))))
+            bent = reference.bent(raw)
+        out = both["sw"].run("b5", whole, "e", tokens=prompt, last=len(prompt), with_scores=True)
+        assert np.array_equal(np.frombuffer(out.scores.data, dtype=np.float32).reshape(out.scores.shape), bent.numpy().astype(np.float32) / 4096.0)
+        assert int((bent != raw).sum()) > raw.numel() // 2 and list(out.tokens) == raw.argmax(-1).tolist()
+        # (drawn from the bent scores: from those before, at the same temperature and seed, other tokens come)
+        drawn = integer_spec.sampled(bent[-1].tolist(), integer_spec.temperature_of(1.5), integer_spec.drawn(1, len(prompt) - 1))
+        assert got["writing by chance"]["sw"][1][0] == drawn
+
+
+def test_a_model_whose_layers_have_sizes_of_their_own_is_refused_by_the_phones_device(program, tmp_path):
+    """What a job remembers is made, sized and handed over by the phone's device as the first layer's sizes say:
+    a model whose layers differ is not opened there, in words, before anything of it is computed."""
+    import integer_model
+    import integer_spec
+    import torch
+    from test_gemma4 import a_gemma4
+    from test_gemma4_whole import asking_softly, tokens
+
+    a_gemma4(tmp_path, change=asking_softly())
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(tmp_path), [tokens(40, seed) for seed in range(10, 14)], run=16, mix=0, positions=384)[0]
+    lib = forward.build()
+    laid = forward.Whole(arrays, lib, (1, 2), room=64)
+    assert not lib.model_layers_alike(ctypes.byref(laid.model))
+    image.write(laid, tmp_path / "gemma.img", holds.of(arrays))
+    went = subprocess.run([str(program), "--join", "127.0.0.1:9", "--name", "sw", "--weights", "gemma", "--image", str(tmp_path / "gemma.img")],
+                          env={**os.environ, "FJOTUR_SECRET": SECRET.decode()}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert went.returncode == 2 and "its layers have sizes of their own" in went.stderr, went.stderr[-500:]

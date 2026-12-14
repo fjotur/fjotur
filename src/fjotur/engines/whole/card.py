@@ -1159,6 +1159,7 @@ class OnCard:
 
     tied = False  # the scores keep their own copy of the weights they are taken against, in the form products want
     guessed_by = None  # of a model: the layer for guessing opened for it on this card, if one was and is still there (a weak reference)
+    bends = by_chance.AS_THEY_ARE  # its scores are given out as its steps end in them (a model that bends them is refused: ``COMPUTES``)
 
     def __init__(self, arrays, card: Card, stored=None, tables=None) -> None:
         """``stored``: what gives the weights where they lie in the file of ``arrays`` (``get(name)``, as

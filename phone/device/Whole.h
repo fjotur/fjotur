@@ -21,6 +21,13 @@ int64_t model_layers(const void *model);
 int64_t model_width(const void *model);
 int64_t model_kv_heads(const void *model);
 int64_t model_head(const void *model);
+// (those two are the first layer's.) Whether every layer has as many heads to remember, of the same width.
+int model_layers_alike(const void *model);
+// Whether the model bends its scores towards a limit before it gives them out, and scores as it gives them out
+// where they lie (of a model that does not bend them: as they are). A pass gives the scores before bending, and
+// the best token by them.
+int model_bends(const void *model);
+void bent(const void *model, int32_t *scores, int64_t count);
 
 // What one job remembers of so many layers.
 void *state_of(const void *model, int64_t layers, int64_t room);
