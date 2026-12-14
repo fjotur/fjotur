@@ -79,6 +79,10 @@ export function App() {
   };
   const Screen = SCREENS[screen];
   const unreachable = error instanceof ApiError && error.code === "unreachable";
+  // On a phone the screens are one row that scrolls sideways; keep the one shown in view.
+  useEffect(() => {
+    document.querySelector('.top nav a[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [screen, settled, waited]);
   if (!settled && !waited) return null;
   const languages = (
     <>
