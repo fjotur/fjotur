@@ -286,6 +286,17 @@ class Runner:
                         attempts=[])
             self._end(caller, key, "failed", e.reason, e.detail)
             return
+        if job.replaces:  # it takes the place in line of the one it replaces, which is cancelled for it
+            old = self.folder.state(caller, job.replaces) or {}
+            if old.get("state") != "queued" or any(a.caller == caller and a.key == job.replaces for a in self._running()):
+                write_whole(where / "job.json", {"caller": caller, "handed": data, "digest": job.digest, "received": received})
+                self._write(caller, key, job=f"{caller}/{key}", key=key, group=job.group, batch=job.batch, received=received, attempts=[])
+                self._end(caller, key, "failed", "refused", f"replaces: {job.replaces} is {old.get('state') or 'not here'} now, "
+                          "not queued: nothing was replaced")
+                return
+            received = old.get("received") or received
+            self._write(caller, job.replaces, replaced_by=key)
+            self._end(caller, job.replaces, "cancelled", "replaced", f"by {key}")
         write_whole(where / "job.json", {"caller": caller, "handed": data, "digest": job.digest, "received": received})
         self._write(caller, key, job=f"{caller}/{key}", key=key, group=job.group, batch=job.batch, state="queued", received=received,
                     attempts=[],

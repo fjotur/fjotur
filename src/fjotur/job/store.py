@@ -119,6 +119,14 @@ class Desk:
         self._caller(caller)
         job = read(data, self.clock())
         handed = read_json(self.folder.job(caller, job.key) / "job.json")
+        if job.replaces and handed is None:  # said at once where it is plain; the runner looks again as it takes it in
+            old = self.folder.state(caller, job.replaces)
+            if old is None and not any(self._pending(caller, job.replaces)):
+                raise Refused("refused", f"replaces: no job {job.replaces} of {caller}")
+            if old is not None and old.get("state") == "running":
+                raise Refused("refused", f"replaces: {job.replaces} is running; cancel it (cancel {job.replaces}) or let it end")
+            if old is not None and old.get("state") in ("done", "failed", "cancelled"):
+                raise Refused("refused", f"replaces: {job.replaces} has ended ({old['state']}): nothing to replace; hand this in without replaces")
         if handed is not None:
             if handed.get("digest") != job.digest:
                 raise Refused("refused", f"{job.key} was handed in before with other content: a new job needs a new key")

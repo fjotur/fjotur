@@ -940,3 +940,29 @@ def test_a_job_holding_more_than_it_asked_goes_on_warned_and_is_the_first_stoppe
     state = drive(runner, folder, "owner", "greedy")
     assert state["state"] == "failed" and state["reason"] == "memory" and "hand it in again asking for more" in state["detail"]
     assert state["attempts"][-1]["end"] == "memory" and "1.5 GiB, 1 GiB asked" in state["attempts"][-1]["why"]
+
+
+def test_a_job_handed_in_again_with_replaces_takes_the_queued_ones_place_and_cancels_it(place):
+    folder, desk, runner, tools, tmp = place
+    desk.submit("owner", job("blocker", ["/bin/sleep", "30"], resources={"threads": 8, "memory_gib": 1, "max_minutes": 5}))
+    drive(runner, folder, "owner", "blocker", until=("running",))
+    desk.submit("owner", job("small", ["/usr/bin/true"], resources={"threads": 2, "memory_gib": 1, "max_minutes": 5}))
+    desk.submit("owner", job("other", ["/usr/bin/true"]))
+    for _ in range(3):
+        runner.step()
+        time.sleep(0.05)
+    with pytest.raises(Refused, match="is running"):
+        desk.submit("owner", job("x", ["/usr/bin/true"], replaces="blocker"))
+    with pytest.raises(Refused, match="no job nope"):
+        desk.submit("owner", job("y", ["/usr/bin/true"], replaces="nope"))
+    first = folder.state("owner", "small")["received"]
+    desk.submit("owner", job("bigger", ["/usr/bin/true"], resources={"threads": 2, "memory_gib": 3, "max_minutes": 5}, replaces="small"))
+    runner.take_requests()
+    old, new = folder.state("owner", "small"), folder.state("owner", "bigger")
+    assert old["state"] == "cancelled" and old["reason"] == "replaced" and old["replaced_by"] == "bigger"
+    assert new["state"] == "queued" and new["received"] == first  # its place in line, ahead of "other"
+    with pytest.raises(Refused, match="has ended"):
+        desk.submit("owner", job("z", ["/usr/bin/true"], replaces="small"))
+    desk.cancel("owner", "blocker")
+    assert drive(runner, folder, "owner", "bigger")["state"] == "done"
+    drive(runner, folder, "owner", "other")

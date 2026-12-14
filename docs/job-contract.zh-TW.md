@@ -157,7 +157,7 @@ equivalence: distribution   # distribution | quality(單位契約的兩級等價
 ### 失敗後怎麼重交
 
 `key` 認的是整份內容(整個 JSON,包括 `resources`)。同一個 `key`、內容一個字都沒改，再交一次不會重做，回的是原本那份工作現在的狀態;已經失敗的，回的還是那筆失敗。
-內容改了(例如把 `memory_gib` 調高)又沿用同一個 `key`,會被拒收:`was handed in before with other content: a new job needs a new key`。
+內容改了(例如把 `memory_gib` 調高)又沿用同一個 `key`,會被拒收:`was handed in before with other content: a new job needs a new key`。要改還在排隊的工作(例如調高記憶體),用新的 `key` 重交，並寫 `replaces: <舊 key>`(2026-12-14 起):舊的會以 `cancelled`(原因 `replaced`,`replaced_by` 寫新的 key)結束，新的接手它在隊伍裡的位置。舊的如果已經在跑或已經結束，就會拒收並說明;在跑的要先取消或等它跑完。
 所以失敗後要重做，一律換一個新的 `key`(例如加 `-b`、`-c`)。不是工作本身的錯而被中斷的(機器掉線、主人拿回、記憶體被別的程式佔走、
 runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner 被停下的那次 attempt 有 `why`,寫是誰、為什麼停的(例如部署新版而重開);部署新版期間不會開始新的工作：排隊的工作照樣寫出自己真正在等什麼，只有本來就能開始的那份會寫「would start now, but …」,並寫出最晚到幾點;因為主人要回記憶體(memory)而停下的 attempt,`why` 會寫原因，以及當時最忙的幾個程式(名稱、pid、CPU、記憶體);紀錄的 `attempts` 會多一筆，等待訊息也會說上一次做到一半被停下。工作在跑的時候,`status` 的 `log` 是這次 attempt 從開頭(`--- attempt N …` 那行)到現在的輸出。
 

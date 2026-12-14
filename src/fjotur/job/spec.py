@@ -72,6 +72,7 @@ class Command:
     workdir: str | None = None  # where the command runs, inside an unpacked input; None: the work folder itself
     platforms: tuple[str, ...] = ()  # any of these (``requires.platform`` given as a list): results may differ across them
     stop_grace_s: float = 60.0  # how long a command is given, once asked to stop (SIGTERM), before it is ended
+    replaces: str | None = None  # a queued job of the same caller this one takes the place of (cancelled for it)
 
     def may_run_on(self, platform: str) -> bool:
         """On a program unit of ``platform``: one named, or one of those named. A job that names none stays on the
@@ -142,7 +143,7 @@ def _inside_unpacked(where: str, path, inputs: dict[str, Source]) -> str | None:
 def read(data: dict, now: datetime.datetime) -> Command:
     """A job from what a caller handed in (already parsed from JSON or YAML)."""
     top = _fields("the job", data, {"v", "kind", "key", "group", "batch", "workdir", "after", "class", "deadline", "environment", "command", "inputs",
-                                    "outputs", "resources", "requires", "seed", "deterministic", "notify"},
+                                    "outputs", "resources", "requires", "seed", "deterministic", "notify", "replaces"},
                   {"v", "kind", "key", "command", "resources"})
     if top["v"] != 1:
         raise Refused("refused", f"this is version 1 of the job contract, not {top['v']!r}")
@@ -162,6 +163,9 @@ def read(data: dict, now: datetime.datetime) -> Command:
     after = tuple(str(k) for k in top.get("after", ()))
     if any(not NAME.match(k) for k in after) or key in after:
         raise Refused("refused", "after: keys of other jobs of yours")
+    replaces = top.get("replaces")
+    if replaces is not None and (not NAME.match(str(replaces)) or str(replaces) == key):
+        raise Refused("refused", "replaces: the key of another job of yours, still queued")
     if top.get("class", "batch") != "batch":
         raise Refused("refused", "a command job is batch only")
 
@@ -230,7 +234,7 @@ def read(data: dict, now: datetime.datetime) -> Command:
     return Command(key, None if group is None else str(group), after, deadline, tuple(command), environment, inputs, outputs, threads,
                    float(r["memory_gib"]), float(r.get("disk_gib", 0)), float(r["max_minutes"]), q.get("platform"), q.get("engine"),
                    top.get("seed"), deterministic, notify, digest, None if batch is None else str(batch), workdir, platforms,
-                   float(grace))
+                   float(grace), None if replaces is None else str(replaces))
 
 
 def format_text() -> str:
