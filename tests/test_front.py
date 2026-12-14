@@ -1650,3 +1650,21 @@ def test_a_curve_the_budget_ended_is_measured_again_once_the_budget_is_larger():
     assert budget_outgrew(cut, WithinBudget(80.0))
     assert not budget_outgrew(cut, WithinBudget(50.0)) and not budget_outgrew(cut, KeepShare())
     assert not budget_outgrew(Concurrency(True, {1: 30.0, 2: 35.0}, "a", None), WithinBudget(80.0))
+
+
+def test_a_piece_waits_longer_on_a_device_where_more_jobs_share_the_line(monkeypatch):
+    from fjotur import coordinate
+    from fjotur.contract import Output
+
+    waits = {}
+
+    def one_pass(line, job, tokens, *, sampling, at, wait_for):
+        waits.setdefault(job, []).append(wait_for)
+        return Output(tokens=(1,), read=at + len(tokens))
+
+    monkeypatch.setattr(coordinate, "one_pass", one_pass)
+    monkeypatch.setattr(coordinate, "waits_in_order", lambda line: True)
+    line = [object(), object()]
+    coordinate.read_only(line, "alone", list(range(20)), read_in=4, start=0)
+    coordinate.read_only(line, "shared", list(range(20)), read_in=4, start=0, sharing=8)
+    assert set(waits["shared"]) == {8 * waits["alone"][0]} and waits["alone"][0] > 0

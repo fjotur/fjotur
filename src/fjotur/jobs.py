@@ -714,7 +714,8 @@ class JobQueue:
                     # room does not keep it again, or it would take the room it was started again for.
                     job.read_kept = True
                     reach = read_only(self._main, job.name, feed[:upto - before], read_in=self._read_in, start=before,
-                                      read=lambda done: job.out.put(Reading(before + done, total)), sampling=job.sampling)
+                                      read=lambda done: job.out.put(Reading(before + done, total)), sampling=job.sampling,
+                                      sharing=self._main_seats)
                     self._keep_read(job, reach)
                     feed, before = feed[upto - before:], reach
                 if drafts is not None and job.within is None and job.max_tokens > 0:
@@ -723,14 +724,16 @@ class JobQueue:
                     job.drafted = True
                     if len(feed) > 1:
                         before = read_only(self._main, job.name, feed[:-1], read_in=self._read_in, start=before,
-                                           read=lambda done: job.out.put(Reading(before + done, total)), sampling=job.sampling)
+                                           read=lambda done: job.out.put(Reading(before + done, total)), sampling=job.sampling,
+                                           sharing=self._main_seats)
                     yield from (token for token, _ in guess_ahead(
                         self._main, None, job.name, feed[-1:], job.max_tokens, most=drafts.most, sampling=job.sampling,
                         stop=job.ends_at, pass_ms=drafts.pass_ms, drafting=True, draft_ms=drafts.draft_ms,
                         sure_above=drafts.sure_above))
                     return
                 yield from generate(self._main, job.name, feed, job.max_tokens, job.sampling, job.ends_at, read_in=self._read_in,
-                                    read=lambda done: job.out.put(Reading(before + done, total)), start=before, within=job.within)
+                                    read=lambda done: job.out.put(Reading(before + done, total)), start=before, within=job.within,
+                                    sharing=self._main_seats)
 
             stream = self._room_made(job, start)
         cut_short, written, failed, stepped = False, [], False, False

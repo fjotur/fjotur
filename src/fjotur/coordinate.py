@@ -161,16 +161,19 @@ def _stop_everywhere(line: Line, job: str) -> None:
 
 
 def _read_overlapping(line: Line, job: str, pieces: list[tuple[int, list[int]]], first: tuple[int, list[int]],
-                      sampling: Sampling, read: Callable[[int], None] | None, done_after: list[int]) -> Output:
+                      sampling: Sampling, read: Callable[[int], None] | None, done_after: list[int],
+                      sharing: int = 1) -> Output:
     """Read ``pieces`` (each its position and its tokens) down the line, the next sent while those ahead of it are
     still on later devices, and then ``first``, the pass that writes the first token; that pass's output. A window of
     one piece more than the line has devices keeps each of them busy and bounds what waits. ``read`` is told how many
     have been read, in order, as the pieces come back. If any fails, the job is stopped on every device (nothing is
-    left waiting there) and the error is raised."""
+    left waiting there) and the error is raised. ``sharing``: how many jobs the line may be serving at once, each
+    of whose passes a device reads between this job's: a piece waits on a device that much longer for those ahead of
+    it (8 jobs reading 7,400 tokens each on a PC's processor and card went past the wait of one job alone)."""
     from concurrent.futures import ThreadPoolExecutor
 
     window = len(line) + 1
-    wait_for = window * max(len(tokens) for _, tokens in [*pieces, first]) * WAIT_PER_POSITION_S
+    wait_for = window * max(len(tokens) for _, tokens in [*pieces, first]) * WAIT_PER_POSITION_S * max(1, sharing)
     sent: deque = deque()
     with ThreadPoolExecutor(max_workers=window, thread_name_prefix=f"read-{job}") as pool:
         try:
@@ -212,6 +215,7 @@ def generate(
     read: Callable[[int], None] | None = None,
     start: int | None = None,
     within: Within | None = None,
+    sharing: int = 1,
 ) -> Iterator[int]:
     """Read ``tokens`` and write up to ``max_tokens`` more, ending early after
     a token in ``stop`` (the model's end-of-text token, say), which is still
@@ -233,7 +237,7 @@ def generate(
 
     ``within``: a part of what is written kept to a form (``Within``)."""
     if within is not None:
-        yield from _written_within(line, job, tokens, max_tokens, sampling, stop, within, read_in, read, start)
+        yield from _written_within(line, job, tokens, max_tokens, sampling, stop, within, read_in, read, start, sharing)
         return
     tokens, at = list(tokens), None  # the first pass takes the job wherever it stands
     if (read_in > 0 and max_tokens > 0 and start is not None and len(line) > 1 and len(tokens) > read_in
@@ -241,7 +245,7 @@ def generate(
         # Over several devices, with where the job stands known: the pieces overlap down the line.
         ends = list(range(read_in, len(tokens), read_in))  # where each piece but the last ends; the last writes
         pieces = [(start + begin, tokens[begin:end]) for begin, end in zip([0, *ends], ends)]
-        out = _read_overlapping(line, job, pieces, (start + ends[-1], tokens[ends[-1]:]), sampling, read, ends)
+        out = _read_overlapping(line, job, pieces, (start + ends[-1], tokens[ends[-1]:]), sampling, read, ends, sharing)
         feed, at = list(out.tokens), out.read
         yield feed[0]
         if feed[0] in stop:
@@ -275,7 +279,7 @@ def generate(
 
 
 def read_only(line: Line, job: str, tokens: Sequence[int], read_in: int = 0, read: Callable[[int], None] | None = None,
-              start: int | None = None, sampling: Sampling = Sampling()) -> int:
+              start: int | None = None, sampling: Sampling = Sampling(), sharing: int = 1) -> int:
     """Read ``tokens`` and write nothing; where the job stands after (how many tokens of it its line has read). Read
     as ``generate`` reads a prompt: in pieces of ``read_in`` where it is longer, overlapping down a line of several
     devices where they can and where the job stands is known (``start``), ``read`` told how many have been read after
@@ -287,7 +291,7 @@ def read_only(line: Line, job: str, tokens: Sequence[int], read_in: int = 0, rea
     if read_in > 0 and start is not None and len(line) > 1 and len(tokens) > read_in and waits_in_order(line):
         ends = list(range(read_in, len(tokens), read_in))
         pieces = [(start + begin, tokens[begin:end]) for begin, end in zip([0, *ends], ends)]
-        return _read_overlapping(line, job, pieces, (start + ends[-1], tokens[ends[-1]:]), sampling, read, ends).read
+        return _read_overlapping(line, job, pieces, (start + ends[-1], tokens[ends[-1]:]), sampling, read, ends, sharing).read
     done, at = 0, None
     while read_in > 0 and len(tokens) - done > read_in:
         at = one_pass(line, job, tokens[done:done + read_in], at=at, sampling=sampling).read
@@ -298,7 +302,7 @@ def read_only(line: Line, job: str, tokens: Sequence[int], read_in: int = 0, rea
 
 
 def _written_within(line: Line, job: str, tokens: Sequence[int], max_tokens: int, sampling: Sampling,
-                    stop: Collection[int], within: Within, read_in: int, read, start) -> Iterator[int]:
+                    stop: Collection[int], within: Within, read_in: int, read, start, sharing: int = 1) -> Iterator[int]:
     """``generate`` with a form (``Within``): the model's own writing stops at a token that opens it; that token,
     chosen but not yet read, is read by the first pass under the form. A token the form alone allows is not chosen:
     it is read with the next pass. Once the form is complete, its last token goes back to the model's own writing,
@@ -322,9 +326,10 @@ def _written_within(line: Line, job: str, tokens: Sequence[int], max_tokens: int
     given = within.forced(written, max_tokens)  # written for the model, before the form
     feed: list[int] = []
     if given:
-        read_only(line, job, tokens, read_in=read_in, read=read, start=start, sampling=sampling)
+        read_only(line, job, tokens, read_in=read_in, read=read, start=start, sampling=sampling, sharing=sharing)
     else:
-        free = generate(line, job, tokens, stretch(max_tokens), sampling, stops(), read_in=read_in, read=read, start=start)
+        free = generate(line, job, tokens, stretch(max_tokens), sampling, stops(), read_in=read_in, read=read, start=start,
+                        sharing=sharing)
     while True:
         while not given:  # the model writes by itself until a form begins
             opened, after = False, None
