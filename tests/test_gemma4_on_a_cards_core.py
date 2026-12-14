@@ -153,25 +153,41 @@ def test_a_gemma_written_as_a_large_one_is_the_specs_on_a_cards_core(run, mix, t
         read_on_a_card_as_the_reference_reads(cards_core("step by step").open(file), integer_spec.Reference(file), "step by step", split=3, tokens=tokens)
 
 
-@pytest.mark.parametrize("how", CARDS)
-def test_layers_alike_that_bring_their_heads_to_length_one_go_without_a_cards_kernels(tmp_path_factory, how):
-    """A model of this kind whose layers are all of one size and look at everything is what the card's own kernels
-    take of the first kinds of attention: of this kind they have been set against nothing, so it goes by the
-    library's steps there too, and gives the spec's scores."""
+@pytest.fixture(scope="module", params=["in a Gemma's forms", "its stream in the first forms"])
+def alike(request, tmp_path_factory):
+    """A model of this kind whose layers are all of one size and look at everything, without the table its scores
+    are bent by: written as a Gemma 4 is, and with its stream kept and read in the first form of each (24 bits,
+    on the normalisation's grid before the gains, one inner grid), which leaves nothing but its kind of attention
+    and its way back to the stream between it and what the card's kernels were written for."""
     directory, drawn, change = tmp_path_factory.mktemp("gemma4_alike"), torch.Generator().manual_seed(11), {}
     for layer in range(3):  # (gains that leave attention soft, as ``asking_softly`` gives a model of both kinds of layer)
         for short in "qk":
             change[f"model.layers.{layer}.self_attn.{short}_norm.weight"] = (torch.rand(16, generator=drawn) * 1.5 + 0.25) * 0.4
         change[f"model.layers.{layer}.layer_scalar"] = torch.rand(1, generator=drawn) * 0.3 + 0.6
     a_gemma4(directory, kinds=["full_attention"] * 3, change=change)
-    torch.manual_seed(0)
-    with torch.no_grad():
-        arrays = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 18)], run=16, mix=0, positions=384)[0]
-    arrays = {key: value for key, value in arrays.items() if key != "cap"}
-    model = cards_core(how).open(arrays)
+    model, before = integer_model.Model(directory), dict(integer_spec.FORMS)
+    if request.param == "its stream in the first forms":
+        integer_spec.FORMS[type(model.family)] = integer_spec.Forms()
+    try:
+        torch.manual_seed(0)
+        with torch.no_grad():
+            arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 18)], run=16, mix=0, positions=384)[0]
+    finally:
+        integer_spec.FORMS.clear()
+        integer_spec.FORMS.update(before)
+    assert card.in_the_first_forms({**arrays, "back": np.array([0])}) == (request.param == "its stream in the first forms") and int(arrays["back"][0]) == 1
+    return {key: value for key, value in arrays.items() if key != "cap"}
+
+
+@pytest.mark.parametrize("how", CARDS)
+def test_layers_alike_that_bring_their_heads_to_length_one_go_without_a_cards_kernels(alike, how):
+    """A model of this kind whose layers are all of one size and look at everything is what the card's kernels
+    take of the first kinds of attention: of this kind they have been set against nothing, so it goes by the
+    library's steps there too, with its stream in whichever forms, and gives the spec's scores."""
+    model = cards_core(how).open(alike)
     assert model.alike and not any(at.window for at in model.at) and set(model.kinds) == {shifts.NORMED}
     assert type(model) is card.OnCard and model.lies is None
-    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(arrays), how, tokens=tokens)
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(alike), how, tokens=tokens)
 
 
 @pytest.fixture(scope="module")
