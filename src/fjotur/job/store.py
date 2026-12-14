@@ -219,6 +219,28 @@ class Desk:
             raise Refused("refused", f"{name} is not an output to return; it stays here at {out['path']}")
         return pathlib.Path(out["path"])
 
+    def room(self, memory_gib: float | None = None) -> dict:
+        """What command jobs may have on this machine, as the job service said it last (``Runner.memory_said``): now,
+        usually and at most; with ``memory_gib``, how many jobs asking that many fit at once in each."""
+        said = read_json(self.folder.root / "machines.json") or {}
+        here = next((m for m in said.get("machines") or [] if m.get("here")), None)
+        memory = (here or {}).get("memory")
+        if memory is None:
+            raise Refused("refused", "the job service here has not said how much memory jobs may have (it is not running, "
+                                     "or its host does not say)")
+        age = self.clock().timestamp() - float(said.get("at") or 0)
+        answer = {**memory, "said_s_ago": round(age), "machine": here.get("machine"),
+                  "what": {"now_gib": "what a job starting now could have, beside the jobs running here",
+                           "usual_gib": "what jobs could have with none of them running, as it usually is (the median since usual_since)",
+                           "most_gib": "what jobs could have with nothing else running on this machine"}}
+        if memory_gib is not None:
+            if memory_gib <= 0:
+                raise Refused("refused", "memory_gib: more than 0")
+            answer["asking"] = memory_gib
+            answer["fit"] = {k.removesuffix("_gib"): int(memory[k] // memory_gib) if memory.get(k) is not None else None
+                             for k in ("now_gib", "usual_gib", "most_gib")}
+        return answer
+
     def cancel(self, caller: str, key: str) -> dict:
         state = self.result(caller, key)
         if state.get("state") in ("done", "failed", "cancelled"):

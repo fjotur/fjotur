@@ -47,6 +47,11 @@ TOOLS = [
     {"name": "job_format", "action": "format",
      "description": "How a command job is written: its fields, states and the record job_result gives (the job contract).",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "job_room", "action": "room",
+     "description": "How much memory command jobs may have on this machine: now (beside the jobs running), usually (with "
+     "none running, the median of the last day) and at most (with nothing else running); with memory_gib, how many jobs "
+     "asking that many fit at once in each. Read only.",
+     "inputSchema": {"type": "object", "properties": {"memory_gib": {"type": "number"}}}},
     {"name": "cancel_job", "action": "cancel",
      "description": "Cancel a job that has not ended.",
      "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}},
@@ -73,6 +78,9 @@ def call(desk: Desk, caller: str | None, name: str, arguments: dict):
         return desk.result(caller, str(arguments["key"]))
     if name == "cancel_job":
         return desk.cancel(caller, str(arguments["key"]))
+    if name == "job_room":
+        given = arguments.get("memory_gib")
+        return desk.room(None if given is None else float(given))
     if name == "hash_path":
         from .spec import hash_of
 

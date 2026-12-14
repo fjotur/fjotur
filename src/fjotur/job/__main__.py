@@ -59,12 +59,12 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     command = argv[argv.index("--") + 1:] if "--" in argv else []  # run: the command, every word after --
     argv = argv[:argv.index("--")] if "--" in argv else argv
     parser = argparse.ArgumentParser(description="Jobs handed in to fjotur.")
-    parser.add_argument("what", choices=["submit", "run", "status", "result", "cancel", "format", "hash", "work", "unit"])
+    parser.add_argument("what", choices=["submit", "run", "status", "result", "cancel", "room", "format", "hash", "work", "unit"])
     parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch (none: every job running or queued here); result, cancel: a key")
     parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else " + DEFAULT_FOLDER + ")")
     parser.add_argument("--files", action="store_true", help="hash: a folder's files too, each with its sha256")
     parser.add_argument("--full", action="store_true", help="status: the environment's whole package list too (left out by default)")
-    parser.add_argument("--memory", type=float, help="run: GiB the command may hold at most")
+    parser.add_argument("--memory", type=float, help="run: GiB the command asks; room: how many jobs asking this many fit")
     parser.add_argument("--minutes", type=int, default=60, help="run: minutes it may run at most (default 60)")
     parser.add_argument("--key", default=None, help="run: the job's key (default: run- and the time)")
     parser.add_argument("--out", action="append", default=[], metavar="NAME",
@@ -111,6 +111,9 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     try:
         if caller is None:
             raise Refused("refused", "the caller is not known (brunna named none): nothing is taken in no one's name")
+        if args.what == "room":  # what jobs may have here: now, usually, at most (and how many of a size fit)
+            print(json.dumps(desk.room(args.memory), ensure_ascii=False, indent=1), file=out)
+            return 0
         if args.what == "run":  # this folder and a command, as a job: no file to write, no tar to make
             answer = desk.submit(caller, run_job(args, command, cwd or pathlib.Path.cwd(), environ))
             print(json.dumps(answer, ensure_ascii=False, indent=1, default=str), file=out)

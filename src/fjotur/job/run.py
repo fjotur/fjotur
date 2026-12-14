@@ -22,6 +22,7 @@ machine's owner puts it back without that counting toward failing it.
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import datetime
 import json
@@ -44,6 +45,8 @@ ENDED = ("done", "failed", "cancelled")  # a job in one of these is not looked a
 
 
 MACHINES_FILE = "machines.json"  # the machines the job service has now, for whoever hands jobs in
+ROOM_SEEN_EVERY_S = 60.0  # how often what command jobs could have here is kept, for what they usually have
+ROOM_SEEN_MOST = 24 * 60  # a day of them
 
 
 # Why an attempt ended part way, for each end that is tried again.
@@ -158,6 +161,10 @@ class Runner:
         self.held = held  # why this machine's own lending is held now (its owner is using it), or None
         self._said_no_load = False
         self._said_machines = -60.0
+        # What command jobs could have here, with none of this service's own running, once a minute for a day: its
+        # median is what they usually have, which is less than the most whenever other programs hold memory.
+        self._room_seen: collections.deque = collections.deque(maxlen=ROOM_SEEN_MOST)
+        self._room_since: str | None = None
         self.units = units  # the program units of other machines (``units.UnitServer``), or None
         self.execution = Execution(tools, folder.cache, tick, every, clock=lambda: self.clock().isoformat())
         self.lock = threading.Lock()
@@ -481,6 +488,7 @@ class Runner:
         units = [{"name": u.name, "machine": u.machine, "platform": u.platform, "threads": u.threads, "memory_gib": u.memory_gib,
                   "seats": u.seats, "running": len(u.running), "held": "taken back by its owner" if u.leaving else None}
                  for u in (self.units.connected() if self.units else [])]
+        here["memory"] = self.memory_said()
         try:
             write_whole(self.folder.root / MACHINES_FILE, {"at": self.clock().timestamp(), "machines": [here, *units]})
         except OSError as e:  # noqa: PERF203 - said, and the jobs go on
@@ -613,6 +621,28 @@ class Runner:
             return path.read_text(encoding="utf-8").strip() or None
         except FileNotFoundError:
             return None
+
+    def memory_said(self) -> dict | None:
+        """What command jobs may have here, as three numbers that are not to be mixed up: ``now_gib``, what a job
+        starting now could have (beside those running, as they may grow to what they asked); ``usual_gib``, what jobs
+        could have with none of these running, the median of a day of it (since ``usual_since``); ``most_gib``, what
+        they could have with nothing else running on the machine. None where the host says none of it."""
+        if self.memory is None or (room := self.memory.room_gib()) is None:
+            return None
+        here = list(self.here.values())
+        held = sum(a.holding for a in here)
+        bounds = [b for b in (self.memory.cap_gib(), self.lend.memory_gib) if b is not None]
+        now = room - sum(max(0.0, a.job.memory_gib - a.holding) for a in here)
+        now = min([now, *(b - sum(a.job.memory_gib for a in here) for b in bounds)])
+        alone = min([room + held, *bounds])  # with none of this service's jobs running
+        if not self._room_seen or self.tick() - self._room_seen[-1][0] >= ROOM_SEEN_EVERY_S:
+            self._room_seen.append((self.tick(), alone))
+            self._room_since = self._room_since or self.clock().isoformat()
+        seen = sorted(gib for _, gib in self._room_seen)
+        most = self.memory.most_gib()
+        return {"now_gib": round(max(0.0, now), 1), "usual_gib": round(seen[len(seen) // 2], 1),
+                "most_gib": None if most is None else round(min([most, *bounds]), 1),
+                "usual_since": self._room_since, "usual_of": len(seen)}
 
     def _over(self, attempt: _Attempt, gib: float) -> None:
         attempt.over = gib

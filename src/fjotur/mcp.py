@@ -227,6 +227,10 @@ TOOLS = [
     {"name": "job_format", "description": "Returns how a command job is written: every field (inputs, outputs, environment, "
      "resources, requires), the states a job goes through and the record job_result gives (the job contract, in Traditional "
      "Chinese). Read only.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "job_room", "description": "Returns how much memory command jobs may have on this machine: now_gib (a job "
+     "starting now, beside those running), usual_gib (with none running, the median of the last day) and most_gib (with "
+     "nothing else running on it); with memory_gib, how many jobs asking that many fit at once in each. Read only.",
+     "inputSchema": {"type": "object", "properties": {"memory_gib": {"type": "number"}}}},
     {"name": "hash_path", "description": "Returns the sha256 to give for a command job's input by path: a file's, or a "
      "folder's (the sha256 of one line per file, '<relative path>\\0<its sha256>\\n', in path order), its bytes, and with files "
      "each file's relative path and sha256. Reads the path on the machine this server runs on, where the job would read it. Read only.",
@@ -358,6 +362,10 @@ class Tools:
             if state is None or found.get("state") == state:
                 jobs.append({**found, "kind": "command"})
         return {"jobs": sorted(jobs, key=lambda j: j.get("created_at") or 0, reverse=True)}
+
+    def job_room(self, arguments: dict):
+        given = arguments.get("memory_gib")
+        return self._desk(lambda: self.desk.room(None if given is None else float(given)))
 
     def hash_path(self, arguments: dict):
         from .job.spec import hash_of

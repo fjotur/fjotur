@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import hashlib
 import io
@@ -357,7 +358,7 @@ def test_the_mcp_tools_are_the_command_lines_actions_one_for_one(place):
 
     folder, desk, runner, tools, tmp = place
     actions = {t["action"] for t in mcp.TOOLS}
-    assert actions == {"submit", "status", "result", "cancel", "format", "hash"}
+    assert actions == {"submit", "status", "result", "cancel", "format", "hash", "room"}
     for action in actions:  # every tool is a command line action
         assert cli([action, "x", "--folder", str(folder.root)], environ={}, out=_io.StringIO()) in (0, 2)
     lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
@@ -370,7 +371,7 @@ def test_the_mcp_tools_are_the_command_lines_actions_one_for_one(place):
     mcp.main(lines, out, environ={"BRUNNA_CALLER": "research-project"}, cwd=tmp, caller_from="brunna")
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3, 4]  # the notification is not answered
-    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"submit_job", "job_status", "job_result", "cancel_job", "job_format", "hash_path"}
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"submit_job", "job_status", "job_result", "cancel_job", "job_format", "hash_path", "job_room"}
     assert json.loads(replies[2]["result"]["content"][0]["text"])["job"] == "research-project/m"
     assert replies[3]["result"]["isError"] is True
 
@@ -966,3 +967,31 @@ def test_a_job_handed_in_again_with_replaces_takes_the_queued_ones_place_and_can
     desk.cancel("owner", "blocker")
     assert drive(runner, folder, "owner", "bigger")["state"] == "done"
     drive(runner, folder, "owner", "other")
+
+
+def test_room_says_now_usually_and_at_most_and_how_many_of_a_size_fit(place):
+    from fjotur.job.host_memory import HostMemory
+
+    folder, desk, runner, tools, tmp = place
+    runner.lend = dataclasses.replace(runner.lend, memory_gib=None)
+    runner.memory = memory = HostMemory()
+    memory.take(json.dumps({"seq": 1, "room_gib": 30, "most_gib": 48, "take_new": True}))
+    with pytest.raises(Refused, match="has not said"):
+        desk.room()
+    runner._said_machines = -10.0
+    runner.step()
+    seen = desk.room(22)
+    assert (seen["now_gib"], seen["usual_gib"], seen["most_gib"]) == (30, 30, 48)
+    assert seen["fit"] == {"now": 1, "usual": 1, "most": 2} and seen["usual_of"] == 1
+    desk.submit("owner", job("held", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 10, "max_minutes": 5}))
+    drive(runner, folder, "owner", "held", until=("running",))
+    runner._here_attempt = next(iter(runner.here.values()))
+    runner._here_attempt.holding = 4.0
+    memory.take(json.dumps({"seq": 2, "room_gib": 20, "most_gib": 48, "take_new": True}))
+    said = runner.memory_said()
+    # now: 20 of room less the 6 GiB the running job may still grow to; usually (as if none ran): 20 + the 4 it holds
+    assert said["now_gib"] == 14 and said["most_gib"] == 48 and said["usual_gib"] == 30  # one sample a minute: still the first
+    out = io.StringIO()
+    assert main(["room", "--folder", str(folder.root), "--memory", "22"], environ={}, out=out) == 0 and '"usual": 1' in out.getvalue()
+    desk.cancel("owner", "held")
+    drive(runner, folder, "owner", "held")
