@@ -4587,6 +4587,16 @@ def test_a_long_run_looks_at_the_machines_memory_and_ends_before_it_runs_out(tmp
     import memory_watch
 
     assert 0 < memory_watch.free_gib() < 1 << 20 and 0 < memory_watch.peak_gib() < memory_watch.free_gib() + 1024
+    # What the system counts as the process's own, where it is asked: it grows by what the process makes, and what
+    # is said of the memory held says it beside the most that was resident.
+    if sys.platform in memory_watch.OWN:
+        before = memory_watch.own_gib()
+        made = bytearray(b"\x01") * (192 << 20)
+        after = memory_watch.own_gib()
+        assert 0 < before < after and 0.15 < after - before < 0.4 and len(made) == 192 << 20
+        assert " resident, its own " in memory_watch.held() and "at most when looked at" in memory_watch.held()
+    else:
+        assert memory_watch.own_gib() is None and memory_watch.held() == f"peak {memory_watch.peak_gib():.1f} GiB"
     looked = threading.Semaphore(0)
     stop = memory_watch.watch(0.0, tmp_path / "trace.log", every=0.01, holds=lambda: (looked.release(), "three matrices held")[1])
     assert all(looked.acquire(timeout=10) for _ in range(5))

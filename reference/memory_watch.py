@@ -68,8 +68,48 @@ def given_back():
         ctypes.windll.psapi.EmptyWorkingSet(ctypes.windll.kernel32.GetCurrentProcess())
 
 
+def _own_mac():
+    """What the system counts as this process's own (its footprint): the pages it made, those the system has
+    compressed or swapped among them; not the pages of a file it has mapped."""
+    import ctypes
+
+    class Used(ctypes.Structure):  # <sys/resource.h> rusage_info_v0
+        _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in
+                    ("user_time", "system_time", "idle_wakeups", "interrupt_wakeups", "pageins", "wired", "resident", "footprint", "started", "exited")]
+
+    used = Used()
+    if ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage(os.getpid(), 0, ctypes.byref(used)) != 0:
+        raise OSError(ctypes.get_errno(), "proc_pid_rusage")
+    return used.footprint
+
+
+# How a kind of system is asked how many bytes of memory it counts as this process's own, where that is another
+# number than the most it has had resident (``peak_gib``): a system that compresses the pages a process leaves
+# alone no longer has them resident, and counts them the process's all the same. A machine that lends its memory
+# and takes it back from whoever holds more than they asked counts this number.
+OWN = {"darwin": _own_mac}
+_most_own = 0.0
+
+
+def own_gib():
+    """What the system counts as this process's own now, in GiB; None on a system that is not asked that here."""
+    global _most_own
+    if sys.platform not in OWN:
+        return None
+    now = OWN[sys.platform]() / 2**30
+    _most_own = max(_most_own, now)
+    return now
+
+
+def held():
+    """A few words on the memory this process holds: the most it has had resident; and, where the system is asked
+    (``own_gib``), what it counts as the process's own now and the most that was at any time this was asked."""
+    now = own_gib()
+    return f"peak {peak_gib():.1f} GiB" + ("" if now is None else f" resident, its own {now:.1f} GiB now and {_most_own:.1f} at most when looked at")
+
+
 def peak_gib():
-    """The most memory this process has held, in GiB."""
+    """The most memory this process has had resident, in GiB."""
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
@@ -114,9 +154,9 @@ def watch(least, trace, every=30, holds=None, look_again_below=8.0, ended=os._ex
                         more = "; " + holds()
                     except Exception as error:  # noqa: BLE001
                         more = f"; ({type(error).__name__})"
-                print(f"[{time.time() - began:5.0f} s] peak {peak_gib():.1f} GiB, the machine has {left:.1f} GiB free{more}", flush=True)
+                print(f"[{time.time() - began:5.0f} s] {held()}, the machine has {left:.1f} GiB free{more}", flush=True)
                 if count % 4 == 0 or left < least:
-                    out.write(f"--- {time.time() - began:.0f} s, peak {peak_gib():.1f} GiB, free {left:.1f} GiB\n")
+                    out.write(f"--- {time.time() - began:.0f} s, {held()}, free {left:.1f} GiB\n")
                     faulthandler.dump_traceback(out, all_threads=True)
                     out.flush()
                 if left < least:

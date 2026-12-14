@@ -167,7 +167,7 @@ def written(args, model, texts, began):
 
     with torch.no_grad():
         read_for_samples(model, texts["calibration"], args.a_layer_at_a_time, args.samples)
-        print(f"the texts read for the samples after {time.time() - began:.0f} s (peak {memory_watch.peak_gib():.1f} GiB): {len(model.samples)} sites", flush=True)
+        print(f"the texts read for the samples after {time.time() - began:.0f} s ({memory_watch.held()}): {len(model.samples)} sites", flush=True)
         # (the large arrays go into the file as each is made, and are read back from there: never the whole model in memory)
         coming = written_as_they_come.AsTheyCome(args.out)
         try:
@@ -177,7 +177,7 @@ def written(args, model, texts, began):
             coming.abandon()
             raise
     gc.collect()
-    print(f"made in {time.time() - began:.0f} s (peak {memory_watch.peak_gib():.1f} GiB); attention scores are kept to this many bits after the point: " + " ".join(str(f) for f in fine), flush=True)
+    print(f"made in {time.time() - began:.0f} s ({memory_watch.held()}); attention scores are kept to this many bits after the point: " + " ".join(str(f) for f in fine), flush=True)
     arrays.close()
     return arrays
 
