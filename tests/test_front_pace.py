@@ -198,7 +198,7 @@ def test_nothing_is_guessed_with_a_guesser_whose_jobs_cannot_be_taken_back_part_
     pool = _guessing_pool()
     assert pool._cannot_guess() == ""
     _as_if(pool, "small", takes_back=False, given_back=64)  # it is taken back over several of its own passes: that is not enough
-    assert pool._cannot_guess().startswith("nothing is guessed: the guesser small keeps a matrix in some layers")
+    assert pool._cannot_guess().startswith("nothing is guessed: a job of the guesser small cannot be taken back any number of tokens")
     pool.settle()
     assert pool.made.serving.guesser is None and any(line.startswith("nothing is guessed") for line in pool.made.rests_on)
 

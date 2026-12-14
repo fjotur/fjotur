@@ -740,14 +740,15 @@ class Pool:
         """Why nothing is guessed for this model, if the guesser is there and that is so. The guesser writes a token a
         pass and, when the line chose otherwise, is taken back over several of its passes: a job of it must be taken
         back part of the way at any time (``place.ModelFacts.takes_back``), which is not so where a layer keeps a
-        matrix. (The main line takes back only guesses of the pass just read, which the layout weighs for the devices
+        matrix, or only the last positions it looks at. (The main line takes back only guesses of the pass just read, which the layout weighs for the devices
         it lands on: ``assemble.given_back``.)"""
         if self._guesser is None:
             return ""
         small = self._guesser[0]
         if any(key[0] == small and not facts.takes_back for (_, key), (facts, _) in self._cap.models.items()):
-            return (f"nothing is guessed: the guesser {small} keeps a matrix in some layers, and a job there cannot be taken "
-                    "back over the tokens it guessed that did not hold")
+            return (f"nothing is guessed: a job of the guesser {small} cannot be taken back any number of tokens (a layer "
+                    "keeps a matrix, or only the last positions it looks at), and so not over the tokens it guessed that "
+                    "did not hold")
         return ""
 
     def _beside(self, plan, agents) -> Assembled | None:
