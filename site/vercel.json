@@ -2,5 +2,5 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "test -n \"$CONTACT_EMAIL\" && printf '{\"email\": \"%s\"}\\n' \"$CONTACT_EMAIL\" > contact.json",
   "outputDirectory": ".",
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- ."
+  "ignoreCommand": "test \"$VERCEL_ENV\" != production || git diff --quiet HEAD^ HEAD -- ."
 }
