@@ -97,6 +97,35 @@ typedef struct {
                                    many bits past it where it goes back to several streams by a share of it */
 } mixture_t;
 #define FINER 6                 /* an expert's sums are kept this many bits finer than the stream until they are added up */
+
+/* A layer's feed-forward step as a dense step and, beside it, a mixture of experts, each normalised before the
+   two are added (the file's "feed" 1). The dense step is the layer's gate, up and down, whose sums come on a grid
+   of what that half makes. The router and the experts read the stream themselves, over its root and the small
+   number there, each through gains of its own. What the router reads is kept to ASKED bits and summed against
+   its rows as it is, in 64 bits: nothing of it is mixed, narrowed to 8 bits or cut into runs, so the stream's
+   small columns still count beside its large ones. A position goes through the ``chosen`` best-scoring experts
+   (of equal scores, the lower-numbered), each counted for the softmax of the chosen ones' own scores; an expert
+   is a gate, an up and a down on the experts' own grids and curve, its inner values on a grid of the position's
+   own. What each half made is cut off at WRITTEN, brought over its root and multiplied by its gains as the
+   division leaves it, rounded once onto the grid of what the step makes; the two are added there. */
+typedef struct {
+    const int32_t *gain_asked, *each_asked;     /* width: the router's gains, and for each column the shift after them */
+    const int32_t *gain_read, *each_read;       /* width: the same of what an expert reads (16 bits) */
+    int64_t floor_asked[2], floor_read[2];      /* what stands under each root beside the row's squares, and its root rounded up */
+    const int8_t *route;                        /* count x width: the router's rows, one after another */
+    const int32_t *by_route;                    /* count: the shift after each row's sum; the scores are then whole numbers of 2^-fine once cut off at TOP */
+    const product_t *experts;                   /* three to an expert: gate, up, down; a down's sums come as they are */
+    const int32_t *down_by;                     /* count x width: the shift after each row's sum of an expert's down, before the position's own halvings are
+                                                   taken off it: onto the grid of what the experts make, FINER bits finer */
+    const int16_t *curve;                       /* 2 * TOP + 1: the experts' own */
+    int64_t count, chosen;                      /* experts, and how many a position goes through */
+    int32_t fine, joined;                       /* the scores' grid; the shift after the chosen experts' sums are added up */
+    int64_t most;                               /* what an expert makes is cut off at this either way, as finely as its sums are kept */
+    const int32_t *gain_dense, *each_dense, *gain_made, *each_made;  /* width each: of what the dense step made and of what the experts made, its gains
+                                                                        and for each column what is added to the row's own shift once it took them */
+    int64_t floor_dense[2], floor_made[2];
+} beside_t;
+#define ASKED_MOST 33554431     /* what a router beside a dense step reads is cut off at this either way: 2^(ASKED - 1) - 1, of ASKED 26 bits */
 /* The arithmetic's number, as shifts.py has it (ARITHMETIC): it goes up whenever the same model's file comes to
    give other whole numbers. A device says it with which model it computes. */
 #define ARITHMETIC 2
@@ -173,6 +202,7 @@ typedef struct {
        root. The step's last product then sums onto a grid of what it makes, not the stream's. */
     const int32_t *gain_back_attn, *gain_back_mlp, *each_back_attn, *each_back_mlp;
     int64_t floor_back_attn[2], floor_back_mlp[2];
+    const beside_t *beside;                     /* its feed-forward step as a dense step beside a mixture of experts (``mixture`` is then nothing); else 0 */
 } layer_t;
 #define ATTENTION 0
 #define GATED 1
@@ -1921,9 +1951,10 @@ static void norm(const int32_t *h, int64_t width, const int32_t *gain, int bare,
    grid of its own between the root and the gains (``bare``), or multiplied as the division leaves it and
    rounded once; of 24 bits or 32. */
 typedef struct { const int32_t *gain, *each; int32_t bare, by; const int64_t *floor; } read_t;
-static void reading(const model_t *m, const int32_t *h, int64_t width, read_t r, int16_t *out) {
-    const int64_t *floor = r.floor[0] || r.floor[1] ? r.floor : 0;
-    if (!m->as_left && !m->wide_rows && !r.each) { norm(h, width, r.gain, r.bare, r.by, out, floor); return; }
+/* What a row of the stream is divided by: 12 bits of its root's reciprocal (``q``), the row over its root being
+   row * q / 2^(29 - j + a). */
+typedef struct { int64_t q; int a, j; } rooted_t;
+static inline rooted_t rooted(const model_t *m, const int32_t *h, int64_t width, const int64_t *floor) {
     int64_t largest = 0, t = 0;
     for (int64_t i = 0; i < width; i++) { const int64_t v = h[i] < 0 ? -(int64_t)h[i] : h[i]; if (v > largest) largest = v; }
     if (floor && largest < floor[1]) largest = floor[1];
@@ -1931,13 +1962,37 @@ static void reading(const model_t *m, const int32_t *h, int64_t width, read_t r,
     for (int64_t i = 0; i < width; i++) { const int64_t v = (int64_t)h[i] >> a; t += v * v; }
     if (floor) t += floor[0] >> (2 * a);
     const int j = (int)up_to_22_bits(t);
-    const int64_t q = over_root(t, j);  /* (12 bits: times a 32-bit number and a 12-bit gain it stays within 64) */
+    return (rooted_t){over_root(t, j), a, j};  /* (12 bits: times a 32-bit number and a 12-bit gain it stays within 64) */
+}
+static void reading(const model_t *m, const int32_t *h, int64_t width, read_t r, int16_t *out) {
+    const int64_t *floor = r.floor[0] || r.floor[1] ? r.floor : 0;
+    if (!m->as_left && !m->wide_rows && !r.each) { norm(h, width, r.gain, r.bare, r.by, out, floor); return; }
+    const rooted_t u = rooted(m, h, width, floor);
     for (int64_t i = 0; i < width; i++) {
         const int64_t by = r.each ? r.each[i] : r.by;
-        if (m->as_left) out[i] = (int16_t)onto((int64_t)h[i] * q * r.gain[i], 29 - j + a + by, TOP);
-        else out[i] = (int16_t)clamp(shift(clamp(shift(((int64_t)h[i] * q) >> 12, 17 - j + a - r.bare), TOP) * r.gain[i], by), TOP);
+        if (m->as_left) out[i] = (int16_t)onto((int64_t)h[i] * u.q * r.gain[i], 29 - u.j + u.a + by, TOP);
+        else out[i] = (int16_t)clamp(shift(clamp(shift(((int64_t)h[i] * u.q) >> 12, 17 - u.j + u.a - r.bare), TOP) * r.gain[i], by), TOP);
     }
 }
+/* What a router beside a dense step reads of the stream: the row over its root, each column by its gain as the
+   division leaves it, rounded once and cut off at ASKED_MOST. (Such a model's rows go to their gains so.) */
+static void reading_asked(const model_t *m, const int32_t *h, int64_t width, const beside_t *b, int32_t *out) {
+    const rooted_t u = rooted(m, h, width, b->floor_asked[0] || b->floor_asked[1] ? b->floor_asked : 0);
+    for (int64_t i = 0; i < width; i++) out[i] = (int32_t)onto((int64_t)h[i] * u.q * b->gain_asked[i], 29 - u.j + u.a + b->each_asked[i], ASKED_MOST);
+}
+/* Every expert's score for a position, as the sums leave it (cut off at TOP by whoever reads it): what the router
+   read against each of its rows, in 64 bits, exactly, and each row's shift. */
+static void routed(const beside_t *b, const int32_t *asked, int64_t width, int64_t *scores) {
+    for (int64_t e = 0; e < b->count; e++) {
+        const int8_t *row = b->route + e * width;
+        int64_t total = 0;
+        for (int64_t i = 0; i < width; i++) total += (int64_t)asked[i] * row[i];
+        scores[e] = shift(total, b->by_route[e]);
+    }
+}
+/* The two on their own, for setting them against the reference's with values no text brings. */
+void asked_alone(const model_t *m, int64_t layer, const int32_t *h, int32_t *out) { reading_asked(m, h, m->width, m->layer[layer].beside, out); }
+void routed_alone(const model_t *m, int64_t layer, const int32_t *asked, int64_t *scores) { routed(m->layer[layer].beside, asked, m->width, scores); }
 static inline read_t read_attn(const layer_t *y) { return (read_t){y->gain_attn, y->each_attn, y->bare_attn, y->by_attn, y->floor_attn}; }
 static inline read_t read_mlp(const layer_t *y) { return (read_t){y->gain_mlp, y->each_mlp, y->bare_mlp, y->by_mlp, y->floor_mlp}; }
 static inline read_t read_last(const model_t *m) { return (read_t){m->gain_last, m->each_last, m->bare_last, m->by_last, m->floor_last}; }
@@ -2070,6 +2125,10 @@ typedef struct {
     int64_t threads;                     /* how many threads its steps are handed out to: as many as its products are (0: as a pass of several positions) */
     const int64_t *sums; int32_t *scores; int64_t *best;  /* at the end: each position's sums against the table, where its scores go (or 0), and its best token */
     int64_t *made;                       /* a mixture: (n x chosen) x width, what each chosen expert made of each position, times what it counts for */
+    /* a dense step beside a mixture: */
+    int32_t *asked;                      /* n x width: what the router reads of the stream */
+    int16_t *read;                       /* n x width: what the experts read of it */
+    int64_t *dense;                      /* n x width: what the dense step made, normalised, until the experts' is added to it */
     int64_t chosen;                      /* and how many experts a position of this layer went through */
     struct expert_room *expert_room;     /* what an expert's products work in */
     /* a model that keeps several streams to a position: */
@@ -2127,6 +2186,7 @@ static void each_position(pass_t *c, int64_t count, part_fn step) { each_unit(c,
 
 /* The largest inner size of a layer's feed-forward step: its gate's rows; in a mixture an expert's, or the shared expert's. */
 static inline int64_t inner_of(const layer_t *y) {
+    if (y->beside) return y->gate.outs > y->beside->experts[0].outs ? y->gate.outs : y->beside->experts[0].outs;
     if (!y->mixture) return y->gate.outs;
     const int64_t each = y->mixture->experts[0].outs, shared = y->mixture->shared ? y->mixture->shared[0].outs : 0;
     return each > shared ? each : shared;
@@ -2138,7 +2198,10 @@ static inline int64_t through(const mixture_t *x) { return x->chosen + (x->share
    that (the stream's width) and what goes into the feed-forward step (the model's width); the inner values (a
    mixture: every expert's score, then what the experts made, added up); the stream; and, in a layer with a gate,
    the gate (the heads' widths together). ``NOTED_MIXED``: where what the mixing gives starts; ``noted_after``:
-   the stream after it; ``noted_inner``: the inner values. */
+   the stream after it; ``noted_inner``: the inner values. A dense step beside a mixture notes, after the dense
+   step's inner values: what the router reads (the model's width), every expert's score, what the experts read,
+   what they made added up, what the dense step made and what the experts made once normalised (the width, each);
+   then the stream. */
 #define NOTED_MIXED(m, y) ((m)->width + 2 * heads_width(y))
 /* A layer that keeps a matrix notes, in place of the queries and what the mixing gives: each head's query and key
    of length one (the keys' widths together, each), the values (their widths together), how much each head writes
@@ -2149,7 +2212,8 @@ static inline int64_t noted_after(const model_t *m, const layer_t *y) {
 }
 static inline int64_t noted_inner(const model_t *m, const layer_t *y) { return noted_after(m, y) + stream_width(m) + m->width; }
 static inline int64_t noted_of(const model_t *m, const layer_t *y) {
-    return noted_inner(m, y) + (y->mixture ? m->width + y->mixture->count : y->gate.outs) + stream_width(m) + (y->kind == GATED ? heads_width(y) : 0);
+    const int64_t feed = y->beside ? y->gate.outs + y->beside->count + 5 * m->width : y->mixture ? m->width + y->mixture->count : y->gate.outs;
+    return noted_inner(m, y) + feed + stream_width(m) + (y->kind == GATED ? heads_width(y) : 0);
 }
 int64_t noted_in(const model_t *m, int64_t layer) { return noted_of(m, &m->layer[layer]); }  /* for whoever reads the notes */
 static inline int64_t *note_of(const pass_t *c, int64_t j) {  /* where position j's notes for this layer go */
@@ -2559,6 +2623,11 @@ static void before_mlp(const pass_t *c, int64_t part, int64_t parts) {
         reading(c->m, h, width, read_mlp(c->y), x);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_after(c->m, c->y) + width + i] = x[i];
         narrowed(c, c->x, j, width);
+        const beside_t *b = c->y->beside;
+        if (b) {  /* the router and the experts read the stream as it stands here too, each through its own gains */
+            reading_asked(c->m, h, width, b, c->asked + j * width);
+            reading(c->m, h, width, (read_t){b->gain_read, b->each_read, 0, 0, b->floor_read}, c->read + j * width);
+        }
     }
 }
 /* What a layer's two halves and the scores read of the stream: the stream normalised, or several streams mixed.
@@ -2714,27 +2783,37 @@ int64_t mixings_known(void) { return (int64_t)(sizeof(mixings) / sizeof(mixings[
 /* What one expert's products work in, for the positions that chose it. It grows to the largest group asked of it. */
 typedef struct expert_room {
     int64_t positions, wide;
-    int16_t *x, *inner; int8_t *high; int32_t *steps; int64_t *gate, *up, *down;
+    int16_t *x, *inner; int8_t *high; int32_t *steps, *halved; int64_t *gate, *up, *down;
     room_t room;
 } expert_room_t;
 static void expert_room_free(expert_room_t *r) {
-    free(r->x); free(r->inner); free(r->high); free(r->steps); free(r->gate); free(r->up); free(r->down); room_free(&r->room);
+    free(r->x); free(r->inner); free(r->high); free(r->steps); free(r->halved); free(r->gate); free(r->up); free(r->down); room_free(&r->room);
 }
 static void expert_room_for(expert_room_t *r, int64_t n, int64_t width, int64_t inner, int64_t run) {
     const int64_t wide = width > inner ? width : inner;
     if (r->positions >= n && r->wide >= wide) return;
     if (n < r->positions) n = r->positions;
-    free(r->x); free(r->inner); free(r->high); free(r->steps); free(r->gate); free(r->up); free(r->down);
+    free(r->x); free(r->inner); free(r->high); free(r->steps); free(r->halved); free(r->gate); free(r->up); free(r->down);
     r->x = malloc(sizeof(int16_t) * (size_t)(n * wide)); r->inner = malloc(sizeof(int16_t) * (size_t)(n * wide));
+    r->halved = malloc(sizeof(int32_t) * (size_t)n);
     r->high = malloc((size_t)((2 * n + 1) * wide));  /* the values narrowed, and in pairs of positions after them: as a pass has them */
     r->steps = malloc(sizeof(int32_t) * (size_t)(n * ((wide + run - 1) / run)));
     r->gate = malloc(sizeof(int64_t) * (size_t)(n * wide)); r->up = malloc(sizeof(int64_t) * (size_t)(n * wide)); r->down = malloc(sizeof(int64_t) * (size_t)(n * wide));
     r->positions = n; r->wide = wide;
 }
 
-/* A layer's choices, by expert. */
+/* A layer's choices, by expert; and what its experts are: their products (three to an expert), the values they
+   read (a position's row after another), the layer with their curve where the layer's own is (and, where a
+   position's inner values are on a grid of its own, something for its ``down_by``), the shift after each row's
+   sum of each expert's down where the sums come as they are (experts x width; else 0), and what an expert makes is
+   cut off at. */
 typedef struct {
     const pass_t *c;
+    const product_t *experts;
+    const int16_t *x;
+    const layer_t *as;
+    const int32_t *down_by;
+    int64_t most;
     const int32_t *list;        /* the experts some position chose */
     const int32_t *starts;      /* expert list[t]'s positions are who[starts[t]] .. who[starts[t + 1] - 1] */
     const int32_t *who, *slot;  /* and each is that position's slot-th choice */
@@ -2749,27 +2828,29 @@ typedef struct {
    What it made of each position goes where that position's choices are kept, times what this one counts for. */
 static void expert_over(const chosen_t *g, const model_t *m, expert_room_t *r, int64_t t) {
     const pass_t *c = g->c;
-    const layer_t *y = c->y;
-    const product_t *gate = &y->mixture->experts[3 * g->list[t]], *up = gate + 1, *down = gate + 2;
+    const layer_t *y = g->as;
+    const product_t *gate = &g->experts[3 * g->list[t]], *up = gate + 1, *down = gate + 2;
     const int64_t n = g->starts[t + 1] - g->starts[t], width = m->width, inner = gate->outs, chosen = c->chosen;  /* a position's places: its choices, and the shared expert's if there is one */
     const int32_t *who = g->who + g->starts[t], *slot = g->slot + g->starts[t];
     expert_room_for(r, n, width, inner, m->run);
     pass_t e = {.m = m, .n = n, .high = r->high, .low = r->high + n * r->wide, .steps = r->steps, .room = &r->room, .needs = needs_of(m, gate, up, n)};
-    for (int64_t j = 0; j < n; j++) memcpy(r->x + j * width, c->x + who[j] * width, sizeof(int16_t) * (size_t)width);
+    for (int64_t j = 0; j < n; j++) memcpy(r->x + j * width, g->x + who[j] * width, sizeof(int16_t) * (size_t)width);
     for (int64_t j = 0; j < n; j++) narrowed(&e, r->x, j, width);
     given_t given1 = given(&e, r->gate, inner, r->up, inner);
     TIMED(2, product2(m, gate, up, &given1));
     e.needs = needs_of(m, down, 0, n);
     for (int64_t j = 0; j < n; j++) {
-        curve_of(y, r->gate + j * inner, r->up + j * inner, inner, r->inner + j * inner, 0);  /* (an expert's values are on the layer's grid: whoever loads a model sees to it) */
+        curve_of(y, r->gate + j * inner, r->up + j * inner, inner, r->inner + j * inner, r->halved + j);  /* (on the layer's grid, or the position's own: as ``as`` says) */
         narrowed(&e, r->inner, j, inner);
     }
     given1 = given(&e, r->down, width, 0, 0);
     TIMED(3, product2(m, down, 0, &given1));
+    const int32_t *by = g->down_by ? g->down_by + g->list[t] * width : 0;  /* the sums as they are, from the position's own grid: rounded once */
     for (int64_t j = 0; j < n; j++) {
-        const int64_t counts = g->weight[who[j] * chosen + slot[j]], *made = r->down + j * width, most = c->y->mixture->most;
+        const int64_t counts = g->weight[who[j] * chosen + slot[j]], *made = r->down + j * width, most = g->most;
         int64_t *to = c->made + (who[j] * chosen + slot[j]) * width;
-        for (int64_t i = 0; i < width; i++) to[i] = clamp(made[i], most) * counts;
+        if (by) for (int64_t i = 0; i < width; i++) to[i] = clamp(shift(made[i], (int64_t)by[i] - r->halved[j]), most) * counts;
+        else for (int64_t i = 0; i < width; i++) to[i] = clamp(made[i], most) * counts;
     }
 }
 
@@ -2792,6 +2873,49 @@ static void experts_share(void *given, int64_t part, int64_t parts) {
     (void)parts;
     const chosen_t *g = given;
     for (int64_t t; (t = atomic_fetch_add(g->next, 1)) < g->touched; ) expert_over(g, g->alone, &g->c->expert_room[part], t);
+}
+
+/* A layer's chosen experts, each over the positions that chose it, into ``c->made``: a position's places one
+   after another (``c->chosen`` of them), each what that expert made of it times what it counts for.
+   ``picked``: count x chosen, each position's choices; ``starts``: for expert e, at e + 1, how many positions chose
+   it (it is added up here). ``whose``: the experts and what they read (``chosen_t``), and each choice's weight. */
+static void experts_over(pass_t *c, int64_t count, int64_t experts, int64_t chosen, const int32_t *picked, int32_t *starts, const chosen_t *whose) {
+    const model_t *m = c->m;
+    int32_t *who = malloc(sizeof(int32_t) * (size_t)(count * chosen) * 2), *slot = who + count * chosen;
+    int32_t *list = malloc(sizeof(int32_t) * (size_t)experts * 2), *next = list + experts;
+    /* the same choices by expert: where each expert's positions start, then the positions */
+    int64_t touched = 0;
+    for (int64_t e = 0; e < experts; e++) { if (starts[e + 1]) list[touched++] = (int32_t)e; starts[e + 1] += starts[e]; }
+    memcpy(next, starts, sizeof(int32_t) * (size_t)experts);
+    for (int64_t j = 0; j < count; j++)
+        for (int64_t s = 0; s < chosen; s++) {
+            const int32_t at = next[picked[j * chosen + s]]++;
+            who[at] = (int32_t)j; slot[at] = (int32_t)s;
+        }
+    /* ``starts`` is by expert; by the experts chosen at all it is the same numbers with the gaps left out */
+    int32_t *of_chosen = malloc(sizeof(int32_t) * (size_t)(touched + 1));
+    for (int64_t t = 0; t < touched; t++) of_chosen[t] = starts[list[t]];
+    of_chosen[touched] = (int32_t)(count * chosen);
+    chosen_t by_expert = *whose;
+    by_expert.list = list; by_expert.starts = of_chosen; by_expert.who = who; by_expert.slot = slot; by_expert.touched = touched;
+    if (experts_apart(c, touched)) {
+        /* On a thread of its own, an expert's products are not handed out again (a second hand-out from within the
+           first would wait for it), are not counted from several threads at once, and are not timed apart. */
+        model_t alone = *m;
+        atomic_long taken = 0;
+        alone.threads = alone.threads_one = 1; alone.done = 0; alone.spent = 0;
+        by_expert.alone = &alone; by_expert.next = &taken;
+        TIMED(7, hand_out(m, touched < c->threads ? touched : c->threads, experts_share, (void *)&by_expert));
+        if (m->done)
+            for (int64_t t = 0; t < touched; t++) {
+                const product_t *gate = &whose->experts[3 * list[t]];
+                const int64_t n = of_chosen[t + 1] - of_chosen[t];
+                m->done[way_of(m, gate, gate + 1, n) - ways]++; m->done[way_of(m, gate + 2, 0, n) - ways]++;
+            }
+    } else {
+        for (int64_t t = 0; t < touched; t++) expert_over(&by_expert, m, c->expert_room, t);
+    }
+    free(who); free(list); free(of_chosen);
 }
 
 /* The shared expert's step between its products, for every position: its own curve of its gate, times its up. */
@@ -2844,8 +2968,8 @@ static void mixture_step(pass_t *c, int64_t count) {
         g = given(c, c->more, c->widest, 0, 0);
         TIMED(2, product2(m, &x->share, 0, &g));
     }
-    int32_t *picked = malloc(sizeof(int32_t) * (size_t)(count * chosen) * 3), *who = picked + count * chosen, *slot = who + count * chosen;
-    int32_t *starts = calloc((size_t)(x->count + 1) * 2, sizeof(int32_t)), *list = starts + x->count + 1;
+    int32_t *picked = malloc(sizeof(int32_t) * (size_t)(count * chosen));
+    int32_t *starts = calloc((size_t)(x->count + 1), sizeof(int32_t));
     int64_t *weight = malloc(sizeof(int64_t) * (size_t)(count * places));
     for (int64_t j = 0; j < count; j++) {
         const int64_t *scores = c->big + j * c->widest;
@@ -2872,40 +2996,102 @@ static void mixture_step(pass_t *c, int64_t count) {
             for (int64_t i = 0; i < width; i++) to[i] = clamp(made[i], most) * counts;
         }
     }
-    /* the same choices by expert: where each expert's positions start, then the positions */
-    int64_t touched = 0;
-    for (int64_t e = 0; e < x->count; e++) { if (starts[e + 1]) list[touched++] = (int32_t)e; starts[e + 1] += starts[e]; }
-    int32_t *next = malloc(sizeof(int32_t) * (size_t)x->count);
-    memcpy(next, starts, sizeof(int32_t) * (size_t)x->count);
-    for (int64_t j = 0; j < count; j++)
-        for (int64_t s = 0; s < chosen; s++) {
-            const int32_t at = next[picked[j * chosen + s]]++;
-            who[at] = (int32_t)j; slot[at] = (int32_t)s;
-        }
-    /* ``starts`` is by expert; by the experts chosen at all it is the same numbers with the gaps left out */
-    int32_t *of_chosen = malloc(sizeof(int32_t) * (size_t)(touched + 1));
-    for (int64_t t = 0; t < touched; t++) of_chosen[t] = starts[list[t]];
-    of_chosen[touched] = (int32_t)(count * chosen);
-    if (experts_apart(c, touched)) {
-        /* On a thread of its own, an expert's products are not handed out again (a second hand-out from within the
-           first would wait for it), are not counted from several threads at once, and are not timed apart. */
-        model_t alone = *m;
-        atomic_long next = 0;
-        alone.threads = alone.threads_one = 1; alone.done = 0; alone.spent = 0;
-        const chosen_t by_expert = {c, list, of_chosen, who, slot, weight, touched, &alone, &next};
-        TIMED(7, hand_out(m, touched < c->threads ? touched : c->threads, experts_share, (void *)&by_expert));
-        if (m->done)
-            for (int64_t t = 0; t < touched; t++) {
-                const product_t *gate = &x->experts[3 * list[t]];
-                const int64_t n = of_chosen[t + 1] - of_chosen[t];
-                m->done[way_of(m, gate, gate + 1, n) - ways]++; m->done[way_of(m, gate + 2, 0, n) - ways]++;
-            }
-    } else {
-        const chosen_t by_expert = {c, list, of_chosen, who, slot, weight, touched, 0, 0};
-        for (int64_t t = 0; t < touched; t++) expert_over(&by_expert, m, c->expert_room, t);
-    }
+    const chosen_t whose = {.c = c, .experts = x->experts, .x = c->x, .as = c->y, .most = x->most, .weight = weight};
+    experts_over(c, count, x->count, chosen, picked, starts, &whose);
     each_position(c, count, mixture_joins);
-    free(picked); free(starts); free(weight); free(next); free(of_chosen);
+    free(picked); free(starts); free(weight);
+}
+
+/* -- a feed-forward step that is a dense step beside a mixture of experts (``beside_t``) ------------------ */
+
+/* What the dense step made of each position (its last product's sums, from the position's own grid, rounded once),
+   cut off, over its root and through its gains: kept until what the experts made is added to it. */
+static void beside_dense(const pass_t *c, int64_t part, int64_t parts) {
+    const layer_t *y = c->y;
+    const beside_t *b = y->beside;
+    const int64_t width = c->m->width;
+    (void)part; (void)parts;
+    POSITIONS(c, j) {
+        const int64_t *down = c->big + j * c->widest;
+        int64_t *made = c->dense + j * width, *note = note_of(c, j);
+        for (int64_t i = 0; i < width; i++) made[i] = clamp(shift(down[i], (int64_t)y->down_by[i] - c->halved[j]), WRITTEN);
+        once_over_root(made, width, b->floor_dense, 1, b->gain_dense, b->each_dense, 0, WRITTEN, made);
+        if (note) for (int64_t i = 0; i < width; i++) note[noted_inner(c->m, y) + y->gate.outs + b->count + 3 * width + i] = made[i];
+    }
+}
+/* Every expert's score for each position, where sums lie. */
+static void beside_routed(const pass_t *c, int64_t part, int64_t parts) {
+    const beside_t *b = c->y->beside;
+    const int64_t width = c->m->width;
+    (void)part; (void)parts;
+    POSITIONS(c, j) {
+        int64_t *scores = c->big + j * c->widest, *note = note_of(c, j);
+        routed(b, c->asked + j * width, width, scores);
+        if (note) {
+            int64_t *mine = note + noted_inner(c->m, c->y) + c->y->gate.outs;
+            for (int64_t i = 0; i < width; i++) { mine[i] = c->asked[j * width + i]; mine[width + b->count + i] = c->read[j * width + i]; }
+            for (int64_t e = 0; e < b->count; e++) mine[width + e] = clamp(scores[e], TOP);
+        }
+    }
+}
+/* Each position's chosen experts added up and rounded once onto the grid of what the experts make; that cut off,
+   over its root and through its gains; what the dense step made added to it; and the sum joined to the stream as
+   what any step makes is. */
+static void beside_joins(const pass_t *c, int64_t part, int64_t parts) {
+    const layer_t *y = c->y;
+    const beside_t *b = y->beside;
+    const int64_t width = c->m->width, chosen = b->chosen;
+    (void)part; (void)parts;
+    POSITIONS(c, j) {
+        const int64_t *made = c->made + j * chosen * width, *dense = c->dense + j * width;
+        int64_t *note = note_of(c, j), *mine = note ? note + noted_inner(c->m, y) + y->gate.outs + b->count + 2 * width : 0;
+        int64_t together[width];
+        for (int64_t i = 0; i < width; i++) {
+            int64_t total = 0;
+            for (int64_t s = 0; s < chosen; s++) total += made[s * width + i];
+            together[i] = shift(total, b->joined);
+            if (mine) mine[i] = together[i];
+            together[i] = clamp(together[i], WRITTEN);
+        }
+        once_over_root(together, width, b->floor_made, 1, b->gain_made, b->each_made, 0, WRITTEN, together);
+        if (mine) for (int64_t i = 0; i < width; i++) mine[2 * width + i] = together[i];
+        for (int64_t i = 0; i < width; i++) together[i] += dense[i];
+        joins(c->m, c->h + j * width, together, width, y->stream_mid, y->gain_back_mlp, y->each_back_mlp, y->floor_back_mlp);
+        if (mine) for (int64_t i = 0; i < width; i++) mine[3 * width + i] = c->h[j * width + i];
+    }
+}
+/* The step, for the ``count`` positions of a pass, what its three readings give being there already
+   (``before_mlp``): the dense half as a dense layer's; then the router, the choices, and the experts each over
+   the positions that chose it, as a mixture's. */
+static void beside_step(pass_t *c, int64_t count) {
+    const model_t *m = c->m;
+    const layer_t *y = c->y;
+    const beside_t *b = y->beside;
+    const int64_t chosen = b->chosen;
+    given_t g = given(c, c->big, c->widest, c->more, c->widest);
+    TIMED(2, product2(m, &y->gate, &y->up, &g));
+    c->needs = needs_of(m, &y->down, 0, count);
+    each_position(c, count, curve_all);
+    g = given(c, c->big, c->widest, 0, 0);
+    TIMED(3, product2(m, &y->down, 0, &g));
+    each_position(c, count, beside_dense);
+    each_position(c, count, beside_routed);
+    int32_t *picked = malloc(sizeof(int32_t) * (size_t)(count * chosen));
+    int32_t *starts = calloc((size_t)(b->count + 1), sizeof(int32_t));
+    int64_t *weight = malloc(sizeof(int64_t) * (size_t)(count * chosen));
+    for (int64_t j = 0; j < count; j++) {
+        const int64_t *scores = c->big + j * c->widest;
+        choose(scores, b->count, chosen, picked + j * chosen);
+        softmax_of_chosen(m, scores, b->count, picked + j * chosen, chosen, b->fine, weight + j * chosen);
+        for (int64_t s = 0; s < chosen; s++) starts[picked[j * chosen + s] + 1]++;
+    }
+    c->chosen = chosen;
+    layer_t as = *y;  /* the layer, with the experts' curve where the dense step's is (a position's inner values are on a grid of its own in both) */
+    as.curve = b->curve;
+    const chosen_t whose = {.c = c, .experts = b->experts, .x = c->read, .as = &as, .down_by = b->down_by, .most = b->most, .weight = weight};
+    experts_over(c, count, b->count, chosen, picked, starts, &whose);
+    each_position(c, count, beside_joins);
+    free(picked); free(starts); free(weight);
 }
 
 static void before_scores(const pass_t *c, int64_t part, int64_t parts) {  /* here position j is the j-th of those whose scores are wanted */
@@ -3652,6 +3838,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     if (values && keys_width(m) > widest) widest = keys_width(m);
     if (m->table && m->table->wide > widest) widest = m->table->wide;
     int64_t most_chosen = 0;  /* of a mixture's layers: the most experts a position goes through */
+    int beside = 0;           /* some layer's feed-forward step is a dense step beside a mixture */
     int64_t noted = 0, note_first = 0;
     for (int64_t l = 0; l < m->layers; l++) {
         const layer_t *y = &m->layer[l];
@@ -3660,6 +3847,9 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
         if (y->choose_q.outs > widest) widest = y->choose_q.outs;
         if (y->mixture && y->mixture->count > widest) widest = y->mixture->count;  /* a position's scores for the experts lie where sums do */
         if (y->mixture && through(y->mixture) > most_chosen) most_chosen = through(y->mixture);
+        if (y->beside && y->beside->count > widest) widest = y->beside->count;
+        if (y->beside && y->beside->chosen > most_chosen) most_chosen = y->beside->chosen;
+        beside |= y->beside != 0;
     }
     atomic_long next = 0;
     room_t room = {{0, 0}, {0, 0}};
@@ -3703,6 +3893,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     c.big = grab(sizeof(int64_t) * count * widest); c.more = grab(sizeof(int64_t) * count * widest);
     c.third = grab(sizeof(int64_t) * count * kv_width);
     c.made = most_chosen ? grab(sizeof(int64_t) * count * most_chosen * width) : 0;
+    if (beside) { c.asked = grab(sizeof(int32_t) * count * width); c.read = grab(sizeof(int16_t) * count * width); c.dense = grab(sizeof(int64_t) * count * width); }
     if (each) { for (int64_t j = 0; j < count; j++) if (each[j]->back) each[j]->back->wanted = each[j]->back->count = 0; }  /* (such a pass keeps nothing to go back by) */
     else if (s->back) {
         back_t *b = s->back;
@@ -3759,6 +3950,12 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
                 memcpy(b->entering + at * ins, c.entering + j * ins, sizeof(int16_t) * ins);
             }
         }
+        if (y->beside) {
+            c.needs = needs_of(m, &y->gate, &y->up, count);
+            second_half_reads(&c, count);
+            beside_step(&c, count);
+            continue;
+        }
         if (y->mixture) {
             const mixture_t *x = y->mixture;  /* the router, and a shared expert's score and its first products, take the same values */
             c.needs = needs_of(m, &x->route, 0, count) | (x->shared ? needs_of(m, &x->share, 0, count) | needs_of(m, &x->shared[0], &x->shared[1], count) : 0);
@@ -3800,7 +3997,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     }
     if (m->spent) m->spent[6] += now() - began;  /* the whole call: what the others leave is norms, turning, the curve, and the rest */
     drop(c.steps); drop(c.h); drop(c.x); drop(c.q); drop(c.mixed); drop(c.let); drop(c.inner); drop(c.halved); drop(c.high); drop(c.big); drop(c.more); drop(c.third); room_free(&room);
-    drop(c.made); drop(c.normed); drop(c.back); drop(c.added); drop(c.again); drop(c.small_q); drop(c.looks); drop(c.looking);
+    drop(c.made); drop(c.asked); drop(c.read); drop(c.dense); drop(c.normed); drop(c.back); drop(c.added); drop(c.again); drop(c.small_q); drop(c.looks); drop(c.looking);
     drop(c.entering); drop(c.unit_q); drop(c.unit_k); drop(c.value); drop(c.written); drop(c.keeps);
     for (int64_t i = 0; i < expert_rooms; i++) expert_room_free(&c.expert_room[i]);
     free(c.expert_room);
@@ -4128,7 +4325,7 @@ int64_t scratch_alone(int64_t bytes) {
 
 
 #define IMAGE_MAGIC "wholeimg"
-#define IMAGE_VERSION 14
+#define IMAGE_VERSION 15
 typedef struct {
     char magic[8];
     uint64_t version, model_size, layer_size, product_size, layers, model_at, layers_at, size;

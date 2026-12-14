@@ -31,16 +31,20 @@ SHORT = [151644, 8948, 198, 2610, 525, 264, 10950, 17847, 13, 151645, 198, 15164
 
 NOTED = ["x_attn", "q", "q turned", "mixed", "stream after attention", "x_mlp", "inner", "stream"]
 NOTED_OF_A_MIXTURE = NOTED[:6] + ["routed", "mixture", "stream"]  # a layer whose feed-forward step is a mixture of experts
+# a layer whose feed-forward step is a dense step beside a mixture: the dense step's inner values, what the router reads, every
+# expert's score, what the experts read, what they made added up, and what each half made once normalised
+NOTED_BESIDE = NOTED[:6] + ["inner", "asked", "routed", "x_experts", "mixture", "beside, dense", "beside, experts", "stream"]
 NOTED_BY_A_MATRIX = ["x_attn", "q", "k", "value", "written", "keeps", "read", "z", "mixed", "stream after attention", "x_mlp"]  # what a layer that keeps a matrix notes before its feed-forward step
 
 
-def noted(mine, width, inner, experts=0, across=None, gated=False, matrices=None, stream=None):
+def noted(mine, width, inner, experts=0, across=None, gated=False, matrices=None, stream=None, beside=False):
     """One position's notes for one layer, by the names the reference gives them. ``experts``: of a layer that is
     a mixture of so many (every expert's score, then what the chosen ones made, added up). ``across``: the
     heads' widths together (the model's width, if not said): what a position's queries and what its mixing
     gives take. ``gated``: a layer of attention with a gate notes the gate as well, last. ``matrices``: of a layer
     that keeps a matrix, its heads of keys, heads of values, a key's width and a value's. ``stream``: what a
-    position's stream takes (the model's width, if not said; several streams side by side take more)."""
+    position's stream takes (the model's width, if not said; several streams side by side take more). ``beside``:
+    the experts are beside a dense step (``NOTED_BESIDE``)."""
     across, stream = width if across is None else across, width if stream is None else stream
     names, sizes = NOTED[:6], [width, across, across, across, stream, width]
     if matrices:
@@ -50,7 +54,11 @@ def noted(mine, width, inner, experts=0, across=None, gated=False, matrices=None
     starts = [sum(sizes[:n]) for n in range(len(sizes) + 1)]
     parts = dict(zip(names, (mine[starts[n]:starts[n + 1]] for n in range(len(sizes)))))
     at, end = starts[-1], len(mine) - (across if gated else 0)
-    if experts:
+    if beside:
+        for name, size in zip(NOTED_BESIDE[6:-1], (inner, width, experts, width, width, width, width)):
+            parts[name], at = mine[at:at + size], at + size
+        parts["stream"] = mine[at:end]
+    elif experts:
         parts["routed"], parts["mixture"], parts["stream"] = mine[at:at + experts], mine[at + experts:at + experts + width], mine[at + experts + width:end]
     else:
         parts["inner"], parts["stream"] = mine[at:at + inner], mine[at + inner:end]
@@ -80,13 +88,14 @@ def checked(model, arrays, reference, short, long, threads=(1, 6), written=8):
     each = starts[-1]
 
     mixes = [of.kind for of in model.shifts.layers]  # what mixes each layer's positions
+    beside = getattr(model, "beside", False)  # the experts are beside a dense step
     matrices = model.matrices[:4]  # where layers keep a matrix: heads of keys, heads of values, a key's width and a value's
 
     def steps_wrong(position, layer, mine):
         """Which of a layer's notes at a position differ from the reference's."""
         gated, kept = mixes[layer] == GATED, mixes[layer] == MATRIX
-        parts = noted(mine, width, inner, model.experts, model.at[layer].across, gated, matrices if kept else None, model.stream_width)
-        after = (NOTED_OF_A_MIXTURE if model.experts else NOTED)[6:]
+        parts = noted(mine, width, inner, model.experts, model.at[layer].across, gated, matrices if kept else None, model.stream_width, beside)
+        after = (NOTED_BESIDE if beside else NOTED_OF_A_MIXTURE if model.experts else NOTED)[6:]
 
         def theirs(name):
             value = want[f"{layer} {name}"]
@@ -132,7 +141,10 @@ def checked(model, arrays, reference, short, long, threads=(1, 6), written=8):
     # a product of attention and the one that ends a layer; in a mixture, the last expert's, and the router
     asked = "q_sum.f" if model.shifts.layers[0].kind in (GATED, NORMED) else "q.f"  # (a query brought to length one is summed onto a grid of its own, before its gains)
     alone = [("q", None, "g_attn", int(arrays[asked][0]))]
-    alone += [("down", model.experts - 1, "down_in", after + FINER), ("route", None, "g_mlp", int(arrays["route.f"][0]))] if model.experts else [("down", None, "down_in", after)]
+    if beside:  # the dense step's last product and the last expert's (the router's sums are not a product of 16-bit values: ``routed_alone``)
+        alone += [("down", None, "down_in", after), ("down", model.experts - 1, "down_in", after)]
+    else:
+        alone += [("down", model.experts - 1, "down_in", after + FINER), ("route", None, "g_mlp", int(arrays["route.f"][0]))] if model.experts else [("down", None, "down_in", after)]
     if getattr(model, "shared", False):  # the expert every position goes through, and the row it is counted by
         alone += [("down", "shared", "shared_down_in", after + FINER), ("share", None, "g_mlp", SHARE)]
     for short_name, expert, f_in, f_out in alone:

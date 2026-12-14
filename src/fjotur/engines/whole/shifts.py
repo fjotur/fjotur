@@ -10,7 +10,7 @@ same grids: it is what every core is set against, and what this is set against.
 Nothing here depends on what is being computed (how many positions, how many jobs): only on the file.
 
 What a mixture of experts adds (its router, its experts' finer sums, a shared expert's own grids) is here
-with the rest: ``OfMixture``.
+with the rest: ``OfMixture``; and what a dense step beside a mixture adds: ``OfBeside``.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ ATTENTION, GATED, MATRIX, NORMED = 0, 1, 2, 3  # what mixes a layer's positions,
 ORDERS = 2  # the orders known in which a layer that keeps a matrix gives its heads of values to its last product (``heads_at``)
 FINER = 6  # in a mixture of experts: an expert's sums are kept this many bits finer than the stream until they are added up (the spec's)
 REACH = 8  # ... and may be this many bits past the stream's limit before they are cut off: each counts for a share of itself (the spec's)
+DENSE_OR_MIXTURE, BESIDE = 0, 1  # a layer's feed-forward step, by the number a model's file says ("feed"): a dense step, or a mixture where the file has one ("moe"); a dense step beside a mixture
+ASKED = 26  # a router beside a dense step reads the stream kept to so many bits (the spec's)
 SHARE = GATE  # the score a shared expert is counted by is on the grid its sigmoid's table is read by (the spec's)
 
 
@@ -162,6 +164,31 @@ class OfMixture:
 
 
 @dataclass(frozen=True)
+class OfBeside:
+    """The shifts of a feed-forward step that is a dense step beside a mixture of experts (``BESIDE``). The router
+    and the experts read the stream themselves, over its root, through gains of their own: ``asked`` and ``read``
+    are, for each column, the shift after those gains (onto the grid of what the router reads, kept to ``ASKED``
+    bits, and onto the 16-bit grid an expert reads). ``route``: what is added to each of the router's rows' own
+    grids once its sum against that reading is taken, as it is; ``fine``: the grid its scores are then on.
+    ``products``: an expert's gate, up and down on the experts' own grids; the down's sums come as they are and are
+    rounded once by its shift less the position's own halvings, onto the grid of what the experts make, ``FINER``
+    bits finer. ``by_inner``: nothing (a position's inner values are on a grid of its own). ``joined``: what the
+    chosen experts made, each times what it counts for (of 2^16), added up, onto that grid. ``dense`` and
+    ``experts``: for each column, what is added to the row's own shift once what that half made, over its root,
+    took its gain: onto the grid of what the step makes. ``reach``: as a mixture's."""
+
+    fine: int
+    asked: tuple
+    route: int
+    read: tuple
+    products: dict
+    joined: int
+    dense: tuple
+    experts: tuple
+    reach: int = REACH
+
+
+@dataclass(frozen=True)
 class OfLayer:
     """A layer's shifts. ``products``: for each product by name, what is added to each row's own grid (its
     ".f") to give that row's shift: the grid its values come on less the grid its sums go to. Normalising a
@@ -196,6 +223,7 @@ class OfLayer:
     by_choose: int = 0
     matrix: OfMatrix | None = None  # of a layer that keeps a matrix (``MATRIX``)
     mixture: OfMixture | None = None  # of a feed-forward step that is a mixture of experts (``products``' gate, up and down are then an expert's without its finer sums: no step takes them)
+    beside: OfBeside | None = None  # of a dense step beside a mixture of experts (``products``' gate, up and down are the dense step's, its down summing onto a grid of what that half makes)
     # Where a normalisation's gains have a scale each: for each column, the shift ``by_attn`` (``by_mlp``) is for all in
     # a file that gives one scale (None there).
     each_attn: tuple | None = None
@@ -411,6 +439,7 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
         raise ValueError("some of its layers take their values from the key's sum (the file's 'layout'), which this core does not compute")
     fine = [int(n) for n in arrays["score.f"]] if "score.f" in arrays else [SCORE] * count
     mixed = mixture_said(arrays)
+    beside = "feed" in arrays and int(arrays["feed"][0]) == BESIDE  # (a number no core computes was refused above)
     streams = streams_said(arrays)
     finer = FINER if streams > 1 else 0  # what a step makes comes that much finer where it goes back to several streams
     a_sigmoid = gate_is_a_sigmoid(arrays)
@@ -418,7 +447,18 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     if chosen is not None and any(layer.window for layer in at):  # (which positions a layer looks at is said one way or the other)
         raise ValueError("its layers look at positions chosen for them and at their last ones only: no program computes both")
     rows, bits, inner, normed_back = (int(arrays[key][0]) if key in arrays else first for key, first in (("rows", 0), ("resid.bits", 24), ("inner", 0), ("back", 0)))
-    if normed_back and (mixed is not None or streams > 1):  # (what the experts make is added as it is; several streams have a way back of their own)
+    if beside:
+        # Every file there is with such a step is a Gemma 4's: the stream of 32 bits read as the division leaves it,
+        # with the small number under the root and a scale to each column; what a step makes normalised before it is
+        # added; a position's inner values on a grid of its own; the chosen experts weighted by the softmax of their
+        # own scores, with none that every position goes through. Any of it said otherwise has been set against nothing.
+        if mixed is None:
+            raise ValueError("its feed-forward step is a dense step beside a mixture of experts (the file's 'feed'), and the file does not say how many experts (its 'moe')")
+        if not (rows and normed_back and inner and streams == 1 and mixed[2:] == (0, False) and all(f"floor_{which}" in arrays for which in ("mlp", "route", "experts"))):
+            raise ValueError("a dense step beside a mixture of experts is computed where the stream's rows go to their gains as the division leaves them with a small number "
+                             "under the root, what a step makes is normalised before it is added, a position's inner values are on a grid of its own, and the chosen experts "
+                             "count for the softmax of their own scores: this file says otherwise")
+    if normed_back and ((mixed is not None and not beside) or streams > 1):  # (what the experts make is added as it is; several streams have a way back of their own)
         raise ValueError("what its steps make is normalised before it is added, in a model with a mixture of experts or several streams: no program computes both")
     if any(kind == NORMED for kind in kinds) != bool(normed_back) or len({kind == NORMED for kind in kinds}) > 1:
         # (every file there is has both, in all its layers: one without the other, or beside layers of another kind, has been set against nothing)
@@ -428,7 +468,7 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
         raise ValueError("layers of normalised attention in a model with positions chosen for a layer or several streams: no program computes both")
     if any(layer.v_from_k and kind != NORMED for layer, kind in zip(at, kinds)):
         raise ValueError("a layer takes its values from the key's sum (the file's 'layout') and is not of normalised attention: no program computes that")
-    if inner and (mixed is not None or streams > 1):  # (an expert's values, and what goes back to several streams, are on a layer's grid)
+    if inner and ((mixed is not None and not beside) or streams > 1):  # (an expert's values, and what goes back to several streams, are on a layer's grid)
         raise ValueError("its feed-forward steps are mixtures of experts, or go back to several streams, with values on a grid of each position's own: no program computes both")
     floors = any(f"floor_{which}" in arrays for which in ("attn", "mlp", "last"))
 
@@ -442,7 +482,7 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
         raise ValueError("its stream is read with a small number under the root (the file's 'floor_attn', 'floor_mlp', 'floor_last'), which this core does not compute")
     if any(scaled.values()) and not computed.scales:
         raise ValueError("its stream is read through gains with a scale to each column (the file's 'G_attn.f', 'G_mlp.f', 'G_last.f'), which this core does not compute")
-    if bits != 24 and (mixed is not None or "table" in arrays):  # (what the experts make, and a table's rows, are cut off at 24 bits where they join the stream)
+    if bits != 24 and ((mixed is not None and not beside) or "table" in arrays):  # (what the experts make, and a table's rows, are cut off at 24 bits where they join the stream)
         raise ValueError(f"a stream kept to {bits} bits in a model with a mixture of experts or a table read by tokens: no program computes both")
     if streams > 1 and (rows or bits != 24 or floors or any(scaled.values())):  # (several streams are mixed where one is read: nothing of this is theirs)
         raise ValueError("it keeps several streams to a position, and says how one stream is read: no program computes both")
@@ -469,7 +509,8 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
             each.update(each_back_attn=tuple(int(column) - middle for column in arrays["G_back_attn.f"][n]),
                         each_back_mlp=tuple(int(column) - after for column in arrays["G_back_mlp.f"][n]))
         products = {"q": g["g_attn"] - g["q"], "k": g["g_attn"] - g["k"], "v": g["g_attn"] - g["v"], "o": g["o_in"] - made[0] - finer,
-                    "gate": g["g_mlp"] - g["gate"], "up": g["g_mlp"] - g["up"], "down": g["down_in"] - made[1] - finer}
+                    "gate": g["g_mlp"] - g["gate"], "up": g["g_mlp"] - g["up"],
+                    "down": g["down_in"] - (grid("beside_dense", n) if beside else made[1]) - finer}  # (beside a mixture: onto a grid of what the dense half makes)
         own = {"by_mixed": 16 + g["v"] - g["o_in"]}
         if kinds[n] == NORMED:  # each is summed onto a grid of its own, and reaches "q.f", "k.f", "v.f" over its root (a query and a key with their gains)
             products.update(q=g["g_attn"] - grid("q_sum", n), k=g["g_attn"] - grid("k_sum", n))
@@ -500,7 +541,19 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
                 16 + grid("v_sum", n) - grid("value", n), finer_read, 0 if a_sigmoid else grid("z", n) - GATE,
                 UNIT + int(arrays[f"{n}.read.gain.f"][0]) + (16 if a_sigmoid else grid("z", n)) - g["o_in"], a_sigmoid)}
         by_mixed = own.pop("by_mixed")
-        if mixed is not None:
+        if beside:
+            mine = {kind: grid("expert_" + kind, n) for kind in ("gate", "up", "curve")}
+            reads, on = grid("g_experts", n), grid("beside_experts", n)
+
+            def columns(kind, less):
+                """For each column, a normalisation's gains' scale (one for all, or a row of them) less a grid."""
+                one, each = scale(kind, n)
+                return tuple(column - less for column in each) if each is not None else (one - less,) * int(arrays["shape"][1])
+
+            own["beside"] = OfBeside(grid("route", n), columns("G_route", grid("g_route", n)), grid("g_route", n) - grid("route", n), columns("G_experts", reads),
+                                     {"gate": reads - mine["gate"], "up": reads - mine["up"], "down": mine["curve"] + mine["up"] - on - FINER}, 16 + FINER,
+                                     columns("G_beside_dense", made[1]), columns("G_beside_experts", made[1]))
+        elif mixed is not None:
             shared = None
             if mixed[3]:  # on grids of its own
                 mine = {kind: grid("shared_" + kind, n) for kind in ("gate", "up", "curve", "down_in")}

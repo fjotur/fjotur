@@ -53,7 +53,8 @@ class Layer(ctypes.Structure):
         # of a layer of normalised attention: what stands under the root of a head's query, key and value, and what is added to a value's own shift
         ("floor_q", c_int64 * 2), ("floor_k", c_int64 * 2), ("floor_v", c_int64 * 2), ("by_value", c_int64),
         # where what a step makes is normalised before it is added: its gains, each column's shift once it took them, what stands under the root
-        ("gain_back_attn", ptr), ("gain_back_mlp", ptr), ("each_back_attn", ptr), ("each_back_mlp", ptr), ("floor_back_attn", c_int64 * 2), ("floor_back_mlp", c_int64 * 2)]
+        ("gain_back_attn", ptr), ("gain_back_mlp", ptr), ("each_back_attn", ptr), ("each_back_mlp", ptr), ("floor_back_attn", c_int64 * 2), ("floor_back_mlp", c_int64 * 2),
+        ("beside", ptr)]  # its feed-forward step as a dense step beside a mixture of experts (``Beside``)
 
 
 class Matrix(ctypes.Structure):
@@ -68,6 +69,14 @@ class Mixture(ctypes.Structure):
     _fields_ = [("route", Product), ("experts", ptr), ("count", c_int64), ("chosen", c_int64), ("fine", c_int32), ("mixing", c_int32),
                 ("shared", ptr), ("share", Product), ("shared_curve", ptr), ("by_shared_inner", c_int32), ("sigmoid", ptr), ("joined", c_int32),
                 ("most", c_int64)]
+
+
+class Beside(ctypes.Structure):
+    """A layer's feed-forward step as a dense step beside a mixture of experts, as the C side has it (``beside_t``)."""
+    _fields_ = [("gain_asked", ptr), ("each_asked", ptr), ("gain_read", ptr), ("each_read", ptr), ("floor_asked", c_int64 * 2), ("floor_read", c_int64 * 2),
+                ("route", ptr), ("by_route", ptr), ("experts", ptr), ("down_by", ptr), ("curve", ptr), ("count", c_int64), ("chosen", c_int64),
+                ("fine", c_int32), ("joined", c_int32), ("most", c_int64), ("gain_dense", ptr), ("each_dense", ptr), ("gain_made", ptr), ("each_made", ptr),
+                ("floor_dense", c_int64 * 2), ("floor_made", c_int64 * 2)]
 
 
 class Mixing(ctypes.Structure):
@@ -229,6 +238,8 @@ def build(plain=False, less=()) -> ctypes.CDLL:
     lib.way_takes.argtypes, lib.way_takes.restype = [ptr, c_int64], ctypes.c_int
     lib.matrix_unit_bits.argtypes, lib.matrix_unit_bits.restype = [], c_int64
     lib.sums_alone.argtypes, lib.sums_alone.restype = [ptr, ptr, ptr, c_int64, ptr], None
+    lib.asked_alone.argtypes, lib.asked_alone.restype = [ptr, c_int64, ptr, ptr], None
+    lib.routed_alone.argtypes, lib.routed_alone.restype = [ptr, c_int64, ptr, ptr], None
     lib.sum16_alone.argtypes, lib.sum16_alone.restype = [ptr, ptr, c_int64], ctypes.c_int64
     lib.row8_alone.argtypes, lib.row8_alone.restype = [ptr, ptr, c_int64, ptr, c_int64], ctypes.c_int64
     lib.scratch_release.argtypes, lib.scratch_release.restype = [], ctypes.c_int64
@@ -898,7 +909,10 @@ class Passes:
         """One of a layer's products on its own: positions x columns of 16-bit values in, the rows' sums after the bias and the shift out.
         In a layer that is a mixture: its router ("route"), the row a shared expert is counted by ("share"), or with
         ``expert`` (a number, or "shared") that expert's gate, up or down."""
-        if short in ("route", "share") or expert is not None:
+        if expert is not None and self.kept_layers[layer].beside:  # (beside a dense step: the experts are that record's)
+            beside = Beside.from_address(self.kept_layers[layer].beside)
+            product = (Product * (3 * beside.count)).from_address(beside.experts)[3 * expert + ("gate", "up", "down").index(short)]
+        elif short in ("route", "share") or expert is not None:
             mixture = Mixture.from_address(self.kept_layers[layer].mixture)
             if expert is None:
                 product = getattr(mixture, short)
@@ -911,6 +925,20 @@ class Passes:
         x = np.ascontiguousarray(x, dtype=np.int16)
         out = np.zeros((x.shape[0], product.outs), dtype=np.int64)
         self.lib.sums_alone(ctypes.byref(self.model), ctypes.byref(product), x.ctypes.data, x.shape[0], out.ctypes.data)
+        return out
+
+    def asked_alone(self, layer, h):
+        """What the router of a dense step beside a mixture reads of a position's stream, on its own: 32-bit numbers in, as many out."""
+        h = np.ascontiguousarray(h, dtype=np.int32)
+        out = np.zeros(len(h), dtype=np.int32)
+        self.lib.asked_alone(ctypes.byref(self.model), layer, h.ctypes.data, out.ctypes.data)
+        return out
+
+    def routed_alone(self, layer, asked):
+        """Such a router's sums on their own: what it read of a position in, every expert's score out, as the sums leave it (before the cut-off)."""
+        asked = np.ascontiguousarray(asked, dtype=np.int32)
+        out = np.zeros(int(Beside.from_address(self.kept_layers[layer].beside).count), dtype=np.int64)
+        self.lib.routed_alone(ctypes.byref(self.model), layer, asked.ctypes.data, out.ctypes.data)
         return out
 
     def norm_alone(self, which, layer, h):
@@ -1137,10 +1165,12 @@ class Passes:
 # attention may look at its last positions only; a stream of 24 bits or of 32, read with or without a small number
 # under the root, through gains with one scale or a scale to each column, on a grid of its own before the gains or not;
 # what goes into a feed-forward step's last product on a grid of the layer's, or of each position's own; what a step
-# makes added as it is, or normalised first; and layers of normalised attention, whose values may be their keys' sums.
+# makes added as it is, or normalised first; layers of normalised attention, whose values may be their keys' sums;
+# and a feed-forward step that is a dense step beside a mixture of experts.
 COMPUTES = dataclasses.replace(by_grids.EARLIEST, kinds=(*by_grids.EARLIEST.kinds, by_grids.NORMED), own_sizes=True, windows=(by_grids.ATTENTION, by_grids.NORMED),
                                floors=True, scales=True, values_from_keys=True, capped=True,
-                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1)})
+                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1),
+                                      "feed": (by_grids.DENSE_OR_MIXTURE, by_grids.BESIDE)})
 PIECES = {"table": -1, "scores": -2}  # as the C side numbers the pieces of a model's file that are not layers
 SAME_PRODUCTS = ("from_", "from_below", "below", "block", "run", "mix", "dot8")  # what two models' records agree on where a product goes the same way in both
 ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "most", "wide_rows", "as_left", "cap_count", "least", "from_", "block", "run", "mix",
@@ -1335,7 +1365,11 @@ class Whole(Passes):
         self.experts, self.chosen, self.mixing, self.shared = by_grids.mixture_said(a) or (0, 0, 0, False)
         if self.experts and self.mixing >= lib.mixings_known():
             raise ValueError(f"a mixture of {self.experts} experts, {self.chosen} to a position, weighted the way numbered {self.mixing}: this build does not compute that")
-        feed = "0.e0." if self.experts else "0."  # where a feed-forward step's products are named: an expert's, or the layer's
+        # ... or has a dense step with the experts beside it: the experts are then read and weighted that step's own way
+        self.beside = self.shifts.layers[0].beside is not None
+        if self.beside and any(f"{n}.route" in self.in_runs for n in range(layers)):  # (the reference multiplies such rows out; no file has had them)
+            raise ValueError("the router of a dense step beside a mixture of experts is kept in runs of small whole numbers: this core sums it against 8-bit rows")
+        feed = "0.e0." if self.experts and not self.beside else "0."  # where a feed-forward step's products are named: an expert's, or the layer's
         self.inner = self.shapes[feed + "gate.w"][0]
         self.vocab = vocab = self.shapes["embed.w"][0]
         self.kinds = [of.kind for of in self.shifts.layers]  # what mixes each layer's positions
@@ -1350,7 +1384,7 @@ class Whole(Passes):
         if keeping and (value_heads % key_heads or any(self.shapes[f"{n}.taps.w"] != (2 * key_heads * key_wide + value_heads * wide, self.matrices[4]) for n in keeping)):
             raise ValueError(f"layers that keep a matrix: {value_heads} heads of values to {key_heads} of keys, or columns summed over positions that are not the queries', keys' and values'")
         # two rows against two positions at a time only where every product's weights could be laid out for it
-        inners = [self.shapes[feed + "down.w"][1]] + ([self.shapes["0.shared.down.w"][1]] if self.shared else [])
+        inners = [self.shapes[feed + "down.w"][1]] + ([self.shapes["0.shared.down.w"][1]] if self.shared else []) + ([self.shapes["0.e0.down.w"][1]] if self.beside else [])
         # what a position's mixing gives, by kind of layer
         mixings = sorted({self.at[n].across for n in range(layers) if n not in keeping}) + [value_heads * wide] * bool(keeping)
         several = [self.stream_width, self.shapes["hc0.down.w"][0]] if self.streams > 1 else []  # what mixing several streams sums over
@@ -1412,7 +1446,8 @@ class Whole(Passes):
         mixing = [{by_grids.ATTENTION: width + 3 * at.across, by_grids.GATED: width + 4 * at.across, by_grids.MATRIX: width + 2 * keys + 4 * values + 2 * value_heads,
                    by_grids.NORMED: width + 3 * at.across}[kind]
                   for kind, at in zip(self.kinds, self.at)]
-        self.noted = [mixed + 2 * self.stream_width + (2 * width + self.experts if self.experts else width + self.inner) for mixed in mixing]
+        feeding = 6 * width + self.inner + self.experts if self.beside else 2 * width + self.experts if self.experts else width + self.inner
+        self.noted = [mixed + 2 * self.stream_width + feeding for mixed in mixing]
 
     def _of_tables(self, name):
         """An array of the token table's or of what the scores are taken against, by name: the model's, where this is a
@@ -1573,8 +1608,29 @@ class Whole(Passes):
         else:
             n = piece
             of, more = self.shifts.layers[n], self.shifts.layers[n].products
-            mixture = None
-            if self.experts:  # a router, and every expert's gate, up and down: on the layer's own grids, the down's sums finer than the stream
+            mixture = beside = None
+            if self.beside:
+                # Beside a dense step: the router's rows as they are, with its gains and the experts'; every expert's gate, up
+                # and down on the experts' own grids (the down's sums as they are, each row's shift kept beside them, as the
+                # dense step's); and the gains of what each half makes.
+                ours = of.beside
+                experts = (Product * (3 * self.experts))()
+                for expert in range(self.experts):
+                    experts[3 * expert], experts[3 * expert + 1] = products(("gate", ours.products["gate"]), ("up", ours.products["up"]), of=f"{n}.e{expert}")
+                    experts[3 * expert + 2] = products(("down", None), of=f"{n}.e{expert}")[0]
+                down_by = np.stack([np.asarray(a[f"{n}.e{expert}.down.f"]).astype(np.int64) + ours.products["down"] for expert in range(self.experts)])
+                self.goes[f"{n}.route"] = "own"
+
+                def under(which):
+                    return (c_int64 * 2)(*(int(number) for number in a["floor_" + which][n]))
+
+                beside = Beside(keep(a["G_route"][n], np.int32), keep(np.array(ours.asked), np.int32), keep(a["G_experts"][n], np.int32), keep(np.array(ours.read), np.int32),
+                                under("route"), under("experts"), keep(a[f"{n}.route.w"], np.int8), keep(np.asarray(a[f"{n}.route.f"]).astype(np.int64) + ours.route, np.int32),
+                                ctypes.addressof(experts), keep(down_by, np.int32), keep(a[f"{n}.experts.curve"], np.int16), self.experts, self.chosen, ours.fine, ours.joined,
+                                STREAM_LIMIT << (FINER + ours.reach), keep(a["G_beside_dense"][n], np.int32), keep(np.array(ours.dense), np.int32),
+                                keep(a["G_beside_experts"][n], np.int32), keep(np.array(ours.experts), np.int32), under("beside_dense"), under("beside_experts"))
+                self.kept[piece] += [experts, beside]
+            if self.experts and not self.beside:  # a router, and every expert's gate, up and down: on the layer's own grids, the down's sums finer than the stream
                 mixed = of.mixture
                 experts = (Product * (3 * self.experts))()
                 for expert in range(self.experts):
@@ -1631,6 +1687,8 @@ class Whole(Passes):
             at, made = self.at[n], self.made[n]
             made.heads, made.kv_heads, made.head, made.turned, made.window, made.v_from_k = at.heads, at.kv_heads, at.head, at.turned, at.window, int(at.v_from_k)
             made.cos, made.sin = self.turnings[at.table]
+            if beside is not None:
+                made.beside = ctypes.addressof(beside)
             if of.kind == by_grids.NORMED:
                 made.by_value = of.by_value
                 for short in "qkv":
@@ -1743,7 +1801,11 @@ class Whole(Passes):
         if self.table_before is not None and piece == self.table_before[0]:  # three sets of gains, the weights over positions and their shifts, the two products
             columns, taps = self.shapes[f"{piece}.table.taps.w"]
             total += 3 * 4 * self.stream_width + columns * taps + 4 * columns + together(f"{piece}.table", ("key", "value"))
-        feeds = [f"{piece}.e{expert}" for expert in range(self.experts)] or [str(piece)]  # each expert's products, or the layer's own
+        # each expert's products, or the layer's own; beside a dense step both, with the router's rows and shifts, each row's shift of
+        # every expert's last product, the experts' curve, and four sets of gains and of shifts, a column each
+        feeds = [f"{piece}.e{expert}" for expert in range(self.experts)] + ([str(piece)] if self.beside or not self.experts else [])
+        if self.beside:
+            total += self.experts * (self.width + 4) + 4 * self.experts * self.width + 2 * self.shapes[f"{piece}.experts.curve"][0] + 8 * 4 * self.width
         if self.shared:
             feeds.append(f"{piece}.shared")
             total += 2 * self.shapes[f"{piece}.shared.curve"][0]
@@ -1753,6 +1815,8 @@ class Whole(Passes):
                   by_grids.NORMED: (("q",), ("k",) if self.at[piece].v_from_k else ("k", "v"), ("o",))}[kind]
         if self.shifts.normed_back:  # two sets of gains and of shifts, a column each
             total += 4 * 4 * self.width
+        # where a reading's gains have a scale each, a shift to each column; and each row's shift of the last product, where its sums come as they are
+        total += 4 * self.width * (sum(getattr(self.shifts.layers[piece], "each_" + which) is not None for which in ("attn", "mlp")) + bool(self.shifts.inner))
         if kind in (by_grids.GATED, by_grids.NORMED):  # the gains a head's query and key take
             total += 4 * 2 * self.at[piece].head
         if kind == by_grids.MATRIX:  # each column's weights over positions and its shift, each head's own number in its fading, the gains of what is read
@@ -1762,6 +1826,6 @@ class Whole(Passes):
         if kind == by_grids.GATED and self.chooses:  # what positions are chosen by: the small queries' and the small key's gains, and their products
             total += 4 * 2 * self.chooses[3]
             groups.append((f"{piece}.choose", ("q", "k")))
-        if self.experts:
+        if self.experts and not self.beside:
             groups += [(str(piece), (short,)) for short in (("route", "share") if self.shared else ("route",))]
         return total + sum(together(of, group) for of, group in groups)
