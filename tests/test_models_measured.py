@@ -28,6 +28,18 @@ def test_what_was_measured_is_kept_with_the_files_pin_and_leaves_the_model_the_s
     pin.main([*flags, "--catalog", str(pinned), "--measured", str(a_report(tmp_path / "found.json", sha))])
     model = catalog.parse(pinned.read_text(encoding="utf-8"))["o/m"]
     assert model.measured == catalog.Measured(sha, 8, "7" * 64, 2400, 2280, 0.0123, 900, 846)
+    assert "original" not in json.loads(pinned.read_text(encoding="utf-8"))["models"]["o/m"]["whole"]["measured"]  # (the report did not say)
+    # A report that says which weights read the texts as the original: kept with the counts, by the files' names and sizes.
+    own = {"weights": "the original's own files", "files": {"model-00002-of-00002.safetensors": 12, "model-00001-of-00002.safetensors": 34}}
+    pin.main([*flags, "--catalog", str(pinned), "--measured", str(a_report(tmp_path / "own.json", sha, original=own))])
+    said = catalog.parse(pinned.read_text(encoding="utf-8"))["o/m"]
+    read = catalog.ReadWith("the original's own files", (("model-00001-of-00002.safetensors", 34), ("model-00002-of-00002.safetensors", 12)))
+    assert said.measured == catalog.Measured(sha, 8, "7" * 64, 2400, 2280, 0.0123, 900, 846, read) and said.fingerprint == before.fingerprint
+    assert json.loads(pinned.read_text(encoding="utf-8"))["models"]["o/m"]["whole"]["measured"]["original"] == own
+    assert pin.measured_of(tmp_path / "own.json", sha) == said.measured  # (the same read from the report as from the list: the files in one order)
+    pin.main([*flags, "--catalog", str(pinned)])  # pinned again without the report: still said
+    assert catalog.parse(pinned.read_text(encoding="utf-8"))["o/m"].measured.original == read
+    pin.main([*flags, "--catalog", str(pinned), "--measured", str(tmp_path / "found.json")])  # (back to the first report, for what follows)
     assert model.fingerprint == before.fingerprint  # an app that has the record serves the pool of one that has not
     pin.main([*flags, "--catalog", str(pinned)])  # the same file pinned again: what was measured of it still is
     assert catalog.parse(pinned.read_text(encoding="utf-8"))["o/m"].measured == model.measured
@@ -60,6 +72,10 @@ def test_the_card_says_what_was_measured_of_the_file_or_that_nothing_was(tmp_pat
     said = " ".join(with_it.split())
     assert "the same 8 conversations" in said and "at 2,280 of 2,400 positions (95.0%)" in said and "at 846 of the 900 where the model would be writing its last answer (94.0%)" in said
     assert "0.0123 nats apart on average" in said and "has not been measured" not in said
+    assert "Which weights read them as the original was not recorded." in said
+    stand_in = {"weights": "a GGUF file's", "files": {"m-Q8_0.gguf": 99}}
+    by_gguf = upload.card("o/m", REV, path.name, size, sha, 1024, 64, measured=pin.measured_of(a_report(tmp_path / "gguf.json", sha, original=stand_in), sha))
+    assert "The weights that read them as the original: a GGUF file's (`m-Q8_0.gguf`)." in by_gguf and "not recorded" not in by_gguf
     without = upload.card("o/m", REV, path.name, size, sha, 1024, 64)
     assert "How often has not been measured for this file." in without and "positions" not in without and "nats" not in without
     assert "differs a little" not in with_it + without  # how near is said in counts, of this file, or not at all

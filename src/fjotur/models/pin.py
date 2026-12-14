@@ -24,7 +24,7 @@ import re
 import urllib.request
 from typing import Callable
 
-from .catalog import DOCS, Measured
+from .catalog import DOCS, Measured, ReadWith
 from .fetch import CHUNK
 from .huggingface import BASE
 
@@ -73,7 +73,8 @@ def _file(path: pathlib.Path, named: str | None, repo: str | None, revision: str
 
 def measured_of(report: pathlib.Path, sha256: str) -> Measured:
     """What the measuring program wrote (its ``--out``) of the file with this sha256. A report that does not say
-    which file it read or which texts is of no file, and one of another file is not of this one: both are refused."""
+    which file it read or which texts is of no file, and one of another file is not of this one: both are refused.
+    Which weights read the texts as the original is kept where the report says it."""
     said = json.loads(report.read_text(encoding="utf-8"))
     if not said.get("sha256") or not said.get("texts_sha256"):
         raise SystemExit(f"{report} does not say which file was read or which texts (sha256, texts_sha256): measure the file again")
@@ -81,7 +82,8 @@ def measured_of(report: pathlib.Path, sha256: str) -> Measured:
         raise SystemExit(f"{report} is of a file with sha256 {said['sha256'][:12]}, not of this one ({sha256[:12]}): what was measured of one file is not said of another")
     everywhere, answers = said["all positions"], said["the last answers"]
     return Measured(sha256, len(said["texts"]), said["texts_sha256"], int(everywhere["positions"]), int(everywhere["same"]), float(everywhere["apart_mean"]),
-                    int(answers["positions"]), int(answers["same"]))
+                    int(answers["positions"]), int(answers["same"]),
+                    ReadWith.of_entry(said["original"]) if said.get("original") else None)  # (an earlier report does not say)
 
 
 def main(argv=None) -> None:

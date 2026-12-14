@@ -32,6 +32,23 @@ class Origin:
 
 
 @dataclass(frozen=True)
+class ReadWith:
+    """Which weights read the texts as the original when a file was set against it: the model's own files, or those
+    a GGUF file made of it keeps (then what the file was found near is that GGUF, under the original's steps). And
+    the files, by name and size, not where they lay."""
+
+    weights: str  # as the measuring program says it: "the original's own files", "a GGUF file's"
+    files: tuple[tuple[str, int], ...]
+
+    def as_entry(self) -> dict:
+        return {"weights": self.weights, "files": dict(self.files)}
+
+    @classmethod
+    def of_entry(cls, entry: dict) -> "ReadWith":
+        return cls(str(entry["weights"]), tuple(sorted((str(name), int(size)) for name, size in entry["files"].items())))
+
+
+@dataclass(frozen=True)
 class Measured:
     """How near a whole-number file was found to the model it was made of: both read the same texts, in the model's
     own chat format, and were set side by side at every position (``reference/integer_quality_positions.py``). It is
@@ -46,15 +63,18 @@ class Measured:
     apart: float  # how far the two distributions were apart, in nats, on average (the original's against the file's)
     answer_positions: int
     answer_same: int
+    original: ReadWith | None = None  # which weights read the texts as the original; None: the report does not say
 
     def as_entry(self) -> dict:
         return {"texts": self.texts, "texts_sha256": self.texts_sha256, "positions": self.positions, "same": self.same, "apart": self.apart,
-                "answer_positions": self.answer_positions, "answer_same": self.answer_same}
+                "answer_positions": self.answer_positions, "answer_same": self.answer_same,
+                **({"original": self.original.as_entry()} if self.original is not None else {})}
 
     @classmethod
     def of_entry(cls, sha256: str, entry: dict) -> "Measured":
         return cls(sha256, int(entry["texts"]), entry["texts_sha256"], int(entry["positions"]), int(entry["same"]), float(entry["apart"]),
-                   int(entry["answer_positions"]), int(entry["answer_same"]))
+                   int(entry["answer_positions"]), int(entry["answer_same"]),
+                   ReadWith.of_entry(entry["original"]) if entry.get("original") else None)
 
 
 @dataclass(frozen=True)

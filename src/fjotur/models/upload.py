@@ -88,7 +88,15 @@ def differs(measured: Measured | None) -> str:
             f"({measured.same / measured.positions:.1%}) both gave the same most likely next token, and at {measured.answer_same:,} of the {measured.answer_positions:,} where the model\n"
             f"would be writing its last answer ({measured.answer_same / measured.answer_positions:.1%}). Their distributions over the next token were {measured.apart:.4f} nats\n"
             "apart on average. The conversations were read, not written by the model: this says how alike the two compute a\n"
-            "given text, not how often a whole answer comes out the same.")
+            "given text, not how often a whole answer comes out the same. " + read_with(measured))
+
+
+def read_with(measured: Measured) -> str:
+    """Which weights read the conversations as the original, as the card says it: the measurement is against those."""
+    if measured.original is None:
+        return "Which weights read them as the original was not recorded."
+    names = ", ".join(f"`{name}`" for name, _ in measured.original.files)
+    return f"The weights that read them as the original: {measured.original.weights} ({names})."
 
 
 def card(original: str, revision: str, path: str, size: int, sha256: str, run: int, mix: int, made_of: MadeOf | None = None,
