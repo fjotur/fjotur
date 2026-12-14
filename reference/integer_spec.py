@@ -121,6 +121,7 @@ ATTENTION = {"q": "self_attn.q_proj", "k": "self_attn.k_proj", "v": "self_attn.v
 FEED = {"gate": "mlp.gate_proj", "up": "mlp.up_proj", "down": "mlp.down_proj"}
 INTO = {"q": "g_attn", "k": "g_attn", "v": "g_attn", "gate": "g_mlp", "up": "g_mlp", "o": "o_in", "down": "down_in"}  # the grid of what each product is given
 FINER = 6  # an expert's sums are kept this many bits finer than the stream they are added to, until they are mixed
+ASKED = 26  # what a router beside a dense step reads of the stream is kept to 26 bits (``DenseBesideExperts``)
 TEMPERATURE = 10  # a temperature is taken to 2^-10: 1024 is a temperature of 1
 HOTTEST = 1 << 20  # the most a temperature is taken as, in those: 1024, where every token near the best weighs about the same
 WEIGHT = 40  # a token's weight in a draw is kept to 2^-40 of the best token's: one further under than that is never drawn
@@ -1606,8 +1607,20 @@ class DenseBesideExperts:
 
     The dense step is ``Dense``'s, and reads what the stream's own normalisation gives it. The router and the
     experts read the stream itself, over the same root and its small number, each through gains of its own
-    ("G_route" and "G_experts", their grids "g_route.f" and "g_experts.f", "floor_route" and "floor_experts":
-    ``Reference.norm``). A position goes through the ``chosen`` best-scoring experts, of equal scores the
+    ("G_route" and "G_experts", "floor_route" and "floor_experts").
+
+    The experts' reading is a 16-bit row as the dense step's is ("g_experts.f": ``Reference.norm``). The
+    router's is not. Its gains are nearly one number, so they leave the stream's columns as unlike as the
+    stream has them, where every other reading's gains even them out; and a model's stream has columns hundreds
+    of times the rest. Summed as every other product's values are, 8 bits to a run of columns, the small
+    columns would be gone, and those are the ones a router's rows weigh: with three columns 300 times the
+    rest, a quarter of a small model's positions chose other experts than the original (at 3,000 times,
+    nearly all; a 16-bit grid alone begins to lose them there). So the router's reading is kept
+    to ``ASKED`` bits on a grid no row can pass ("g_route.f": the largest gain's, since a row over its root
+    has no number above 1), and summed as it is against the router's rows (8-bit, or in runs: not mixed, not in
+    runs of 8-bit values), exactly, in 64 bits.
+
+    A position goes through the ``chosen`` best-scoring experts, of equal scores the
     lower-numbered, weighted by the softmax of their own scores (``softmax_of_chosen``). An expert is a gate,
     an up and a down on the experts' own grids and curve ("expert_gate.f" ..., "N.experts.curve"); the number
     the model multiplies an expert's weight by is in that expert's down, so nothing is done with it here. The
@@ -1631,11 +1644,12 @@ class DenseBesideExperts:
         out["feed"] = np.array([FEEDS.index(DenseBesideExperts)])
         out["moe"] = np.array([feed.experts, feed.chosen, 0, 0])
         out["route.f"] = np.array([grid("route", layer) for layer in range(layers)])
-        for which, site, gains in (("route", "route_in", lambda name: model.raw[name + "router.scale"].to(F).expand(width)),
-                                   ("experts", "norm_experts", lambda name: model.gain(name + "pre_feedforward_layernorm_2.weight"))):
-            out[f"g_{which}.f"] = np.array([grid(site, layer) for layer in range(layers)])
+        for which, gains in (("route", lambda name: model.raw[name + "router.scale"].to(F).expand(width)), ("experts", lambda name: model.gain(name + "pre_feedforward_layernorm_2.weight"))):
             out[f"G_{which}"], out[f"G_{which}.f"] = gains_as_whole(torch.stack([gains(f"layers.{layer}.") for layer in range(layers)]) * math.sqrt(width), forms.a_scale_to_a_column)
             out[f"floor_{which}"] = out["floor_mlp"].copy()  # (the root the dense step's reading has)
+        out["g_experts.f"] = np.array([grid("norm_experts", layer) for layer in range(layers)])
+        largest = (np.abs(out["G_route"]).astype(np.float64) * 2.0 ** -out["G_route.f"].astype(np.float64)).reshape(layers, -1).max(-1)  # (a layer's largest gain: no number of its reading is above it)
+        out["g_route.f"] = np.floor(np.log2((2 ** (ASKED - 1) - 1) / largest)).astype(np.int64)
         for kind in ("gate", "up", "curve") + (("down_in",) if forms.inner == 0 else ()):
             out[f"expert_{kind}.f"] = np.array([grid("expert_" + kind, layer) for layer in range(layers)])
         for branch, named in (("dense", "post_feedforward_layernorm_1"), ("experts", "post_feedforward_layernorm_2")):
@@ -1648,7 +1662,7 @@ class DenseBesideExperts:
     def written(out, model, layer, weights, back):
         feed, name = model.feed, f"layers.{layer}."
         Dense.written(out, model, layer, weights, back)
-        put(out, f"{layer}.route", weights.named(name + "router.proj.weight"))
+        put(out, f"{layer}.route", weights.named(name + "router.proj.weight", against_mixed=False))  # (summed against the reading as it is)
         counted_by = model.raw[name + "router.per_expert_scale"].to(F)  # a number to each expert, which its weight is multiplied by: into its down
         for expert in range(feed.experts):
             put(out, f"{layer}.e{expert}.gate", weights.named(name + "experts.gate_up_proj", rows=(expert, slice(0, feed.inner))))
@@ -1659,6 +1673,18 @@ class DenseBesideExperts:
 
     def choose(self, scores):
         return torch.argsort(-scores, dim=-1, stable=True)[:, :self.chosen]
+
+    def route(self, ref, stream, layer):
+        """Every expert's score for each position, whole numbers of 2^-("route.f" of the layer), within 16 bits."""
+        a, name = ref.a, f"{layer}.route"
+        z, f = ref.over_its_root(stream, [int(n) for n in a["floor_route"][layer]], wide=ref.wide)
+        asked = ref.note(f"{layer} asked", onto(z * a["G_route"][layer], f + a["G_route.f"][layer] - int(a["g_route.f"][layer]), 2 ** (ASKED - 1) - 1))
+        rows = ref.w[name + ".w"].to(torch.int64)  # (whole numbers: 8-bit, or a matrix in runs multiplied out)
+        if (int(rows.abs().sum(-1).max()) << (ASKED - 1)) >= 2**63:
+            raise ValueError(f"{name}: its rows against a reading of {ASKED} bits pass 64 bits")
+        scores = shift(asked @ rows.T, a[name + ".f"] + int(a["g_route.f"][layer]) - int(a["route.f"][layer]))
+        ref.counted("route", scores, TOP)
+        return scores.clamp(-TOP, TOP)
 
     def beside(self, ref, made, branch, layer, f_out):
         """What one of the two makes, normalised and multiplied by its gains, on the grid ``f_out``."""
@@ -1671,7 +1697,7 @@ class DenseBesideExperts:
         a = ref.a
         dense = self.beside(ref, self.dense.forward(ref, x, layer, f, int(a["beside_dense.f"][layer])), "dense", layer, after_f + finer)
         route_f, on = int(a["route.f"][layer]), int(a["beside_experts.f"][layer])
-        scores = ref.note(f"{layer} routed", ref.product(ref.norm(stream, "route", layer), layer, "route", int(a["g_route.f"][layer]), route_f))
+        scores = ref.note(f"{layer} routed", self.route(ref, stream, layer))
         picked = self.choose(scores)
         if self.picked is not None:
             self.picked.append(picked)
@@ -2062,7 +2088,9 @@ class Reference:
         root, ``under_the_root``), it stands under the root beside the squares."""
         a = self.a
         floor = [int(n) for n in a[f"floor_{which}"][layer]] if f"floor_{which}" in a else None
-        return self.to_gains.gained(self, h, which, layer, floor, a[f"G_{which}"][layer], a[f"G_{which}.f"][layer], int(a[f"g_{which}.f"][layer])).clamp(-TOP, TOP)
+        read = self.to_gains.gained(self, h, which, layer, floor, a[f"G_{which}"][layer], a[f"G_{which}.f"][layer], int(a[f"g_{which}.f"][layer]))
+        self.counted("a reading of the stream", read, TOP)  # (its grid is the calibration text's: a row with its usual large columns small has the others past it)
+        return read.clamp(-TOP, TOP)
 
     def bare(self, h, f_out, floor=None, lifted=False, wide=False):
         """Each row over the root of the sum of its squares (``over_its_root``), on a 16-bit grid: to 2^-f_out,

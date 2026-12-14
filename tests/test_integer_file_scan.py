@@ -48,6 +48,7 @@ def test_what_is_wrong_in_a_file_is_found():
     curve = arrays["1.curve"].copy()
     curve[-3:], curve[0] = scan.TOP, -scan.TOP
     assert scan.scanned({**arrays, "1.curve": curve})["curves"]["cut off at 16 bits"] == 4
+    assert scan.scanned({**arrays, "1.experts.curve": curve, "0.shared.curve": curve})["curves"] == {"tables": 4, "entries": 4 * curve.size, "cut off at 16 bits": 8}
     floors = {"floor_attn": np.array([[10**9, 31623], [0, 0]]), "0.q.floor": np.array([0, 0]), "1.q.floor": np.array([5, 3])}
     found = scan.scanned({**arrays, **floors})
     assert found["small numbers"] == {"kept by": ["N.q.floor", "floor_attn"], "the stream's normalisations keep one": True, "nothing on their grid": 2, "those": ["0.q.floor", "floor_attn"]}
@@ -148,7 +149,19 @@ def test_a_token_far_larger_and_tokens_at_the_small_number(tmp_path, monkeypatch
         written()
     with pytest.raises(ValueError, match="token 1's row is about .* times what a stream of 32 bits has room for"):
         integer_spec_large.main()
-    a_gemma4(tmp_path, experts=True)  # ... and one with experts, in the form that has them
-    integer_spec_large.main()
-    with_experts = np.load(tmp_path / "large.npz")
-    assert with_experts["feed"].tolist() == [1] and with_experts["moe"].tolist() == [8, 3, 0, 0] and "5.e7.down.w" in with_experts.files
+    # ... and one with experts, in the form that has them; told as a large model is (a layer at a time, so many
+    # samples of a site kept, what the reading leaves kept in a file): the file the small program writes told the same.
+    a_gemma4(tmp_path, experts=True)
+    for run in ("the first", "after it"):
+        monkeypatch.setattr(sys, "argv", [*argv[:6], str(tmp_path / f"{run}.npz"), *argv[7:], "--a-layer-at-a-time", "--samples-most", "300", "--samples", str(tmp_path / "kept.pt")])
+        integer_spec_large.main()
+        assert ("the samples read from kept.pt" in capsys.readouterr().out) == (run == "after it")
+    torch.manual_seed(0)
+    with torch.no_grad():
+        model = integer_model.Model(tmp_path)
+        model.samples_most = 300
+        want = integer_spec.whole_numbers(model, calibration, run=16, mix=0, positions=64, a_layer_at_a_time=True)[0]
+    assert want["feed"].tolist() == [1] and want["moe"].tolist() == [8, 3, 0, 0] and "5.e7.down.w" in want and "0.experts.curve" in want
+    for run in ("the first", "after it"):
+        large = np.load(tmp_path / f"{run}.npz")
+        assert set(large.files) == set(want) and all(np.array_equal(large[key], want[key]) for key in want), run

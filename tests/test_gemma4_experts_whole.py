@@ -23,8 +23,8 @@ F = torch.float64
 CALIBRATION = [tokens(40, seed) for seed in range(10, 18)]
 
 
-def made(directory, small=1e-6):
-    a_gemma4(directory, experts=True, change=asking_softly(), small=small)
+def made(directory, small=1e-6, change=None):
+    a_gemma4(directory, experts=True, change={**asking_softly(), **(change or {})}, small=small)
     torch.manual_seed(0)
     with torch.no_grad():
         model = integer_model.Model(directory)
@@ -150,6 +150,46 @@ def test_each_number_of_the_experts_step_decides_it(written, folder, monkeypatch
     different = [key for key in arrays if not np.array_equal(arrays[key], without[key])]
     assert different and all(".down." in key and ".e" in key for key in different), different[:5]
     assert first_layer(model, without, text)["the experts' total"] > 0.2
+
+
+def test_a_router_reads_the_small_columns_of_a_stream_with_a_few_large_ones(tmp_path):
+    """A model whose stream has three columns 300 times the rest from the first layer's attention on (what
+    attention makes comes back through gains that large), whose readings' gains bring those columns down again,
+    and whose router, with its flat gains, does not look at them: what a real Gemma 4's stream and gains are
+    like. The router's scores are the original's as nearly as the other readings are, and its choices the
+    original's at nearly every position of the first layer. With the router's reading 18 bits coarser (8 bits,
+    as a product's values are where they are summed) the scores are several times as far; 10 bits coarser (16,
+    as the other readings are kept) they are not yet."""
+    from test_gemma4 import WIDTH
+
+    drawn, change, large = torch.Generator().manual_seed(77), {}, [3, 11, 20]
+    for layer in range(6):
+        back = torch.rand(WIDTH, generator=drawn) * 1.5 + 0.25
+        back[large] *= 300
+        change[f"model.layers.{layer}.post_attention_layernorm.weight"] = back
+        for which in ("pre_feedforward_layernorm", "pre_feedforward_layernorm_2") + (("input_layernorm",) if layer else ()):
+            gains = torch.rand(WIDTH, generator=drawn) * 1.5 + 0.25
+            gains[large] /= 300
+            change[f"model.layers.{layer}.{which}.weight"] = gains
+        rows = torch.randn(8, WIDTH, generator=drawn) / math.sqrt(WIDTH) * 2
+        rows[:, large] = 0
+        change[f"model.layers.{layer}.router.proj.weight"] = rows
+    model, arrays = made(tmp_path, change=change)
+    assert int(arrays["g_route.f"][0]) > 16 and arrays["0.route.w"][:, large].any() == 0
+    in_8_bits, in_16_bits = {**arrays, "g_route.f": arrays["g_route.f"] - 18}, {**arrays, "g_route.f": arrays["g_route.f"] - 10}
+    same, routed, kept_coarser, kept_to_16 = [0, 0], [], [], []
+    for seed in range(30, 38):
+        text = tokens(40, seed)
+        seen, chosen, _, noted, _, _ = read_both(model, arrays, text)
+        stream = seen["resid", 1].abs()
+        assert float(stream[:, large].median() / stream.median()) > 50  # (the stream is as said)
+        routed.append(first_layer(model, arrays, text)["routed"])
+        kept_coarser.append(first_layer(model, in_8_bits, text)["routed"])
+        kept_to_16.append(first_layer(model, in_16_bits, text)["routed"])
+        _, _, _, _, picked, _ = read_both(model, arrays, text, own_choices=True)
+        same = [same[0] + int((chosen[0].sort(-1).values == picked[0].sort(-1).values).all(-1).sum()), same[1] + len(text)]
+    assert max(routed) < 0.1 and same[0] / same[1] > 0.95, (routed, same)
+    assert sum(kept_coarser) > 3 * sum(routed) and sum(kept_to_16) < 1.2 * sum(routed), (routed, kept_coarser, kept_to_16)
 
 
 def test_the_small_numbers_of_the_experts_step(tmp_path):

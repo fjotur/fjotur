@@ -111,12 +111,15 @@ def scores_of(theirs, tokens):
         return theirs(input_ids=torch.tensor([tokens])).logits[0].double()
 
 
+@pytest.mark.parametrize("small", [1e-6, 3.0], ids=["a small number of a millionth", "a small number as large as the rows"])
 @pytest.mark.parametrize("experts", [False, True], ids=["dense", "dense beside experts"])
-def test_gemma4_is_computed_as_the_library_computes_it(tmp_path, in_64_bits, experts):
+def test_gemma4_is_computed_as_the_library_computes_it(tmp_path, in_64_bits, experts, small):
     """Every position's scores, to what 64-bit floating point keeps: with a window shorter than the text, a layer
     whose heads are wider and turned only in part, a value that is the key's sum, each layer's own number and the
-    embedding's constant taken into the weights, and the scores bent towards their limit."""
-    theirs = a_gemma4(tmp_path, experts)
+    embedding's constant taken into the weights, and the scores bent towards their limit. And with a small number
+    under the roots as large as the rows' mean squares: where it stands in each normalisation then decides the
+    scores (at a millionth, one left out or taken times a constant would not show)."""
+    theirs = a_gemma4(tmp_path, experts, small=small)
     model = integer_model.Model(tmp_path)
     assert isinstance(model.family, integer_model.StepsNormedBack) and model.cap == 30.0
     assert [at.window for at in model.source.layouts] == [5, 5, None] * 2 and [at.head for at in model.source.layouts] == [8, 8, 16] * 2
@@ -127,7 +130,7 @@ def test_gemma4_is_computed_as_the_library_computes_it(tmp_path, in_64_bits, exp
     want = scores_of(in_64_bits(theirs, model.source.layouts), tokens)
     with torch.no_grad():
         got = model.forward(tokens, PLAIN, at=list(range(len(tokens))))
-    assert got.shape == want.shape and float(want.abs().max()) > 3  # (scores large enough for the limit to bend them)
+    assert got.shape == want.shape and float(want.abs().max()) > (3 if small < 1 else 0.1)  # (scores large enough for the limit to bend them, at the model's usual small number)
     assert float((got - want).abs().max()) < 1e-9
 
 

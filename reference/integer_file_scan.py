@@ -131,8 +131,9 @@ def of_weights(arrays):
 
 
 def of_curves(arrays):
-    """The layers' tables of the curve: entries, and how many are cut off at 16 bits."""
-    tables = [np.asarray(arrays[key]).astype(np.int64) for key in arrays if re.fullmatch(r"\d+\.curve", key)]
+    """The layers' tables of the curve (a layer's own, and the one its experts or its shared expert have):
+    entries, and how many are cut off at 16 bits."""
+    tables = [np.asarray(arrays[key]).astype(np.int64) for key in arrays if re.fullmatch(r"\d+\.(\w+\.)?curve", key)]
     return {"tables": len(tables), "entries": int(sum(table.size for table in tables)), "cut off at 16 bits": int(sum((np.abs(table) >= TOP).sum() for table in tables))}
 
 
