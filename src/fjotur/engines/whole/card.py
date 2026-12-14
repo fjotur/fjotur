@@ -46,9 +46,13 @@ from .stored import where_they_lie
 
 TOP, STREAM, LIMIT = 2**15 - 1, 2**23 - 1, 2**24
 NARROW = 127
-# What a card's core computes of a file's forms (``shifts.Computed``): the first of each, in layers of one size or
-# each of its own.
-COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True)
+# What a card's core computes of a file's forms (``shifts.Computed``): layers of one size or each of its own; a
+# stream of 24 bits or of 32, read with or without the original's small number under the root, through gains with
+# one scale or one to each column, the row on a grid of its own before them or as the division leaves it; and what
+# a feed-forward step's last product takes on a grid of the layer's or of each position's own.
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, floors=True, scales=True,
+                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1)})
+READINGS = ("attn", "mlp", "last")  # the normalisations a single stream is read through: before a layer's two steps, and before the scores
 MIXING = (("q", True), ("k", True), ("v", True), ("o", False))  # the products of what mixes a layer's positions, and whether each has a bias
 FEED = (("gate", False), ("up", False), ("down", False))  # those of a feed-forward step: a layer's own, or each of its experts'
 # A kept pass is of one of a few sizes, so that requests of every length are served by the same few recordings
@@ -118,6 +122,62 @@ SLOWEST, FASTEST = -22 * 2**11, 4 * 2**11  # the logarithms of a rate the table 
 ALL_OR_NONE = "a layer that keeps a matrix does not keep it as it stood at each token, so all of them or none"
 OR_OF_SUCH_A_PASS = " (or those of a pass read to be taken back)"
 MOST_TAKEN_BACK = 64  # positions a pass is asked to keep to be given back one by one, at most: as the processor's core (``forward.MOST_TAKEN_BACK``)
+
+
+def in_the_first_forms(arrays) -> bool:
+    """Whether a file keeps and reads its stream, and gives a feed-forward step's last product its values, in the
+    first form of each: what the kernels made of runs of small steps were written for and set against."""
+    said = lambda key, first: int(arrays[key][0]) if key in arrays else first  # noqa: E731
+    return ((said("rows", 0), said("resid.bits", 24), said("inner", 0)) == (0, 24, 0) and not any(f"floor_{which}" in arrays for which in READINGS)
+            and not any(f"G_{which}.f" in arrays and np.ndim(arrays[f"G_{which}.f"]) > 1 for which in READINGS))
+
+
+class RowsOnAGrid:
+    """The stream over its root is put on a 16-bit grid the normalisation has for it, and that is multiplied by
+    the gains (``OnCard._norm``)."""
+
+    @staticmethod
+    def gained(core, h, gain, bare, by, floor):
+        return core._norm(h, gain, bare, by, floor)
+
+
+class RowsAsTheyAre:
+    """The stream over its root is multiplied by the gains as the division leaves it, and rounded once, onto the
+    grid after the gains (``by``: what is added to the row's own count of bits after the point)."""
+
+    @staticmethod
+    def gained(core, h, gain, bare, by, floor):
+        z, f = core._divided(h, *core._with_floor(h, floor), wide=core.wide)
+        return core._onto(z * gain, f + by, TOP)
+
+
+# How a stream over its root goes to its gains, by the number a model's file says ("rows").
+ROWS = (RowsOnAGrid, RowsAsTheyAre)
+
+
+class ALayersGrid:
+    """What a feed-forward step's last product takes (the gate through its curve, times the up), on a 16-bit grid
+    the layer has for it (``by``: the shift onto it): cut off at that grid's limit. No position has a shift of its own."""
+
+    @staticmethod
+    def of(core, product, by):
+        return core.card.t.clamp(core._shift(product, by), -TOP, TOP), None
+
+
+class APositionsGrid:
+    """... on a 16-bit grid of each position's own: halved (rounded once) as many times as brings the position's
+    largest within 15 bits. Gives the values, and for each position how many times: the last product's sums are
+    put on their grid a position by its own shift, that much less."""
+
+    @staticmethod
+    def of(core, product, by):
+        t = core.card.t
+        halved = (product.abs().amax(dim=-1, keepdim=True) >= core.always["inner_fits"]).long().sum(dim=-1, keepdim=True)
+        return t.clamp(core._shift(product, halved), -TOP, TOP), halved
+
+
+# How the last product of a feed-forward step is given its values, by the number a model's file says ("inner").
+INNERS = (ALayersGrid, APositionsGrid)
 
 
 def softmax_of_chosen(core, scores, picked, fine):
@@ -456,7 +516,8 @@ class Card:
 
             self.own = OwnKernels.here(self.t, self.device)
         at = by_grids.layouts(arrays)
-        if any(layer != at[0] for layer in at):  # (the kernels made of runs of small steps are of one size for every layer)
+        # (the kernels made of runs of small steps are of one size for every layer, and of the first form of each step)
+        if any(layer != at[0] for layer in at) or not in_the_first_forms(arrays):
             return OnCard(arrays, self, lying, tables)
         return Fused(arrays, self, self.products, self.own, lying, tables)
 
@@ -1253,6 +1314,13 @@ class OnCard:
         self.table_before = None if self.shifts.table is None else (self.shifts.table.layer,)
         self.streams = self.shifts.streams  # how many streams a position keeps beside one another (1 in most models)
         self.stream_width = self.width * self.streams  # what a position's stream takes, as parts of the model hand it on
+        # The stream's limit, and whether its rows are past 24 bits where they are normalised; how a row over its root
+        # goes to its gains, and how a feed-forward step's last product is given its values: as the file says each.
+        self.most, self.wide = 2 ** (self.shifts.bits - 1) - 1, self.shifts.bits > 24
+        self.to_gains, self.inner = ROWS[self.shifts.rows], INNERS[self.shifts.inner]
+        if self.enters is not None and not in_the_first_forms(arrays):  # (what enters is read as the first form reads: such a layer has been set against nothing)
+            raise ValueError("a layer for guessing whose stream is kept or read in another form than the first (the file's 'rows', 'resid.bits', 'inner', "
+                             "'floor_attn', a scale to each column): a card's core computes no such layer")
         self.kinds = [of.kind for of in self.shifts.layers]  # what mixes each layer's positions
         # Where layers keep a matrix: heads of keys, heads of values, a key's width and a value's (the same in every
         # such layer), and how many positions each column is summed over (itself the last)
@@ -1277,6 +1345,15 @@ class OnCard:
                        "totals": whole([2 ** (12 + i) for i in range(30)])}
         if self.streams == 1:  # the gains of each normalisation (several streams are mixed where one is normalised: their gains are each piece's own)
             self.always.update({name: whole(arrays[name]) for name in ("G_attn", "G_mlp", "G_last")})
+            # ... and, where the gains have a scale each, every column's shift after them (a layer's, or the one before the scores)
+            each = {"attn": [of.each_attn for of in self.shifts.layers], "mlp": [of.each_mlp for of in self.shifts.layers], "last": [self.shifts.each_last]}
+            self.always.update({"each_" + which: whole(rows) for which, rows in each.items() if rows[0] is not None})
+        # The original's small number under each normalisation's root, and its root rounded up (whole numbers, as the file has them).
+        self.floors = {which: [[int(n) for n in pair] for pair in arrays["floor_" + which]] for which in READINGS if "floor_" + which in arrays}
+        if self.wide:  # how far a row of up to 32 bits is brought down
+            self.always["rows_fit_wide"] = whole([2 ** (14 + 2 * i) for i in range(9)])
+        if self.inner is APositionsGrid:  # how many times a position's inner values are halved (a product of two 16-bit numbers has at most 31 bits)
+            self.always["inner_fits"] = whole([2 ** (15 + bit) for bit in range(17)])
         # what a gate lets through (and a shared expert counts for, and several streams are weighted by), and under what a row of small numbers is doubled
         if self.shared or self.streams > 1 or any(kind != by_grids.ATTENTION for kind in self.kinds):
             self.always["sigmoid"], self.always["rows_small"] = whole(arrays["sigmoid"]), whole([2 ** (13 - i) for i in range(14)])
@@ -1976,10 +2053,12 @@ class OnCard:
         narrow = narrow + (left >= twice).long() - (left < 0).long()
         return narrow.float(), step.long()
 
-    def _product_of(self, narrowed, held, limit=TOP, which=None):
+    def _product_of(self, narrowed, held, limit=TOP, which=None, less=None):
         """A product's rows against the positions' narrowed values, ended: positions x rows. ``which``: for each
         position, the one of the matrices kept there one under another whose rows it is summed against (a
-        position against its own expert); None where every position takes every row."""
+        position against its own expert); None where every position takes every row. ``less``: for each position
+        (positions x 1), how much less its sums are shifted than the rows' shifts say, where the values of each are
+        on a grid of its own; None where they are on one grid."""
         t = self.card.t
         narrow, step = narrowed
         rows = None if which is None else which[:, None] * held["rows"] + t.arange(held["rows"], device=which.device)
@@ -1987,7 +2066,10 @@ class OnCard:
         of = (lambda each: each) if rows is None else (lambda each: each[rows])  # a row's own numbers: every row's, or those of each position's rows
         if "b" in held:
             total = total + of(held["b"])
-        out = (total + of(held["half"])) >> of(held["by"]) if held["down"] else self._shift(total, of(held["by"]))
+        if less is not None:  # (a row's shift less a position's can be upward: nothing is known of it beforehand)
+            out = self._shift(total, of(held["by"]) - less)
+        else:
+            out = (total + of(held["half"])) >> of(held["by"]) if held["down"] else self._shift(total, of(held["by"]))
         return out if limit is None else t.clamp(out, -limit, limit)
 
     def _norm(self, h, gain, bare, by, floor=None):
@@ -1995,10 +2077,36 @@ class OnCard:
         a number that stands under the root beside the row's squares and its root rounded up (which counts as part
         of the row for how far the row is brought down), where a model adds one and a row can be small."""
         t = self.card.t
-        largest, under = h.abs().amax(dim=-1, keepdim=True), None
-        if floor is not None:
-            largest, under = t.clamp(largest, min=floor[1]), t.full_like(largest, floor[0])
-        return t.clamp(self._shift(self._over_root(h, largest, bare, under=under) * gain, by), -TOP, TOP)
+        largest, under = self._with_floor(h, floor)
+        return t.clamp(self._shift(self._over_root(h, largest, bare, under=under, wide=self.wide) * gain, by), -TOP, TOP)
+
+    def _with_floor(self, h, floor):
+        """Each row's largest number, either way, and what stands under its root beside its squares (None: nothing).
+        ``floor``: a number and its root rounded up, which counts as part of the row; or None."""
+        t = self.card.t
+        largest = h.abs().amax(dim=-1, keepdim=True)
+        return (largest, None) if floor is None else (t.clamp(largest, min=floor[1]), t.full_like(largest, floor[0]))
+
+    def _reads(self, h, which, layer):
+        """What a step reads of a single stream: the normalisation before a layer's first half ("attn"), its second
+        ("mlp"), or the scores ("last", ``layer`` 0), each row over its root with what the file has under it, and
+        through its gains, in the form the file says (``ROWS``). Not narrowed."""
+        a, of = self.always, self.shifts if which == "last" else self.shifts.layers[layer]
+        by = a["each_" + which][layer] if "each_" + which in a else getattr(of, "by_" + which)  # one shift after the gains, or a column its own
+        floor = self.floors[which][layer] if which in self.floors else None
+        return self.to_gains.gained(self, h, a["G_" + which][layer], getattr(of, "bare_" + which), by, floor)
+
+    def _onto(self, n, by, most):
+        """n / 2^by to the nearest whole number (halves upward), cut off at +-most, whatever ``by`` is (a tensor: it
+        may differ per element, and has no bound a file could not pass, a gain's own scale being part of it). More
+        than 62 leaves nothing; under 0 the number is doubled -by times, and one that would pass the limit is the
+        limit: the spec's ``onto``, a step for a step."""
+        t = self.card.t
+        down, up = t.clamp(by, 0, 62), t.clamp(-by, 0, 62)
+        half = t.where(by > 0, t.ones_like(by) << t.clamp(down - 1, min=0), t.zeros_like(by))
+        n = (n + half) >> down
+        room = t.full_like(up, most) >> up  # the largest number that is within the limit doubled so many times
+        return t.clamp(t.where(n > room, room * 0 + most, t.where(n < -room, room * 0 - most, n << up)), -most, most)
 
     def _length_one(self, h, gain, by):
         """Each row brought to length one (to 2^-UNIT) and multiplied by its gains: a head's query or key, where a
@@ -2021,6 +2129,14 @@ class OnCard:
     def _over_root(self, h, largest, bare, under=None, wide=False):
         """Each row over the root of the sum of its squares, to 2^-bare. ``largest``: the row's largest number, either
         way. ``under``: a number added to each row's sum of squares; ``wide``: the numbers have up to 32 bits (else 24)."""
+        t = self.card.t
+        z, f = self._divided(h, largest, under, wide)
+        return t.clamp(self._shift(z >> 12, f - 12 - bare), -TOP, TOP)
+
+    def _divided(self, h, largest, under=None, wide=False):
+        """Each row over the root of the sum of its squares, as the division leaves it: the row's numbers times 12
+        bits of the root's reciprocal, and how many bits of them are after the point (positions x 1: a row its own
+        count). ``largest``, ``under``, ``wide``: as ``_over_root`` takes them."""
         t, a = self.card.t, self.always
         lift = 2 * (largest >= a["rows_fit_wide" if wide else "rows_fit"]).long().sum(dim=-1, keepdim=True)  # so that the row fits 14 bits
         m = h >> lift
@@ -2033,9 +2149,8 @@ class OnCard:
         root = t.floor(t.sqrt(u.float())).long()  # u is below 2^22: the root is within one, and is set right
         root = t.where(root * root > u, root - 1, root)
         root = t.clamp(t.where((root + 1) * (root + 1) <= u, root + 1, root), min=1)
-        q = t.clamp(2**22 // root, max=4096)
-        z = (h * q) >> 12
-        return t.clamp(self._shift(z, 17 - j + lift - bare), -TOP, TOP)
+        q = t.clamp(2**22 // root, max=4096)  # 2^22 over the root: 12 bits
+        return h * q, 29 - j + lift
 
     def _turn(self, v, cos, sin):
         """Columns turned by the position, the first half of them against the second."""
@@ -2240,7 +2355,7 @@ class OnCard:
         if reads_tokens:
             table = self.kept["table"]
             read = self._rows_multiplied_out(table["runs"], given) if "runs" in table else table["w"].index_select(0, given).long()
-            h = t.clamp(self._shift(read, table["by"].index_select(0, given)[:, None]), -STREAM, STREAM)
+            h = t.clamp(self._shift(read, table["by"].index_select(0, given)[:, None]), -self.most, self.most)
             if self.streams > 1:  # every stream of a position starts as the token's row
                 h = h.repeat(1, self.streams)
         else:
@@ -2250,7 +2365,7 @@ class OnCard:
             held = self.kept[layer]
             of = self.shifts.layers[layer]
             # what the layer's first half reads, narrowed once for the products that take it (and, of several streams, how much of what it makes goes back to each)
-            x, back = self._read(h, held, "first", 2 * layer) if self.streams > 1 else (self._narrowed(self._norm(h, a["G_attn"][layer], of.bare_attn, of.by_attn)), None)
+            x, back = self._read(h, held, "first", 2 * layer) if self.streams > 1 else (self._narrowed(self._reads(h, "attn", layer)), None)
             number = gone[of.kind == by_grids.MATRIX]
             gone[of.kind == by_grids.MATRIX] += 1
             if of.kind == by_grids.MATRIX:
@@ -2279,7 +2394,7 @@ class OnCard:
     def _fed_forward(self, h, held, of, layer):
         """The stream after a layer's second half: what its feed-forward step makes of the positions (by one gate,
         up and down, or by a mixture of experts: ``_feed``), added."""
-        x, back = self._read(h, held, "second", 2 * layer + 1) if self.streams > 1 else (self._narrowed(self._norm(h, self.always["G_mlp"][layer], of.bare_mlp, of.by_mlp)), None)
+        x, back = self._read(h, held, "second", 2 * layer + 1) if self.streams > 1 else (self._narrowed(self._reads(h, "mlp", layer)), None)
         return self._joined(h, of.stream_mid, self._feed(x, held, of), back)
 
     def _joined(self, h, by, made, back):
@@ -2289,7 +2404,7 @@ class OnCard:
         t = self.card.t
         if back is not None:
             made = self._shift(back[:, :, None] * made[:, None, :], self.shifts.back).reshape(h.shape[0], -1)
-        return t.clamp(self._shift(h, by) + made, -STREAM, STREAM)
+        return t.clamp(self._shift(h, by) + made, -self.most, self.most)
 
     def _read(self, h, held, called, place):
         """Several streams (positions x their widths together) mixed at a place into what the step there reads,
@@ -2311,10 +2426,9 @@ class OnCard:
     def _through_one(self, x, gate, up, curve, by_inner, down, which=None):
         """What a gate, an up and a down make of the positions: the gate through its curve times the up, and the
         down's sums of that (not cut off). ``which``: as ``_product_of`` takes it, for each of the three."""
-        t = self.card.t
         gate, up = self._product_of(x, gate, which=which), self._product_of(x, up, which=which)
-        inner = t.clamp(self._shift(curve[gate + TOP] * up, by_inner), -TOP, TOP)
-        return self._product_of(self._narrowed(inner), down, None, which=which)
+        inner, less = self.inner.of(self, curve[gate + TOP] * up, by_inner)  # on the layer's grid, or on each position's own
+        return self._product_of(self._narrowed(inner), down, None, which=which, less=less)
 
     def _dense(self, x, held, of):
         """A feed-forward step that is one gate, one up and one down every position goes through."""
@@ -2387,8 +2501,8 @@ class OnCard:
         if self.streams > 1:
             x = self._read(h, self.kept["scores"], "last", 2 * self.layers)[0]
         else:
-            x = self._narrowed(self._norm(h, self.always["G_last"][0], self.shifts.bare_last, self.shifts.by_last))
-        return self._product_of(x, self.kept["scores"]["head"], STREAM)
+            x = self._narrowed(self._reads(h, "last", 0))
+        return self._product_of(x, self.kept["scores"]["head"], STREAM)  # (scores are cut off at 24 bits however wide the stream is)
 
     def enter(self, tokens, streams, own=False):
         """What enters a layer a model carries for guessing at tokens to come (this is that layer, ``tables``) at
@@ -2469,7 +2583,7 @@ class OnCard:
             given = np.ascontiguousarray(hidden, dtype=np.int64)
             if given.ndim != 2 or given.shape[1] != self.stream_width:  # (numbers of another width could be cut into positions all the same: not what was handed on)
                 raise ValueError(f"the stream given is {given.shape}: this part of the model reads positions x {self.stream_width}")
-            if len(given) and np.abs(given).max() > STREAM:
+            if len(given) and (given.min() < -self.most or given.max() > self.most):
                 raise ValueError("the stream given is past what a stream holds")
         n = len(given)
         if n < 1 or job.read + n > job.room or job.read + n > self.positions or not 0 <= wanted <= n:
