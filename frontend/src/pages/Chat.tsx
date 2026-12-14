@@ -73,7 +73,7 @@ export function Chat() {
               </label>
             ) : null}
           </div>
-        ) : <p className="muted">{held.length ? t("noModelHeld", { names: held.join(", ") }) : measuring?.measuring ? measuringText(t, measuring.measuring) : t("noModel")}</p>}
+        ) : <p className="muted">{held.length ? t("noModelHeld", { names: held.join(t("listSep")) }) : measuring?.measuring ? measuringText(t, measuring.measuring) : t("noModel")}</p>}
         <div className="chat-log">
           {messages.map((m, i) => (m.role === "user"
             ? <p className="ask" key={i}>{m.content}</p>
@@ -113,7 +113,7 @@ function Answer({ message, writing, onAgain }: { message: ChatMessage; writing: 
   if (message.perSecond) bits.push(t("tokensPerSecond", { n: Math.round(message.perSecond) }));
   if (note.greedy) bits.push(t("greedy"));
   if (note.seed !== null) bits.push(t("seedNote", { seed: note.seed }));
-  if (note.interrupted) bits.push(note.interrupted.kind === "held" ? t("interruptedHeld", { list: note.interrupted.machines.map((m) => labelOf(m.machine)).join(", ") }) : t("interruptedOffline"));
+  if (note.interrupted) bits.push(note.interrupted.kind === "held" ? t("interruptedHeld", { list: note.interrupted.machines.map((m) => labelOf(m.machine)).join(t("listSep")) }) : t("interruptedOffline"));
   const parts = view.replyParts(message.reasoning || "", message.content);
   const seconds = (to: number) => Math.max(1, Math.round((to - (message.thinkFrom ?? to)) / 1000));
   return (

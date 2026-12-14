@@ -320,7 +320,7 @@
   "batch.retryWay": "Redo another way",
   "batch.seeChange": "See what changes",
   "batch.planReplaces": "Plan {{hash}} · replaces the first · not run yet",
-  "batch.redoThese": "Redo these {{n}}",
+  "batch.redoThese": "Redo these {{n}}: ",
   "batch.startRedo": "Start redoing {{n}}",
   "batch.keep": "Never mind",
   "batch.continued": "{{n}} redone another way",

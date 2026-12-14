@@ -113,7 +113,7 @@ export function BatchDetail() {
                 <b>{draft.diff.instruction[1]}</b>
               </div>
             ) : null}
-            <span className="small">{t("batch.redoThese", { n: draft.items.length })}:<span className="muted"> {draft.items.slice(0, 4).map((x) => x.place).join(t("listSep"))}{draft.items.length > 4 ? t("listSep") + "…" : ""}</span></span>
+            <span className="small">{t("batch.redoThese", { n: draft.items.length })}<span className="muted">{draft.items.slice(0, 4).map((x) => x.place).join(t("listSep"))}{draft.items.length > 4 ? t("listSep") + "…" : ""}</span></span>
             <div className="row">
               <button className="small-button primary" onClick={async () => { await act(() => api.startPlan(draft.plan, intent)); setDraft(null); setRetrying(false); setInstruction(""); }}>{t("batch.startRedo", { n: draft.items.length })}</button>
               <button className="small-button" onClick={() => setDraft(null)}>{t("batch.keep")}</button>

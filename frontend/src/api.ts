@@ -318,8 +318,8 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
         onReading?.({ done, total });
         await new Promise((r) => setTimeout(r, 500));
       }
-      const thought = thinking === false ? [] : Array.from("使用者問天空為什麼是藍的。要講到散射,以及短波長散射得比較多。");
-      const words = Array.from("陽光包含各種波長的光,穿過大氣時會被空氣分子**散射**。\n\n- 波長越短,散射越強\n- 所以天空看起來是藍色的\n\n```python\nshort = 450  # nm\nprint(\"blue\" if short < 500 else \"red\")\n```");
+      const thought = thinking === false ? [] : Array.from("使用者問天空為什麼是藍的。要講到散射，以及短波長散射得比較多。");
+      const words = Array.from("陽光包含各種波長的光，穿過大氣時會被空氣分子**散射**。\n\n- 波長越短，散射越強\n- 所以天空看起來是藍色的\n\n```python\nshort = 450  # nm\nprint(\"blue\" if short < 500 else \"red\")\n```");
       for (const [list, to] of [[thought, onThinking ?? onToken], [words, onToken]] as const) {
         for (const w of list) {
           if (signal?.aborted) break;
