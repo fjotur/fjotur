@@ -1,0 +1,130 @@
+"""The forms a file can say its stream is kept and read in, each on its own on a processor's core: a stream of 32
+bits; the original's small number under the root; gains with a scale to each column; and a row multiplied by its
+gains as the division leaves it, rounded once. A small model of a family that is written in none of them is
+written in one at a time (and in all together), and the core is set against the spec on that file: every step,
+and each reading of the stream on rows no text brings. A core that computes none of them refuses each in words."""
+
+import sys
+
+import pytest
+
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+pytest.importorskip("safetensors")
+
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "reference"))
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+import integer_forward as engine  # noqa: E402, I001
+import integer_model  # noqa: E402
+import integer_spec  # noqa: E402
+from integer_spec import Forms  # noqa: E402
+from test_integer_forward import LONG, SHORT, THREADS, WIDTH, lib, loaded, pool, random_weights, tokens  # noqa: E402, F401
+
+from fjotur.engines.whole import card, forward, shifts  # noqa: E402
+
+# What the file is written in, and what a core that computes none of it says of the file.
+WRITTEN = {"a stream of 32 bits": (Forms(bits=32, past=4), "the file's 'resid.bits'"),
+           "a small number under the root": (Forms(small=True), "a small number under the root"),
+           "a scale to each column": (Forms(a_scale_to_a_column=True), "a scale to each column"),
+           "rounded once after the gains": (Forms(rows=1), "the file's 'rows'"),
+           "all of them": (Forms(rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True), "the file's")}
+
+
+def written(directory, forms):
+    """The model in ``directory`` as whole numbers, written in ``forms`` (a family's forms are the spec's to say:
+    its table is given this family's for the writing, and left as it was)."""
+    model = integer_model.Model(directory)
+    family, before = type(model.family), dict(integer_spec.FORMS)
+    integer_spec.FORMS[family] = forms
+    try:
+        torch.manual_seed(0)
+        return integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 16)], run=16)[0]
+    finally:
+        integer_spec.FORMS.clear()
+        integer_spec.FORMS.update(before)
+
+
+@pytest.fixture(scope="module", params=list(WRITTEN))
+def one(request, tmp_path_factory):
+    directory = tmp_path_factory.mktemp("readings")
+    random_weights(directory)
+    arrays = written(directory, WRITTEN[request.param][0])
+    if WRITTEN[request.param][0].a_scale_to_a_column:
+        # Gains drawn near one have the same scale in every column. So that a column's own scale is what is read,
+        # some columns' are moved (which is another model, as good as any: what the file says is what is computed).
+        for key, columns, by in (("G_attn.f", slice(0, None, 3), 2), ("G_mlp.f", slice(1, None, 4), -1), ("G_last.f", slice(2, None, 5), 3)):
+            scales = np.array(arrays[key])
+            scales[:, columns] += by
+            arrays[key] = scales
+    return request.param, arrays
+
+
+def test_every_step_of_a_model_written_in_one_form(one, lib, pool):  # noqa: F811
+    name, arrays = one
+    reference = integer_spec.Reference(arrays)
+    said = shifts.of(arrays, forward.COMPUTES)
+    assert (said.bits, said.rows) == ((32 if name in ("a stream of 32 bits", "all of them") else 24), int(name in ("rounded once after the gains", "all of them")))
+    assert (said.each_last is not None) == (said.layers[0].each_attn is not None) == (name in ("a scale to each column", "all of them"))
+    model = loaded(arrays, lib, pool)
+    results = engine.checked(model, arrays, reference, SHORT, LONG, threads=THREADS)
+    assert not [what for what, same in results if not same]
+
+
+def test_each_reading_of_the_stream_on_rows_of_every_size(one, lib, pool):  # noqa: F811
+    """Rows no text brings: of nothing, at the stream's limit either way, a single column, columns of every size,
+    and (where the file has a small number under the root) rows far under it."""
+    name, arrays = one
+    reference, model = integer_spec.Reference(arrays), loaded(arrays, lib, pool)
+    most, drawn = reference.most, np.random.default_rng(17)
+    assert int(model.model.most) == most == (2**31 - 1 if name in ("a stream of 32 bits", "all of them") else 2**23 - 1)
+    rows = [np.zeros(WIDTH, dtype=np.int64), np.full(WIDTH, most), np.full(WIDTH, -most), drawn.integers(-3, 4, size=WIDTH), np.where(np.arange(WIDTH) == 7, 1, 0)]
+    for size in [2**n for n in range(1, most.bit_length())]:
+        rows += [drawn.integers(-size, size + 1, size=WIDTH), np.where(np.arange(WIDTH) == 5, size, 0), np.where(np.arange(WIDTH) == 9, -size, 0),
+                 np.where(np.arange(WIDTH) % 2, size - 1, -size), np.where(np.arange(WIDTH) == 3, size, drawn.integers(-2, 3, size=WIDTH))]
+    for which, layer in (("attn", 0), ("mlp", 1), ("last", 0)):
+        for row in rows:
+            with torch.no_grad():
+                want = reference.norm(torch.from_numpy(row.astype(np.int64)), which, layer).numpy()
+            assert np.array_equal(model.norm_alone(which, layer, row), want), (which, int(np.abs(row).max()))
+
+
+def test_a_core_that_computes_none_of_these_refuses_the_file(one):
+    name, arrays = one
+    assert shifts.of(arrays, forward.COMPUTES).layers
+    for refused in (lambda: shifts.of(arrays, card.COMPUTES), lambda: shifts.of(arrays), lambda: card.Card("cpu", kept=None).open(arrays)):
+        with pytest.raises(ValueError, match=WRITTEN[name][1]):
+            refused()
+
+
+def test_the_model_laid_out_in_a_file_is_mapped_and_reads_the_same(one, tmp_path):
+    """What the readings have besides (each column's shift, what stands under the root, the stream's limit) is in
+    the file a processor's core lays the model out in: mapped, it gives the spec's scores, and a job handed over
+    from a core that loaded the numbers goes on there."""
+    from fjotur.contract import ChunkRef
+    from fjotur.engines.whole import image
+    from fjotur.engines.whole.engine import WholeEngine
+    from fjotur.engines.whole.forward import Processor
+
+    name, arrays = one
+    np.savez(tmp_path / "model.npz", **arrays)
+    core = Processor((1, 1))
+    image.lay(core, tmp_path / "model.npz")
+    core.close()
+    reference, ref = integer_spec.Reference(arrays), ChunkRef("model")
+    mapped, from_numbers = (WholeEngine(lambda weights: tmp_path / "model.npz", core, room=128) for core in (Processor((2, 3)), Processor((2, 3), laid=None)))
+    try:
+        mapped.load(ref)
+        from_numbers.load(ref)
+        assert isinstance(mapped._models[("model", "", "", "base")].whole, forward.Mapped)
+        with torch.no_grad():
+            want = reference.forward(SHORT, at=list(range(len(SHORT)))).numpy().astype(np.float32) / 4096.0
+        out = mapped.run(ref, "a", tokens=SHORT, last=len(SHORT), with_scores=True)
+        assert np.array_equal(np.frombuffer(out.scores.data, dtype=np.float32).reshape(out.scores.shape), want)
+        from_numbers.run(ref, "b", tokens=SHORT)
+        mapped.import_state(ref, "moved", from_numbers.export_state(ref, "b"))
+        feed = list(out.tokens)
+        mine, theirs = mapped.run(ref, "a", tokens=feed, with_scores=True), mapped.run(ref, "moved", tokens=feed, with_scores=True)
+        assert mine.scores.data == theirs.scores.data
+    finally:
+        mapped.close()
+        from_numbers.close()

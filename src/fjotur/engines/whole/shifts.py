@@ -196,6 +196,10 @@ class OfLayer:
     by_choose: int = 0
     matrix: OfMatrix | None = None  # of a layer that keeps a matrix (``MATRIX``)
     mixture: OfMixture | None = None  # of a feed-forward step that is a mixture of experts (``products``' gate, up and down are then an expert's without its finer sums: no step takes them)
+    # Where a normalisation's gains have a scale each: for each column, the shift ``by_attn`` (``by_mlp``) is for all in
+    # a file that gives one scale (None there).
+    each_attn: tuple | None = None
+    each_mlp: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -265,6 +269,9 @@ class Shifts:
     finer: int = 0
     back: int = 0
     table: OfTable | None = None
+    each_last: tuple | None = None  # (as a layer's ``each_attn``)
+    rows: int = 0  # how the stream over its root goes to its gains: on a grid of its own (0), or as the division leaves it, rounded once (1)
+    bits: int = 24  # how many bits a position's stream is kept to
 
 
 def streams_said(arrays) -> int:
@@ -364,6 +371,8 @@ class Computed:
     forms: dict = field(default_factory=lambda: {"inner": (0,), "rows": (0,), "back": (0,), "feed": (0,), "resid.bits": (24,)})
     own_sizes: bool = False
     windows: tuple = ()
+    floors: bool = False  # the stream read with the original's small number under the root (the file's "floor_attn", "floor_mlp", "floor_last")
+    scales: bool = False  # ... and through gains with a scale to each column (a row of them in "G_attn.f", "G_mlp.f", "G_last.f")
     values_from_keys: bool = False
     capped: bool = False
 
@@ -401,11 +410,32 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     chosen = chosen_said(arrays)
     if chosen is not None and any(layer.window for layer in at):  # (which positions a layer looks at is said one way or the other)
         raise ValueError("its layers look at positions chosen for them and at their last ones only: no program computes both")
-    normalised = ("x_attn", "x_mlp", "G_attn", "G_mlp") if streams == 1 else ()  # (several streams are mixed where one is normalised: ``OfMixing``)
+    rows, bits = (int(arrays[key][0]) if key in arrays else first for key, first in (("rows", 0), ("resid.bits", 24)))
+    floors = any(f"floor_{which}" in arrays for which in ("attn", "mlp", "last"))
+
+    def scale(kind, n):
+        """A normalisation's gains' scale: one number (and None), or 0 and a number for each column."""
+        f = arrays[kind + ".f"][n]
+        return (0, tuple(int(each) for each in f)) if getattr(f, "ndim", 0) else (int(f), None)
+
+    scaled = {kind: scale(kind, n)[1] is not None for kind, n in (("G_attn", 0), ("G_mlp", 0), ("G_last", 0)) if kind + ".f" in arrays}
+    if floors and not computed.floors:
+        raise ValueError("its stream is read with a small number under the root (the file's 'floor_attn', 'floor_mlp', 'floor_last'), which this core does not compute")
+    if any(scaled.values()) and not computed.scales:
+        raise ValueError("its stream is read through gains with a scale to each column (the file's 'G_attn.f', 'G_mlp.f', 'G_last.f'), which this core does not compute")
+    if streams > 1 and (rows or bits != 24 or floors or any(scaled.values())):  # (several streams are mixed where one is read: nothing of this is theirs)
+        raise ValueError("it keeps several streams to a position, and says how one stream is read: no program computes both")
     layers = []
     for n in range(count):
         before, middle, after = (grid("resid", 2 * n + i) for i in range(3))
-        g = {kind: grid(kind, n) for kind in ("g_attn", "g_mlp", "q", "k", "v", "o_in", "gate", "up", "curve", "down_in", *normalised)}
+        g = {kind: grid(kind, n) for kind in ("g_attn", "g_mlp", "q", "k", "v", "o_in", "gate", "up", "curve", "down_in")}
+        each = {}
+        if streams == 1:  # the row on its own grid (in a file that has one: else nothing stands between the root and the gains), and the gains' scale
+            g.update({kind: grid(kind, n) if kind + ".f" in arrays else 0 for kind in ("x_attn", "x_mlp")})
+            for which in ("attn", "mlp"):
+                g["G_" + which], columns = scale("G_" + which, n)
+                if columns is not None:
+                    each["each_" + which] = tuple(g["x_" + which] + column - g["g_" + which] for column in columns)
         g.update({kind: 0 for kind in ("x_attn", "x_mlp", "G_attn", "G_mlp") if kind not in g})
         products = {"q": g["g_attn"] - g["q"], "k": g["g_attn"] - g["k"], "v": g["g_attn"] - g["v"], "o": g["o_in"] - middle - finer,
                     "gate": g["g_mlp"] - g["gate"], "up": g["g_mlp"] - g["up"], "down": g["down_in"] - after - finer}
@@ -444,9 +474,11 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
             products,
             g["x_attn"], g["x_attn"] + g["G_attn"] - g["g_attn"], g["x_mlp"], g["x_mlp"] + g["G_mlp"] - g["g_mlp"],
             g["q"] + g["k"] + 3 - fine[n], by_mixed, g["curve"] + g["up"] - g["down_in"],
-            before - middle, middle - after, fine[n], **own))
+            before - middle, middle - after, fine[n], **each, **own))
     if streams == 1:
-        return Shifts(tuple(layers), grid("resid"), grid("x_last"), grid("x_last") + grid("G_last") - grid("g_last"), grid("g_last") - LOGIT)
+        x_last, (one, columns) = grid("x_last") if "x_last.f" in arrays else 0, scale("G_last", 0)
+        return Shifts(tuple(layers), grid("resid"), x_last, x_last + one - grid("g_last"), grid("g_last") - LOGIT,
+                      each_last=None if columns is None else tuple(x_last + column - grid("g_last") for column in columns), rows=rows, bits=bits)
     halvings = streams.bit_length() - 1
     mixings = []
     for place in range(2 * count + 1):

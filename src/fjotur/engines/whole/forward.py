@@ -46,7 +46,9 @@ class Layer(ctypes.Structure):
         # a layer that looks only at positions chosen for it: its small queries' and small key's sums, their gains and the shifts after, and a query against a group's key
         ("choose_q", Product), ("choose_k", Product), ("gain_cq", ptr), ("gain_ck", ptr), ("by_gain_cq", c_int32), ("by_gain_ck", c_int32), ("by_choose", c_int32),
         # the layer's own sizes where it looks back, and the table its heads' first columns are turned by (``shifts.At``)
-        ("heads", c_int64), ("kv_heads", c_int64), ("head", c_int64), ("turned", c_int64), ("cos", ptr), ("sin", ptr), ("window", c_int64), ("v_from_k", c_int64)]
+        ("heads", c_int64), ("kv_heads", c_int64), ("head", c_int64), ("turned", c_int64), ("cos", ptr), ("sin", ptr), ("window", c_int64), ("v_from_k", c_int64),
+        # what the stream's two readings have besides: a shift after the gain for each column, and what stands under the root with its root
+        ("each_attn", ptr), ("each_mlp", ptr), ("floor_attn", c_int64 * 2), ("floor_mlp", c_int64 * 2)]
 
 
 class Matrix(ctypes.Structure):
@@ -96,7 +98,9 @@ class Model(ctypes.Structure):
         ("streams", c_int64), ("mixing", ptr), ("back", c_int32),
         ("table", ptr),  # what such a model reads from a table by its tokens (``Table``), while the layer it is read before is held
         # a model whose attention looks only at positions chosen for it: at how many, in groups of how many, by how many small queries, how wide
-        ("budget", c_int64), ("group", c_int64), ("small_queries", c_int64), ("small_wide", c_int64)]
+        ("budget", c_int64), ("group", c_int64), ("small_queries", c_int64), ("small_wide", c_int64),
+        # the stream's limit, whether its rows are past 24 bits and go to their gains as the division leaves them, and what the last reading has besides
+        ("most", c_int64), ("wide_rows", c_int32), ("as_left", c_int32), ("each_last", ptr), ("floor_last", c_int64 * 2)]
 
 
 class State(ctypes.Structure):
@@ -225,6 +229,7 @@ def build(plain=False, less=()) -> ctypes.CDLL:
     lib.scratch_taken.argtypes, lib.scratch_taken.restype = [], ctypes.c_int64
     lib.scratch_alone.argtypes, lib.scratch_alone.restype = [c_int64], ctypes.c_int64
     lib.norm_alone.argtypes, lib.norm_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ctypes.c_int, ptr], None
+    lib.reading_alone.argtypes, lib.reading_alone.restype = [ptr, c_int64, ctypes.c_int, ptr, ptr], None
     lib.turn_alone.argtypes, lib.turn_alone.restype = [ptr, c_int64, ptr, c_int64, c_int64, ptr], None
     lib.length_one_alone.argtypes, lib.length_one_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ptr], None
     lib.attend_alone.argtypes, lib.attend_alone.restype = [ptr, c_int64, ptr, ptr, ptr, c_int64, ptr], None
@@ -897,12 +902,9 @@ class Passes:
 
     def norm_alone(self, which, layer, h):
         """One normalisation on its own ("attn", "mlp" or "last"): a position's stream in, the values it hands on out."""
-        y = self.kept_layers[layer]
-        gain, bare, by = {"attn": (y.gain_attn, y.bare_attn, y.by_attn), "mlp": (y.gain_mlp, y.bare_mlp, y.by_mlp),
-                          "last": (self.model.gain_last, self.model.bare_last, self.model.by_last)}[which]
         h = np.ascontiguousarray(h, dtype=np.int32)
         out = np.zeros(len(h), dtype=np.int16)
-        self.lib.norm_alone(h.ctypes.data, len(h), gain, bare, by, out.ctypes.data)
+        self.lib.reading_alone(ctypes.byref(self.model), layer, ("attn", "mlp", "last").index(which), h.ctypes.data, out.ctypes.data)
         return out
 
     def turn_alone(self, x, position, layer=0):
@@ -1113,12 +1115,14 @@ class Passes:
         return f"calls of {self.model.from_} positions or more by {self.way.label}{fewer}" + (f" (not {', '.join(own)}: this program's own sums)" if own else "")
 
 
-# What this core computes of a file's forms (``shifts.Computed``): the first of each, in layers of sizes of their own;
-# a layer of plain attention may look at its last positions only.
-COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, windows=(by_grids.ATTENTION,))
+# What this core computes of a file's forms (``shifts.Computed``): layers of sizes of their own, where one of plain
+# attention may look at its last positions only; a stream of 24 bits or of 32, read with or without a small number
+# under the root, through gains with one scale or a scale to each column, on a grid of its own before the gains or not.
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, own_sizes=True, windows=(by_grids.ATTENTION,), floors=True, scales=True,
+                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32)})
 PIECES = {"table": -1, "scores": -2}  # as the C side numbers the pieces of a model's file that are not layers
 SAME_PRODUCTS = ("from_", "from_below", "below", "block", "run", "mix", "dot8")  # what two models' records agree on where a product goes the same way in both
-ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "least", "from_", "block", "run", "mix",
+ALIKE = ("layers", "width", "vocab", "positions", "bare_last", "by_last", "most", "wide_rows", "as_left", "least", "from_", "block", "run", "mix",
          "dot8", "pairs", "from_below")  # what a model's record says that does not depend on where its numbers lie
 
 
@@ -1353,6 +1357,11 @@ class Whole(Passes):
         # the tables its layers' heads are turned by, by what follows "cos" and "sin" in their names (one, in most models)
         self.turnings = {table: (keep(a["cos" + table], np.int16), keep(a["sin" + table], np.int16)) for table in sorted({at.table for at in self.at})}
         self.model.streams, self.model.back = self.streams, self.shifts.back
+        self.model.most, self.model.wide_rows, self.model.as_left = 2 ** (self.shifts.bits - 1) - 1, self.shifts.bits > 24, self.shifts.rows
+        if self.shifts.each_last is not None:
+            self.model.each_last = keep(np.array(self.shifts.each_last), np.int32)
+        if "floor_last" in a.keys():
+            self.model.floor_last = (c_int64 * 2)(*(int(n) for n in a["floor_last"][0]))
         if self.chooses:
             self.model.budget, self.model.group, self.model.small_queries, self.model.small_wide = self.chooses
         if tables:
@@ -1587,6 +1596,11 @@ class Whole(Passes):
             at, made = self.at[n], self.made[n]
             made.heads, made.kv_heads, made.head, made.turned, made.window, made.v_from_k = at.heads, at.kv_heads, at.head, at.turned, at.window, int(at.v_from_k)
             made.cos, made.sin = self.turnings[at.table]
+            for which in ("attn", "mlp"):  # what the stream's readings have besides, in a file that says so
+                if getattr(of, "each_" + which) is not None:
+                    setattr(made, "each_" + which, keep(np.array(getattr(of, "each_" + which)), np.int32))
+                if "floor_" + which in a.keys():
+                    setattr(made, "floor_" + which, (c_int64 * 2)(*(int(number) for number in a["floor_" + which][n])))
             if self.streams > 1:
                 mixing(2 * n)
                 mixing(2 * n + 1)

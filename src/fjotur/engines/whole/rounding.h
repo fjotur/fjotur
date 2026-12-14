@@ -18,6 +18,17 @@ ROUNDS whole shift(whole n, whole by) { return by > 0 ? (n + ((whole)1 << (by - 
 /* n, cut off at ``limit`` either way. */
 ROUNDS whole clamp(whole n, whole limit) { return n > limit ? limit : (n < -limit ? -limit : n); }
 
+/* n / 2^by to the nearest whole number (halves upward), cut off at ``most`` either way, whatever ``by`` is: where
+   a number's own scale is part of it (a gain's, a row's), it has no bound a model could not pass. More than 62
+   leaves nothing (of a number below 2^61); under 0 the number is doubled -by times, and one that would pass
+   the limit is the limit. */
+ROUNDS whole onto(whole n, whole by, whole most) {
+    if (by > 0) return clamp((n + ((whole)1 << ((by > 62 ? 62 : by) - 1))) >> (by > 62 ? 62 : by), most);
+    whole up = by < -62 ? 62 : -by;
+    whole room = most >> up;
+    return n > room ? most : (n < -room ? -most : clamp(n * ((whole)1 << up), most));
+}
+
 /* What a product's sum becomes: the bias joined, put on the grid the next step takes, cut off at its limit
    (``no_limit`` where the reference sets none: no sum comes near it). */
 ROUNDS whole no_limit(void) { return (whole)1 << 62; }

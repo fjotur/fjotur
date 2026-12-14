@@ -153,6 +153,11 @@ typedef struct {
     const int16_t *cos, *sin;
     int64_t window;                             /* how many positions it looks at, itself among them (0: every one before it) */
     int64_t v_from_k;                           /* whether a value is taken from the key's sum (it has no product of its own) */
+    /* What the stream's two readings in the layer have besides, in a file that says so (``reading``): a shift after
+       the gain for each column, where the gains have a scale each (0: ``by_attn``, ``by_mlp`` for all); and what
+       stands under the root beside the row's squares, with its root rounded up (0, 0: nothing). */
+    const int32_t *each_attn, *each_mlp;
+    int64_t floor_attn[2], floor_mlp[2];
 } layer_t;
 #define ATTENTION 0
 #define GATED 1
@@ -238,6 +243,14 @@ typedef struct {
        in groups of how many positions one after another; and how many small queries a position chooses by, how wide
        (at least as wide as what a head has turned: so many of their columns are turned, the first ones). See ``choosing``. */
     int64_t budget, group, small_queries, small_wide;
+    /* The stream's limit either way (2^23 - 1 in most models; 2^31 - 1 where a file keeps it to 32 bits: its rows
+       are then past 24 bits where they are normalised, ``wide_rows``); whether a row over its root is multiplied by
+       its gains as the division leaves it and rounded once (else it is put on a grid of its own first); and what
+       the reading before the scores has besides (as a layer's: ``layer_t``). */
+    int64_t most;
+    int32_t wide_rows, as_left;
+    const int32_t *each_last;
+    int64_t floor_last[2];
 } model_t;
 
 /* What a position's stream takes: its streams side by side. */
@@ -1879,6 +1892,36 @@ static void norm(const int32_t *h, int64_t width, const int32_t *gain, int bare,
         out[i] = (int16_t)clamp(shift(unit * gain[i], by), TOP);
     }
 }
+/* A reading of the stream: a position's row over the root of its squares, every column by its gain, onto the
+   16-bit grid the step after reads. ``each``: the shift after the gain, a column its own (0: ``by`` for all).
+   ``floor``: what stands under the root, and its root (0, 0: nothing). As the model's file says it: the row on a
+   grid of its own between the root and the gains (``bare``), or multiplied as the division leaves it and
+   rounded once; of 24 bits or 32. */
+typedef struct { const int32_t *gain, *each; int32_t bare, by; const int64_t *floor; } read_t;
+static void reading(const model_t *m, const int32_t *h, int64_t width, read_t r, int16_t *out) {
+    const int64_t *floor = r.floor[0] || r.floor[1] ? r.floor : 0;
+    if (!m->as_left && !m->wide_rows && !r.each) { norm(h, width, r.gain, r.bare, r.by, out, floor); return; }
+    int64_t largest = 0, t = 0;
+    for (int64_t i = 0; i < width; i++) { const int64_t v = h[i] < 0 ? -(int64_t)h[i] : h[i]; if (v > largest) largest = v; }
+    if (floor && largest < floor[1]) largest = floor[1];
+    const int a = (int)(m->wide_rows ? down_to_14_bits_of_32(largest) : down_to_14_bits(largest));
+    for (int64_t i = 0; i < width; i++) { const int64_t v = (int64_t)h[i] >> a; t += v * v; }
+    if (floor) t += floor[0] >> (2 * a);
+    const int j = (int)up_to_22_bits(t);
+    const int64_t q = over_root(t, j);  /* (12 bits: times a 32-bit number and a 12-bit gain it stays within 64) */
+    for (int64_t i = 0; i < width; i++) {
+        const int64_t by = r.each ? r.each[i] : r.by;
+        if (m->as_left) out[i] = (int16_t)onto((int64_t)h[i] * q * r.gain[i], 29 - j + a + by, TOP);
+        else out[i] = (int16_t)clamp(shift(clamp(shift(((int64_t)h[i] * q) >> 12, 17 - j + a - r.bare), TOP) * r.gain[i], by), TOP);
+    }
+}
+static inline read_t read_attn(const layer_t *y) { return (read_t){y->gain_attn, y->each_attn, y->bare_attn, y->by_attn, y->floor_attn}; }
+static inline read_t read_mlp(const layer_t *y) { return (read_t){y->gain_mlp, y->each_mlp, y->bare_mlp, y->by_mlp, y->floor_mlp}; }
+static inline read_t read_last(const model_t *m) { return (read_t){m->gain_last, m->each_last, m->bare_last, m->by_last, m->floor_last}; }
+/* One of a model's readings on its own (0: before a layer's attention, 1: before its feed-forward step, 2: before the scores), for setting it against the reference's. */
+void reading_alone(const model_t *m, int64_t layer, int which, const int32_t *h, int16_t *out) {
+    reading(m, h, m->width, which == 2 ? read_last(m) : (which ? read_mlp(&m->layer[layer]) : read_attn(&m->layer[layer])), out);
+}
 void norm_alone(const int32_t *h, int64_t width, const int32_t *gain, int bare, int by, int16_t *out) { norm(h, width, gain, bare, by, out, 0); }
 void norm_under_alone(const int32_t *h, int64_t width, const int32_t *gain, int bare, int by, int16_t *out, const int64_t *floor) { norm(h, width, gain, bare, by, out, floor); }  /* for setting it against the reference's */
 
@@ -2193,7 +2236,7 @@ static void before_attention(const pass_t *c, int64_t part, int64_t parts) {
     (void)part; (void)parts;
     POSITIONS(c, j) {
         int16_t *x = c->x + j * width;
-        norm(c->h + j * width, width, c->y->gain_attn, c->y->bare_attn, c->y->by_attn, x, 0);
+        reading(c->m, c->h + j * width, width, read_attn(c->y), x);
         int64_t *note = note_of(c, j);
         if (note) for (int64_t i = 0; i < width; i++) note[i] = x[i];
         narrowed(c, c->x, j, width);
@@ -2465,9 +2508,9 @@ static void before_mlp(const pass_t *c, int64_t part, int64_t parts) {
         const int64_t *o = c->big + j * c->widest;
         int16_t *x = c->x + j * width;
         int64_t *note = note_of(c, j);
-        for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], c->y->stream_in) + o[i], STREAM);
+        for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], c->y->stream_in) + o[i], c->m->most);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_after(c->m, c->y) + i] = h[i];
-        norm(h, width, c->y->gain_mlp, c->y->bare_mlp, c->y->by_mlp, x, 0);
+        reading(c->m, h, width, read_mlp(c->y), x);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_after(c->m, c->y) + width + i] = x[i];
         narrowed(c, c->x, j, width);
     }
@@ -2546,7 +2589,7 @@ static void after_mlp(const pass_t *c, int64_t part, int64_t parts) {
         int32_t *h = c->h + j * width;
         const int64_t *down = c->big + j * c->widest;
         int64_t *note = note_of(c, j);
-        for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], c->y->stream_mid) + down[i], STREAM);
+        for (int64_t i = 0; i < width; i++) h[i] = (int32_t)clamp(shift(h[i], c->y->stream_mid) + down[i], c->m->most);
         if (note) for (int64_t i = 0; i < width; i++) note[noted_inner(c->m, c->y) + c->y->gate.outs + i] = h[i];
     }
 }
@@ -2719,7 +2762,7 @@ static void mixture_joins(const pass_t *c, int64_t part, int64_t parts) {
             total = shift(total, joined);
             if (note) note[noted_inner(c->m, c->y) + count + i] = total;
             if (several) together[i] = total;
-            else h[i] = (int32_t)clamp(shift(h[i], c->y->stream_mid) + total, STREAM);
+            else h[i] = (int32_t)clamp(shift(h[i], c->y->stream_mid) + total, c->m->most);
         }
         if (several) streams_take(c, j, together, c->y->stream_mid);
         if (note) for (int64_t i = 0; i < all; i++) note[noted_inner(c->m, c->y) + width + count + i] = h[i];
@@ -2807,7 +2850,7 @@ static void before_scores(const pass_t *c, int64_t part, int64_t parts) {  /* he
     const model_t *m = c->m;
     (void)part; (void)parts;
     POSITIONS(c, j) {
-        norm(c->h + (c->from + j) * m->width, m->width, m->gain_last, m->bare_last, m->by_last, c->x + j * m->width, 0);
+        reading(m, c->h + (c->from + j) * m->width, m->width, read_last(m), c->x + j * m->width);
         narrowed(c, c->x, j, m->width);
     }
 }
@@ -3488,7 +3531,7 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     if (first < 0 || first > last || last > m->layers || !tokens == !hidden || (tokens && first) || (!out && last != m->layers)) return -1;
     if (left && out) return -1;  /* (the stream in place of the scores, or beside them) */
     if (tokens) { for (int64_t j = 0; j < count; j++) if (tokens[j] < 0 || tokens[j] >= m->vocab) return -1; }
-    else for (int64_t i = 0; i < count * all; i++) if (hidden[i] > STREAM || hidden[i] < -STREAM) return -1;
+    else for (int64_t i = 0; i < count * all; i++) if (hidden[i] > m->most || hidden[i] < -m->most) return -1;
     const int reads_table = m->table && first <= m->table->layer && m->table->layer < last;  /* the part has the layer a table is read before */
     if (!reads_table != !rows) return -1;
     if (reads_table) for (int64_t j = 0; j < (each ? count : 1); j++) if (!(each ? each[j] : s)->table_tail) return -1;
@@ -3580,12 +3623,12 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     if (tokens && m->embed_runs)
         for (int64_t j = 0; j < count; j++) {
             runs_row(m->embed_runs, tokens[j], width, c.h + j * all);
-            for (int64_t i = 0; i < width; i++) c.h[j * all + i] = (int32_t)clamp(shift(c.h[j * all + i], m->embed_in[tokens[j]]), STREAM);
+            for (int64_t i = 0; i < width; i++) c.h[j * all + i] = (int32_t)clamp(shift(c.h[j * all + i], m->embed_in[tokens[j]]), m->most);
         }
     else if (tokens)
         for (int64_t j = 0; j < count; j++)
             for (int64_t i = 0; i < width; i++)
-                c.h[j * all + i] = (int32_t)clamp(shift(m->embed[tokens[j] * width + i], m->embed_in[tokens[j]]), STREAM);
+                c.h[j * all + i] = (int32_t)clamp(shift(m->embed[tokens[j] * width + i], m->embed_in[tokens[j]]), m->most);
     else memcpy(c.h, hidden, sizeof(int32_t) * count * all);
     if (tokens)  /* every stream of a position starts as the token's row */
         for (int64_t j = 0; j < count; j++)
@@ -3986,7 +4029,7 @@ int64_t scratch_alone(int64_t bytes) {
 
 
 #define IMAGE_MAGIC "wholeimg"
-#define IMAGE_VERSION 13
+#define IMAGE_VERSION 14
 typedef struct {
     char magic[8];
     uint64_t version, model_size, layer_size, product_size, layers, model_at, layers_at, size;
@@ -4054,7 +4097,7 @@ void *image_open(const char *path, int threads_one, int threads, char *why, size
         g->layers = malloc(sizeof(layer_t) * (size_t)head->layers);
         memcpy(g->layers, (const char *)base + head->layers_at, sizeof(layer_t) * (size_t)head->layers);
         model_t *m = &g->m;
-        int whole = image_put_back(g, (const void **)&m->embed) && image_put_back(g, (const void **)&m->embed_in) && image_put_back(g, (const void **)&m->gain_last) &&
+        int whole = image_put_back(g, (const void **)&m->embed) && image_put_back(g, (const void **)&m->embed_in) && image_put_back(g, (const void **)&m->gain_last) && image_put_back(g, (const void **)&m->each_last) &&
                     image_put_back(g, (const void **)&m->exp) &&
                     image_put_back(g, (const void **)&m->signs) && image_product(g, &m->scores, way);
         for (uint64_t l = 0; whole && l < head->layers; l++) {
@@ -4062,7 +4105,8 @@ void *image_open(const char *path, int threads_one, int threads, char *why, size
             product_t *each[] = {&y->q, &y->k, &y->v, &y->o, &y->gate, &y->up, &y->down};
             for (int i = 0; whole && i < 7; i++) whole = image_product(g, each[i], way);
             whole = whole && image_put_back(g, (const void **)&y->gain_attn) && image_put_back(g, (const void **)&y->gain_mlp) && image_put_back(g, (const void **)&y->curve) &&
-                    image_put_back(g, (const void **)&y->cos) && image_put_back(g, (const void **)&y->sin);
+                    image_put_back(g, (const void **)&y->cos) && image_put_back(g, (const void **)&y->sin) &&
+                    image_put_back(g, (const void **)&y->each_attn) && image_put_back(g, (const void **)&y->each_mlp);
             if (y->mixture) wrong = "a model whose feed-forward step is a mixture of experts is not read from a file laid out yet";
             if (y->kind != ATTENTION) wrong = "a model whose layers mix their positions another way than the first models is not read from a file laid out yet";
         }
