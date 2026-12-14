@@ -98,6 +98,7 @@ class _Attempt:
     began: float | None = None  # when its command started (the runner's tick), on this machine
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     memory_stop: int | None = None  # the host asked for it to be stopped for memory, by this stop's id
+    over: float | None = None  # the most it held once past what it asked (GiB): it is the first stopped for memory
 
 
 SUMMARY = ("job", "key", "group", "batch", "state", "reason", "detail", "waiting", "received", "ended")
@@ -523,7 +524,7 @@ class Runner:
         if stop is None:
             return
         running = [(a.id, a.began, a.holding) for a in self.here.values() if a.began is not None and a.memory_stop is None]
-        chosen = victim(running, bool(stop.get("all")))
+        chosen = victim(running, bool(stop.get("all")), frozenset(a.id for a in self.here.values() if a.over is not None))
         for attempt_id in chosen:
             self.here[attempt_id].memory_stop = stop["id"]
         if chosen:
@@ -602,6 +603,12 @@ class Runner:
         except FileNotFoundError:
             return None
 
+    def _over(self, attempt: _Attempt, gib: float) -> None:
+        attempt.over = gib
+        self._write(attempt.caller, attempt.key, warning=(
+            f"holds {gib:.1f} GiB, more than the {attempt.job.memory_gib:g} GiB it asked: it goes on while this machine "
+            "has the room, and is the first stopped if the memory is needed (then it ends failed, to be handed in again asking more)"))
+
     def _busiest(self, by: str) -> str:
         """The programs that held the most then, for whoever is told the machine stopped a job: a measurement of an
         agent's, a training, its owner's work."""
@@ -674,6 +681,13 @@ class Runner:
             attempts[-1]["why"] = self._stopping_said() or self.why_stopped()
         elif end == "memory":
             attempts[-1]["why"] = "this machine's owner needed the memory back" + self._busiest("memory")
+            if attempt.over is not None:  # tried again asking the same, it would only be stopped again
+                attempts[-1]["why"] += f"; it held {outcome.peak_memory_gib:.1f} GiB, {attempt.job.memory_gib:g} GiB asked"
+                self._write(caller, key, attempts=attempts, **{k: v for k, v in changes.items() if v is not None})
+                self._end(caller, key, "failed", "memory",
+                          f"held {outcome.peak_memory_gib:.1f} GiB, more than the {attempt.job.memory_gib:g} GiB it asked, and "
+                          "was stopped when this machine's memory was needed: hand it in again asking for more")
+                return
         self._write(caller, key, attempts=attempts, **{k: v for k, v in changes.items() if v is not None})
         if outcome.end == "done":
             self._end(caller, key, "done")
@@ -707,7 +721,8 @@ class Runner:
         try:
             outcome = self.execution.run(job, work, LocalInputs(self.folder, caller, self.execution), where / "log.txt",
                                          lambda: self._stop_why(attempt), self._group_check(caller, job), started,
-                                         lambda gib: setattr(attempt, "holding", gib), checkpoint=where / "checkpoint")
+                                         lambda gib: setattr(attempt, "holding", gib), checkpoint=where / "checkpoint",
+                                         over=lambda gib: self._over(attempt, gib))
             self._settle(attempt, attempts, outcome, where / "log.txt", keep_outputs)
         finally:
             shutil.rmtree(work, ignore_errors=True)

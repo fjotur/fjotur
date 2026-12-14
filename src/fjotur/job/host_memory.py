@@ -77,11 +77,15 @@ class HostMemory:
             return stop
 
 
-def victim(running: list[tuple[str, float, float]], every: bool) -> list[str]:
-    """Which of the jobs running here to stop, as (attempt, began, holding GiB): all of them, or the newest that holds
-    at least half a GiB (stopping it gives memory back, and loses the least work), else the one that holds the most."""
+def victim(running: list[tuple[str, float, float]], every: bool, over: frozenset[str] = frozenset()) -> list[str]:
+    """Which of the jobs running here to stop, as (attempt, began, holding GiB): all of them; or of those holding more
+    than they asked (``over``), the one holding the most; else the newest that holds at least half a GiB (stopping it
+    gives memory back, and loses the least work), else the one that holds the most."""
     if every or not running:
         return [a for a, _, _ in running]
+    beyond = [r for r in running if r[0] in over]
+    if beyond:
+        return [max(beyond, key=lambda r: r[2])[0]]
     holding = [r for r in running if r[2] >= 0.5]
     if holding:
         return [max(holding, key=lambda r: r[1])[0]]

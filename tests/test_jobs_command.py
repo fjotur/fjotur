@@ -912,3 +912,28 @@ def test_a_job_may_ask_for_a_stop_grace_within_bounds():
         with pytest.raises(Refused, match="stop_grace_s"):
             read(job("g", ["x"], resources={"threads": 1, "memory_gib": 1, "max_minutes": 1, "stop_grace_s": grace}), NOW)
     assert read(job("g", ["x"]), NOW).stop_grace_s == 60.0
+
+
+def test_a_job_holding_more_than_it_asked_goes_on_warned_and_is_the_first_stopped_then_fails(place, monkeypatch):
+    from fjotur.job.host_memory import HostMemory, victim
+
+    assert victim([("a", 1.0, 3.0), ("b", 2.0, 1.0), ("c", 3.0, 2.0)], every=False, over=frozenset({"a"})) == ["a"]
+    assert victim([("a", 1.0, 3.0), ("b", 2.0, 1.0), ("c", 3.0, 2.0)], every=False) == ["c"]  # the newest, as before
+    folder, desk, runner, tools, tmp = place
+    monkeypatch.setattr(tools, "memory_gib", lambda process: 1.5)  # past the 1 GiB it asks
+    runner.memory = memory = HostMemory()
+    memory.take(json.dumps({"seq": 1, "room_gib": 8, "take_new": True}))
+    desk.submit("owner", job("greedy", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 1, "max_minutes": 5}))
+    drive(runner, folder, "owner", "greedy", until=("running",))
+    for _ in range(40):
+        if folder.state("owner", "greedy").get("warning"):
+            break
+        runner.step()
+        time.sleep(0.05)
+    state = folder.state("owner", "greedy")
+    assert state["state"] == "running" and state["warning"].startswith("holds 1.5 GiB, more than the 1 GiB it asked")
+    assert "more than the 1 GiB it asked. It goes on" in (folder.job("owner", "greedy") / "log.txt").read_text()
+    memory.take(json.dumps({"seq": 2, "room_gib": 0, "take_new": False, "why": "x", "stop": {"id": 3, "all": False}}))
+    state = drive(runner, folder, "owner", "greedy")
+    assert state["state"] == "failed" and state["reason"] == "memory" and "hand it in again asking for more" in state["detail"]
+    assert state["attempts"][-1]["end"] == "memory" and "1.5 GiB, 1 GiB asked" in state["attempts"][-1]["why"]

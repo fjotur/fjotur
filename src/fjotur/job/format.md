@@ -121,7 +121,7 @@ equivalence: distribution   # distribution | quality(單位契約的兩級等價
 | `environment` | 照 `uv.lock` 建不出環境 |
 | `exit` | 指令以非 0 結束 |
 | `timeout` | 超過 `max_minutes` |
-| `memory` | 超過 `memory_gib` 被停掉 |
+| `memory` | 超過 `memory_gib`,而這台要回記憶體時被停掉 |
 | `output_too_large` | 輸出超過 `max_bytes` |
 | `device_lost` | 裝置中途離開,而且重做也失敗了(會先自動重做) |
 | `refused` | 這個呼叫的人不能交這種工作 |
@@ -138,7 +138,7 @@ runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner �
 
 ### 記憶體怎麼量
 
-`resources.memory_gib` 是上限：跑的時候大約每秒量一次，量到的超過它，工作就以 `memory` 失敗並停掉。量的是**整個程序群組**
+`resources.memory_gib` 是申請的量：跑的時候大約每秒量一次。量到的超過它時，工作不會馬上停(2026-12-14 起;以前是馬上以 `memory` 失敗):狀態多一項 `warning`,log 寫一行警告，工作繼續跑;但這台要回記憶體時，它是第一個被停的，而且會以 `memory` 失敗、不自動重試(用同樣的量重試只會再被停),要調高 `memory_gib` 重交。量的是**整個程序群組**
 (指令和它開的所有子程序)加起來:
 
 - **Mac**:每個程序的 `phys_footprint` 加總(活動監視器顯示的「記憶體」),包括被壓縮與放到 swap 的頁。所以會比

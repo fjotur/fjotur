@@ -147,11 +147,14 @@ class Execution:
     def run(self, job: Command, work: pathlib.Path, inputs: InputSource, log: pathlib.Path,
             stop: Callable[[], str | None], check_engine: Callable[[dict], None] = lambda engine: None,
             started: Callable[[int, str | None], None] = lambda pid, began: None,
-            measured: Callable[[float], None] = lambda gib: None, checkpoint: pathlib.Path | None = None) -> Outcome:
+            measured: Callable[[float], None] = lambda gib: None, checkpoint: pathlib.Path | None = None,
+            over: Callable[[float], None] = lambda gib: None) -> Outcome:
         """One attempt. ``stop`` says whether to stop now, and why; ``check_engine`` may raise ``Failed`` before the
         command starts (a group that ran with something else); ``started`` is told the process group; ``measured`` the
         memory it holds now, each time it is measured. ``checkpoint``: a folder kept from one attempt to the next, which
-        the command is told of (FJOTUR_CHECKPOINT) to write what lets it carry on where the one before was stopped."""
+        the command is told of (FJOTUR_CHECKPOINT) to write what lets it carry on where the one before was stopped.
+        ``over`` is told, once, that the command holds more than the job asked: it goes on (what decides whether it is
+        stopped is whether the memory is needed, which is not asked here), and is said in its log."""
         outcome, process, grace = Outcome("failed"), None, job.stop_grace_s
         try:
             shutil.rmtree(work, ignore_errors=True)
@@ -188,7 +191,7 @@ class Execution:
             process = self.tools.start(argv, where, variables, log)
             started(process.pid, self.tools.started_at(process.pid))
             begun = self.tick()
-            window = 0.0  # the most held in the 30 s now going
+            window, warned = 0.0, False  # the most held in the 30 s now going; whether its going over was said
 
             def point(final: bool = False) -> None:
                 nonlocal window
@@ -219,9 +222,13 @@ class Execution:
                 measured(holding)
                 outcome.peak_memory_gib = max(outcome.peak_memory_gib, holding)
                 window = max(window, holding)
-                if outcome.peak_memory_gib > job.memory_gib:
-                    point(final=True)
-                    raise Failed("memory", f"used {outcome.peak_memory_gib:.1f} GiB, {job.memory_gib:g} GiB given")
+                if outcome.peak_memory_gib > job.memory_gib and not warned:
+                    warned = True
+                    with open(log, "a", encoding="utf-8") as said:
+                        said.write(f"\n--- fjotur: this job holds {outcome.peak_memory_gib:.1f} GiB, more than the "
+                                   f"{job.memory_gib:g} GiB it asked. It goes on while this machine has the room; if the "
+                                   "memory is needed, it is the first stopped, and it ends failed: hand it in again asking more ---\n")
+                    over(outcome.peak_memory_gib)
                 point()
                 time.sleep(min(self.every, 1.0))
             process, outcome.code = None, code

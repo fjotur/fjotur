@@ -148,7 +148,7 @@ A failure always carries a reason, chosen from a fixed few, plus a description:
 | `environment` | The environment can't be built from `uv.lock` |
 | `exit` | The command ended with a non-zero code |
 | `timeout` | Exceeded `max_minutes` |
-| `memory` | Exceeded `memory_gib` and was stopped |
+| `memory` | Exceeded `memory_gib`, and was stopped when this machine needed the memory back |
 | `output_too_large` | An output exceeded `max_bytes` |
 | `device_lost` | The device left midway, and redoing also failed (it is redone automatically first) |
 | `refused` | This caller may not hand in this kind of job |
@@ -165,7 +165,7 @@ the runner restarted) are retried by the service itself with the same `key`, wit
 
 ### How memory is measured
 
-`resources.memory_gib` is a ceiling: while running it is measured about once a second, and if the measurement exceeds it, the job fails with `memory` and is stopped. What is measured is **the whole process group**
+`resources.memory_gib` is the amount asked: while running it is measured about once a second. When the measurement exceeds it, the job is not stopped at once (from 2026-12-14; before, it failed with `memory` at once): its state gains a `warning`, its log a line of warning, and it goes on; but when this machine needs the memory back, it is the first stopped, and it fails with `memory` and is not retried by itself (retried asking the same, it would only be stopped again): hand it in again with a higher `memory_gib`. What is measured is **the whole process group**
 (the command and all the child processes it starts) together:
 
 - **Mac**: the sum of each process's `phys_footprint` (the "Memory" shown in Activity Monitor), including compressed pages and pages put in swap. So it is larger than
@@ -334,8 +334,8 @@ The code is in `src/fjotur/job/`. Done:
   verified by sha256, so later changes the caller makes to the original don't get mixed in. `unpack` unpacks tars with Python's `data` filter (no escaping the folder).
 - Environment: built from `pyproject.toml` plus `uv.lock` with `uv sync --frozen --no-install-project`, the same pair of hashes built only once.
 - Commands don't go through a shell, and run in a folder of their own per job: `HOME` and `TMPDIR` point to that folder, `PATH` has only the environment's `bin` and the system's, and the thread variables
-  (`OMP_NUM_THREADS` and four others) are set to `threads`, all recorded. Each job is its own process group, and the whole group is stopped on cancel, timeout, exceeding memory, or the host agent stopping.
-- `memory_gib`: the resident memory of the whole group is measured once a second, and exceeding it stops the job with `memory`; so it may be caught about a second late. Before starting it also looks at how much the machine has available,
+  (`OMP_NUM_THREADS` and four others) are set to `threads`, all recorded. Each job is its own process group, and the whole group is stopped on cancel, timeout, exceeding memory when the memory is needed back, or the host agent stopping.
+- `memory_gib`: the resident memory of the whole group is measured once a second; past it, the job is warned and goes on, and is the first stopped when the memory is needed back (see above). Before starting it also looks at how much the machine has available,
   and waits if there isn't enough (the status's `waiting` says what it waits for).
 - The first job of a `group` records the platform, processor, thread count and environment; later ones that differ fail with `cannot_meet`. If jobs named by `after` and `from` aren't done, it waits;
   if they failed or were cancelled, this job fails. `deadline`: at intake and each time before starting, it works out whether "now plus `max_minutes`" can make it.
