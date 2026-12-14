@@ -2,7 +2,8 @@
 
 Models write calls in their own ways: Qwen2.5's (and Hermes') put a JSON object between ``<tool_call>`` and
 ``</tool_call>``; Qwen3.6's and later put ``<function=name>`` and a ``<parameter=name>`` block a parameter there
-instead (a string as it is, anything else as JSON); gpt-oss writes Harmony's channels. Each way is a ``CallFormat``; the codec finds which one its
+instead (a string as it is, anything else as JSON); gpt-oss writes Harmony's channels; Gemma 4 writes ``call:name{…}`` between marks of its
+own, its arguments in a notation that is not JSON. Each way is a ``CallFormat``; the codec finds which one its
 tokenizer has (``found``), as it finds how the model marks its thinking. A model with none is not given tools: a
 request with ``tools`` is refused for it, rather than its calls given back as text.
 """
@@ -154,7 +155,115 @@ class ToolCallTags:
         return calls or None
 
 
-FORMATS = (HarmonyCalls, FunctionTags, ToolCallTags)  # tried in this order: FunctionTags uses ToolCallTags' marks too
+class BracedCalls:
+    """Gemma 4's: ``<|tool_call>call:NAME{key:value,…}<tool_call|>``, one after another, then ``<|tool_response>``,
+    where the model stops for the tool's answer (``ends``). The arguments are not JSON: a key is written bare; a
+    string stands between two ``<|"|>`` marks as it is, with nothing in it escaped (so it may hold braces, commas,
+    colons and quotes); an object is ``{key:value,…}``, a list ``[value,…]``; and a number, ``true``, ``false`` or
+    ``null`` is written bare. How a value is written says its type, so the tools' schemas are not needed to read
+    it. Found where the tokenizer has each of these marks as a token of its own."""
+
+    OPEN, CLOSE, QUOTE, WAITS = "<|tool_call>", "<tool_call|>", '<|"|>', "<|tool_response>"
+    opening = OPEN
+    ends = (WAITS,)
+
+    @classmethod
+    def found(cls, encode: Callable[[str], Sequence[int]], decode: Callable[[Sequence[int]], str],
+              template: str = "") -> BracedCalls | None:
+        if all(len(encode(mark)) == 1 and decode(encode(mark)) == mark for mark in (cls.OPEN, cls.CLOSE, cls.QUOTE, cls.WAITS)):
+            return cls()
+        return None
+
+    def start(self, text: str) -> int:
+        return text.find(self.OPEN)
+
+    def read(self, text: str, tools: Sequence[dict] = ()) -> list[dict] | None:
+        calls, at = [], 0
+        while True:
+            at = _past_blanks(text, at)
+            if text.startswith(self.WAITS, at):  # (where the writing stopped, if that mark is given with the text)
+                at += len(self.WAITS)
+                continue
+            if at == len(text):
+                return calls or None
+            if not text.startswith(self.OPEN, at):
+                return None  # something besides calls after the first: not read as calls
+            at = _past_blanks(text, at + len(self.OPEN))
+            brace = text.find("{", at)
+            if not text.startswith("call:", at) or brace < 0:
+                return None
+            name = text[at + len("call:"):brace].strip()
+            read = self._value(text, brace)
+            if not name or read is None:
+                return None
+            arguments, at = read
+            at = _past_blanks(text, at)
+            if not text.startswith(self.CLOSE, at):
+                return None
+            at += len(self.CLOSE)
+            calls.append(call_of(name, arguments))
+
+    def _value(self, text: str, at: int) -> tuple[object, int] | None:
+        """The value written from ``at`` and where it ends, or None where none is written there."""
+        at = _past_blanks(text, at)
+        if text.startswith(self.QUOTE, at):
+            end = text.find(self.QUOTE, at + len(self.QUOTE))
+            return None if end < 0 else (text[at + len(self.QUOTE):end], end + len(self.QUOTE))
+        if text.startswith("{", at):
+            return self._listed(text, at + 1, "}", keyed=True)
+        if text.startswith("[", at):
+            return self._listed(text, at + 1, "]", keyed=False)
+        end = at
+        while end < len(text) and text[end] not in ",}]" and not text.startswith("<|", end):
+            end += 1
+        bare = text[at:end].strip()
+        if not bare or end == len(text):
+            return None
+        ok, read = _json(bare)
+        return (read if ok else bare), end  # (what is neither a string in its marks nor JSON is kept as written)
+
+    def _listed(self, text: str, at: int, closing: str, keyed: bool) -> tuple[object, int] | None:
+        """An object's members (``keyed``) or a list's items from ``at``, up to their closing mark."""
+        out: dict | list = {} if keyed else []
+        at = _past_blanks(text, at)
+        if text.startswith(closing, at):
+            return out, at + 1
+        while True:
+            if keyed:
+                at = _past_blanks(text, at)
+                if text.startswith(self.QUOTE, at):  # (the template writes a key bare; one in a string's marks is read too)
+                    end = text.find(self.QUOTE, at + len(self.QUOTE))
+                    key, colon = (None, -1) if end < 0 else (text[at + len(self.QUOTE):end], _past_blanks(text, end + len(self.QUOTE)))
+                else:
+                    colon = text.find(":", at)
+                    key = text[at:colon].strip() if colon >= 0 else None
+                if not key or not text.startswith(":", colon) or any(c in key for c in "{}[],") or self.QUOTE in key:
+                    return None
+                at = colon + 1
+            read = self._value(text, at)
+            if read is None:
+                return None
+            value, at = read
+            if keyed:
+                out[key] = value
+            else:
+                out.append(value)
+            at = _past_blanks(text, at)
+            if text.startswith(closing, at):
+                return out, at + 1
+            if not text.startswith(",", at):
+                return None
+            at += 1
+
+
+def _past_blanks(text: str, at: int) -> int:
+    while at < len(text) and text[at].isspace():
+        at += 1
+    return at
+
+
+# Tried in this order: FunctionTags uses ToolCallTags' marks too. (Gemma's marks are its own.)
+FORMATS = (HarmonyCalls, FunctionTags, ToolCallTags, BracedCalls)
 
 
 def arguments_as_objects(messages: list[dict]) -> list[dict]:

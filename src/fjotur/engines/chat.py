@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol
 
 from ..thinking import FORMATS, Format, Sorting
@@ -22,15 +23,22 @@ class Wording(Protocol):
 
 
 class TemplateWording:
-    """The tokenizer's own chat template."""
+    """The tokenizer's own chat template. What the template itself refuses to write (it raises, in words of its own:
+    a call's arguments that are not an object, turns in an order it does not take) is a ValueError here, as what any
+    wording cannot write is."""
 
     takes_tools = True
 
     def render(self, tokenizer, messages, thinking, tools=None) -> list[int]:
+        from jinja2.exceptions import TemplateError  # (where there is a chat template, there is this)
+
         extra = {} if thinking is None else {"enable_thinking": thinking}
         if tools:
             extra["tools"] = tools
-        tokens = tokenizer.apply_chat_template(messages, add_generation_prompt=True, **extra)
+        try:
+            tokens = tokenizer.apply_chat_template(messages, add_generation_prompt=True, **extra)
+        except TemplateError as error:
+            raise ValueError(f"its chat template does not write this conversation: {error}") from None
         return list(tokens if isinstance(tokens, list) else tokens["input_ids"])
 
 
@@ -220,7 +228,13 @@ class ChatCodec:
         size = len(self._tokenizer)
         special = frozenset(self._tokenizer.all_special_ids) | frozenset(self._tokenizer.added_tokens_decoder)
         pieces = self._tokenizer.convert_ids_to_tokens(list(range(size)))
-        return byte_level(pieces, special)
+        backend = getattr(self._tokenizer, "backend_tokenizer", None)
+        if backend is None:
+            return byte_level(pieces, special)  # (no file to say which: the pieces themselves show whether they are these)
+        import json
+
+        spelling = spelling_of(json.loads(backend.to_str()).get("decoder"))
+        return spelling(pieces, special) if spelling is not None else None
 
 
 def unspoken(added: Mapping[int, object], template: str) -> frozenset[int]:
@@ -260,3 +274,42 @@ def byte_level(pieces: Sequence[str | None], special: frozenset[int]) -> tuple[l
             except KeyError:
                 return None
     return spelled, special & frozenset(range(len(pieces)))
+
+
+_ONE_BYTE = re.compile(r"<0x([0-9A-Fa-f]{2})>")
+
+
+def spaces_marked(pieces: Sequence[str | None], special: frozenset[int]) -> tuple[list[bytes | None], frozenset[int]]:
+    """The pieces of a BPE tokenizer that writes a space as ``▁`` and falls back on bytes (Gemma's) as the bytes they
+    spell: a piece is its text with every ``▁`` a space, a byte no piece holds is a piece ``<0xHH>``, and a special
+    token spells its text. A piece spells the same bytes wherever it stands (nothing is taken off a text's first
+    piece, as a sentencepiece decoder would)."""
+    spelled: list[bytes | None] = []
+    for t, piece in enumerate(pieces):
+        if piece is None:
+            spelled.append(None)
+        elif t in special:
+            spelled.append(piece.encode())
+        else:
+            one = _ONE_BYTE.fullmatch(piece)
+            spelled.append(bytes([int(one.group(1), 16)]) if one else piece.replace("▁", " ").encode())
+    return spelled, special & frozenset(range(len(pieces)))
+
+
+Spelling = Callable[[Sequence[str | None], frozenset[int]], tuple[list[bytes | None], frozenset[int]] | None]
+
+
+def spelling_of(decoder: Mapping | None) -> Spelling | None:
+    """Which way a tokenizer's pieces spell bytes, by the decoder its file gives (the ``decoder`` of its
+    ``tokenizer.json``): byte-level pieces, or pieces with ``▁`` for a space and bytes to fall back on. None for a
+    decoder that is neither: its pieces are not read here."""
+    if not isinstance(decoder, Mapping):
+        return None
+    steps = decoder.get("decoders") if decoder.get("type") == "Sequence" else [decoder]
+    kinds = [step.get("type") for step in steps]
+    if kinds == ["ByteLevel"]:
+        return byte_level
+    replaced = steps[0] if kinds == ["Replace", "ByteFallback", "Fuse"] else {}
+    if replaced.get("pattern") == {"String": "▁"} and replaced.get("content") == " ":
+        return spaces_marked
+    return None

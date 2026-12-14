@@ -2,7 +2,9 @@
 
 Models mark their thinking in different ways: the Qwen and DeepSeek families
 put it between ``<think>`` and ``</think>``; gpt-oss writes messages on
-channels (harmony), its thinking on "analysis" and its answer on "final".
+channels (harmony), its thinking on "analysis" and its answer on "final";
+Gemma 4 opens a channel with one mark, names it on that line, and closes it
+with another.
 Each way is a ``Format``; a model's codec finds the one its tokenizer has,
 and makes a ``Sorting`` for each answer, which says of every token written
 whether it is thinking, answer, or a mark that is neither.
@@ -149,4 +151,67 @@ class _Channels:
         return None  # a mark, or part of a message's head (its role, its channel, a constraint)
 
 
-FORMATS = (Harmony, ThinkTags)  # tried in this order: a tokenizer with harmony's marks may spell <think> too
+class ChannelMarks:
+    """Gemma 4's: thinking in a channel, between ``<|channel>`` and ``<channel|>``, the channel's name ("thought")
+    on the line the opening mark begins. The model opens it itself where its thinking was asked for; after a tool's
+    answer the prompt has opened it already, name and all; and a prompt that asks for no thinking ends with a
+    channel opened and closed. The name's tokens are part of the mark, not thinking."""
+
+    MARKS = ("<|channel>", "<channel|>")
+
+    def __init__(self, opens: int, closes: int, decode: Callable[[Sequence[int]], str]) -> None:
+        self.opens, self.closes, self._decode = opens, closes, decode
+
+    @classmethod
+    def found(cls, encode: Callable[[str], Sequence[int]], decode: Callable[[Sequence[int]], str]) -> ChannelMarks | None:
+        opens, closes = (one_token(encode, mark) for mark in cls.MARKS)
+        if opens is None or closes is None:
+            return None
+        return cls(opens, closes, decode)
+
+    def named(self, head: Sequence[int]) -> bool:
+        """Whether the tokens after an opening mark have ended the line that names the channel."""
+        return "\n" in self._decode(list(head))
+
+    def _left(self, prompt: Sequence[int]) -> list[int] | None:
+        """What a prompt has after its last opening mark, where no closing one follows; None where no channel is open."""
+        for at in range(len(prompt) - 1, -1, -1):
+            if prompt[at] == self.closes:
+                return None
+            if prompt[at] == self.opens:
+                return list(prompt[at + 1:])
+        return None
+
+    def thinks(self, prompt: Sequence[int]) -> bool:
+        return self._left(prompt) is not None
+
+    def sorting(self, prompt: Sequence[int]) -> Sorting:
+        return _Channelled(self, self._left(prompt))
+
+    def answer_after(self) -> frozenset[int]:
+        return frozenset({self.closes})
+
+
+class _Channelled:
+    def __init__(self, marks: ChannelMarks, left: list[int] | None) -> None:
+        """``left``: what the prompt has of a channel still open at its end (the tokens after the mark)."""
+        self._marks, self._head = marks, []  # (the head: what this answer has written of a name's line so far)
+        self._part = "out" if left is None else "text" if marks.named(left) else "name"
+
+    def sort(self, token: int) -> str | None:
+        if token == self._marks.opens:
+            self._part, self._head = "name", []
+        elif token == self._marks.closes:
+            self._part = "out"
+        elif self._part == "name":
+            self._head.append(token)
+            if self._marks.named(self._head):
+                self._part = "text"
+        else:
+            return THINKING if self._part == "text" else ANSWER
+        return None  # a mark, or part of the line that names the channel
+
+
+# Tried in this order: a tokenizer with harmony's marks may spell <think> too. (Gemma's marks are not harmony's:
+# ``<|channel>`` and ``<channel|>``, where harmony has ``<|channel|>``.)
+FORMATS = (Harmony, ThinkTags, ChannelMarks)
