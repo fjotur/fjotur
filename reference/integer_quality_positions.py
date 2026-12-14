@@ -26,6 +26,7 @@ what either would have written.
 """
 import argparse
 import gc
+import hashlib
 import json
 import pathlib
 import sys
@@ -175,6 +176,14 @@ def said_of(found):
     return line, numbers
 
 
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        while piece := file.read(1 << 24):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
 def joined(found):
     return {key: torch.cat([each[key] for each in found]) for key in found[0]}
 
@@ -223,7 +232,9 @@ def whole_numbers(args, texts):
     began = time.time()
     engine.load(ref)
     print(f"the whole-number model {args.model.name} ({' '.join(engine.numerics(ref))}) held after {time.time() - began:.0f} s", flush=True)
-    everywhere, answers, report = [], [], {"model": args.model.name, "numerics": list(engine.numerics(ref)), "format": texts["format"], "texts": {}}
+    # (which file was read and which texts: what is found is of those and no others)
+    everywhere, answers, report = [], [], {"model": args.model.name, "sha256": sha256_of(args.model), "texts_sha256": hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest(),
+                                           "numerics": list(engine.numerics(ref)), "format": texts["format"], "texts": {}}
     try:
         for number, (name, text) in enumerate(texts["texts"].items()):
             tokens, began = text["tokens"], time.time()

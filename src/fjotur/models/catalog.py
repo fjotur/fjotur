@@ -32,6 +32,32 @@ class Origin:
 
 
 @dataclass(frozen=True)
+class Measured:
+    """How near a whole-number file was found to the model it was made of: both read the same texts, in the model's
+    own chat format, and were set side by side at every position (``reference/integer_quality_positions.py``). It is
+    of one file, by its sha256: another file of the same model, or the same file made again otherwise, has none
+    until it is measured itself. ``answers``: the positions where the model would be writing its last answer."""
+
+    sha256: str  # of the whole-number file that was read
+    texts: int
+    texts_sha256: str  # of the texts as tokens: which texts, worded how
+    positions: int
+    same: int  # positions at which both gave the same best next token
+    apart: float  # how far the two distributions were apart, in nats, on average (the original's against the file's)
+    answer_positions: int
+    answer_same: int
+
+    def as_entry(self) -> dict:
+        return {"texts": self.texts, "texts_sha256": self.texts_sha256, "positions": self.positions, "same": self.same, "apart": self.apart,
+                "answer_positions": self.answer_positions, "answer_same": self.answer_same}
+
+    @classmethod
+    def of_entry(cls, sha256: str, entry: dict) -> "Measured":
+        return cls(sha256, int(entry["texts"]), entry["texts_sha256"], int(entry["positions"]), int(entry["same"]), float(entry["apart"]),
+                   int(entry["answer_positions"]), int(entry["answer_same"]))
+
+
+@dataclass(frozen=True)
 class Model:
     name: str
     layers: int
@@ -39,6 +65,7 @@ class Model:
     files: tuple[Pinned, ...]  # the original's files, but its documents
     whole: Pinned | None = None  # the whole-number model's file
     whole_from: Origin | None = None  # where that file can be downloaded; None: only had from a machine that has it
+    measured: Measured | None = None  # how near that file was found to the original; None: it has not been measured
     # How its conversations are written as tokens where its text files' own template does not say (the front's
     # ``--chat-format``: "qwen4"); None: by that template. Its text files may then be another model's of the same
     # vocabulary (``original``: Qwen4's are Qwen3.6's, with no weights among them).
@@ -60,13 +87,14 @@ def _fingerprint(entry: dict) -> str:
     machines on an app without that source disagree with the pool. The layer for guessing is left out whole: what it
     guesses is checked by the model before anything is kept, so the text is the same with it, with another, or
     without, and an app that pins one agrees with an app that does not. How long a request may be in a new pool
-    (``context``) is left out as well: it is what the pool is set to, not what the model is."""
+    (``context``) is left out as well: it is what the pool is set to, not what the model is. So is what was measured
+    of the whole-number file (``measured``): it is said of the file, and the file is the same file before and after."""
     import hashlib
 
     entry = {k: v for k, v in entry.items() if k not in ("guessing", "context")}
     whole = entry.get("whole")
     if whole:
-        entry = {**entry, "whole": {k: v for k, v in whole.items() if k not in ("repo", "revision")}}
+        entry = {**entry, "whole": {k: v for k, v in whole.items() if k not in ("repo", "revision", "measured")}}
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -84,6 +112,7 @@ def parse(text: str) -> dict[str, Model]:
             files=tuple(Pinned(path, int(f["size"]), f["sha256"]) for path, f in sorted(original["files"].items())),
             whole=Pinned(whole["path"], int(whole["size"]), whole["sha256"]) if whole else None,
             whole_from=Origin(whole["repo"], whole["revision"]) if whole and whole.get("repo") else None,
+            measured=Measured.of_entry(whole["sha256"], whole["measured"]) if whole and whole.get("measured") else None,
             chat_format=entry.get("chat_format"),
             guessing=Pinned(guessing["path"], int(guessing["size"]), guessing["sha256"]) if guessing else None,
             guessing_from=Origin(guessing["repo"], guessing["revision"]) if guessing and guessing.get("repo") else None,

@@ -1,13 +1,17 @@
 """Pin a model in the catalog: one commit of its repository, every file's size and sha256, and its whole-number file.
 
     python -m fjotur.models.pin Qwen/Qwen2.5-1.5B-Instruct --revision <commit> --layers 28 \
-        [--whole FILE.npz [--whole-repo REPO --whole-revision COMMIT --whole-path PATH]
+        [--whole FILE.npz [--whole-repo REPO --whole-revision COMMIT --whole-path PATH] [--measured REPORT.json]
          [--guessing FILE.guessing.npz [--guessing-repo REPO --guessing-revision COMMIT --guessing-path PATH]]] [--catalog PATH]
 
 Sizes and the sha256 of large files come from the site's API (they are kept in Git LFS, which hashes them); a small
 file is downloaded once and hashed here. A revision must be a commit, never a branch: a branch moves. How the model's
 conversations are written (``chat_format``) and how long a request may be in a new pool (``context``), set by hand,
 are kept from the entry pinned before.
+
+``--measured``: what ``reference/integer_quality_positions.py`` wrote (its ``--out``) of this whole-number file set
+against the original. It is kept with the file's pin and is of that file alone: a report of a file with another sha256
+is refused, and pinning another file drops what was measured of the one before. Pinning the same file again keeps it.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import re
 import urllib.request
 from typing import Callable
 
-from .catalog import DOCS
+from .catalog import DOCS, Measured
 from .fetch import CHUNK
 from .huggingface import BASE
 
@@ -67,6 +71,19 @@ def _file(path: pathlib.Path, named: str | None, repo: str | None, revision: str
     return pinned
 
 
+def measured_of(report: pathlib.Path, sha256: str) -> Measured:
+    """What the measuring program wrote (its ``--out``) of the file with this sha256. A report that does not say
+    which file it read or which texts is of no file, and one of another file is not of this one: both are refused."""
+    said = json.loads(report.read_text(encoding="utf-8"))
+    if not said.get("sha256") or not said.get("texts_sha256"):
+        raise SystemExit(f"{report} does not say which file was read or which texts (sha256, texts_sha256): measure the file again")
+    if said["sha256"] != sha256:
+        raise SystemExit(f"{report} is of a file with sha256 {said['sha256'][:12]}, not of this one ({sha256[:12]}): what was measured of one file is not said of another")
+    everywhere, answers = said["all positions"], said["the last answers"]
+    return Measured(sha256, len(said["texts"]), said["texts_sha256"], int(everywhere["positions"]), int(everywhere["same"]), float(everywhere["apart_mean"]),
+                    int(answers["positions"]), int(answers["same"]))
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Pin a model in the catalog.")
     parser.add_argument("repo")
@@ -76,6 +93,7 @@ def main(argv=None) -> None:
     parser.add_argument("--whole-repo")
     parser.add_argument("--whole-revision")
     parser.add_argument("--whole-path")
+    parser.add_argument("--measured", type=pathlib.Path, help="what reference/integer_quality_positions.py wrote of --whole set against the original (its --out)")
     parser.add_argument("--guessing", type=pathlib.Path,
                         help="the model's layer for guessing, in whole numbers, made by reference/guessing_layer_spec.py for that whole-number file")
     parser.add_argument("--guessing-repo")
@@ -83,8 +101,8 @@ def main(argv=None) -> None:
     parser.add_argument("--guessing-path")
     parser.add_argument("--catalog", type=pathlib.Path, default=pathlib.Path(__file__).with_name("catalog.json"))
     args = parser.parse_args(argv)
-    if args.guessing and not args.whole:
-        raise SystemExit("--guessing is kept beside a whole-number file: give --whole too")
+    if (args.guessing or args.measured) and not args.whole:
+        raise SystemExit("--guessing is kept beside a whole-number file, and --measured is of one: give --whole too")
     catalog = json.loads(args.catalog.read_text(encoding="utf-8")) if args.catalog.exists() else {"models": {}}
     entry = {"layers": args.layers, "original": {"repo": args.repo, "revision": args.revision, "files": original_files(args.repo, args.revision)}}
     if args.whole:
@@ -93,10 +111,14 @@ def main(argv=None) -> None:
         entry["guessing"] = _file(args.guessing, args.guessing_path, args.guessing_repo, args.guessing_revision, "--guessing")
     before = catalog["models"].get(args.repo, {})
     entry |= {key: before[key] for key in KEPT if key in before}
+    if args.measured:
+        entry["whole"]["measured"] = measured_of(args.measured, entry["whole"]["sha256"]).as_entry()
+    elif args.whole and before.get("whole", {}).get("sha256") == entry["whole"]["sha256"] and "measured" in before["whole"]:
+        entry["whole"]["measured"] = before["whole"]["measured"]  # (the same file: what was measured of it still is)
     catalog["models"][args.repo] = entry
     args.catalog.write_text(json.dumps(catalog, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"pinned {args.repo} at {args.revision[:12]}: {len(entry['original']['files'])} files"
-          + (f", whole-number file {entry['whole']['sha256'][:12]}" if args.whole else "")
+          + (f", whole-number file {entry['whole']['sha256'][:12]}" + ("" if "measured" in entry["whole"] else " (not measured against the original)") if args.whole else "")
           + (f", layer for guessing {entry['guessing']['sha256'][:12]}" if args.guessing else ""))
 
 

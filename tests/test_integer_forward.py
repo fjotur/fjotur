@@ -10,6 +10,7 @@ Skipped only where torch or numpy is missing; a C side that does not build is a 
 """
 
 import ctypes
+import hashlib
 import json
 import math
 import pathlib
@@ -4683,6 +4684,9 @@ def test_a_whole_number_model_is_set_against_floating_point_at_every_position_th
     assert report["all positions"] == positions.said_of(positions.joined(everywhere))[1] and report["all positions"]["positions"] == 47
     assert report["the last answers"] == positions.said_of(positions.joined(answers))[1] and report["the last answers"]["positions"] == 19 + 17
     assert report["numerics"][0] == "whole numbers" and "floating point read 'one' (30 tokens)" in said_so and "all positions, 2 texts" in said_so
+    # what was found is said of the file that was read and of those texts: the report names both
+    assert report["sha256"] == hashlib.sha256((tmp_path / "whole.npz").read_bytes()).hexdigest()
+    assert report["texts_sha256"] == hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest()
     (tmp_path / "other.json").write_text(json.dumps({**texts, "format": "another"}), encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["integer_quality_positions.py", "--texts", str(tmp_path / "other.json"), "--original", str(tmp_path / "theirs"), "--model", str(tmp_path / "whole.npz")])
     with pytest.raises(SystemExit, match="other texts than"):
