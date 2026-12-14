@@ -871,8 +871,13 @@ class OneStream:
         """What the step reads, and what ``after`` needs."""
         return ref.norm(h, ("attn", "mlp")[step], layer), h
 
+    def given_on(self, ref, layer, step, f_to):
+        """The grid a step is to give what it makes on, where the stream after it is on ``f_to``: that grid itself
+        here, and how many bits finer its sums are to be left."""
+        return f_to, self.finer
+
     def after(self, ref, kept, added, f_from, f_to):
-        return (shift(kept, f_from - f_to) + added).clamp(-STREAM, STREAM)
+        return (shift(kept, f_from - f_to) + added).clamp(-ref.most, ref.most)
 
     def ended(self, ref, h):
         return ref.norm(h, "last", 0)
@@ -961,6 +966,9 @@ class SeveralStreams:
         read, normed = self.read(ref, h, place, int(ref.a[("g_attn.f", "g_mlp.f")[step]][layer]))
         back = ref.a["sigmoid"][ref.product(normed, f"hc{place}", "back", int(ref.a["hc.g.f"][place]), SHARE) + TOP]  # positions x streams: of 2^15
         return read, (h, ref.note(f"back {place}", back))
+
+    def given_on(self, ref, layer, step, f_to):
+        return f_to, self.finer
 
     def after(self, ref, kept, added, f_from, f_to):
         h, back = kept
@@ -1144,6 +1152,37 @@ class Table:
 TABLE = Table()
 
 
+class ALayersGrid:
+    """What a feed-forward step's last product takes (the gate through its curve, times the up), on a 16-bit grid
+    the layer has for it ("down_in.f"): cut off at that grid's limit."""
+
+    def of(self, ref, product, f):
+        """``product``: the curve's whole number times the up's, on the grid of both (``f``: their grids, and the
+        layer's for this). Gives the values and the grid they are on."""
+        inner = shift(product, f["curve"] + f["up"] - f["down_in"])
+        ref.counted("inner", inner, TOP)
+        return inner.clamp(-TOP, TOP), f["down_in"]
+
+
+class APositionsGrid:
+    """... on a 16-bit grid of each position's own: the finest its largest number fits. A position's numbers are
+    halved (rounded once, from the product as it is) as many times as brings the largest of them within 15 bits,
+    and the grid they are on is that many bits coarser than the product's; the last product's sums are put on
+    their grid from there, a position by its own shift. Nothing is cut off, whatever the text, and a position
+    with one number far larger than a layer's usual ones no longer decides how finely every other position is
+    kept. (Rounding can bring the largest to 2^15 itself: that one number is then 2^15 - 1.)"""
+
+    def of(self, ref, product, f):
+        largest = product.abs().amax(-1, keepdim=True)
+        halved = sum((largest >= 2 ** (15 + bit)).to(torch.int64) for bit in range(17))  # (a product of two 16-bit numbers has at most 31)
+        return shift(product, halved).clamp(-TOP, TOP), f["curve"] + f["up"] - halved
+
+
+# How the last product of a feed-forward step is given its values, by the number a model's file says ("inner"; a
+# file that says nothing: the first).
+INNERS = (ALayersGrid(), APositionsGrid())
+
+
 class Dense:
     """A layer's feed-forward step as one gate, one up and one down that every position goes through."""
 
@@ -1151,8 +1190,8 @@ class Dense:
         """What the step adds to the stream, on the stream's grid after it (or ``finer`` bits finer)."""
         gate = ref.product(x, layer, "gate", f["g_mlp"], f["gate"])
         up = ref.product(x, layer, "up", f["g_mlp"], f["up"])
-        inner = ref.note(f"{layer} inner", ref.curved(gate, up, f"{layer}.curve", f))
-        return ref.product(inner, layer, "down", f["down_in"], after_f + finer, None)
+        inner, on = ref.curved(gate, up, f"{layer}.curve", f)
+        return ref.product(ref.note(f"{layer} inner", inner), layer, "down", on, after_f + finer, None)
 
 
 def softmax_of(ref, scores, fine):
@@ -1213,7 +1252,7 @@ class Mixture:
             part, mine = f"{layer}.shared", {kind: int(ref.a[f"shared_{kind}.f"][layer]) for kind in SHARED}
             gate = ref.product(x, part, "gate", f["g_mlp"], mine["gate"])
             up = ref.product(x, part, "up", f["g_mlp"], mine["up"])
-            made = ref.product(ref.curved(gate, up, part + ".curve", mine), part, "down", mine["down_in"], after_f + FINER, None)
+            made = ref.product(*ref.curved(gate, up, part + ".curve", mine, part, "down"), after_f + FINER, None)
             ref.counted("an expert's sums", made, most)
             counts = ref.a["sigmoid"][ref.product(x, layer, "share", f["g_mlp"], SHARE) + TOP]  # positions x 1, of 2^16
             total += counts * made.clamp(-most, most)
@@ -1222,7 +1261,7 @@ class Mixture:
             mine, part = x[rows], f"{layer}.e{expert}"
             gate = ref.product(mine, part, "gate", f["g_mlp"], f["gate"])
             up = ref.product(mine, part, "up", f["g_mlp"], f["up"])
-            made = ref.product(ref.curved(gate, up, f"{layer}.curve", f), part, "down", f["down_in"], after_f + FINER, None)
+            made = ref.product(*ref.curved(gate, up, f"{layer}.curve", f, part, "down"), after_f + FINER, None)
             ref.counted("an expert's sums", made, most)
             made = made.clamp(-most, most)
             total[rows] += weights[rows, slots, None] * made
@@ -1427,6 +1466,15 @@ def sampled(scores, temperature, u, allowed=None, top_k=None, top_p=None):
     return next(token for (token, _), so_far in zip(among, running) if so_far > at)
 
 
+def one_of(forms, arrays, key, what):
+    """The form a model's file names by its number under ``key`` (a file that says nothing: the first); a number
+    past those known is refused."""
+    number = int(arrays[key][0]) if key in arrays else 0
+    if not 0 <= number < len(forms):
+        raise ValueError(f"{what} numbered {number}, where {len(forms)} are known: the file was written by a later program")
+    return forms[number]
+
+
 class Reference:
     """The exported model computed plainly. Every value is a 64-bit integer."""
 
@@ -1459,7 +1507,7 @@ class Reference:
         self.head, self.turned = (int(n) for n in arrays["head"]) if "head" in arrays else (self.width // self.heads,) * 2
         # What mixes each layer's positions: attention, in a model whose file says nothing
         self.steps = [STEPS[int(n)] for n in arrays["kinds"]] if "kinds" in arrays else [STEPS[0]] * self.layers
-        self.grids = sorted({kind for step in self.steps for kind in (*step.grids, *step.wide)} | {"g_attn", "g_mlp", "gate", "up", "curve", "down_in"})
+        self.grids = sorted({kind for step in self.steps for kind in (*step.grids, *step.wide)} | {"g_attn", "g_mlp", "gate", "up", "curve"} | ({"down_in"} if "down_in.f" in arrays else set()))
         # where layers keep a matrix: heads of keys, heads of values, a key's width, a value's; and after them, in a
         # file that says it, the order the heads of values are given to the last product in (``before.ORDERS``)
         kept = [int(n) for n in arrays["kept"]] if "kept" in arrays else None
@@ -1469,6 +1517,14 @@ class Reference:
         if kept:
             before.heads_at(self.heads_out, kept[0], kept[1])  # (an order not known is refused here)
         self.checking, self.checked, self.seen = False, 0, None
+        self.inner = one_of(INNERS, arrays, "inner", "what a feed-forward step's last product takes, kept in a way")
+        # How many bits a position's stream is kept to: 24 unless the file says ("resid.bits").
+        bits = int(arrays["resid.bits"][0]) if "resid.bits" in arrays else 24
+        if bits not in (24, 32):
+            raise ValueError(f"a stream kept to {bits} bits, where 24 and 32 are known: the file was written by a later program")
+        if bits != 24 and ("streams" in arrays or "moe" in arrays or "table" in arrays):
+            raise ValueError(f"a stream kept to {bits} bits in a model with several streams to a position, a mixture of experts or a table read by tokens: not computed here")
+        self.most, self.wide = 2 ** (bits - 1) - 1, bits > 24  # the stream's limit, and whether its rows are past 24 bits where they are normalised
         # How a position's stream is kept: several beside one another where the file says how many ("streams"), else one.
         self.streams = SeveralStreams(int(arrays["streams"][0])) if "streams" in arrays else OneStream()
         self.gate_is_a_sigmoid = "kept.gate" in arrays and int(arrays["kept.gate"][0]) == 1
@@ -1541,20 +1597,24 @@ class Reference:
             seen = self.cut.setdefault(kind, [0, 0])
             seen[0], seen[1] = seen[0] + int((value.abs() >= limit).sum()), seen[1] + value.numel()
 
-    def curved(self, gate, up, table, f):
-        """What goes into a down: the gate through a curve (``table``: read by the gate's whole number), times the up.
-        ``f``: the grids of the curve, the up and what goes into the down."""
-        curve = self.a[table][gate + TOP]
-        inner = shift(curve * up, f["curve"] + f["up"] - f["down_in"])
-        self.counted("inner", inner, TOP)
-        return inner.clamp(-TOP, TOP)
+    def curved(self, gate, up, table, f, *then):
+        """What goes into a down, and the grid it is on: the gate through a curve (``table``: read by the gate's
+        whole number), times the up, as the file has such values kept (``INNERS``). ``f``: the grids of the curve,
+        the up and, where a layer has one, of what goes into the down. ``then``: given between the two, for a
+        caller that hands them on to ``product`` (the layer, the matrix's name)."""
+        inner, on = self.inner.of(self, self.a[table][gate + TOP] * up, f)
+        return (inner, *then, on)
 
     def norm(self, h, which, layer):
-        """Each row divided by the root of the sum of its squares, then every column by its gain."""
+        """Each row divided by the root of the sum of its squares, then every column by its gain: 12 bits and a
+        power-of-two scale, one to the normalisation or (where the file has a row of them) one to each column.
+        Where the file has the original's small number for this normalisation ("floor_WHICH": the number and its
+        root, ``under_the_root``), it stands under the root beside the squares."""
         a = self.a
         bare, f_out = int(a[f"x_{which}.f"][layer]), int(a[f"g_{which}.f"][layer])
-        x = self.bare(h, bare)
-        return shift(x * a[f"G_{which}"][layer], bare + int(a[f"G_{which}.f"][layer]) - f_out).clamp(-TOP, TOP)
+        floor = [int(n) for n in a[f"floor_{which}"][layer]] if f"floor_{which}" in a else None
+        x = self.bare(h, bare, floor=floor, wide=self.wide)
+        return shift(x * a[f"G_{which}"][layer], bare + a[f"G_{which}.f"][layer] - f_out).clamp(-TOP, TOP)
 
     def bare(self, h, f_out, floor=None, lifted=False, wide=False):
         """Each row over the root of the sum of its squares, to 2^-f_out. A row's numbers have at most 24 bits, or
@@ -1650,7 +1710,7 @@ class Reference:
 
     def rows(self, tokens, f):
         """The tokens' rows of the table, on the grid ``f``."""
-        return shift(self.of_tokens(tokens), (self.a["embed.f"][tokens] - f)[:, None]).clamp(-STREAM, STREAM)
+        return shift(self.of_tokens(tokens), (self.a["embed.f"][tokens] - f)[:, None]).clamp(-self.most, self.most)
 
     def a_layer(self, h, layer, mixing):
         """A layer's two steps on the streams as they come to it: the streams after it. ``mixing`` gives what the
@@ -1660,11 +1720,13 @@ class Reference:
         before_f, middle_f, after_f = (int(a["resid.f"][2 * layer + n]) for n in range(3))
         x, kept = streams.before(self, h, layer, 0)
         self.note(f"{layer} x_attn", x)
-        h = streams.after(self, kept, mixing(x, f, middle_f + streams.finer), before_f, middle_f)
+        on, finer = streams.given_on(self, layer, 0, middle_f)
+        h = streams.after(self, kept, mixing(x, f, on + finer), before_f, middle_f)
         self.note(f"{layer} stream after attention", h)
         x, kept = streams.before(self, h, layer, 1)
         self.note(f"{layer} x_mlp", x)
-        h = streams.after(self, kept, self.feed.forward(self, x, layer, f, after_f, streams.finer), middle_f, after_f)
+        on, finer = streams.given_on(self, layer, 1, after_f)
+        h = streams.after(self, kept, self.feed.forward(self, x, layer, f, on, finer), middle_f, after_f)
         return self.note(f"{layer} stream", h)
 
     def scores(self, h):
