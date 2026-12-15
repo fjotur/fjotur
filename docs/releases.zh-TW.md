@@ -61,6 +61,20 @@ release 的工作在 GitHub 上要等主人按核准才跑(`environment: release
 
 公開之前的版本(v1.0.0 到 v1.4.0)只在維護者自己的機器上用過，這裡從第一個公開的版本開始寫。
 
+### v1.7.0(2026-12-15)
+
+只升次版號:加了指令、選項與 MCP 工具(`fjotur jobs run`、`room`、`format`、`hash`、不帶 key 的 `status`;
+`fjotur run --canary`、`--effects external`、`--follow`;工具 `job_room`、`job_format`、`hash_path`;網頁的 `/api/jobs`),沒有拿掉或改變現有的,
+`interface` 還是 1。給使用者看的變化:
+
+- 指令工作:`fjotur jobs run` 直接把這個資料夾和一個指令交出去，不用寫工作檔;`fjotur jobs status` 不帶 key 會列出這台正在跑與排隊中的工作;`fjotur jobs room` 說出指令工作在這台現在、平常與最多能用多少記憶體。
+- 用 `replaces` 重交的工作會頂替排隊中那個的位置;超過自己要的記憶體的工作會繼續跑但收到警告，記憶體不夠時最先被停;被要求停下的工作有時間收尾，重試時找得到它的 checkpoint 資料夾。
+- `fjotur run --canary` 先跑一項，照它實際用的量安排其餘的;`--follow` 即時顯示正在跑的工作寫出的東西。資料夾輸入每台機器只解開一次，給它的工作共用。
+- 網頁會顯示機器正在跑指令工作，以及用了多少、還有幾個在等;手機與摺疊機的版面;中文與日文改用全形標點。
+- 跟其他工作並排時，很長的提示詞分段讀，不再卡住其他工作。
+- 修正:Windows 上網頁與 LLM 入口各用自己的埠，移除服務時會結束它啟動的每個程式;單元在自己機器上重開後立刻拿回名字;回答在模型檔案列出的每個結束符號停下;重新整理時 API 畫面完整顯示。
+- 每份公開的文件都有英文與繁體中文。
+
 ### v1.6.0(2026-12-13)
 
 只升次版號:加了指令與選項(`fjotur uninstall --purge`、`fjotur connect codex`、`/v1/responses`、網頁建池子的
