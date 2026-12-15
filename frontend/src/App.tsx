@@ -19,6 +19,7 @@ import { BatchDetail } from "./pages/BatchDetail";
 import { Work } from "./pages/Work";
 import { Setup } from "./pages/Setup";
 import { Mark } from "./parts";
+import { Icon, SCREEN_ICONS } from "./icons";
 import { asksUsage } from "./view";
 
 const SCREENS = { overview: Overview, models: Models, chat: Chat, api: ApiAccess, add: AddDevice, device: Device, share: Share, usage: UsageScreen, record: RecordScreen, "batch-new": BatchNew, batch: BatchDetail, work: Work } as const;
@@ -83,7 +84,7 @@ export function App() {
   const unreachable = error instanceof ApiError && error.code === "unreachable";
   // On a phone the screens are one row that scrolls sideways; keep the one shown in view.
   useEffect(() => {
-    document.querySelector('.top nav a[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    document.querySelector('.side nav a[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [screen, settled, waited]);
   if (!settled && !waited) return null;
   const languages = (
@@ -103,19 +104,23 @@ export function App() {
     );
   }
   return (
-    <>
-      <header className="top">
+    <div className="shell">
+      <header className="side">
         <a className="brand" href="#/overview"><Mark />Fjotur</a>
         <nav aria-label="main">
           {NAV.filter(([id]) => (id !== "record" || hasRecord) && (id !== "work" || batches !== null)).map(([id, key]) => (
-            <a key={id} href={`#/${id}`} aria-current={screen === id || (id === "work" && (screen === "batch" || screen === "batch-new")) ? "page" : undefined}>{t(key)}</a>
+            <a key={id} href={`#/${id}`} aria-current={screen === id || (id === "work" && (screen === "batch" || screen === "batch-new")) ? "page" : undefined}>
+              <Icon of={SCREEN_ICONS[id]} /><span>{t(key)}</span>
+            </a>
           ))}
         </nav>
-        {languages}
+        <div className="side-foot">{languages}</div>
       </header>
-      {error ? <p className="banner" role="alert">{unreachable ? t("offlineHost") : t("errorGeneric", { msg: (error as Error).message })}</p> : null}
-      {notice ? <p className="banner" role="status">{t(notice.key, notice.vars ?? {})}</p> : null}
-      {usage && asksUsage(usage) ? <UsageAsk usage={usage} /> : <Screen />}
-    </>
+      <div className="main">
+        {error ? <p className="banner" role="alert">{unreachable ? t("offlineHost") : t("errorGeneric", { msg: (error as Error).message })}</p> : null}
+        {notice ? <p className="banner" role="status">{t(notice.key, notice.vars ?? {})}</p> : null}
+        {usage && asksUsage(usage) ? <UsageAsk usage={usage} /> : <Screen />}
+      </div>
+    </div>
   );
 }

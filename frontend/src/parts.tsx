@@ -2,7 +2,9 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { UnitLoad, WarmthView } from "./view";
+import type { MachineView, ModelView, UnitLoad, WarmthView } from "./view";
+import * as view from "./view";
+import { Check, Copy, Icon, kindIcon } from "./icons";
 
 // One cell per layer of the loaded model: filled where this device holds the layer, in the accent only while it works.
 // One cell per layer of the model. `ends`, on the first strip of a list, names its first and last layer right on it.
@@ -21,7 +23,7 @@ export function Cells({ values, label, working = false, ends }: { values: boolea
   );
 }
 
-export function CopyButton({ text, className = "small-button" }: { text: string; className?: string }) {
+export function CopyButton({ text, className = "small-button", icon = false }: { text: string; className?: string; icon?: boolean }) {
   const { t } = useTranslation();
   const [done, setDone] = useState(false);
   const copy = async () => {
@@ -33,7 +35,7 @@ export function CopyButton({ text, className = "small-button" }: { text: string;
       setDone(false);
     }
   };
-  return <button type="button" className={className} onClick={copy}>{done ? t("copied") : t("copy")}</button>;
+  return <button type="button" className={className} onClick={copy}>{icon ? <Icon of={done ? Check : Copy} /> : null}{done ? t("copied") : t("copy")}</button>;
 }
 
 export function ago(t: TFunction, seconds: number): string {
@@ -74,4 +76,43 @@ export function measuringText(t: TFunction, m: { etaS: number | null }): string 
 export function unitLoadText(t: TFunction, load: UnitLoad): string {
   if (load.ready) return t("m.warm");
   return load.pct === null ? t("unitLoadingUnknown") : t("unitLoading", { pct: load.pct });
+}
+
+// The running model's layers, end to end, cut where one unit's run ends and the next one's begins: whose layers are
+// where, at a glance. While the pool writes, a light runs through them in order, the way each token goes.
+export function PoolStrip({ model, machines, thin = false }: { model: ModelView; machines: MachineView[]; thin?: boolean }) {
+  const { t } = useTranslation();
+  const runs = view.layerRuns(model.layers, model.layerRanges);
+  const unitOf = (device: string | null) => {
+    for (const m of machines) {
+      const u = m.units.find((x) => x.name === device);
+      if (u) return { m, u };
+    }
+    return null;
+  };
+  let tone = 0;
+  return (
+    <div className={thin ? "strip thin" : "strip"} role="img" aria-label={runs.map((r) => `${unitOf(r.device)?.m.label ?? "—"} ${r.first}–${r.last}`).join(", ")}>
+      {runs.map((r) => {
+        const found = unitOf(r.device);
+        const working = !!found?.m.computing;
+        const cls = r.device === null ? "run empty" : `run tone-${tone++ % 2}${working ? " working" : ""}`;
+        const n = r.last - r.first + 1;
+        return (
+          <div className={cls} key={`${r.device}-${r.first}`} style={{ flexGrow: n }}>
+            {!thin && found ? (
+              <div className="run-head small">
+                <Icon of={kindIcon(found.u.kind)} />
+                <span>{found.m.units.length > 1 ? `${found.m.label} · ${found.u.hardware ?? t(`kind.${found.u.kind}`, { defaultValue: found.u.kind ?? "" })}` : found.m.label}</span>
+              </div>
+            ) : null}
+            <div className="run-cells" style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}>
+              {Array.from({ length: n }, (_, i) => <span key={i} style={{ "--at": r.first - 1 + i, "--of": model.layers } as React.CSSProperties} />)}
+            </div>
+            {!thin ? <div className="run-foot small muted">{r.first === r.last ? r.first : `${r.first}–${r.last}`}</div> : null}
+          </div>
+        );
+      })}
+    </div>
+  );
 }

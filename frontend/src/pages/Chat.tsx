@@ -5,7 +5,8 @@ import { titleOf } from "../chats";
 import { useChats } from "../chatState";
 import { usePoolView } from "../data";
 import * as view from "../view";
-import { CopyButton, measuringText, warmthText } from "../parts";
+import { CopyButton, PoolStrip, measuringText, warmthText } from "../parts";
+import { ArrowUp, Brain, Dices, Gauge, Icon, Layers, Plus, RotateCcw, Square, Trash2 } from "../icons";
 
 const Markdown = lazy(() => import("../Markdown"));
 const canCopy = typeof navigator !== "undefined" && !!navigator.clipboard;
@@ -13,7 +14,7 @@ const canCopy = typeof navigator !== "undefined" && !!navigator.clipboard;
 export function Chat() {
   const { t } = useTranslation();
   const { models, machines } = usePoolView();
-  const { chats, openId, open, writing, reading, openChat, removeChat, send, again, stop } = useChats();
+  const { chats, openId, open, writing, reading, progress, openChat, removeChat, send, again, stop } = useChats();
   const held = view.holding(machines);
   const runnable = models.filter((m) => m.running);
   const measuring = models.find((m) => m.measuring) || null;
@@ -46,7 +47,7 @@ export function Chat() {
   return (
     <main className="page chat-page">
       <aside className="chats" aria-label={t("chats")}>
-        <button type="button" className="small-button" onClick={() => choose(null)} disabled={openId === null}>{t("newChat")}</button>
+        <button type="button" className="small-button" onClick={() => choose(null)} disabled={openId === null}><Icon of={Plus} />{t("newChat")}</button>
         <ul>
           {chats.map((c) => (
             <li key={c.id} className={c.id === openId ? "on" : ""}>
@@ -54,7 +55,7 @@ export function Chat() {
                 {writing?.chatId === c.id ? <span className="dot computing" aria-hidden="true" /> : null}
                 <span>{titleOf(c)}</span>
               </button>
-              <button type="button" className="remove" aria-label={t("deleteChat")} onClick={() => removeChat(c.id)}>×</button>
+              <button type="button" className="remove icon-only" aria-label={t("deleteChat")} onClick={() => removeChat(c.id)}><Icon of={Trash2} /></button>
             </li>
           ))}
         </ul>
@@ -67,10 +68,9 @@ export function Chat() {
               {runnable.map((m) => <option key={m.name} value={m.name}>{view.shortName(m.name)}</option>)}
             </select>
             {current?.thinking === "optional" ? (
-              <label className="switch">
-                <input type="checkbox" checked={think} onChange={(e) => setThink(e.target.checked)} disabled={busy} />
-                {t("thinkSwitch")}
-              </label>
+              <button type="button" className={think ? "chip on" : "chip"} aria-pressed={think} onClick={() => setThink(!think)} disabled={busy}>
+                <Icon of={Brain} />{t("thinkSwitch")}
+              </button>
             ) : null}
           </div>
         ) : <p className="muted">{held.length ? t("noModelHeld", { names: held.join(t("listSep")) }) : measuring?.measuring ? measuringText(t, measuring.measuring) : t("noModel")}</p>}
@@ -86,11 +86,20 @@ export function Chat() {
           <p className="muted small" role="status">{current.warmth.state === "cold" ? t("warmth.warmingUnknown") : warmthText(t, current.warmth)}</p>
         ) : null}
         <form className="compose" onSubmit={submit}>
+          {here && current?.layerRanges && !reading ? (
+            <div className="live" role="status">
+              <PoolStrip model={current} machines={machines} thin />
+              <div className="live-line">
+                <span className="speed"><Icon of={Gauge} /><b>{progress?.perSecond ? Math.round(progress.perSecond) : "—"}</b><span className="muted small">{t("perSecondUnit")}</span></span>
+                <span className="muted small">{progress ? t("tokensWritten", { n: progress.tokens.toLocaleString() }) : ""}</span>
+              </div>
+            </div>
+          ) : null}
           <label className="sr" htmlFor="msg">{t("compose")}</label>
           <input id="msg" ref={input} className="field grow" type="text" placeholder={t("compose")} autoComplete="off" disabled={!chosen} />
           {busy
-            ? <button className="primary round" type="submit" aria-label={t("chatStop")}>■</button>
-            : <button className="primary round" type="submit" aria-label={t("send")} disabled={!chosen}>↑</button>}
+            ? <button className="primary round" type="submit" aria-label={t("chatStop")}><Icon of={Square} /></button>
+            : <button className="primary round" type="submit" aria-label={t("send")} disabled={!chosen}><Icon of={ArrowUp} /></button>}
         </form>
       </section>
     </main>
@@ -102,17 +111,18 @@ function Answer({ message, writing, onAgain }: { message: ChatMessage; writing: 
   const { t } = useTranslation();
   const note = view.replyNote(message.extra);
   const bits: string[] = [];
+  const marks: { icon: typeof Gauge; text: string; key?: boolean }[] = [];
   const served = message.extra?.served_by;
   if (message.stopped) bits.push(t("chatStopped"));
   if (message.extra?.cutShort) bits.push(t("cutShort"));
-  if (served?.layers?.length) bits.push(served.layers.map((r) => `${r.device} ${r.first}–${r.last}`).join(" · "));
+  if (served?.layers?.length) marks.push({ icon: Layers, text: served.layers.map((r) => `${labelOf(r.device.split(".")[0])} ${r.first}–${r.last}`).join(" · ") });
   if (served?.carries) bits.push(t("handedOver"));
   const loadMs = message.extra?.served_by?.load_ms ?? message.extra?.load_ms;
   // A load too short to notice is not worth a word; a short one keeps its tenth of a second.
   if (loadMs && loadMs >= 300) bits.push(t("loadWaited", { s: loadMs < 10000 ? (loadMs / 1000).toFixed(1) : Math.round(loadMs / 1000) }));
-  if (message.perSecond) bits.push(t("tokensPerSecond", { n: Math.round(message.perSecond) }));
+  if (message.perSecond) marks.unshift({ icon: Gauge, text: t("tokensPerSecond", { n: Math.round(message.perSecond) }), key: true });
   if (note.greedy) bits.push(t("greedy"));
-  if (note.seed !== null) bits.push(t("seedNote", { seed: note.seed }));
+  if (note.seed !== null) marks.push({ icon: Dices, text: t("seedNote", { seed: note.seed }) });
   if (note.interrupted) bits.push(note.interrupted.kind === "held" ? t("interruptedHeld", { list: note.interrupted.machines.map((m) => labelOf(m.machine)).join(t("listSep")) }) : t("interruptedOffline"));
   const parts = view.replyParts(message.reasoning || "", message.content);
   const seconds = (to: number) => Math.max(1, Math.round((to - (message.thinkFrom ?? to)) / 1000));
@@ -127,13 +137,14 @@ function Answer({ message, writing, onAgain }: { message: ChatMessage; writing: 
       {message.failed ? <p>{t(message.failed.key, message.failed.vars ?? {})}</p>
         : parts.answer ? <Suspense fallback={<p>{parts.answer}</p>}><Markdown text={parts.answer} /></Suspense>
         : parts.thinking === null && writing ? <p /> : null}
-      {bits.length || (!writing && (parts.answer || onAgain)) ? (
+      {bits.length || marks.length || (!writing && (parts.answer || onAgain)) ? (
         <div className="answer-foot">
+          {marks.map((m) => <span key={m.text} className={m.key ? "small with-icon mark key" : "muted small with-icon mark"}><Icon of={m.icon} />{m.text}</span>)}
           {bits.length ? <span className="muted small">{bits.join(" · ")}</span> : null}
           {!writing ? (
             <span className="acts">
-              {canCopy && parts.answer ? <CopyButton text={parts.answer} className="link small" /> : null}
-              {onAgain ? <button type="button" className="link small" onClick={onAgain}>{t("answerAgain")}</button> : null}
+              {canCopy && parts.answer ? <CopyButton text={parts.answer} className="act small" icon /> : null}
+              {onAgain ? <button type="button" className="act small" onClick={onAgain}><Icon of={RotateCcw} />{t("answerAgain")}</button> : null}
             </span>
           ) : null}
         </div>

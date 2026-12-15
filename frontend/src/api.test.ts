@@ -230,3 +230,22 @@ describe("a busy pool by way of the meeting point", () => {
     expect(failureOf(err)).toEqual({ key: "chatBusy", vars: { count: 4 } });
   });
 });
+
+describe("the speed of a reply relayed in pieces", () => {
+  test("counts the tokens the host says it wrote, not the pieces they came in", async () => {
+    const piece = (t: string) => `data: {"choices":[{"delta":{"content":"${t}"}}]}\n\n`;
+    const end = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":9}}\n\n';
+    const fetchImpl = (async () => new Response(piece("abc") + piece("def") + end + "data: [DONE]\n\n", { status: 200 })) as unknown as typeof fetch;
+    const times = [0, 1000];
+    const got = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => times.shift()! });
+    expect(got.tokens).toBe(9);
+    expect(got.perSecond).toBe(8);
+  });
+  test("tells how far it has got as the pieces come, by the host's running count where it gives one", async () => {
+    const piece = (t: string, n: number) => `data: {"choices":[{"delta":{"content":"${t}"}}],"written_tokens":${n}}\n\n`;
+    const fetchImpl = (async () => new Response(piece("ab", 2) + piece("cdef", 6) + "data: [DONE]\n\n", { status: 200 })) as unknown as typeof fetch;
+    const seen: number[] = [];
+    await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, onProgress: (p) => seen.push(p.tokens), fetchImpl, clock: () => 0 });
+    expect(seen).toEqual([2, 6]);
+  });
+});

@@ -1,7 +1,7 @@
 // The chat's state, above the screens: an answer being written goes on when the person looks at another screen, and
 // each answer is written into the conversation it was asked in, whichever one is open meanwhile.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { ApiError } from "./api";
+import { ApiError, type Progress } from "./api";
 import type { ChatMessage, ChatStore, Conversation, Failure } from "./chats";
 import { sentBack, trimmed } from "./chats";
 import { useApi } from "./data";
@@ -28,6 +28,7 @@ interface ChatState {
   open: Conversation | null;
   writing: Writing | null;
   reading: Reading | null; // how far the prompt has been read, before anything is written
+  progress: Progress | null; // the answer being written: its tokens so far and how fast
   openChat(id: string | null): void;
   removeChat(id: string): void;
   send(text: string, ask: Ask): void;
@@ -55,6 +56,7 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
   const [openId, setOpenId] = useState<string | null>(() => chats[0]?.id ?? null);
   const [writing, setWriting] = useState<Writing | null>(null);
   const [reading, setReading] = useState<Reading | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const writingRef = useRef<Writing | null>(null);
   const dropped = useRef(new Set<string>()); // removed while being written: its last words are not kept
 
@@ -103,6 +105,7 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
         onToken: (piece) => ((written += piece), took()),
         onThinking: (piece) => ((reasoning += piece), took()),
         onReading: (r) => writingRef.current === w && setReading(r),
+        onProgress: (p) => writingRef.current === w && setProgress(p),
         signal: stop.signal,
       });
       put(chatId, [...history, ended({ ...reply(), perSecond: result.stopped ? null : result.perSecond, extra: result.extra, ...(result.stopped ? { stopped: true } : {}) })]);
@@ -112,6 +115,7 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
     }
     if (writingRef.current === w) writingRef.current = null;
     setReading(null);
+    setProgress(null);
     setWriting((current) => (current === w ? null : current));
   }, [api, now, put]);
 
@@ -148,6 +152,7 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
     open: chats.find((c) => c.id === openId) ?? null,
     writing,
     reading,
+    progress,
     openChat: setOpenId,
     removeChat,
     send,

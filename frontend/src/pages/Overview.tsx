@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { useBatches, usePoolView } from "../data";
 import { batchLine } from "./BatchDetail";
-import { Cells, ago, measuringText, unitLoadText, warmthText } from "../parts";
+import { PoolStrip, ago, measuringText, unitLoadText, warmthText } from "../parts";
+import { Icon, LINK_ICONS, Plus, STATE_ICONS, kindIcon } from "../icons";
 import * as view from "../view";
 
 export function Overview() {
@@ -9,8 +10,7 @@ export function Overview() {
   const { machines, models, summary, driver, noPool, poolStale, isDriver, otherVersions, driverVersion, labelOf } = usePoolView();
   const { batches } = useBatches();
   const running = models.find((m) => m.running) || null;
-  // The layer scale sits on the first row that draws layers: a unit lent to command jobs holds none.
-  const firstLayerRow = machines.flatMap((m) => m.units).find((u) => !u.commands)?.name ?? machines[0]?.name;
+  const writing = machines.some((m) => m.computing);
   const measuring = models.find((m) => m.measuring) || null;
   const title = summary.lentBytes != null && summary.largest
     ? t("summary", { devices: summary.devices, lent: view.gib(summary.lentBytes), largest: view.shortName(summary.largest) })
@@ -22,12 +22,23 @@ export function Overview() {
   const doing = (Array.isArray(batches) ? batches : []).filter((b) => !continuing.has(b.id)).filter((b) => !b.trial && (["scheduled", "running", "waiting_for"].includes(b.state) || (b.ended_at && now - b.ended_at < 3600)));
   return (
     <main className="page">
-      <section className="row spread">
-        <h1>{title}</h1>
-        <div className="row">
-          <a className={batches !== null && isDriver ? "button" : "button primary"} href="#/add">{t("addDevice")}</a>
-          {batches !== null && isDriver ? <a className="button primary" href="#/batch-new">{t("batch.new")}</a> : null}
+      <section className="hero">
+        <div className="row spread">
+          <h1>{title}</h1>
+          <div className="row">
+            <a className={batches !== null && isDriver ? "button" : "button primary"} href="#/add"><Icon of={Plus} />{t("addDevice")}</a>
+            {batches !== null && isDriver ? <a className="button primary" href="#/batch-new">{t("batch.new")}</a> : null}
+          </div>
         </div>
+        {running?.layerRanges ? (
+          <div className="hero-model">
+            <div className="row spread">
+              <span className="hero-name">{view.shortName(running.name)}</span>
+              <span className={`small state ${writing ? "computing" : "idle"}`}><Icon of={STATE_ICONS[writing ? "computing" : "idle"]} />{t(writing ? "state.computing" : "state.idle")}</span>
+            </div>
+            <PoolStrip model={running} machines={machines} />
+          </div>
+        ) : null}
       </section>
       {running?.warmth || measuring || wifi.length || poolStale || noPool || otherVersions.length ? (
         <div className="notes">
@@ -70,9 +81,10 @@ export function Overview() {
             const state = m.stale && m.reportedAt ? t("lastKnown", { ago: ago(t, now - m.reportedAt) }) : m.units.length ? t(`state.${rowState}`) : t("notSharing");
             const jobs = rowState === "jobs" ? u.jobs : null;
             const label = u.name === m.name ? m.label : `${m.label} · ${names[i]}`;
+            const held = running?.layerRanges && !u.commands ? running.layerRanges.filter((r) => r.device === u.name) : [];
             return (
-              <div className="machine" key={u.name}>
-                <span className={`dot ${rowState}`} aria-hidden="true" />
+              <div className={`machine ${rowState}`} key={u.name}>
+                <span className="kind"><Icon of={kindIcon(u.commands ? "cpu" : u.kind)} /></span>
                 <div>
                   <div className="name">{label}</div>
                   {running?.warmth?.state === "warming" && running.warmth.devices[u.name] ? (
@@ -82,21 +94,15 @@ export function Overview() {
                   {m.supplier ? <div className="muted small">{t("supplier.note")}</div> : null}
                   {u.commands && u.jobs?.queued && !["offline", "paused"].includes(rowState) ? <div className="muted small">{t("jobsQueued", { count: u.jobs.queued })}</div> : null}
                   {i === 0 && m.network ? (
-                    <div className="muted small">
+                    <div className="muted small with-icon">
+                      {LINK_ICONS[m.network.kind] ? <Icon of={LINK_ICONS[m.network.kind]} /> : null}
                       {t(`network.${m.network.kind}`)}{m.network.round_trip_ms != null ? ` · ${t("network.rtt", { ms: Math.round(m.network.round_trip_ms) })}` : ""}
                     </div>
                   ) : null}
                 </div>
-                {running?.layerRanges && !u.commands ? (
-                  <Cells
-                    values={view.layerCells(running.layers, running.layerRanges, u.name)}
-                    label={u.name}
-                    working={m.state === "computing"}
-                    ends={u.name === firstLayerRow ? [t("layerN", { n: 1 }), t("layerN", { n: running.layers })] : undefined}
-                  />
-                ) : <span />}
+                <span className="small muted">{held.map((r) => t("layersHeld", { first: r.first, last: r.last })).join(t("listSep"))}</span>
                 <span className="small right">{jobs?.usedBytes != null ? t("jobsUsing", { gib: view.gib(jobs.usedBytes) }) : u.commands && u.lentBytes != null ? t("roomNow", { gib: view.gib(u.lentBytes) }) : view.gib(u.lentBytes) ?? ""}</span>
-                <span className={`small right state ${rowState}`}>{state}</span>
+                <span className={`small right state ${rowState}`}>{STATE_ICONS[rowState] ? <Icon of={STATE_ICONS[rowState]} /> : null}{state}</span>
               </div>
             );
           });

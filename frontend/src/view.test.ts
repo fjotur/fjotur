@@ -434,3 +434,11 @@ describe("making a pool from the page", () => {
     expect(view.setupLost(false, 100, 500)).toBe(false);
   });
 });
+
+describe("a model's layers as runs", () => {
+  test("each unit's run in order, and the layers not placed yet as their own", () => {
+    expect(view.layerRuns(6, [{ device: "mac", first: 1, last: 3 }, { device: "pc", first: 4, last: 5 }])).toEqual([
+      { device: "mac", first: 1, last: 3 }, { device: "pc", first: 4, last: 5 }, { device: null, first: 6, last: 6 },
+    ]);
+  });
+});

@@ -382,6 +382,19 @@ export function layerCells(total: number, ranges: LayerRange[] | null, device: s
   return cells;
 }
 
+// A model's layers as runs, in order: which unit holds each run (null where none is placed yet).
+export function layerRuns(total: number, ranges: LayerRange[] | null): { device: string | null; first: number; last: number }[] {
+  const owner = new Array<string | null>(total).fill(null);
+  for (const r of ranges || []) for (let i = Math.max(r.first - 1, 0); i < r.last && i < total; i++) owner[i] = r.device;
+  const runs: { device: string | null; first: number; last: number }[] = [];
+  owner.forEach((device, i) => {
+    const last = runs[runs.length - 1];
+    if (last && last.device === device) last.last = i + 1;
+    else runs.push({ device, first: i + 1, last: i + 1 });
+  });
+  return runs;
+}
+
 export interface ReplyNote {
   greedy: boolean;
   seed: number | null;

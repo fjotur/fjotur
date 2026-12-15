@@ -22,9 +22,16 @@ export interface ChatArgs {
   onToken: (text: string) => void;
   onThinking?: (text: string) => void; // thinking a host sends apart from the answer (reasoning_content)
   onReading?: (reading: Reading) => void; // how far the prompt has been read, before anything is written
+  onProgress?: (progress: Progress) => void; // how many tokens are written so far, and how fast, as they come
   temperature?: number; // 0, or left out, takes the best word each time
   thinking?: boolean; // false asks a model that may skip its thinking to skip it; left out, the model's own default
   signal?: AbortSignal;
+}
+
+// While a reply is written: its tokens so far and the speed since the first (null until there are two).
+export interface Progress {
+  tokens: number;
+  perSecond: number | null;
 }
 
 export interface ChatResult {
@@ -180,7 +187,7 @@ export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl
 // `interrupted` in the body, which is a result here, not an error.
 // The speed is how fast the reply was written: from its first token to its last, so a wait for the model to load or
 // for the prompt to be read is not counted against it (the load has a line of its own in the reply).
-export async function streamChat({ url, headers, model, messages, onToken, onThinking, onReading, temperature = 0, thinking, signal, fetchImpl = fetch, clock = () => performance.now() }: ChatArgs & { url: string; headers: Record<string, string>; fetchImpl?: typeof fetch; clock?: () => number }): Promise<ChatResult> {
+export async function streamChat({ url, headers, model, messages, onToken, onThinking, onReading, onProgress, temperature = 0, thinking, signal, fetchImpl = fetch, clock = () => performance.now() }: ChatArgs & { url: string; headers: Record<string, string>; fetchImpl?: typeof fetch; clock?: () => number }): Promise<ChatResult> {
   let firstAt: number | null = null;
   let response: Response;
   const body: Record<string, unknown> = { model, messages, stream: true, temperature };
@@ -203,7 +210,10 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
   const decoder = new TextDecoder();
   let buffer = "";
   let tokens = 0;
+  let pieces = 0;
+  let counted: number | null = null; // the host's own count, where it gives one: a piece may hold several tokens
   const extra: ReplyExtra = {};
+  const rate = (n: number, at: number) => (firstAt !== null && n > 1 && at > firstAt ? (n - 1) / ((at - firstAt) / 1000) : null);
   let stopped = false;
   for (;;) {
     let part: ReadableStreamReadResult<Uint8Array>;
@@ -231,8 +241,15 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
         for (const [text, to] of [[delta?.reasoning_content, onThinking ?? onToken], [delta?.content, onToken]] as const) {
           if (!text) continue;
           if (firstAt === null) firstAt = clock();
-          tokens += 1;
+          pieces += 1;
           to(text);
+        }
+        if (typeof chunk.written_tokens === "number") counted = chunk.written_tokens;
+        if (typeof chunk.usage?.completion_tokens === "number") counted = chunk.usage.completion_tokens;
+        const now = Math.max(pieces, counted ?? 0);
+        if (now !== tokens) {
+          tokens = now;
+          if (onProgress) onProgress({ tokens, perSecond: rate(tokens, clock()) });
         }
         if (chunk.reading && onReading) onReading(chunk.reading);
         if (chunk.sampling) extra.sampling = chunk.sampling;
@@ -250,8 +267,7 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
     }
   }
   // The first token only marks when writing began; the ones after it are what was written in that time.
-  const seconds = firstAt === null ? 0 : (clock() - firstAt) / 1000;
-  return { tokens, perSecond: tokens > 1 && seconds > 0 ? (tokens - 1) / seconds : null, extra, ...(stopped ? { stopped } : {}) };
+  return { tokens, perSecond: firstAt === null ? null : rate(tokens, clock()), extra, ...(stopped ? { stopped } : {}) };
 }
 
 // Made-up data from ./mock/, changed in memory, for working on the page without a pool.
@@ -316,7 +332,7 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
     leave: async () => {
       throw new ApiError("not_built", "leaving from the page is not built yet");
     },
-    chat: async ({ onToken, onThinking, onReading, thinking, signal }) => {
+    chat: async ({ onToken, onThinking, onReading, onProgress, thinking, signal }) => {
       // Like the real front, the first word waits until the model has loaded.
       while (clock() - opened < 8 && !signal?.aborted) await new Promise((r) => setTimeout(r, 200));
       const placed = Object.values(pool.models || {});
@@ -329,11 +345,14 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
       }
       const thought = thinking === false ? [] : Array.from("使用者問天空為什麼是藍的。要講到散射，以及短波長散射得比較多。");
       const words = Array.from("陽光包含各種波長的光，穿過大氣時會被空氣分子**散射**。\n\n- 波長越短，散射越強\n- 所以天空看起來是藍色的\n\n```python\nshort = 450  # nm\nprint(\"blue\" if short < 500 else \"red\")\n```");
+      let n = 0;
       for (const [list, to] of [[thought, onThinking ?? onToken], [words, onToken]] as const) {
         for (const w of list) {
           if (signal?.aborted) break;
           await new Promise((r) => setTimeout(r, 40));
           to(w);
+          n += 1;
+          onProgress?.({ tokens: n, perSecond: n > 1 ? 22 + Math.round(Math.sin(n / 7) * 3) : null });
         }
       }
       for (const p of placed) p.working = false;
