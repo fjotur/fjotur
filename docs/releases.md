@@ -64,13 +64,14 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 ### v1.7.0 (2026-12-15)
 
 Only the minor version is raised: commands, options and MCP tools were added (`fjotur jobs run`, `room`, `format`, `hash`, `status` with no key;
-`fjotur run --canary`, `--effects external`, `--follow`; the tools `job_room`, `job_format`, `hash_path`; the web page's `/api/jobs`), nothing existing was removed or changed,
+`fjotur run --canary`, `--effects external`, `--follow`; the tools `job_room`, `job_format`, `hash_path`; the web page's `/api/jobs`; `--busy-after`), nothing existing was removed or changed,
 and `interface` is still 1. Changes users see:
 
 - Command jobs: `fjotur jobs run` hands in this folder and a command directly, with no job file to write; `fjotur jobs status` with no key lists the jobs running and queued here; `fjotur jobs room` says how much memory command jobs may have here now, usually and at most.
 - A job handed in again with `replaces` takes a queued one's place in line; a job past the memory it asked goes on with a warning and is the first stopped when the memory is needed; a job asked to stop is given time and finds its checkpoint folder when tried again.
 - `fjotur run --canary` runs one item first and sizes the rest by what it used; `--follow` shows what the running jobs write as they write it. A folder input is unpacked once per machine and shared by its jobs.
-- The web page says when a machine is running a command job, with what it uses and how many wait; it fits phones and folding phones; Chinese and Japanese text uses full-width punctuation.
+- The web page is redrawn: a side rail of screens, the running model's layers end to end on the overview, a reply's speed shown as it is written, and dark as well as light. It says when a machine is running a command job, with what it uses and how many wait; it fits phones and folding phones; Chinese and Japanese text uses full-width punctuation.
+- When the pool is too busy for a chat or coding-tool request to get a seat soon (`--busy-after`, 120 seconds by default), it answers busy with when to try again (`Retry-After`) instead of leaving it waiting; batch jobs still wait. Each streamed piece says how many tokens are written so far.
 - A long prompt read beside other jobs is read in pieces, so it no longer holds the others up.
 - Fixes: on Windows the page and the LLM entry each have their own port, and removing the service ends every process it started; a unit restarted on its machine takes its name back at once; a reply ends at every end token the model's files name; the API screen is drawn whole on a reload.
 - Every published document is in English and Traditional Chinese.
