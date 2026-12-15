@@ -792,6 +792,10 @@ def test_the_batches_token_opens_only_the_batches_and_only_under_the_names_its_p
             status, raw = as_program(method, path, {})
             assert status == 403 and json.loads(raw)["code"] == "bad_token", (method, path)
         assert ask(server, "GET", f"/api/batches/{hers}/export?token=b4tches")[0] == 403  # a link opens with the page's token only
+        # what the program proposes and approves is recorded as the name it gave, never as the owner's
+        approved = json.loads(as_program("GET", f"/api/plans/{json.loads(as_program('GET', f'/api/batches/{hers}')[1])['plan']}")[1])
+        assert approved["proposed_by"] == "local:alice"
+        assert book._read("SELECT by_ FROM approvals WHERE batch = ?", (hers,))[0]["by_"] == "local:alice"
         assert as_program("POST", f"/api/batches/{hers}/cancel")[0] == 200
         status, raw = as_program("DELETE", f"/api/batches/{hers}")
         assert status == 403 and json.loads(raw)["code"] == "bad_token"  # the record stays: deleting is the owner's

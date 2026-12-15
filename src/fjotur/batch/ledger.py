@@ -133,7 +133,7 @@ class Ledger:
                pieces: Iterable[tuple[str, str]], *, source: str = "web", trial: bool = False, start_at: float | None = None,
                metadata: dict | None = None, expires_at: float | None = None,
                marked: dict[int, tuple[str, str]] | None = None, intent: str | None = None,
-               proposed_by: str = "owner", replaces: str | None = None, machines: Sequence[str] | None = None,
+               proposed_by: str | None = None, replaces: str | None = None, machines: Sequence[str] | None = None,
                continues: dict[int, str] | None = None, plan_id: str | None = None) -> str:
         """A batch of ``pieces`` (where each came from, and its content), all or nothing, with the plan it carries out
         and the approval that started it (docs/work-ledger.md). ``marked``: pieces that will not be computed, by their
@@ -172,13 +172,13 @@ class Ledger:
             if plan_id is None:
                 db.execute("INSERT INTO plans (id, spec_hash, spec, labels, proposed_by, replaces, state, at) VALUES (?,?,?,?,?,?,?,?)",
                            (plan, spec_hash(spec), canonical(spec).decode(), json.dumps({str(n): place for n, place, _, _ in rows}, ensure_ascii=False),
-                            proposed_by, replaces, "approved", now))
+                            proposed_by or caller, replaces, "approved", now))
             elif db.execute("UPDATE plans SET state = 'approved' WHERE id = ? AND state = 'proposed' AND spec_hash = ?",
                             (plan_id, spec_hash(spec))).rowcount != 1:
                 raise ValueError(f"{plan_id} is not a proposed plan of this work")
             db.execute("INSERT INTO approvals (id, actor, intent, plan, spec_hash, scope, by_, at, not_after, batch, machines)"
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                       (approval, caller, intent, plan, spec_hash(spec), "trial" if trial else "full", "owner", now, expires_at, batch,
+                       (approval, caller, intent, plan, spec_hash(spec), "trial" if trial else "full", caller, now, expires_at, batch,
                         None if machines is None else json.dumps(sorted(machines))))
             if replaces is not None:
                 db.execute("UPDATE plans SET state = 'superseded' WHERE id = ? AND state != 'superseded'", (replaces,))
@@ -449,7 +449,7 @@ class Ledger:
         self._write(lambda db: db.execute(
             "INSERT INTO plans (id, spec_hash, spec, labels, proposed_by, replaces, state, at, draft) VALUES (?,?,?,?,?,?,?,?,?)",
             (plan, spec_hash(spec), canonical(spec).decode(), json.dumps({str(i): p["place"] for i, p in enumerate(failed)}, ensure_ascii=False),
-             "owner", about["plan"], "proposed", now, json.dumps(draft, ensure_ascii=False))))
+             caller, about["plan"], "proposed", now, json.dumps(draft, ensure_ascii=False))))
         return {"plan": plan, "replaces": about["plan"], "spec_hash": spec_hash(spec),
                 "items": [{"n": p["n"], "place": p["place"], "code": p["code"]} for p in failed],
                 "diff": {"instruction": [about["instruction"], instruction]}}
