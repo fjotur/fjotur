@@ -422,14 +422,18 @@ def _handler(page: PageServer):
             try:
                 while True:
                     status = page.actions.ask_status(caller, job_id, 10.0, sent, thought)
+                    # Each piece is what was written between two looks, often several tokens: how many there are so
+                    # far, the thinking among them, goes with it, as the entry says it.
+                    counted = {"written_tokens": status["written_tokens"]} if "written_tokens" in status else {}
                     if status.get("thinking"):  # as the entry streams it: apart from the answer
                         event(json.dumps({"id": job_id, "object": "chat.completion.chunk", "model": ask.get("model"),
                                           "choices": [{"index": 0, "delta": {"reasoning_content": status["thinking"]},
-                                                       "finish_reason": None}]}, ensure_ascii=False))
+                                                       "finish_reason": None}], **counted}, ensure_ascii=False))
                         thought += len(status["thinking"])
                     if status.get("text"):
                         event(json.dumps({"id": job_id, "object": "chat.completion.chunk", "model": ask.get("model"),
-                                          "choices": [{"index": 0, "delta": {"content": status["text"]}, "finish_reason": None}]}, ensure_ascii=False))
+                                          "choices": [{"index": 0, "delta": {"content": status["text"]}, "finish_reason": None}],
+                                          **counted}, ensure_ascii=False))
                         sent += len(status["text"])
                     if status["state"] in ("done", "failed", "cancelled", "lost"):
                         break

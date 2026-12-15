@@ -701,3 +701,27 @@ def test_an_ask_the_pool_was_too_busy_for_says_through_the_page_when_to_send_it_
         assert last["code"] == "busy" and last["retry_after"] == 240
     finally:
         server.close()
+
+
+
+class Counting(Asking):
+    """A machine that is not the driver, whose ask has written three tokens by the time the page looks."""
+
+    def ask_status(self, caller, job_id, wait, from_char=None, from_thought=None):
+        return {**super().ask_status(caller, job_id, wait, from_char), "written_tokens": 3}
+
+    def ask_result(self, caller, job_id):
+        return {"text": "Par", "model": "m", "finish_reason": "stop", "metrics": {"input_tokens": 7, "output_tokens": 3}}
+
+
+def test_each_piece_passed_on_from_an_ask_says_how_many_tokens_are_written_so_far(tmp_path):
+    (tmp_path / "web").mkdir()
+    server = PageServer(Counting(), tmp_path / "web", TOKEN, port=0)
+    try:
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"model": "m", "messages": [], "stream": True},
+                          {"X-Fjotur-Token": TOKEN})
+        events = [json.loads(line[6:]) for line in raw.decode().split("\n\n") if line.startswith("data: {")]
+        piece = next(e for e in events if e.get("choices") and e["choices"][0]["delta"].get("content"))
+        assert status == 200 and piece["choices"][0]["delta"]["content"] == "Par" and piece["written_tokens"] == 3
+    finally:
+        server.close()

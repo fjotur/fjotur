@@ -172,6 +172,7 @@ class Asks:
         thought = record.get("thinking", "")
         return {"job_id": job_id, "state": record["state"], "chars": len(record["text"]), "thinking_chars": len(thought),
                 "created_at": record["created_at"], "error": record.get("error"),
+                **({"written_tokens": record["written_tokens"]} if "written_tokens" in record else {}),
                 **({"text": record["text"][from_char:]} if from_char is not None else {}),
                 **({"thinking": thought[from_thought:]} if from_thought is not None else {})}
 
@@ -239,6 +240,8 @@ class Asks:
                     first_token = self._monotonic() - began
                 if thought:
                     record["thinking"] = record.get("thinking", "") + thought
+                if chunk.get("written_tokens") is not None:  # tokens written so far, the thinking among them
+                    record["written_tokens"] = chunk["written_tokens"]
                 if piece:
                     record["text"] += piece
                 last = {**last, **{k: v for k, v in chunk.items() if k != "choices"},

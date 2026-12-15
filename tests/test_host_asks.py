@@ -273,3 +273,14 @@ def test_an_ask_the_pool_is_too_busy_to_take_says_when_to_send_it_again(tmp_path
         server.server_close()
     assert refused.value.code == "busy" and refused.value.retry_after == 240
     assert "every seat" in str(refused.value)
+
+
+def test_how_many_tokens_are_written_so_far_is_said_while_an_ask_is_written(tmp_path):
+    def counted(body, stopped):
+        for n, chunk in enumerate(chunks("abcd", last={"usage": USAGE})(body, stopped), 1):
+            yield {**chunk, "written_tokens": n} if chunk["choices"][0]["delta"].get("content") else chunk
+
+    asks = Asks(tmp_path, counted)
+    job = asks.start("owner", {"model": "m", "prompt": "hello", "temperature": 0})["job_id"]
+    wait_done(asks, "owner", job)
+    assert asks.status("owner", job)["written_tokens"] == 4

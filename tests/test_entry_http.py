@@ -660,6 +660,21 @@ def test_an_answer_ends_at_the_first_stop_string_whole_and_in_a_stream_and_the_s
         assert body["choices"][0]["message"]["content"] == text and body["choices"][0]["finish_reason"] == "length"
 
 
+def test_each_piece_of_a_stream_says_how_many_tokens_are_written_so_far():
+    """The tokens the device has written so far, the thinking among them: never fewer than the pieces sent, and all
+    of them by the last. (A piece may hold several, held back at a possible stop string; here the fake device has
+    written them all before the first piece goes.)"""
+    _, text = one_device_writes(USER, 9, Chat())
+    with serving() as (server, _, _):
+        for stop in ([], [text[4:6] + "~"]):
+            raw = call(server, {"model": "m", "messages": USER, "max_tokens": 9, "temperature": 0, "stream": True,
+                                **({"stop": stop} if stop else {})})[2]
+            chunks = [json.loads(line[6:]) for line in raw.decode().split("\n\n") if line.startswith("data: {")]
+            counts = [c["written_tokens"] for c in chunks if c["choices"] and c["choices"][0]["delta"].get("content")]
+            assert counts == sorted(counts) and counts[-1] == 9
+            assert all(count >= sent for sent, count in enumerate(counts, 1))
+
+
 def test_usage_comes_in_a_chunk_of_its_own_after_the_last_piece_when_asked():
     with serving() as (server, _, _):
         raw = call(server, {"model": "m", "messages": USER, "stream": True, "temperature": 0,

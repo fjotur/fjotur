@@ -548,8 +548,9 @@ class EntryServer:
         def send(chunk: dict) -> None:
             chunked(http, b"data: " + json.dumps(chunk, ensure_ascii=False).encode() + b"\n\n")
 
-        def event(delta: dict, finish: str | None = None) -> None:
-            send({**about, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+        def event(delta: dict, finish: str | None = None, **more) -> None:
+            send({**about, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                  **more})
 
         try:
             begin_stream(http)
@@ -573,7 +574,10 @@ class EntryServer:
                         event({"tool_calls": [{"index": i, **call} for i, call in enumerate(called)]})
                     else:
                         begin()
-                        event({"reasoning_content": piece.text} if isinstance(piece, Thought) else {"content": piece})
+                        # With how many tokens are written so far, the thinking among them: a piece can be several
+                        # (text held back at a stop or a call), and whoever passes pieces on together can say the pace.
+                        event({"reasoning_content": piece.text} if isinstance(piece, Thought) else {"content": piece},
+                              written_tokens=reply.tokens)
             except OSError:
                 raise
             except LineLost as error:
