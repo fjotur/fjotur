@@ -32,8 +32,8 @@ What the format leaves open is settled here, visibly:
 - A missing ``temperature`` means 0: the best-scoring token, the same on
   every machine. Sampling needs a seed here; a request that gives none is
   given one, and the seed used is returned in the answer (``seed``), so the
-  request can be repeated. Where the model's engine does not sample (the
-  whole-number engine), a request with a temperature is answered with the
+  request can be repeated. Where the device that chooses the tokens does not sample (an
+  old phone app), a request with a temperature is answered with the
   best-scoring token all the same, and the answer says so in ``sampling``
   (what was asked, what was used, why): tools that always send a temperature
   still get an answer, and the asker can see it was not sampled.
