@@ -190,7 +190,8 @@
   /* Fingers, not a mouse: every link and control gets a target at least 44px tall, without moving anything. */
   @media (pointer: coarse) {
     header nav a, footer a { padding: 11px 0; }
-    select { min-height: 44px; }
+    /* Under 16px, Safari on a phone zooms the whole page in when the menu is tapped. */
+    select { min-height: 44px; font-size: 16px; }
     .tabs button, .copy { min-height: 44px; }
     #check summary { padding: 11px 0; }
   }
