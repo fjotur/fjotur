@@ -978,6 +978,24 @@ def test_a_job_handed_in_again_with_replaces_takes_the_queued_ones_place_and_can
     drive(runner, folder, "owner", "other")
 
 
+def test_where_whatever_memory_is_free_is_lent_a_job_is_still_held_to_the_most_command_jobs_may_have(place):
+    from fjotur.job.host_memory import HostMemory
+
+    folder, desk, runner, tools, tmp = place
+    lines = []
+    runner.say = lines.append
+    runner.lend = dataclasses.replace(runner.lend, memory_gib=None)  # no amount of its own: what the host says is free
+    runner.memory = memory = HostMemory()
+    memory.take(json.dumps({"seq": 1, "room_gib": 2.7, "most_gib": 13.5, "take_new": True}))
+    desk.submit("owner", job("never", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 14, "max_minutes": 5}))
+    for _ in range(3):
+        runner.step()
+        time.sleep(0.05)
+    never = folder.state("owner", "never")
+    assert never["state"] == "failed" and never["reason"] == "cannot_meet" and "at most 13.5 GiB" in never["detail"]
+    assert not [line for line in lines if "not taken" in line]
+
+
 def test_room_says_now_usually_and_at_most_and_how_many_of_a_size_fit(place):
     from fjotur.job.host_memory import HostMemory
 

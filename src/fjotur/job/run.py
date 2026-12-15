@@ -341,7 +341,7 @@ class Runner:
             return None  # a unit of that platform may come; until then it waits, and says so
         if job.threads > self.lend.threads:
             return f"{job.threads} threads asked, {self.lend.threads} lent here"
-        if job.memory_gib > self.lend.memory_gib:
+        if self.lend.memory_gib is not None and job.memory_gib > self.lend.memory_gib:  # None: whatever is free (``_beyond_most``)
             return f"{job.memory_gib:g} GiB asked, {self.lend.memory_gib:g} GiB lent here"
         return self._beyond_most(job)
 
