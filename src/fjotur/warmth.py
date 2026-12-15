@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Collection, Iterable, Sequence
 
 COLD, WARMING, WARM = "cold", "warming", "warm"
-IDLE_AFTER_S = 300.0  # how long a model stays loaded after its last request (an owner may set it; 0: let go at once)
+IDLE_AFTER_S = 900.0  # how long a model stays loaded after its last request (an owner may set it; 0: let go at once)
 
 
 class Kept:

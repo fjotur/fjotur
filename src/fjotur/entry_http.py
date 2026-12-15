@@ -61,6 +61,12 @@ piece is awaited the connection is looked at every ``WATCH_EVERY`` seconds
 a comment, which clients pass by, so that nothing between them and the entry
 takes the connection for idle.
 
+A request to a model that was let go waits while it is loaded on its devices,
+tens of seconds for a large one. A stream is begun once it has waited
+``KEEP_ALIVE`` seconds, and sent a comment saying how far the loading has come
+(``: warming 63%``) every ``KEEP_ALIVE`` seconds after (``submitted``); a
+refusal that comes after that is said in the stream, as an error event.
+
 Other APIs are answered beside this one at their own paths (``ApiFormat``:
 Anthropic's Messages, ``entry_anthropic``; Ollama's, ``entry_ollama``), each saying its refusals in its
 own shape.
@@ -378,6 +384,7 @@ class EntryServer:
             http.close_connection = True
         finally:
             http.keep_alive = None  # a connection may carry another request: nothing of this one's stream is kept
+            http.stream_begun = False
 
     @staticmethod
     def _read(http: BaseHTTPRequestHandler) -> dict:
@@ -477,13 +484,15 @@ class EntryServer:
         if temperature > 0 and seed is None:
             seed = self._new_seed()
         def submit(sampling):
-            return _Started(self._entry.submit(
-                model, messages, kind=request.get("kind", self._defaults["kind"]),
-                equivalence=request.get("equivalence", self._defaults["equivalence"]), max_tokens=limit, sampling=sampling,
-                thinking=thinking, behind=behind, **({"machines": machines} if machines is not None else {}),
-                **({"tools": tools} if tools is not None else {}),
-                **({"tool_choice": choice} if choice != "auto" else {}),
-            ), http)
+            def put():
+                return self._entry.submit(
+                    model, messages, kind=request.get("kind", self._defaults["kind"]),
+                    equivalence=request.get("equivalence", self._defaults["equivalence"]), max_tokens=limit, sampling=sampling,
+                    thinking=thinking, behind=behind, **({"machines": machines} if machines is not None else {}),
+                    **({"tools": tools} if tools is not None else {}),
+                    **({"tool_choice": choice} if choice != "auto" else {}),
+                )
+            return _Started(submitted(put, http, lambda: self._entry.warmth(model)) if stream else put(), http)
 
         reply, used = submit(Sampling(float(temperature), seed, **drawn) if temperature > 0 else Sampling(**drawn)), None
         # A device that does not sample (an old phone app): its best tokens, said so. Not where more was asked for
@@ -634,6 +643,59 @@ class Gone(OSError):
 _END, _FAILED = object(), object()
 
 
+def warming_said(warmth: dict | None) -> bytes:
+    """The comment a stream waiting for its model is sent: how far the loading has come, where the devices say."""
+    if not warmth or warmth.get("state") != "warming":
+        return b": waiting\n\n"
+    done = total = 0
+    for device in (warmth.get("devices") or {}).values():
+        if not device.get("total"):
+            if not device.get("ready"):
+                return b": warming\n\n"  # one that does not say how much it loads: how far all have come is not known
+            continue
+        total += device["total"]
+        done += device["total"] if device.get("ready") else (device.get("done") or 0)
+    return b": warming %d%%\n\n" % (100 * done // total) if total else b": warming\n\n"
+
+
+def submitted(make: Callable[[], object], http: BaseHTTPRequestHandler, warmth: Callable[[], dict | None]):
+    """``make()``, for a stream: it puts the request in, and waits while the model is loaded on its devices when it
+    was let go. A caller told nothing for that long may take the connection for dead, and so may whatever stands
+    between, so it is waited for on a thread of its own: once ``KEEP_ALIVE`` seconds have gone by the stream is begun,
+    and sent how far the loading has come (``warming_said``) every ``KEEP_ALIVE`` seconds. A caller that goes away
+    meanwhile has its reply closed when it comes."""
+    given: queue.Queue = queue.Queue(1)
+
+    def run() -> None:
+        try:
+            given.put((True, make()))
+        except BaseException as error:  # noqa: BLE001 - raised where it was asked for
+            given.put((False, error))
+
+    threading.Thread(target=run, daemon=True).start()
+    began = time.monotonic()
+    while True:
+        try:
+            ok, got = given.get(timeout=WATCH_EVERY)
+        except queue.Empty:
+            if gone(http):
+                threading.Thread(target=_close_when_given, args=(given,), daemon=True).start()
+                raise Gone("the caller went away") from None
+            if time.monotonic() - getattr(http, "last_written", began) >= KEEP_ALIVE:
+                begin_stream(http)
+                chunked(http, warming_said(warmth()))
+            continue
+        if ok:
+            return got
+        raise got
+
+
+def _close_when_given(given: queue.Queue) -> None:
+    ok, got = given.get()
+    if ok:
+        got.close()
+
+
 class _Started:
     """A reply read on a thread of its own, whose first piece has been asked for already: so that an engine's refusal
     (which comes before any text) is known before anything is sent, and the request can be put another way.
@@ -706,7 +768,11 @@ def chunked(http: BaseHTTPRequestHandler, data: bytes) -> None:
 
 def begin_stream(http: BaseHTTPRequestHandler) -> None:
     """Begin an answer sent as server-sent events, in chunks; from now on, a stream that has said nothing for
-    ``KEEP_ALIVE`` seconds while a piece is awaited is sent a comment."""
+    ``KEEP_ALIVE`` seconds while a piece is awaited is sent a comment. Begun once: a stream begun while its request
+    waited for the model (``submitted``) goes on."""
+    if getattr(http, "stream_begun", False):
+        return
+    http.stream_begun = True
     http.send_response(200)
     http.send_header("Content-Type", "text/event-stream; charset=utf-8")
     http.send_header("Cache-Control", "no-cache")
@@ -745,6 +811,14 @@ def logged_failure(job) -> None:
 
 def _send(http: BaseHTTPRequestHandler, status: int, body: dict, headers: dict[str, str] | None = None) -> None:
     data = json.dumps(body, ensure_ascii=False).encode()
+    if getattr(http, "stream_begun", False):  # begun while the model loaded: a refusal is an error event, and no "[DONE]"
+        http.close_connection = True
+        event = b"event: error\ndata: " + data + b"\n\n"
+        try:
+            http.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(event), event))
+        except OSError:
+            pass
+        return
     if status >= 400:
         http.close_connection = True  # the request's body may not have been read; nothing more is taken on this connection
     try:

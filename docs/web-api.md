@@ -77,7 +77,7 @@ Errors always return `{"error": "<one sentence in English>", "code": "<fixed cod
 The design is in [idle.md](idle.md). `models.<model>.warmth` in `pool.json`:
 
 ```json
-{"state": "warm", "idle_after_s": 300, "cold_at": 1764652000.0}
+{"state": "warm", "idle_after_s": 900, "cold_at": 1764652000.0}
 ```
 
 - `state`: `cold` (placed, not loaded), `warming` (loading), `warm` (loaded). When the driver is an old version there is no `warmth`; treat it as `warm`.

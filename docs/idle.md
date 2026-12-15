@@ -33,7 +33,7 @@ Each model in the pool has a state:
 
 ## How
 
-1. **Let go when idle.** Only callers' requests count as work (the HTTP entry point, questions from the local web page and MCP, batch jobs); the front's health checks, spot checks and measuring don't count, or the pool would never go cold. When there has been no work for more than `idle_after` seconds, the front gives every machine in the layout empty slots, and the units unload by the existing rules. The owner can set `idle_after` (`[pool] idle_minutes`, default 5 minutes; 0 = let go as soon as done).
+1. **Let go when idle.** Only callers' requests count as work (the HTTP entry point, questions from the local web page and MCP, batch jobs); the front's health checks, spot checks and measuring don't count, or the pool would never go cold. When there has been no work for more than `idle_after` seconds, the front gives every machine in the layout empty slots, and the units unload by the existing rules. The owner can set `idle_after` (`[front] idle_minutes` in the host settings, or `PUT /api/idle`; default 15 minutes, since a coding tool often waits a few minutes between turns; 0 = let go as soon as done).
 2. **Load only when used.** When a request comes in and the model is `cold`, the front first gives each machine its slots from the layout (all machines load at the same time), the state is `warming`, and the request is placed only once ready. A request waiting doesn't count as failed: HTTP streaming first sends SSE comment lines (`: warming 63%`) to keep the connection; the state in `/api/asks` and MCP is `warming`.
 3. **Relayout while cold without loading.** When devices come and go and the layout is redone, only the layout and the queue are updated, and no slots are given; the next request loads the new layout.
 4. **Measurements aren't redone because of a restart.** Today the front throws away a unit's measurements and measures again whenever the unit changes process, and measuring needs the model loaded; the host stops and restarts units when stepping aside, so every time the owner walks away and comes back, the model loads once. Change: when connecting, a unit also states a `build` (a hash of hardware, engine and package versions), and when the `build` is the same, the measurements are reused; continuing the same job still needs the same process (`instance`), which doesn't change. Older units don't state `build`, and work as before.
@@ -50,7 +50,7 @@ Each model in the pool has a state:
 `pool.json`'s `models.<model>` gets one more field, `warmth`:
 
 ```json
-{"state": "warming", "since": 1764650000.0, "idle_after_s": 300,
+{"state": "warming", "since": 1764650000.0, "idle_after_s": 900,
  "devices": {"pc.card": {"done": 1288490188, "total": 2147483648}, "mbp.cpu": {"done": null, "total": null}},
  "eta_s": 4.2}
 ```

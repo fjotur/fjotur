@@ -77,7 +77,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 設計在 [idle.md](idle.zh-TW.md)。`pool.json` 的 `models.<模型>.warmth`:
 
 ```json
-{"state": "warm", "idle_after_s": 300, "cold_at": 1764652000.0}
+{"state": "warm", "idle_after_s": 900, "cold_at": 1764652000.0}
 ```
 
 - `state`:`cold`(排好了,沒載入)、`warming`(載入中)、`warm`(載入好了)。驅動是舊版時沒有 `warmth`,當成 `warm`。

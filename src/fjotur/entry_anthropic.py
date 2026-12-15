@@ -60,7 +60,7 @@ from http.server import BaseHTTPRequestHandler
 from .contract import Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought, TooLong
-from .entry_http import MOST_STOPS, _Bad, _drawn, _Started, _send, begin_stream, chunked, gone, logged_failure, read_body
+from .entry_http import MOST_STOPS, _Bad, _Started, _drawn, _send, begin_stream, chunked, gone, logged_failure, read_body, submitted
 from .jobs import LineLost, Reading
 
 MESSAGES, COUNT = "/v1/messages", "/v1/messages/count_tokens"
@@ -166,12 +166,14 @@ class AnthropicMessages:
         seed = self._new_seed() if temperature > 0 else None
 
         def submit(sampling):
-            return _Started(self._entry.submit(
-                model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
-                thinking=thinking, **({"tools": tools} if tools else {}),
-                **({"tool_choice": choice} if tools and choice != "auto" else {}),
-                **({"unlisted": unlisted} if tools and unlisted else {}),
-            ), http)
+            def put():
+                return self._entry.submit(
+                    model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
+                    thinking=thinking, **({"tools": tools} if tools else {}),
+                    **({"tool_choice": choice} if tools and choice != "auto" else {}),
+                    **({"unlisted": unlisted} if tools and unlisted else {}),
+                )
+            return _Started(submitted(put, http, lambda: self._entry.warmth(model)) if stream else put(), http)
 
         def about_of(reply) -> dict:
             return {"id": "msg_" + reply.job, "type": "message", "role": "assistant", "model": request["model"],

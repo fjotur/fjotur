@@ -4,6 +4,8 @@ at the end of every test."""
 
 import http.client
 import json
+import socket
+import threading
 import time
 from contextlib import contextmanager
 
@@ -16,7 +18,7 @@ from fjotur.coordinate import generate
 from fjotur.dispatch import HelpTheWaiting
 from fjotur.entry import Entry, Model
 from fjotur.entry_http import EntryServer
-from fjotur.jobs import JobQueue
+from fjotur.jobs import JobQueue, LineLost
 
 WHOLE = ChunkRef("m")
 KEY = b"test-key"
@@ -833,3 +835,103 @@ def test_with_no_length_said_by_the_request_or_the_server_an_answer_runs_until_t
         for body in ({}, {"max_tokens": None}):
             answer = json.loads(call(server, {"model": "m", "messages": USER, "temperature": 0, **body})[2])
             assert answer["usage"]["completion_tokens"] == 6
+
+
+class Loading:
+    """A line whose model was let go: a job put in waits until ``loaded`` is set, and meanwhile the line says how
+    far its devices have come, as a pool's ``Warmth`` does."""
+
+    def __init__(self, line, refused=None):
+        self._line, self._refused = line, refused
+        self.loaded = threading.Event()
+        self.warmth = self
+
+    def said(self):
+        return {"state": "warming", "devices": {"a": {"done": 63, "total": 100, "ready": False},
+                                                "b": {"done": None, "total": 50, "ready": True}}}
+
+    def submit(self, *args, **kwargs):
+        assert self.loaded.wait(10)
+        if self._refused is not None:
+            raise self._refused
+        return self._line.submit(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._line, name)
+
+
+@contextmanager
+def serving_cold(refused=None):
+    agent = DeviceAgent("m", FakeEngine(), 1000)
+    agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    line = Loading(JobQueue(HelpTheWaiting(), [(agent, WHOLE)], 1), refused)
+    ids = iter(f"job-{n}" for n in range(1000))
+    entry = Entry({"m": Model(line, Chat(), 2048)}, lambda: next(ids), time.monotonic)
+    server = EntryServer(entry, ["m"], KEY, kind="interactive", equivalence="distribution", max_tokens=6,
+                         new_seed=lambda: 4242, clock=lambda: 1_700_000_000.0)
+    try:
+        yield server, line
+    finally:
+        line.loaded.set()
+        server.close()
+
+
+def streamed_while_loading(server, line):
+    link = socket.create_connection(server.address, timeout=10)
+    data = json.dumps({"model": "m", "messages": USER, "stream": True}).encode()
+    link.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {KEY.decode()}\r\n"
+                 f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+    seen = b""
+    while seen.count(b": warming") < 2:
+        seen += link.recv(4096)
+    line.loaded.set()
+    while not seen.endswith(b"0\r\n\r\n"):
+        seen += link.recv(4096)
+    link.close()
+    return seen
+
+
+def test_a_stream_waiting_for_its_model_to_load_is_begun_and_told_how_far_the_loading_has_come(monkeypatch):
+    from fjotur import entry_http
+
+    monkeypatch.setattr(entry_http, "WATCH_EVERY", 0.02)
+    monkeypatch.setattr(entry_http, "KEEP_ALIVE", 0.05)
+    with serving_cold() as (server, line):
+        seen = streamed_while_loading(server, line)
+    assert seen.startswith(b"HTTP/1.1 200 OK") and seen.count(b"HTTP/1.1") == 1  # begun once, before the model was loaded
+    assert b": warming 75%" in seen  # of 150 bytes, 63 of one device's and all 50 of the other's, which is ready
+    assert seen.index(b": warming") < seen.index(b"data: {") and b"data: [DONE]" in seen
+
+
+def test_a_refusal_after_a_stream_was_begun_for_the_loading_is_said_in_it(monkeypatch):
+    from fjotur import entry_http
+
+    monkeypatch.setattr(entry_http, "WATCH_EVERY", 0.02)
+    monkeypatch.setattr(entry_http, "KEEP_ALIVE", 0.05)
+    with serving_cold(refused=LineLost("pc.card could not be loaded")) as (server, line):
+        seen = streamed_while_loading(server, line)
+    assert seen.count(b"HTTP/1.1") == 1 and b"[DONE]" not in seen
+    assert b"event: error\ndata: {" in seen and b"server_error" in seen
+
+
+def test_a_whole_answer_waiting_for_its_model_says_nothing_until_it_is_written(monkeypatch):
+    from fjotur import entry_http
+
+    monkeypatch.setattr(entry_http, "WATCH_EVERY", 0.02)
+    monkeypatch.setattr(entry_http, "KEEP_ALIVE", 0.05)
+    with serving_cold() as (server, line):
+        threading.Timer(0.3, line.loaded.set).start()
+        status, kind, raw = call(server, {"model": "m", "messages": USER})
+    assert status == 200 and kind.startswith("application/json") and json.loads(raw)["choices"]
+
+
+@pytest.mark.parametrize(("warmth", "said"), [
+    (None, b": waiting\n\n"),
+    ({"state": "warm"}, b": waiting\n\n"),
+    ({"state": "warming", "devices": {"a": {"done": None, "total": None, "ready": False}}}, b": warming\n\n"),
+    ({"state": "warming", "devices": {"a": {"done": 1, "total": 4, "ready": False}}}, b": warming 25%\n\n"),
+])
+def test_how_far_the_loading_has_come_is_said_where_the_devices_say(warmth, said):
+    from fjotur.entry_http import warming_said
+
+    assert warming_said(warmth) == said

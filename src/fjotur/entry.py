@@ -611,6 +611,14 @@ class Entry:
             raise Refused(f"no model called {model!r} is served here")
         return self._models[model].context
 
+    def warmth(self, model: str) -> dict | None:
+        """Where a model stands in loading on its devices, for a line that loads it only when asked (``Warmth.said``:
+        its state, and while warming each device's bytes done of how many); None for one that does not say."""
+        if model not in self._models:
+            return None
+        warmth = getattr(self._models[model].line, "warmth", None)
+        return warmth.said() if warmth is not None else None
+
     def set_context(self, model: str, tokens: int) -> None:
         """Serve ``model`` for ``tokens`` positions from the next request on: its devices were laid out for them."""
         if model not in self._models:

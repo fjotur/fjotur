@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler
 from .contract import Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, Thought, TooLong
-from .entry_http import _Bad, _drawn, _Started, _send, begin_stream, chunked, gone, logged_failure, read_body
+from .entry_http import _Bad, _Started, _drawn, _send, begin_stream, chunked, gone, logged_failure, read_body, submitted
 from .jobs import LineLost, Reading
 
 RESPONSES, COUNT = "/v1/responses", "/v1/responses/input_tokens"
@@ -168,11 +168,13 @@ class ResponsesApi:
         seed = self._new_seed() if temperature > 0 else None
 
         def submit(sampling):
-            return _Started(self._entry.submit(
-                model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
-                thinking=thinking, **({"tools": tools} if tools else {}),
-                **({"tool_choice": choice} if tools and choice != "auto" else {}),
-            ), http)
+            def put():
+                return self._entry.submit(
+                    model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
+                    thinking=thinking, **({"tools": tools} if tools else {}),
+                    **({"tool_choice": choice} if tools and choice != "auto" else {}),
+                )
+            return _Started(submitted(put, http, lambda: self._entry.warmth(model)) if stream else put(), http)
 
         def about_of(reply) -> dict:
             return {"id": "resp_" + reply.job, "object": "response", "created_at": int(self._clock()),
