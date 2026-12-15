@@ -1857,3 +1857,30 @@ def test_whether_the_model_stands_without_some_of_its_devices_is_weighed_and_not
         for server in servers:
             server.close()
         point.close()
+
+
+def test_a_status_written_while_another_is_being_written_does_not_wait_and_is_written_once_more_after():
+    """The pool's status is written by several threads; one of them holds the pool's lock (a device measured while
+    the model is not served), and writing takes that lock. Had it waited for the writer that waits for the lock, the
+    front would stand still for good: no look again, no device taken, every request waiting."""
+    import threading
+
+    from fjotur.front import OneAtATime
+
+    pool_lock, inside, written = threading.Lock(), threading.Event(), []
+
+    def write():
+        inside.set()
+        with pool_lock:  # as the status takes the pool's lock
+            written.append(len(written))
+
+    status = OneAtATime(write)
+    with pool_lock:  # the measuring thread holds the pool's lock ...
+        other = threading.Thread(target=status)  # ... while a request's coming has the status written
+        other.start()
+        assert inside.wait(5)
+        status()  # the measuring thread says it measures: returns at once instead of waiting
+    other.join(5)
+    assert not other.is_alive() and written == [0, 1]  # and its write was done after, by the one writing
+    status()
+    assert written == [0, 1, 2]

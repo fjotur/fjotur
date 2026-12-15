@@ -67,6 +67,7 @@ What it does not do yet: guess for interactive requests; remember a conversation
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import ipaddress
 import math
 import queue
@@ -75,6 +76,7 @@ import re
 import os
 import pathlib
 import secrets
+import signal
 import ssl
 import statistics
 import sys
@@ -1741,6 +1743,28 @@ def contexts_of(served: list[str], given: list[str], default: int) -> dict[str, 
     return contexts
 
 
+class OneAtATime:
+    """Calls ``work`` on one thread at a time, never waiting for it: a call that comes while another runs leaves it to
+    that one, which runs once more when it ends, so what was asked for is done with what is then the case. A caller
+    holding a lock that ``work`` takes in turn could otherwise wait for a caller that waits for that lock."""
+
+    def __init__(self, work: Callable[[], object]):
+        self.work, self._running, self._again = work, threading.Lock(), False
+
+    def __call__(self) -> None:
+        while True:
+            if not self._running.acquire(blocking=False):
+                self._again = True  # the one running sees it once it has released, and runs again
+                return
+            try:
+                self._again = False
+                self.work()
+            finally:
+                self._running.release()
+            if not self._again:
+                return
+
+
 def main(argv: list[str] | None = None) -> None:
     from .engines.chat import ChatCodec
     from .entry import Entry, Model
@@ -1852,6 +1876,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--context-of", action="append", default=[], metavar="WEIGHTS=TOKENS",
                         help="the context of one of the models served, where it is not --context's (each model is laid out by its own)")
     args = parser.parse_args(argv)
+    if hasattr(signal, "SIGUSR1"):  # where every thread stands, to the log, when the front is sent SIGUSR1: for one that is stuck
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
     if args.share_passes and not args.seats:
         parser.error("--share-passes is for --seats: without --seats jobs share passes already, as many as measured")
     if args.check_trust_after and not 0 < args.check_share <= 1:
@@ -2106,12 +2132,6 @@ def main(argv: list[str] | None = None) -> None:
         for pool in pools.values():
             pool.held_machines = held_machines
 
-        status_lock = threading.Lock()  # written by the looks, and by a model's loading as it goes (``Warmth.changed``)
-
-        def write_status() -> None:
-            with status_lock:
-                _write_status()
-
         def _write_status() -> None:
             """The pool as this front sees it, for ``fjotur pool`` on its machine and for the members whose role may see it
             (by way of the meeting point): who is here, on which machine, and how each model is laid out. Why a device
@@ -2166,6 +2186,11 @@ def main(argv: list[str] | None = None) -> None:
                 snapshot.write(pathlib.Path(args.status_file), summary)
             except OSError as e:
                 print(f"STATUS not written: {e}", flush=True)
+
+        # Written by the looks, by a request coming or ending (``say_working``), by a model's loading as it goes
+        # (``Warmth.changed``), and by a device being measured while the pool holds its lock (``Pool.on_measuring``):
+        # a write never waits for another, which would wait for that lock in turn.
+        write_status = OneAtATime(_write_status)
 
         for pool in pools.values():
             if pool.warmth is not None:
