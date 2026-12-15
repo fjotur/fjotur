@@ -1902,7 +1902,7 @@ This is the sixth thing the card core gained for Gemma 4, and the last the plan 
 
 ## Processor core: the real Gemma 4 26B, and why it is not in the list (2026-12-14)
 
-- **What was run**: `google/gemma-4-26B-A4B-it` (30 layers, 2,816 wide, 262,144 tokens; in every layer a dense step with 128 experts beside it, of which a position goes through 8; scores bent towards 30), written as whole numbers from its own files and read on the processor's core, on the mini.
+- **What was run**: `google/gemma-4-26B-A4B-it` (30 layers, 2,816 wide, 262,144 tokens; in every layer a dense step with 128 experts beside it, of which a position goes through 8; scores bent towards 30), written as whole numbers from its own files and read on the processor's core, on a Mac mini.
 - **The file**: 24.34 GiB in 23,854 arrays, `whole numbers fc5e9d1b65b1ae4f; arithmetic 2`. Values are mixed in blocks of 64 and scaled a run of 1,024 columns at a time; the grids were chosen on 12 calibration texts; every layer keeps its attention scores to 10 bits. Writing it took 36 to 40 minutes and 22 to 28 GiB as the job service counted it. A layer's two sets of experts' weights are 5.67 GiB, and the run needs room for that much of the original at a time: given 5 GiB it was still reading the calibration texts after 78 minutes.
 - **The core against the spec**: after a short text of 18 tokens, all 262,144 scores the core gives are the spec's. The best token is the original's too, and the five best are the same five, the second and third the other way round.
 - **Against the original**, on the eight conversations (1,762 positions; the report is `results/measured/gemma-4-26b-a4b-it.json`):
