@@ -326,6 +326,8 @@ def _handler(page: PageServer):
                 if batch and method == "POST" and batch.group(2) == "/cancel":
                     return self._json(200, actions.batch_cancel(self._caller(), batch.group(1)))
                 if batch and method == "DELETE" and not batch.group(2):
+                    if self._program:  # deleting is the owner's: a program may stop a batch, not wipe its record
+                        raise PageError("bad_token", "the batches' token does not delete a batch", 403)
                     return self._json(200, actions.batch_delete(self._caller(), batch.group(1)))
                 started = re.fullmatch(r"/api/plans/([A-Za-z0-9_]+)/start", path)
                 if started and method == "POST":

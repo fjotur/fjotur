@@ -793,6 +793,8 @@ def test_the_batches_token_opens_only_the_batches_and_only_under_the_names_its_p
             assert status == 403 and json.loads(raw)["code"] == "bad_token", (method, path)
         assert ask(server, "GET", f"/api/batches/{hers}/export?token=b4tches")[0] == 403  # a link opens with the page's token only
         assert as_program("POST", f"/api/batches/{hers}/cancel")[0] == 200
+        status, raw = as_program("DELETE", f"/api/batches/{hers}")
+        assert status == 403 and json.loads(raw)["code"] == "bad_token"  # the record stays: deleting is the owner's
     finally:
         server.close()
     without = PageServer(actions, files, TOKEN, port=0)  # a host with no batches' token: it opens nothing
