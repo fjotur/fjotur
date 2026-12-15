@@ -213,3 +213,20 @@ describe("a busy pool", () => {
     expect(failureOf(new ApiError("busy", "x", {}))).toEqual({ key: "chatBusyLater" });
   });
 });
+
+describe("a busy pool by way of the meeting point", () => {
+  test("answered whole: the code and when to come back are at the top", async () => {
+    const { failureOf } = await import("./chatState");
+    const fetchImpl = async () => new Response(JSON.stringify({ error: "every seat is taken", code: "busy", retry_after: 240 }), { status: 503, headers: { "Retry-After": "240" } });
+    const err = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl }).catch((e) => e);
+    expect(failureOf(err)).toEqual({ key: "chatBusy", vars: { count: 4 } });
+  });
+  test("streamed: the last event is the error, with no header to read", async () => {
+    const { failureOf } = await import("./chatState");
+    const events = 'data: {"error": {"message": "every seat is taken", "type": "server_error", "code": "busy", "retry_after": 240}}\n\n';
+    const fetchImpl = async () => new Response(events, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    const err = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl }).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(failureOf(err)).toEqual({ key: "chatBusy", vars: { count: 4 } });
+  });
+});

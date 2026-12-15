@@ -237,6 +237,12 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
         if (chunk.reading && onReading) onReading(chunk.reading);
         if (chunk.sampling) extra.sampling = chunk.sampling;
         if (chunk.interrupted) extra.interrupted = chunk.interrupted;
+        // Any other error the stream ends with is the reply failing (a busy pool says so here, with when to come back).
+        if (chunk.error && !chunk.interrupted) {
+          const about = typeof chunk.error === "string" ? { message: chunk.error } : chunk.error;
+          await reader.cancel().catch(() => {});
+          throw new ApiError(about.code || "failed", about.message || "the reply failed", about);
+        }
         if (chunk.served_by) extra.served_by = chunk.served_by;
         if (typeof chunk.seed === "number") extra.seed = chunk.seed;
         if (chunk.choices?.[0]?.finish_reason === "length") extra.cutShort = true;
