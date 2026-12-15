@@ -306,6 +306,82 @@
     "size": 32820631608
    }
   },
+  "Qwen/Qwen3.5-4B": {
+   "layers": 32,
+   "original": {
+    "files": {
+     "chat_template.jinja": {
+      "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+      "size": 7756
+     },
+     "config.json": {
+      "sha256": "ddc63e1c717afa86c865bb5e01313d89d72bb53b97ad4a8a03ba8510c0621670",
+      "size": 3161
+     },
+     "merges.txt": {
+      "sha256": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d",
+      "size": 3353259
+     },
+     "model.safetensors-00001-of-00002.safetensors": {
+      "sha256": "26a93f066e1916adb13453dae5a0c707c0fbc71299ed98779571a907b8e74c61",
+      "size": 5329398688
+     },
+     "model.safetensors-00002-of-00002.safetensors": {
+      "sha256": "cb544bd9bfae93dc59b0f22b292f5933573854a7f9b97835c67060d7d910e188",
+      "size": 3990429408
+     },
+     "model.safetensors.index.json": {
+      "sha256": "cf3f798ee02ba45f9622aa8892a47369ab667d0afbf154ee7c2212de42e6302d",
+      "size": 76196
+     },
+     "preprocessor_config.json": {
+      "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+      "size": 390
+     },
+     "tokenizer.json": {
+      "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+      "size": 12807982
+     },
+     "tokenizer_config.json": {
+      "sha256": "316230d6a809701f4db5ea8f8fc862bc3a6f3229c937c174e674ff3ca0a64ac8",
+      "size": 16710
+     },
+     "video_preprocessor_config.json": {
+      "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+      "size": 385
+     },
+     "vocab.json": {
+      "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003",
+      "size": 6722759
+     }
+    },
+    "repo": "Qwen/Qwen3.5-4B",
+    "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+   },
+   "whole": {
+    "measured": {
+     "answer_positions": 1332,
+     "answer_same": 1298,
+     "apart": 0.002461478298116728,
+     "original": {
+      "files": {
+       "model.safetensors-00001-of-00002.safetensors": 5329398688,
+       "model.safetensors-00002-of-00002.safetensors": 3990429408
+      },
+      "weights": "the original's own files"
+     },
+     "positions": 1718,
+     "same": 1668,
+     "texts": 8,
+     "texts_sha256": "2f8ca2b89b0ec6cc89d53d08291f1e03f7ca480838fd9192de7f182263fe2496"
+    },
+    "path": "Qwen--Qwen3.5-4B.npz",
+    "repo": "fjotur/Qwen3.5-4B-integer",
+    "revision": "b762dbba7f51ef9bd27ec278858f79a1aae41082",
+    "sha256": "b3cc3ea3c6a4e854238311e56c705f99ba73637ef08fd234b6aac8216efc8241",
+    "size": 4879455034
+   }
+  },
   "Qwen/Qwen4-35B-A3B": {
    "chat_format": "qwen4",
    "context": 8192,
