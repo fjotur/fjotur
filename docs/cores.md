@@ -34,7 +34,7 @@ The question: the whole-number engine now has two cores, one for the processor a
 |---|---|
 | Any processor | Plain C (when there are no vector instructions) |
 | Arm processor | An instruction doing 16 8-bit products at once; with a matrix unit (M4), 8 positions and up use the matrix unit, and weights stored in blocks also go to the matrix unit from 24 positions up |
-| x86 processor | An instruction working on 32 bytes at once |
+| x86 processor | An instruction working on 32 bytes at once; weights stored in blocks, from 2 positions up, are laid out with a block's run to each lane of a vector |
 | NVIDIA graphics card | 1 position uses its own small kernel; more use the vendor library's 8-bit multiplication, handed to the core from outside (`Card(products=…)`) |
 
 **Asking a machine "what can be done here".** `engines/whole/here.py` answers in plain data (it can be saved straight to JSON), without loading a model:
@@ -1943,6 +1943,52 @@ This is the sixth thing the card core gained for Gemma 4, and the last the plan 
   - Quality by the multiple-choice ruler; only the distance from the original on the eight texts was measured.
   - The model held whole in one process, or mapped from a file laid out; a token written at a time on the real weights; speed; a phone.
   - The real 26B on a graphics card's core. The core computes this kind of model, checked on a small one (the section above); the real file is 24 GiB and the PC's card has 12, so a card would hold some of its layers, in a pool, and none of that was run.
+
+## Processor core: weights stored in blocks on x86, a run to a lane (2026-12-16)
+
+On x86 the core had one way to sum weights stored in blocks (the GGUF kinds of 3 to 8 bits): a row at a time, each row's
+block unpacked again for every four positions, every position's values given the weights' signs first (the instruction
+takes one side without a sign), and the eight lanes of a vector, four columns each, added up into the block's runs
+afterwards. Reading a prompt on the PC's processor spent most of its time there: timed on 2026-12-15 with the first 23
+layers of the 35B model, 512 tokens at a time, the processor took 7.3 to 7.8 milliseconds a token (the Mac mini 3.5),
+of which the products of weights stored in blocks were about two thirds.
+
+The new way (`lanes, in runs` in `forward.c`) lays the columns out so that a lane is a run: of the eight vectors that
+256 columns take, each holds four columns of every run (or of every second run, where a run is 16 columns). The
+instruction then adds straight into the runs' sums, with nothing to add up afterwards. A call's values are laid out so
+once; a row's 256 columns once for 16 positions, staying in registers meanwhile. The weights go in without a sign by being
+counted from the least their kind can be, and what that adds to a run's sum (the least times the sum of the run's
+values, the same for every row) is prepared with the values. The sums are the same whole numbers added in another
+order, so every result is bit-identical.
+
+Timed on the PC (i7-12700K, inside WSL, which showed no other load; `experiments/time_runs_ways.py`: made-up matrices
+of 2048x2048, 2048x5376 and 1344x21504, nanoseconds for 256 columns of a row against one position, the median of the
+three shapes at 16 positions and more):
+
+| Kind of block | 1 thread, before | after | 8 threads, before | after |
+|---|---|---|---|---|
+| 4 bits (runs of 32) | 5.67 | 3.78 | 0.96 | 0.62 |
+| 5 bits (runs of 32) | 6.02 | 3.88 | 0.99 | 0.68 |
+| 6 bits (runs of 16) | 6.17 | 3.42 | 1.01 | 0.58 |
+| 8 bits (runs of 32) | 5.24 | 3.16 | 0.88 | 0.57 |
+| 3 bits (runs of 16) | 6.23 | 3.40 | 0.98 | 0.57 |
+
+- So 1.5 to 1.9 times as fast from 16 positions up. With fewer it is still the faster: 1.2 to 1.5 times at 2 to 4
+  positions, 1.05 to 1.3 at one. It takes over from 2 positions; one position (a token being written) is left to the old
+  way until its time in a pool has been taken.
+- Built as for a processor without the 256-bit instruction that sums four products at once (AVX-VNNI: Intel before
+  Alder Lake, AMD before Zen 5), on the same PC: 1.5 times for 4 and 5 bits, 1.8 for 3 and 6 bits; 8-bit blocks stay with the old way there (a byte
+  counted from its least does not fit the two-products instruction), so they are level.
+- Summing against 8 or 32 positions at a time instead of 16 made no difference beyond the noise (about a tenth).
+- The same in every one of the 600 settings timed (the sums are compared while they are timed), and the 209 tests about
+  such weights that the PC could run pass there (those that put every kind's numbers at their most, in both builds).
+- **A real model, on the PC's own program** (Windows, not WSL; 2026-12-16 01:36 to 01:39, `experiments/core_read_pieces.py`:
+  the first 23 layers of the 35B model, 512 tokens a call, six calls, 8 and 16 threads; the resident units were up
+  and unasked, the machine about a fifth busy). Every call's hash is the same by the new way, by the old one
+  (`--own-sums`) and as on 2026-12-15. A token took 5.5 to 6.0 milliseconds against 7.4 to 8.1 (medians 5.79 and 7.87:
+  1.36 times as fast). By kind of step, milliseconds a token, old then new: the experts 2.61 and 1.63, q and o 1.19
+  and 0.72, k and v 0.94 and 0.56, the two products between streams 0.65 and 0.48; looking back (1.36 and 1.38) and
+  the rest do not change, and are now nearly half the time. A pool's reading through a front has not been timed.
 
 ## Still unknown
 

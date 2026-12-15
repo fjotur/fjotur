@@ -2407,8 +2407,9 @@ def test_experts_scored_alike_are_chosen_alike_on_a_cards_core(exported_mixture,
     largest_few = torch.topk
 
     def the_later_of_equals(numbers, count, dim=-1):
-        found = largest_few(numbers.flip(dim), count, dim=dim)
-        return type("Found", (), {"values": found.values, "indices": numbers.shape[dim] - 1 - found.indices})
+        # (a sort that keeps equal numbers in their order: which of them the library's own step takes differs from processor to processor)
+        found = torch.sort(numbers.flip(dim), dim=dim, descending=True, stable=True)
+        return type("Found", (), {"values": found.values.narrow(dim, 0, count), "indices": numbers.shape[dim] - 1 - found.indices.narrow(dim, 0, count)})
 
     ties = torch.tensor([[5, 7, 7, 1, 7, 7]])
     assert largest_few(ties, 2).indices.tolist() != the_later_of_equals(ties, 2).indices.tolist() == [[5, 4]]

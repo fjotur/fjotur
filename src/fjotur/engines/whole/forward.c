@@ -1846,6 +1846,249 @@ static void sums_unit_runs(const model_t *m, const product_t *p, const product_t
 static int takes_unit_runs(int64_t run) { return run == RUNS_OF_VALUES && unit_lanes() == 8; }  /* such weights' values, and squares of 16 by 16 */
 #endif
 
+#ifdef EIGHTS
+/* -- weights kept in runs, a run to a lane of a vector (x86) ------------------------------------
+
+   The own sums of such weights take 32 columns into the eight lanes of a vector, four columns to a lane, and add
+   lanes up into runs afterwards; and every position's values are given the weights' signs first, for the
+   instruction takes one side without a sign. Here the columns are laid out beforehand so that a lane is a run:
+   of the eight vectors that 256 columns take, each holds four columns of every run (where 32 columns are a run),
+   or of every second run (where 16 are: four vectors for the runs of even number, four for those of odd, a
+   step's two runs in the same lane of each). The instruction then adds straight into the runs' sums. A call's
+   values are laid out so once; a row's 256 columns are, once for the positions they are summed against
+   (``LANES_TOGETHER`` at a time), and stay in the processor's registers meanwhile.
+
+   The weights go in without a sign by being counted from the least a small number of their kind can be (-4, -32
+   or -128; the kinds from 0 up are so already). That adds to a run's sum the least times the sum of the run's
+   values, which no row changes: it is made ready with the values, as the offsets' sums are, and a run's sum
+   starts from it. The sums are the own sums' to the last bit: the same whole numbers, added in another order. */
+#ifndef LANES_TOGETHER
+#define LANES_TOGETHER 16  /* positions a row's columns are summed against once laid out: their values' 256 columns stay in the nearest cache */
+#endif
+
+/* 256 bytes that are 8 runs of 32, each with ``add`` added: vector i holds bytes 4i..4i+3 of every run, run r in lane r. */
+static inline __attribute__((always_inline)) void lanes_of_32(const uint8_t *from, const __m256i add, __m256i *out) {
+    __m256i r[8], t[8], u[8];
+    for (int i = 0; i < 8; i++) r[i] = _mm256_add_epi8(LOAD(from + 32 * i), add);
+    for (int i = 0; i < 4; i++) { t[2 * i] = _mm256_unpacklo_epi32(r[2 * i], r[2 * i + 1]); t[2 * i + 1] = _mm256_unpackhi_epi32(r[2 * i], r[2 * i + 1]); }
+    for (int i = 0; i < 2; i++) {  /* runs 0..3, then 4..7: lanes 0..3 and 4..7 of each still apart */
+        u[4 * i] = _mm256_unpacklo_epi64(t[4 * i], t[4 * i + 2]); u[4 * i + 1] = _mm256_unpackhi_epi64(t[4 * i], t[4 * i + 2]);
+        u[4 * i + 2] = _mm256_unpacklo_epi64(t[4 * i + 1], t[4 * i + 3]); u[4 * i + 3] = _mm256_unpackhi_epi64(t[4 * i + 1], t[4 * i + 3]);
+    }
+    for (int i = 0; i < 4; i++) { out[i] = _mm256_permute2x128_si256(u[i], u[i + 4], 0x20); out[i + 4] = _mm256_permute2x128_si256(u[i], u[i + 4], 0x31); }
+}
+/* 256 bytes that are 16 runs of 16, each with ``add`` added: vector i of the first four holds bytes 4i..4i+3 of the
+   runs of even number, run 2r in lane r; vector i of the last four those of the runs of odd number, run 2r + 1 in lane r. */
+static inline __attribute__((always_inline)) void lanes_of_16(const uint8_t *from, const __m256i add, __m256i *out) {
+    __m256i r[8], t[8], u[8];
+    for (int i = 0; i < 8; i++) r[i] = _mm256_add_epi8(LOAD(from + 32 * i), add);  /* runs 2i and 2i + 1: a half each */
+    for (int i = 0; i < 4; i++) { t[2 * i] = _mm256_unpacklo_epi32(r[2 * i], r[2 * i + 1]); t[2 * i + 1] = _mm256_unpackhi_epi32(r[2 * i], r[2 * i + 1]); }
+    for (int i = 0; i < 2; i++) {
+        u[4 * i] = _mm256_unpacklo_epi64(t[4 * i], t[4 * i + 2]); u[4 * i + 1] = _mm256_unpackhi_epi64(t[4 * i], t[4 * i + 2]);
+        u[4 * i + 2] = _mm256_unpacklo_epi64(t[4 * i + 1], t[4 * i + 3]); u[4 * i + 3] = _mm256_unpackhi_epi64(t[4 * i + 1], t[4 * i + 3]);
+    }
+    for (int i = 0; i < 4; i++) { out[i] = _mm256_permute2x128_si256(u[i], u[i + 4], 0x20); out[i + 4] = _mm256_permute2x128_si256(u[i], u[i + 4], 0x31); }
+}
+/* Can a kind go this way here? A byte counted from -128 is up to 255, and two products of such a one are past the
+   16 bits that a processor without the four-products instruction adds them in: that kind is left to the own sums there. */
+static inline int lanes_take(int kind) {
+#if defined(__AVXVNNI__)
+    (void)kind; return 1;
+#else
+    return kind != 3;
+#endif
+}
+
+/* A call's values laid out, and each run's sum of them with its sign turned (``under``: what a run's sum starts
+   from, once multiplied by the least of the kind). Runs of 16: 16 sums to 256 columns, the even runs' eight and
+   then the odd ones'. Runs of 32: 8 sums, and only whole stretches of 256 columns are laid out. */
+typedef struct { const int8_t *v; int64_t n, cols; int sixteens; int8_t *laid; int32_t *under; atomic_long *next; } lanes_lay_t;
+static void lanes_lay(void *given, int64_t part, int64_t parts) {
+    const lanes_lay_t *l = given;
+    const int64_t blocks = l->cols / 256, sums = l->sixteens ? l->cols / 16 : l->cols / 32;
+    const __m256i nothing = _mm256_setzero_si256(), one = _mm256_set1_epi8(1);
+    (void)part; (void)parts;
+    for (int64_t j; (j = atomic_fetch_add(l->next, 1)) < l->n; )
+        for (int64_t b = 0; b < blocks; b++) {
+            const uint8_t *from = (const uint8_t *)l->v + j * l->cols + 256 * b;
+            int8_t *to = l->laid + j * l->cols + 256 * b;
+            __m256i w[8], first = nothing, second = nothing;
+            if (l->sixteens) lanes_of_16(from, nothing, w); else lanes_of_32(from, nothing, w);
+            for (int i = 0; i < 4; i++) {
+                STORE(to + 32 * i, w[i]); STORE(to + 128 + 32 * i, w[i + 4]);
+                first = eight_rows(first, one, w[i]); second = eight_rows(second, one, w[i + 4]);
+            }
+            if (l->sixteens) {
+                STORE(l->under + j * sums + 16 * b, _mm256_sub_epi32(nothing, first));
+                STORE(l->under + j * sums + 16 * b + 8, _mm256_sub_epi32(nothing, second));
+            } else STORE(l->under + j * sums + 8 * b, _mm256_sub_epi32(nothing, _mm256_add_epi32(first, second)));
+        }
+}
+
+/* Kinds 0 and 1: one row's sums against ``count`` positions, as ``runs_eights`` makes them. */
+static inline __attribute__((always_inline)) void lanes_eights(const int kind, const runs_t *p, int64_t o, int64_t cols, const int8_t *laid, const int32_t *steps, const int32_t *offs,
+                                                               int64_t count, int64_t *total) {
+    const int64_t blocks = cols / 256, groups = cols / RUNS_OF_VALUES, size = runs_kinds[kind].size;
+    const uint8_t *q = p->small + o * blocks * size, *m = p->less + o * blocks * 8;
+    const int8_t *sc = p->scale + o * blocks * 8;
+    const int32_t *D = p->block_scale + o * blocks, *Dm = p->block_less + o * blocks;
+    for (int64_t k = 0; k < count; k++) total[k] = 0;
+    for (int64_t b = 0; b < blocks; b++) {
+        int8_t u[256];
+        __m256i w[8];
+        unpack(kind, q + b * size, u);
+        lanes_of_32((const uint8_t *)u, _mm256_setzero_si256(), w);
+        const __m256i scales = _mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i *)(sc + 8 * b))), offsets = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)(m + 8 * b)));
+        for (int64_t k = 0; k < count; k++) {
+            const int8_t *n = laid + k * cols + 256 * b;
+            __m256i a = _mm256_setzero_si256(), c = _mm256_setzero_si256();
+            for (int i = 0; i < 4; i++) { a = eight_rows(a, w[i], LOAD(n + 32 * i)); c = eight_rows(c, w[i + 4], LOAD(n + 128 + 32 * i)); }
+            const int64_t sum = wide_products(_mm256_mullo_epi32(_mm256_add_epi32(a, c), scales), LOAD(steps + k * groups + 8 * b));
+            const int32_t taken = eight_added(_mm256_mullo_epi32(offsets, LOAD(offs + k * groups + 8 * b)));
+            total[k] += (int64_t)D[b] * sum - (int64_t)Dm[b] * taken;
+        }
+    }
+}
+/* Kinds 2 and 4: as ``runs_sixteens`` makes them. A step's two runs come in the same lane of two vectors, each
+   times its scale and the two added: the eight steps' parts in their order. */
+static inline __attribute__((always_inline)) void lanes_sixteens(const int kind, const runs_t *p, int64_t o, int64_t cols, const int8_t *laid, const int32_t *under, const int32_t *steps,
+                                                                 int64_t count, int64_t *total) {
+    const int64_t blocks = cols / 256, groups = cols / RUNS_OF_VALUES, size = runs_kinds[kind].size, sums = cols / 16;
+    const uint8_t *q = p->small + o * blocks * size;
+    const int8_t *sc = p->scale + o * blocks * 16;
+    const int32_t *D = p->block_scale + o * blocks;
+    const __m256i least = _mm256_set1_epi8(kind == 4 ? 4 : 32);  /* taken off a small number of -4 or -32 up: from 0 up */
+    const __m128i times = _mm_cvtsi32_si128(kind == 4 ? 2 : 5);
+    for (int64_t k = 0; k < count; k++) total[k] = 0;
+    for (int64_t b = 0; b < blocks; b++) {
+        int8_t u[256];
+        __m256i w[8];
+        unpack(kind, q + b * size, u);
+        lanes_of_16((const uint8_t *)u, least, w);
+        const __m256i both = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(sc + 16 * b)));  /* runs 2r and 2r + 1 in the two halves of lane r */
+        const __m256i even = _mm256_srai_epi32(_mm256_slli_epi32(both, 16), 16), odd = _mm256_srai_epi32(both, 16);
+        for (int64_t k = 0; k < count; k++) {
+            const int8_t *n = laid + k * cols + 256 * b;
+            const int32_t *from = under + k * sums + 16 * b;
+            __m256i a = _mm256_sll_epi32(LOAD(from), times), c = _mm256_sll_epi32(LOAD(from + 8), times);
+            for (int i = 0; i < 4; i++) { a = eight_rows(a, w[i], LOAD(n + 32 * i)); c = eight_rows(c, w[i + 4], LOAD(n + 128 + 32 * i)); }
+            const __m256i parts = _mm256_add_epi32(_mm256_mullo_epi32(a, even), _mm256_mullo_epi32(c, odd));
+            total[k] += (int64_t)D[b] * wide_products(parts, LOAD(steps + k * groups + 8 * b));
+        }
+    }
+}
+#if defined(__AVXVNNI__)
+/* Kind 3: as ``runs_bytes`` makes them. A run's scale is its own, so each lane's part is taken into 64 bits where it
+   stands, and a position's lanes are added up once, after the row's last run. Runs past the last whole 256 columns
+   are summed against the values as they were given. */
+static inline __attribute__((always_inline)) void lanes_bytes(const runs_t *p, int64_t o, int64_t cols, const int8_t *laid, const int32_t *under, const int8_t *v, const int32_t *steps,
+                                                              int64_t count, int64_t *total) {
+    const int64_t groups = cols / RUNS_OF_VALUES, blocks = groups / 8;
+    const uint8_t *q = p->small + o * cols;
+    const int32_t *D = p->block_scale + o * groups;
+    __m256i wide[LANES_TOGETHER];
+    for (int64_t k = 0; k < count; k++) wide[k] = _mm256_setzero_si256();
+    for (int64_t b = 0; b < blocks; b++) {
+        __m256i w[8];
+        lanes_of_32(q + 256 * b, _mm256_set1_epi8((char)128), w);  /* a byte of -128 up, from 0 up */
+        const __m256i by = LOAD(D + 8 * b), by_odd = _mm256_srli_epi64(by, 32);
+        for (int64_t k = 0; k < count; k++) {
+            const int8_t *n = laid + k * cols + 256 * b;
+            __m256i a = _mm256_slli_epi32(LOAD(under + k * groups + 8 * b), 7), c = _mm256_setzero_si256();
+            for (int i = 0; i < 4; i++) { a = eight_rows(a, w[i], LOAD(n + 32 * i)); c = eight_rows(c, w[i + 4], LOAD(n + 128 + 32 * i)); }
+            const __m256i parts = _mm256_mullo_epi32(_mm256_add_epi32(a, c), LOAD(steps + k * groups + 8 * b));
+            wide[k] = _mm256_add_epi64(wide[k], _mm256_add_epi64(_mm256_mul_epi32(parts, by), _mm256_mul_epi32(_mm256_srli_epi64(parts, 32), by_odd)));
+        }
+    }
+    for (int64_t k = 0; k < count; k++) {
+        const int8_t *n = v + k * cols;
+        const int32_t *st = steps + k * groups;
+        const __m128i two = _mm_add_epi64(_mm256_castsi256_si128(wide[k]), _mm256_extracti128_si256(wide[k], 1));
+        int64_t rest = 0;
+        for (int64_t g = 8 * blocks; g < groups; g++) {
+            int32_t part = 0;
+            for (int i = 0; i < 32; i++) part += (int32_t)(int8_t)q[32 * g + i] * (int32_t)n[32 * g + i];
+            rest += (int64_t)(part * st[g]) * D[g];
+        }
+        total[k] = _mm_cvtsi128_si64(two) + _mm_extract_epi64(two, 1) + rest;
+    }
+}
+#endif
+
+typedef struct { const product_t *p; const int8_t *v, *laid; const int32_t *under, *steps, *offs; int64_t n; int64_t *out; int64_t step; atomic_long *next; int64_t some; } lanes_t;
+/* Rows are a pile (see TAKING). The rows a thread has taken go against a few positions at a time: those positions'
+   values stay near, and the rows' weights are read again for the next few. */
+static void lanes_rows(void *given, int64_t part, int64_t parts) {
+    const lanes_t *u = given;
+    const product_t *p = u->p;
+    const runs_t *kept = p->runs;
+    const int64_t cols = p->cols, groups = cols / RUNS_OF_VALUES, sums = cols / runs_kinds[kept->kind].run;
+    (void)part; (void)parts;
+    for (int64_t first; (first = atomic_fetch_add(u->next, u->some)) < p->outs; ) {
+        const int64_t last = first + u->some < p->outs ? first + u->some : p->outs;
+        for (int64_t j = 0; j < u->n; j += LANES_TOGETHER) {
+            const int64_t count = u->n - j < LANES_TOGETHER ? u->n - j : LANES_TOGETHER;
+            const int8_t *laid = u->laid + j * cols;
+            const int32_t *steps = u->steps + j * groups, *offs = u->offs ? u->offs + j * groups : 0, *under = u->under ? u->under + j * sums : 0;
+            for (int64_t o = first; o < last; o++) {
+                int64_t total[LANES_TOGETHER];
+                if (kept->kind == 0) lanes_eights(0, kept, o, cols, laid, steps, offs, count, total);
+                else if (kept->kind == 1) lanes_eights(1, kept, o, cols, laid, steps, offs, count, total);
+                else if (kept->kind == 2) lanes_sixteens(2, kept, o, cols, laid, under, steps, count, total);
+                else if (kept->kind == 4) lanes_sixteens(4, kept, o, cols, laid, under, steps, count, total);
+#if defined(__AVXVNNI__)
+                else lanes_bytes(kept, o, cols, laid, under, u->v + j * cols, steps, count, total);
+#endif
+                for (int64_t k = 0; k < count; k++) u->out[(j + k) * u->step + o] = finish8(p, o, total[k]);
+            }
+        }
+    }
+}
+/* The values are laid out once for both products: twice where one's runs are of 16 columns and the other's of 32. */
+static void sums_lanes(const model_t *m, const product_t *p, const product_t *p2, const given_t *g) {
+    const product_t *both[2] = {p, p2};
+    const int64_t cols = p->cols, groups = cols / RUNS_OF_VALUES, n = g->n;
+    int needed[2] = {0, 0}, offsets = 0;  /* a layout for runs of 32 columns, one for runs of 16; the offsets' sums */
+    for (int i = 0; i < 2; i++)
+        if (both[i] && lanes_take(both[i]->runs->kind)) {
+            needed[runs_kinds[both[i]->runs->kind].run == 16] = 1;
+            offsets |= with_offsets(both[i]);
+        }
+    const size_t each[2] = {(size_t)(n * cols) + sizeof(int32_t) * (size_t)(n * (cols / 32)), (size_t)(n * cols) + sizeof(int32_t) * (size_t)(n * (cols / 16))};
+    int8_t *room = needed[0] || needed[1] ? room_for(g->room, 0, (needed[0] ? each[0] : 0) + (needed[1] ? each[1] : 0)) : 0;
+    int8_t *laid[2] = {room, room + (needed[0] ? each[0] : 0)};
+    int32_t *offs = offsets ? room_for(g->room, 1, sizeof(int32_t) * (size_t)(n * groups)) : 0;
+    const int64_t threads = n * cols < m->least / 16 || m->threads < 2 ? 1 : (m->threads < n ? m->threads : n);
+    for (int sixteens = 0; sixteens < 2; sixteens++)
+        if (needed[sixteens]) {
+            atomic_long next = 0;
+            lanes_lay_t l = {g->high, n, cols, sixteens, laid[sixteens], (int32_t *)(laid[sixteens] + n * cols), &next};
+            hand_out(m, threads, lanes_lay, &l);
+        }
+    if (offs) runs_offsets(g, cols, offs);
+    for (int i = 0; i < 2; i++) {
+        const product_t *one = both[i];
+        if (!one) continue;
+        int64_t *out = i ? g->out2 : g->out;
+        const int64_t step = i ? g->step2 : g->step;
+        if (!lanes_take(one->runs->kind)) {  /* (this kind, on this processor: the own sums) */
+            const given_t alone = {n, g->high, g->low, g->steps, out, step, 0, 0, g->room};
+            sums_own(m, one, 0, &alone);
+            continue;
+        }
+        const int sixteens = runs_kinds[one->runs->kind].run == 16;
+        int64_t parts = n == 1 ? m->threads_one : m->threads;
+        if (parts < 1 || one->outs * cols * n < m->least) parts = 1;
+        if (parts > one->outs) parts = one->outs;
+        atomic_long next = 0;
+        /* (a kind from 0 up has nothing to start its runs' sums from, and only a kind with offsets reads their sums) */
+        lanes_t u = {one, g->high, laid[sixteens], (const int32_t *)(laid[sixteens] + n * cols), g->steps, offs, n, out, step, &next, parts > 1 ? TAKING(one->outs, parts) : one->outs};
+        hand_out(m, parts, lanes_rows, &u);
+    }
+}
+static int takes_lanes(int64_t run) { return run == RUNS_OF_VALUES; }  /* such weights' values */
+#endif
+
 static const way_t ways[] = {
     {"own", takes_own, needs_own, sums_own},
 #if defined(DOT8) || defined(EIGHTS)
@@ -1854,6 +2097,9 @@ static const way_t ways[] = {
 #ifdef UNIT8
     {"unit, 8-bit", takes_unit8, 0, sums_unit8},
     {"unit, in runs", takes_unit_runs, 0, sums_unit_runs},  /* of products whose weights are kept in runs, and of no others */
+#endif
+#ifdef EIGHTS
+    {"lanes, in runs", takes_lanes, 0, sums_lanes},  /* of products whose weights are kept in runs, and of no others */
 #endif
 };
 #define WAYS ((int64_t)(sizeof(ways) / sizeof(ways[0])))

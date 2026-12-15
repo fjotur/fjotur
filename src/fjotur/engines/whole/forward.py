@@ -295,6 +295,11 @@ class Way:
     runs: bool = False  # it is for weights kept in runs of small whole numbers, which it takes as they are kept; and for no others
 
 
+# Timed on an i7-12700K (inside WSL; one thread and eight, made-up matrices of 2048 to 21504 columns, every kind of runs;
+# experiments/time_runs_ways.py): the lanes' way was the faster at every count of positions, 1.05 to 1.3 times at one
+# position, 1.2 to 1.5 at two to four, 1.5 to 2 from twelve. One position is left to the own sums all the same: that is
+# a token being written, whose time in a pool has not been taken with it.
+LANES_FROM = 2
 LONG_RUN = 256  # with 8-bit values in shorter runs than this, a run's sums are read out of the matrix unit too often to be worth it
 # In the order they are preferred where more than one can be used. The matrix unit takes up to 16 positions in one
 # reading of the weights and costs the same however full its squares are; the sums of 16 rows against 4 positions
@@ -314,6 +319,10 @@ WAYS = [
     # fast, 32: 1.36, 64: 1.78, 128: 2.0.
     Way("unit, in runs", "the processor's matrix unit, weights kept in runs", 24, lambda w, run: None, lambda run: run == by_runs.VALUES_RUN, True,
         needs="a matrix unit (Arm SME) whose vectors hold 512 bits", runs=True),
+    # On x86 such weights' own sums give every position's values the weights' signs and add four columns' sums up
+    # to runs; this way lays a call's values and a row's columns out so that neither is needed (see the C side).
+    Way("lanes, in runs", "this program's sums with a run of the weights to a lane of a vector, weights kept in runs", LANES_FROM, lambda w, run: None,
+        lambda run: run == by_runs.VALUES_RUN, True, needs="AVX2 on x86", runs=True),
 ]
 
 
