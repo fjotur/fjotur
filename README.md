@@ -74,7 +74,10 @@ thinking token appears.
 | A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC | 522 tokens in 3.2 s, 1,975 in 7.6 s, 7,751 in 27.1 s: 163 to 286 tokens/s | About 36 tokens/s |
 | One Windows PC: its processor and its RTX 4070 Ti 12 GB | 522 tokens in 5.6 s, 1,975 in 17.0 s, 7,751 in 64.2 s: 94 to 121 tokens/s | About 12 tokens/s |
 
-Reading a long new prompt is the slow part. Only a small result passes between the machines for each token, never the
+Reading a long new prompt is the slow part. The next turn of the same conversation does not read again what came
+before: on the one-PC setup, with a 3,917-token first prompt, a follow-up of about 55 new tokens started writing in
+about 1 s and one of about 480 in about 5.8 s, where reading the whole prompt new took 32 s (2026-12-15, not
+thinking). Only a small result passes between the machines for each token, never the
 weights. The second row is slower because the layers that don't fit on the card run on the PC's processor, which is
 slower at this than the Mac's.
 
