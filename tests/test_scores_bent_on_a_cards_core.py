@@ -177,7 +177,8 @@ def test_a_model_the_cards_kernels_take_draws_from_its_bent_scores_too(first_kin
     spec does from scores bent by a table."""
     reference = integer_spec.Reference(first_kind_bent)
     model = cards_core(how).open(first_kind_bent)
-    assert isinstance(model.bends, chance.Bent) and (model.lies is not None) == how.startswith("memory where it lies")
+    its_own = how.startswith("memory where it lies") or how in ("recorded", "on a card, step by step")  # (the ways that have the card's own kernels)
+    assert isinstance(model.bends, chance.Bent) and (model.lies is not None) == its_own
     read_on_a_card_as_the_reference_reads(model, reference, how, tokens=first_kind_tokens)
     text = first_kind_tokens(24, 1)
     with torch.no_grad():
