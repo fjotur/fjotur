@@ -530,6 +530,31 @@ def test_a_job_that_never_finds_room_fails_and_what_it_remembered_is_given_back(
         there.close()
 
 
+def test_a_prompt_read_over_again_and_refused_again_counts_as_waiting_so_a_job_that_never_fits_is_not_read_for_an_hour():
+    from fjotur.engine import NoRoom
+
+    refused = []
+
+    class NeverFits(Slow):  # the prompt takes a while to read, and at its end the device has no room for the job: every time
+        def run(self, ref, job, **kwargs):
+            if job.startswith("long") and len(kwargs.get("tokens") or ()) > 4:
+                _time.sleep(0.6)
+                refused.append(job)
+                raise NoRoom("no memory of its own left for a job to remember 4096 positions")
+            return super().run(ref, job, **kwargs)
+
+    there = Devices({"a": 1000}, engine=NeverFits, carry_wait=1.5)
+    try:
+        answer = there.pool.submit("long", [5, 6, 7, 8, 9, 10], 12)
+        with pytest.raises(NoRoom, match="no device had room.*remember 4096 positions"):
+            list(answer)
+        # Put in again a second after the first refusal, it read the prompt again (0.6 s) and was refused again with
+        # nothing written: 1.6 s of the 1.5 it may wait. Counting only the second between, it was read a third time.
+        assert len(refused) == 2 and answer.room_waits == 1
+    finally:
+        there.close()
+
+
 def test_with_every_device_of_the_model_gone_an_answer_ends_soon_and_says_who_holds_them():
     from fjotur.front import Interrupted
 

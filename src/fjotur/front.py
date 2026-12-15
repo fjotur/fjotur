@@ -1299,6 +1299,7 @@ class Carried:
         self.room_waits = 0  # how often it was put in again after a device had no room for it
         self.stepped_aside = 0  # how often it gave its seat up for an interactive job and was put in again
         self._room_waited = 0.0  # seconds spent so, in all
+        self._refused: tuple[float, int] | None = None  # when it was last put in again for room, and how many tokens it had written then
         self.stalled = 0.0  # seconds it spent between lines
         self._name = job
         self.first, self._devices = pool._start(job, self._tokens, max_tokens, sampling, stop, kind, behind, machines, within)
@@ -1366,7 +1367,8 @@ class Carried:
     def _carry(self, error: Exception) -> None:
         """Put the answer in the layout that stands, after its line was lost or, with ``NoRoom``, after its device had no
         room for it: then nothing is lost, so the job is put in again after a moment (another job may have ended, or the
-        layout may have changed), for at most ``carry_wait`` seconds of such waits in all, and that is not a carry."""
+        layout may have changed), for at most ``carry_wait`` seconds of such waits in all, and that is not a carry.
+        What it read over again before a refusal that followed with nothing more written is such a wait as well."""
         pool = self._pool
         # A batch job that stepped aside for an interactive one is put in again at once, behind it, and waits as long
         # as it takes: nothing has gone wrong, and the rule decides when it goes on.
@@ -1382,6 +1384,11 @@ class Carried:
         if not room and self.carries >= pool._most_carries:
             raise LineLost(f"the line was lost {self.carries + 1} times while this was being written; the last time: {error}") from error
         began = pool._clock()
+        if room and not stepped and self._refused is not None and len(self._written) == self._refused[1]:
+            # Put in again, it was refused again with nothing more written: what it read over again was waiting too.
+            # (A prompt of 2,500 tokens that a card had no room for past 2,048 was read again every second of the
+            # wait, a minute each time, and its caller heard nothing for as long as it stayed.)
+            self._room_waited += max(0.0, began - self._refused[0])
         try:
             while not self._closed:
                 if room and not stepped and self._room_waited + pool._clock() - began >= pool._carry_wait:
@@ -1448,6 +1455,7 @@ class Carried:
             self.stalled += pool._clock() - began
             if room and not stepped:
                 self._room_waited += pool._clock() - began
+                self._refused = (pool._clock(), len(self._written))
 
     @property
     def served_by(self) -> dict | None:
