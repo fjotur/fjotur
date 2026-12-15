@@ -96,7 +96,7 @@ answers have not been measured for any model.
 | Model | Kind | Split across machines | Same text on every kind of device |
 | --- | --- | --- | --- |
 | Qwen2.5 0.5B Instruct | dense, 24 layers | yes | yes |
-| Qwen2.5 1.5B Instruct (the default) | dense, 28 layers | yes | yes |
+| Qwen2.5 1.5B Instruct (the default where less than 7 GiB is lent) | dense, 28 layers | yes | yes |
 | Qwen2.5 14B Instruct | dense, 48 layers | yes | yes |
 | Qwen2.5 32B Instruct | dense, 64 layers | not yet (one machine's processor) | not checked yet |
 | Qwen4-35B-A3B | mixture of experts, 40 layers | yes | yes, on the three kinds in the table above |
@@ -138,8 +138,8 @@ cache.
 ## Quick start
 
 On the machine that stays on most, create the pool: on the page the installer opened, pick a model and how much memory
-to keep for yourself, or in a terminal run the command below. The first time, it downloads a model (Qwen2.5 1.5B by
-default, about 2 GB):
+to keep for yourself, or in a terminal run the command below. The first time, it downloads a model (by default Qwen3.5 4B,
+about 5 GB, where the machine lends 7 GiB or more as the pool is made, otherwise Qwen2.5 1.5B, about 2 GB):
 
 ```bash
 fjotur pool create

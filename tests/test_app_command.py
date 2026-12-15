@@ -29,6 +29,7 @@ A_MAC = {"processor": {"system": "Darwin", "memory_bytes": 16 * 2**30}, "cards":
 def run(argv, tmp, **more):
     out = io.StringIO()
     more.setdefault("stock", lambda: NOTHING_TO_LEND)  # never this machine's own
+    more.setdefault("memory_now", lambda: None)  # nor its memory: how much it lends now is not known
     code = main(argv, environ={}, out=out, system="Darwin", home=tmp, run_host=more.pop("run_host", lambda words: None), **more)
     return code, out.getvalue()
 
@@ -219,6 +220,20 @@ def test_a_pool_is_made_from_nothing_and_its_driver_lends_what_its_owner_says_ye
 
     planned = plan(dataclasses.replace(made, whole_models="/cache/whole"), A_MAC)  # the host gives it its models' folder
     assert planned.meet and planned.front and [w.device for w in planned.workers] == ["someones-macbook-pro.cpu"]
+
+
+def test_a_new_pool_serves_the_larger_default_on_a_machine_lending_enough_now_and_the_named_one_where_one_is_named(tmp_path):
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import read_settings
+
+    gib = 1024**3
+    for folder, available, named, served in (("full", 10, None, "Qwen/Qwen2.5-1.5B-Instruct"), ("empty", 14, None, "Qwen/Qwen3.5-4B"),
+                                              ("named", 14, "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-0.5B-Instruct")):
+        settings = tmp_path / folder / "host.toml"  # 16 GiB, 4 kept by default: 6 or 10 lent
+        code, said = run(["pool", "create", "--no-wait", "--yes", "--settings", str(settings), *(["--model", named] if named else [])],
+                         tmp_path, reach=Reach(), stock=lambda: A_MAC, memory_now=lambda: Reading(16 * gib, available * gib))
+        assert code == 0 and read_settings(settings.read_text()).front.model == served
+        assert (f"serving {served}: it lends" in said) is (named is None)
 
 
 def test_a_new_pools_driver_lends_to_its_own_pool_under_a_credential_of_its_own(tmp_path):

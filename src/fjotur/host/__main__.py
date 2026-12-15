@@ -800,7 +800,7 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
     join`), and is then the host of a machine in a pool."""
     from .. import joining
     from ..reach import local_name, reach_for
-    from ..setup import DEFAULT_MODEL, MEET_PORT, machine_name
+    from ..setup import MEET_PORT, default_model, machine_name
     from ..new_pool import make_pool
     from .memory_now import memory_here
     from .no_pool import NoPool
@@ -839,7 +839,7 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
     name = machine_name(local_name(system) or platform.node())
     actions = NoPool(settings_path, machine=lambda: name, system=system, reach=reach_for("home network", system), meet_port=MEET_PORT,
                      models=catalog.shipped(), shelf=catalog.Shelf(cache_folder(system, os.environ, pathlib.Path.home()) / "models"),
-                     default_model=DEFAULT_MODEL, memory_now=reader.now if reader is not None else lambda: None,
+                     default_for=default_model, memory_now=reader.now if reader is not None else lambda: None,
                      stock=stock_now, stocked=lambda: stock[0] if stock else None, make_pool=make_pool, port_free=_port_free,
                      restart=restart, clock=time.time)
     files = pathlib.Path(__file__).resolve().parent.parent / "web"

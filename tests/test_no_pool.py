@@ -12,6 +12,7 @@ from fjotur.host.page import PageError, PageServer
 from fjotur.host.plan import Unit, read_settings
 from fjotur.models import catalog
 from fjotur.new_pool import make_pool
+from fjotur.setup import default_model
 
 GIB = 2**30
 TOKEN = "t0ken"
@@ -35,7 +36,7 @@ class Reach:
         self.opened.append(port)
 
 
-def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, clock=None, stocked=True):
+def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, clock=None, stocked=True, available_gib=7.2):
     restarts, made, looked = [], [], []
 
     def making(settings, **given):
@@ -47,8 +48,8 @@ def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, cloc
         return port_free
 
     actions = NoPool(tmp_path / "host.toml", machine=lambda: "mbp", system="Darwin", reach=reach or Reach(), meet_port=47311,
-                     models=catalog.shipped(), shelf=catalog.Shelf(tmp_path / "models"), default_model="Qwen/Qwen2.5-1.5B-Instruct",
-                     memory_now=lambda: Reading(16 * GIB, int(7.2 * GIB)),
+                     models=catalog.shipped(), shelf=catalog.Shelf(tmp_path / "models"), default_for=default_model,
+                     memory_now=lambda: Reading(16 * GIB, int(available_gib * GIB)),
                      stock=stock or (lambda: {"cpu": "a processor"}), stocked=lambda: {"cpu": "a processor"} if stocked else None,
                      make_pool=making, port_free=free,
                      restart=restarts.append, clock=clock or (lambda: 1000.0), start=lambda work: work())
@@ -58,6 +59,17 @@ def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, cloc
 @pytest.fixture(autouse=True)
 def lend_the_processor(monkeypatch):
     monkeypatch.setattr("fjotur.host.no_pool.propose", lambda stock: (Unit("cpu", "whole", memory_gib=4.0),))
+
+
+def test_the_default_model_is_the_one_for_what_the_machine_lends_now_not_for_what_it_has():
+    assert default_model(None) == default_model(6.99) == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert default_model(7.0) == default_model(40.0) == "Qwen/Qwen3.5-4B"
+
+
+def test_a_machine_lending_enough_now_is_offered_the_larger_default(tmp_path):
+    defaults = lambda available: [m["name"] for m in no_pool(tmp_path, available_gib=available)[0].setup()["models"] if m["default"]]
+    assert defaults(7.2) == ["Qwen/Qwen2.5-1.5B-Instruct"]  # 16 GiB, 4 kept: 3.2 lent
+    assert defaults(11.0) == ["Qwen/Qwen3.5-4B"]  # the same machine emptier: 7 lent
 
 
 def test_a_machine_in_no_pool_says_what_making_one_here_would_be(tmp_path):

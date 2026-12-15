@@ -13,6 +13,19 @@ import re
 from .models.catalog import Model
 
 DEFAULT_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"  # small enough for two 8 GB machines, large enough to be worth asking
+# The model a new pool serves unless told, by what this machine lends now (its free memory less what its owner keeps,
+# with its cards): the first whose least it reaches. 4B takes 4.52 GiB of weights and some 0.41 GiB a request at 8K
+# positions, 6.81 GiB at most in all; below that the smaller one, which a full machine can still hold.
+DEFAULTS_BY_LENDABLE = ((7.0, "Qwen/Qwen3.5-4B"), (0.0, DEFAULT_MODEL))
+
+
+def default_model(lendable_gib: float | None) -> str:
+    """The model a new pool serves unless told, for a machine lending ``lendable_gib`` now (None: not known)."""
+    if lendable_gib is not None:
+        for least, name in DEFAULTS_BY_LENDABLE:
+            if lendable_gib >= least:
+                return name
+    return DEFAULT_MODEL
 MEET_PORT, HTTP_PORT = 47311, 47312
 
 

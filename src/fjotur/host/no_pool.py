@@ -34,6 +34,15 @@ def shares_memory(unit: Unit) -> bool:
     return not (unit.device or "").startswith("cuda")
 
 
+def lendable_now_gib(reading, units) -> float | None:
+    """What this machine lends now: its free memory less what its owner keeps by default, with its cards' memory; None
+    while its memory cannot be read."""
+    if reading is None:
+        return None
+    share = max(0.0, reading.available_bytes / GIB - keep_free_default(reading.total_bytes))
+    return share + sum(u.memory_gib or 0 for u in units or () if not shares_memory(u))
+
+
 def sized(units: tuple[Unit, ...], share_gib: float, needs_gib: float | None = None) -> tuple[Unit, ...]:
     """``units`` as ``propose`` gives them, those lending the machine's own memory given ``share_gib`` together (what
     its owner lets go of now) in place of the quarter it guesses, each no more than the model ``needs_gib``: what is left
@@ -52,12 +61,12 @@ class NoPool:
     asks = batches = openai_batches = usage_to = command_batches = memory = None  # what a host with a pool may have
 
     def __init__(self, settings: pathlib.Path, *, machine: Callable[[], str], system: str, reach, meet_port: int,
-                 models: Mapping[str, catalog.Model], shelf: catalog.Shelf, default_model: str, memory_now: Callable,
+                 models: Mapping[str, catalog.Model], shelf: catalog.Shelf, default_for: Callable[[float | None], str], memory_now: Callable,
                  stock: Callable[[], dict], stocked: Callable[[], dict | None], make_pool: Callable,
                  port_free: Callable[[int], bool], restart: Callable[[str], None], clock: Callable[[], float],
                  start: Callable[[Callable[[], None]], None] = lambda work: threading.Thread(target=work, daemon=True).start()):
         self.path, self._machine, self._system, self._reach, self._meet_port = settings, machine, system, reach, meet_port
-        self._models, self._shelf, self._default, self._memory_now = models, shelf, default_model, memory_now
+        self._models, self._shelf, self._default_for, self._memory_now = models, shelf, default_for, memory_now
         self._stock, self._stocked, self._make_pool, self._port_free = stock, stocked, make_pool, port_free
         self._restart, self._clock, self._start = restart, clock, start
         self._network: tuple[float, dict] | None = None
@@ -90,6 +99,7 @@ class NoPool:
         stock = self._stocked()
         units = propose(stock) if stock is not None else None
         cards = sum(u.memory_gib or 0 for u in units if not shares_memory(u)) if units is not None else None
+        default = self._default_for(lendable_now_gib(reading, units))
         with self._lock:
             creating = dict(self._creating) if self._creating else None
         return {
@@ -102,7 +112,7 @@ class NoPool:
                        "lendable_now_gib": round(lendable, 1) if lendable is not None else None,
                        "cards_gib": round(cards, 1) if cards is not None else None},
             "network": self.network(),
-            "models": [self._model(name, model, None if lendable is None else lendable + (cards or 0), units)
+            "models": [self._model(name, model, None if lendable is None else lendable + (cards or 0), units, default)
                        for name, model in self._models.items()],
             "creating": creating,
         }
@@ -145,7 +155,7 @@ class NoPool:
         runs = self._wanted(model, units)[1]
         return sum(w.file.size for w in runs) / HEADROOM / GIB if runs else None
 
-    def _model(self, name: str, model: catalog.Model, lendable: float | None, units) -> dict:
+    def _model(self, name: str, model: catalog.Model, lendable: float | None, units, default: str) -> dict:
         front, runs = self._wanted(model, units)
         wanted = front + runs
         # Its weights as the units hold them, over what placement fills of a unit: an estimate, until the first start
@@ -155,7 +165,7 @@ class NoPool:
                 "needs_gib": round(needs, 1) if needs is not None else None,
                 "fits_here": needs is not None and lendable is not None and needs <= lendable,
                 "downloaded": bool(wanted) and all(verified(w.into, w.file) for w in wanted),
-                "default": name == self._default}
+                "default": name == default}
 
     def _wanted(self, model: catalog.Model, units) -> tuple[list, list]:
         """The files this machine downloads of ``model`` as the driver: the front's, and what its units run (the

@@ -207,7 +207,8 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
          node: str | None = None, sleep: Callable[[float], None] = time.sleep, host=None, post=None,
          languages: Callable[[], list[str]] | None = None, rmtree: Callable[[pathlib.Path], None] | None = None,
          page_answers: Callable[[int], bool] | None = None, open_page: Callable[[str], bool] | None = None,
-         remove_later: Callable[[list[pathlib.Path]], str | None] | None = None) -> int:
+         remove_later: Callable[[list[pathlib.Path]], str | None] | None = None,
+         memory_now: Callable[[], object] | None = None) -> int:
     import platform
 
     words = list(sys.argv[1:] if argv is None else argv)
@@ -304,8 +305,13 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
             from .reach import local_name
 
             node = local_name(system or platform.system()) or platform.node()
+        if memory_now is None:  # what this machine lends now decides the model served, where none is named
+            from .host.memory_now import memory_here
+
+            reader = memory_here()
+            memory_now = reader.now if reader is not None else lambda: None
         return pool_create(settings, args.rest[1:], say, reach=reach, stock=stock, ask=ask, node=node,
-                           run_host=run_host, folder=folder, clock=clock, sleep=sleep)
+                           run_host=run_host, folder=folder, clock=clock, sleep=sleep, memory_now=memory_now)
     if args.what == "pool" and args.rest[:1] == ["remove"]:
         return pool_remove(settings, args.rest[1:], say)
     if args.what == "invite":
@@ -659,12 +665,13 @@ HOST_SILENT_S = 60.0  # a running host rewrites its status every few seconds: on
 
 
 def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, stock=None, ask=input, node: str = "",
-                run_host=None, folder: pathlib.Path | None = None, clock=time.time, sleep=time.sleep) -> int:
+                run_host=None, folder: pathlib.Path | None = None, clock=time.time, sleep=time.sleep,
+                memory_now: Callable[[], object] = lambda: None) -> int:
     from . import members
 
     if not settings.exists():
         return _new_pool(settings, rest, say, reach=reach, stock=stock, ask=ask, node=node, run_host=run_host, folder=folder,
-                         clock=clock, sleep=sleep, follow_after="--no-wait" not in rest)
+                         clock=clock, sleep=sleep, follow_after="--no-wait" not in rest, memory_now=memory_now)
     data = _settings_data(settings)
     if "front" not in data:
         say("this machine runs no front: the driver is the machine whose settings have [front]")
@@ -688,12 +695,14 @@ def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, sto
 
 
 def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask, node, run_host, folder,
-              clock=time.time, sleep=time.sleep, follow_after: bool = True) -> int:
+              clock=time.time, sleep=time.sleep, follow_after: bool = True, memory_now: Callable[[], object] = lambda: None) -> int:
     """A pool from nothing: this machine its driver, reached over the owner's network, lending what the owner says yes
-    to, its front serving a model of the catalog; then kept running."""
+    to, its front serving a model of the catalog (where none is named, the one for what this machine lends now); then
+    kept running."""
+    from .host.no_pool import lendable_now_gib
     from .models import catalog
     from .new_pool import make_pool
-    from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, machine_name
+    from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, default_model, machine_name
 
     problems = reach.problems()
     if problems:
@@ -702,8 +711,8 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
         say("then run `fjotur pool create` again")
         return 2
     models = catalog.shipped()
-    model = rest[rest.index("--model") + 1] if "--model" in rest else DEFAULT_MODEL
-    if model not in models:
+    model = rest[rest.index("--model") + 1] if "--model" in rest else None
+    if model is not None and model not in models:
         say(f"no model {model} in this version; one of: {', '.join(sorted(models))}")
         return 2
     try:
@@ -713,6 +722,16 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
         return 2
     machine = rest[rest.index("--name") + 1] if "--name" in rest else machine_name(node)
     units = _lend(stock, ask, say, rest)
+    if model is None:
+        try:
+            reading = memory_now()
+        except (OSError, ValueError, AttributeError):
+            reading = None
+        lendable = lendable_now_gib(reading, units)
+        model = default_model(lendable)
+        model = model if model in models else DEFAULT_MODEL
+        said = "how much it lends now is not known" if lendable is None else f"it lends {lendable:.1f} GiB now"
+        say(f"serving {model}: {said} (another with --model)")
     pool = make_pool(settings, machine=machine, model=models[model], address=reach.address(),
                      network=getattr(reach, "setting", "home network"), units=units)
     say(f"pool {pool}: {machine} is its driver, serving {model}; its settings are {settings}")
