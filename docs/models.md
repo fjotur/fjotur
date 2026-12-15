@@ -88,7 +88,8 @@ How close a file is to the original model is said only of the file that was meas
 the original read the same conversations and compares them at every position, and its report (`--out`) carries the sha256 of the file it read and says which weights the original read them with (the model's own files, or a GGUF file's). Uploading a file needs
 `--measured <report>`, and the model card then gives the counts (at how many positions both gave the same most likely next token, and how far apart the two distributions were), and says which weights read the conversations as the original.
 For a file uploaded before it was measured, `--card-only` writes the card again, with the report or with `--not-measured`; with `--not-measured` the card says the file hasn't been
-measured, and says nothing about how close it is. Pinning takes the same
+measured, and says nothing about how close it is. Something known of a file that those conversations don't show (tokens the original treats specially and the file
+doesn't, say, which none of them uses) goes on the card as a sentence, with `--known "<sentence>"`, once for each, on upload and with `--card-only`. Pinning takes the same
 `--measured <report>` and keeps the counts under `whole.measured` in the list, and with them, where the report says it, which weights read the conversations as the original (`original`: the model's own files or a GGUF file's, and those files by name and size). A report whose sha256 isn't this file's is refused by both, pinning a different file drops the earlier
 file's record, and the record isn't counted in the list's fingerprint (the file is the same file before and after it is measured). The files published before 2026-12-14 have no record in the list yet.
 
