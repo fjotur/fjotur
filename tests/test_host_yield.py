@@ -464,3 +464,17 @@ def test_a_model_served_by_other_machines_without_the_drivers_units_lets_input_h
     assert driver_needed(lambda: (pool, 1.0))() is None
     two = {"models": {"m": {"layout": "x", "stands_without_driver": True}, "n": {"layout": "y", "stands_without_driver": False}}}
     assert driver_needed(lambda: (two, 1.0))() == "no other machine in the pool can serve n"
+
+
+def test_the_owner_module_loads_where_there_is_no_user_id(monkeypatch):
+    """Windows has no ``os.getuid``; the host loads this module there all the same."""
+    import importlib
+    import os
+
+    import fjotur.host.owner as owner
+
+    monkeypatch.delattr(os, "getuid", raising=False)
+    importlib.reload(owner)
+    assert owner.session_bus_address({"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x"}) == "unix:path=/x"
+    monkeypatch.undo()
+    importlib.reload(owner)

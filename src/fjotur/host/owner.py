@@ -194,10 +194,11 @@ class SessionBus:
             lib.dbus_message_unref(reply)
 
 
-def session_bus_address(environ=os.environ, uid: Callable[[], int] = os.getuid) -> str:
+def session_bus_address(environ=os.environ, uid: Callable[[], int] | None = None) -> str:
     """Where the user's session bus is: as the environment says, or where systemd puts it for a host started before
-    any login set the environment."""
-    return environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{uid()}/bus"
+    any login set the environment. ``os.getuid`` is looked up only here: Windows has none, and this module is loaded
+    there too."""
+    return environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{(uid or os.getuid)()}/bus"
 
 
 # How long since the last input, asked of the desktop the owner is logged in to, in the order tried: GNOME's
