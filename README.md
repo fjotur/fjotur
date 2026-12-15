@@ -260,8 +260,10 @@ Not yet: other model families, and machines of people you don't know.
   machines; they are not a way to run other people's work.
 - **Systems:** tested on macOS with Apple silicon, on Windows with NVIDIA cards, and on Ubuntu 24.04 with an NVIDIA
   card. On Linux, Fjotur runs as your own background service, with no `sudo`, and comes back after a restart.
-- **Linux desktops:** a Linux machine without a screen always lends. On a Linux desktop Fjotur can't yet tell when you
-  are using it, so it keeps lending until you pause it.
+- **Linux desktops:** a Linux machine without a screen always lends. On GNOME, and on KDE under X11, Fjotur sees
+  when you are typing or moving the pointer and steps aside; on KDE under Wayland it can't yet tell, and on Wayland it
+  can't see a full-screen window, so there it keeps lending until you pause it. Checked in virtual machines running
+  GNOME 46 and KDE Plasma 5.27, not yet on a Linux desktop someone sits at.
 - **NVIDIA drivers:** the installer reads which CUDA the card's driver runs (`nvidia-smi`, top right). 13.2 or newer
   gets PyTorch 2.15.0 built for CUDA 13.2, checked on a real card; 12.6 to 13.1 gets PyTorch 2.14.1 built for CUDA 12.6,
   not yet checked on a real card; older drivers stop the install with a request to update the driver first.
