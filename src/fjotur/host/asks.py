@@ -31,9 +31,12 @@ DRAWN = ("top_k", "top_p", "presence_penalty", "frequency_penalty")  # how a tok
 
 
 class AskFailed(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    """``retry_after``: for a pool too busy to take the ask ("busy"), the seconds after which to send it again, where
+    the entry said (its ``Retry-After``)."""
+
+    def __init__(self, code: str, message: str, retry_after: int | None = None) -> None:
         super().__init__(message)
-        self.code = code
+        self.code, self.retry_after = code, retry_after
 
 
 Stream = Callable[[dict, Callable[[], bool]], Iterator[dict]]
@@ -177,8 +180,9 @@ class Asks:
         if record["state"] not in DONE:
             raise AskFailed("not_finished", f"{job_id} is {record['state']}")
         if record["answer"] is None:  # failed or lost before any answer: what it wrote, and why
-            raise AskFailed((record.get("error") or {}).get("code", "failed"),
-                            (record.get("error") or {}).get("message", f"{job_id} ended {record['state']}"))
+            error = record.get("error") or {}
+            raise AskFailed(error.get("code", "failed"), error.get("message", f"{job_id} ended {record['state']}"),
+                            error.get("retry_after"))
         return record["answer"]
 
     def cancel(self, caller: str, job_id: str) -> dict:
@@ -244,7 +248,8 @@ class Asks:
                     self._save(record)
                     saved = self._monotonic()
         except AskFailed as e:
-            record.update(state="failed", ended_at=self._clock(), error={"code": e.code, "message": str(e)})
+            record.update(state="failed", ended_at=self._clock(), error={
+                "code": e.code, "message": str(e), **({"retry_after": e.retry_after} if e.retry_after is not None else {})})
             self._save(record)
             return
         except Exception as e:  # noqa: BLE001 - the entry could not be reached, or broke off: said
@@ -323,7 +328,9 @@ def entry_stream(port: int, key: Callable[[], str], timeout: float = 900.0) -> S
             if answer.status != 200:
                 said = json.loads(answer.read() or b"{}")
                 message = (said.get("error") or {}).get("message", f"the entry answered {answer.status}")
-                raise AskFailed("busy" if answer.status == 503 else "failed", message)
+                after = answer.getheader("Retry-After")
+                raise AskFailed("busy" if answer.status == 503 else "failed", message,
+                                int(after) if after and after.isdigit() else None)
             buffer = b""
             while not stopped():
                 chunk = answer.read1(65536) if hasattr(answer, "read1") else answer.read(65536)
@@ -358,7 +365,8 @@ class RemoteAsks:
         except (OSError, ValueError) as e:
             raise AskFailed("driver_unreachable", f"the pool's driver could not be reached: {e}") from e
         if status >= 400:
-            raise AskFailed(answer.get("code", "failed"), answer.get("error", f"the driver answered {status}"))
+            raise AskFailed(answer.get("code", "failed"), answer.get("error", f"the driver answered {status}"),
+                            answer.get("retry_after"))
         return answer
 
     def start(self, caller: str, ask: dict, client: str | None = None) -> dict:

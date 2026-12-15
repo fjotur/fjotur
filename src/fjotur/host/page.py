@@ -161,17 +161,21 @@ def _handler(page: PageServer):
         def log_message(self, *args) -> None:  # the host's log is for what happens, not for every request
             pass
 
-        def _json(self, status: int, body) -> None:
+        def _json(self, status: int, body, headers: dict[str, str] | None = None) -> None:
             data = json.dumps(body, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
 
         def _error(self, error: PageError) -> None:
-            self._json(error.status, {"error": str(error), "code": error.code, **error.more})
+            after = error.more.get("retry_after")  # a busy pool: when to send it again, as the entry's Retry-After says
+            self._json(error.status, {"error": str(error), "code": error.code, **error.more},
+                       {"Retry-After": str(after)} if after is not None else None)
 
         def _checked(self, writes: bool) -> None:
             if self.headers.get("Host", "") not in page.hosts:
@@ -442,7 +446,8 @@ def _handler(page: PageServer):
                                       "choices": [{"index": 0, "delta": {}, "finish_reason": whole["choices"][0]["finish_reason"]}]}, ensure_ascii=False))
                     event("[DONE]")
                 except PageError as error:
-                    event(json.dumps({"error": {"message": str(error), "type": "server_error", "code": error.code}}))
+                    event(json.dumps({"error": {"message": str(error), "type": "server_error", "code": error.code,
+                                                **({"retry_after": error.more["retry_after"]} if "retry_after" in error.more else {})}}))
                 self.wfile.write(b"0\r\n\r\n")
             except OSError:  # the page went away: the ask is cancelled there too
                 try:

@@ -240,3 +240,36 @@ def test_an_answer_cut_while_the_model_was_still_thinking_says_so(tmp_path):
     answer = asks.result("owner", job)
     assert answer["text"] == "" and answer["thinking"]
     assert any("still thinking" in w for w in answer["warnings"])
+
+
+def test_an_ask_the_pool_is_too_busy_to_take_says_when_to_send_it_again(tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from fjotur.host.asks import entry_stream
+
+    class Busy(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            data = json.dumps({"error": {"message": "every seat of m is taken", "code": "busy"}}).encode()
+            self.send_response(503)
+            self.send_header("Retry-After", "240")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Busy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        asks = Asks(tmp_path, entry_stream(server.server_address[1], lambda: "key"))
+        job = asks.start("owner", {"model": "m", "prompt": "hello", "temperature": 0})["job_id"]
+        wait_done(asks, "owner", job)
+        with pytest.raises(AskFailed) as refused:
+            asks.result("owner", job)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert refused.value.code == "busy" and refused.value.retry_after == 240
+    assert "every seat" in str(refused.value)

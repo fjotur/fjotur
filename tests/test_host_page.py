@@ -673,3 +673,31 @@ def test_settings_say_what_the_owner_keeps_or_leave_it_to_the_machine():
     assert keep_free_default(16 * 2**30) == 4.0 and keep_free_default(64 * 2**30) == 12.8
     with pytest.raises(ValueError):
         read_settings(SETTINGS + '\n[yield]\nshort_of_memory = "never"\n')
+
+
+class TooBusy(Asking):
+    """A machine that is not the driver, whose ask the pool was too busy to take."""
+
+    def ask_result(self, caller, job_id):
+        raise PageError("busy", "every seat is taken", 503, retry_after=240)
+
+
+def test_an_ask_the_pool_was_too_busy_for_says_through_the_page_when_to_send_it_again(tmp_path):
+    (tmp_path / "web").mkdir()
+    server = PageServer(TooBusy(), tmp_path / "web", TOKEN, port=0)
+    try:
+        link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+        link.request("POST", "/v1/chat/completions", json.dumps({"model": "m", "messages": []}).encode(),
+                     {"Host": f"127.0.0.1:{server.port}", "X-Fjotur-Token": TOKEN})
+        answer = link.getresponse()
+        body = json.loads(answer.read())
+        link.close()
+        assert answer.status == 503 and answer.getheader("Retry-After") == "240"
+        assert body["code"] == "busy" and body["retry_after"] == 240
+        status, raw = ask(server, "POST", "/v1/chat/completions", {"model": "m", "messages": [], "stream": True},
+                          {"X-Fjotur-Token": TOKEN})
+        events = [line[6:] for line in raw.decode().split("\n\n") if line.startswith("data: ")]
+        last = json.loads(events[-1])["error"]
+        assert last["code"] == "busy" and last["retry_after"] == 240
+    finally:
+        server.close()

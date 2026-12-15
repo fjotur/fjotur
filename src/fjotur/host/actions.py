@@ -464,7 +464,7 @@ class HostActions:
         except AskFailed as e:
             status = {"not_found": 404, "not_finished": 409, "busy": 503, "not_allowed": 403, "not_driver": 409,
                       "unknown_model": 404, "driver_unreachable": 503}.get(e.code, 400 if e.code == "bad_request" else 500)
-            raise PageError(e.code, str(e), status) from e
+            raise PageError(e.code, str(e), status, **({"retry_after": e.retry_after} if e.retry_after is not None else {})) from e
 
     def start_ask(self, caller: str, ask: dict, client: str | None) -> dict:
         asks = self._asks_here()
