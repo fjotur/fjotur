@@ -328,10 +328,7 @@ def _of_the_few(among, temperature: int, u: int, top_k: int | None, top_p: int |
             near = np.flatnonzero(scores >= np.partition(scores, count - top_k)[count - top_k])
         else:  # (as below: only those near enough the best to weigh anything)
             near = np.flatnonzero(scores >= int(scores.max()) - ((2 * len(table) - 1) * temperature - 1) // twice)
-        near = near[np.lexsort((near, -np.asarray(raw)[near].astype(np.int64), -scores[near]))]  # by score, by the score before, the lower place first
-        if top_k is not None:
-            near = near[:top_k]
-        return _drawn_among(near, scores[near], temperature, u, top_p)
+        return of_the_near(near, scores[near], np.asarray(raw)[near], temperature, u, top_k, top_p)
     # No two tokens have the same key, and by it they stand as the reference has them: by score, the lower place first.
     keys = standing_keys(among.astype(np.int64), np.arange(count, dtype=np.int64))
     if top_k is not None and top_k < count:
@@ -341,6 +338,20 @@ def _of_the_few(among, temperature: int, u: int, top_k: int | None, top_p: int |
         keys = keys[among >= int(among.max()) - far]
     keys = np.sort(keys)[::-1]  # (no equals among them: any sort gives the one order)
     return among_the_few(keys, temperature, u, top_p)
+
+
+def of_the_near(places, scores, raw, temperature: int, u: int, top_k: int | None, top_p: int | None) -> int:
+    """The place of the token drawn by ``u`` among the tokens at ``places`` of a row of a model that bends its
+    scores: every token that scores at least as the last of the best few does (or, with no few asked, every token
+    near enough the best to weigh), in any order, with their ``scores`` (bent, less any penalty) and their scores
+    before bending (``raw``). They are put in order here: by score, of equals by the score before, of those equal
+    too the lower place first; the best ``top_k`` of them stay. (A core that found these where its scores lie, a
+    card, hands them over: so many numbers, not a row.)"""
+    places, scores = np.asarray(places, dtype=np.int64), np.asarray(scores, dtype=np.int64)
+    order = np.lexsort((places, -np.asarray(raw, dtype=np.int64), -scores))
+    if top_k is not None:
+        order = order[:top_k]
+    return _drawn_among(places[order], scores[order], temperature, u, top_p)
 
 
 def standing_keys(scores, places):

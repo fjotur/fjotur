@@ -57,10 +57,10 @@ SCORED = (LIMIT - 1) // (255 * 255)
 # one scale or one to each column, the row on a grid of its own before them or as the division leaves it; what
 # a feed-forward step's last product takes on a grid of the layer's or of each position's own; and attention whose
 # queries, keys and values are each brought to length one (a value being its key's sum where the layer has no
-# matrix for it), with what each step makes normalised before it is added. Not yet: scores bent towards a limit
-# before they are given out (the file's "cap"), so a file that has those is refused.
+# matrix for it), with what each step makes normalised before it is added; and scores bent towards a limit before
+# they are given out (the file's "cap": ``BentThere``).
 COMPUTES = dataclasses.replace(by_grids.EARLIEST, kinds=(*by_grids.EARLIEST.kinds, by_grids.NORMED), own_sizes=True, windows=(by_grids.ATTENTION, by_grids.NORMED),
-                               floors=True, scales=True, values_from_keys=True,
+                               floors=True, scales=True, values_from_keys=True, capped=True,
                                forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1)})
 READINGS = ("attn", "mlp", "last")  # the normalisations a single stream is read through: before a layer's two steps, and before the scores
 MIXING = (("q", True), ("k", True), ("v", True), ("o", False))  # the products of what mixes a layer's positions, and whether each has a bias
@@ -94,6 +94,9 @@ FLOATS_AT_ONCE = 128 << 20  # bytes of floating point made of weights kept as by
 DRAWN_AT_ONCE = 16  # rows of scores whose tokens are drawn by chance at a time (``Card.drawn``), so that the sums take no more for a large pass
 NARROWED_AT_ONCE = 8  # ... and of those chosen by more than a temperature: such a row is taken as 64-bit numbers twice over (its scores, and what its tokens stand by)
 FEW_ON_CARD = 1024  # the most "best few" found on the card; asked for more than that, a row is handed to the processor's chooser
+# Of a model that bends its scores, every token that scores as the last of the best few does comes along with them
+# (which of the equals stay is said by their scores before bending): so many at most, or the row goes to the processor's chooser
+NEAR_ON_CARD = 4 * FEW_ON_CARD
 # Each size is recorded once and kept (about 0.1 GiB a size on a 1.5B model). Five to eight jobs in a pass of sixteen
 # cost what sixteen cost: with a pass of eight recorded too, eight jobs write half as much again in a second (1.5B on
 # one card: 259 -> 398 tokens a second together; 0.5B: 586 -> 769), and what each writes is what it writes alone.
@@ -140,6 +143,45 @@ def in_the_first_forms(arrays) -> bool:
     said = lambda key, first: int(arrays[key][0]) if key in arrays else first  # noqa: E731
     return ((said("rows", 0), said("resid.bits", 24), said("inner", 0), said("back", 0)) == (0, 24, 0, 0) and not any(f"floor_{which}" in arrays for which in READINGS)
             and not any(f"G_{which}.f" in arrays and np.ndim(arrays[f"G_{which}.f"]) > 1 for which in READINGS))
+
+
+class AsTheyLie:
+    """On a card, the scores of a model that gives them out as its steps end in them (``chance.AsTheyAre``, where
+    the scores lie)."""
+
+    @staticmethod
+    def given(scores):
+        """The scores as the model gives them out: these."""
+        return scores
+
+    @staticmethod
+    def raw(scores):
+        """The scores before bending, for a choice that stands equals by them: there are none."""
+        return None
+
+
+AS_THEY_LIE = AsTheyLie()
+
+
+class BentThere:
+    """On a card, the scores of a model that bends them towards a limit before it gives them out (``chance.Bent``,
+    where the scores lie): the model's table on the device (64-bit), read by each score's size. Whole numbers
+    throughout: a size past the table is bent to the table's last, and a score under 0 as its size is."""
+
+    def __init__(self, table) -> None:
+        self.table = table
+
+    def given(self, scores):
+        """Rows of 64-bit scores as the model gives them out: bent (other numbers than ``scores``, which stay)."""
+        sizes = scores.abs().clamp_(max=len(self.table) - 1)
+        bent = self.table[sizes]
+        del sizes
+        return bent.mul_(scores.sign())
+
+    @staticmethod
+    def raw(scores):
+        """The scores before bending, for a choice that stands equals by them: as they came."""
+        return scores
 
 
 class RowsOnAGrid:
@@ -404,18 +446,25 @@ class Card:
             self._beside_seen = now
             self.beside_most = max(self.beside_most, self.beside)
 
-    def drawn(self, rows, how: list, positions: list) -> list[int]:
+    def drawn(self, rows, how: list, positions: list, bends=AS_THEY_LIE) -> list[int]:
         """The token chosen from each row of scores that lie on this device (rows x tokens), as ``how`` says for
         each: a temperature and a seed, or a choice asked for more (``chance.narrowed``). The token ``chance.one``
         chooses from the same row. For those asked for more, what was written is taken off the scores here, and
         the best few are found here (by numbers no two tokens share, so that which of equals stays is not the
-        card's to say); what goes to the machine is those few, of which it draws."""
+        card's to say); what goes to the machine is those few, of which it draws.
+
+        ``bends``: how the model gives these scores out (``AS_THEY_LIE``, or its ``BentThere``). Of a model that
+        bends them a token is chosen from the bent ones, with what was written taken off those; and bending makes
+        equals of scores that were not, so of tokens whose bent scores are equal the one with the better score
+        before stands first, as ``chance`` has it. A bent score, the score before and a place do not go into one
+        64-bit number: the best few of such a row are found by their bent scores, every token that scores as the
+        last of them does comes along, and the machine puts those in order (``chance.of_the_near``)."""
         if all(len(each) == 2 for each in how):
-            return self._drawn_plainly(rows, how, positions)
+            return self._drawn_plainly(rows, how, positions, bends)
         t, tokens = self.t, [None] * len(how)
         plain = [at for at, each in enumerate(how) if len(each) == 2]
         if plain:
-            for at, token in zip(plain, self._drawn_plainly(rows[plain], [how[at] for at in plain], [positions[at] for at in plain])):
+            for at, token in zip(plain, self._drawn_plainly(rows[plain], [how[at] for at in plain], [positions[at] for at in plain], bends)):
                 tokens[at] = token
         asked = [at for at, each in enumerate(how) if len(each) != 2]
         vocab = rows.shape[1]
@@ -424,7 +473,15 @@ class Card:
         places = t.arange(vocab, dtype=t.int64, device=self.device)
         for start in range(0, len(asked), NARROWED_AT_ONCE):
             some = asked[start:start + NARROWED_AT_ONCE]
-            scores = rows[some].to(t.int64)
+            before = rows[some].to(t.int64)
+            scores, raw = bends.given(before), bends.raw(before)  # (a penalty comes off a score as it is given out)
+            del before
+
+            def by_the_processor(row, some=some, scores=scores, raw=raw):
+                temperature, seed, top_k, top_p, _ = how[some[row]]
+                return by_chance.one(scores[row].cpu().numpy(), by_chance.narrowed(temperature, seed, top_k, top_p), positions[some[row]],
+                                     raw=None if raw is None else raw[row].cpu().numpy())
+
             off = [(row, *how[at][4]) for row, at in enumerate(some) if how[at][4] is not None and len(how[at][4][0])]
             if off:  # every row's tokens written already, in one go
                 which = t.from_numpy(np.concatenate([np.full(len(written), row, dtype=np.int64) for row, written, _ in off])).to(self.device)
@@ -441,38 +498,64 @@ class Card:
                 elif top_k is None and top_p is None:
                     plainly.append(row)
                 else:  # a share of the whole row's chance, or very many "best few": the row goes to the processor's chooser
-                    tokens[at] = by_chance.one(scores[row].cpu().numpy(), by_chance.narrowed(temperature, how[at][1], top_k, top_p), positions[at])
+                    tokens[at] = by_the_processor(row)
             if best:  # the best of what is left, the first of equals
                 lower = scores[best]
-                first = t.where(lower == lower.amax(dim=-1, keepdim=True), places, vocab).amin(dim=-1).tolist()
+                top = lower == lower.amax(dim=-1, keepdim=True)
+                if raw is not None:  # (of equals the better by the score before bending: no such score is as low as what the others are given here)
+                    stood = t.where(top, raw[best], -(1 << 62))
+                    top = stood == stood.amax(dim=-1, keepdim=True)
+                first = t.where(top, places, vocab).amin(dim=-1).tolist()
                 for row, token in zip(best, first):
                     tokens[some[row]] = token
             if plainly:
                 drew = self._drawn_plainly(scores[plainly], [how[some[row]][:2] for row in plainly], [positions[some[row]] for row in plainly])
                 for row, token in zip(plainly, drew):
                     tokens[some[row]] = token
-            if few:
+            if few and raw is None:
                 most = max(how[some[row]][2] for row in few)
                 keys = t.topk(by_chance.standing_keys(scores[few], places), most, dim=-1).values.cpu().numpy()  # the best first; no two alike
                 for row, own in zip(few, keys):
                     temperature, seed, top_k, top_p, _ = how[some[row]]
                     place = by_chance.among_the_few(own[:top_k], temperature, by_chance.drawn(seed, positions[some[row]]), top_p)
                     tokens[some[row]] = place
+            elif few:
+                lower = scores[few]
+                last = t.topk(lower, max(how[some[row]][2] for row in few), dim=-1).values  # each row's best scores, the best first
+                least = last.gather(1, t.tensor([[how[some[row]][2] - 1] for row in few], dtype=t.int64, device=self.device))  # the last of its few
+                counts = (lower >= least).sum(dim=-1).tolist()  # with every token that scores as that one does
+                for row, count in zip(few, counts):
+                    if count > NEAR_ON_CARD:
+                        tokens[some[row]] = by_the_processor(row)
+                near = [at for at, count in enumerate(counts) if count <= NEAR_ON_CARD]
+                if near:
+                    # by a row's keys its best so many are those tokens, whatever stands among its equals
+                    keys = t.topk(by_chance.standing_keys(lower[near], places), max(counts[at] for at in near), dim=-1).values
+                    there = (1 << by_chance._PLACE) - 1 - (keys & ((1 << by_chance._PLACE) - 1))
+                    stood = raw[[few[at] for at in near]].gather(1, there).cpu().numpy()
+                    keys, there = keys.cpu().numpy(), there.cpu().numpy()
+                    for at, own, their, before in zip(near, keys, there, stood):
+                        row, count = few[at], counts[at]
+                        temperature, seed, top_k, top_p, _ = how[some[row]]
+                        tokens[some[row]] = by_chance.of_the_near(their[:count], own[:count] >> by_chance._PLACE, before[:count], temperature,
+                                                                 by_chance.drawn(seed, positions[some[row]]), top_k, top_p)
         return tokens
 
-    def _drawn_plainly(self, rows, how: list, positions: list) -> list[int]:
+    def _drawn_plainly(self, rows, how: list, positions: list, bends=AS_THEY_LIE) -> list[int]:
         """The token drawn from each row of scores that lie on this device (rows x tokens): the token
         ``chance.chosen`` draws from the same row, by the same whole numbers, added up here so that the scores
         need not leave the device (a row is some hundred thousand numbers; what goes to the machine and back for
         it is two). ``how``: each row's temperature and seed, as ``chance`` takes them; ``positions``: each row's
-        place in its text. So many rows at a time: a row's sums take four times what its scores do, about."""
+        place in its text. So many rows at a time: a row's sums take four times what its scores do, about.
+        ``bends``: how the model gives these scores out; the draw is from the scores as given (every token that
+        weighs stays, and equals weigh alike: the scores before bending say nothing here)."""
         t, tokens = self.t, []
         if self._weights is None:  # with one more at the end, of no weight: for all that is further under the best than anything weighs
             self._weights = t.from_numpy(np.append(by_chance.weights(), 0)).to(self.device)
         table, unit = self._weights, 2 << by_chance.TEMPERATURE
         for start in range(0, len(how), DRAWN_AT_ONCE):
             some = slice(start, start + DRAWN_AT_ONCE)
-            scores = rows[some].to(t.int64)
+            scores = bends.given(rows[some].to(t.int64))
             heat = t.tensor([temperature for temperature, _ in how[some]], dtype=t.int64, device=self.device).unsqueeze(1)
             under = (scores.amax(dim=1, keepdim=True) - scores).mul_(unit).add_(heat)
             under = t.div(under, 2 * heat, rounding_mode="floor").clamp_(max=len(table) - 1)  # (of whole numbers not under 0: exact)
@@ -503,6 +586,8 @@ class Card:
         model laid out as this one is. The model then says its passes with the layer's (``passes_to_come``)."""
         if by_grids.entering_said(arrays) is None:
             raise ValueError("its file does not say what enters it ('enter.kind'): no layer for guessing, or one written before that was said")
+        if model.bends is not by_chance.AS_THEY_ARE or "cap" in arrays.keys():  # (no such model has such a layer: nothing to set it against)
+            raise ValueError("a layer for guessing of a model that bends its scores before it gives them out is not computed yet")
         lying = self.stored(beside) if self.stored is not None and beside is not None else None
         layer = self._opened(arrays, lying, tables=(model, numbers))
         model.guessed_by = weakref.ref(layer)
@@ -1303,7 +1388,7 @@ class OnCard:
 
     tied = False  # the scores keep their own copy of the weights they are taken against, in the form products want
     guessed_by = None  # of a model: the layer for guessing opened for it on this card, if one was and is still there (a weak reference)
-    bends = by_chance.AS_THEY_ARE  # its scores are given out as its steps end in them (a model that bends them is refused: ``COMPUTES``)
+    bends = by_chance.AS_THEY_ARE  # how its scores are given out: as its steps end in them, or bent by the table its file has (``chance.Bent``)
 
     def __init__(self, arrays, card: Card, stored=None, tables=None) -> None:
         """``stored``: what gives the weights where they lie in the file of ``arrays`` (``get(name)``, as
@@ -1378,6 +1463,11 @@ class OnCard:
             raise ValueError("a layer for guessing whose stream is kept or read in another form than the first (the file's 'rows', 'resid.bits', 'inner', "
                              "'floor_attn', a scale to each column): a card's core computes no such layer")
         self.kinds = [of.kind for of in self.shifts.layers]  # what mixes each layer's positions
+        # The scores a pass gives are the ones the steps end in, and the best token is said of those. A model that
+        # bends them before it gives them out has its table here: for whoever gives scores out, and, on the card
+        # with what turns the stream into scores, for a token drawn there (``Card.drawn``).
+        if "cap" in keys:
+            self.bends = by_chance.bending(np.asarray(arrays["cap"]))
         # A layer's matrices are of the sizes the file says for it: read by sizes they are not of, a head's rows
         # would be cut where another head's begin, with no word.
         for number, (at, kind) in enumerate(zip(self.at, self.kinds)):
@@ -1744,6 +1834,8 @@ class OnCard:
             else:
                 self.kept[piece] = {"head": self._product(self.head_key, self.shifts.scores, False, at_once)}
             self.kept[piece].update(self._mixings_held(piece, at_once))
+            if self.bends is not by_chance.AS_THEY_ARE:
+                self.kept[piece]["bent"] = self.whole(self.bends.table)
         else:
             n = piece
             held = {short: self._product(f"{n}.{short}", more, bias, at_once) for short, bias, more in self._products(n)}
@@ -1900,7 +1992,7 @@ class OnCard:
         if piece == "scores":
             if self.tables:  # (the weights are the model's: each score's shift, and half of it)
                 return mixed + 16 * self.vocab
-            return mixed + product(self.head_key, False, theirs=self.head_key == "embed")
+            return mixed + product(self.head_key, False, theirs=self.head_key == "embed") + (8 * len(self.bends.table) if self.bends is not by_chance.AS_THEY_ARE else 0)
         more = mixed + 8 * sum(self.shapes[f"{piece}.{name}"][0] for name in self._gains(piece))
         if self.kinds[piece] == by_grids.MATRIX:
             columns, taps = self.shapes[f"{piece}.taps.w"]
@@ -2763,7 +2855,7 @@ class OnCard:
             passes, out = len(out), out[0] if len(out) == 1 else t.cat(out)
             if left:  # (in the machine's own memory, as all a part leaves)
                 after = (after[0] if len(after) == 1 else t.cat(after)).to(t.int32).cpu().numpy()[ahead:]
-            drawn = self.card.drawn(out, by_chance.each(chance, len(out)), list(range(job.read - len(out), job.read))) if chance and ends else None
+            drawn = self.card.drawn(out, by_chance.each(chance, len(out)), list(range(job.read - len(out), job.read)), self._bends_there()) if chance and ends else None
         except (t.OutOfMemoryError, MemoryError):
             # What the passes before this one wrote is past what the job has read, and is written over. Not so what
             # stands only as it is: the pass that failed may have changed it in some layers and not in others, and
@@ -2900,7 +2992,12 @@ class OnCard:
         the best of every job at once (three numbers of eight bytes a score), or, drawing by chance, the sums of
         so many jobs at a time (four a score), whichever is more. (By the sizes of what is made for it, not by
         any card: on the card it was measured on, a round took 0.7 to 0.85 of this.)"""
-        return max(24 * size, 32 * min(size, DRAWN_AT_ONCE)) * self.vocab
+        return max(24 * size, (40 if self.bends is not by_chance.AS_THEY_ARE else 32) * min(size, DRAWN_AT_ONCE)) * self.vocab
+
+    def _bends_there(self):
+        """How this model's scores are given out, for scores that lie on the card (its table is held with what turns
+        the stream into scores)."""
+        return AS_THEY_LIE if self.bends is by_chance.AS_THEY_ARE else BentThere(self.kept["scores"]["bent"])
 
     def together(self, jobs: list, tokens: list, scores: bool = False, chance=None):
         """One more position of each of several jobs, in one pass: the token each chooses (and, with ``scores``,
@@ -3006,7 +3103,7 @@ class OnCard:
                 chosen = t.where(out == out.amax(dim=-1, keepdim=True), t.arange(self.vocab, device=device), self.vocab).amin(dim=-1).cpu().tolist()
                 drawing = [at for at, how in enumerate(chance or ()) if how]
                 if drawing:  # each by the number for the position it reads in this pass
-                    drawn = self.card.drawn(out if len(drawing) == count else out[drawing], [chance[at] for at in drawing], [jobs[at].read for at in drawing])
+                    drawn = self.card.drawn(out if len(drawing) == count else out[drawing], [chance[at] for at in drawing], [jobs[at].read for at in drawing], self._bends_there())
                     for at, token in zip(drawing, drawn):
                         chosen[at] = token
                 rows = out.cpu().numpy().astype(np.int32) if scores else None

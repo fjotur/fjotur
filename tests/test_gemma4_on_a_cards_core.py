@@ -67,14 +67,14 @@ def wide_heads(arrays, heads=2, coarser=0):
 
 @pytest.fixture(scope="module")
 def written(tmp_path_factory):
-    """A small Gemma 4 as whole numbers, without the table its scores are bent by."""
+    """A small Gemma 4 as whole numbers, with the table its scores are bent by before they are given out."""
     directory = tmp_path_factory.mktemp("gemma4_card")
     a_gemma4(directory, change=asking_softly())
     torch.manual_seed(0)
     with torch.no_grad():
         arrays = integer_spec.whole_numbers(integer_model.Model(directory), [tokens(40, seed) for seed in range(10, 18)], run=16, mix=0, positions=384)[0]
     assert "cap" in arrays
-    return {key: value for key, value in arrays.items() if key != "cap"}
+    return arrays
 
 
 FILES = {"as it is written": lambda arrays: arrays, "pushed to where a small model does not come": pushed, "heads of 512 columns": wide_heads}
@@ -91,7 +91,7 @@ def gemma(request, written):
 
 def test_the_file_is_a_gemma4s_and_a_cards_core_says_it_computes_it(gemma, request):
     """What the test is of: every form that is not the first, layers of two sizes, a window, values from keys, and
-    in one file a head wider than one sum holds. A file that bends its scores is still refused, in words."""
+    in one file a head wider than one sum holds; and its scores are bent before they are given out."""
     said = shifts.of(gemma, card.COMPUTES)
     assert {of.kind for of in said.layers} == {shifts.NORMED} and (said.bits, said.rows, said.inner, said.normed_back) == (32, 1, 1, 1)
     at = shifts.layouts(gemma)
@@ -100,10 +100,7 @@ def test_the_file_is_a_gemma4s_and_a_cards_core_says_it_computes_it(gemma, reque
     wide = "512" in request.node.callspec.id
     assert max(layer.head for layer in at) == (WIDE if wide else 16) and WIDE > card.SCORED  # (so the wide heads are summed in pieces)
     assert shifts.NORMED in card.COMPUTES.kinds and card.COMPUTES.windows == (shifts.ATTENTION, shifts.NORMED) and card.COMPUTES.values_from_keys
-    assert not card.COMPUTES.capped
-    for refused in (lambda: shifts.of({**gemma, "cap": np.arange(8)}, card.COMPUTES), lambda: card.Card("cpu", kept=None).open({**gemma, "cap": np.arange(8)})):
-        with pytest.raises(ValueError, match="the file's 'cap'"):
-            refused()
+    assert card.COMPUTES.capped and "cap" in gemma
 
 
 def test_the_wide_heads_are_neither_nothing_nor_cut_off(written):
@@ -147,7 +144,6 @@ def test_a_gemma_written_as_a_large_one_is_the_specs_on_a_cards_core(run, mix, t
     torch.manual_seed(0)
     with torch.no_grad():
         arrays = integer_spec.whole_numbers(integer_model.Model(tmp_path), [tokens(40, seed) for seed in range(10, 18)], run=run, mix=mix, positions=384)[0]
-    arrays = {key: value for key, value in arrays.items() if key != "cap"}
     assert int(arrays["values.run"][0]) == run and (int(arrays["values.mix"][0]) if "values.mix" in arrays else 0) == mix
     for file in (arrays, wide_heads(arrays)):
         read_on_a_card_as_the_reference_reads(cards_core("step by step").open(file), integer_spec.Reference(file), "step by step", split=3, tokens=tokens)
@@ -155,8 +151,7 @@ def test_a_gemma_written_as_a_large_one_is_the_specs_on_a_cards_core(run, mix, t
 
 @pytest.fixture(scope="module", params=["in a Gemma's forms", "its stream in the first forms"])
 def alike(request, tmp_path_factory):
-    """A model of this kind whose layers are all of one size and look at everything, without the table its scores
-    are bent by: written as a Gemma 4 is, and with its stream kept and read in the first form of each (24 bits,
+    """A model of this kind whose layers are all of one size and look at everything: written as a Gemma 4 is, and with its stream kept and read in the first form of each (24 bits,
     on the normalisation's grid before the gains, one inner grid), which leaves nothing but its kind of attention
     and its way back to the stream between it and what the card's kernels were written for."""
     directory, drawn, change = tmp_path_factory.mktemp("gemma4_alike"), torch.Generator().manual_seed(11), {}
@@ -176,7 +171,7 @@ def alike(request, tmp_path_factory):
         integer_spec.FORMS.clear()
         integer_spec.FORMS.update(before)
     assert card.in_the_first_forms({**arrays, "back": np.array([0])}) == (request.param == "its stream in the first forms") and int(arrays["back"][0]) == 1
-    return {key: value for key, value in arrays.items() if key != "cap"}
+    return arrays
 
 
 @pytest.mark.parametrize("how", CARDS)

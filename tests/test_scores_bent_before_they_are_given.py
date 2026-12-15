@@ -273,13 +273,12 @@ def test_an_engine_chooses_and_gives_scores_as_the_spec_does(bending, tmp_path, 
 
 
 def test_what_does_not_bend_scores_says_so(written, monkeypatch):  # noqa: F811
-    """A card's core gives scores out as its steps end in them: a file with the table is refused there, whatever
-    else it is; and a layer for guessing at tokens to come is not opened for a model that bends its scores."""
-    assert forward.COMPUTES.capped and not card.COMPUTES.capped
-    with pytest.raises(ValueError, match="'cap'"):  # (a core that computed everything else of the file, and not this)
-        shifts.of(written, dataclasses.replace(forward.COMPUTES, capped=False))
-    with pytest.raises(ValueError):
-        card.Card("cpu", kept=None).open(written)
+    """A core that gives scores out as its steps end in them refuses a file with the table, whatever else it is;
+    and a layer for guessing at tokens to come is not opened for a model that bends its scores."""
+    assert forward.COMPUTES.capped and card.COMPUTES.capped and not shifts.EARLIEST.capped
+    for computes in (forward.COMPUTES, card.COMPUTES):  # (a core that computed everything else of the file, and not this)
+        with pytest.raises(ValueError, match="'cap'"):
+            shifts.of(written, dataclasses.replace(computes, capped=False))
     core = Processor((1, 1), laid=None)
     monkeypatch.setattr(shifts, "entering_said", lambda arrays: object())  # (numbers that say they are such a layer: no model that bends its scores has one)
     try:
