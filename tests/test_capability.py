@@ -336,8 +336,9 @@ def test_a_device_whose_file_holds_fewer_positions_than_a_request_may_fill_is_le
     assert {s.device for s in longer.serving.plan.chosen.stages} == {"b"}
     assert any("a holds m for 2048 positions, fewer than the 8192" in note for note in longer.rests_on)
     cap.put_timing("b", replace(MODEL, positions=4096), Timing(3.0, 0.3, 0.1), MEASURED)
-    with pytest.raises(NotAssembled, match="lengthen the model's file"):
+    with pytest.raises(NotAssembled, match="lengthen the model's file") as refused:
         plan_from(cap, WHOLE, devices(), "a", HelpTheWaiting(), min_gain=0.99, context_tokens=8192)
+    assert refused.value.file_positions == 4096  # the longest file here: the page says the model goes no further
 
 
 def test_a_main_line_reads_a_prompt_in_pieces_only_where_every_device_on_it_does_so_exactly():

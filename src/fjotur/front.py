@@ -486,8 +486,9 @@ class Pool:
                     found[tokens] = {"fits": True, "seats": made.serving.main_seats,
                                      "devices": [name for name, _ in line_of(made.serving.plan)]}
                 except (NotAssembled, NoPlacement) as error:
-                    missing = getattr(error, "missing", None)
-                    found[tokens] = {"fits": False, "why": str(error) or type(error).__name__, **({"missing": missing} if missing else {})}
+                    missing, positions = getattr(error, "missing", None), getattr(error, "file_positions", None)
+                    found[tokens] = {"fits": False, "why": str(error) or type(error).__name__, **({"missing": missing} if missing else {}),
+                                     **({"file_positions": positions} if positions else {})}
             self._tried_for, self._tried = key, found
             print(f"CONTEXTS of {self._weights} weighed in {self._clock() - started:.1f} s: "
                   + ", ".join(f"{tokens}: {said['seats'] if said['fits'] else 'no'}" for tokens, said in found.items()), flush=True)

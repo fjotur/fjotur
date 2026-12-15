@@ -124,14 +124,17 @@ def plan_from(
             # Its jobs would be refused there, every one (Slot.room): said here, where it can be read, instead.
             why = f"{name} holds {model.weights} for {held.positions} positions, fewer than the {context} a request may fill here"
             notes.append(f"{why}: left out")
-            too_short.append(why)
+            too_short.append((why, held.positions))
             continue
         live = agents[name].live()
         facts.append(cap.device_facts(name, model, lent_of(live), live.get("device_room_bytes")))
         rely(f"layer timing of {name}", cap.timings[(name, key)][1])
     if not facts:
-        raise NotAssembled("; ".join(too_short) + " (lengthen the model's file of whole numbers, or lower the context)"
-                           if too_short else f"none of these devices was timed on {model.weights}")
+        if too_short:
+            error = NotAssembled("; ".join(why for why, _ in too_short) + " (lengthen the model's file of whole numbers, or lower the context)")
+            error.file_positions = max(positions for _, positions in too_short)  # the most any file here holds
+            raise error
+        raise NotAssembled(f"none of these devices was timed on {model.weights}")
     for fact in facts:
         # Where the device was also measured writing the whole model alone, that is the truth the
         # layer timing only predicts: say how far apart they are.
