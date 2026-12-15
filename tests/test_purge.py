@@ -138,3 +138,21 @@ def test_what_was_not_a_release_is_found_in_uv_s_tool_environment_and_uv_s_other
     command.symlink_to(tools / "fjotur" / "bin" / "fjotur")
     found = [p.path for p in purge.places("Linux", {}, home, settings, command)]
     assert found == [settings, tools / "fjotur", command]
+
+
+def test_on_windows_what_was_not_a_release_is_found_by_uv_s_record_of_it_and_another_fjotur_exe_is_not(tmp_path):
+    home, roaming, local = tmp_path / "home", tmp_path / "Roaming", tmp_path / "Local"
+    settings = roaming / "fjotur"
+    settings.mkdir(parents=True)
+    tool = roaming / "uv" / "tools" / "fjotur"
+    (tool / "Scripts").mkdir(parents=True)
+    (home / ".local" / "bin").mkdir(parents=True)
+    command = home / ".local" / "bin" / "fjotur.exe"  # uv's launcher: a copy, not a link
+    command.write_bytes(b"MZ")
+    environ = {"APPDATA": str(roaming), "LOCALAPPDATA": str(local)}
+    assert purge.places("Windows", environ, home, settings, command) == [purge.Place(settings, purge.places(
+        "Windows", environ, home, settings, None)[0].what)]  # no record of uv's: another program's, left alone
+    (tool / "uv-receipt.toml").write_text("[tool]\nrequirements = [{ name = \"fjotur\" }]\n")
+    found = [p.path for p in purge.places("Windows", environ, home, settings, command)]
+    assert found == [settings, tool, command]
+

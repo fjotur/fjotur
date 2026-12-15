@@ -32,20 +32,33 @@ def data_folder(system: str, environ: Mapping[str, str], home: pathlib.Path) -> 
     return pathlib.Path(environ.get("XDG_DATA_HOME", home / ".local" / "share")) / "fjotur"
 
 
-def tool_folder(environ: Mapping[str, str], home: pathlib.Path) -> pathlib.Path:
+def tool_folder(environ: Mapping[str, str], home: pathlib.Path, system: str = "Linux") -> pathlib.Path:
     """Where the installer puts what is not a release (a wheel built from a checkout, the package by its name): uv's
-    own tool environment of that name, on macOS and Linux."""
+    own tool environment of that name."""
+    if environ.get("UV_TOOL_DIR"):
+        return pathlib.Path(environ["UV_TOOL_DIR"]) / "fjotur"
+    if system == "Windows":
+        return pathlib.Path(environ.get("APPDATA") or home / "AppData" / "Roaming") / "uv" / "tools" / "fjotur"
     data_home = pathlib.Path(environ.get("XDG_DATA_HOME") or home / ".local" / "share")
-    return pathlib.Path(environ.get("UV_TOOL_DIR") or data_home / "uv" / "tools") / "fjotur"
+    return data_home / "uv" / "tools" / "fjotur"
+
+
+def _from_tool(command: pathlib.Path, windows: bool, tool: pathlib.Path) -> bool:
+    """Whether the command is the one uv made for its tool environment ``tool``: a link into it, or on Windows (where uv
+    copies a small launcher, not a link) that environment there with uv's own record of having installed it."""
+    if command.is_symlink():
+        return pathlib.Path(os.readlink(command)).is_relative_to(tool)
+    return windows and command.name.lower() == "fjotur.exe" and (tool / "uv-receipt.toml").exists()
 
 
 def is_ours(command: pathlib.Path, data: pathlib.Path, windows: bool, tool: pathlib.Path | None = None) -> bool:
     """Whether the ``fjotur`` command found is the one the installer made, not another program of that name: a link
     into the installed environments (or into uv's tool environment, for what was not a release), or on Windows the
     copy the installer keeps beside a note of it."""
+    if tool is not None and _from_tool(command, windows, tool):
+        return True
     if command.is_symlink():
-        target = pathlib.Path(os.readlink(command))
-        return target.is_relative_to(data) or (tool is not None and target.is_relative_to(tool))
+        return pathlib.Path(os.readlink(command)).is_relative_to(data)
     return windows and command.name.lower() == "fjotur.exe" and (data / "envs" / "command").exists()
 
 
@@ -58,9 +71,9 @@ def places(system: str, environ: Mapping[str, str], home: pathlib.Path, settings
              Place(data, "the installed program and its environments")]
     if system == "Darwin":
         found.append(Place(home / "Applications" / "Fjotur.app", "the app the host runs inside"))
-    tool = None if system == "Windows" else tool_folder(environ, home)
+    tool = tool_folder(environ, home, system)
     if command is not None and is_ours(command, data, system == "Windows", tool):
-        if tool is not None and pathlib.Path(os.readlink(command)).is_relative_to(tool):
+        if _from_tool(command, system == "Windows", tool):
             found.append(Place(tool, "the installed program (not a release)"))
         found.append(Place(command, "the fjotur command"))
     seen, kept = set(), []
