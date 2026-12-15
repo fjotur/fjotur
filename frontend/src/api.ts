@@ -295,7 +295,7 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
   const opened = clock();
   const batches = mockBatches(clock);
   const machineSetup = mockSetup(clock, setup);
-  let idleMinutes = 5;
+  let idleMinutes = 15;
   const downloadFrom = new WeakMap<object, number>();
   let busyAnswers = chatBusy ? 1 : 0;
   const fresh = () => {

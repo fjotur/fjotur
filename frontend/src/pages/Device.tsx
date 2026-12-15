@@ -16,7 +16,7 @@ export function Device() {
   const { status, models, isDriver, labelOf } = usePoolView();
   const { usage } = useUsage();
   // How long an unused model stays loaded is the pool's, so it is set on the driver.
-  const idleMinutes = Math.round((models.find((m) => m.warmth?.idleAfterS != null)?.warmth?.idleAfterS ?? 300) / 60);
+  const idleMinutes = Math.round((models.find((m) => m.warmth?.idleAfterS != null)?.warmth?.idleAfterS ?? 900) / 60);
   const rules = status?.yield || DEFAULT_RULES;
   const paused = Boolean(status?.paused);
   const heldFor = status?.yielding?.held ? status.yielding.for ?? null : null;
@@ -153,7 +153,7 @@ export function Device() {
           <h2>{t("idleTitle")}</h2>
           <label className="row">
             <span className="sr">{t("idleTitle")}</span>
-            <select className="field" value={IDLE_CHOICES.includes(idleMinutes) ? idleMinutes : 5} onChange={(e) => act(() => api.setIdle(Number(e.target.value)))}>
+            <select className="field" value={IDLE_CHOICES.includes(idleMinutes) ? idleMinutes : 15} onChange={(e) => act(() => api.setIdle(Number(e.target.value)))}>
               {IDLE_CHOICES.map((n) => <option key={n} value={n}>{n === 0 ? t("idleNow") : t("minutes", { n })}</option>)}
             </select>
           </label>
