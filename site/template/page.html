@@ -151,8 +151,18 @@
     .rows { gap: 14px; }
     .cells i { height: 12px; }
     .m .kind { width: 16px; height: 16px; }
-    .answer { min-height: 96px; font-size: 14px; }
-    .speed { margin: 0; }
+    /* The pool stays on screen while the words scroll under it, so it keeps one small height in every scene: the
+       answer and the apps take turns in one place, and an answer shows at most four lines, two each when two write it. */
+    .stage { grid-template-areas: "rows" "speed" "out"; }
+    .rows { grid-area: rows; } .speed { grid-area: speed; margin: 0; }
+    .answer, .apps { grid-area: out; align-self: start; }
+    .answer { min-height: 0; height: 92px; overflow: hidden; font-size: 14px; line-height: 21px; gap: 8px; }
+    .answer p { margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+    .stage[data-scene="3"] .answer p { -webkit-line-clamp: 2; }
+    .answer span { padding-top: 0; }
+    .stage[data-scene="5"] .answer { opacity: 0; }
+    .apps { gap: 6px; }
+    .apps b { font-size: 13px; padding: 4px 10px; }
     .scene { min-height: 70vh; justify-content: flex-end; padding-bottom: 12vh; }
     .scene h2 { font-size: 24px; }
     .scene p { font-size: 16px; }
