@@ -1702,3 +1702,25 @@ def test_each_model_served_has_its_own_context_where_one_is_given():
     for wrong in ("Qwen/Other=4096", "Qwen/Qwen3.5-4B=many", "Qwen/Qwen3.5-4B=0", "Qwen/Qwen3.5-4B"):
         with pytest.raises(ValueError, match="--context-of"):
             contexts_of(served, [wrong], 8192)
+
+
+def test_each_context_is_weighed_for_whether_the_model_would_fit_and_only_again_once_the_devices_change(capsys):
+    point = MeetingPoint(SECRET)
+    agent = DeviceAgent("a", FakeEngine(), 1000)
+    server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
+    from fjotur.front import Pool
+
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+    try:
+        assert point.came("a", ARRIVAL)
+        happened = pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert happened[-1].startswith("PLACED")
+        seats = pool.made.serving.main_seats
+        tried = pool.try_contexts((8, 10**9))
+        assert tried[8] == {"fits": True, "seats": seats, "devices": ["a"]}
+        assert tried[10**9]["fits"] is False and tried[10**9]["why"]
+        assert pool.made.serving.main_seats == seats and [slot.name for slot in agent.table] == ["m"]  # nothing changed by weighing
+        assert pool.try_contexts((8, 10**9)) == tried and capsys.readouterr().out.count("CONTEXTS of m weighed") == 1
+    finally:
+        server.close()
+        point.close()

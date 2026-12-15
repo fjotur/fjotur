@@ -155,6 +155,8 @@ def budget_outgrew(curve, rule) -> bool:
 
 
 BUSY_AFTER_S = 120.0  # what an interactive caller is let wait for a seat before it is told to come back (``Busy``)
+# The contexts a model is weighed at for its owner to choose from (``Pool.try_contexts``): 8K to 128K.
+CONTEXTS_TRIED = (8192, 16384, 32768, 65536, 131072)
 
 
 class Pool:
@@ -296,6 +298,8 @@ class Pool:
         self.queue: JobQueue | None = None
         self.why_not = "no device has come yet"
         self.missing: dict | None = None  # with why_not, where placement worked out what would make it fit
+        self._tried_for: tuple | None = None  # the devices and layout the contexts were last weighed for (``try_contexts``)
+        self._tried: dict[int, dict] = {}
 
     def devices(self) -> list[str]:
         with self._lock:
@@ -412,6 +416,61 @@ class Pool:
         if cut is not None:
             cut()
 
+    def _weigh(self, measured, agents: dict, small, busy: dict, placement: dict, pass_ms=None, draft_ms=None) -> Assembled:
+        """A layout of this model over ``agents`` by ``placement``: weighed, nothing loaded or assigned."""
+        # Every way of laying a line over k of n devices is weighed, and that grows very fast
+        # with both (12 devices, any number of them in the line: minutes). So lines over few
+        # devices are tried first, and once one fits, one device more is allowed and no further.
+        # On a model of many layers the places to cut multiply that again, so when the count is
+        # large cuts are weighed at every few layers only (``plan_line``), and the one device
+        # more is not tried at all if that alone would be too much.
+        fits = None
+        for most in range(1, (len(agents) if self._peers else 1) + 1):
+            # Past ``MOST_WAYS`` the devices of a line are chosen first and only lines over those weighed
+            # (``plan_line``); cuts are then weighed at every layer if that is few enough, else at every few.
+            devices = len(agents) if ways(len(agents), most, self._layers - 1) <= MOST_WAYS else most
+            every = 1 if ways(devices, most, self._layers - 1) <= MOST_WAYS else max(1, self._layers // 12)
+            try:
+                made = plan_from(measured, ChunkRef(self._weights), agents, self._coordinator, self._rule,
+                                 most_devices=most, guesser=small, pass_ms=pass_ms, draft_ms=draft_ms, cut_every=every,
+                                 narrow_above=MOST_WAYS, kept=self._kept(), **busy, **placement)
+            except NoPlacement:
+                if fits is not None:
+                    break
+                if most == (len(agents) if self._peers else 1):
+                    raise
+                continue
+            if fits is not None:
+                return made
+            fits = made
+        return fits
+
+    def try_contexts(self, tried: tuple[int, ...] = CONTEXTS_TRIED) -> dict[int, dict]:
+        """For each context in ``tried``, whether this model would fit on the devices here, weighed as a layout is
+        (``_weigh``, with no guesser) and nothing loaded: with how many seats on which devices, or why not and what
+        would make it fit. Weighed again only once the devices or the layout have changed."""
+        with self._lock:
+            agents = dict(self._agents)
+            key = (tuple(sorted(agents)), id(self.made))
+            if key == self._tried_for:
+                return dict(self._tried)
+            started = self._clock()
+            busy = {} if self._book is None else {"no_help": self._book.lines_of_others(self._weights)}
+            measured = scaled(self._cap, self.slowdowns.factors(self._clock()))
+            found = {}
+            for tokens in tried:
+                try:
+                    made = self._weigh(measured, agents, None, busy, {**self._placement, "context_tokens": tokens})
+                    found[tokens] = {"fits": True, "seats": made.serving.main_seats,
+                                     "devices": [name for name, _ in line_of(made.serving.plan)]}
+                except (NotAssembled, NoPlacement) as error:
+                    missing = getattr(error, "missing", None)
+                    found[tokens] = {"fits": False, "why": str(error) or type(error).__name__, **({"missing": missing} if missing else {})}
+            self._tried_for, self._tried = key, found
+            print(f"CONTEXTS of {self._weights} weighed in {self._clock() - started:.1f} s: "
+                  + ", ".join(f"{tokens}: {said['seats'] if said['fits'] else 'no'}" for tokens, said in found.items()), flush=True)
+            return dict(found)
+
     def lay_out(self) -> Assembled:
         """Lay the model out over the devices that are here and open its
         queue, which replaces the one before. Raises, and leaves the pool
@@ -435,32 +494,7 @@ class Pool:
                 measured = scaled(self._cap, factors)  # a device found slower is counted so; what was measured stays
 
                 def plan(pass_ms, draft_ms=None) -> Assembled:
-                    # Every way of laying a line over k of n devices is weighed, and that grows very fast
-                    # with both (12 devices, any number of them in the line: minutes). So lines over few
-                    # devices are tried first, and once one fits, one device more is allowed and no further.
-                    # On a model of many layers the places to cut multiply that again, so when the count is
-                    # large cuts are weighed at every few layers only (``plan_line``), and the one device
-                    # more is not tried at all if that alone would be too much.
-                    fits = None
-                    for most in range(1, (len(agents) if self._peers else 1) + 1):
-                        # Past ``MOST_WAYS`` the devices of a line are chosen first and only lines over those weighed
-                        # (``plan_line``); cuts are then weighed at every layer if that is few enough, else at every few.
-                        devices = len(agents) if ways(len(agents), most, self._layers - 1) <= MOST_WAYS else most
-                        every = 1 if ways(devices, most, self._layers - 1) <= MOST_WAYS else max(1, self._layers // 12)
-                        try:
-                            made = plan_from(measured, ChunkRef(self._weights), agents, self._coordinator, self._rule,
-                                             most_devices=most, guesser=small, pass_ms=pass_ms, draft_ms=draft_ms, cut_every=every,
-                                             narrow_above=MOST_WAYS, kept=self._kept(), **busy, **self._placement)
-                        except NoPlacement:
-                            if fits is not None:
-                                break
-                            if most == (len(agents) if self._peers else 1):
-                                raise
-                            continue
-                        if fits is not None:
-                            return made
-                        fits = made
-                    return fits
+                    return self._weigh(measured, agents, small, busy, self._placement, pass_ms, draft_ms)
 
                 self.skipped = ""
                 made = self._with_seats_for_checking((None if cannot_guess else self._beside(plan, agents)) or plan(None))
@@ -1981,6 +2015,8 @@ def main(argv: list[str] | None = None) -> None:
                                          "helpers": sorted(pool.made.serving.helpers) if pool.made else [],
                                          "helper_seats": dict(pool.made.serving.helpers) if pool.made else {},
                                          "seats": pool.made.serving.main_seats if pool.made else 0,
+                                         # whether each context the owner may choose would fit here now (``Pool.try_contexts``)
+                                         "contexts": {str(tokens): said for tokens, said in pool.try_contexts().items()} if pool.made else {},
                                          "why_not": None if pool.made else pool.why_not,
                                          # a device measured before the model is served: nothing else here is current
                                          "measuring": pool.measuring,
