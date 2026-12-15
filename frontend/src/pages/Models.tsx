@@ -47,6 +47,7 @@ export function Models() {
                     {m.contexts.map((c) => (
                       <option key={c.tokens} value={c.tokens} disabled={!c.fits} title={c.why ?? undefined}>
                         {c.fits ? (c.seats ? t("ctx.seats", { size: view.contextLabel(c.tokens), seats: c.seats }) : view.contextLabel(c.tokens))
+                          : c.fileMost ? t("ctx.fileMost", { size: view.contextLabel(c.tokens), most: view.contextLabel(c.fileMost) })
                           : c.short ? t("ctx.short", { size: view.contextLabel(c.tokens), more: view.gib(c.short.bytes) })
                           : t("ctx.noFit", { size: view.contextLabel(c.tokens) })}
                       </option>

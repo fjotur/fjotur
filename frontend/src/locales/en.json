@@ -436,8 +436,9 @@
   "chatWaitingS": "The pool is busy · sending again in {{n}} s",
   "chatWaitingMin": "The pool is busy · sending again in about {{n}} min",
   "ctx.label": "Context length",
-  "ctx.seats": "{{size}} · keeps {{seats}} conversations",
+  "ctx.seats": "{{size}} · {{seats}} requests at once",
   "ctx.short": "{{size}} · {{more}} short",
   "ctx.noFit": "{{size}} · does not fit",
-  "ctx.reconnect": "Coding tools already connected: run fjotur connect <tool> --write again"
+  "ctx.reconnect": "Coding tools already connected: run fjotur connect <tool> --write again",
+  "ctx.fileMost": "{{size}} · the model file holds {{most}}"
 }

@@ -108,11 +108,13 @@ test("the lengths a model may be served for are listed shortest first, with what
   const placed = { ...pool, models: { ...pool.models, m14: { ...(pool.models?.m14 || {}), context: 32768, contexts: {
     "131072": { fits: false as const, why: "no room", missing: { lend_more: { "mini.gpu": 3 * G } } },
     "8192": { fits: true as const, seats: 6 },
+    "65536": { fits: false as const, why: "holds 32768 positions", file_positions: 32768 },
   } } } };
   const m = view.models(catalog, view.machines(status, placed, NOW), placed).find((x) => x.name === "m14")!;
   expect(m.context).toBe(32768);
-  expect(m.contexts.map((c) => [c.tokens, c.fits, c.seats, c.why])).toEqual([[8192, true, 6, null], [131072, false, null, "no room"]]);
-  expect(m.contexts[1].short?.bytes).toBeGreaterThanOrEqual(3 * G);
+  expect(m.contexts.map((c) => [c.tokens, c.fits, c.seats, c.why])).toEqual([[8192, true, 6, null], [65536, false, null, "holds 32768 positions"], [131072, false, null, "no room"]]);
+  expect(m.contexts[1].fileMost).toBe(32768);
+  expect(m.contexts[2].short?.bytes).toBeGreaterThanOrEqual(3 * G);
   expect([8192, 131072, 3000].map(view.contextLabel)).toEqual(["8K", "128K", "3000"]);
 });
 

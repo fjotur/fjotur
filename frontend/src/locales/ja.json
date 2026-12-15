@@ -436,8 +436,9 @@
   "chatWaitingS": "プールが使用中 · {{n}} 秒後に自動で再送",
   "chatWaitingMin": "プールが使用中 · 約 {{n}} 分後に自動で再送",
   "ctx.label": "コンテキスト長",
-  "ctx.seats": "{{size}} · 会話を {{seats}} 件保持",
+  "ctx.seats": "{{size}} · 同時に {{seats}} 件",
   "ctx.short": "{{size}} · あと {{more}}",
   "ctx.noFit": "{{size}} · 収まりません",
-  "ctx.reconnect": "接続済みのコーディングツールは fjotur connect <ツール> --write をもう一度実行してください"
+  "ctx.reconnect": "接続済みのコーディングツールは fjotur connect <ツール> --write をもう一度実行してください",
+  "ctx.fileMost": "{{size}} · モデルファイルは最大 {{most}}"
 }

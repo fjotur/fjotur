@@ -140,7 +140,8 @@ export interface PlacedModel {
 
 export type ContextFit =
   | { fits: true; seats?: number; devices?: string[] }
-  | { fits: false; why?: string; missing?: PlacedModel["missing"] };
+  // file_positions: the model file holds no more positions than this, so no added memory makes the length fit.
+  | { fits: false; why?: string; missing?: PlacedModel["missing"]; file_positions?: number };
 
 export interface MachineReport {
   display_name?: string; // the name someone gave it; the key stays the machine's own name

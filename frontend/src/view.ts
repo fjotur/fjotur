@@ -67,7 +67,7 @@ export interface ModelView {
   measuring: { etaS: number | null } | null;
   context: number | null;
   // The lengths that may be chosen, shortest first: how many conversations each keeps, or what it is short of.
-  contexts: { tokens: number; fits: boolean; seats: number | null; short: ModelView["short"]; why: string | null }[];
+  contexts: { tokens: number; fits: boolean; seats: number | null; short: ModelView["short"]; fileMost: number | null; why: string | null }[];
 }
 
 export interface WarmthView {
@@ -366,6 +366,7 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
         fits: c.fits,
         seats: c.fits ? c.seats ?? null : null,
         short: c.fits ? null : shortOf(c.missing),
+        fileMost: c.fits ? null : c.file_positions ?? null,
         why: c.fits ? null : c.why ?? null,
       })).sort((a, b) => a.tokens - b.tokens),
     };
