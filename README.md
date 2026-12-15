@@ -86,8 +86,8 @@ the original model run in 32-bit floating point:
 The questions are answered by their first letter, with no examples, so the numbers can't be compared with published
 scores; with 300 questions, a difference under about 5 points is noise. Over eight conversations in the model's own
 chat format, the next word the model scores highest is the original's at 94.3% of 1,624 positions for 0.5B and 93.5%
-for 1.5B. Qwen3.5 4B, made from the original's own files and read the same way against them, is the original's at
-97.1% of 1,718 positions, and at 97.4% of the 1,332 positions in the answers; its multiple-choice questions have not
+for 1.5B. Qwen3.5 4B, made from the original's own files and read the same way against those weights run in 64-bit
+floating point, is the original's at 97.1% of 1,718 positions, and at 97.4% of the 1,332 positions in the answers; its multiple-choice questions have not
 been asked yet. The 14B and 32B files are being made again, and their numbers are left out until then.
 
 Qwen4-35B-A3B has not been compared with its original weights. Against the same 4-bit weights computed in floating
@@ -102,7 +102,7 @@ answers have not been measured for any model.
 | Qwen2.5 0.5B Instruct | dense, 24 layers | yes | yes |
 | Qwen2.5 1.5B Instruct (the default where less than 7 GiB is lent) | dense, 28 layers | yes | yes |
 | Qwen2.5 14B Instruct | dense, 48 layers | yes | yes |
-| Qwen3.5 4B (the default where 7 GiB or more is lent) | linear and full attention, 32 layers | not checked yet | yes, on the M4 Pro processor and an NVIDIA T4 |
+| Qwen3.5 4B (the default where 7 GiB or more is lent) | linear and full attention, 32 layers | between two units on one machine (7 and 25 layers), with the same text; across two machines not checked yet | yes, on the M4 Pro processor and an NVIDIA T4 |
 | Qwen2.5 32B Instruct | dense, 64 layers | not yet (one machine's processor) | not checked yet |
 | Qwen4-35B-A3B | mixture of experts, 40 layers | yes | yes, on the three kinds in the table above |
 
