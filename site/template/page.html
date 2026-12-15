@@ -17,7 +17,10 @@
   @media (prefers-color-scheme: dark) {
     :root { --text: #ECECEC; --muted: #9C9C9C; --line: #2E2E2E; --bg: #121212; --soft: #1E1E1E; --accent: #3D8BFF; --seg-a: #B8B8B8; --seg-b: #5E5E5E; }
   }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 96px; } /* iOS would otherwise enlarge the text when the phone turns sideways */
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; } /* iOS would otherwise enlarge the text when the phone turns sideways */
+  /* Room under the sticky header for the sections a link jumps to. Set on them, not as the page's scroll-padding:
+     that would also make a browser scroll the page to bring the header's own menu out from under the header. */
+  main section[id] { scroll-margin-top: 96px; }
   * { box-sizing: border-box; }
   body { margin: 0; font-size: 16px; line-height: 1.6; }
   header, footer { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
@@ -183,7 +186,7 @@
   }
   @media (max-height: 520px) and (orientation: landscape) {
     header { position: static; }
-    html { scroll-padding-top: 16px; }
+    main section[id] { scroll-margin-top: 16px; }
     .stage { top: 0; padding-top: 8px; }
     .scene { min-height: 90vh; padding-bottom: 8vh; }
   }
