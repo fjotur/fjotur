@@ -69,6 +69,9 @@ a { color: var(--ink); }
 a:hover { color: var(--muted); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 h1, h2 { margin: 0; font-size: 18px; }
+.page h1 { font-size: 28px; line-height: 1.25; letter-spacing: -0.01em; }
+.page .hero h1 { font-size: 18px; line-height: 1.5; letter-spacing: 0; }
+.page.batch h1 { font-size: 22px; }
 h1 { font-weight: 700; }
 h2 { font-weight: 600; }
 code, pre { font-family: var(--mono); font-size: 14px; }
@@ -167,7 +170,17 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .layer-scale { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 4px; display: flex; justify-content: space-between; line-height: 1.2; }
 .dot.loaded { background: var(--muted); }
 
-.model { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr) 176px 112px; gap: 24px; align-items: center; min-height: 48px; }
+.model { display: grid; grid-template-columns: 40px minmax(160px, 1fr) minmax(0, 2fr) 176px 136px; gap: 20px; align-items: center; min-height: 48px; }
+.model .kind, .page > section .kind { width: 40px; height: 40px; border-radius: 12px; background: var(--soft); display: grid; place-items: center; color: var(--ink); flex: none; }
+.model.running .kind, .kind.computing { color: var(--accent); }
+.model.absent .kind, .kind.paused, .kind.yielded { color: var(--faint); }
+.job .state { display: inline-flex; align-items: center; gap: 6px; }
+.job .state .icon { width: 16px; height: 16px; }
+.steps { list-style: none; padding: 0; margin: 0; }
+.steps li { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 16px; row-gap: 12px; align-items: center; }
+.steps li > :not(.step-mark) { grid-column: 2; }
+.steps .step-mark { width: 40px; height: 40px; border-radius: 12px; background: var(--soft); display: grid; place-items: center; color: var(--ink); }
+.button .icon, button .icon { flex: none; }
 .bar { position: relative; height: 8px; border-radius: 8px; background: var(--off); }
 .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 8px; background: var(--fill); }
 .bar .fill.key { background: var(--accent); }
@@ -258,8 +271,11 @@ ol { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 
   .top, .page { padding-left: 24px; padding-right: 24px; }
   .machine { grid-template-columns: 40px 1fr auto; gap: 16px; }
   .machine > :nth-child(3), .machine > :nth-child(4) { display: none; } /* the layers and the amount, whatever holds them */
-  .model { grid-template-columns: 1fr auto; }
+  .model { grid-template-columns: 40px minmax(0, 1fr); row-gap: 4px; }
+  .model > .small { grid-column: 2; }
+  .page h1 { font-size: 24px; }
   .model .bar { display: none; }
+  .model .actions { grid-column: 2 / -1; }
   .keyvals { grid-template-columns: 1fr; }
 }
 

@@ -2,8 +2,8 @@
 // one set. Each names what it stands for here, not what it draws.
 import type { ComponentType } from "react";
 import {
-  Activity, ArrowUp, Award, Boxes, Brain, Cable, Check, CircleDashed, Copy, Cpu, Dices, Download, Gauge, Gpu, Hand, KeyRound, Layers,
-  Laptop, LayoutGrid, Sun, SunMoon, ListChecks, MessageCircle, Monitor, Moon, Pause, Plus, RotateCcw, Square, Trash2, TriangleAlert, Wifi, WifiOff,
+  Activity, ArrowUp, Award, Boxes, Brain, Cable, CalendarClock, Check, CircleCheck, CircleDashed, CircleSlash, Clock, Copy, Cpu, Dices, Download, Gauge, Gpu, Hand, HardDrive, KeyRound, Layers,
+  Laptop, LayoutGrid, Sun, SunMoon, ListChecks, MessageCircle, Monitor, Moon, Network, Pause, Play, Plus, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert, Wifi, WifiOff,
   type LucideProps,
 } from "lucide-react";
 
@@ -42,8 +42,22 @@ export const STATE_ICONS: Record<string, Drawn> = {
   stalled: TriangleAlert,
 };
 
+// Where a batch stands, by the state names the host gives.
+export const BATCH_ICONS: Record<string, Drawn> = {
+  scheduled: CalendarClock,
+  running: Activity,
+  waiting_for: Clock,
+  done: CircleCheck,
+  done_with_failures: TriangleAlert,
+  cancelled: CircleSlash,
+  expired: CircleSlash,
+};
+
+// Where a model stands on this pool.
+export const MODEL_ICONS = { running: Activity, downloading: Download, ready: HardDrive, missing: Download, failed: TriangleAlert };
+
 export const THEME_ICONS: Record<string, Drawn> = { system: SunMoon, light: Sun, dark: Moon };
 
 export const LINK_ICONS: Record<string, Drawn> = { wifi: Wifi, wired: Cable, ethernet: Cable };
 
-export { ArrowUp, Brain, Check, Copy, Dices, Gauge, Layers, Plus, RotateCcw, Square, Trash2 };
+export { ArrowUp, Brain, Check, Copy, Download, Network, Pause, Play, SquareTerminal, Dices, Gauge, Layers, Plus, RotateCcw, Square, Trash2 };

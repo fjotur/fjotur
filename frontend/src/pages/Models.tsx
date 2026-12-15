@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useApi, useAct, usePoolView } from "../data";
 import * as view from "../view";
 import { measuringText } from "../parts";
+import { Download, Icon, MODEL_ICONS, Trash2 } from "../icons";
 
 export function Models() {
   const { t } = useTranslation();
@@ -28,8 +29,10 @@ export function Models() {
             : m.ready.length ? t("m.ready") : t("m.unknown");
           // On a member the buttons stay: pressing one says which machine the change is made on.
           const canChange = !m.downloading;
+          const drawn = m.running ? MODEL_ICONS.running : m.downloading ? MODEL_ICONS.downloading : m.failed ? MODEL_ICONS.failed : m.ready.length ? MODEL_ICONS.ready : MODEL_ICONS.missing;
           return (
-            <div className="model hover-actions" key={m.name}>
+            <div className={`model hover-actions${m.running ? " running" : m.ready.length ? "" : " absent"}`} key={m.name}>
+              <span className="kind" aria-hidden="true"><Icon of={drawn} /></span>
               <div>
                 <div className="name">{view.shortName(m.name)}</div>
                 <div className="muted small">{view.gib(m.size) ?? ""}</div>
@@ -41,8 +44,8 @@ export function Models() {
               <span className={`small ${m.running ? "key-text" : "muted"}`}>{state}</span>
               <div className="actions">
                 {canChange ? (m.ready.length
-                  ? <button className="small-button" onClick={() => act(() => api.removeModel(m.name))}>{t("remove")}</button>
-                  : <button className="small-button primary" onClick={() => act(() => api.downloadModel(m.name))}>{t("download")}</button>) : null}
+                  ? <button className="small-button" onClick={() => act(() => api.removeModel(m.name))}><Icon of={Trash2} />{t("remove")}</button>
+                  : <button className="small-button primary" onClick={() => act(() => api.downloadModel(m.name))}><Icon of={Download} />{t("download")}</button>) : null}
               </div>
             </div>
           );

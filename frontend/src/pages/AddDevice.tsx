@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useApi, useAct, usePoolView } from "../data";
 import { CopyButton } from "../parts";
+import { Download, Icon, Network, SquareTerminal } from "../icons";
 
 export function AddDevice() {
   const { t, i18n } = useTranslation();
@@ -22,13 +23,14 @@ export function AddDevice() {
       <section className="stack grow">
         <h1>{t("addTitle")}</h1>
         <ol className="steps">
-          <li><strong>{t("step1")}</strong></li>
-          <li><strong>{t(status?.pool_network === "tailnet" ? "step2Tailnet" : "step2")}</strong></li>
+          <li><span className="step-mark" aria-hidden="true"><Icon of={Download} /></span><strong>{t("step1")}</strong></li>
+          <li><span className="step-mark" aria-hidden="true"><Icon of={Network} /></span><strong>{t(status?.pool_network === "tailnet" ? "step2Tailnet" : "step2")}</strong></li>
           <li>
+            <span className="step-mark" aria-hidden="true"><Icon of={SquareTerminal} /></span>
             <strong>{t("step3")}</strong>
             {invite ? (
               <div className="stack">
-                <div className="row"><code>{invite.invite}</code><CopyButton text={invite.invite} /></div>
+                <div className="row"><code>{invite.invite}</code><CopyButton text={invite.invite} icon /></div>
                 <span className="muted small">{t("expires", { time: new Date(invite.expires_at * 1000).toLocaleString(i18n.language) })}</span>
               </div>
             ) : (

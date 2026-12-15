@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon, Pause, Play, kindIcon } from "../icons";
 import { useTranslation } from "react-i18next";
 import { useApi, useAct, useGiveName, usePoolView, useUsage } from "../data";
 import type { MemoryShort, ShortOfMemory, YieldRules } from "../host";
@@ -66,7 +67,7 @@ export function Device() {
     <main className="page narrow">
       <section className="row spread">
         <div className="row">
-          <span className={`dot ${paused ? "paused" : heldFor ? "yielded" : lending ? "computing" : "idle"}`} aria-hidden="true" />
+          <span className={`kind ${paused ? "paused" : heldFor ? "yielded" : lending ? "computing" : "idle"}`} aria-hidden="true"><Icon of={kindIcon(rows[0]?.kind ?? null)} /></span>
           {naming === null ? (
             <span className="row hover-actions">
               <h1 title={label !== status?.machine ? status?.machine : undefined}>{label}</h1>
@@ -81,7 +82,7 @@ export function Device() {
           )}
           <span className="muted small">{stateText}</span>
         </div>
-        <button className={paused ? "primary" : ""} aria-pressed={paused} onClick={() => act(() => (paused ? api.resume() : api.pause()))}>{paused ? t("resume") : t("pause")}</button>
+        <button className={paused ? "primary" : ""} aria-pressed={paused} onClick={() => act(() => (paused ? api.resume() : api.pause()))}><Icon of={paused ? Play : Pause} />{paused ? t("resume") : t("pause")}</button>
       </section>
       {rows.length ? (
         <section className="stack">

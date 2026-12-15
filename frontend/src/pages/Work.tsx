@@ -1,5 +1,6 @@
 // Every batch handed to the pool, from the page or from a script, newest first; a row opens its own page.
 import { useState } from "react";
+import { BATCH_ICONS, Icon, Plus } from "../icons";
 import { useTranslation } from "react-i18next";
 import { useBatches, usePoolView } from "../data";
 import type { Batch } from "../host";
@@ -32,7 +33,7 @@ export function Work() {
       <section className="stack">
         <div className="row spread">
           <h1>{t("navWork")}</h1>
-          {isDriver ? <a className="button primary" href="#/batch-new">{t("batch.new")}</a> : null}
+          {isDriver ? <a className="button primary" href="#/batch-new"><Icon of={Plus} />{t("batch.new")}</a> : null}
         </div>
         {all.length ? (
           <div className="chips" role="radiogroup" aria-label={t("work.filter")}>
@@ -50,7 +51,7 @@ export function Work() {
             return (
               <a className="job" key={b.id} href={`#/batch?id=${encodeURIComponent(b.id)}`}>
                 <span className="name">{v.title}</span>
-                <span className={`small right state ${b.state === "running" && !v.held.length ? "computing" : ""}`}>{t(`batch.state.${b.state}`)}</span>
+                <span className={`small right state ${b.state === "running" && !v.held.length ? "computing" : ""}`}>{BATCH_ICONS[b.state] ? <Icon of={BATCH_ICONS[b.state]} /> : null}{t(`batch.state.${b.state}`)}</span>
                 <span className="bar" aria-hidden="true"><i className="done" style={{ width: `${(v.done / shownCount) * 100}%` }} /><i className="failed" style={{ width: `${(v.failed / shownCount) * 100}%` }} /></span>
                 <span className="small muted line">{[batchLine(t, v), view.isCommand(b) ? t("batch.command") : view.shortName(b.model), t(`batch.source.${view.isCommand(b) ? "terminal" : b.source ?? "web"}`), when(b.created_at)].join(" · ")}</span>
               </a>

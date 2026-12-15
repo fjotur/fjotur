@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon, RotateCcw } from "../icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../api";
@@ -51,12 +52,12 @@ export function ApiAccess() {
         <div className="keyvals">
           <span className="muted small">{t("endpoint")}</span>
           <code>{ep.url}</code>
-          <CopyButton text={ep.url} />
+          <CopyButton text={ep.url} icon />
           <span className="muted small">{t("key")}</span>
           <code>{masked}</code>
           <div className="row">
-            <CopyButton text={ep.key} />
-            <button className="small-button" onClick={regenerate}>{t("regen")}</button>
+            <CopyButton text={ep.key} icon />
+            <button className="small-button" onClick={regenerate}><Icon of={RotateCcw} />{t("regen")}</button>
           </div>
         </div>
       ) : endpoint.error ? <p className="muted">{t("errorGeneric", { msg: (endpoint.error as Error).message })}</p> : null}
