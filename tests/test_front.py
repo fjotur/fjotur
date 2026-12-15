@@ -1884,3 +1884,29 @@ def test_a_status_written_while_another_is_being_written_does_not_wait_and_is_wr
     assert not other.is_alive() and written == [0, 1]  # and its write was done after, by the one writing
     status()
     assert written == [0, 1, 2]
+
+
+def test_a_round_of_looking_that_fails_is_said_and_the_next_is_run_all_the_same(capsys):
+    """The meeting point not reached once, as a device was started again, ended the front's looking for good: it went
+    on answering, and no device came or went again."""
+    import threading
+
+    from fjotur.front import keep_going
+    from fjotur.transport import TransportError
+
+    stopping, rounds = threading.Event(), []
+
+    def first():
+        rounds.append("first")
+
+    def then():
+        rounds.append("then")
+        if len(rounds) == 2:
+            raise TransportError("cannot reach the meeting point: [SSL: INVALID_ALERT] invalid alert")
+        if len(rounds) == 4:
+            stopping.set()
+
+    keep_going(stopping, 0.001, first, then, "WATCH")
+    assert rounds == ["first", "then", "then", "then"]
+    out = capsys.readouterr().out
+    assert "WATCH round failed" in out and "INVALID_ALERT" in out and "Traceback" in out

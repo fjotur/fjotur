@@ -82,6 +82,7 @@ import statistics
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
@@ -1743,6 +1744,22 @@ def contexts_of(served: list[str], given: list[str], default: int) -> dict[str, 
     return contexts
 
 
+def keep_going(stopping: threading.Event, every: float, first: Callable[[], object], then: Callable[[], object],
+               name: str) -> None:
+    """Run ``first``, then ``then`` every ``every`` seconds until ``stopping`` is set. A round that fails is said, with
+    where it failed, and the next is run all the same: a thread that ended on one error (the meeting point not reached
+    once, as a device was started again) would leave the front answering and never looking again."""
+    work = first
+    while True:
+        try:
+            work()
+        except Exception:  # noqa: BLE001 - said, and the next round is run
+            print(f"{name} round failed, done again in a moment:\n" + traceback.format_exc().rstrip(), flush=True)
+        work = then
+        if stopping.wait(every):
+            return
+
+
 class OneAtATime:
     """Calls ``work`` on one thread at a time, never waiting for it: a call that comes while another runs leaves it to
     that one, which runs once more when it ends, so what was asked for is done with what is then the case. A caller
@@ -2010,7 +2027,12 @@ def main(argv: list[str] | None = None) -> None:
         def expected() -> list[str]:
             # Only devices that compute a model: a program unit waits at the same meeting point for command jobs, and
             # answers nothing a device of a model is asked.
-            names = [*args.device, *(sorted(n for n in point.waiting() if point.kind_of(n) == "model") if args.anyone else [])]
+            try:
+                waiting = point.waiting() if args.anyone else []
+            except TransportError as e:  # the meeting point not reached this once: no newcomer this look, asked again next
+                print(f"WAITING not asked of the meeting point: {e}", flush=True)
+                waiting = []
+            names = [*args.device, *sorted(n for n in waiting if point.kind_of(n) == "model")]
             return list(dict.fromkeys([*names, *several.devices()]))
 
         def look_now(take_new: bool = True) -> None:
@@ -2216,53 +2238,60 @@ def main(argv: list[str] | None = None) -> None:
 
         def watch() -> None:  # devices go and come: look every few seconds, and say what changed
             told, tallies, holdings = set(), {}, {}
-            say_serving()
-            write_status()
-            while not stopping.wait(args.look_every):
-                for name in point.drop_revoked():  # a machine taken out leaves at once, not when it next reconnects
-                    print(f"DROPPED {name}: its machine may no longer come in", flush=True)
-                look_now()
+
+            def first() -> None:
                 say_serving()
                 write_status()
-                keep_measured()
-                for why in sorted(set(point.turned_away) - told):  # each reason once, when it first happens
+
+            keep_going(stopping, args.look_every, first, lambda: look_round(told, tallies, holdings), "WATCH")
+
+        def look_round(told: set, tallies: dict, holdings: dict) -> None:
+            for name in point.drop_revoked():  # a machine taken out leaves at once, not when it next reconnects
+                print(f"DROPPED {name}: its machine may no longer come in", flush=True)
+            look_now()
+            say_serving()
+            write_status()
+            keep_measured()
+            for why in sorted(set(point.turned_away) - told):  # each reason once, when it first happens
+                told.add(why)
+                print(f"TURNED AWAY a connection: {why}", flush=True)
+            for weights, pool in pools.items():
+                held = pool.holding()
+                # what each device has in memory of this model, beside what its layout counts on and what it says it holds
+                said = "; ".join(f"{name} {loaded / 2**30:.2f} GiB in memory, {planned / 2**30:.2f} counted on"
+                                 + (f", {room / 2**30:.2f} it holds" if room is not None else "")
+                                 for name, (loaded, planned, room) in held.items())
+                if held and said != holdings.get(weights):  # said again when a figure changes by 0.01 GiB
+                    holdings[weights] = said
+                    print(f"HOLDS {weights}: {said}", flush=True)
+                counts = tuple(sorted(pool.checked.items()))
+                if counts and counts != tallies.get(weights):  # said when it has changed, not for every answer
+                    tallies[weights] = counts
+                    print(f"CHECKS of {weights} so far: " + ", ".join(f"{verdict} {n}" for verdict, n in counts), flush=True)
+                copies = tuple(pool.queue.copies.items()) if pool.queue is not None else ()
+                if copies and copies[0][1] and copies != tallies.get((weights, "copies")):  # what helpers wrote for jobs still in line
+                    tallies[(weights, "copies")] = copies
+                    print(f"COPIES of {weights} on helpers, since this layout: " + ", ".join(f"{what} {n}" for what, n in copies), flush=True)
+                given = tuple(pool.queue.given.items()) if pool.queue is not None else ()
+                if given and given[0][1] and given != tallies.get((weights, "given")):  # batch requests a helper wrote by itself
+                    tallies[(weights, "given")] = given
+                    print(f"GIVEN to helpers ({weights}), since this layout: " + ", ".join(f"{what} {n}" for what, n in given), flush=True)
+                for why in sorted(set(pool.unchecked) - told):
                     told.add(why)
-                    print(f"TURNED AWAY a connection: {why}", flush=True)
-                for weights, pool in pools.items():
-                    held = pool.holding()
-                    # what each device has in memory of this model, beside what its layout counts on and what it says it holds
-                    said = "; ".join(f"{name} {loaded / 2**30:.2f} GiB in memory, {planned / 2**30:.2f} counted on"
-                                     + (f", {room / 2**30:.2f} it holds" if room is not None else "")
-                                     for name, (loaded, planned, room) in held.items())
-                    if held and said != holdings.get(weights):  # said again when a figure changes by 0.01 GiB
-                        holdings[weights] = said
-                        print(f"HOLDS {weights}: {said}", flush=True)
-                    counts = tuple(sorted(pool.checked.items()))
-                    if counts and counts != tallies.get(weights):  # said when it has changed, not for every answer
-                        tallies[weights] = counts
-                        print(f"CHECKS of {weights} so far: " + ", ".join(f"{verdict} {n}" for verdict, n in counts), flush=True)
-                    copies = tuple(pool.queue.copies.items()) if pool.queue is not None else ()
-                    if copies and copies[0][1] and copies != tallies.get((weights, "copies")):  # what helpers wrote for jobs still in line
-                        tallies[(weights, "copies")] = copies
-                        print(f"COPIES of {weights} on helpers, since this layout: " + ", ".join(f"{what} {n}" for what, n in copies), flush=True)
-                    given = tuple(pool.queue.given.items()) if pool.queue is not None else ()
-                    if given and given[0][1] and given != tallies.get((weights, "given")):  # batch requests a helper wrote by itself
-                        tallies[(weights, "given")] = given
-                        print(f"GIVEN to helpers ({weights}), since this layout: " + ", ".join(f"{what} {n}" for what, n in given), flush=True)
-                    for why in sorted(set(pool.unchecked) - told):
-                        told.add(why)
-                        print(f"NOT CHECKED (an answer of {weights}): {why}", flush=True)
+                    print(f"NOT CHECKED (an answer of {weights}): {why}", flush=True)
 
         stopping = threading.Event()
         threading.Thread(target=watch, daemon=True).start()
         changed = threading.Event()  # a request came or ended: the pool's view is said again soon (``working``)
 
         def say_working() -> None:
-            while not stopping.is_set():
+            def said() -> None:
                 changed.wait()
                 time.sleep(0.2)  # what comes or ends together is said once
                 changed.clear()
                 write_status()
+
+            keep_going(stopping, 0, said, said, "STATUS")
 
         threading.Thread(target=say_working, daemon=True).start()
         for pool in pools.values():
