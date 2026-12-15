@@ -187,6 +187,7 @@ def main():
             print(f"  a pass {name}: holds {holds_bytes / mib:.0f} MiB, took {making / mib:.0f} MiB to make; the core's sum for it {on_the_card._said(name) / mib:.0f} MiB", flush=True)
         print("  the most a pass has held and taken over the core's sum, by kind: "
               + ", ".join(f"{kind} {held:.2f} and {made:.2f}" for kind, (held, made) in sorted(on_the_card.over.items())), flush=True)
+        print("  what jobs remember is " + ("gathered for each pass" if getattr(on_the_card, "lies", None) is None else "read where it lies"), flush=True)
     for core in cores:
         core.close()
     if args.kept and not args.kept.exists():
