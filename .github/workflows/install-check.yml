@@ -2,9 +2,9 @@
 # have never had Fjotur (GitHub's own machines, new for every run): the installer checks the signed manifest, keeps
 # Fjotur running and its page answers; the machine then makes a pool of the smallest model (the Mac on that page, the
 # others with `fjotur pool create`), answers a question through the OpenAI-compatible entry, and
-# `fjotur uninstall --purge --yes` leaves neither the command nor its settings behind. Run by hand with `checkout`, the
-# Linux machines install a wheel built from the commit run instead, as the installer does with FJOTUR_SOURCE: what is
-# on main is checked there before it is in a release.
+# `fjotur uninstall --purge --yes` leaves neither the command nor its settings behind. Run by hand with `checkout`, every
+# machine installs a wheel built from the commit run instead, as the installer does with FJOTUR_SOURCE: what is on main
+# is checked on each system before it is in a release.
 #
 # What it cannot see: a browser window opening (these machines have no one at the screen), a machine stepping aside
 # for its owner, and an NVIDIA card (GitHub's Windows and Linux machines have none).
@@ -19,7 +19,7 @@ on:
         description: "The release to install (v1.6.0, …); empty: the latest"
         required: false
       checkout:
-        description: "Linux: install a wheel built from this commit, not a release"
+        description: "Install a wheel built from this commit, not a release"
         type: boolean
         default: false
 
@@ -34,23 +34,43 @@ jobs:
     if: github.repository == 'fjotur/fjotur'
     runs-on: macos-latest
     timeout-minutes: 60
+    permissions:
+      contents: read  # the checkout, when it installs this commit
     defaults:
       run:
         shell: bash
+    env:
+      CHECKOUT: ${{ inputs.checkout && 'yes' || '' }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          persist-credentials: false
+      - name: A wheel of this commit
+        if: env.CHECKOUT
+        run: |
+          python3 -m pip wheel --no-deps --ignore-requires-python --wheel-dir "$RUNNER_TEMP/wheel" .
+          wheel="$(ls "$RUNNER_TEMP"/wheel/fjotur-*.whl)"  # the step fails here where none was built
+          echo "FJOTUR_SOURCE=$wheel" >> "$GITHUB_ENV"
       # GitHub's Macs are named with 62 characters, longer than most people's: the install below goes with that name,
       # which a unit's name (the machine's and ".cpu") must leave room for since 1.7.0.
       - name: Install, as the README says
         timeout-minutes: 20
         run: |
-          if [ -n "$TAG" ]; then url="https://github.com/fjotur/fjotur/releases/download/$TAG/install.sh"
-          else url="https://github.com/fjotur/fjotur/releases/latest/download/install.sh"; fi
-          curl -LsSf "$url" | sh
+          if [ -n "$CHECKOUT" ]; then
+            # never the package of that name from PyPI, which the installer takes where no wheel is given
+            case "$FJOTUR_SOURCE" in *.whl) ;; *) echo "no wheel of this commit" >&2; exit 1 ;; esac
+            sh install/install.sh
+          else
+            if [ -n "$TAG" ]; then url="https://github.com/fjotur/fjotur/releases/download/$TAG/install.sh"
+            else url="https://github.com/fjotur/fjotur/releases/latest/download/install.sh"; fi
+            curl -LsSf "$url" | sh
+          fi
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: The command is there, of this release
         run: |
           fjotur version
-          [ -z "$TAG" ] || fjotur version | grep -F "${TAG#v}"
+          [ -n "$CHECKOUT" ] || [ -z "$TAG" ] || fjotur version | grep -F "${TAG#v}"
       - name: Its page answers
         run: |
           curl -fsS -o /dev/null http://127.0.0.1:47315/
@@ -135,23 +155,45 @@ jobs:
     if: github.repository == 'fjotur/fjotur'
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: read  # the checkout, when it installs this commit
     defaults:
       run:
         shell: pwsh
+    env:
+      CHECKOUT: ${{ inputs.checkout && 'yes' || '' }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          persist-credentials: false
+      - name: A wheel of this commit
+        if: env.CHECKOUT
+        run: |
+          python -m pip wheel --no-deps --ignore-requires-python --wheel-dir "$env:RUNNER_TEMP\wheel" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wheel = (Get-ChildItem "$env:RUNNER_TEMP\wheel\fjotur-*.whl" -ErrorAction Stop | Select-Object -First 1).FullName
+          if (-not $wheel) { throw "no wheel of this commit" }
+          "FJOTUR_SOURCE=$wheel" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Install, as the README says
         timeout-minutes: 20
         run: |
-          if ($env:TAG) { $url = "https://github.com/fjotur/fjotur/releases/download/$env:TAG/install.ps1" }
-          else { $url = "https://github.com/fjotur/fjotur/releases/latest/download/install.ps1" }
-          powershell -ExecutionPolicy ByPass -c "irm $url | iex"
+          if ($env:CHECKOUT) {
+            # never the package of that name from PyPI, which the installer takes where no wheel is given
+            if (-not ($env:FJOTUR_SOURCE -like "*.whl")) { throw "no wheel of this commit" }
+            powershell -ExecutionPolicy ByPass -File install\install.ps1
+          } else {
+            if ($env:TAG) { $url = "https://github.com/fjotur/fjotur/releases/download/$env:TAG/install.ps1" }
+            else { $url = "https://github.com/fjotur/fjotur/releases/latest/download/install.ps1" }
+            powershell -ExecutionPolicy ByPass -c "irm $url | iex"
+          }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: The command is there, of this release
         run: |
           $v = fjotur version
           $v
-          if ($env:TAG -and -not ($v -match [regex]::Escape($env:TAG.TrimStart('v')))) { throw "not $env:TAG" }
+          if (-not $env:CHECKOUT -and $env:TAG -and -not ($v -match [regex]::Escape($env:TAG.TrimStart('v')))) { throw "not $env:TAG" }
       - name: Its page answers
         run: Invoke-WebRequest -UseBasicParsing http://127.0.0.1:47315/ | Out-Null
       - name: Make a pool of the smallest model
