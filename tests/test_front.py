@@ -1668,3 +1668,26 @@ def test_a_piece_waits_longer_on_a_device_where_more_jobs_share_the_line(monkeyp
     coordinate.read_only(line, "alone", list(range(20)), read_in=4, start=0)
     coordinate.read_only(line, "shared", list(range(20)), read_in=4, start=0, sharing=8)
     assert set(waits["shared"]) == {8 * waits["alone"][0]} and waits["alone"][0] > 0
+
+
+def test_an_interactive_job_reckoned_to_wait_too_long_for_a_seat_is_told_to_come_back_and_a_batch_job_is_not():
+    from fjotur.front import Pool
+    from fjotur.jobs import Busy
+
+    class Full:
+        def expected_wait(self):
+            return 300.4
+
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8,
+                busy_after=120.0)
+    pool.queue = Full()
+    with pytest.raises(Busy) as refused:
+        pool.submit("one", PROMPT, 8)
+    assert refused.value.retry_after == 300
+    with pytest.raises(Exception) as waited:  # put in as ever: this stand-in queue then fails it some other way
+        pool.submit("two", PROMPT, 8, kind="batch")
+    assert not isinstance(waited.value, Busy)
+    pool._busy_after = 0  # off: however long the wait
+    with pytest.raises(Exception) as waited:
+        pool.submit("three", PROMPT, 8)
+    assert not isinstance(waited.value, Busy)

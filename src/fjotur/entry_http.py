@@ -85,7 +85,7 @@ from typing import Protocol
 from .contract import MOST_SEED, MOST_TOP_K, Sampling, penalty_of, top_p_of
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought
-from .jobs import LineLost, Outside, Reading
+from .jobs import Busy, LineLost, Outside, Reading
 from .own_port import OwnPortServer
 
 MAX_BODY = 4 * 2**20
@@ -367,6 +367,9 @@ class EntryServer:
             _send(http, *api.error(400, str(error), "invalid_request_error", why=error))
         except Outside as error:  # waits for a line within where its content may go; not counted as unserved
             _send(http, *api.error(503, str(error), "server_error", "outside", why=error))
+        except Busy as error:  # every seat taken for longer than a caller is let wait: told when to come back
+            _send(http, *api.error(503, str(error), "server_error", "busy", why=error),
+                  headers={"Retry-After": str(error.retry_after)})
         except LineLost as error:
             now = time.monotonic()
             self._unserved = [t for t in self._unserved if now - t < 600] + [now]
@@ -736,7 +739,7 @@ def logged_failure(job) -> None:
     print(f"FAILED request {job}:\n{traceback.format_exc().rstrip()}", flush=True)
 
 
-def _send(http: BaseHTTPRequestHandler, status: int, body: dict) -> None:
+def _send(http: BaseHTTPRequestHandler, status: int, body: dict, headers: dict[str, str] | None = None) -> None:
     data = json.dumps(body, ensure_ascii=False).encode()
     if status >= 400:
         http.close_connection = True  # the request's body may not have been read; nothing more is taken on this connection
@@ -746,6 +749,8 @@ def _send(http: BaseHTTPRequestHandler, status: int, body: dict) -> None:
         http.send_header("Content-Length", str(len(data)))
         if status >= 400:
             http.send_header("Connection", "close")
+        for name, value in (headers or {}).items():
+            http.send_header(name, value)
         http.end_headers()
         http.wfile.write(data)
     except OSError:

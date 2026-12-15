@@ -26,7 +26,10 @@ prompt as before.
 from __future__ import annotations
 
 import queue
+import statistics
 import threading
+import time
+from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -55,6 +58,20 @@ class Reading:
 
     done: int
     total: int
+
+
+class Busy(LineLost):
+    """Not put in: the seats are all taken and the wait for one is reckoned longer than the caller is let wait
+    (``JobQueue.expected_wait``). ``retry_after`` is that reckoning, in whole seconds, for the caller to come back
+    after. A kind of ``LineLost`` so every format answers it as the model being unable to take work now; nothing was
+    started, so nothing is carried."""
+
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+SEAT_TIMES_KEPT = 20  # how many of the main line's last seat holdings the wait for a seat is reckoned from
 
 
 class Outside(LineLost):
@@ -107,6 +124,7 @@ class _Job:
     caller: str = ""  # whose it is: what is kept of it starts only that caller's later jobs
     began_at: int = 0  # the order it started on the main line in
     within: Within | None = None  # a part of its answer kept to a form: written by the main line alone, never guessed
+    seated_at: float | None = None  # when it took a seat of the main line, while it holds one
 
 
 class Answer:
@@ -222,7 +240,10 @@ class JobQueue:
         keep_least: int = LEAST,
         goes_back: int | None = None,
         drafts: DraftCosts | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._clock = clock
+        self._held_for: deque[float] = deque(maxlen=SEAT_TIMES_KEPT)  # seconds each of the last jobs held its seat
         self._slower = dict(slower or {})
         # Where the main line drafts with the model's own guessing layer (``Serving.drafts``) and what that costs: each
         # job not kept to a form is then written checking its drafts, once its prompt is read as any other's.
@@ -259,7 +280,6 @@ class JobQueue:
         # A copy that could not be confirmed stopped or forgotten. Its seat stays counted as taken.
         self.cleanup_errors: list[Exception] = []
         self._keep = keep
-        import time
 
         # What the main line goes on remembering of answered jobs (``starts``): a later job of the same caller that
         # begins the same is forked from one, and reads only what is new.
@@ -413,6 +433,32 @@ class JobQueue:
         with self._lock:
             return self._main_seats - len(self._on_main)
 
+    def expected_wait(self) -> float | None:
+        """Seconds an interactive job put in now is reckoned to wait for a seat of the main line: 0 when one is free,
+        or held by a batch job that would step aside for it; otherwise from how long the last jobs held their seats
+        (the middle one), for each interactive job already waiting and the half of a holding still left of the one
+        it will follow, shared over the seats. None while no job has held a seat and given it up yet."""
+        with self._lock:
+            seats = max(self._main_seats - self._main_lost, 1)
+            open_now = seats - len(self._on_main) + sum(
+                1 for name in self._on_main if name in self._jobs and self._can_yield(self._jobs[name]))
+            ahead = sum(1 for job in self._jobs.values() if not job.on_main and job.kind != "batch")
+            if ahead < open_now:
+                return 0.0
+            if not self._held_for:
+                return None
+            return statistics.median(self._held_for) * (ahead - max(open_now, 0) + 0.5) / seats
+
+    def _seat_taken(self, job: _Job) -> None:
+        self._on_main.add(job.name)
+        job.seated_at = self._clock()
+
+    def _seat_freed(self, job: _Job) -> None:
+        if job.name in self._on_main and job.seated_at is not None:
+            self._held_for.append(self._clock() - job.seated_at)
+        self._on_main.discard(job.name)
+        job.seated_at = None
+
     def waiting(self) -> list[str]:
         """Jobs that have not started on the main line, in arrival order."""
         with self._lock:
@@ -479,13 +525,13 @@ class JobQueue:
         self._began += 1
         job.began_at = self._began
         if job.hedge is None:
-            self._on_main.add(job.name)
+            self._seat_taken(job)
             # A job that already has a copy on a helper is never also guessed for.
             # A guesser proposes its own best tokens, however the job is drawn: the main line, which draws as asked, decides.
             job.guessed = bool(action.guesses) and self._guesser is not None and job.within is None
             threading.Thread(target=self._alone, args=(job, action), daemon=True).start()
         elif not job.main_copy_gone:  # otherwise a helper has answered it already
-            self._on_main.add(job.name)
+            self._seat_taken(job)
             job.main_free.set()
 
     def _start_copy(self, job: _Job, helper: str) -> None:
@@ -567,7 +613,7 @@ class JobQueue:
             if copy == "main":
                 job.main_copy_gone = True
                 if released:
-                    self._on_main.discard(job.name)
+                    self._seat_freed(job)
                 elif job.name in self._on_main:
                     self._seat_lost()
             elif released:
@@ -782,7 +828,7 @@ class JobQueue:
                 if keeping:
                     self._keep_job(job, job.tokens + written[:-1])  # the token written last has not been read back
                 with self._lock:
-                    self._on_main.discard(job.name)
+                    self._seat_freed(job)
                     job.copies_running.discard("main")
             if stepped:
                 with self._lock:

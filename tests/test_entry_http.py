@@ -265,6 +265,29 @@ def test_a_line_that_can_take_no_more_work_is_said_so_not_left_unanswered():
         server.close()
 
 
+def test_a_line_whose_seats_are_taken_for_too_long_says_when_to_come_back():
+    from fjotur.jobs import Busy
+
+    class Full:
+        def submit(self, *args, **kwargs):
+            raise Busy("every seat of m is taken, and the wait for one is reckoned at 300 s", retry_after=300)
+
+    entry = Entry({"m": Model(Full(), Chat(), 2048)}, lambda: "job", time.monotonic)
+    server = EntryServer(entry, ["m"], KEY, kind="interactive", equivalence="distribution", max_tokens=6,
+                         new_seed=lambda: 1, clock=time.time)
+    try:
+        link = http.client.HTTPConnection(*server.address, timeout=10)
+        link.request("POST", "/v1/chat/completions", json.dumps({"model": "m", "messages": USER}).encode(),
+                     {"Authorization": "Bearer " + KEY.decode()})
+        response = link.getresponse()
+        error = json.loads(response.read())["error"]
+        link.close()
+        assert response.status == 503 and response.getheader("Retry-After") == "300"
+        assert error["code"] == "busy" and "300 s" in error["message"]
+    finally:
+        server.close()
+
+
 def test_a_refusal_closes_the_connection_so_an_unread_body_is_never_taken_for_a_request():
     with serving() as (server, entry, _):
         link = http.client.HTTPConnection(*server.address, timeout=10)

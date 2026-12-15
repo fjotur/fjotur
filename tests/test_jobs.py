@@ -558,3 +558,27 @@ def device_named(name):
     agent = DeviceAgent(name, FakeEngine(), 1000)
     agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
     return agent
+
+
+def test_the_wait_for_a_seat_is_reckoned_from_how_long_the_last_jobs_held_theirs(device):
+    m, engine = device("m", WHOLE, engine=Stepped())
+    now = [0.0]
+    jobs = JobQueue(HelpTheWaiting(), [(m, WHOLE)], main_seats=1, clock=lambda: now[0])
+    assert jobs.expected_wait() == 0.0  # a seat is free
+    first = jobs.submit("a", PROMPT, N)
+    assert until(lambda: jobs.free_seats() == 0)
+    assert jobs.expected_wait() is None  # all taken, and no job has given a seat up yet to reckon from
+    now[0] = 10.0
+    engine.let(N)
+    list(first)
+    assert until(lambda: jobs.free_seats() == 1)
+    second, third = jobs.submit("b", PROMPT, N), jobs.submit("c", [9, 9], N)
+    assert until(lambda: jobs.waiting() == ["c"])
+    # One waits already behind the job that holds the seat: that holding's half, then one whole one.
+    assert jobs.expected_wait() == pytest.approx(10.0 * 1.5)
+    batch = jobs.submit("d", [8, 8], N, kind="batch")
+    assert jobs.expected_wait() == pytest.approx(10.0 * 1.5)  # a batch job waiting is not ahead of an interactive one
+    engine.let(3 * N)
+    for answer in (second, third, batch):
+        list(answer)
+    assert until(lambda: jobs.idle())

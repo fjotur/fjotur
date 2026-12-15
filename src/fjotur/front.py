@@ -93,7 +93,7 @@ from .capability import Capabilities, Source, model_key
 from .contract import ChunkRef, Sampling, Slot
 from .coordinate import DraftingLine
 from .dispatch import Dispatch, GuessCosts, HelpTheWaiting
-from .jobs import JobQueue, LineLost, Reading, Yielded
+from .jobs import Busy, JobQueue, LineLost, Reading, Yielded
 from .measure import measure_sharing, survey, time_checking, time_drafting, time_guessing
 from .pace import STRETCH_S, LineWatch, Slowdowns, busy_otherwise, scaled
 from .place import KeepShare, Link, NoPlacement, Stage, WithinBudget, line_of
@@ -154,6 +154,9 @@ def budget_outgrew(curve, rule) -> bool:
     return curve.cut_at_ms is not None and isinstance(rule, WithinBudget) and rule.ms_per_token > curve.cut_at_ms
 
 
+BUSY_AFTER_S = 120.0  # what an interactive caller is let wait for a seat before it is told to come back (``Busy``)
+
+
 class Pool:
     """The devices that serve one model, and the queue over them as it now
     stands. When a device goes away or another comes, the model is laid out
@@ -200,6 +203,7 @@ class Pool:
         read_in: int = 0,
         guesser: tuple[str, int] | None = None,
         carry_wait: float = 60.0,
+        busy_after: float = BUSY_AFTER_S,
         most_carries: int = 3,
         alone_wait: float = 10.0,
         check_share: float = 0.0,
@@ -232,6 +236,7 @@ class Pool:
         self._measure_later = False  # a measurement on the main line was put off because the line had work
         self._no_gain: dict = {}  # (device, model, guesser) measured beside each other and found not to pay -> the costs
         self._carry_wait, self._most_carries = carry_wait, most_carries
+        self._busy_after = busy_after  # an interactive job reckoned to wait longer than this for a seat is refused (``Busy``)
         self._alone_wait = alone_wait  # with no device of this model here at all, an answer that lost its line ends this soon
         self.held_machines = None  # () -> {machine: why it is held}, from the hosts' reports: said when an answer ends so
         self._check_share, self._check_draw = check_share, check_draw
@@ -1069,7 +1074,19 @@ class Pool:
                within=None):
         """What a queue's ``submit`` is, on the queue that stands now. If the
         line the job is being written on is lost, the job goes on over the
-        layout that stands next (``Carried``)."""
+        layout that stands next (``Carried``).
+
+        An interactive job is refused (``Busy``) when every seat is taken and
+        the wait for one is reckoned longer than ``busy_after`` seconds: its
+        caller is told when to come back, rather than kept until it gives up.
+        A batch job waits however long it takes."""
+        if kind != "batch" and self._busy_after > 0:
+            with self._lock:
+                queue = self.queue
+            wait = None if queue is None else queue.expected_wait()
+            if wait is not None and wait > self._busy_after:
+                raise Busy(f"every seat of {self._weights} is taken, and the wait for one is reckoned at {wait:.0f} s",
+                           retry_after=max(1, round(wait)))
         answer = Carried(self, job, tokens, max_tokens, sampling, stop, kind, behind, machines, within)
         return answer if self._carry_wait > 0 else answer.first
 
@@ -1624,6 +1641,9 @@ def main(argv: list[str] | None = None) -> None:
                              "(0: as soon as it has answered; below 0: it stays loaded)")
     parser.add_argument("--carry-wait", type=float, default=60.0,
                         help="seconds a request whose line was lost waits for a layout to go on over; 0: it fails at once")
+    parser.add_argument("--busy-after", type=float, default=BUSY_AFTER_S,
+                        help="seconds an interactive request may be reckoned to wait for a seat; past it the request is "
+                             "answered busy (503 with Retry-After) at once; 0: it waits however long it takes")
     parser.add_argument("--check-share", type=float, default=0.0,
                         help="the share of answers (0 to 1) that another device holding the model reads again, to see whether it would have written the same")
     parser.add_argument("--check-trust-after", type=int, default=0,
@@ -1783,7 +1803,7 @@ def main(argv: list[str] | None = None) -> None:
             pools[weights] = Pool(
                 weights, layers, prompts, coordinator="front", rule=HelpTheWaiting(patience=args.copy_patience or None, give_margin=args.give_batch or None),
                 when=lambda: time.strftime("%Y-%m-%d %H:%M"), probe=args.probe, peers=not args.whole_only,
-                link_gbps=args.link_gbps, keep=args.keep, read_in=args.read_in, context_tokens=args.context, carry_wait=args.carry_wait, book=book,
+                link_gbps=args.link_gbps, keep=args.keep, read_in=args.read_in, context_tokens=args.context, carry_wait=args.carry_wait, busy_after=args.busy_after, book=book,
                 direct=point.direct_of, idle_after=None if args.idle_after < 0 else args.idle_after,
                 check_share=args.check_share,
                 check_rate=Earned(args.check_share, args.check_trust_after) if args.check_trust_after else None,  # each model its own counts
