@@ -21,7 +21,7 @@ class Source:
 
     def download(self, repo, name, revision):
         assert name == "LICENSE" and revision == REV
-        return self.file
+        return self.file if self.file.exists() else None
 
 
 class Target:
@@ -133,6 +133,35 @@ def test_an_original_that_is_not_apache_is_not_uploaded(tmp_path):
         upload.upload(target, Source(tmp_path, text="Qwen RESEARCH LICENSE"), "o/m", REV, path, org="g", size=size,
                       sha256=sha, run=1024, mix=0, workdir=tmp_path)
     assert target.made == [] and target.committed == []
+
+
+def test_an_original_that_only_declares_its_license_goes_up_with_the_licenses_own_text(tmp_path):
+    """Some originals say "apache-2.0" on their card and keep no LICENSE file: the license's text goes up in its place,
+    given from outside, and the card says whose it is; without that text, or with another, nothing goes up."""
+    path, size, sha = whole(tmp_path)
+    source = Source(tmp_path)
+    source.file.unlink()
+    standard = tmp_path / "apache.txt"
+    standard.write_text(APACHE + "the rest of it", encoding="utf-8")
+    target = Target()
+    with pytest.raises(SystemExit, match="keeps no LICENSE file.*--license-text"):
+        upload.upload(target, source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path)
+    other = tmp_path / "other.txt"
+    other.write_text("some other terms", encoding="utf-8")
+    with pytest.raises(SystemExit, match="other.txt is not the Apache License text"):
+        upload.upload(target, source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path, standard=other)
+    assert target.made == [] and target.committed == []
+    upload.upload(target, source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path, standard=standard)
+    committed = dict(target.committed)
+    assert committed["LICENSE"] == standard.read_bytes()
+    text = committed["README.md"].decode()
+    assert "keeps no license file" in text and "Apache License 2.0's own text" in text and "copied unchanged" not in text
+    theirs = upload.card("o/m", REV, "o--m.npz", 1, "d" * 64, 1024, 0)
+    assert "`LICENSE` is o's, copied unchanged." in theirs and "keeps no license file" not in theirs
+    # (An original that has the file is given its own, whatever text is offered beside it.)
+    kept = Source(tmp_path, text=APACHE + "Copyright the original's")
+    upload.upload(target, kept, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path, standard=standard)
+    assert dict(target.committed)["LICENSE"] == (APACHE + "Copyright the original's").encode()
 
 
 def test_a_hash_hugging_face_reports_differently_stops_before_pinning(tmp_path):

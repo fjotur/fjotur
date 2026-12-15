@@ -101,10 +101,11 @@ def read_with(measured: Measured) -> str:
 
 
 def card(original: str, revision: str, path: str, size: int, sha256: str, run: int, mix: int, made_of: MadeOf | None = None,
-         measured: Measured | None = None, known: Sequence[str] = ()) -> str:
+         measured: Measured | None = None, known: Sequence[str] = (), license_theirs: bool = True) -> str:
     """The model card: what the file is, where it came from, how it was made, how near the original it was found
     (``measured``: of this very file, or None), what is known of it that those conversations do not show
-    (``known``: a sentence each, as written), its license."""
+    (``known``: a sentence each, as written), its license (``license_theirs``: ``LICENSE`` is the original
+    repository's own file; otherwise that repository only declares the license and the file is the license's text)."""
     if measured is not None and measured.sha256 != sha256:
         raise ValueError(f"what was measured is of a file with sha256 {measured.sha256[:12]}, not of this one ({sha256[:12]})")
     model = original.split("/")[1]
@@ -124,6 +125,8 @@ def card(original: str, revision: str, path: str, size: int, sha256: str, run: i
                 "numbers by Fjotur's reference conversion (`reference/` in the Fjotur repository, which also defines the model\n"
                 "step by step).")
         licensed = f"Apache 2.0, the license of the original model and of {made_of.repo}."
+    file = (f"`LICENSE` is {owner}'s, copied unchanged." if license_theirs else
+            f"{owner} declares it on the model's card and keeps no license file\nin its repository, so `LICENSE` here is the Apache License 2.0's own text.")
     limits = "".join(f"\n\n{sentence.strip()}" for sentence in known)
     return f"""---
 license: {LICENSE}
@@ -159,33 +162,42 @@ per run of {run} columns (`values.run`){mixing} recorded in the file. The file i
 
 ## License
 
-{licensed} `LICENSE` is {owner}'s, copied unchanged. The only change made is the
+{licensed} {file} The only change made is the
 conversion described above.
 """
 
 
-def original_license(source, original: str, revision: str) -> pathlib.Path:
-    """The original's LICENSE file at ``revision``, after checking the original is Apache 2.0; otherwise stop."""
+def original_license(source, original: str, revision: str, standard: pathlib.Path | None = None) -> tuple[pathlib.Path, bool]:
+    """The license file that goes up with the model, after checking the original is Apache 2.0 (otherwise stop), and
+    whether it is the original's own: its LICENSE at ``revision``, or, where the original declares the license on its
+    card and keeps no such file, ``standard`` (the Apache License's text, which the license asks to be given along)."""
     declared = source.license(original, revision)
     if declared != LICENSE:
         raise SystemExit(f"{original} is licensed {declared!r}, not {LICENSE}: its integer model is not uploaded; "
                          "read its license and decide by hand")
-    path = source.download(original, "LICENSE", revision)
+    path, theirs = source.download(original, "LICENSE", revision), True
+    if path is None:
+        if standard is None:
+            raise SystemExit(f"{original} declares {LICENSE} and keeps no LICENSE file at {revision[:12]}: give the "
+                             "Apache License's text to go up in its place (--license-text)")
+        path, theirs = standard, False
     if "Apache License" not in path.read_text(encoding="utf-8")[:300]:
-        raise SystemExit(f"{original}'s LICENSE at {revision[:12]} is not the Apache License text")
-    return path
+        raise SystemExit(f"{original}'s LICENSE at {revision[:12]} is not the Apache License text" if theirs else
+                         f"{path} is not the Apache License text")
+    return path, theirs
 
 
 def upload(target, source, original: str, revision: str, whole: pathlib.Path, *, org: str, size: int, sha256: str,
            run: int, mix: int, workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           known: Sequence[str] = ()) -> tuple[str, str]:
+           known: Sequence[str] = (), standard: pathlib.Path | None = None) -> tuple[str, str]:
     """Make the private repository, put card, license and file in it in one commit, check the hash it reports.
-    ``source`` reads the original; ``target`` writes to ``org`` (``HuggingFace`` below, or a stand-in). Returns the
-    repository and the commit."""
-    license_file = original_license(source, original, revision)
+    ``source`` reads the original; ``target`` writes to ``org`` (``HuggingFace`` below, or a stand-in); ``standard``
+    is the license's text for an original that keeps no license file (``original_license``). Returns the repository
+    and the commit."""
+    license_file, theirs = original_license(source, original, revision, standard)
     repo = f"{org}/{original.split('/')[1]}-integer"
     readme = workdir / "README.md"
-    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known), encoding="utf-8")
+    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known, theirs), encoding="utf-8")
     target.make_private(repo)
     commit = target.commit(repo, [("README.md", readme), ("LICENSE", license_file), (whole.name, whole)],
                            f"Integer model of {original}, for Fjotur")
@@ -198,13 +210,13 @@ def upload(target, source, original: str, revision: str, whole: pathlib.Path, *,
 
 def recard(target, original: str, revision: str, path: str, *, org: str, size: int, sha256: str, run: int, mix: int,
            workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           known: Sequence[str] = (), message: str = "Model card written again") -> tuple[str, str]:
+           known: Sequence[str] = (), license_theirs: bool = True, message: str = "Model card written again") -> tuple[str, str]:
     """Write the card again in a repository already made, for example once the file has been measured against the
     original: one commit with ``README.md`` only (``message`` says why), then check the file there still has the hash
     the catalog pins. Returns the repository and the commit."""
     repo = f"{org}/{original.split('/')[1]}-integer"
     readme = workdir / "README.md"
-    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known), encoding="utf-8")
+    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known, license_theirs), encoding="utf-8")
     commit = target.commit(repo, [("README.md", readme)], message)
     reported, reported_size = target.reported(repo, commit, path)
     if reported != sha256 or reported_size != size:
@@ -225,8 +237,14 @@ class HuggingFace:
     def license(self, repo: str, revision: str):
         return getattr(self._api.model_info(repo, revision=revision).card_data, "license", None)
 
-    def download(self, repo: str, name: str, revision: str) -> pathlib.Path:
-        return pathlib.Path(self._api.hf_hub_download(repo, name, revision=revision))
+    def download(self, repo: str, name: str, revision: str) -> pathlib.Path | None:
+        """The file, or None where the repository has none of that name at ``revision``."""
+        from huggingface_hub.errors import EntryNotFoundError
+
+        try:
+            return pathlib.Path(self._api.hf_hub_download(repo, name, revision=revision))
+        except EntryNotFoundError:
+            return None
 
     def make_private(self, repo: str) -> None:
         self._api.create_repo(repo, repo_type="model", private=True, exist_ok=True)
@@ -257,6 +275,8 @@ def main(argv=None) -> None:
     how_near.add_argument("--not-measured", action="store_true", help="with --card-only: the file there has not been set against the original, and its card says so")
     parser.add_argument("--known", action="append", default=[], metavar="SENTENCE",
                         help="something known of this file that the measured conversations do not show, as the card is to say it (once for each)")
+    parser.add_argument("--license-text", type=pathlib.Path,
+                        help="the Apache License's text, to go up as LICENSE where the original declares the license on its card and keeps no such file")
     parser.add_argument("--made-of", help="the repository of a quantized file the whole-number file was made of, where it was not made of the original's own weights")
     parser.add_argument("--made-of-revision", help="that repository's commit")
     parser.add_argument("--made-of-file", help="the quantized file's name there")
@@ -278,13 +298,14 @@ def main(argv=None) -> None:
         with tempfile.TemporaryDirectory() as workdir:
             repo, commit = recard(HuggingFace(), args.original, args.revision, args.whole.name, org=args.org, size=size,
                                   sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured,
-                                  known=args.known, message=args.message)
+                                  known=args.known, message=args.message,
+                                  license_theirs=HuggingFace(token=False).download(args.original, "LICENSE", args.revision) is not None)
         print(f"wrote the card of {repo} at {commit}; {args.whole.name} is unchanged; pin --whole-revision {commit}")
         return
     with tempfile.TemporaryDirectory() as workdir:
         repo, commit = upload(HuggingFace(), HuggingFace(token=False), args.original, args.revision, args.whole, org=args.org, size=size,
                               sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured,
-                              known=args.known)
+                              known=args.known, standard=args.license_text)
     print(f"uploaded {args.whole.name} to {repo} at {commit} (private); pin it with --whole-repo {repo} "
           f"--whole-revision {commit} --measured {args.measured}")
 

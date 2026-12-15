@@ -82,7 +82,7 @@ so adding a source to a file doesn't make machines that haven't updated stop mat
 To publish a new whole-number model file: `uv run --group torch python -m fjotur.models.upload <original model> --revision <commit> --whole <file>`
 (with `HF_TOKEN_PATH` pointing to the token file). It first reads the license the original model declares at that commit, and doesn't upload if it isn't Apache 2.0 (Qwen2.5's 3B and 72B aren't);
 it then opens a private repo, puts the model card, the original model's LICENSE and the file in one commit, and finally checks the sha256 Hugging Face computed against the file's. The repo and commit it prints
-are passed to `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`. Making the repo public is a separate step.
+are passed to `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`. Making the repo public is a separate step. An original that declares Apache 2.0 on its model card but keeps no LICENSE file in its repository (Google's Gemma 4, for one) goes up with the Apache License's own text instead, given with `--license-text <file>`, and its card says so; without that file the upload stops.
 
 How close a file is to the original model is said only of the file that was measured. `reference/integer_quality_positions.py` has the file and
 the original read the same conversations and compares them at every position, and its report (`--out`) carries the sha256 of the file it read and says which weights the original read them with (the model's own files, or a GGUF file's). Uploading a file needs

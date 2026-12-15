@@ -82,7 +82,7 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 放一個新的整數模型檔:`uv run --group torch python -m fjotur.models.upload <原模型> --revision <commit> --whole <檔>`
 (`HF_TOKEN_PATH` 指到 token 檔)。它先讀原模型在那個 commit 宣告的授權,不是 Apache 2.0 就不上傳(Qwen2.5 的 3B 與 72B 就不是);
 再開私有 repo,一個 commit 放 model card、原模型的 LICENSE 與檔,最後拿 Hugging Face 算的 sha256 對檔的。印出的 repo 與 commit
-交給 `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`。repo 改成公開是另外一步。
+交給 `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`。repo 改成公開是另外一步。原模型只在 model card 上標 Apache 2.0、repo 裡沒有 LICENSE 檔的(例如 Google 的 Gemma 4),改放 Apache 授權的原文,用 `--license-text <檔>` 給,card 上也會這樣寫;沒給那個檔,上傳就停下來。
 
 一個檔跟原模型有多接近,只對量過的那個檔說。`reference/integer_quality_positions.py` 讓這個檔與原模型讀同樣的幾段對話、
 每個位置都比,它寫出的報告(`--out`)帶著它讀的那個檔的 sha256,也記下原模型那一邊是用哪一份權重讀的(模型自己的檔,或某個 GGUF 檔)。上傳一個檔一定要給 `--measured <報告>`,
