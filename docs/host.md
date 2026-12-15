@@ -176,7 +176,7 @@ memory_gib = 16
   Since 2026-12-04 the front writes this number into every row of the layout (`room`), and the whole-number engine opens each job's memory by it; when a model file's position table is shorter than that, every job for that model is
   refused (the message is "a job on its lane may fill N positions, and this model's file has M"), never silently taking the smaller one. Today most whole-number model files have
   2,048 positions (27B and 35B-A3B have 8,192), so to raise `context` above 2,048, the position tables of the model files the pool will use must first be made longer
-  (`reference/integer_spec.py` can swap them directly, with no need to export again). The front doesn't yet check these two numbers against each other when laying out (devices will later report their model files' number of positions).
+  (`reference/integer_spec.py` can swap them directly, with no need to export again). The front also checks this before laying out: each unit reports how many positions it can read its model to on its own core (the same file can give different numbers on different cores), and a unit whose number is short of `context` is left out of that model, with the reason in the front's log.
 
 ## Staying on on the mini (brunna)
 
