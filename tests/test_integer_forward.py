@@ -3914,6 +3914,10 @@ def test_a_model_with_a_longer_table_of_turnings_is_the_same_model(tmp_path, lib
     integer_spec_large.longer(integer_model.Model(tmp_path), tmp_path / "short.npz", tmp_path / "longer.npz", 200)
     again = np.load(tmp_path / "longer.npz")
     assert again.files == list(short) and integer_spec.digest_of(again) == integer_spec.digest_of(long) != integer_spec.digest_of(short)
+    # (The tables follow from what the model says of itself: without its weights the file comes out the same, byte for byte.)
+    said = integer_model.Said(json.loads((tmp_path / "config.json").read_text(encoding="utf-8")))
+    integer_spec_large.longer(said, tmp_path / "short.npz", tmp_path / "by_config.npz", 200)
+    assert (tmp_path / "by_config.npz").read_bytes() == (tmp_path / "longer.npz").read_bytes()
     other = dict(short, cos=short["cos"] + 1)
     np.savez(tmp_path / "other.npz", **other)
     with pytest.raises(SystemExit, match="is not this model's"):

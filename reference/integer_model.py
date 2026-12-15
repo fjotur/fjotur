@@ -1214,6 +1214,22 @@ FAMILIES = {
 }
 
 
+def head_of(config):
+    """A head's width: the model's own where it gives one, or its width shared among its heads."""
+    return config.get("head_dim") or config["hidden_size"] // config["num_attention_heads"]
+
+
+class Said:
+    """A model by what it says of itself alone, with none of its weights: the part of its configuration that reads
+    text, how each of its layers mixes its positions, and a head's width. Enough for what follows from the
+    configuration and from nothing else, such as its tables of turnings."""
+
+    def __init__(self, said):
+        self.config = said.get("text_config", said)
+        self.family = family_of(said)
+        self.mix, self.head = self.family.mixers(self.config), head_of(self.config)
+
+
 def family_of(said, families=FAMILIES):
     """The family of a model, from what it says of itself; a model that names none, or one not among ``families``,
     is refused."""
@@ -1329,7 +1345,7 @@ class Model:
         self.head_name = "lm_head.weight" if "lm_head.weight" in self.shapes and not tied else "embed_tokens.weight"
         c = self.config
         self.layers, self.width, self.heads, self.kv_heads = c["num_hidden_layers"], c["hidden_size"], c["num_attention_heads"], c["num_key_value_heads"]
-        self.head = c.get("head_dim") or self.width // self.heads  # a head's width, where the model gives it one of its own
+        self.head = head_of(c)
         self.gains_over_one = self.family.gains_over_one  # gains kept as what they are over 1: the gain is that and 1
         # Constants some models multiply by; None where the model has none (then nothing is multiplied): a token's
         # row as it enters the stream, attention's scores (in place of dividing by the root of a head's width),

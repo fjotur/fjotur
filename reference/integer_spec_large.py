@@ -126,7 +126,7 @@ def main():
     parser.add_argument("--samples", type=pathlib.Path, help="what reading the texts leaves is kept here the first time and read from here after (the file written is the same)")
     parser.add_argument("--kept-gib", type=float, default=spec.WEIGHTS_KEPT / 2**30, help="weights the reference keeps in the form its sums take; for a model of experts, more than a layer's experts (the file written is the same)")
     parser.add_argument("--stop-below-gib", type=float, help="end the run before the machine has less memory than this free")
-    parser.add_argument("--longer", type=pathlib.Path, help="a model already written: --out is it with a table of turnings for --positions positions")
+    parser.add_argument("--longer", type=pathlib.Path, help="a model already written: --out is it with a table of turnings for --positions positions (with --config alone, from what the model says of itself: its weights are not needed)")
     parser.add_argument("--step", choices=("both", "write", "short"), default="both",
                         help="write: the model's file, and no more; short: --out is written already, and the short text is read with it and with the original (a machine with no room for both in one run)")
     args = parser.parse_args()
@@ -143,7 +143,9 @@ def main():
         return
     if args.longer:
         began = time.time()
-        longer(original(args, 1 << 30), args.longer, args.out, args.positions)
+        # (The tables follow from what the model says of itself: with --config alone, none of its weights are opened.)
+        alone = args.config is not None and args.gguf is None and args.weights is None
+        longer(before.Said(json.loads(args.config.read_text(encoding="utf-8"))) if alone else original(args, 1 << 30), args.longer, args.out, args.positions)
         opened = np.load(args.out)
         print(f"{args.out.name}: a table for {opened['cos'].shape[0]} positions, {len(opened.files)} arrays, digest {spec.digest_of(opened)}; {time.time() - began:.0f} s")
         return
