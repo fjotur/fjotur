@@ -445,6 +445,28 @@ class Pool:
             fits = made
         return fits
 
+    @property
+    def context(self) -> int:
+        """Positions one request may fill: what each seat is planned to remember."""
+        return self._placement.get("context_tokens", 2048)
+
+    def set_context(self, tokens: int) -> Assembled:
+        """Lay the model out again for ``tokens`` positions a request, with no new start: the devices keep what they
+        hold, and a layout that cannot have them raises and leaves the one before standing."""
+        with self._lock:
+            before = dict(self._placement)
+            self._placement["context_tokens"] = tokens
+            try:
+                return self.lay_out()
+            except Exception:
+                self._placement.clear()
+                self._placement.update(before)
+                try:
+                    self.lay_out()
+                except Exception:  # noqa: BLE001 - nothing stands either way: said by why_not
+                    pass
+                raise
+
     def try_contexts(self, tried: tuple[int, ...] = CONTEXTS_TRIED) -> dict[int, dict]:
         """For each context in ``tried``, whether this model would fit on the devices here, weighed as a layout is
         (``_weigh``, with no guesser) and nothing loaded: with how many seats on which devices, or why not and what
@@ -1621,6 +1643,32 @@ def with_trips(reports: Mapping[str, dict], trips: Mapping[str, float], machine_
             for name, report in reports.items()}
 
 
+def said_to_front(line: str, pools: Mapping[str, "Pool"], entry) -> str:
+    """Do what one line written to the front's input asks, and say what came of it. ``{"context": {WEIGHTS: TOKENS}}``:
+    lay that model out again for so many positions a request, with no new start, and serve it for them once that
+    stands. Anything else is said not done."""
+    import json
+
+    try:
+        asked = json.loads(line)
+    except ValueError:
+        return f"NOT DONE (not a change this front knows): {line.strip()[:200]}" if line.strip() else ""
+    done = []
+    for weights, tokens in (asked.get("context") or {}).items() if isinstance(asked, dict) else ():
+        pool = pools.get(weights)
+        if pool is None or isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 1:
+            done.append(f"NOT DONE context {weights}={tokens!r}: a model served here, and a whole number of positions above 0")
+            continue
+        try:
+            pool.set_context(tokens)
+        except Exception as error:  # noqa: BLE001 - the layout before stands, and the context it was made for
+            done.append(f"NOT DONE context {weights}={tokens}: {error}; it stays at {pool.context}")
+            continue
+        entry.set_context(weights, tokens)
+        done.append(f"CONTEXT {weights}: {tokens} positions a request, laid out again: {said(pool.made)}")
+    return "\n".join(done) if done else f"NOT DONE (not a change this front knows): {line.strip()[:200]}"
+
+
 def contexts_of(served: list[str], given: list[str], default: int) -> dict[str, int]:
     """The context of each model served: what ``--context-of WEIGHTS=TOKENS`` gives it, else ``default``."""
     contexts = dict.fromkeys(served, default)
@@ -2015,6 +2063,7 @@ def main(argv: list[str] | None = None) -> None:
                                          "helpers": sorted(pool.made.serving.helpers) if pool.made else [],
                                          "helper_seats": dict(pool.made.serving.helpers) if pool.made else {},
                                          "seats": pool.made.serving.main_seats if pool.made else 0,
+                                         "context": pool.context,  # positions one request may fill now
                                          # whether each context the owner may choose would fit here now (``Pool.try_contexts``)
                                          "contexts": {str(tokens): said for tokens, said in pool.try_contexts().items()} if pool.made else {},
                                          "why_not": None if pool.made else pool.why_not,
@@ -2128,7 +2177,12 @@ def main(argv: list[str] | None = None) -> None:
         threading.Thread(target=say_working, daemon=True).start()
         for pool in pools.values():
             pool.on_working = changed.set
-        sys.stdin.read()  # until whoever started us closes it or goes away
+        # Until whoever started us closes our input or goes away; each line it writes is a change to make while running.
+        for line in sys.stdin:
+            told = said_to_front(line, pools, entry)
+            if told:
+                print(told, flush=True)
+                write_status()
         print("STOPPING: standard input has ended", flush=True)
     finally:
         if server is not None:

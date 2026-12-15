@@ -61,6 +61,7 @@ class Actions(Protocol):
     def set_yield(self, given: dict) -> dict: ...
     def set_lend(self, given: dict) -> dict: ...
     def set_idle(self, given: dict) -> dict: ...  # {"minutes": n}: how long a model stays loaded after its last request
+    def set_context(self, given: dict) -> dict: ...  # {"model": name, "tokens": n}: positions one request to it may fill
     def invite(self, name: str) -> dict: ...
     def add_model(self, name: str) -> dict: ...
     def remove_model(self, name: str) -> dict: ...
@@ -325,6 +326,8 @@ def _handler(page: PageServer):
                     return self._json(200, actions.set_usage(body))
                 if method == "PUT" and path == "/api/idle":
                     return self._json(200, actions.set_idle(body))
+                if method == "PUT" and path == "/api/context":
+                    return self._json(200, actions.set_context(body))
                 if method == "PUT" and path == "/api/lend":
                     return self._json(200, actions.set_lend(body))
                 if method == "POST" and path == "/api/invite":

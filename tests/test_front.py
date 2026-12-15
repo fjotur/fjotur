@@ -1724,3 +1724,38 @@ def test_each_context_is_weighed_for_whether_the_model_would_fit_and_only_again_
     finally:
         server.close()
         point.close()
+
+
+def test_a_context_written_to_the_front_lays_the_model_out_again_and_one_that_cannot_fit_leaves_it_as_it_was():
+    from fjotur.front import Pool, said_to_front
+
+    point = MeetingPoint(SECRET)
+    agent = DeviceAgent("a", FakeEngine(), 1000)
+    server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+
+    class Entry:
+        def __init__(self):
+            self.contexts = {}
+
+        def set_context(self, model, tokens):
+            self.contexts[model] = tokens
+
+    entry = Entry()
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        before = pool.made
+        said = said_to_front('{"context": {"m": 16}}\n', {"m": pool}, entry)
+        assert said.startswith("CONTEXT m: 16 positions a request, laid out again") and pool.context == 16 and entry.contexts == {"m": 16}
+        assert pool.made is not before and all(slot.room == 16 for slot in agent.table)
+        assert [token for token, _ in pool.submit("job", PROMPT, 8)] == alone()
+        said = said_to_front('{"context": {"m": 1000000000}}', {"m": pool}, entry)
+        assert said.startswith("NOT DONE context m=1000000000") and said.endswith("it stays at 16")
+        assert pool.context == 16 and entry.contexts == {"m": 16} and pool.made is not None
+        assert said_to_front('{"context": {"other": 16}}', {"m": pool}, entry).startswith("NOT DONE context other=16")
+        assert said_to_front("not json", {"m": pool}, entry).startswith("NOT DONE (not a change")
+        assert said_to_front("\n", {"m": pool}, entry) == ""
+    finally:
+        server.close()
+        point.close()

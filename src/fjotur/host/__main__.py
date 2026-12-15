@@ -638,6 +638,7 @@ def main(argv=None) -> None:
 
             invite_with = lambda name, role="owner": members.invite(pathlib.Path(settings.pool.folder), name, settings.pool.address, role=role)  # noqa: E731
         actions = HostActions(settings_path, settings, pause_file=pause_file, yielding=yielding, restart=restart, invite=invite_with,
+                              tell_front=lambda line: supervisor.tell("front", line),
                               role=lambda: role[0], usage_state=usage_state, record_state=record_state, renamed=pool_soon.set,
                               lendable={u.name: u for u in propose(stock)},
                               catalog_text=lambda: resources.files(model_catalog.__package__).joinpath("catalog.json").read_text(encoding="utf-8"))

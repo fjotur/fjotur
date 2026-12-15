@@ -374,6 +374,26 @@ def test_how_long_a_model_stays_loaded_is_set_from_the_page_and_reaches_the_fron
             actions.set_idle(bad)
 
 
+def test_a_models_context_is_set_from_the_page_told_to_the_running_front_and_kept_in_the_settings(tmp_path):
+    from fjotur.host.plan import front_args
+
+    restarts, told = [], []
+    actions, path = actions_on(tmp_path, restarts)
+    model = read_settings(path.read_text()).front.model
+    actions._tell_front = lambda line: told.append(json.loads(line)) or True
+    assert actions.set_context({"model": model, "tokens": 32768}) == {"model": model, "tokens": 32768, "restarting": False}
+    assert told == [{"context": {model: 32768}}] and restarts == []
+    actions.set_context({"model": model, "tokens": 8192})  # the choice before is replaced, not added to
+    words = front_args(read_settings(path.read_text()).front)
+    assert words.count("--context-of") == 1 and words[words.index("--context-of") + 1] == f"{model}=8192"
+    actions._tell_front = lambda line: False  # no front running to tell: the host starts again, and the front reads it
+    assert actions.set_context({"model": model, "tokens": 16384})["restarting"] is True and len(restarts) == 1
+    for bad in ({"model": model, "tokens": 5000}, {"model": model, "tokens": True}, {"model": "Qwen/Other", "tokens": 8192},
+                {"model": model}, {"tokens": 8192, "other": 1}):
+        with pytest.raises(PageError):
+            actions.set_context(bad)
+
+
 def test_a_batch_is_handed_in_followed_exported_retried_and_deleted_through_the_page(tmp_path):
     import base64
 

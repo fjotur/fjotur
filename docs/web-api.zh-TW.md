@@ -89,6 +89,8 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 `PUT /api/idle`(帶本機權杖,只在驅動上):body `{"minutes": 5}`(0 到 1440;0 = 答完就放),回 `{"idle_minutes": 5, "restarting": true}`。寫進設定的 `[front] idle_minutes`,主機重開讓前台用新的值(約十幾秒內網頁會短暫連不到前台)。不是數字或超出範圍回 400 `bad_request`;不是驅動回 409 `not_driver`。
 
+`PUT /api/context`(帶本機權杖，只在驅動上):body `{"model": "Qwen/Qwen3.5-4B", "tokens": 32768}`,是這個模型一個請求最多能用幾個位置(提示加上回答),只能是 2048、4096、8192、16384、32768、65536、131072 其中之一。回 `{"model": …, "tokens": 32768, "restarting": false}`。它會以 `--context-of MODEL=TOKENS` 寫進設定的 `[front] args`,並告訴正在跑的前台;前台不重開、也不重新載入任何東西，直接把這個模型重排。只有沒有前台可以告訴時，主機才會重開(`"restarting": true`)。有沒有生效，看池子的狀態：每個模型有 `context`(現在照多少位置服務)和 `contexts`(8192 到 131072 每一檔，在現在這些裝置上放不放得下:`{"fits": true, "seats": 2, "devices": [...]}` 或 `{"fits": false, "why": "..."}`,排版算得出缺什麼時另有 `missing`)。放不下的長度前台會拒絕，並保留原本的長度。池子沒服務這個模型回 404 `unknown_model`;其他數字回 400 `bad_request`;不是驅動回 409 `not_driver`。
+
 ## 機器圖鑑的報告
 
 `POST /api/catalog/report`(帶本機權杖,body `{}`):用池子跑一次標準測試,回要分享的報告。命令列 `fjotur catalog` 做同一件事、印出同一份 JSON。跑的時間是一題的時間(1.5B 幾秒,14B 在處理器上約一分鐘);請求在測試跑完才回來,網頁等它時顯示進行中。什麼都不會送出去,分享由使用者自己貼到 GitHub。

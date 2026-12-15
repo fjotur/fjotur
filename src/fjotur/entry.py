@@ -611,6 +611,12 @@ class Entry:
             raise Refused(f"no model called {model!r} is served here")
         return self._models[model].context
 
+    def set_context(self, model: str, tokens: int) -> None:
+        """Serve ``model`` for ``tokens`` positions from the next request on: its devices were laid out for them."""
+        if model not in self._models:
+            raise Refused(f"no model called {model!r} is served here")
+        self._models[model] = replace(self._models[model], context=tokens)
+
     def count(self, model: str, prompt: str | Sequence[Mapping[str, str]], thinking: bool | None = None,
               tools: Sequence[Mapping] | None = None) -> tuple[int, int]:
         """How many positions ``prompt`` fills as the model would read it (its template, ``thinking`` and ``tools`` as

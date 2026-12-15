@@ -93,7 +93,8 @@ class HostActions:
                  yielding=None, restart: Callable[[str], None], invite: Callable[[str], str] | None = None,
                  lendable: dict | None = None, role: Callable[[], str | None] = lambda: "owner", asks=None,
                  clock: Callable[[], float] = time.time, usage_state=None, record_state=None, system: str | None = None,
-                 usage_to: str | None = None, renamed: Callable[[], None] = lambda: None):
+                 usage_to: str | None = None, renamed: Callable[[], None] = lambda: None,
+                 tell_front: Callable[[str], bool] | None = None):
         """``lendable``: the units this machine could lend that are not in its settings yet, by name (``plan.Unit``s as
         ``plan.propose`` makes them), for the page to lend one it does not yet."""
         self.lendable, self._role = dict(lendable or {}), role
@@ -105,6 +106,7 @@ class HostActions:
         self.openai_batches = None  # the same batches as the OpenAI batch API has them (``batch.openai.OpenAIBatches``)
         self.path, self.settings, self._catalog, self.pause_file = settings_path, settings, catalog_text, pause_file
         self.yielding, self._restart, self._invite, self._clock = yielding, restart, invite, clock
+        self._tell_front = tell_front  # a line to the running front's input; False when it is not running
         from .usage_state import UsageState
 
         # the owner's choice about usage statistics, and this week's tallies (``usage_state``); this system's name
@@ -422,6 +424,33 @@ class HostActions:
         self._write(set_in_section(self.path.read_text(encoding="utf-8"), "[front]", {"idle_minutes": minutes}))
         self._restart(f"a model now stays loaded {minutes:g} min after its last request")
         return {"idle_minutes": minutes, "restarting": True}
+
+    # What an owner may choose a model's context from: up to 128K, what the model files are written for. Whether one
+    # fits on the devices here now is the front's to weigh (the pool's "contexts"); one that does not is refused there.
+    CONTEXT_CHOICES = (2048, 4096, 8192, 16384, 32768, 65536, 131072)
+
+    def set_context(self, given: dict) -> dict:
+        """How many positions one request to a model may fill, the prompt and the answer together, written into the
+        settings (``--context-of``) and told to the running front, which lays that model out again with no new start;
+        the host starts again only when the front cannot be told. Whether it took is in the pool's view (its models'
+        "context"), since the front refuses one that does not fit and keeps the one before."""
+        self._driver()
+        given = self._checked(given, {"model": str, "tokens": int})
+        name, tokens = given.get("model"), given.get("tokens")
+        if name is None or tokens is None:
+            raise PageError("bad_request", "model and tokens: the model served, and the positions one of its requests may fill")
+        if name not in [m for m, _ in self._models()]:
+            raise PageError("unknown_model", f"the pool does not serve {name}", 404)
+        if tokens not in self.CONTEXT_CHOICES:
+            raise PageError("bad_request", f"tokens: one of {list(self.CONTEXT_CHOICES)}")
+        words = list(self._front().args)
+        args = [w for i, w in enumerate(words) if not (w == "--context-of" and i + 1 < len(words) and words[i + 1].rpartition("=")[0] == name)
+                and not (i and words[i - 1] == "--context-of" and w.rpartition("=")[0] == name)]
+        self._write(set_in_section(self.path.read_text(encoding="utf-8"), "[front]", {"args": [*args, "--context-of", f"{name}={tokens}"]}))
+        if self._tell_front is not None and self._tell_front(json.dumps({"context": {name: tokens}})):
+            return {"model": name, "tokens": tokens, "restarting": False}
+        self._restart(f"{name} is served for {tokens} positions a request now")
+        return {"model": name, "tokens": tokens, "restarting": True}
 
     def remove_model(self, name: str) -> dict:
         self._driver()
