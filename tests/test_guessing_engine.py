@@ -709,3 +709,48 @@ def test_the_first_pass_of_one_position_is_timed_before_any_guess_is_read(kept, 
     held = engine.guessed["held"]
     assert list(engine.generate(WHOLE, "again", prompt, 8)) == truth
     assert costs.ones == before + 1 and costs.knows_one() and engine.guessed["held"] > held
+
+
+@pytest.mark.parametrize("drawn", [Sampling(), Sampling(temperature=0.8, seed=11)], ids=["the best", "drawn"])
+@pytest.mark.parametrize("right", [True, False], ids=["a guesser that agrees", "a guesser that never does"])
+def test_a_batch_job_is_written_the_same_with_a_guesser_beside_its_model_as_without(kept, right, drawn):
+    """The queue's own guessing for a batch job (a guesser beside the main model on its device proposes, the main
+    line checks in a pass), drawn by the best token or by a temperature and a seed: what it writes is what the main
+    line writes by itself, a token a pass, whether the guesses hold or none do. What is written goes by the main
+    model's own scores and the seed; the guesser only proposes. Here it proposes the model's own best tokens after
+    the prompt, or always another."""
+    from fake_engine import FakeEngine
+
+    from fjotur.agent import DeviceAgent
+    from fjotur.contract import Output, Slot
+    from fjotur.dispatch import GuessCosts, GuessForBatch, HelpTheWaiting
+    from fjotur.jobs import JobQueue
+
+    engine, _ = kept
+    prompt = its_tokens(18, 4)
+    alone = engine(layer_at=None)
+    alone.load(WHOLE)
+    truth = its_own(alone, prompt, 24, drawn)
+    best = [*prompt, *its_own(alone, prompt, 30)]  # what the model writes taking its best token: what a good guesser offers
+
+    class Guesser(FakeEngine):
+        def run(self, ref, job, **kw):
+            out = super().run(ref, job, **kw)
+            at = len(self.history[(ref, job)])
+            token = best[at] if at < len(best) else 0
+            return Output(tokens=(token if right else (token + 1) % 150,), read=out.read)
+
+    guess = ChunkRef("small")
+    one, passes = engine(layer_at=None), []
+    run = one.run
+    one.run = lambda ref, job, **kw: (passes.append(job), run(ref, job, **kw))[1]
+    main, guesser = DeviceAgent("main", one, 10**10), DeviceAgent("g", Guesser(), 10**10)
+    main.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    guesser.assign([Slot("0", 1, None, frozenset({guess}))])
+    pays = GuessCosts(write_ms=40.0, pass_ms={2: 50.0}, guess_ms=6.0, accept=0.7)
+    queue = JobQueue(GuessForBatch(HelpTheWaiting(), pays), [(main, WHOLE)], 1, guesser=(guesser, guess))
+    assert [token for token, _ in queue.submit("plain", prompt, 24, drawn)] == truth
+    assert [token for token, _ in queue.submit("batch", prompt, 24, drawn, kind="batch")] == truth
+    assert passes.count("batch") > 0 and not queue.cleanup_errors
+    if right and drawn.temperature == 0:  # its guesses hold: more tokens written than passes of the main model
+        assert passes.count("batch") < 24
