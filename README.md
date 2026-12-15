@@ -66,9 +66,11 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 | AMD or Intel graphics cards | Not yet |
 
 Measured once, on 2026-12-07: Qwen4-35B-A3B, the 3-bit file this release serves, split between a Mac mini (M4 Pro,
-lending 11 GiB of its memory to its processor) and an RTX 4070 Ti 12 GB in a Windows PC, wrote one token every 30.8 ms
-for one request with a short prompt: 15.4 ms on the Mac, 13.9 ms on the card and 1.5 ms between the machines and back.
-The Mac was short of memory at the time, so it may be faster on a Mac with room. Only a small result passes between
+lending 11 GiB of its memory to its processor) and an RTX 4070 Ti 12 GB in a Windows PC, wrote about 32 tokens per
+second for one request with a short prompt, one token every 30.8 ms: 15.4 ms on the Mac, 13.9 ms on the card and 1.5 ms
+between the machines and back.
+The Mac was short of memory at the time, so it may be faster on a Mac with room. Reading the prompt has not been
+measured on this file yet. Only a small result passes between
 the machines for each token, never the weights, which is why the network took 1.5 of the 30.8 ms. A model that already
 fits on one of your machines runs faster on that machine alone; splitting is for models none of them can hold.
 
