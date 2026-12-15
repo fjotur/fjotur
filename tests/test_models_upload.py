@@ -13,6 +13,7 @@ class Source:
     """The original's repository: its declared license and its LICENSE file."""
 
     def __init__(self, tmp_path, license="apache-2.0", text=APACHE):
+        tmp_path.mkdir(exist_ok=True)
         self.declared, self.file = license, tmp_path / "LICENSE"
         self.file.write_text(text, encoding="utf-8")
 
@@ -200,11 +201,17 @@ def test_a_card_written_again_goes_up_alone_and_the_file_is_checked_unchanged(tm
 
     path, size, sha = whole(tmp_path)
     target = There(path.read_bytes())
-    repo, commit = upload.recard(target, "o/m", REV, path.name, org="f", size=size, sha256=sha, run=1024, mix=64,
+    source = Source(tmp_path / "theirs")
+    repo, commit = upload.recard(target, source, "o/m", REV, path.name, org="f", size=size, sha256=sha, run=1024, mix=64,
                                  workdir=tmp_path)
     assert (repo, commit, target.repo) == ("f/m-integer", "c" * 40, "f/m-integer")
     assert target.made == [] and [name for name, _ in target.committed] == ["README.md"]
     assert dict(target.committed)["README.md"].decode() == upload.card("o/m", REV, path.name, size, sha, 1024, 64)
     with pytest.raises(SystemExit, match="do not pin it"):
-        upload.recard(There(path.read_bytes(), reported="e" * 64), "o/m", REV, path.name, org="f", size=size,
+        upload.recard(There(path.read_bytes(), reported="e" * 64), source, "o/m", REV, path.name, org="f", size=size,
                       sha256=sha, run=1024, mix=64, workdir=tmp_path)
+    source.file.unlink()  # an original that keeps no license file: the card written again says whose text LICENSE is
+    declared = There(path.read_bytes())
+    upload.recard(declared, source, "o/m", REV, path.name, org="f", size=size, sha256=sha, run=1024, mix=64, workdir=tmp_path)
+    assert dict(declared.committed)["README.md"].decode() == upload.card("o/m", REV, path.name, size, sha, 1024, 64,
+                                                                           license_theirs=False)

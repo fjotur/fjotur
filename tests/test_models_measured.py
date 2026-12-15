@@ -91,7 +91,7 @@ def test_a_file_goes_up_measured_and_a_card_is_written_again_either_way(tmp_path
     sha, made = hashlib.sha256(path.read_bytes()).hexdigest(), []
     monkeypatch.setattr(upload, "HuggingFace", lambda token=None: None)
     monkeypatch.setattr(upload, "upload", lambda target, source, original, revision, whole, **said: made.append(said) or ("f/m-integer", "c" * 40))
-    monkeypatch.setattr(upload, "recard", lambda target, original, revision, name, **said: made.append(said) or ("f/m-integer", "d" * 40))
+    monkeypatch.setattr(upload, "recard", lambda target, source, original, revision, name, **said: made.append(said) or ("f/m-integer", "d" * 40))
     flags = ["o/m", "--revision", REV, "--whole", str(path)]
     with pytest.raises(SystemExit):  # neither said: argparse refuses
         upload.main(flags)

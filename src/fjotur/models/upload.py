@@ -208,15 +208,17 @@ def upload(target, source, original: str, revision: str, whole: pathlib.Path, *,
     return repo, commit
 
 
-def recard(target, original: str, revision: str, path: str, *, org: str, size: int, sha256: str, run: int, mix: int,
+def recard(target, source, original: str, revision: str, path: str, *, org: str, size: int, sha256: str, run: int, mix: int,
            workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           known: Sequence[str] = (), license_theirs: bool = True, message: str = "Model card written again") -> tuple[str, str]:
+           known: Sequence[str] = (), message: str = "Model card written again") -> tuple[str, str]:
     """Write the card again in a repository already made, for example once the file has been measured against the
     original: one commit with ``README.md`` only (``message`` says why), then check the file there still has the hash
-    the catalog pins. Returns the repository and the commit."""
+    the catalog pins. Whose text ``LICENSE`` there is, the card says by whether ``source`` has the original's own.
+    Returns the repository and the commit."""
     repo = f"{org}/{original.split('/')[1]}-integer"
     readme = workdir / "README.md"
-    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known, license_theirs), encoding="utf-8")
+    theirs = source.download(original, "LICENSE", revision) is not None
+    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known, theirs), encoding="utf-8")
     commit = target.commit(repo, [("README.md", readme)], message)
     reported, reported_size = target.reported(repo, commit, path)
     if reported != sha256 or reported_size != size:
@@ -296,10 +298,9 @@ def main(argv=None) -> None:
     made_of = quantized_source(HuggingFace(token=False), *of) if all(of) else None
     if args.card_only:
         with tempfile.TemporaryDirectory() as workdir:
-            repo, commit = recard(HuggingFace(), args.original, args.revision, args.whole.name, org=args.org, size=size,
-                                  sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured,
-                                  known=args.known, message=args.message,
-                                  license_theirs=HuggingFace(token=False).download(args.original, "LICENSE", args.revision) is not None)
+            repo, commit = recard(HuggingFace(), HuggingFace(token=False), args.original, args.revision, args.whole.name, org=args.org,
+                                  size=size, sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of,
+                                  measured=measured, known=args.known, message=args.message)
         print(f"wrote the card of {repo} at {commit}; {args.whole.name} is unchanged; pin --whole-revision {commit}")
         return
     with tempfile.TemporaryDirectory() as workdir:
