@@ -65,14 +65,18 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 | Linux | Not yet, and planned: the installer runs, but Fjotur has not been tried on a Linux machine |
 | AMD or Intel graphics cards | Not yet |
 
-Measured once, on 2026-12-07: Qwen4-35B-A3B, the 3-bit file this release serves, split between a Mac mini (M4 Pro,
-lending 11 GiB of its memory to its processor) and an RTX 4070 Ti 12 GB in a Windows PC, wrote about 32 tokens per
-second for one request with a short prompt, one token every 30.8 ms: 15.4 ms on the Mac, 13.9 ms on the card and 1.5 ms
-between the machines and back.
-The Mac was short of memory at the time, so it may be faster on a Mac with room. Reading the prompt has not been
-measured on this file yet. Only a small result passes between
-the machines for each token, never the weights, which is why the network took 1.5 of the 30.8 ms. A model that already
-fits on one of your machines runs faster on that machine alone; splitting is for models none of them can hold.
+Measured on 2026-12-15 with Qwen4-35B-A3B, the 3-bit file this release serves: one request at a time, a new prompt
+each time, the median of three runs. The model thinks before it answers, so a prompt counts as read when the first
+thinking token appears.
+
+| Machines | Reading a new prompt | Writing |
+| --- | --- | --- |
+| A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC | 522 tokens in 3.2 s, 1,975 in 7.6 s, 7,751 in 27.1 s: 163 to 286 tokens/s | About 36 tokens/s |
+| One Windows PC: its processor and its RTX 4070 Ti 12 GB | 522 tokens in 5.6 s, 1,975 in 17.0 s, 7,751 in 64.2 s: 94 to 121 tokens/s | About 12 tokens/s |
+
+Reading a long new prompt is the slow part. Only a small result passes between the machines for each token, never the
+weights. The second row is slower because the layers that don't fit on the card run on the PC's processor, which is
+slower at this than the Mac's.
 
 ## Same text, measured
 
