@@ -55,6 +55,23 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 - **Your machine comes first.** A machine steps aside while something fills its screen or a laptop runs on its
   battery, and comes back when it is free.
 
+## What it runs on, and how fast
+
+| Machine | |
+| --- | --- |
+| Mac with Apple silicon | Supported |
+| Windows with an NVIDIA card | Supported: the card, and the processor beside it |
+| Windows without an NVIDIA card | Runs on the processor. Every release is installed on a clean Windows machine with no card, which makes a pool of the smallest model and answers a question |
+| Linux | Not yet, and planned: the installer runs, but Fjotur has not been tried on a Linux machine |
+| AMD or Intel graphics cards | Not yet |
+
+Measured once, on 2026-12-07: Qwen4-35B-A3B, the 3-bit file this release serves, split between a Mac mini (M4 Pro,
+lending 11 GiB of its memory to its processor) and an RTX 4070 Ti 12 GB in a Windows PC, wrote one token every 30.8 ms
+for one request with a short prompt: 15.4 ms on the Mac, 13.9 ms on the card and 1.5 ms between the machines and back.
+The Mac was short of memory at the time, so it may be faster on a Mac with room. Only a small result passes between
+the machines for each token, never the weights, which is why the network took 1.5 of the 30.8 ms. A model that already
+fits on one of your machines runs faster on that machine alone; splitting is for models none of them can hold.
+
 ## Same text, measured
 
 For the same model and the same request, these devices gave identical hashes of the scores, of the text written, of
