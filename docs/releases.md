@@ -61,6 +61,14 @@ Once done, push a test tag and confirm the job stops waiting for approval; after
 
 The versions before going public (v1.0.0 to v1.4.0) were used only on the maintainer's own machines, so this starts from the first public version.
 
+### v1.8.0 (2026-12-15)
+
+Only the minor version is raised: an option and an API were added (the front's `--context-of WEIGHTS=TOKENS`; the web page's `PUT /api/context`; `context` and `contexts` for each model in the pool's view), nothing existing was removed or changed, and `interface` is still 1. Changes users see:
+
+- Qwen3.5-4B is in the catalog, and a new pool serves it by default when the machine making it lends 7 GiB or more; one that lends less still starts with Qwen2.5-1.5B. What counts is what the machine lends as the pool is made, not how much memory it has. `fjotur pool create` with no `--model` says which one it chose and why.
+- Each model can be served for a context of its own: `PUT /api/context` sets it to one of 2K to 128K on the running pool, without restarting or loading anything again, and refuses one that would not fit. The pool's view says what each model is served for now and, for each of 8K to 128K, whether it would fit on the machines here.
+- Fixes: on Windows `fjotur uninstall --purge` also removes the fjotur command and its Python a moment after it ends, and ends with 0; a newly made pool no longer fails its first questions while a unit reloads its model; on a machine that is not the driver, the API screen says which machine to open it on.
+
 ### v1.7.0 (2026-12-15)
 
 Only the minor version is raised: commands, options and MCP tools were added (`fjotur jobs run`, `room`, `format`, `hash`, `status` with no key;

@@ -61,6 +61,14 @@ release 的工作在 GitHub 上要等主人按核准才跑(`environment: release
 
 公開之前的版本(v1.0.0 到 v1.4.0)只在維護者自己的機器上用過，這裡從第一個公開的版本開始寫。
 
+### v1.8.0(2026-12-15)
+
+只升次版號:加了一個選項和一個 API(前台的 `--context-of WEIGHTS=TOKENS`;網頁的 `PUT /api/context`;池子狀態裡每個模型的 `context` 與 `contexts`),沒有拿掉或改變現有的,`interface` 還是 1。給使用者看的變化:
+
+- 模型清單加入 Qwen3.5-4B。建立池子的那台機器借得出 7 GiB 以上時，新池子預設用它;借不到的照樣從 Qwen2.5-1.5B 開始。看的是建立當下借得出多少，不是機器有多少記憶體。`fjotur pool create` 不帶 `--model` 時會說選了哪個、為什麼。
+- 每個模型可以有自己的上下文長度:`PUT /api/context` 在執行中的池子上設成 2K 到 128K 其中一個，不用重開、也不重新載入，放不下的會拒絕。池子狀態會列出每個模型現在的長度，以及 8K 到 128K 各自在這裡的機器上放不放得下。
+- 修正:Windows 上 `fjotur uninstall --purge` 結束後一會兒，也會把 fjotur 指令和它的 Python 刪掉，結束碼是 0;新建的池子不再因為單元重新載入模型，讓最早的幾個問題失敗;不是主控的機器上,API 畫面會說要到哪一台開。
+
 ### v1.7.0(2026-12-15)
 
 只升次版號:加了指令、選項與 MCP 工具(`fjotur jobs run`、`room`、`format`、`hash`、不帶 key 的 `status`;
