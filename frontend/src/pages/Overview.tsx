@@ -34,19 +34,22 @@ export function Overview() {
           <div className="hero-model">
             <div className="row spread">
               <span className="hero-name">{view.shortName(running.name)}</span>
-              <span className={`small state ${writing ? "computing" : "idle"}`}><Icon of={STATE_ICONS[writing ? "computing" : "idle"]} />{t(writing ? "state.computing" : "state.idle")}</span>
+              {/* Loading is said here, beside the name, rather than on a line of its own below. */}
+              {!writing && running.warmth?.state === "warming"
+                ? <span className="small state loaded"><Icon of={STATE_ICONS.loaded} />{warmthText(t, running.warmth)}</span>
+                : <span className={`small state ${writing ? "computing" : "idle"}`}><Icon of={STATE_ICONS[writing ? "computing" : "idle"]} />{t(writing ? "state.computing" : "state.idle")}</span>}
             </div>
             <PoolStrip model={running} machines={machines} />
           </div>
         ) : null}
       </section>
-      {running?.warmth || measuring || wifi.length || poolStale || noPool || otherVersions.length ? (
+      {(running?.warmth && !running.layerRanges) || measuring || wifi.length || poolStale || noPool || otherVersions.length ? (
         <div className="notes">
           {otherVersions.length ? (
             <p>{t("otherVersions", { list: otherVersions.map((m) => `${labelOf(m.name)} ${m.version ?? t("versionUnknown")}`).join(t("listSep")), version: driverVersion, driver: driver ? labelOf(driver) : "?" })}</p>
           ) : null}
           {measuring?.measuring ? <p className="muted">{view.shortName(measuring.name)} · {measuringText(t, measuring.measuring)}</p> : null}
-          {running?.warmth ? <p className="muted">{view.shortName(running.name)} · {warmthText(t, running.warmth)}</p> : null}
+          {running?.warmth && !running.layerRanges ? <p className="muted">{view.shortName(running.name)} · {warmthText(t, running.warmth)}</p> : null}
           {wifi.length ? <p className="muted">{t("wifiNotice", { names: wifi.map(labelOf).join(t("listSep")) })}</p> : null}
           {poolStale ? <p className="muted">{t("poolStale", { driver: labelOf(poolStale.via), ago: ago(t, poolStale.age) })}</p> : null}
           {noPool ? <p className="muted">{t(`noPool.${noPool}`, { driver: driver ? labelOf(driver) : "?" })}</p> : null}
