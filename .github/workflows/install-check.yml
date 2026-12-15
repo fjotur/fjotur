@@ -120,7 +120,9 @@ jobs:
           fjotur status || true
           cd "$HOME/Library/Application Support/fjotur" || exit 0
           ls -la
-          for f in host.toml status.json pool.json; do echo "== $f"; cat "$f" || true; echo; done
+          for f in host.toml status.json pool.json front-alive.json; do echo "== $f"; cat "$f" || true; echo; done
+          # where each of the front's threads stands, into its log: a front that stopped looking shows where
+          pkill -USR1 -f "fjotur.front" && sleep 2 || true
           echo "== host.log"; tail -n 300 host.log || true
       - name: Take it off the machine
         run: |
@@ -279,7 +281,9 @@ jobs:
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user status fjotur-host.service --no-pager || true
           cd "${XDG_CONFIG_HOME:-$HOME/.config}/fjotur" || exit 0
           ls -la
-          for f in host.toml status.json pool.json; do echo "== $f"; cat "$f" || true; echo; done
+          for f in host.toml status.json pool.json front-alive.json; do echo "== $f"; cat "$f" || true; echo; done
+          # where each of the front's threads stands, into its log: a front that stopped looking shows where
+          pkill -USR1 -f "fjotur.front" && sleep 2 || true
           echo "== host.log"; tail -n 300 host.log || true
       - name: Take it off the machine
         run: |
