@@ -21,7 +21,7 @@ Between releases, every change merged into main must be ready to go out as it is
 - A feature not yet checked on a real machine stays switched off, out of users' reach, until it has been, so main can be released at any time.
 - Only whoever cuts the release changes the version and makes the tag, so two releases are never under way at once.
 
-1. Everything to be released is already merged into main and pushed, every line under "Unreleased" is marked as checked on a real machine, and main has been deployed and runs (sessions open on brunna run main's HEAD directly).
+1. Everything to be released is already merged into main and pushed, every line under "Unreleased" is marked as checked on a real machine (where no real machine of that kind is at hand, the line says what it was checked on instead, such as "checked in a virtual machine", and Product decides whether it goes out so), and main has been deployed and runs (sessions open on brunna run main's HEAD directly).
 2. On a branch, change the version in `pyproject.toml` to the new one, run `uv lock`, turn the "Unreleased" heading into this version and its date, edit its lines into notes for users, open a new empty "Unreleased" section above it, and merge into main.
 3. On that commit, make the tag `v<version>` (an annotated tag, whose message states the main points of this version), and push the tag.
 4. **A released tag is never moved or deleted.** If a release went wrong, release the next patch version.
