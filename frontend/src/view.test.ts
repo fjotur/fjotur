@@ -458,3 +458,27 @@ describe("light or dark", async () => {
     expect(kept.size).toBe(0);
   });
 });
+
+describe("downloadPace", () => {
+  it("says nothing until two readings are a few seconds apart", () => {
+    expect(view.downloadPace([], 100)).toBeNull();
+    expect(view.downloadPace([{ at: 0, done: 0 }], 100)).toBeNull();
+    expect(view.downloadPace([{ at: 0, done: 0 }, { at: 1, done: 10 }], 100)).toBeNull();
+  });
+  it("takes the pace over the last window and the rest at that pace", () => {
+    const pace = view.downloadPace([{ at: 0, done: 0 }, { at: 25, done: 999 }, { at: 40, done: 1000 }, { at: 50, done: 2000 }], 12000);
+    expect(pace).toEqual({ perSecond: 100, leftS: 100 });
+  });
+  it("says nothing while it stands still", () => {
+    expect(view.downloadPace([{ at: 0, done: 50 }, { at: 10, done: 50 }], 100)).toBeNull();
+  });
+  it("is read in MB/s, or GB/s when that fast", () => {
+    expect(view.rate(12.4e6)).toBe("12 MB/s");
+    expect(view.rate(200e3)).toBe("1 MB/s");
+    expect(view.rate(1.25e9)).toBe("1.3 GB/s");
+  });
+  it("keeps a download's bytes over its roles", () => {
+    const m = view.modelState({ a: { state: "downloading", done_bytes: 10, total_bytes: 40 }, b: { state: "ready", done_bytes: 30, total_bytes: 30 } } as never);
+    expect([m.doneBytes, m.totalBytes, m.pct]).toEqual([40, 70, 57]);
+  });
+});

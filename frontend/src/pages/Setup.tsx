@@ -7,6 +7,7 @@ import { ApiError } from "../api";
 import { useApi, useSetup } from "../data";
 import type { Creating, NewPool, Setup as SetupData } from "../host";
 import { setupLendable, setupLost } from "../view";
+import { paceText, useDownloadPace } from "../parts";
 
 const STEPS: Creating["step"][] = ["starting", "downloading", "measuring"];
 const GIB = 2 ** 30;
@@ -107,6 +108,7 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
   const error = making?.error;
   // Stepping aside is not a failure: it carries on by itself, so there is nothing to retry.
   const held = error?.code === "held";
+  const pace = useDownloadPace(making?.model ?? "", making?.step === "downloading" ? making.done_bytes : undefined, making?.total_bytes);
   const retry = () => making && create({ model: making.model });
   return (
     <main className="page setup">
@@ -120,7 +122,7 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
               {step === "downloading" && i === current && making?.total_bytes ? (
                 <>
                   <div className="bar"><div className="fill key" style={{ width: `${Math.round((100 * (making.done_bytes ?? 0)) / making.total_bytes)}%` }} /></div>
-                  <span className="muted small">{t("setup.downloadedOf", { done: gib((making.done_bytes ?? 0) / GIB), total: gib(making.total_bytes / GIB) })}</span>
+                  <span className="muted small">{t("setup.downloadedOf", { done: gib((making.done_bytes ?? 0) / GIB), total: gib(making.total_bytes / GIB) })}{pace && !error ? ` · ${paceText(t, pace)}` : ""}</span>
                 </>
               ) : null}
             </div>

@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useApi, useAct, usePoolView } from "../data";
 import * as view from "../view";
-import { measuringText } from "../parts";
+import { measuringText, paceText, useDownloadPace } from "../parts";
 import { Download, Icon, MODEL_ICONS, Trash2 } from "../icons";
 
 export function Models() {
@@ -41,7 +41,7 @@ export function Models() {
                 <span className={m.running ? "fill key" : "fill"} style={{ width: `${Math.min(100, ((m.size || 0) / scale) * 100)}%` }} />
                 {singleMax ? <span className="mark" style={{ left: `${Math.min(100, (singleMax / scale) * 100)}%` }} /> : null}
               </div>
-              <span className={`small ${m.running ? "key-text" : "muted"}`}>{state}</span>
+              {m.downloading ? <Downloading name={m.name} at={m.downloading} text={state} /> : <span className={`small ${m.running ? "key-text" : "muted"}`}>{state}</span>}
               <div className="actions">
                 {canChange ? (m.ready.length
                   ? <button className="small-button" onClick={() => act(() => api.removeModel(m.name))}><Icon of={Trash2} />{t("remove")}</button>
@@ -53,4 +53,11 @@ export function Models() {
       </section>
     </main>
   );
+}
+
+// A download in progress: how far, and once two readings say it, how fast and how long the rest takes.
+function Downloading({ name, at, text }: { name: string; at: { machine: string; doneBytes?: number; totalBytes?: number }; text: string }) {
+  const { t } = useTranslation();
+  const pace = useDownloadPace(`${at.machine}/${name}`, at.doneBytes, at.totalBytes);
+  return <span className="small muted stack-tight"><span>{text}</span>{pace ? <span>{paceText(t, pace)}</span> : null}</span>;
 }

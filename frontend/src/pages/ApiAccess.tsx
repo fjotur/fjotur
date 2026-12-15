@@ -21,7 +21,11 @@ export function ApiAccess() {
   const api = useApi();
   const client = useQueryClient();
   const act = useAct();
-  const [tab, setTab] = useState<Tab>("chat");
+  // A link can open a tab: #/api?tab=coding.
+  const [tab, setTab] = useState<Tab>(() => {
+    const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("tab") as Tab | null;
+    return asked && TABS.includes(asked) ? asked : "chat";
+  });
   const { models } = usePoolView();
   const modelName = models.find((m) => m.running)?.name ?? models[0]?.name ?? "<model>";
   // With one model, connect picks it; with more, the line names the one in use.

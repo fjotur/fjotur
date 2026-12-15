@@ -22,6 +22,23 @@ interface Writing {
   stop: AbortController;
 }
 
+// A question the pool turned away because it is busy: asked again by itself at `at` (ms), unless dropped.
+export interface Waiting {
+  chatId: string;
+  history: ChatMessage[];
+  ask: Ask;
+  at: number;
+}
+
+// A message typed while an answer was being written or waited for: sent as soon as that one is over.
+export interface Queued {
+  chatId: string;
+  text: string;
+  ask: Ask;
+}
+
+const BUSY_RETRY_S = 30; // when a busy pool does not say when to come back
+
 interface ChatState {
   chats: Conversation[];
   openId: string | null; // null: a new conversation, not kept until its first question
@@ -29,11 +46,14 @@ interface ChatState {
   writing: Writing | null;
   reading: Reading | null; // how far the prompt has been read, before anything is written
   progress: Progress | null; // the answer being written: its tokens so far and how fast
+  waiting: Waiting | null;
+  queued: Queued | null;
+  dropQueued(): void;
   openChat(id: string | null): void;
   removeChat(id: string): void;
   send(text: string, ask: Ask): void;
   again(ask: Ask): void; // the open conversation's last answer, written anew
-  stop(): void;
+  stop(): void; // the answer being written, or the one waited for
 }
 
 const Context = createContext<ChatState | null>(null);
@@ -57,7 +77,11 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
   const [writing, setWriting] = useState<Writing | null>(null);
   const [reading, setReading] = useState<Reading | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
+  const [waiting, setWaiting] = useState<Waiting | null>(null);
+  const [queued, setQueued] = useState<Queued | null>(null);
   const writingRef = useRef<Writing | null>(null);
+  const waitingRef = useRef<Waiting | null>(null);
+  waitingRef.current = waiting;
   const dropped = useRef(new Set<string>()); // removed while being written: its last words are not kept
 
   // Kept whenever nothing is being written: once when an answer ends or is stopped, not at every word.
@@ -110,6 +134,12 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
       });
       put(chatId, [...history, ended({ ...reply(), perSecond: result.stopped ? null : result.perSecond, extra: result.extra, ...(result.stopped ? { stopped: true } : {}) })]);
     } catch (err) {
+      // A busy pool, before anything was written: the question stays, and is asked again when the pool says to come back.
+      if (err instanceof ApiError && err.code === "busy" && !written && !reasoning && !stop.signal.aborted) {
+        const after = Number(err.data.retry_after) > 0 ? Number(err.data.retry_after) : BUSY_RETRY_S;
+        put(chatId, history);
+        setWaiting({ chatId, history, ask, at: now() + after * 1000 });
+      } else
       // Broken off after something was written: what was written stays, as a stopped reply.
       put(chatId, [...history, ended({ ...reply(), ...(written || reasoning ? { stopped: true } : { failed: failureOf(err) }) })]);
     }
@@ -119,8 +149,29 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
     setWriting((current) => (current === w ? null : current));
   }, [api, now, put]);
 
+  // The question waited for is asked again when its time comes.
+  useEffect(() => {
+    if (!waiting) return;
+    const id = setTimeout(() => {
+      setWaiting(null);
+      void write(waiting.chatId, waiting.history, waiting.ask);
+    }, Math.max(0, waiting.at - now()));
+    return () => clearTimeout(id);
+  }, [waiting, write, now]);
+
+  // A queued message goes out once nothing is being written or waited for.
+  useEffect(() => {
+    if (!queued || writing || waiting) return;
+    setQueued(null);
+    const had = chats.find((c) => c.id === queued.chatId)?.messages ?? [];
+    void write(queued.chatId, [...had, { role: "user", content: queued.text }], queued.ask);
+  }, [queued, writing, waiting, chats, write]);
+
   const send = useCallback((text: string, ask: Ask) => {
-    if (writingRef.current) return;
+    if (writingRef.current || waitingRef.current) {
+      setQueued({ chatId: writingRef.current?.chatId ?? waitingRef.current!.chatId, text, ask });
+      return;
+    }
     const id = openId ?? newId();
     if (!openId) setOpenId(id);
     const had = chats.find((c) => c.id === id)?.messages ?? [];
@@ -128,20 +179,30 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
   }, [chats, openId, newId, write]);
 
   const again = useCallback((ask: Ask) => {
-    if (writingRef.current || !openId) return;
+    if (writingRef.current || waitingRef.current || !openId) return;
     const had = chats.find((c) => c.id === openId)?.messages ?? [];
     const last = had.length - 1;
     if (last < 1 || had[last].role !== "assistant") return;
     void write(openId, had.slice(0, last), ask);
   }, [chats, openId, write]);
 
-  const stop = useCallback(() => writingRef.current?.stop.abort(), []);
+  const stop = useCallback(() => {
+    const w = waitingRef.current;
+    if (w) {
+      setWaiting(null);
+      put(w.chatId, [...w.history, { role: "assistant", content: "", stopped: true }]);
+      return;
+    }
+    writingRef.current?.stop.abort();
+  }, [put]);
 
   const removeChat = useCallback((id: string) => {
     if (writingRef.current?.chatId === id) {
       dropped.current.add(id);
       writingRef.current.stop.abort();
     }
+    if (waitingRef.current?.chatId === id) setWaiting(null);
+    setQueued((q) => (q?.chatId === id ? null : q));
     setChats((all) => all.filter((c) => c.id !== id));
     setOpenId((o) => (o === id ? null : o));
   }, []);
@@ -153,6 +214,9 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
     writing,
     reading,
     progress,
+    waiting,
+    queued,
+    dropQueued: () => setQueued(null),
     openChat: setOpenId,
     removeChat,
     send,

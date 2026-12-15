@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ChatMessage } from "../chats";
 import { titleOf } from "../chats";
@@ -6,7 +6,7 @@ import { useChats } from "../chatState";
 import { usePoolView } from "../data";
 import * as view from "../view";
 import { CopyButton, PoolStrip, measuringText, warmthText } from "../parts";
-import { ArrowUp, Brain, Dices, Gauge, Icon, Layers, Plus, RotateCcw, Square, Trash2 } from "../icons";
+import { ArrowUp, Brain, Clock, Dices, Gauge, Icon, Layers, Plus, RotateCcw, Square, SquareTerminal, Trash2, X } from "../icons";
 
 const Markdown = lazy(() => import("../Markdown"));
 const canCopy = typeof navigator !== "undefined" && !!navigator.clipboard;
@@ -14,7 +14,7 @@ const canCopy = typeof navigator !== "undefined" && !!navigator.clipboard;
 export function Chat() {
   const { t } = useTranslation();
   const { models, machines } = usePoolView();
-  const { chats, openId, open, writing, reading, progress, openChat, removeChat, send, again, stop } = useChats();
+  const { chats, openId, open, writing, reading, progress, waiting, queued, dropQueued, openChat, removeChat, send, again, stop } = useChats();
   const held = view.holding(machines);
   const runnable = models.filter((m) => m.running);
   const measuring = models.find((m) => m.measuring) || null;
@@ -26,8 +26,9 @@ export function Chat() {
   const chosen = (runs(model) && model) || (runs(open?.model) && open!.model) || runnable[0]?.name || "";
   const current = runnable.find((m) => m.name === chosen) || null;
   const ask = { model: chosen, thinking: current?.thinking === "optional" ? think : undefined };
-  const busy = writing !== null;
-  const here = busy && writing.chatId === openId;
+  const busy = writing !== null || waiting !== null;
+  const here = writing !== null && writing.chatId === openId;
+  const waitingHere = waiting !== null && waiting.chatId === openId;
   const messages = open?.messages ?? [];
   const last = messages[messages.length - 1];
 
@@ -35,9 +36,9 @@ export function Chat() {
     openChat(id);
     setModel("");
   };
+  // While an answer is written or waited for, what is sent waits its turn; the stop button is its own.
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return stop();
     const text = input.current?.value.trim();
     if (!text || !chosen) return;
     input.current!.value = "";
@@ -74,16 +75,26 @@ export function Chat() {
             ) : null}
           </div>
         ) : <p className="muted">{held.length ? t("noModelHeld", { names: held.join(t("listSep")) }) : measuring?.measuring ? measuringText(t, measuring.measuring) : t("noModel")}</p>}
+        {!messages.length && runnable.length ? <a className="with-icon muted small coding-link" href="#/api?tab=coding"><Icon of={SquareTerminal} />{t("chatUseCoding")}</a> : null}
         <div className="chat-log">
           {messages.map((m, i) => (m.role === "user"
             ? <p className="ask" key={i}>{m.content}</p>
             : <Answer key={i} message={m} writing={here && i === messages.length - 1} onAgain={!busy && i === messages.length - 1 && chosen ? () => again(ask) : null} />))}
         </div>
-        {here && reading ? (
+        {waitingHere ? <WaitingLine at={waiting.at} /> : here && reading ? (
           <p className="muted small" role="status">{t("readingPrompt", { done: reading.done.toLocaleString(), total: reading.total.toLocaleString() })}</p>
         ) : here && !last?.content && !last?.reasoning && current?.warmth && current.warmth.state !== "warm" ? (
           // The pool may still say cold for a moment after the question went out; by then it is already loading.
           <p className="muted small" role="status">{current.warmth.state === "cold" ? t("warmth.warmingUnknown") : warmthText(t, current.warmth)}</p>
+        ) : null}
+        {queued && queued.chatId === openId ? (
+          <div className="ask queued">
+            <p>{queued.text}</p>
+            <span className="queued-foot">
+              <span className="muted small with-icon"><Icon of={Clock} />{t("queued")}</span>
+              <button type="button" className="act small" onClick={dropQueued}><Icon of={X} />{t("dropQueued")}</button>
+            </span>
+          </div>
         ) : null}
         <form className="compose" onSubmit={submit}>
           {here && current?.layerRanges && !reading ? (
@@ -96,14 +107,26 @@ export function Chat() {
             </div>
           ) : null}
           <label className="sr" htmlFor="msg">{t("compose")}</label>
-          <input id="msg" ref={input} className="field grow" type="text" placeholder={t("compose")} autoComplete="off" disabled={!chosen} />
+          <input id="msg" ref={input} className="field grow" type="text" placeholder={t(busy ? "composeQueue" : "compose")} autoComplete="off" disabled={!chosen} />
           {busy
-            ? <button className="primary round" type="submit" aria-label={t("chatStop")}><Icon of={Square} /></button>
+            ? <button className="primary round" type="button" aria-label={t("chatStop")} onClick={stop}><Icon of={Square} /></button>
             : <button className="primary round" type="submit" aria-label={t("send")} disabled={!chosen}><Icon of={ArrowUp} /></button>}
         </form>
       </section>
     </main>
   );
+}
+
+// A busy pool: when the question goes out again by itself, counted down.
+function WaitingLine({ at }: { at: number }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const s = Math.max(0, Math.ceil((at - now) / 1000));
+  return <p className="muted small with-icon" role="status"><Icon of={Clock} />{s >= 90 ? t("chatWaitingMin", { n: Math.ceil(s / 60) }) : t("chatWaitingS", { n: s })}</p>;
 }
 
 function Answer({ message, writing, onAgain }: { message: ChatMessage; writing: boolean; onAgain: (() => void) | null }) {

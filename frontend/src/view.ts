@@ -13,6 +13,8 @@ export interface ModelOnMachine {
   error: string | null;
   noRoom: boolean;
   missingBytes: number | null;
+  doneBytes?: number; // downloading: over all its roles
+  totalBytes?: number;
 }
 
 export interface UnitView {
@@ -116,6 +118,7 @@ export function modelState(roles: ModelRoles | undefined): ModelOnMachine {
   return {
     state: worst.state || "unknown",
     pct: worst.state === "downloading" ? percent(done, total) : null,
+    ...(worst.state === "downloading" ? { doneBytes: done, totalBytes: total } : {}),
     error: worst.error || null,
     noRoom: Boolean(worst.no_room),
     missingBytes: worst.no_room && worst.total_bytes ? worst.total_bytes - (worst.done_bytes || 0) : null,
@@ -626,4 +629,25 @@ export function setupLendable(memory: Setup["memory"], keepFree: number | null):
 export const SETUP_UNREACHABLE_S = 30;
 export function setupLost(creating: boolean, lastAnswerAt: number, now: number): boolean {
   return creating && now - lastAnswerAt > SETUP_UNREACHABLE_S;
+}
+
+// A download's pace, from what was read of it over the last PACE_WINDOW_S seconds: how many bytes a second, and how
+// long the rest takes at that pace. Nothing until two readings are far enough apart to say, or while it stands still.
+export interface PaceReading { at: number; done: number }
+export const PACE_WINDOW_S = 20;
+const PACE_MIN_SPAN_S = 2;
+
+export function downloadPace(readings: PaceReading[], total: number): { perSecond: number; leftS: number } | null {
+  if (readings.length < 2) return null;
+  const last = readings[readings.length - 1];
+  const first = readings.find((r) => r.at >= last.at - PACE_WINDOW_S) ?? readings[0];
+  const span = last.at - first.at;
+  if (span < PACE_MIN_SPAN_S || last.done <= first.done) return null;
+  const perSecond = (last.done - first.done) / span;
+  return { perSecond, leftS: Math.max(0, (total - last.done) / perSecond) };
+}
+
+// Bytes a second as people read them on a download: MB/s, or GB/s once it is that fast.
+export function rate(perSecond: number): string {
+  return perSecond >= 1e9 ? `${(perSecond / 1e9).toFixed(1)} GB/s` : `${Math.max(1, Math.round(perSecond / 1e6))} MB/s`;
 }

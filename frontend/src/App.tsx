@@ -52,8 +52,9 @@ export function App() {
   const client = useQueryClient();
   const wasSettingUp = useRef(false);
   useEffect(() => {
+    // A pool just made opens on chat, where the model it was made with can be tried at once.
     if (wasSettingUp.current && !settingUp) {
-      location.hash = "#/overview";
+      location.hash = "#/chat";
       client.invalidateQueries();
     }
     wasSettingUp.current = settingUp;

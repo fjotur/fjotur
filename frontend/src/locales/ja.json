@@ -425,5 +425,14 @@
   "setup.err.lost": "このマシンの Fjotur に接続できません。",
   "setup.err.firewall": "Fjotur を許可するには、Windows ファイアウォールで管理者の承認が必要です：{{msg}}",
   "setup.err.failed": "プールを作成できませんでした：{{msg}}",
-  "setup.err.nothing_to_lend": "このマシンのプロセッサでもグラフィックカードでもモデルを動かせないため、ここではプールを作成できません。"
+  "setup.err.nothing_to_lend": "このマシンのプロセッサでもグラフィックカードでもモデルを動かせないため、ここではプールを作成できません。",
+  "pace.min": "{{rate}} · 残り約 {{n}} 分",
+  "pace.soon": "{{rate}} · 残り1分未満",
+  "pace.hours": "{{rate}} · 残り約 {{n}} 時間",
+  "chatUseCoding": "コーディングツールで使う",
+  "composeQueue": "次のメッセージ。この回答が終わったら送信",
+  "queued": "送信待ち",
+  "dropQueued": "送信しない",
+  "chatWaitingS": "プールが使用中 · {{n}} 秒後に自動で再送",
+  "chatWaitingMin": "プールが使用中 · 約 {{n}} 分後に自動で再送"
 }

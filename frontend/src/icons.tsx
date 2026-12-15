@@ -3,7 +3,7 @@
 import type { ComponentType } from "react";
 import {
   Activity, ArrowUp, Award, Boxes, Brain, Cable, CalendarClock, Check, CircleCheck, CircleDashed, CircleSlash, Clock, Copy, Cpu, Dices, Download, Gauge, Gpu, Hand, HardDrive, KeyRound, Layers,
-  Laptop, LayoutGrid, Sun, SunMoon, ListChecks, MessageCircle, Monitor, Moon, Network, Pause, Play, Plus, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert, Wifi, WifiOff,
+  Laptop, LayoutGrid, Sun, SunMoon, ListChecks, MessageCircle, Monitor, Moon, Network, Pause, Play, Plus, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert, Wifi, WifiOff, X,
   type LucideProps,
 } from "lucide-react";
 
@@ -60,4 +60,4 @@ export const THEME_ICONS: Record<string, Drawn> = { system: SunMoon, light: Sun,
 
 export const LINK_ICONS: Record<string, Drawn> = { wifi: Wifi, wired: Cable, ethernet: Cable };
 
-export { ArrowUp, Brain, Check, Copy, Download, Network, Pause, Play, SquareTerminal, Dices, Gauge, Layers, Plus, RotateCcw, Square, Trash2 };
+export { ArrowUp, Brain, Check, Clock, Copy, Download, Network, Pause, Play, SquareTerminal, Dices, Gauge, Layers, Plus, RotateCcw, Square, Trash2, X };

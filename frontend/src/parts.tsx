@@ -1,5 +1,5 @@
 // Small pieces more than one screen uses.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { MachineView, ModelView, UnitLoad, WarmthView } from "./view";
@@ -115,4 +115,24 @@ export function PoolStrip({ model, machines, thin = false }: { model: ModelView;
       })}
     </div>
   );
+}
+
+// How fast a download goes, from the readings this page has seen of it: kept per download, so another one starts afresh.
+export function useDownloadPace(key: string, done: number | undefined, total: number | undefined) {
+  const seen = useRef<{ key: string; list: view.PaceReading[] }>({ key, list: [] });
+  if (seen.current.key !== key) seen.current = { key, list: [] };
+  const list = seen.current.list;
+  if (done != null && list[list.length - 1]?.done !== done) {
+    const at = Date.now() / 1000;
+    list.push({ at, done });
+    while (list.length > 2 && list[0].at < at - 2 * view.PACE_WINDOW_S) list.shift();
+  }
+  return done != null && total ? view.downloadPace(list, total) : null;
+}
+
+export function paceText(t: TFunction, pace: { perSecond: number; leftS: number }): string {
+  const rate = view.rate(pace.perSecond);
+  if (pace.leftS < 60) return t("pace.soon", { rate });
+  if (pace.leftS >= 90 * 60) return t("pace.hours", { rate, n: Math.round(pace.leftS / 3600) });
+  return t("pace.min", { rate, n: Math.ceil(pace.leftS / 60) });
 }

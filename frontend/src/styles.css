@@ -209,6 +209,12 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .chat-head { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
 .chat-log { display: flex; flex-direction: column; gap: 48px; line-height: 1.75; }
 .ask { margin: 0; align-self: flex-end; max-width: 75%; font-weight: 600; text-align: right; }
+.ask.queued { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-top: 24px; color: var(--muted); }
+.ask.queued p { margin: 0; }
+.queued-foot { display: flex; align-items: center; gap: 16px; font-weight: 400; }
+.stack-tight { display: flex; flex-direction: column; gap: 2px; }
+.coding-link { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; text-decoration: none; }
+.coding-link:hover { color: var(--ink); }
 .answer { display: flex; flex-direction: column; gap: 16px; }
 .answer > p { margin: 0; white-space: pre-wrap; }
 .answer-foot { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
@@ -249,9 +255,9 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .hljs-title, .hljs-section, .hljs-name { font-weight: 500; }
 .compose { position: sticky; bottom: 0; background: var(--bg); padding: 24px 0 40px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .compose .live { flex-basis: 100%; padding-bottom: 12px; }
-.answer-foot .act { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 0 8px; min-height: 32px; border-radius: 8px; color: var(--muted); }
-.answer-foot .act:hover { background: var(--soft); color: var(--ink); }
-.answer-foot .act .icon { margin: 0; width: 16px; height: 16px; }
+.answer-foot .act, .queued-foot .act { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 0 8px; min-height: 32px; border-radius: 8px; color: var(--muted); }
+.answer-foot .act:hover, .queued-foot .act:hover { background: var(--soft); color: var(--ink); }
+.answer-foot .act .icon, .queued-foot .act .icon { margin: 0; width: 16px; height: 16px; }
 .compose .field { border-radius: 24px; min-height: 48px; padding: 0 24px; }
 
 .keyvals { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 24px; align-items: center; max-width: 768px; }
@@ -458,7 +464,7 @@ button:disabled, .field:disabled { opacity: 0.4; cursor: not-allowed; }
 /* Fingers, not a mouse: every control at least 44px tall to touch. */
 @media (pointer: coarse) {
   button, .button, .field, select, .small-button, .small-button.primary, .tabs button, .chip, .chip-input,
-  .chats .title, .chats .remove, .answer-foot .link, .answer-foot .act { min-height: 44px; }
+  .chats .title, .chats .remove, .answer-foot .link, .answer-foot .act, .queued-foot .act { min-height: 44px; }
   .top .brand { padding: 4px 0; }
   .side .brand { min-height: 44px; }
   .theme { width: 44px; }

@@ -425,5 +425,14 @@
   "setup.err.lost": "連不到這台的 Fjotur。",
   "setup.err.firewall": "Windows 防火牆要系統管理員同意，才會放行 Fjotur：{{msg}}",
   "setup.err.failed": "建立失敗：{{msg}}",
-  "setup.err.nothing_to_lend": "這台的處理器和顯示卡都跑不了模型，沒辦法在這台建立運算池。"
+  "setup.err.nothing_to_lend": "這台的處理器和顯示卡都跑不了模型，沒辦法在這台建立運算池。",
+  "pace.min": "{{rate}} · 大約還要 {{n}} 分鐘",
+  "pace.soon": "{{rate}} · 不到一分鐘",
+  "pace.hours": "{{rate}} · 大約還要 {{n}} 小時",
+  "chatUseCoding": "在寫程式的工具裡用",
+  "composeQueue": "下一則，這則答完就送出",
+  "queued": "排隊中",
+  "dropQueued": "不送了",
+  "chatWaitingS": "運算池在忙 · {{n}} 秒後自動再送",
+  "chatWaitingMin": "運算池在忙 · 大約 {{n}} 分鐘後自動再送"
 }

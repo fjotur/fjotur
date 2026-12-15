@@ -425,5 +425,14 @@
   "setup.err.lost": "Can't reach Fjotur on this machine.",
   "setup.err.firewall": "Windows Firewall needs an administrator to allow Fjotur: {{msg}}",
   "setup.err.failed": "The pool couldn't be created: {{msg}}",
-  "setup.err.nothing_to_lend": "Neither this machine's processor nor its graphics card can run models, so a pool can't start here."
+  "setup.err.nothing_to_lend": "Neither this machine's processor nor its graphics card can run models, so a pool can't start here.",
+  "pace.min": "{{rate}} · about {{n}} min left",
+  "pace.soon": "{{rate}} · under a minute left",
+  "pace.hours": "{{rate}} · about {{n}} h left",
+  "chatUseCoding": "Use it in a coding tool",
+  "composeQueue": "Next message, sent when this one is done",
+  "queued": "Queued",
+  "dropQueued": "Don't send",
+  "chatWaitingS": "The pool is busy · sending again in {{n}} s",
+  "chatWaitingMin": "The pool is busy · sending again in about {{n}} min"
 }

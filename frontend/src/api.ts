@@ -273,13 +273,15 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
 // Made-up data from ./mock/, changed in memory, for working on the page without a pool.
 // `usageChoice` "no" starts past the usage question, for looking at the other screens (?mock&usage=no); `setup` starts
 // on a machine with no pool yet, at one of mockSetup's cases (?mock&setup=no_pool).
-export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () => Date.now() / 1000, usageChoice = "unasked" as "unasked" | "no", setup = null as string | null } = {}): Promise<Api> {
+export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () => Date.now() / 1000, usageChoice = "unasked" as "unasked" | "no", setup = null as string | null, chatBusy = false } = {}): Promise<Api> {
   const load = async <T,>(name: string): Promise<T> => (await fetchImpl(`${base}/${name}.json`)).json();
   const [status, pool, catalog, record] = await Promise.all([load<Status>("status"), load<Pool & { machines: Record<string, any> }>("pool"), load<Catalog>("catalog"), load<PoolRecord>("record")]);
   const opened = clock();
   const batches = mockBatches(clock);
   const machineSetup = mockSetup(clock, setup);
   let idleMinutes = 5;
+  const downloadFrom = new WeakMap<object, number>();
+  let busyAnswers = chatBusy ? 1 : 0;
   const fresh = () => {
     const since = clock() - opened;
     for (const placed of Object.values(pool.models || {})) {
@@ -291,6 +293,12 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
         return [r.device, { done, total, ready: done >= total }];
       }));
       placed.warmth = since < 8 ? { state: "warming", since: opened, idle_after_s: idleMinutes * 60, devices, eta_s: 8 - since } : { state: "warm", since: opened + 8, idle_after_s: idleMinutes * 60 };
+    }
+    // A download moves at 2.5 MB a second from where the file says it stood, so its pace can be shown.
+    for (const m of Object.values(pool.machines || {})) for (const roles of Object.values(m.models || {}) as Record<string, any>[]) for (const r of Object.values(roles)) {
+      if (r.state !== "downloading") continue;
+      if (!downloadFrom.has(r)) downloadFrom.set(r, r.done_bytes);
+      r.done_bytes = Math.min(r.total_bytes - 1, Math.round(downloadFrom.get(r)! + since * 2.5e6));
     }
     status.at = clock();
     for (const m of Object.values(pool.machines || {})) if (!m.offline_in_mock) m.reported_at = clock();
@@ -333,6 +341,11 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
       throw new ApiError("not_built", "leaving from the page is not built yet");
     },
     chat: async ({ onToken, onThinking, onReading, onProgress, thinking, signal }) => {
+      // Asked to (?mock&busy), the first question finds the pool busy with a batch, back in 12 s.
+      if (busyAnswers > 0) {
+        busyAnswers -= 1;
+        throw new ApiError("busy", "the pool is busy with a batch", { retry_after: 12 }, 503);
+      }
       // Like the real front, the first word waits until the model has loaded.
       while (clock() - opened < 8 && !signal?.aborted) await new Promise((r) => setTimeout(r, 200));
       const placed = Object.values(pool.models || {});
