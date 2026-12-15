@@ -434,5 +434,10 @@
   "queued": "排隊中",
   "dropQueued": "不送了",
   "chatWaitingS": "運算池在忙 · {{n}} 秒後自動再送",
-  "chatWaitingMin": "運算池在忙 · 大約 {{n}} 分鐘後自動再送"
+  "chatWaitingMin": "運算池在忙 · 大約 {{n}} 分鐘後自動再送",
+  "ctx.label": "上下文長度",
+  "ctx.seats": "{{size}} · 可留 {{seats}} 段對話",
+  "ctx.short": "{{size}} · 還差 {{more}}",
+  "ctx.noFit": "{{size}} · 放不下",
+  "ctx.reconnect": "已經連上的寫程式工具，請重新執行一次 fjotur connect <工具> --write"
 }

@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useApi, useAct, useEndpoint, usePoolView } from "../data";
 import { CopyButton } from "../parts";
+import * as view from "../view";
 
 type Tab = "chat" | "editor" | "coding" | "ollama" | "sdk";
 const TABS: Tab[] = ["chat", "editor", "coding", "ollama", "sdk"];
@@ -26,7 +27,8 @@ export function ApiAccess() {
     return asked && TABS.includes(asked) ? asked : "chat";
   });
   const { models } = usePoolView();
-  const modelName = models.find((m) => m.running)?.name ?? models[0]?.name ?? "<model>";
+  const served = models.find((m) => m.running);
+  const modelName = served?.name ?? models[0]?.name ?? "<model>";
   // With one model, connect picks it; with more, the line names the one in use.
   const named = models.length > 1 ? ` --model ${modelName}` : "";
   const commands = CODING_TOOLS.map(({ tool, open }) => [`fjotur connect ${tool} --write --check${named}`, open]);
@@ -71,6 +73,13 @@ export function ApiAccess() {
             <CopyButton text={ep.key} icon />
             <button className="small-button" onClick={regenerate}><Icon of={RotateCcw} />{t("regen")}</button>
           </div>
+          {served?.context ? (
+            <>
+              <span className="muted small">{t("ctx.label")}</span>
+              <code>{view.contextLabel(served.context)}</code>
+              <span />
+            </>
+          ) : null}
         </div>
       ) : endpoint.error ? <p className="muted">{t("errorGeneric", { msg: (endpoint.error as Error).message })}</p> : null}
       <section className="stack">

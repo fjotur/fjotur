@@ -65,6 +65,9 @@ export interface ModelView {
   warmth: WarmthView | null;
   thinking: "optional" | "always" | null;
   measuring: { etaS: number | null } | null;
+  context: number | null;
+  // The lengths that may be chosen, shortest first: how many conversations each keeps, or what it is short of.
+  contexts: { tokens: number; fits: boolean; seats: number | null; short: ModelView["short"]; why: string | null }[];
 }
 
 export interface WarmthView {
@@ -357,6 +360,14 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
       warmth: warmthView(placed?.warmth, Date.now() / 1000),
       thinking: placed?.thinking ?? null,
       measuring: placed?.measuring ? { etaS: placed.measuring.eta_s ?? null } : null,
+      context: placed?.context ?? null,
+      contexts: Object.entries(placed?.contexts || {}).map(([tokens, c]) => ({
+        tokens: Number(tokens),
+        fits: c.fits,
+        seats: c.fits ? c.seats ?? null : null,
+        short: c.fits ? null : shortOf(c.missing),
+        why: c.fits ? null : c.why ?? null,
+      })).sort((a, b) => a.tokens - b.tokens),
     };
   });
 }
@@ -650,4 +661,9 @@ export function downloadPace(readings: PaceReading[], total: number): { perSecon
 // Bytes a second as people read them on a download: MB/s, or GB/s once it is that fast.
 export function rate(perSecond: number): string {
   return perSecond >= 1e9 ? `${(perSecond / 1e9).toFixed(1)} GB/s` : `${Math.max(1, Math.round(perSecond / 1e6))} MB/s`;
+}
+
+// 8192 → "8K", 131072 → "128K".
+export function contextLabel(tokens: number): string {
+  return tokens % 1024 === 0 ? `${tokens / 1024}K` : String(tokens);
 }

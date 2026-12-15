@@ -35,7 +35,40 @@
      "last": 48
     }
    ],
-   "thinking": "optional"
+   "thinking": "optional",
+   "context": 32768,
+   "contexts": {
+    "8192": {
+     "fits": true,
+     "seats": 6,
+     "devices": ["mini.gpu"]
+    },
+    "16384": {
+     "fits": true,
+     "seats": 4,
+     "devices": ["mini.gpu"]
+    },
+    "32768": {
+     "fits": true,
+     "seats": 3,
+     "devices": ["mini.gpu"]
+    },
+    "65536": {
+     "fits": true,
+     "seats": 1,
+     "devices": ["mini.gpu"]
+    },
+    "131072": {
+     "fits": false,
+     "why": "the conversations' memory needs 12.4 GiB more",
+     "missing": {
+      "lend_more": {
+       "mini.gpu": 13314398618
+      },
+      "another_machine": null
+     }
+    }
+   }
   },
   "Qwen/Qwen4-35B-A3B": {
    "devices": [],

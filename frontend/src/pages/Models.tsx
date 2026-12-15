@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useApi, useAct, usePoolView } from "../data";
+import { useApi, useAct, useNotice, usePoolView } from "../data";
 import * as view from "../view";
 import { measuringText, paceText, useDownloadPace } from "../parts";
 import { Download, Icon, MODEL_ICONS, Trash2 } from "../icons";
@@ -8,7 +8,12 @@ export function Models() {
   const { t } = useTranslation();
   const api = useApi();
   const act = useAct();
+  const { setNotice } = useNotice();
   const { machines, models, summary, labelOf } = usePoolView();
+  // A tool connected before keeps the length it was written with, so a change says to write it again.
+  const chooseContext = async (name: string, tokens: number) => {
+    if (await act(() => api.setContext(name, tokens))) setNotice({ key: "ctx.reconnect" });
+  };
   const own = machines.find((m) => m.own);
   const singleMax = machines.reduce((n, m) => Math.max(n, m.lentBytes || 0), 0) || null;
   const scale = Math.max(summary.lentBytes || 0, ...models.map((m) => m.size || 0)) || 1;
@@ -36,6 +41,18 @@ export function Models() {
               <div>
                 <div className="name">{view.shortName(m.name)}</div>
                 <div className="muted small">{view.gib(m.size) ?? ""}</div>
+                {m.running && m.context && m.contexts.length ? (
+                  <select className="small-select" aria-label={t("ctx.label")} value={m.context} onChange={(e) => chooseContext(m.name, Number(e.target.value))}>
+                    {m.contexts.some((c) => c.tokens === m.context) ? null : <option value={m.context}>{view.contextLabel(m.context)}</option>}
+                    {m.contexts.map((c) => (
+                      <option key={c.tokens} value={c.tokens} disabled={!c.fits} title={c.why ?? undefined}>
+                        {c.fits ? (c.seats ? t("ctx.seats", { size: view.contextLabel(c.tokens), seats: c.seats }) : view.contextLabel(c.tokens))
+                          : c.short ? t("ctx.short", { size: view.contextLabel(c.tokens), more: view.gib(c.short.bytes) })
+                          : t("ctx.noFit", { size: view.contextLabel(c.tokens) })}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
               </div>
               <div className="bar" role="img" aria-label={state}>
                 <span className={m.running ? "fill key" : "fill"} style={{ width: `${Math.min(100, ((m.size || 0) / scale) * 100)}%` }} />

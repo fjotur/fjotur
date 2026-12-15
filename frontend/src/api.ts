@@ -62,6 +62,7 @@ export interface Api {
   invite(name: string): Promise<{ invite: string; expires_at: number }>;
   downloadModel(name: string): Promise<unknown>;
   removeModel(name: string): Promise<unknown>;
+  setContext(model: string, tokens: number): Promise<{ model: string; tokens: number; restarting: boolean }>;
   newKey(): Promise<Endpoint>;
   leave(purge?: boolean): Promise<unknown>;
   // Show a machine by a name someone gave it; empty goes back to its own name. A member asks the driver itself.
@@ -139,6 +140,7 @@ export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl
     invite: (name) => call("POST", "/api/invite", { name }),
     downloadModel: (name) => call("POST", `/api/models/${encodeURIComponent(name)}/download`),
     removeModel: (name) => call("DELETE", `/api/models/${encodeURIComponent(name)}`),
+    setContext: (model, tokens) => call("PUT", "/api/context", { model, tokens }),
     newKey: () => call("POST", "/api/endpoint/key"),
     leave: (purge = false) => call("POST", "/api/leave", { purge }),
     rename: (machine, displayName) => call("PUT", `/api/machines/${encodeURIComponent(machine)}`, { display_name: displayName }),
@@ -344,6 +346,12 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
     },
     downloadModel: async () => ({}),
     removeModel: async () => ({}),
+    // A length that fits is taken at once; one that does not is refused and the one before is kept, as the front does.
+    setContext: async (model, tokens) => {
+      const placed = pool.models?.[model];
+      if (placed?.contexts?.[String(tokens)]?.fits) placed.context = tokens;
+      return { model, tokens, restarting: false };
+    },
     newKey: async () => ((key = `fj-mock-${Math.random().toString(16).slice(2, 18)}`), endpoint()),
     rename: async (machine, displayName) => {
       const shown = displayName.trim() || null;

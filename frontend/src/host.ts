@@ -132,7 +132,15 @@ export interface PlacedModel {
   // The first start of a pool measures its devices before it takes requests; meanwhile nothing else said of the model
   // is current. eta_s only where the host can tell (the same step took that long before).
   measuring?: { since: number; step: "layers" | "together"; eta_s?: number | null } | null;
+  // The positions one request may fill now, and for each length the owner may choose whether it fits on the devices
+  // here now (docs/web-api.md, PUT /api/context).
+  context?: number;
+  contexts?: Record<string, ContextFit>;
 }
+
+export type ContextFit =
+  | { fits: true; seats?: number; devices?: string[] }
+  | { fits: false; why?: string; missing?: PlacedModel["missing"] };
 
 export interface MachineReport {
   display_name?: string; // the name someone gave it; the key stays the machine's own name
