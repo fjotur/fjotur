@@ -28,12 +28,12 @@
 <style>
   /* Fonts are not fetched from a third-party CDN: a visitor's page load should not reach anyone but us. */
   :root {
-    --text: #181818; --muted: #6A6A6A; --line: #E6E6E6; --bg: #FFFFFF; --soft: #F6F6F6; --accent: #0A6CFF; --seg-b: #A8A8A8;
+    --text: #181818; --muted: #6A6A6A; --line: #E6E6E6; --bg: #FFFFFF; --soft: #F6F6F6; --accent: #0A6CFF; --seg-a: #181818; --seg-b: #A8A8A8;
     font-family: "Geist", "Noto Sans TC", "Noto Sans SC", "Noto Sans JP", system-ui, -apple-system, sans-serif;
     color: var(--text); background: var(--bg);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --text: #F2F2F2; --muted: #9A9A9A; --line: #2A2A2A; --bg: #111111; --soft: #1A1A1A; --seg-b: #5E5E5E; }
+    :root { --text: #ECECEC; --muted: #9C9C9C; --line: #2E2E2E; --bg: #121212; --soft: #1E1E1E; --accent: #3D8BFF; --seg-a: #B8B8B8; --seg-b: #5E5E5E; }
   }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 96px; } /* iOS would otherwise enlarge the text when the phone turns sideways */
   * { box-sizing: border-box; }
@@ -66,8 +66,9 @@
   #check pre.cmd { display: block; margin-top: 12px; font: 14px/1.6 ui-monospace, "Geist Mono", SFMono-Regular, Menlo, monospace; overflow-x: auto; }
   #check #hash { display: block; margin-top: 4px; font: 13px ui-monospace, Menlo, monospace; word-break: break-all; }
   ol.steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 24px; counter-reset: s; }
-  ol.steps li { counter-increment: s; display: grid; grid-template-columns: 32px 1fr; }
-  ol.steps li::before { content: counter(s); color: var(--muted); font-size: 14px; padding-top: 2px; }
+  ol.steps li { display: grid; grid-template-columns: 40px 1fr; gap: 16px; align-items: start; }
+  ol.steps .si { width: 40px; height: 40px; border-radius: 12px; background: var(--soft); display: grid; place-items: center; margin-top: -8px; }
+  ol.steps .si svg { width: 18px; height: 18px; }
   ol.steps code { font: 14px ui-monospace, Menlo, monospace; }
   @media (max-width: 600px) { h1 { font-size: 32px; margin-top: 64px; } }
   a { color: inherit; }
@@ -84,11 +85,13 @@
   .who, .bar { display: grid; grid-template-columns: repeat(40, minmax(0, 1fr)); gap: 4px; }
   .who { font-size: 14px; font-weight: 500; margin-bottom: 12px; }
   .who .pa { grid-column: 1 / 20; } .who .pb { grid-column: 20 / 41; }
-  .bar i { height: 64px; border-radius: 4px; background: var(--text); }
+  .who span { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .who svg { width: 18px; height: 18px; flex: none; }
+  .bar i { height: 64px; border-radius: 4px; background: var(--seg-a); }
   .bar i.b { background: var(--seg-b); }
   .bar i { animation: pass 1.6s linear infinite; animation-delay: calc(var(--i) * 24ms); }
   @keyframes pass { 0%, 6% { background: var(--accent); } 6.01%, 100% { background: var(--base); } }
-  .bar i { --base: var(--text); } .bar i.b { --base: var(--seg-b); }
+  .bar i { --base: var(--seg-a); } .bar i.b { --base: var(--seg-b); }
   .out { font-size: 20px; margin-top: 24px; min-height: 64px; }
   @media (prefers-reduced-motion: reduce) { .bar i { animation: none; } }
   .cta { display: flex; gap: 12px; margin-top: 32px; }
@@ -105,12 +108,12 @@
   .stage { position: sticky; top: calc(50vh - 180px); height: 360px; align-self: start; display: grid; align-content: center; gap: 32px; }
   /* Drawn like the overview of the page each machine opens: one row per machine, its own strip of the model's layers. */
   .rows { display: grid; gap: 20px; font-size: 14px; }
-  .m, .scale { display: grid; grid-template-columns: 16px 112px minmax(0, 1fr) 96px; gap: 12px; align-items: center; transition: opacity .45s; }
+  .m, .scale { display: grid; grid-template-columns: 20px 112px minmax(0, 1fr) 96px; gap: 12px; align-items: center; transition: opacity .45s; }
   .scale { color: var(--muted); font-size: 12px; line-height: 1.2; margin-bottom: -14px; } /* sits right on the first strip */
   .scale div { grid-column: 3; display: flex; justify-content: space-between; }
-  .m .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--seg-b); justify-self: center; transition: background .45s; }
-  .m[data-state="run"] .dot { background: var(--accent); }
-  .m[data-state="off"] .dot, .m[data-state="idle"] .dot { background: var(--line); }
+  .m .kind { width: 18px; height: 18px; color: var(--text); justify-self: center; transition: color .45s; }
+  .m[data-state="run"] .kind { color: var(--accent); }
+  .m[data-state="off"] .kind, .m[data-state="idle"] .kind { color: var(--seg-b); }
   .m .nm { font-weight: 500; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .cells { display: grid; grid-template-columns: repeat(40, minmax(0, 1fr)); gap: 2px; }
   .cells i { height: 16px; border-radius: 2px; background: var(--line); transition: background .45s; transition-delay: calc(var(--i) * 14ms); }
@@ -132,6 +135,10 @@
   @keyframes appear { from { opacity: 0; transform: translateY(8px); } }
   .stage:not([data-scene="3"]) .answer div { grid-template-columns: 1fr; }
   .stage:not([data-scene="3"]) .answer span { display: none; }
+  .speed { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin: -12px 0 -16px; opacity: 0; transition: opacity .45s; }
+  .speed.on { opacity: 1; }
+  .speed svg { width: 16px; height: 16px; color: var(--accent); }
+  .speed b { color: var(--text); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .caret::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .apps { display: flex; flex-wrap: wrap; gap: 8px; opacity: 0; transform: translateY(8px); transition: opacity .45s, transform .45s; }
@@ -151,15 +158,19 @@
     .flow { margin-top: 56px; }
     .who, .bar { gap: 2px; }
     .who { font-size: 12px; }
+    .who svg { width: 14px; height: 14px; }
+    .who span { gap: 4px; }
     .bar i { height: 40px; border-radius: 2px; }
     .out { font-size: 16px; }
     header nav a.opt { display: none; }
     .story { grid-template-columns: 1fr; gap: 0; }
     .stage { order: -1; top: 72px; height: auto; padding: 16px 0 24px; background: var(--bg); z-index: 2; gap: 16px; }
-    .m, .scale { grid-template-columns: 12px 88px minmax(0, 1fr) 72px; gap: 8px; font-size: 13px; }
+    .m, .scale { grid-template-columns: 16px 88px minmax(0, 1fr) 72px; gap: 8px; font-size: 13px; }
     .rows { gap: 14px; }
     .cells i { height: 12px; }
+    .m .kind { width: 16px; height: 16px; }
     .answer { min-height: 96px; font-size: 14px; }
+    .speed { margin: 0; }
     .scene { min-height: 70vh; justify-content: flex-end; padding-bottom: 12vh; }
     .scene h2 { font-size: 24px; }
     .scene p { font-size: 16px; }
@@ -202,7 +213,7 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .cells i, .m .dot, .m, .answer div, .apps, .js .scene { transition: none; }
+    .cells i, .m .kind, .m, .answer div, .speed, .apps, .js .scene { transition: none; }
     .stage[data-scene="3"] .answer .twin { animation: none; }
     .caret::after { animation: none; }
   }
@@ -232,7 +243,7 @@
   <div class="cta"><a class="btn primary" href="#install" data-t="installTitle">安裝</a><a class="btn" data-link="source" href="https://github.com/fjotur/fjotur">GitHub</a></div>
   <!-- One model's 40 layers, the first part on the Mac, the rest on the PC: each word passes through all of them. -->
   <div class="flow" aria-hidden="true">
-    <div class="who"><span class="pa">Mac mini</span><span class="pb">PC · NVIDIA</span></div>
+    <div class="who"><span class="pa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg>Mac mini</span><span class="pb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 17h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H2"/><path d="M2 21V3"/><path d="M7 17v3a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-3"/><circle cx="16" cy="11" r="2"/><circle cx="8" cy="11" r="2"/></svg>PC · NVIDIA</span></div>
     <div class="bar" id="bar"></div>
     <p class="out" id="out"></p>
   </div>
@@ -250,10 +261,11 @@
     <div class="stage" id="stage" data-scene="1" aria-hidden="true">
       <div class="rows">
         <div class="scale"><div><span data-t="layerFirst">第 1 層</span><span data-t="layerLast">第 40 層</span></div></div>
-        <div class="m" data-m="a"><span class="dot"></span><span class="nm">Mac mini</span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
-        <div class="m" data-m="b"><span class="dot"></span><span class="nm">PC · NVIDIA<svg class="full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
-        <div class="m" data-m="c"><span class="dot"></span><span class="nm">MacBook</span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
+        <div class="m" data-m="a"><svg class="kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg><span class="nm">Mac mini</span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
+        <div class="m" data-m="b"><svg class="kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 17h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H2"/><path d="M2 21V3"/><path d="M7 17v3a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-3"/><circle cx="16" cy="11" r="2"/><circle cx="8" cy="11" r="2"/></svg><span class="nm">PC · NVIDIA<svg class="full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
+        <div class="m" data-m="c"><svg class="kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg><span class="nm">MacBook</span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
       </div>
+      <div class="speed" id="speed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg><b id="tps">25</b><span data-t="tpsUnit">tokens/秒</span></div>
       <div class="answer">
         <div><span>Mac</span><p id="ans"></p></div>
         <div class="twin"><span>NVIDIA</span><p id="twin"></p></div>
@@ -281,10 +293,10 @@
   <section class="reveal">
     <h2 data-t="stepsTitle">大約 15 分鐘</h2>
     <ol class="steps">
-      <li data-t="step1">先讓每一台電腦接在同一個網路上，同一個 Wi-Fi 或網路線都可以。</li>
-      <li data-t="step2">接著在最常開著的那一台貼上上面那行指令。裝好後 Fjotur 的網頁會自己打開，選一個模型，按「建立」，運算池就建好了。</li>
-      <li data-t="step3">然後在網頁上按「新增裝置」，產生邀請碼。</li>
-      <li data-t="step4">最後在其他每一台也貼上那行指令，裝好後輸入 fjotur join，貼上剛才的邀請碼。</li>
+      <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg></span><span data-t="step1">先讓每一台電腦接在同一個網路上，同一個 Wi-Fi 或網路線都可以。</span></li>
+      <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></span><span data-t="step2">接著在最常開著的那一台貼上上面那行指令。裝好後 Fjotur 的網頁會自己打開，選一個模型，按「建立」，運算池就建好了。</span></li>
+      <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg></span><span data-t="step3">然後在網頁上按「新增裝置」，產生邀請碼。</span></li>
+      <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13"/><path d="m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11"/><path d="m9 15 6-6"/></svg></span><span data-t="step4">最後在其他每一台也貼上那行指令，裝好後輸入 fjotur join，貼上剛才的邀請碼。</span></li>
     </ol>
   </section>
 
@@ -412,10 +424,18 @@ function paintAnswer() {
   ans.classList.toggle("caret", shown > 0 && shown < chars.length);
   document.getElementById("twin").textContent = chars.join("");
 }
+// The rate the demo writes at, counted as it goes, the way the page each machine opens counts a reply.
+let began = null, from = 0;
 function type() {
   clearTimeout(timer);
   paintAnswer();
-  if (shown < target) timer = setTimeout(() => { shown++; type(); }, 40);
+  const speed = document.getElementById("speed");
+  if (shown < target) {
+    if (began === null) { began = performance.now(); from = shown; }
+    const secs = (performance.now() - began) / 1000;
+    if (secs > 0.25) document.getElementById("tps").textContent = Math.round((shown - from) / secs);
+    timer = setTimeout(() => { shown++; type(); }, 40);
+  } else began = null;
 }
 function setScene(n) {
   scene = n;
@@ -426,6 +446,8 @@ function setScene(n) {
     m.dataset.state = state;
     m.querySelectorAll(".cells i").forEach((c, i) => c.classList.toggle("on", !!part && i >= part[0] && i < part[1]));
   }
+  // The rate stays up, at what it last was, while any machine is computing: the page each machine opens keeps it the same way.
+  document.getElementById("speed").classList.toggle("on", Object.values(s).some((v) => Array.isArray(v) && v[0] === "run"));
   target = Math.round(Array.from(PAGE.answer).length * s.goal);
   if (still.matches || target < shown) shown = target;
   type();
