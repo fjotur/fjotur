@@ -44,7 +44,7 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
    在主人的 Mac 上，備用的 `fjotur-release-spare` 私鑰不放在同一台機器。之後換成硬體金鑰(FIDO2,ssh-keygen 要 Homebrew 的
    `openssh`,Mac 內建的不支援):新的公鑰加進 `TRUSTED`,由現在的金鑰簽那一版，裝過那一版的機器才認得新金鑰;舊的公鑰
    再隔一版拿掉。
-7. **在乾淨的機器上裝一次**:發布後會自動跑 `install-check`(`.github/workflows/install-check.yml`),在 GitHub 的一台 Mac 和一台 Windows 上，兩台都沒裝過 Fjotur:照 README 的那一行安裝、用最小的模型建池子(Mac 在網頁上建,Windows 用 `fjotur pool create`)、從入口問一句，再 `fjotur uninstall --purge --yes`。大約 10 分鐘;失敗會寄信給主人。也可以對任何一版手動跑(Actions → install-check → Run workflow,填 tag)。它看不到的：瀏覽器有沒有真的打開、機器為主人讓出、NVIDIA 顯示卡。
+7. **在乾淨的機器上裝一次**:發布後會自動跑 `install-check`(`.github/workflows/install-check.yml`),在 GitHub 的一台 Mac、一台 Windows,以及 x86_64 與 Arm 的 Ubuntu 24.04 各一台上，都沒裝過 Fjotur:照 README 的那一行安裝、用最小的模型建池子(Mac 在網頁上建,Windows 與 Linux 用 `fjotur pool create`)、從入口問一句，再 `fjotur uninstall --purge --yes`。大約 10 分鐘;失敗會寄信給主人。也可以對任何一版手動跑(Actions → install-check → Run workflow,填 tag)。它看不到的：瀏覽器有沒有真的打開、機器為主人讓出、NVIDIA 顯示卡。
 
 brunna 的使用方用 `brunna service add` 安裝時,會採用發布滿三天的最新 tag;這個專案自己的 session 不看 tag,跟 main 的 HEAD。
 
