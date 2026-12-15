@@ -72,8 +72,8 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - On the web page, each model has a context-length menu (8K to 128K); each length says how many conversations it keeps at once, or how much memory is short. The API screen shows the length in use.
 - A length beyond the positions the model's file can read says the most the file can read, instead of a memory shortfall.
 - A request too long for any machine to hold says so in every API format and on the chat page, with how far it was read, and asks the user to start a new conversation.
-- While a model is still loading, a stream begins at once and reports how far the loading has come; a model is let go after 15 idle minutes (5 before).
-- A job that never fits is said so within minutes instead of being read again for an hour.
+- While a model is still loading, a stream begins at once and reports how far the loading has come; a model is let go after 15 idle minutes (5 before). (checked on a real machine)
+- A job that never fits is said so within minutes instead of being read again for an hour. (checked on a real machine)
 
 ### v1.8.0 (2026-12-15)
 
