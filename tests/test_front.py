@@ -1910,3 +1910,21 @@ def test_a_round_of_looking_that_fails_is_said_and_the_next_is_run_all_the_same(
     assert rounds == ["first", "then", "then", "then"]
     out = capsys.readouterr().out
     assert "WATCH round failed" in out and "INVALID_ALERT" in out and "Traceback" in out
+
+
+def test_a_round_of_the_watch_is_marked_when_it_ends_even_when_it_fails():
+    import threading
+
+    from fjotur.front import keep_going, marked
+
+    marks, calls, stopping = [], [], threading.Event()
+
+    def work():
+        calls.append(1)
+        if len(calls) == 3:
+            stopping.set()  # the third round is the last
+        if len(calls) == 2:
+            raise RuntimeError("the meeting point not reached once")
+
+    keep_going(stopping, 0, marked(work, lambda: marks.append(1)), marked(work, lambda: marks.append(1)), "WATCH")
+    assert len(marks) == 3  # the first round, the one that failed, and the one after it

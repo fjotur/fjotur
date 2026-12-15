@@ -9,7 +9,9 @@ that is only slow must not be started again for it, so what counts is narrow:
   layout, or longer than ``stuck_alone`` whatever the demand (a look lays a model out and can take minutes; with no
   one waiting it is given longer);
 - it is not taking requests ``starting`` seconds after it was started;
-- it has not said how it stands for ``silent`` seconds (what it says comes from its own file).
+- it has not said how it stands for ``silent`` seconds (what it says comes from its own file);
+- no look is running, yet its watch over the devices has not gone round for ``unwatched`` seconds: the thread that
+  looks has stopped, or waits outside a look, and the front answers but never takes a device again.
 
 An idle front, one that holds no model, one laying a model out, and one writing a long answer are none of these. It is
 started again at most ``most_an_hour`` times an hour; past that the watchdog says so and leaves it to its owner.
@@ -23,10 +25,11 @@ from typing import Callable
 class FrontWatch:
     def __init__(self, probe: Callable[[], bool], alive: Callable[[], tuple[dict | None, float | None] | None], clock: Callable[[], float],
                  say: Callable[[str], None] = print, every: float = 10.0, misses: int = 3, stuck_with_demand: float = 300.0,
-                 stuck_alone: float = 1800.0, starting: float = 900.0, silent: float = 60.0, most_an_hour: int = 3):
+                 stuck_alone: float = 1800.0, starting: float = 900.0, silent: float = 60.0, most_an_hour: int = 3,
+                 unwatched: float = 120.0):
         self.probe, self.alive, self.clock, self.say = probe, alive, clock, say
         self.every, self.misses, self.stuck_with_demand, self.stuck_alone = every, misses, stuck_with_demand, stuck_alone
-        self.starting, self.silent, self.most_an_hour = starting, silent, most_an_hour
+        self.starting, self.silent, self.most_an_hour, self.unwatched = starting, silent, most_an_hour, unwatched
         self.restarts: list[float] = []
         self.started()
 
@@ -65,6 +68,9 @@ class FrontWatch:
             return f"a look at the devices has run {looking:.0f} s"
         if looking > self.stuck_with_demand and state.get("unserved_recently", 0):
             return f"a look at the devices has run {looking:.0f} s while requests were turned away"
+        watched = state.get("watched_s")
+        if not looking and isinstance(watched, (int, float)) and watched > self.unwatched:
+            return f"its watch over the devices has not gone round for {watched:.0f} s"
         if not state.get("ready"):
             return f"it has not taken requests {up:.0f} s after it was started" if up > self.starting else None
         if self.probe():

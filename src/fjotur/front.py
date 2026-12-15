@@ -1760,6 +1760,17 @@ def keep_going(stopping: threading.Event, every: float, first: Callable[[], obje
             return
 
 
+def marked(work: Callable[[], object], mark: Callable[[], object]) -> Callable[[], None]:
+    """``work``, and ``mark`` once it has ended, failed or not: a round of the watch says it went round, so a watch that
+    stopped going round can be told from one that is only slow."""
+    def run() -> None:
+        try:
+            work()
+        finally:
+            mark()
+    return run
+
+
 class OneAtATime:
     """Calls ``work`` on one thread at a time, never waiting for it: a call that comes while another runs leaves it to
     that one, which runs once more when it ends, so what was asked for is done with what is then the case. A caller
@@ -1953,6 +1964,7 @@ def main(argv: list[str] | None = None) -> None:
     server = None
     looks: dict[int, float] = {}  # the looks at the devices running now: when each began (monotonic)
     looks_lock = threading.Lock()
+    watched: list[float | None] = [None]  # when the watch over the devices last finished a round (monotonic)
 
     def say_alive() -> None:  # from its own thread, but what it says is the state of the looks, not that it runs
         while True:
@@ -1961,6 +1973,8 @@ def main(argv: list[str] | None = None) -> None:
             try:
                 snapshot.write(pathlib.Path(args.alive_file), {
                     "looking_for_s": round(longest, 1), "ready": server is not None,
+                    # a watch that stopped going round, outside a look, shows here: the host starts the front again
+                    "watched_s": None if watched[0] is None else round(time.monotonic() - watched[0], 1),
                     "unserved_recently": server.unserved_within(120) if server is not None else 0})
             except OSError as e:
                 print(f"ALIVE not written: {e}", flush=True)
@@ -2243,7 +2257,11 @@ def main(argv: list[str] | None = None) -> None:
                 say_serving()
                 write_status()
 
-            keep_going(stopping, args.look_every, first, lambda: look_round(told, tallies, holdings), "WATCH")
+            def went_round() -> None:
+                watched[0] = time.monotonic()
+
+            keep_going(stopping, args.look_every, marked(first, went_round),
+                       marked(lambda: look_round(told, tallies, holdings), went_round), "WATCH")
 
         def look_round(told: set, tallies: dict, holdings: dict) -> None:
             for name in point.drop_revoked():  # a machine taken out leaves at once, not when it next reconnects

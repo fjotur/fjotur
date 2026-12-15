@@ -67,6 +67,29 @@ def test_a_front_that_never_gets_to_take_requests():
     assert front.run(watch, 200) == ["it has not taken requests 910 s after it was started"]
 
 
+def test_a_watch_over_the_devices_that_stopped_going_round_starts_the_front_again():
+    front = Front()
+    watch = front.watch()
+    front.state["watched_s"] = 100.0
+    assert front.run(watch, 30) == []  # a round that talks to the meeting point may take a while
+    front.state["watched_s"] = 130.0
+    assert front.run(watch, 10) == ["its watch over the devices has not gone round for 130 s"]
+
+
+def test_a_watch_held_by_a_long_look_is_left_to_the_look_s_own_limits():
+    front = Front()
+    watch = front.watch()
+    front.state.update(watched_s=600.0, looking_for_s=590.0)  # laying a model out: the round is the look
+    assert front.run(watch, 60) == []
+
+
+def test_a_front_that_has_not_gone_round_yet_is_not_counted_as_stopped():
+    front = Front()
+    watch = front.watch()
+    front.state["watched_s"] = None  # an older front, or one not yet at its first round
+    assert front.run(watch, 600) == []
+
+
 def test_a_front_that_no_longer_says_how_it_stands():
     front = Front()
     watch = front.watch()
