@@ -31,13 +31,8 @@ jobs:
       run:
         shell: bash
     steps:
-      # GitHub's Macs are named with 62 characters, and a unit's name (the machine's and ".cpu") longer than the
-      # meeting point takes is turned away in 1.6.0; a name of the length people give their Macs.
-      - name: A name of the usual length
-        run: |
-          sudo scutil --set ComputerName ci-mac
-          sudo scutil --set LocalHostName ci-mac
-          sudo scutil --set HostName ci-mac.local
+      # GitHub's Macs are named with 62 characters, longer than most people's: the install below goes with that name,
+      # which a unit's name (the machine's and ".cpu") must leave room for since 1.7.0.
       - name: Install, as the README says
         timeout-minutes: 20
         run: |
@@ -186,3 +181,5 @@ jobs:
           if ($other) { throw "left behind by a program still running: $other" }
           Start-Sleep 5
           if (Test-Path "$env:APPDATA\fjotur") { Get-ChildItem -Recurse "$env:APPDATA\fjotur"; throw "its settings are still there" }
+          # Leaving those two makes the uninstall end with 1, which is expected here; the step's result is what is checked above.
+          $global:LASTEXITCODE = 0
