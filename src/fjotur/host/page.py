@@ -46,9 +46,11 @@ BATCH_PATHS = ("/api/batches", "/api/plans")
 PROGRAM_CALLER = re.compile(r"[A-Za-z0-9_-]{1,40}")
 PROGRAM_PREFIX = "local:"
 # The version of what a program may count on in the batches' interface (docs/web-api.md, "The batch contract"): said on
-# every answer under BATCH_PATHS. It goes up only when something promised there changes; a field, a state or a code
-# added is not such a change, and a program takes one it does not know as it is told to there.
-BATCH_API = 1
+# every answer under CONTRACT_PATHS, as "major.minor". The major part goes up only when something promised there changes
+# or goes away, and a program stops on one it does not know; the minor part goes up when something is added (a path, a
+# field, a state, a code), and a program built for an older one goes on.
+BATCH_API = "1.1"
+CONTRACT_PATHS = (*BATCH_PATHS, "/api/models")  # /api/models: read with no token, as /api/pool is
 BATCH_API_HEADER = "X-Fjotur-Batch-API"
 MOST_UPLOAD = 256 << 20  # a batch's files, in base64, in one request
 
@@ -67,6 +69,7 @@ class Actions(Protocol):
     def setup(self) -> dict: ...  # where making a pool here stands (``no_pool.NoPool`` before there is one)
     def create_pool(self, body: dict) -> dict: ...  # 202 {"stage": "creating"}, or a PageError
     def catalog(self) -> dict: ...
+    def models(self) -> dict: ...  # {"models": [{"id", "state"}]}; raises PageError("not_driver", ..., 409) off the driver
     def endpoint(self) -> dict: ...  # {"url", "key"}; PageError("not_driver") off the driver
     def pause(self) -> None: ...
     def resume(self) -> None: ...
@@ -168,7 +171,7 @@ def _collects_usage(page: PageServer) -> bool:
 
 
 def _handler(page: PageServer):
-    routes_get = {"/api/status": "status", "/api/pool": "pool", "/api/catalog": "catalog", "/api/usage": "usage", "/api/record": "record", "/api/setup": "setup",
+    routes_get = {"/api/status": "status", "/api/pool": "pool", "/api/catalog": "catalog", "/api/models": "models", "/api/usage": "usage", "/api/record": "record", "/api/setup": "setup",
                   "/api/jobs": "jobs"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -184,8 +187,8 @@ def _handler(page: PageServer):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            if any(self.path.split("?", 1)[0] == p or self.path.startswith(p + "/") for p in BATCH_PATHS):
-                self.send_header(BATCH_API_HEADER, str(BATCH_API))
+            if any(self.path.split("?", 1)[0] == p or self.path.startswith(p + "/") for p in CONTRACT_PATHS):
+                self.send_header(BATCH_API_HEADER, BATCH_API)
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()

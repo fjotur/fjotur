@@ -163,6 +163,15 @@ class HostActions:
             raise PageError("driver_unreachable", f"the pool's driver ({self.settings.join}) has not been reached yet", 404)
         return {**found, "age_s": age, "stale": age is None or age > STALE_S}
 
+    def models(self) -> dict:
+        """The models the pool serves, by name, and how loaded each is (``cold``, ``warming``, ``warm``; None before the
+        front has said): what a program needs to hand in a batch, and nothing of the machines that serve them."""
+        self._driver()
+        found, _ = snapshot.read(self.path.parent / "pool.json", self._clock)
+        said = (found or {}).get("models") or {}
+        state = lambda name: ((said.get(name) or {}).get("warmth") or {}).get("state")  # noqa: E731
+        return {"models": [{"id": name, "state": state(name)} for name, _ in self._models()]}
+
     def setup(self) -> dict:
         """Where making a pool stands, on a machine in one: ``creating`` while the pool its page made is not ready yet
         (``creating``), then ``ready`` (the driver serves a model), ``driver`` or ``member``."""

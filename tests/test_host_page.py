@@ -807,3 +807,18 @@ def test_the_batches_token_opens_only_the_batches_and_only_under_the_names_its_p
         assert ask(without, "GET", "/api/batches", None, {"X-Fjotur-Token": "", "X-Fjotur-Caller": "alice"})[0] == 403
     finally:
         without.close()
+
+
+def test_the_models_list_names_only_the_served_models_and_how_loaded_each_is_and_nothing_of_the_machines(tmp_path):
+    from fjotur import snapshot
+
+    actions, _ = actions_on(tmp_path, [])
+    snapshot.write(tmp_path / "pool.json", {
+        "machines": [{"name": "pc", "units": ["pc.card"]}],
+        "models": {"Qwen/Qwen2.5-1.5B-Instruct": {"warmth": {"state": "warm", "idle_after_s": 900}, "devices": ["pc.card"],
+                                                  "context": 8192, "served": {"pc.card": 1}},
+                   "Someone/else": {"warmth": {"state": "cold"}}}})
+    # the catalog's other model is not served, nor is one the pool view still names: only what the pool serves
+    assert actions.models() == {"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": "warm"}]}
+    (tmp_path / "pool.json").unlink()
+    assert actions.models() == {"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": None}]}  # before the front said

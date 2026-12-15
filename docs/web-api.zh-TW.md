@@ -26,6 +26,7 @@
 | `GET /api/status` | 這台的 `status.json`(原樣),含 `role`(`owner` 或 `supplier`,只給畫面顯示,擋不擋由驅動決定);主控上另有 `pool_network`(`home network` 或 `tailnet`,池子的機器從哪種網路連進來) | 本機設定、每一頁右上角這台的狀態 |
 | `GET /api/pool` | 驅動的 `pool.json`(含 `machines`),多 `driver`(驅動的名字)。成員上(角色是 `owner`)回驅動交來的同一份,多 `via`、`age_s`,超過 45 秒沒更新加 `"stale": true`;從沒拿到過回 404 `driver_unreachable`;角色不能看回 403 `not_allowed`。 | 總覽、模型、新增裝置 |
 | `GET /api/catalog` | `models/catalog.json`(原樣) | 模型(算「放得下哪些」) |
+| `GET /api/models`(2026-12-16) | 池子在服務的模型與各自載入的狀態,`{"models": [{"id", "state"}]}`;屬於批次合約(見下面) | 交批次的程式 |
 | `GET /api/endpoint`(帶權杖,因為會回金鑰) | `{"url": "...", "key": "..."}`,前台的入口與金鑰 | API 存取 |
 
 `machines` 的每一台多 `role`:驅動依自己的名單給的角色(不是那台自己說的)。`supplier` 的機器(別人借進來的)不會被排上任何含提問內容的工作(模型的主線、幫手、命令工作),它的單位停在等待,`waiting_for` 說明原因;網頁在那台的卡片上說「借出,但不處理你的內容」。這是核心的隱私規則,任何設定都不能放寬。
@@ -351,16 +352,16 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
 
-### 批次合約(第 1 版)
+### 批次合約(第 1.1 版)
 
-這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches` 與 `/api/plans` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API: 1`。只有這裡答應的東西改掉或拿掉時，這個數字才會往上加;程式看到別的數字就停下來說明，不要自己猜。
+這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches`、`/api/plans` 與 `/api/models` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API`,寫的是主版本與次版本，現在是 `1.1`。只有這裡答應的東西改掉或拿掉時，主版本才會往上加;程式看到不是為它寫的主版本，就停下來說明，不要自己猜。加了東西時次版本往上加(1.1,2026-12-16:`GET /api/models`),為舊版本寫的程式照舊繼續。
 
-- **路徑與方法:**`POST /api/batches`、`GET /api/batches`、`GET /api/batches/{id}`、`GET /api/batches/{id}/results`、`GET /api/batches/{id}/export`(權杖放在標頭，不走連結)、`POST /api/batches/{id}/cancel`、`POST /api/batches/{id}/retry`、`GET /api/plans/{plan}`、`POST /api/plans/{plan}/start`;內容照上面寫的。
+- **路徑與方法:**`POST /api/batches`、`GET /api/batches`、`GET /api/batches/{id}`、`GET /api/batches/{id}/results`、`GET /api/batches/{id}/export`(權杖放在標頭，不走連結)、`POST /api/batches/{id}/cancel`、`POST /api/batches/{id}/retry`、`GET /api/plans/{plan}`、`POST /api/plans/{plan}/start`;內容照上面寫的。從 1.1 起還有 `GET /api/models`:池子在服務的模型，名字跟 `unknown_model` 拒絕時 `available` 列的一樣，每個附上載入的狀態:`{"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": "cold" | "warming" | "warm" | null}]}`(前台還沒回報時是 null)。它跟 `GET /api/pool` 一樣不用權杖，也不說任何機器的事;不是驅動的機器回 409 `not_driver`。
 - **權杖與名字:** 權杖放在 `X-Fjotur-Token`,從 `secrets/batches-token.json` 讀;替誰交的寫在 `X-Fjotur-Caller`(1 到 40 個英文字母、數字、`-` 或 `_`)。每個名字只看得到自己的批次與計畫，它提出的計畫、給的核准，主機都記在 `local:<名字>` 底下。名字要由程式自己分清楚：拿著權杖的人可以用任何名字，所以看得到、也取消得了任何名字底下交的批次;分辨誰是誰是程式的工作。
 - **答應會有的欄位:** 進度有 `id`、`model`、`instruction`、`shape`、`settings`、`state`、`counts`、`created_at`、`plan`、`weights` 與 `usage`;`results` 的每一份有 `n`、`place`、`state`、`value`、`code`、`reason`、`machines` 與 `usage`;計畫有 `id`、`spec_hash`、`spec` 與 `state`。上面說可以是 null 的欄位，就可能是 null。
 - **狀態:** 批次是 `scheduled`、`running`、`waiting_for`、`done`、`cancelled` 或 `expired`;每一份是 `waiting`、`done`、`failed`、`unreadable` 或 `too_long`。代號就是上面列的那些。
 - **intent:** 同一個名字帶同一個 `intent` 再交一次，拿回的是第一次建的那批;要再跑一次，就用新的 `intent`。
-- **會被拒絕的:** 沒寫名字，或名字不合規則，回 400 `bad_caller`;別的名字的批次、主人的批次，回 404 `not_found`,就像不存在一樣;刪除，以及上面兩組以外的路徑，回 403 `bad_token`。權杖不對也是 403 `bad_token`:主機重新啟動、換了權杖，程式重讀一次檔案再試一次。錯誤的內容是 `{"error", "code"}`;程式看 `code`,`error` 是留作紀錄的英文句子。
+- **會被拒絕的:** 沒寫名字，或名字不合規則，回 400 `bad_caller`;別的名字的批次、主人的批次，回 404 `not_found`,就像不存在一樣;刪除、寫入 `/api/models`,以及每條要網頁權杖的路徑(其他的寫入、金鑰、問答),回 403 `bad_token`。不用權杖的讀取(`/api/status`、`/api/pool`、`/api/models`…)對這台上的每支程式都會回答，帶不帶權杖都一樣，但除了 `/api/models`,其他的不在這份合約的承諾裡。權杖不對也是 403 `bad_token`:主機重新啟動、換了權杖，程式重讀一次檔案再試一次。錯誤的內容是 `{"error", "code"}`;程式看 `code`,`error` 是留作紀錄的英文句子。
 - **不用換版就可能加上的:** 欄位、批次狀態、每一份的狀態、代號。程式遇到不認得的欄位就當作沒有，遇到不認得的狀態或代號就當作「還沒完成」或「失敗」,不要因此停下來。
 - **權杖擋不住的:** 它讓用錯權限、或呼叫了不該呼叫的介面的程式碰不到主機的其他部分。它擋不住已經被人控制的程式：這台機器上以同一個使用者身分執行的每支程式，都讀得到網頁的權杖(從它的檔案，也從主機在 127.0.0.1 送出的首頁)和批次的資料庫，拿著網頁的權杖就能邀請機器或換金鑰。真正的隔開(換成系統裡的另一個使用者，首頁也不再把權杖交給每支本機程式)還沒做。
 
