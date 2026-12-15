@@ -97,6 +97,21 @@ def test_a_file_made_of_someone_elses_quantized_file_says_so_on_its_card(tmp_pat
     assert "M-Q3_K_M.gguf" in dict(target.committed)["README.md"].decode()
 
 
+def test_what_is_known_of_a_file_beyond_the_measured_conversations_is_on_its_card(tmp_path):
+    known = ["Of its tokens, 54 are read otherwise than the original reads them.", "  A second thing.  "]
+    text = upload.card("o/m", REV, "o--m.npz", 1, "d" * 64, 1024, 64, known=known)
+    plain = upload.card("o/m", REV, "o--m.npz", 1, "d" * 64, 1024, 64)
+    differs, license = text.index("## How it differs from the original"), text.index("## License")
+    assert differs < text.index(known[0]) < text.index("A second thing.") < license  # (each a paragraph of that section)
+    assert "\n\n" + known[0] + "\n\nA second thing.\n\n## License" in text
+    assert text.replace("\n\n" + known[0] + "\n\nA second thing.", "") == plain  # (and nothing else on the card changes)
+    path, size, sha = whole(tmp_path)
+    target = Target()
+    upload.upload(target, Source(tmp_path), "o/m", REV, path, org="f", size=size, sha256=sha, run=1024, mix=64,
+                  workdir=tmp_path, known=known[:1])
+    assert known[0] in dict(target.committed)["README.md"].decode()
+
+
 def test_card_license_and_file_go_up_in_one_commit_to_a_private_repository(tmp_path):
     path, size, sha = whole(tmp_path)
     target = Target()

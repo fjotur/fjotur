@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import pathlib
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .catalog import Measured
@@ -100,9 +101,10 @@ def read_with(measured: Measured) -> str:
 
 
 def card(original: str, revision: str, path: str, size: int, sha256: str, run: int, mix: int, made_of: MadeOf | None = None,
-         measured: Measured | None = None) -> str:
+         measured: Measured | None = None, known: Sequence[str] = ()) -> str:
     """The model card: what the file is, where it came from, how it was made, how near the original it was found
-    (``measured``: of this very file, or None), its license."""
+    (``measured``: of this very file, or None), what is known of it that those conversations do not show
+    (``known``: a sentence each, as written), its license."""
     if measured is not None and measured.sha256 != sha256:
         raise ValueError(f"what was measured is of a file with sha256 {measured.sha256[:12]}, not of this one ({sha256[:12]})")
     model = original.split("/")[1]
@@ -122,6 +124,7 @@ def card(original: str, revision: str, path: str, size: int, sha256: str, run: i
                 "numbers by Fjotur's reference conversion (`reference/` in the Fjotur repository, which also defines the model\n"
                 "step by step).")
         licensed = f"Apache 2.0, the license of the original model and of {made_of.repo}."
+    limits = "".join(f"\n\n{sentence.strip()}" for sentence in known)
     return f"""---
 license: {LICENSE}
 base_model: {original}
@@ -152,7 +155,7 @@ per run of {run} columns (`values.run`){mixing} recorded in the file. The file i
 
 ## How it differs from the original
 
-{differs(measured)}
+{differs(measured)}{limits}
 
 ## License
 
@@ -174,14 +177,15 @@ def original_license(source, original: str, revision: str) -> pathlib.Path:
 
 
 def upload(target, source, original: str, revision: str, whole: pathlib.Path, *, org: str, size: int, sha256: str,
-           run: int, mix: int, workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None) -> tuple[str, str]:
+           run: int, mix: int, workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
+           known: Sequence[str] = ()) -> tuple[str, str]:
     """Make the private repository, put card, license and file in it in one commit, check the hash it reports.
     ``source`` reads the original; ``target`` writes to ``org`` (``HuggingFace`` below, or a stand-in). Returns the
     repository and the commit."""
     license_file = original_license(source, original, revision)
     repo = f"{org}/{original.split('/')[1]}-integer"
     readme = workdir / "README.md"
-    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured), encoding="utf-8")
+    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known), encoding="utf-8")
     target.make_private(repo)
     commit = target.commit(repo, [("README.md", readme), ("LICENSE", license_file), (whole.name, whole)],
                            f"Integer model of {original}, for Fjotur")
@@ -194,13 +198,13 @@ def upload(target, source, original: str, revision: str, whole: pathlib.Path, *,
 
 def recard(target, original: str, revision: str, path: str, *, org: str, size: int, sha256: str, run: int, mix: int,
            workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           message: str = "Model card written again") -> tuple[str, str]:
+           known: Sequence[str] = (), message: str = "Model card written again") -> tuple[str, str]:
     """Write the card again in a repository already made, for example once the file has been measured against the
     original: one commit with ``README.md`` only (``message`` says why), then check the file there still has the hash
     the catalog pins. Returns the repository and the commit."""
     repo = f"{org}/{original.split('/')[1]}-integer"
     readme = workdir / "README.md"
-    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured), encoding="utf-8")
+    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known), encoding="utf-8")
     commit = target.commit(repo, [("README.md", readme)], message)
     reported, reported_size = target.reported(repo, commit, path)
     if reported != sha256 or reported_size != size:
@@ -251,6 +255,8 @@ def main(argv=None) -> None:
     how_near = parser.add_mutually_exclusive_group(required=True)
     how_near.add_argument("--measured", type=pathlib.Path, help="what reference/integer_quality_positions.py wrote of this file set against the original (its --out)")
     how_near.add_argument("--not-measured", action="store_true", help="with --card-only: the file there has not been set against the original, and its card says so")
+    parser.add_argument("--known", action="append", default=[], metavar="SENTENCE",
+                        help="something known of this file that the measured conversations do not show, as the card is to say it (once for each)")
     parser.add_argument("--made-of", help="the repository of a quantized file the whole-number file was made of, where it was not made of the original's own weights")
     parser.add_argument("--made-of-revision", help="that repository's commit")
     parser.add_argument("--made-of-file", help="the quantized file's name there")
@@ -272,12 +278,13 @@ def main(argv=None) -> None:
         with tempfile.TemporaryDirectory() as workdir:
             repo, commit = recard(HuggingFace(), args.original, args.revision, args.whole.name, org=args.org, size=size,
                                   sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured,
-                                  message=args.message)
+                                  known=args.known, message=args.message)
         print(f"wrote the card of {repo} at {commit}; {args.whole.name} is unchanged; pin --whole-revision {commit}")
         return
     with tempfile.TemporaryDirectory() as workdir:
         repo, commit = upload(HuggingFace(), HuggingFace(token=False), args.original, args.revision, args.whole, org=args.org, size=size,
-                              sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured)
+                              sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured,
+                              known=args.known)
     print(f"uploaded {args.whole.name} to {repo} at {commit} (private); pin it with --whole-repo {repo} "
           f"--whole-revision {commit} --measured {args.measured}")
 
