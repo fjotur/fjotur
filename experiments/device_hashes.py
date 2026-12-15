@@ -177,6 +177,16 @@ def main():
             _, scores, _ = line.read(piece, wanted=min(16, len(piece)))
         say(f"read {args.pieces} at a time, the same", said(scores), f"   ({time.time() - began:.1f} s)")
         say("what the layers remember of it", said(*line.remembered()))
+    on_the_card = models.get(True)
+    if on_the_card is not None and getattr(on_the_card, "took", None):
+        # What each pass the card made took of it: what it holds, what making it took, and the core's own sum for
+        # it before it was made (by which room is kept for passes still to come). Not lines that are kept: they
+        # are the card's, and differ from one card to another.
+        mib = 1 << 20
+        for name, (holds_bytes, making) in sorted(on_the_card.took.items(), key=lambda each: str(each[0])):
+            print(f"  a pass {name}: holds {holds_bytes / mib:.0f} MiB, took {making / mib:.0f} MiB to make; the core's sum for it {on_the_card._said(name) / mib:.0f} MiB", flush=True)
+        print("  the most a pass has held and taken over the core's sum, by kind: "
+              + ", ".join(f"{kind} {held:.2f} and {made:.2f}" for kind, (held, made) in sorted(on_the_card.over.items())), flush=True)
     for core in cores:
         core.close()
     if args.kept and not args.kept.exists():
