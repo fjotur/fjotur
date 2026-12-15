@@ -24,7 +24,10 @@
 Fjotur 把你手邊已經有的機器，例如一台 Mac 和一台裝了 NVIDIA 顯示卡的 Windows 電腦，合成一台 AI 機器，背後只有一個相容 OpenAI 的端點，於是任何一台都放不下的模型，或是一大批工作，就由它們全部一起分擔。不管是哪台裝置在算，同一個請求都會寫出同樣的文字；如果有一台在回答到一半時被關掉，而另一台還有空間接下它那一段，回答會在停頓一下之後接著寫下去，文字也一樣（小模型停幾秒；35B 的專家混合模型大約停一分鐘，因為少掉的那幾層得重新載入，這是用它較早的 4-bit 檔案量的）。
 
 <p align="center">
-<img alt="本機網頁：兩台裝置，共 58 GB，載入了 Qwen2.5-14B，它的 48 層分在一台 Mac mini 和一台電腦的 NVIDIA 顯示卡上；一批工作正在跑，電腦的主人在用電腦時，Mac mini 就自己接著做" src="docs/images/overview.png" width="800">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img alt="本機網頁：兩台裝置，共 58 GB，載入了 Qwen2.5-14B，它的 48 層分在一台 Mac mini 和一台電腦的 NVIDIA 顯示卡上；一批工作正在跑，電腦的主人在用電腦時，Mac mini 就自己接著做" src="docs/images/overview.png" width="800">
+</picture>
 </p>
 
 ## 功能

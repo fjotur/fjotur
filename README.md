@@ -29,7 +29,10 @@ the answer carries on with the same text, after a pause (seconds for a small mod
 model, whose missing layers have to load, measured with an earlier 4-bit file of it).
 
 <p align="center">
-<img alt="The local page: two devices, 58 GB shared, Qwen2.5-14B loaded with its 48 layers split between a Mac mini and a PC's NVIDIA card; a batch is under way, and while the PC's owner is using it, the Mac mini carries on alone" src="docs/images/overview.png" width="800">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img alt="The local page: two devices, 58 GB shared, Qwen2.5-14B loaded with its 48 layers split between a Mac mini and a PC's NVIDIA card; a batch is under way, and while the PC's owner is using it, the Mac mini carries on alone" src="docs/images/overview.png" width="800">
+</picture>
 </p>
 
 ## Features
