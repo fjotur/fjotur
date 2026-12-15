@@ -26,6 +26,8 @@ export function mockSetup(clock: () => number, start: string | null) {
       : { ready: true, problems: [] },
     models: [
       { name: "Qwen/Qwen2.5-1.5B-Instruct", short: "Qwen2.5-1.5B", size_gib: 1.6, needs_gib: 2.1, fits_here: true, downloaded: false, default: true },
+      // Lending 3.2 GiB, this machine is under the 7 GiB at which Qwen3.5-4B becomes the default.
+      { name: "Qwen/Qwen3.5-4B", short: "Qwen3.5-4B", size_gib: 4.5, needs_gib: 4.9, fits_here: false, downloaded: false, default: false },
       { name: "Qwen/Qwen2.5-14B-Instruct", short: "Qwen2.5-14B", size_gib: 14.8, needs_gib: 15.6, fits_here: false, downloaded: false, default: false },
       { name: "Qwen/Qwen4-35B-A3B", short: "Qwen4-35B-A3B", size_gib: 29.6, needs_gib: 20.1, fits_here: false, downloaded: false, default: false },
     ],

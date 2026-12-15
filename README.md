@@ -64,15 +64,17 @@ its scores and of the saved state (— means not recorded):
 | --- | --- | --- | --- | --- |
 | Qwen2.5 0.5B | same | same | same | same |
 | Qwen2.5 1.5B | same | same | same | — |
+| Qwen3.5 4B | same | — | — | — |
 | Qwen2.5 14B | same | same | same (24 layers on the card) | — |
 | Qwen4-35B-A3B | same | same | same (layers 2 to 39 on the card, in four parts; the rest on the x86 processor) | not supported yet |
 
 How the whole-number model is defined, step by step, is in [reference/integer_spec.py](reference/integer_spec.py);
-every engine core is checked against it bit for bit.
+every engine core is checked against it bit for bit. Qwen3.5 4B was also run on a rented NVIDIA T4: the card's scores
+matched the definition bit for bit, and the text written through the front matched the M4 Pro processor's turn by turn.
 
 ## Close to the original model
 
-Fjotur turns a model's weights into integers once: 8-bit for Qwen2.5; for Qwen4-35B-A3B, so that it fits on home
+Fjotur turns a model's weights into integers once: 8-bit for Qwen2.5 and Qwen3.5 4B; for Qwen4-35B-A3B, so that it fits on home
 machines, experts mostly at 3 bits (a few at 4 or 5), its large word table at 4 and the rest at 6 to 8. That makes a model close to the original, not the same. Against
 the original model run in 32-bit floating point:
 
@@ -84,7 +86,9 @@ the original model run in 32-bit floating point:
 The questions are answered by their first letter, with no examples, so the numbers can't be compared with published
 scores; with 300 questions, a difference under about 5 points is noise. Over eight conversations in the model's own
 chat format, the next word the model scores highest is the original's at 94.3% of 1,624 positions for 0.5B and 93.5%
-for 1.5B. The 14B and 32B files are being made again, and their numbers are left out until then.
+for 1.5B. Qwen3.5 4B, made from the original's own files and read the same way against them, is the original's at
+97.1% of 1,718 positions, and at 97.4% of the 1,332 positions in the answers; its multiple-choice questions have not
+been asked yet. The 14B and 32B files are being made again, and their numbers are left out until then.
 
 Qwen4-35B-A3B has not been compared with its original weights. Against the same 4-bit weights computed in floating
 point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
@@ -98,6 +102,7 @@ answers have not been measured for any model.
 | Qwen2.5 0.5B Instruct | dense, 24 layers | yes | yes |
 | Qwen2.5 1.5B Instruct (the default where less than 7 GiB is lent) | dense, 28 layers | yes | yes |
 | Qwen2.5 14B Instruct | dense, 48 layers | yes | yes |
+| Qwen3.5 4B (the default where 7 GiB or more is lent) | linear and full attention, 32 layers | not checked yet | yes, on the M4 Pro processor and an NVIDIA T4 |
 | Qwen2.5 32B Instruct | dense, 64 layers | not yet (one machine's processor) | not checked yet |
 | Qwen4-35B-A3B | mixture of experts, 40 layers | yes | yes, on the three kinds in the table above |
 
