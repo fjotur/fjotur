@@ -1691,3 +1691,14 @@ def test_an_interactive_job_reckoned_to_wait_too_long_for_a_seat_is_told_to_come
     with pytest.raises(Exception) as waited:
         pool.submit("three", PROMPT, 8)
     assert not isinstance(waited.value, Busy)
+
+
+def test_each_model_served_has_its_own_context_where_one_is_given():
+    from fjotur.front import contexts_of
+
+    served = ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.5-4B"]
+    assert contexts_of(served, [], 8192) == {"Qwen/Qwen4-35B-A3B": 8192, "Qwen/Qwen3.5-4B": 8192}
+    assert contexts_of(served, ["Qwen/Qwen3.5-4B=32768"], 8192) == {"Qwen/Qwen4-35B-A3B": 8192, "Qwen/Qwen3.5-4B": 32768}
+    for wrong in ("Qwen/Other=4096", "Qwen/Qwen3.5-4B=many", "Qwen/Qwen3.5-4B=0", "Qwen/Qwen3.5-4B"):
+        with pytest.raises(ValueError, match="--context-of"):
+            contexts_of(served, [wrong], 8192)

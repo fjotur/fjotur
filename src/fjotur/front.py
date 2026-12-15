@@ -1587,6 +1587,17 @@ def with_trips(reports: Mapping[str, dict], trips: Mapping[str, float], machine_
             for name, report in reports.items()}
 
 
+def contexts_of(served: list[str], given: list[str], default: int) -> dict[str, int]:
+    """The context of each model served: what ``--context-of WEIGHTS=TOKENS`` gives it, else ``default``."""
+    contexts = dict.fromkeys(served, default)
+    for one in given:
+        weights, _, tokens = one.rpartition("=")
+        if weights not in contexts or not tokens.isdigit() or int(tokens) < 1:
+            raise ValueError(f"--context-of {one}: the name of a model served here, = the positions one of its requests may fill")
+        contexts[weights] = int(tokens)
+    return contexts
+
+
 def main(argv: list[str] | None = None) -> None:
     from .engines.chat import ChatCodec
     from .entry import Entry, Model
@@ -1695,6 +1706,8 @@ def main(argv: list[str] | None = None) -> None:
                              "own share of it, and the rest (the way between them); for measuring a layout")
     parser.add_argument("--context", type=int, default=2048,
                         help="positions one request may fill, the prompt and the answer together: what each seat is planned to remember, and longer prompts are refused")
+    parser.add_argument("--context-of", action="append", default=[], metavar="WEIGHTS=TOKENS",
+                        help="the context of one of the models served, where it is not --context's (each model is laid out by its own)")
     args = parser.parse_args(argv)
     if args.share_passes and not args.seats:
         parser.error("--share-passes is for --seats: without --seats jobs share passes already, as many as measured")
@@ -1736,6 +1749,11 @@ def main(argv: list[str] | None = None) -> None:
     served = [(args.model, args.layers), *((weights, int(layers)) for weights, _, layers in (also.rpartition(":") for also in args.also))]
     if len({weights for weights, _ in served}) < len(served):
         raise SystemExit("the same model was named twice")
+    try:
+        contexts = contexts_of([weights for weights, _ in served], args.context_of, args.context)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    context_of = contexts.__getitem__
     if args.guesser in {weights for weights, _ in served}:
         raise SystemExit("a model that is served cannot also be the guesser: its rows on a device would belong to two models")
 
@@ -1803,7 +1821,7 @@ def main(argv: list[str] | None = None) -> None:
             pools[weights] = Pool(
                 weights, layers, prompts, coordinator="front", rule=HelpTheWaiting(patience=args.copy_patience or None, give_margin=args.give_batch or None),
                 when=lambda: time.strftime("%Y-%m-%d %H:%M"), probe=args.probe, peers=not args.whole_only,
-                link_gbps=args.link_gbps, keep=args.keep, read_in=args.read_in, context_tokens=args.context, carry_wait=args.carry_wait, busy_after=args.busy_after, book=book,
+                link_gbps=args.link_gbps, keep=args.keep, read_in=args.read_in, context_tokens=context_of(weights), carry_wait=args.carry_wait, busy_after=args.busy_after, book=book,
                 direct=point.direct_of, idle_after=None if args.idle_after < 0 else args.idle_after,
                 check_share=args.check_share,
                 check_rate=Earned(args.check_share, args.check_trust_after) if args.check_trust_after else None,  # each model its own counts
@@ -1882,7 +1900,7 @@ def main(argv: list[str] | None = None) -> None:
         for weights, why in unserved.items():
             print(f"NOT SERVED YET {weights}: {why}; its requests are refused until devices come that can serve it", flush=True)
         ids = count()
-        entry = Entry({weights: Model(pool, codecs[weights], args.context) for weights, pool in pools.items()}, lambda: f"job-{next(ids)}", time.monotonic,
+        entry = Entry({weights: Model(pool, codecs[weights], context_of(weights)) for weights, pool in pools.items()}, lambda: f"job-{next(ids)}", time.monotonic,
                       calls_within=not args.calls_read_after, on_record=lambda record: print(calls_said(record), flush=True) if record.calls else None)
         new_seed = lambda: secrets.randbelow(2**31)  # noqa: E731
         server = EntryServer(
