@@ -98,6 +98,9 @@ class OllamaApi:
     def error(self, status: int, message: str, kind: str, code: str | None = None, why=None) -> tuple[int, dict]:
         return status, {"error": message}
 
+    def refused_in_stream(self, status: int, body: dict) -> bytes:
+        return json.dumps(body).encode() + b"\n"  # a line of its own, as Ollama says an error in a stream
+
     # -- what is served
 
     def _listed(self) -> list[str]:

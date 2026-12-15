@@ -861,14 +861,14 @@ class Loading:
 
 
 @contextmanager
-def serving_cold(refused=None):
+def serving_cold(refused=None, formats=lambda entry: []):
     agent = DeviceAgent("m", FakeEngine(), 1000)
     agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
     line = Loading(JobQueue(HelpTheWaiting(), [(agent, WHOLE)], 1), refused)
     ids = iter(f"job-{n}" for n in range(1000))
     entry = Entry({"m": Model(line, Chat(), 2048)}, lambda: next(ids), time.monotonic)
     server = EntryServer(entry, ["m"], KEY, kind="interactive", equivalence="distribution", max_tokens=6,
-                         new_seed=lambda: 4242, clock=lambda: 1_700_000_000.0)
+                         new_seed=lambda: 4242, clock=lambda: 1_700_000_000.0, formats=formats(entry))
     try:
         yield server, line
     finally:
@@ -876,10 +876,10 @@ def serving_cold(refused=None):
         server.close()
 
 
-def streamed_while_loading(server, line):
+def streamed_while_loading(server, line, path="/v1/chat/completions", body=None):
     link = socket.create_connection(server.address, timeout=10)
-    data = json.dumps({"model": "m", "messages": USER, "stream": True}).encode()
-    link.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {KEY.decode()}\r\n"
+    data = json.dumps(body or {"model": "m", "messages": USER, "stream": True}).encode()
+    link.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {KEY.decode()}\r\n"
                  f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
     seen = b""
     while seen.count(b": warming") < 2:
@@ -912,6 +912,28 @@ def test_a_refusal_after_a_stream_was_begun_for_the_loading_is_said_in_it(monkey
         seen = streamed_while_loading(server, line)
     assert seen.count(b"HTTP/1.1") == 1 and b"[DONE]" not in seen
     assert b"event: error\ndata: {" in seen and b"server_error" in seen
+
+
+def test_a_refusal_after_a_stream_was_begun_is_said_as_each_api_s_clients_read_a_failed_stream(monkeypatch):
+    from fjotur import entry_http
+    from fjotur.entry_anthropic import AnthropicMessages
+    from fjotur.entry_responses import ResponsesApi
+
+    monkeypatch.setattr(entry_http, "WATCH_EVERY", 0.02)
+    monkeypatch.setattr(entry_http, "KEEP_ALIVE", 0.05)
+    same = dict(kind="interactive", equivalence="distribution", new_seed=lambda: 4242)
+    formats = lambda entry: [AnthropicMessages(entry, ["m"], **same), ResponsesApi(entry, ["m"], **same, clock=lambda: 1.0)]  # noqa: E731
+    with serving_cold(refused=LineLost("pc.card could not be loaded"), formats=formats) as (server, line):
+        seen = streamed_while_loading(server, line, "/v1/messages", {"model": "m", "max_tokens": 6, "messages": USER, "stream": True})
+    # as Anthropic's API ends a stream it cannot finish
+    assert b'event: error\ndata: {"type": "error", "error": {"type": "overloaded_error"' in seen
+    with serving_cold(refused=LineLost("pc.card could not be loaded"), formats=formats) as (server, line):
+        seen = streamed_while_loading(server, line, "/v1/responses", {"model": "m", "input": "hi", "stream": True})
+    # Codex reads a failed stream from response.failed alone, and by its code says the model is at capacity
+    event = seen[seen.index(b"event: response.failed"):].split(b"\r\n")[0]
+    said = json.loads(event.split(b"data: ", 1)[1])
+    assert said["response"]["status"] == "failed" and said["response"]["error"]["code"] == "server_is_overloaded"
+    assert b"event: error" not in seen and b"[DONE]" not in seen
 
 
 def test_a_whole_answer_waiting_for_its_model_says_nothing_until_it_is_written(monkeypatch):

@@ -177,6 +177,11 @@ class ApiFormat(Protocol):
               why: Exception | None = None) -> tuple[int, dict]:
         ...
 
+    def refused_in_stream(self, status: int, body: dict) -> bytes:
+        """A refusal (``error``'s answer) said in a stream already begun while the request waited for its model:
+        the last event the caller is sent, in the shape its clients read a failed stream in."""
+        ...
+
 
 class _OpenAIErrors:
     """OpenAI's shape of an error, for its paths and any path no format serves."""
@@ -189,6 +194,14 @@ class _OpenAIErrors:
 
     def error(self, status: int, message: str, kind: str, code: str | None = None, why=None) -> tuple[int, dict]:
         return status, {"error": {"message": message, "type": kind, **({"code": code} if code else {})}}
+
+    def refused_in_stream(self, status: int, body: dict) -> bytes:
+        return error_event(body)
+
+
+def error_event(body: dict) -> bytes:
+    """An ``error`` event carrying a refusal as the API says it (OpenAI's clients and Anthropic's read it so)."""
+    return b"event: error\ndata: " + json.dumps(body, ensure_ascii=False).encode() + b"\n\n"
 
 
 def normal_path(path: str) -> str:
@@ -368,18 +381,18 @@ class EntryServer:
                 raise _Bad(404, f"nothing at {http.path}")
             self._complete(http, self._read(http))
         except _Bad as error:
-            _send(http, *api.error(error.status, str(error), error.kind, why=error))
+            _refuse(http, api, *api.error(error.status, str(error), error.kind, why=error))
         except (Refused, NotImplementedError) as error:
-            _send(http, *api.error(400, str(error), "invalid_request_error", why=error))
+            _refuse(http, api, *api.error(400, str(error), "invalid_request_error", why=error))
         except Outside as error:  # waits for a line within where its content may go; not counted as unserved
-            _send(http, *api.error(503, str(error), "server_error", "outside", why=error))
+            _refuse(http, api, *api.error(503, str(error), "server_error", "outside", why=error))
         except Busy as error:  # every seat taken for longer than a caller is let wait: told when to come back
-            _send(http, *api.error(503, str(error), "server_error", "busy", why=error),
+            _refuse(http, api, *api.error(503, str(error), "server_error", "busy", why=error),
                   headers={"Retry-After": str(error.retry_after)})
         except LineLost as error:
             now = time.monotonic()
             self._unserved = [t for t in self._unserved if now - t < 600] + [now]
-            _send(http, *api.error(503, "this model cannot take work right now", "server_error", why=error))
+            _refuse(http, api, *api.error(503, "this model cannot take work right now", "server_error", why=error))
         except OSError:  # the caller went away before anything was sent: its job, if any, was stopped
             http.close_connection = True
         finally:
@@ -809,16 +822,26 @@ def logged_failure(job) -> None:
     print(f"FAILED request {job}:\n{traceback.format_exc().rstrip()}", flush=True)
 
 
+def _refuse(http: BaseHTTPRequestHandler, api: ApiFormat, status: int, body: dict, headers: dict[str, str] | None = None) -> None:
+    """A refusal: an answer of its own, or, in a stream begun while the model loaded, its last event as ``api`` says it."""
+    if getattr(http, "stream_begun", False):
+        _end_stream(http, api.refused_in_stream(status, body))
+    else:
+        _send(http, status, body, headers)
+
+
+def _end_stream(http: BaseHTTPRequestHandler, event: bytes) -> None:
+    http.close_connection = True  # no "[DONE]": the stream ends with what went wrong
+    try:
+        http.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(event), event))
+    except OSError:
+        pass
+
+
 def _send(http: BaseHTTPRequestHandler, status: int, body: dict, headers: dict[str, str] | None = None) -> None:
     data = json.dumps(body, ensure_ascii=False).encode()
-    if getattr(http, "stream_begun", False):  # begun while the model loaded: a refusal is an error event, and no "[DONE]"
-        http.close_connection = True
-        event = b"event: error\ndata: " + data + b"\n\n"
-        try:
-            http.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(event), event))
-        except OSError:
-            pass
-        return
+    if getattr(http, "stream_begun", False):  # begun while the model loaded: a refusal is an error event
+        return _end_stream(http, error_event(body))
     if status >= 400:
         http.close_connection = True  # the request's body may not have been read; nothing more is taken on this connection
     try:

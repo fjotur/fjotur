@@ -60,7 +60,7 @@ from http.server import BaseHTTPRequestHandler
 from .contract import Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought, TooLong
-from .entry_http import MOST_STOPS, _Bad, _Started, _drawn, _send, begin_stream, chunked, gone, logged_failure, read_body, submitted
+from .entry_http import MOST_STOPS, _Bad, _Started, _drawn, _send, begin_stream, error_event, chunked, gone, logged_failure, read_body, submitted
 from .jobs import LineLost, Reading
 
 MESSAGES, COUNT = "/v1/messages", "/v1/messages/count_tokens"
@@ -108,6 +108,9 @@ class AnthropicMessages:
         elif status == 404:
             kind = "not_found_error"
         return status, {"type": "error", "error": {"type": _ERRORS.get(kind, kind), "message": message}}
+
+    def refused_in_stream(self, status: int, body: dict) -> bytes:
+        return error_event(body)  # as Anthropic's API ends a stream it cannot finish
 
     # -- a request
 

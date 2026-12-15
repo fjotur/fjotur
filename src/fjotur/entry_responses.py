@@ -103,6 +103,16 @@ class ResponsesApi:
         return status, {"error": {"message": message, "type": _TYPES.get(kind, kind), "param": None,
                                   "code": code or _CODES.get(kind)}}
 
+    def refused_in_stream(self, status: int, body: dict) -> bytes:
+        """``response.failed``, the one event Codex reads a failed stream from: by its code it says the model is at
+        capacity, or that the conversation outgrew the window, at once; an ``error`` event it takes for a stream
+        cut off, retries five times and then says only that."""
+        said = body.get("error") or {}
+        failed = {"id": "resp_refused", "object": "response", "status": "failed", "output": [], "usage": None,
+                  "error": {"code": said.get("code") or "server_error", "message": said.get("message", "")}}
+        data = json.dumps({"type": "response.failed", "sequence_number": 0, "response": failed}, ensure_ascii=False)
+        return f"event: response.failed\ndata: {data}\n\n".encode()
+
     # -- a request
 
     def _model(self, request: dict) -> str:
