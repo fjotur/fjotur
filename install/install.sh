@@ -2,14 +2,21 @@
 # Installs Fjotur (its command: `fjotur`) on macOS or Linux, then looks at what this machine still needs.
 #   curl -LsSf <where this file is published>/install.sh | sh
 # FJOTUR_SOURCE: what to install (a wheel's address or path, or a package name); set by the published copy of this file.
+# Unpublished and not set, it installs nothing: the name on PyPI is only held, and a copy from the repository is not a release.
 # FJOTUR_RELEASE: the release whose signed manifest is checked before anything of it is installed (the published copy
 # says which; empty: nothing to check, as for a wheel built here). FJOTUR_CHECKER: the code that checks it.
 set -eu
 
-FJOTUR_SOURCE="${FJOTUR_SOURCE:-fjotur}"
+FJOTUR_SOURCE="${FJOTUR_SOURCE:-}"
 FJOTUR_RELEASE="${FJOTUR_RELEASE-}"
 FJOTUR_CHECKER=''
 REPOSITORY="https://github.com/fjotur/fjotur"
+if [ -z "$FJOTUR_SOURCE" ]; then
+  echo "not installed: this copy of install.sh does not say what to install. Use the one on a release," >&2
+  echo "  curl -LsSf $REPOSITORY/releases/latest/download/install.sh | sh" >&2
+  echo "or set FJOTUR_SOURCE to a wheel's address or path." >&2
+  exit 1
+fi
 
 # uv (it installs Python and Fjotur into your home folder; nothing system-wide), this version only, its download checked
 # against the sha256 written here. It checks each Python it downloads against the sha256 it carries.

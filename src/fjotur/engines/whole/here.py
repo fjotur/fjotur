@@ -102,29 +102,26 @@ def processor(build: bool = False, compiling=forward.compiling, run=subprocess.r
     return found
 
 
-def _kernels(torch):
-    """Whether this PyTorch can make a card's kernel from text (what the one-step kernels are made with), and why not."""
-    try:
-        from torch.cuda import jiterator
-    except ImportError as error:
-        return False, f"this PyTorch has no jiterator ({error})"
-    if not hasattr(jiterator, "_create_jit_fn"):
-        return False, "this PyTorch's jiterator has no way to make a kernel from text"
-    return True, ""
-
-
-def cards(torch=..., memory: bool = True, products=None, kernels=_kernels) -> dict:
+def cards(torch=..., memory: bool = True, products=None, kernels=None) -> dict:
     """What a card offers the card's core here, as PyTorch sees it. ``memory``: ask each card how much of its own
     memory is free, which makes this process open the card (and hold a few hundred MiB of it until the process
     ends): ask from a process that does not stay, or not at all. ``torch``: PyTorch, where it is already at hand.
-    ``products``, ``kernels``: how the card maker's product of bytes and the one-step kernels are looked for."""
+    ``products``, ``kernels``: how the card maker's product of bytes and the one-step kernels are looked for (the
+    latter, if not said: by the maker, ``makers``)."""
     if torch is ...:
         try:
             import torch
         except ImportError as error:
             return {"torch": None, "cuda": None, "cards": [], "why_not": f"PyTorch is not installed in this environment ({error})"}
+    from .. import makers
+
     told = {"torch": str(torch.__version__), "cuda": getattr(torch.version, "cuda", None), "cards": [], "why_not": None}
-    if not torch.cuda.is_available():
+    try:
+        maker = makers.for_device("cuda", torch)
+    except NotImplementedError as error:
+        told["why_not"] = str(error)
+        return told
+    if not maker.available():
         told["why_not"] = ("this PyTorch is built without CUDA" if told["cuda"] is None else "PyTorch finds no card it can use here")
         return told
     if products is None:
@@ -132,15 +129,14 @@ def cards(torch=..., memory: bool = True, products=None, kernels=_kernels) -> di
 
         products = ByteProducts.tried
     product, why = products(torch)
-    made, why_kernels = kernels(torch)
-    for number in range(torch.cuda.device_count()):
-        card = {"device": f"cuda:{number}", "name": torch.cuda.get_device_name(number),
-                "capability": list(torch.cuda.get_device_capability(number)),
+    made, why_kernels = maker.kernels_from_text() if kernels is None else kernels(torch)
+    for number in range(maker.count()):
+        card = {"device": f"cuda:{number}", "name": maker.device_name(number), "capability": maker.capability(number),
                 "memory_bytes": None, "memory_free_bytes": None,
                 "byte_product": {"usable": product is not None, "why_not": None if product is not None else why},
                 "one_step_kernels": {"usable": made, "why_not": None if made else why_kernels}}
         if memory:
-            free, total = torch.cuda.mem_get_info(number)
+            free, total = maker.memory(number)
             card["memory_bytes"], card["memory_free_bytes"] = int(total), int(free)
         told["cards"].append(card)
     return told

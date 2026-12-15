@@ -1,10 +1,13 @@
-# A published release installed as its README says, on a Mac and a Windows PC that have never had Fjotur (GitHub's
-# own machines, new for every run): the installer checks the signed manifest, keeps Fjotur running and its page
-# answers; the machine then makes a pool of the smallest model (the Mac on that page, the PC with `fjotur pool create`),
-# answers a question through the OpenAI-compatible entry, and `fjotur uninstall --purge --yes` leaves neither the command nor its settings behind.
+# A published release installed as its README says, on a Mac, a Windows PC and two Linux machines (x86_64 and Arm) that
+# have never had Fjotur (GitHub's own machines, new for every run): the installer checks the signed manifest, keeps
+# Fjotur running and its page answers; the machine then makes a pool of the smallest model (the Mac on that page, the
+# others with `fjotur pool create`), answers a question through the OpenAI-compatible entry, and
+# `fjotur uninstall --purge --yes` leaves neither the command nor its settings behind. Run by hand with `checkout`, the
+# Linux machines install a wheel built from the commit run instead, as the installer does with FJOTUR_SOURCE: what is
+# on main is checked there before it is in a release.
 #
 # What it cannot see: a browser window opening (these machines have no one at the screen), a machine stepping aside
-# for its owner, and an NVIDIA card (GitHub's Windows machines have none).
+# for its owner, and an NVIDIA card (GitHub's Windows and Linux machines have none).
 name: install-check
 
 on:
@@ -15,6 +18,10 @@ on:
       tag:
         description: "The release to install (v1.6.0, …); empty: the latest"
         required: false
+      checkout:
+        description: "Linux: install a wheel built from this commit, not a release"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -65,12 +72,19 @@ jobs:
           status, setup = call("/api/setup")
           print("before:", json.dumps({k: setup.get(k) for k in ("stage", "machine", "memory", "network")}))
           print(call("/api/pool/create", {"model": os.environ["MODEL"], "keep_free_gib": 0.5, "lend_at_most_gib": 1.5}, "POST"))
-          said = None
+          said, unwatched = None, False
           while True:
               time.sleep(5)
               try:
+                  # Nobody sits at GitHub's Macs, yet they say there was input now and then: watched, it holds the
+                  # processor for 10 minutes and the pool waits for a device. Off, once the pool's settings are there.
+                  if not unwatched:
+                      status, told = call("/api/yield", {"input": False}, "PUT")
+                      unwatched = status == 200
+                      if unwatched:
+                          print(time.strftime("%H:%M:%S"), "the owner's input is not watched here:", json.dumps(told), flush=True)
                   status, setup = call("/api/setup")
-              except (OSError, AttributeError) as e:  # the host starting again as the pool's driver
+              except (OSError, AttributeError, ValueError) as e:  # the host starting again as the pool's driver
                   setup = {"stage": f"(no page: {e})"}
               now = json.dumps({"stage": setup.get("stage"), "creating": setup.get("creating")})
               if now != said:
@@ -184,3 +198,95 @@ jobs:
           for ($i = 0; $i -lt 60 -and ($places | Where-Object { Test-Path $_ }); $i++) { Start-Sleep 1 }
           $still = $places | Where-Object { Test-Path $_ }
           if ($still) { Get-Process | Where-Object { $_.Path -like "*fjotur*" } | Format-Table Id, Path; throw "still there a minute on: $still" }
+
+  linux:
+    if: github.repository == 'fjotur/fjotur'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read  # the checkout, when it installs this commit
+    defaults:
+      run:
+        shell: bash
+    env:
+      CHECKOUT: ${{ inputs.checkout && 'yes' || '' }}
+    steps:
+      # GitHub's machines have no login session, so the user has no systemd manager of their own until they linger:
+      # what the owner of a server nobody logs in to is told to do by an administrator (`fjotur install` says so).
+      - name: Let the user linger, as a server's administrator would
+        run: |
+          sudo loginctl enable-linger "$USER"
+          loginctl show-user "$USER" --property=Linger
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          persist-credentials: false
+      - name: A wheel of this commit
+        if: env.CHECKOUT
+        run: |
+          # The system's Python builds it: what the package asks of the Python it runs on (3.13) is not needed to build.
+          python3 -m pip wheel --no-deps --ignore-requires-python --wheel-dir "$RUNNER_TEMP/wheel" .
+          wheel="$(ls "$RUNNER_TEMP"/wheel/fjotur-*.whl)"  # the step fails here where none was built
+          echo "FJOTUR_SOURCE=$wheel" >> "$GITHUB_ENV"
+      - name: Install, as the README says
+        timeout-minutes: 20
+        run: |
+          if [ -n "$CHECKOUT" ]; then
+            # never the package of that name from PyPI, which the installer takes where no wheel is given
+            case "$FJOTUR_SOURCE" in *.whl) ;; *) echo "no wheel of this commit" >&2; exit 1 ;; esac
+            sh install/install.sh
+          else
+            if [ -n "$TAG" ]; then url="https://github.com/fjotur/fjotur/releases/download/$TAG/install.sh"
+            else url="https://github.com/fjotur/fjotur/releases/latest/download/install.sh"; fi
+            curl -LsSf "$url" | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: The command is there, of this release
+        run: |
+          fjotur version
+          [ -n "$CHECKOUT" ] || [ -z "$TAG" ] || fjotur version | grep -F "${TAG#v}"
+      # Not exported for the job: the install itself is to find the user's manager with no login having set it.
+      - name: It is the user's systemd service, and its page answers
+        run: |
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user is-active fjotur-host.service
+          for i in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:47315/ && break; sleep 2; done
+          curl -fsS -o /dev/null http://127.0.0.1:47315/
+      - name: Make a pool of the smallest model
+        timeout-minutes: 30
+        run: fjotur pool create --model "$MODEL" --yes
+      - name: Ask it something
+        timeout-minutes: 10
+        run: |
+          fjotur endpoint
+          key_file="$(fjotur endpoint | sed -n 's/^key: in \(.*\); send it as.*/\1/p')"
+          key="$(cat "$key_file")"
+          body="{\"model\": \"$MODEL\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}], \"temperature\": 0.8, \"seed\": 7}"
+          for i in $(seq 60); do
+            if curl -fsS http://127.0.0.1:47312/v1/chat/completions -H "Authorization: Bearer $key" \
+                 -H "Content-Type: application/json" -d "$body" -o answer.json; then break; fi
+            sleep 5
+          done
+          cat answer.json; echo
+          python3 -c 'import json; t = json.load(open("answer.json"))["choices"][0]["message"]["content"]; assert t.strip(), "an empty answer"; print("answered:", t[:200])'
+      - name: How it stood
+        if: failure()
+        run: |
+          fjotur status || true
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user status fjotur-host.service --no-pager || true
+          cd "${XDG_CONFIG_HOME:-$HOME/.config}/fjotur" || exit 0
+          ls -la
+          for f in host.toml status.json pool.json; do echo "== $f"; cat "$f" || true; echo; done
+          echo "== host.log"; tail -n 300 host.log || true
+      - name: Take it off the machine
+        run: |
+          fjotur uninstall --purge --yes
+          hash -r
+          if command -v fjotur; then echo "the fjotur command is still there"; exit 1; fi
+          settings="${XDG_CONFIG_HOME:-$HOME/.config}/fjotur"
+          if [ -e "$settings" ]; then ls -la "$settings"; echo "its settings are still there"; exit 1; fi
+          if [ -e "$HOME/.config/systemd/user/fjotur-host.service" ]; then echo "its service is still there"; exit 1; fi
+          if pgrep -af 'fjotur\.host run'; then echo "a host still runs"; exit 1; fi

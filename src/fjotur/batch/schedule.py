@@ -20,7 +20,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from .ledger import DONE, FAILED, Ledger, Work
+from .ledger import DONE, FAILED, Ledger, Work, usage_of
 from .shapes import shape_of
 
 RESERVED = 2  # seats of a model left for people chatting: a batch is never what keeps them waiting
@@ -100,8 +100,10 @@ class _Pace:
 class Scheduler:
     def __init__(self, ledger: Ledger, send: Send, seats: Callable[[], Mapping[str, Seats]], *,
                  clock: Callable[[], float] = time.time, start: Callable[[Callable[[], None]], None] | None = None,
+                 timer: Callable[[], float] = time.monotonic,
                  jitter: Callable[[], float] = random.random, reserved: int = RESERVED) -> None:
         self._ledger, self._send, self._seats, self._clock, self._jitter = ledger, send, seats, clock, jitter
+        self._timer = timer  # how long a piece took: not moved when the system's clock is set
         self._start = start or (lambda run: threading.Thread(target=run, daemon=True).start())
         self._reserved = reserved
         self._lock = threading.Lock()
@@ -208,6 +210,7 @@ class Scheduler:
         if work.machines is not None:
             body = {**body, "machines": list(work.machines)}  # the front keeps it within them
         try:
+            began = self._timer()
             sent = self._send(body, behind, lambda: work.batch in self._cancelled or self._stopped.is_set())
         except Yielded as why:
             self._ledger.yielded(work.batch)
@@ -225,7 +228,8 @@ class Scheduler:
         else:
             outcome, value, code, reason = shape.result(sent.status, sent.response)
             thinking = ((sent.response.get("choices") or [{}])[0].get("message") or {}).get("reasoning_content")
-            if self._ledger.commit(work, outcome, value, reason, thinking, sent.machines, code) and outcome in (DONE, FAILED):
+            usage = usage_of(sent.response, self._timer() - began) if sent.status == 200 else None
+            if self._ledger.commit(work, outcome, value, reason, thinking, sent.machines, code, usage) and outcome in (DONE, FAILED):
                 self._went(work, sent.machines)
         finally:
             with self._lock:

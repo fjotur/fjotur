@@ -23,16 +23,16 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = "https://github.com/fjotur/fjotur"
 
 # Where each installer says what to install, as each line is written there unpublished: (before, unpublished, after).
-# SOURCE: the wheel (the package by name, unpublished). RELEASE: the tag whose signed manifest the installer checks
+# SOURCE: the wheel (nothing, unpublished: the installer then refuses). RELEASE: the tag whose signed manifest the installer checks
 # (none: nothing to check). CHECKER: the code that checks and installs it, a zip in base64 (install_release.py).
 LINES = {
     "install.sh": {
-        "SOURCE": ('FJOTUR_SOURCE="${FJOTUR_SOURCE:-', "fjotur", '}"'),
+        "SOURCE": ('FJOTUR_SOURCE="${FJOTUR_SOURCE:-', "", '}"'),
         "RELEASE": ('FJOTUR_RELEASE="${FJOTUR_RELEASE-', "", '}"'),
         "CHECKER": ("FJOTUR_CHECKER='", "", "'"),
     },
     "install.ps1": {
-        "SOURCE": ('{ $env:FJOTUR_SOURCE } else { "', "fjotur", '" }'),
+        "SOURCE": ('{ $env:FJOTUR_SOURCE } else { "', "", '" }'),
         "RELEASE": ('$release = if ($null -ne $env:FJOTUR_RELEASE) { $env:FJOTUR_RELEASE } else { "', "", '" }'),
         "CHECKER": ("$checker = '", "", "'"),
     },

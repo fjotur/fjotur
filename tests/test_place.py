@@ -259,8 +259,11 @@ def test_a_model_that_reads_a_table_by_its_tokens_begins_on_a_device_that_comput
     assert first.device == "a" and first.last_layer >= 2  # layers 0 and 1, at least, where the step is computed
     assert all(stage.device == "a" or stage.first_layer >= 2 for stage in plan.chosen.stages)
     assert shape(plan)[-1][0] == "b"  # the card still takes what it can: the layers after
-    with pytest.raises(NoPlacement):
+    with pytest.raises(NoPlacement, match="cannot begin on any of these devices.*computes that step.*\\(b\\)"):
         plan_line(tabled, [DeviceFacts("b", 64 * GB, ms_per_layer=1.0, model=tabled)], FAST_LINK, coordinator="b")
+    small = DeviceFacts("a", 1 * GB, ms_per_layer=3.0, model=replace(tabled, computes_table=True))  # it could begin, but holds too little
+    with pytest.raises(NoPlacement, match="however it is cut.*only a can begin the line"):
+        plan_line(tabled, [small, DeviceFacts("b", 64 * GB, ms_per_layer=1.0, model=tabled)], FAST_LINK, coordinator="b")
     assert shape(plan_line(model(), [DeviceFacts("b", 64 * GB, ms_per_layer=1.0)], FAST_LINK, coordinator="b")) == [("b", 40)]
 
 

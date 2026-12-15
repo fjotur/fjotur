@@ -22,6 +22,8 @@ every size, and reads a quarter of the bytes. Nothing has to be kept as floating
 
 from __future__ import annotations
 
+import functools
+
 from . import shifts as by_grids
 from .card import PIECE, STREAM, TOP, OnCard
 from .forward import ROUNDING
@@ -130,13 +132,12 @@ class Narrow:
         yield self.steps.T.reshape(runs, count, 1)
 
 
-def kernel(name: str):
-    if name not in _made:
-        from torch.cuda.jiterator import _create_jit_fn, _create_multi_output_jit_fn
-
+def kernel(name: str, maker):
+    """The kernel ``name`` of ``KERNELS``, as ``maker``'s runtime makes it from its text (once for each maker)."""
+    if (maker.name, name) not in _made:
         results, named, code = KERNELS[name]
-        _made[name] = _create_jit_fn(code, **named) if results == 1 else _create_multi_output_jit_fn(code, results, **named)
-    return _made[name]
+        _made[maker.name, name] = maker.kernel_from_text(code, results, named)
+    return _made[maker.name, name]
 
 
 class Fused(OnCard):
@@ -145,6 +146,7 @@ class Fused(OnCard):
         has it), or None: those sums are then taken in floating point. ``own``: what gives one position's sums
         and their ending in one step (``product_of_one``, as ``card_own.OwnKernels`` has it), or None: they go by
         the kernel that sums a piece of a row, and the steps after it."""
+        self.kernel = functools.partial(kernel, maker=card.maker)  # (before the steps are first taken, as making the model does)
         super().__init__(arrays, card, stored, tables)
         t, a, whole = card.t, self.always, self.whole
         half = self.turned // 2  # (of the columns a head has turned by the position)
@@ -181,8 +183,8 @@ class Fused(OnCard):
         if n.dtype != t.int64:
             return OnCard._shift(self, n, by)
         if isinstance(by, int):
-            return kernel("shifted_by")(n, by=by)
-        return kernel("shifted")(n, by if by.dtype == t.int64 else by.long())
+            return self.kernel("shifted_by")(n, by=by)
+        return self.kernel("shifted")(n, by if by.dtype == t.int64 else by.long())
 
     def _over_root(self, h, largest, bare, under=None, wide=False):
         t = self.card.t
@@ -192,8 +194,8 @@ class Fused(OnCard):
             under = self.always.get("nothing")
             if under is None:
                 under = self.always["nothing"] = self.whole([0])
-        total = kernel("squared_of")(h, largest, wide=int(wide)).sum(dim=-1, keepdim=True)
-        return kernel("over")(h, largest, total, under.long(), bare=bare, wide=int(wide))
+        total = self.kernel("squared_of")(h, largest, wide=int(wide)).sum(dim=-1, keepdim=True)
+        return self.kernel("over")(h, largest, total, under.long(), bare=bare, wide=int(wide))
 
     def _number(self, n: int):
         """A whole number as a tensor of one, made once."""
@@ -206,8 +208,8 @@ class Fused(OnCard):
         t = self.card.t
         low, high = t.aminmax(h, dim=-1, keepdim=True)
         under, least = (self._number(n) for n in (floor or (0, 0)))
-        total = kernel("squares")(h, low, high, least, wide=int(wide), doubled=int(doubled)).sum(dim=-1, keepdim=True)
-        return kernel("rooted")(h, low, high, total, self._number(1) if gain is None else gain, under, least,
+        total = self.kernel("squares")(h, low, high, least, wide=int(wide), doubled=int(doubled)).sum(dim=-1, keepdim=True)
+        return self.kernel("rooted")(h, low, high, total, self._number(1) if gain is None else gain, under, least,
                                 bare=bare, after=after, wide=int(wide), doubled=int(doubled), gained=int(gain is not None))
 
     def _fits(self, h, gain, *shifts) -> bool:
@@ -233,7 +235,7 @@ class Fused(OnCard):
                 return Narrow(*made(v, runs, run), run)
         runs = self._in_runs(v)
         low, high = t.aminmax(runs, dim=-1, keepdim=True)
-        return kernel("narrow")(runs, low, high), kernel("step")(low, high).long()
+        return self.kernel("narrow")(runs, low, high), self.kernel("step")(low, high).long()
 
     def _product_of(self, narrowed, held, limit=TOP, which=None, less=None):
         if less is not None:  # each position's sums by a shift of its own: no kernel here ends them so, the library's steps do
@@ -269,7 +271,7 @@ class Fused(OnCard):
                     each = lambda many, shape: t.arange(many, device=self.card.device).reshape(shape)  # noqa: E731
                     self.places[runs, rows, wide] = (each(1, (1, 1, 1, 1)), each(runs, (1, runs, 1, 1)), each(rows, (1, 1, rows, 1)),
                                                      each(wide // PIECE, (1, 1, 1, wide // PIECE)))
-                sums = kernel("dotted")(*self.places[runs, rows, wide], weights=held["bytes"].data_ptr(), values=values.data_ptr(), rows=rows, wide=wide,
+                sums = self.kernel("dotted")(*self.places[runs, rows, wide], weights=held["bytes"].data_ptr(), values=values.data_ptr(), rows=rows, wide=wide,
                                         positions=1).sum(dim=-1).swapaxes(0, 1)  # runs x the position x rows
             elif self.products is not None:  # more: the card maker's product of bytes
                 ended, as_given = getattr(self.own, "ended", None), getattr(self.products, "sums", None)
@@ -281,7 +283,7 @@ class Fused(OnCard):
         if sums is None:
             sums = self._sums(held, narrow)
         sums, step = (sums[0], step[0]) if sums.shape[0] == 1 else ((sums * step).sum(dim=0), a["one"])
-        return kernel("summed")(sums, step, held.get("b", a["nothing"]), held["by"], top=FREE if limit is None else limit)
+        return self.kernel("summed")(sums, step, held.get("b", a["nothing"]), held["by"], top=FREE if limit is None else limit)
 
     def _norm(self, h, gain, bare, by, floor=None):
         t = self.card.t
@@ -290,11 +292,11 @@ class Fused(OnCard):
                 return OnCard._norm(self, h, gain, bare, by, floor)
             return self._rooted(h, self._number(gain) if isinstance(gain, int) else gain, floor, bare, by, wide=False, doubled=False)
         low, high = t.aminmax(h, dim=-1, keepdim=True)
-        total = kernel("squared")(h, low, high).sum(dim=-1, keepdim=True)
-        return kernel("normed")(h, low, high, total, gain, bare=bare, after=by)
+        total = self.kernel("squared")(h, low, high).sum(dim=-1, keepdim=True)
+        return self.kernel("normed")(h, low, high, total, gain, bare=bare, after=by)
 
     def _turn(self, v, cos, sin):
-        return kernel("turned")(v, self.card.t.roll(v, v.shape[-1] // 2, -1), cos, sin, self.always["turn_sign"])
+        return self.kernel("turned")(v, self.card.t.roll(v, v.shape[-1] // 2, -1), cos, sin, self.always["turn_sign"])
 
     def _attend(self, q, keys, values, layer, hidden):
         t, a = self.card.t, self.always
@@ -309,17 +311,17 @@ class Fused(OnCard):
             keys, values, each = keys.to(t.int16).contiguous(), values.to(t.int16).contiguous(), t.arange(heads, device=q.device)
             return self.looks(q, self.own.at(keys, each, keys.shape[1]), self.own.at(values, each, keys.shape[1]), last.contiguous(),
                               a["exp_32"], keys.shape[1], *self._shifts(layer))
-        half, hidden = kernel("half"), hidden.long()
+        half, hidden = self.kernel("half"), hidden.long()
         heads, share, n, each = q.shape
         # The heads that share what one head remembers are laid one after another, as more positions of that
         # head: what is remembered is then read as it lies, not copied once for each of them.
         sums = t.matmul(half(q.float().reshape(1, heads, share * n, each), a["of_q"]), half(keys.float().swapaxes(1, 2)[None], a["of_k"])).long()
         sums = sums.reshape(4, heads, share, n, -1)
-        scores = kernel("scored")(sums[0], sums[1], sums[2], sums[3], hidden, by=by_scores)
-        e = a["exp_or_nothing"][kernel("under")(scores, scores.amax(dim=-1, keepdim=True), hidden, by=fine - 7)]
-        spread = kernel("weighed")(e, e.sum(dim=-1, keepdim=True)).float()
+        scores = self.kernel("scored")(sums[0], sums[1], sums[2], sums[3], hidden, by=by_scores)
+        e = a["exp_or_nothing"][self.kernel("under")(scores, scores.amax(dim=-1, keepdim=True), hidden, by=fine - 7)]
+        spread = self.kernel("weighed")(e, e.sum(dim=-1, keepdim=True)).float()
         sums = t.matmul(spread.reshape(1, heads, share * n, -1), half(values.float()[None], a["of_v"])).long().reshape(2, heads, share, n, each)
-        return kernel("mixed")(sums[0], sums[1], by=by_mixed)
+        return self.kernel("mixed")(sums[0], sums[1], by=by_mixed)
 
     # -- that they are the separate steps
 

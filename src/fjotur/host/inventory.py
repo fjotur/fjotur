@@ -2,7 +2,7 @@
 
 Taking stock is asked of the system in a different way on each platform
 (``sysctl`` and ``system_profiler`` on macOS, CIM queries and ``nvidia-smi`` on
-Windows), so each platform is one ``Prober``; which one runs is chosen where the
+Windows, ``/proc`` and ``nvidia-smi`` on Linux), so each platform is one ``Prober``; which one runs is chosen where the
 program starts. A prober only asks: it is handed the way to run a command, so
 nothing here runs a system tool by itself and tests hand it canned answers.
 
@@ -172,11 +172,73 @@ class WindowsProber:
         return nvidia_cards(self.run)
 
 
+def read_text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as found:
+        return found.read()
+
+
+class LinuxProber:
+    """Linux: ``/proc`` for the processor and memory, ``nvidia-smi`` for cards (the engines use NVIDIA's alone).
+
+    The logical processors are those this process may run on (``sched_getaffinity``): a container or a ``taskset``
+    gives fewer than the machine has, and those are the ones lent."""
+
+    def __init__(self, run: Run, arch: str, read: Callable[[str], str] = read_text, allowed: Callable[[], set[int]] | None = None,
+                 nodes=None):
+        import os
+
+        self.run, self.arch, self.read, self._nodes = run, arch, read, nodes
+        self.allowed = allowed or (lambda: os.sched_getaffinity(0))
+
+    def _file(self, path: str) -> str | None:
+        try:
+            return self.read(path)
+        except OSError:  # the field is then missing, and take_stock says so
+            return None
+
+    def processor(self) -> Processor:
+        info = self._file("/proc/cpuinfo") or ""
+        model = next((line.split(":", 1)[1].strip() for line in info.splitlines()
+                      if line.split(":", 1)[0].strip() in ("model name", "Model") and ":" in line), None)
+        cores = physical_cores(info)
+        allowed = self.allowed()
+        memory = re.search(r"^MemTotal:\s+(\d+)\s+kB", self._file("/proc/meminfo") or "", re.M)
+        try:
+            from .numa import LinuxNodes
+
+            nodes = (self._nodes or LinuxNodes()).counts()
+        except (OSError, ValueError):
+            nodes = ()
+        return Processor("Linux", self.arch, model or None, cores, len(allowed) if allowed else None,
+                         int(memory.group(1)) * 1024 if memory else None, tuple(nodes))
+
+    def cards(self) -> list[Card]:
+        return nvidia_cards(self.run)
+
+
+def physical_cores(cpuinfo: str) -> int | None:
+    """Cores, from ``/proc/cpuinfo``: one for each socket and core id. None where it does not say them (most Arm
+    kernels), rather than taking logical processors for cores."""
+    seen, socket, core = set(), None, None
+    for line in [*cpuinfo.splitlines(), ""]:
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key == "physical id":
+            socket = value.strip()
+        elif key == "core id":
+            core = value.strip()
+        elif not line.strip():  # the end of one logical processor's lines
+            if core is not None:
+                seen.add((socket, core))
+            socket, core = None, None
+    return len(seen) or None
+
+
 def prober_for(system: str, run: Run, arch: str) -> Prober:
     """The prober of a platform. One that has none is said, not guessed at."""
-    probers = {"Darwin": MacProber, "Windows": WindowsProber}
+    probers = {"Darwin": MacProber, "Windows": WindowsProber, "Linux": LinuxProber}
     if system not in probers:
-        raise NotImplementedError(f"taking stock is not written for {system} yet (only macOS and Windows)")
+        raise NotImplementedError(f"taking stock is not written for {system} yet (only macOS, Windows and Linux)")
     return probers[system](run, arch)
 
 

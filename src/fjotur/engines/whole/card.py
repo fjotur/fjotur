@@ -33,6 +33,7 @@ The model's sums take 8-bit values ("values.run"), as on every core.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gc
 import time
 import warnings
@@ -40,6 +41,7 @@ import weakref
 
 import numpy as np
 
+from .. import makers
 from . import chance as by_chance
 from . import runs as by_runs
 from . import shifts as by_grids
@@ -254,30 +256,33 @@ def softmax_of_all(core, scores, picked, fine):
 MIXINGS = (softmax_of_chosen, softmax_of_all)
 
 
-def recorded_on_the_card(compute):
-    """A pass kept as the card's own recording of it (a CUDA graph): played back, the card does again what it
-    did, on the same memory, without Python starting each step. Gives what plays it, the bytes it keeps, and the
-    bytes making it took of the card at most (over what was taken when it began: the runs before the recording
-    take the pass's memory once, the recording takes it again for itself)."""
-    import torch as t
+def recorded_on_the_card(compute, maker=None):
+    """A pass kept as the card's own recording of it (a CUDA graph on NVIDIA's): played back, the card does again
+    what it did, on the same memory, without Python starting each step. Gives what plays it, the bytes it keeps,
+    and the bytes making it took of the card at most (over what was taken when it began: the runs before the
+    recording take the pass's memory once, the recording takes it again for itself). ``maker``: whose runtime
+    records it (``makers``; NVIDIA's if not said)."""
+    if maker is None:
+        import torch
 
-    t.cuda.empty_cache()
-    t.cuda.synchronize()
-    began = t.cuda.memory_reserved()
+        maker = makers.Nvidia(torch)
+    maker.give_back()
+    maker.wait()
+    began = maker.held()
     for _ in range(2):  # whatever the first runs set up is not part of the recording
         compute()
-    ran_in = t.cuda.memory_reserved() - began  # (PyTorch gives nothing back by itself: what it holds now is the most they took)
+    ran_in = maker.held() - began  # (PyTorch gives nothing back by itself: what it holds now is the most they took)
     # Nothing else may be given back to the card while it records: an older recording collected in the middle
     # spoils this one. So what can be collected is collected first, and nothing is while it records.
     gc.collect()
-    t.cuda.empty_cache()
-    t.cuda.synchronize()
-    before = t.cuda.memory_reserved()  # a recording keeps for itself the memory its pass took
-    graph = t.cuda.CUDAGraph()
+    maker.give_back()
+    maker.wait()
+    before = maker.held()  # a recording keeps for itself the memory its pass took
+    graph = maker.new_recording()
     collecting = gc.isenabled()
     gc.disable()
     try:
-        with t.cuda.graph(graph):
+        with maker.recording_into(graph):
             out = compute()
     finally:
         if collecting:
@@ -287,8 +292,8 @@ def recorded_on_the_card(compute):
         graph.replay()
         return out
 
-    holds = max(t.cuda.memory_reserved() - before, 0)
-    return play, holds, max(ran_in, t.cuda.memory_reserved() - began, holds)
+    holds = max(maker.held() - before, 0)
+    return play, holds, max(ran_in, maker.held() - began, holds)
 
 
 def computed_again(compute):
@@ -315,7 +320,8 @@ class Card:
     kernels, where this PyTorch and card can make them. ``stored``: what gives a model's weights where they lie in
     its file of numbers, given the file (``stored.where_they_lie``: they then go from the file to the card
     without being read through it first); None: they are read through the file. ``clock``: what tells the time, in
-    seconds (what passes take says which are worth keeping)."""
+    seconds (what passes take says which are worth keeping). ``maker``: whose runtime the device is reached by
+    (``makers``); if not said, the one ``makers.for_device`` gives for it."""
 
     # What ``room_bytes`` goes by, besides what ``free`` finds (said here, so that a card made any way has them):
     others_first = None  # bytes others used when this process came to the card, its own runtime among them
@@ -325,26 +331,27 @@ class Card:
     _beside_seen = None  # bytes the driver counted beside PyTorch's when last looked
 
     def __init__(self, device: str = "cuda", kept=..., recordings: int = 4 << 30, fused: bool | None = None, weights: str | None = None,
-                 together: int | None = None, products=..., own=..., stored=where_they_lie, clock=time.perf_counter) -> None:
+                 together: int | None = None, products=..., own=..., stored=where_they_lie, clock=time.perf_counter, maker=None) -> None:
         import torch
 
         self.t, self.device, self.recordings, self.together, self.products, self.own = torch, torch.device(device), recordings, together, products, own
+        self.maker = makers.for_device(self.device, torch) if maker is None else maker
         self.stored = stored
         self.clock = clock  # seconds, by which what passes take is told apart (``OnCard._size_of``)
-        self.fused = self.device.type == "cuda" if fused is None else fused
+        self.fused = self.maker.fuses if fused is None else fused
         self.weights = ("bytes" if self.fused else "floats") if weights is None else weights
         if self.weights not in WEIGHTS:
             raise ValueError(f"weights are kept as one of {', '.join(WEIGHTS)}; not as {self.weights!r}")
-        self.kept = (recorded_on_the_card if self.device.type == "cuda" else None) if kept is ... else kept
+        self.kept = (functools.partial(recorded_on_the_card, maker=self.maker) if self.maker.records else None) if kept is ... else kept
         self.others = None  # bytes of the card's own memory that other programs use, as last told (``free``)
         self._weights = None  # the table tokens are drawn by, on this device, once one is drawn
         self.unshown = 0  # bytes others were found to use that the driver had not shown (``free``); 0 while its word is followed
         self.memory_bytes = None  # bytes the card has in all, as last told (``free``)
-        if self.device.type == "cuda":  # what others use before anything is put there: what a layout made now can go by
-            left, self.memory_bytes = torch.cuda.mem_get_info(self.device)
+        told = self.maker.memory(self.device)
+        if told is not None:  # what others use before anything is put there: what a layout made now can go by
+            left, self.memory_bytes = told
             self.others = self.others_first = self.memory_bytes - left  # this process's own runtime among it: it is not lent either
-        if self.device.type == "cuda" and torch.backends.cuda.matmul.allow_tf32:
-            raise ValueError("products on this card are set to round to fewer bits than 32-bit floating point holds (allow_tf32): the sums would not be exact")
+        self.maker.exact()
 
     def free(self, settled: bool = False):
         """Bytes of the card's own memory this process can still take, or None where that cannot be told; below
@@ -369,17 +376,18 @@ class Card:
         aside. So where the driver calls nothing free while by its own word until then there was room, others
         are taken to use what that comes to, from then on: until the driver shows about as much itself, and its
         word can be followed again."""
-        if self.device.type != "cuda":
-            return None
-        t = self.t
+        maker = self.maker
         if settled:
-            t.cuda.empty_cache()
-        left, total = t.cuda.mem_get_info(self.device)
+            maker.give_back()
+        told = maker.memory(self.device)
+        if told is None:
+            return None
+        left, total = told
         self.memory_bytes = total
-        held, used = t.cuda.memory_reserved(self.device), t.cuda.memory_allocated(self.device)
+        held, used = maker.held(self.device), maker.used(self.device)
         if not settled and held - used >= WORTH_BACK and held + (self.others or 0) + LEFT_FREE > total:
-            t.cuda.empty_cache()
-            left, held = t.cuda.mem_get_info(self.device)[0], t.cuda.memory_reserved(self.device)
+            maker.give_back()
+            left, held = maker.memory(self.device)[0], maker.held(self.device)
         shown = max(total - left - held, 0)  # what others use, by the driver's word now
         # (What this process takes beside PyTorch's count is in that figure too, and stays there: nothing here is
         # changed by it. For what is said of the card's room it is told apart as far as it can be: what was seen
@@ -437,10 +445,11 @@ class Card:
     def beside_now(self) -> int | None:
         """Bytes of the card that are taken and that PyTorch does not hold, by the driver's count now: what others
         use, and what this process takes beside its tensors. None where that cannot be told (not a card)."""
-        if self.device.type != "cuda":
+        told = self.maker.memory(self.device)
+        if told is None:
             return None
-        left, total = self.t.cuda.mem_get_info(self.device)
-        return max(total - left - self.t.cuda.memory_reserved(self.device), 0)
+        left, total = told
+        return max(total - left - self.maker.held(self.device), 0)
 
     def pass_kept(self, beside_before: int | None) -> None:
         """A model says, having kept a pass: ``beside_before`` is what ``beside_now`` gave before the pass was
@@ -607,16 +616,12 @@ class Card:
         from .card_fused import Fused
 
         if self.products is ...:
-            from .card_bytes import ByteProducts
-
-            self.products = ByteProducts.here(self.t)
+            self.products = self.maker.byte_products()
             if self.products is None:
                 warnings.warn("the card maker's product of bytes cannot be called here: sums over several positions go by floating point "
                               "(the same sums, more slowly)", stacklevel=3)
         if self.own is ...:
-            from .card_own import OwnKernels
-
-            self.own = OwnKernels.here(self.t, self.device)
+            self.own = self.maker.own_kernels(self.device)
         at = by_grids.layouts(arrays)
         # (the kernels made of runs of small steps are of one size for every layer, of the first form of each step,
         # take a position to look at every place up to its own, and sum a head's scores in one piece)
@@ -1962,7 +1967,7 @@ class OnCard:
         self.recorded.clear()  # a recording reads the tensors it was made on
         if not self.kept:  # nothing of the model is left here: what PyTorch keeps of the card's memory to use again
             gc.collect()   # goes back to the card (measured: 2.2 GiB of a 1.5B model stayed with this process without it)
-            self.card.t.cuda.empty_cache()
+            self.card.maker.give_back()
 
     def _tensors(self, held):
         for value in held.values():
@@ -3055,8 +3060,7 @@ class OnCard:
             del self.seats.side_by_side[key]
             self._without_recordings_of(key[2])
         gc.collect()
-        if self.card.device.type == "cuda":
-            self.card.t.cuda.empty_cache()
+        self.card.maker.give_back()
 
     def _without_recordings_of(self, size: int) -> None:
         for recorded in [name for name in self.recorded if name[0] == "together" and name[1] == size]:
@@ -3230,7 +3234,7 @@ class OnCard:
         self.forgot += bool(self.recorded)
         self.recorded.clear()
         gc.collect()
-        self.card.t.cuda.empty_cache()
+        self.card.maker.give_back()
 
     def _kept(self, key, made, compute, few: bool = False):
         """What plays the pass ``key`` again: kept already, or made now. ``made()`` gives the tensors it reads, by

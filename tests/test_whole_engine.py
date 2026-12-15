@@ -22,6 +22,7 @@ import integer_spec  # noqa: E402
 from fjotur.contract import Allowed, Array, ChunkRef, JobState, LayerState, MatrixState, Part, Sampling  # noqa: E402
 from fjotur.engine import CannotTakeBack, EngineError, NoRoom  # noqa: E402
 from fjotur.engines.whole.engine import WholeEngine  # noqa: E402
+from fjotur.engines import makers  # noqa: E402
 from fjotur.engines.whole import card, chance, image  # noqa: E402
 from fjotur.engines.whole.forward import Processor  # noqa: E402
 
@@ -1049,6 +1050,7 @@ def test_what_a_card_has_free_is_of_its_own_memory_not_what_the_driver_lends():
     core = card.Card.__new__(card.Card)
     core.device, core.others, core.unshown = torch.device("cuda"), None, 0
     core.t = driver = Driver(total=12 * gib, others=gib // 2, held=6 * gib, used=4 * gib)
+    core.maker = makers.Nvidia(driver)  # (the driver stands for NVIDIA's runtime, as the card asks it)
     assert core.free() == 12 * gib - gib // 2 - 4 * gib and core.others == gib // 2 and driver.handed_back == 0
     assert core.free(settled=True) == 12 * gib - gib // 2 - 4 * gib - (64 << 20) and driver.handed_back == 1
     driver.held, driver.used = 13 * gib, 10 * gib  # more than the card has: the driver lends, and still calls 8 MB free
@@ -3770,6 +3772,7 @@ def test_what_a_card_takes_beside_pytorchs_count_is_told_from_what_others_use():
     core = card.Card.__new__(card.Card)
     core.device, core.others, core.unshown = torch.device("cuda"), None, 0
     core.t = driver = Driver(total=12 * gib, others=gib, held=6 * gib, used=6 * gib)
+    core.maker = makers.Nvidia(driver)  # (the driver stands for NVIDIA's runtime, as the card asks it)
     assert core.free() == 5 * gib and core.others == gib
     core.others_first = core.others
     start = core.room_bytes()

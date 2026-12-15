@@ -3056,9 +3056,10 @@ def cards_kernels():
     """The card's own kernels, and where their tensors lie: on a card where there is one, else their text compiled
     for this processor (a real thread to a thread of the card)."""
     if torch.cuda.is_available():
+        from fjotur.engines import makers
         from fjotur.engines.whole import card_own
 
-        return card_own.OwnKernels(torch, torch.device("cuda")), "cuda"
+        return card_own.OwnKernels(torch, torch.device("cuda"), makers.Nvidia(torch)), "cuda"
     import kernels_on_a_processor
 
     return kernels_on_a_processor.here(torch), "cpu"

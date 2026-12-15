@@ -249,3 +249,28 @@ def test_failed_pieces_done_again_another_way_are_a_new_batch_and_the_first_batc
     assert book.about("alex", first)["continued_by"] == [again] and book.about("alex", again)["continued_by"] == [third]
     with pytest.raises(ValueError, match="no failed"):
         book.draft_retry("alex", first, "anything")
+
+
+def test_a_plan_names_the_weights_it_runs_and_a_trial_of_other_weights_under_the_same_name_is_not_taken_over(tmp_path):
+    weights = {"m": "a" * 64}
+    book = Ledger(str(tmp_path / "w.db"), lambda: 1000.0, weights_of=lambda model: weights.get(model))
+    trial = book.create("alex", "m", "summarize", {"kind": "text"}, {}, [("d.txt", "doc")], trial=True)
+    assert book.about("alex", trial)["weights"] == "a" * 64
+    plan = book.plan("alex", book.about("alex", trial)["plan"])
+    assert plan["spec"]["method"]["weights"] == "a" * 64
+    work = book.to_do(10)[0]
+    assert book.commit(work, "done", "ok")
+    weights["m"] = "b" * 64  # the model's files changed under the same name: the trial's answer is not this work's
+    batch = book.create("alex", "m", "summarize", {"kind": "text"}, {}, [("d.txt", "doc")])
+    assert book.results("alex", batch)[0]["state"] == "waiting"
+    assert book.plan("alex", book.about("alex", batch)["plan"])["spec_hash"] != plan["spec_hash"]
+
+
+def test_where_the_weights_are_not_known_a_plan_is_what_it_was_before_they_were_named(tmp_path):
+    from fjotur.batch.ledger import digest
+
+    book = Ledger(str(tmp_path / "n.db"), lambda: 1000.0)
+    batch = book.create("alex", "m", "summarize", {"kind": "text"}, {}, [("d.txt", "doc")])
+    spec = book.plan("alex", book.about("alex", batch)["plan"])["spec"]
+    assert "weights" not in spec["method"] and book.about("alex", batch)["weights"] is None
+    assert spec["items"][0]["inputs"][0]["sha256"] == digest("doc", "summarize", {"kind": "text"}, "m", {})

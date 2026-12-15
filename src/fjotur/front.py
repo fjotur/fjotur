@@ -95,7 +95,7 @@ from .contract import ChunkRef, Sampling, Slot
 from .coordinate import DraftingLine
 from .dispatch import Dispatch, GuessCosts, HelpTheWaiting
 from .jobs import Busy, JobQueue, LineLost, NoRoomHere, Reading, Yielded
-from .measure import measure_sharing, survey, time_checking, time_drafting, time_guessing
+from .measure import TRUSTED_PROBE_LAYERS, measure_sharing, survey, time_checking, time_drafting, time_guessing
 from .pace import STRETCH_S, LineWatch, Slowdowns, busy_otherwise, scaled
 from .place import KeepShare, Link, NoPlacement, Stage, WithinBudget, line_of
 from .place import _needs as needs
@@ -232,6 +232,7 @@ class Pool:
         self._lay_out_again_at = 0.0  # when a model not served though devices are here is laid out again (``_look``)
         self._held_last: dict[str, tuple[int, int, int | None]] = {}  # what ``holding`` found last, said again while warming
         self.sharing: dict[str, str] = {}  # device -> why it was not measured sharing passes (it is served one job at a time)
+        self.probed: dict[str, str] = {}  # device -> how it was timed, where not half the model deep (it would not load that)
         self._direct = direct  # name -> the devices it says it hands work to without the meeting point
         self._guesser, self._passes, self.without_guesser = guesser, {}, {}
         self._drafting: dict = {}  # the main line's stages -> what a pass costs over k guesses there, and a draft
@@ -342,7 +343,21 @@ class Pool:
                 options = {} if self._probe is None else {"layers": self._probe}
                 self._measuring("layers")
                 try:
-                    survey(self._cap, agent, self._weights, self._layers, self._prompts, when=self._when(), curves=(), **options)
+                    try:
+                        survey(self._cap, agent, self._weights, self._layers, self._prompts, when=self._when(), curves=(), **options)
+                    except AgentError as error:
+                        # Half the model, the probe's own depth, may be more than a device lends that would still hold
+                        # its share of a line: it is timed again as shallow as a timing is still to be trusted.
+                        shallow = TRUSTED_PROBE_LAYERS
+                        if self._probe is not None or self._layers // 2 <= shallow:
+                            raise
+                        try:
+                            survey(self._cap, agent, self._weights, self._layers, self._prompts, when=self._when(), curves=(),
+                                   layers=shallow)
+                        except AgentError as again:
+                            raise AgentError(f"{again} (timed {shallow} layers deep, after half the model: {error}; "
+                                             "--probe sets how deep)") from None
+                        self.probed[name] = f"timed {shallow} layers deep, as half the model would not load: {error}"
                 except AgentError as error:
                     # It will not hold the model. A device too small for it (a phone) can still hold the guesser
                     # and write ahead for a line that is elsewhere, so it is turned away only if it holds neither.
@@ -1098,6 +1113,8 @@ class Pool:
                     happened.append(f"  - {name} will not hold the guesser: {self.without_guesser[name]}")
                 if name in self.only_guesser:
                     happened.append(f"  - {name} holds the guesser only: {self.only_guesser[name]}")
+                if name in self.probed:
+                    happened.append(f"  - {name} {self.probed.pop(name)}")
                 if name in self.sharing:
                     happened.append(f"  - {name} serves one job at a time (not measured sharing passes: {self.sharing[name]})")
                 if name in self.curves_said:
@@ -1738,7 +1755,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--http-cert", default=None, help="certificate file: the HTTP entry is then HTTPS (needed to listen beyond this machine)")
     parser.add_argument("--http-key", default=None, help="the certificate's private key file")
     parser.add_argument("--wait", type=float, default=600.0, help="seconds to wait for each device to come")
-    parser.add_argument("--probe", type=int, default=None, help="how deep the layer-timing probe goes; it must fit every device")
+    parser.add_argument("--probe", type=int, default=None, help="how deep the layer-timing probe goes, on every device; unset: half the model, or %d layers on a device that will not load that" % TRUSTED_PROBE_LAYERS)
     parser.add_argument("--whole-only", action="store_true", help="never cut the model between devices")
     parser.add_argument("--link-gbps", type=float, default=1.0,
                         help="how fast data moves between devices; not measured here (0.12 was measured on one wireless network)")

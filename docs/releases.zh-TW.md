@@ -33,7 +33,7 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
    README、安裝說明與下載頁的指令都指向 `https://github.com/fjotur/fjotur/releases/latest/download/install.sh`
    (Windows 是 `install.ps1`),所以裝到的永遠是最新的 release。release 的說明就是 tag 的說明,要寫給使用者看。
    tag 必須等於 `pyproject.toml` 的版號,不一樣就不發。私有的 repo 推 tag 不會觸發它。不經 PyPI:那裡的 `fjotur`
-   只佔名字(0.0.1),沒發布過的安裝腳本預設裝的是那個名字,所以要裝真的版本,一定要用 release 上的安裝腳本。
+   只佔名字(0.0.1),沒發布過的安裝腳本沒有用 FJOTUR_SOURCE 指定 wheel 時什麼都不裝,所以要裝真的版本,一定要用 release 上的安裝腳本。
 6. **主人自己對過再簽、再發**:在主人的 Mac 上跑 `python3 install/sign_release.py v<版號> --key <簽章金鑰的檔>`。它下載草稿的
    檔案，從 tag 那個 commit 的乾淨匯出自己再建一次(wheel、原始碼包、兩份安裝腳本在哪裡建都一模一樣;hatchling 與建置用的 Python 都釘了版本，見 `sign_release.py` 的 `BUILD_PYTHON`:原始碼包是 Python 壓縮的,3.14 與 3.15 壓出來不一樣),
    有一個位元組不同就停下來、不簽。都一樣才寫出清單 `manifest.json`(每個檔的大小與 sha256、版號、發布與到期時間),
@@ -74,6 +74,12 @@ release 的工作在 GitHub 上要等主人按核准才跑(`environment: release
 - 請求長到沒有一台機器放得下時,每種 API 格式和聊天頁都會說清楚,並說讀到哪裡,請使用者開新的對話。
 - 模型還在載入時,串流會先開始,並回報載入到哪裡;模型閒置 15 分鐘才放掉(原本是 5 分鐘)。(真機驗過)
 - 一直放不下的工作,幾分鐘內就會說,不再反覆讀一個小時。(真機驗過)
+- Linux 機器可以加入池子：主機會清點處理器、記憶體、NVIDIA 顯示卡和處理器分區,`fjotur install` 會把它裝成使用者自己的 systemd 服務，開機就跑，沒人登入也一樣。沒有螢幕的伺服器一律出借。搭配 CUDA 13 版的 PyTorch 時,Linux 上的顯示卡又能用位元組乘法了。(真機驗過)
+- 在 Linux 上，沒有登入過的使用者(用 `su` 切過去的，或剛開機的機器)也能用 `fjotur install`:它會開 linger,等使用者自己的 systemd 起來;系統兩樣都不允許時，什麼都不裝，並說出管理員要跑的那一行。(真機驗過)
+- 放不下半個模型來量速度的機器(例如卡借出的量少於大模型的一半),改用 12 層來量，不再被拒於池子外;`--probe` 一樣可以指定層數。
+- 讀過前幾層後要依 token 查表的模型(Qwen4),只借卡時會說第一段要放在處理器上，不再說成哪裡都放不下。
+- 用 MLX 出借的機器(Mac 上原廠的浮點模型)可以跑 Qwen3.5 的模型,工具呼叫也跟整數引擎一樣照語法寫,所以可以要求它一定要呼叫工具(`tool_choice` 設 `required`,或指定函式)。(真機驗過)
+- 在 Linux 桌機上，機器會像在 Mac 和 Windows 上一樣讓給主人：鍵盤或滑鼠在用的時候(GNOME 的 Wayland 和 X11,KDE 的 X11)、有東西佔滿螢幕的時候(X11),以及用電池的時候。看不出來的情況，跟以前一樣一律出借。
 
 ### v1.8.0(2026-12-15)
 

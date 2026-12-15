@@ -280,11 +280,12 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
 - `plan`、`approval`:這一批照的計畫與開始它的核准(見 work-ledger.md,不公開);2026-12-04 之前建的批次是 null。
+- `weights`(2026-12-15):這一批用的是哪一份權重，照這個版本釘住的寫：有整數模型檔的寫 `whole:` 加上它的 SHA-256,沒有的寫 `files:` 加上對原始權重檔清單算的 SHA-256;計畫的 `spec.method` 也會記下它，所以同一個名字的模型換過檔案，就是另一份計畫，試做的結果也不會沿用過去。不知道權重時是 null(這個版本沒有釘住、或沒有釘任何權重檔的模型，或加這一欄之前建的批次),這種計畫的內容跟以前一樣。
 - `state`:`waiting_for` 是「沒有任何一台能做」,這時有 `waiting_for`(哪幾台、為什麼;排不出版面時鍵是 `pool`;前端連不上時——例如主機或前端正在重新啟動——鍵是 `front`;線或幫手經過這一批不能去的機器、要等能去的那幾台排出線時,鍵是 `destination`),沒有 `eta_s`。還有機器在做、只是少了一台時是 `running`,`held` 寫被主人拿回的那幾台(「PC 已讓出,mini 繼續處理」),照池子當下的狀態,不必等到有一份被打斷。
 - `machines`:最近一分鐘真的做完過的裝置,被主人拿回的機器不算在內。慢的機器只在「交給它整批會比較早做完」時才分到,所以不會每台都出現,畫面不寫「每台都在做」。
 - `yielded`:因為機器讓出、前端重新部署而重排的次數(那幾份從頭再做,不算失敗)。
 - `rate_per_minute`、`eta_s`:只看現在這組機器最近幾分鐘做完的;機器多了或少了就重新數,數夠之前是 null 或沒有。
-- `GET /api/batches/{id}/results`:`{"pieces": [{"n", "place", "state", "value", "code", "reason", "machines"}]}`,每份照順序。`place` 是來源(「list.csv, row 3」「合約.pdf」,有幾頁沒字時也寫在這裡);`state` 是 `waiting`、`done`、`failed`、`unreadable`、`too_long`;`value` 是文字或欄位的物件(沒找到的欄位是 null)。沒做成的那份有 `code`,是固定的代號,網頁照它用自己的話說;`reason` 是英文的原句,給紀錄用,不會引用模型的回答。代號:
+- `GET /api/batches/{id}/results`:`{"pieces": [{"n", "place", "state", "value", "code", "reason", "machines", "usage"}]}`,每份照順序。`usage`(2026-12-15)是算這一份花了多少:`{"prompt_tokens", "completion_tokens", "seconds"}`,前兩個是入口算的讀與寫的字數(入口沒說時是 null),`seconds` 是從送到入口到拿到回答的秒數(在前台等座位的時間也算在裡面，所以不只是運算的時間),用的是不會因系統校時而跳動的時鐘。入口拒絕的那份、沿用試做結果的那份(只算了一次，記在試做那裡)、加這一欄之前存的結果，都是 null;做到一半被打斷(機器被拿回、前台重新啟動)而白做的，不算進來。一批的進度也會帶這一批的加總，不含任何內容:`usage: {prompt_tokens, completion_tokens, seconds, pieces}`,只加在這一批裡算的、有 `usage` 的那幾份(`pieces` 是有幾份);在後來的批次裡重做的那份，算在那一批，不會重複算。`place` 是來源(「list.csv, row 3」「合約.pdf」,有幾頁沒字時也寫在這裡);`state` 是 `waiting`、`done`、`failed`、`unreadable`、`too_long`;`value` 是文字或欄位的物件(沒找到的欄位是 null)。沒做成的那份有 `code`,是固定的代號,網頁照它用自己的話說;`reason` 是英文的原句,給紀錄用,不會引用模型的回答。代號:
   - `no_field`:欄位全部是 null(沒有找到任何一個欄位)
   - `not_json`、`not_object`:回答不是一個 JSON 物件
   - `wrong_fields`:欄位不是要的那幾個(缺了或多了)
@@ -349,6 +350,19 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ### OpenAI 批次 API
 
 腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
+
+### 批次合約(第 1 版)
+
+這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches` 與 `/api/plans` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API: 1`。只有這裡答應的東西改掉或拿掉時，這個數字才會往上加;程式看到別的數字就停下來說明，不要自己猜。
+
+- **路徑與方法:**`POST /api/batches`、`GET /api/batches`、`GET /api/batches/{id}`、`GET /api/batches/{id}/results`、`GET /api/batches/{id}/export`(權杖放在標頭，不走連結)、`POST /api/batches/{id}/cancel`、`POST /api/batches/{id}/retry`、`GET /api/plans/{plan}`、`POST /api/plans/{plan}/start`;內容照上面寫的。
+- **權杖與名字:** 權杖放在 `X-Fjotur-Token`,從 `secrets/batches-token.json` 讀;替誰交的寫在 `X-Fjotur-Caller`(1 到 40 個英文字母、數字、`-` 或 `_`)。每個名字只看得到自己的批次與計畫，它提出的計畫、給的核准，主機都記在 `local:<名字>` 底下。名字要由程式自己分清楚：拿著權杖的人可以用任何名字，所以看得到、也取消得了任何名字底下交的批次;分辨誰是誰是程式的工作。
+- **答應會有的欄位:** 進度有 `id`、`model`、`instruction`、`shape`、`settings`、`state`、`counts`、`created_at`、`plan`、`weights` 與 `usage`;`results` 的每一份有 `n`、`place`、`state`、`value`、`code`、`reason`、`machines` 與 `usage`;計畫有 `id`、`spec_hash`、`spec` 與 `state`。上面說可以是 null 的欄位，就可能是 null。
+- **狀態:** 批次是 `scheduled`、`running`、`waiting_for`、`done`、`cancelled` 或 `expired`;每一份是 `waiting`、`done`、`failed`、`unreadable` 或 `too_long`。代號就是上面列的那些。
+- **intent:** 同一個名字帶同一個 `intent` 再交一次，拿回的是第一次建的那批;要再跑一次，就用新的 `intent`。
+- **會被拒絕的:** 沒寫名字，或名字不合規則，回 400 `bad_caller`;別的名字的批次、主人的批次，回 404 `not_found`,就像不存在一樣;刪除，以及上面兩組以外的路徑，回 403 `bad_token`。權杖不對也是 403 `bad_token`:主機重新啟動、換了權杖，程式重讀一次檔案再試一次。錯誤的內容是 `{"error", "code"}`;程式看 `code`,`error` 是留作紀錄的英文句子。
+- **不用換版就可能加上的:** 欄位、批次狀態、每一份的狀態、代號。程式遇到不認得的欄位就當作沒有，遇到不認得的狀態或代號就當作「還沒完成」或「失敗」,不要因此停下來。
+- **權杖擋不住的:** 它讓用錯權限、或呼叫了不該呼叫的介面的程式碰不到主機的其他部分。它擋不住已經被人控制的程式：這台機器上以同一個使用者身分執行的每支程式，都讀得到網頁的權杖(從它的檔案，也從主機在 127.0.0.1 送出的首頁)和批次的資料庫，拿著網頁的權杖就能邀請機器或換金鑰。真正的隔開(換成系統裡的另一個使用者，首頁也不再把權杖交給每支本機程式)還沒做。
 
 ## 還沒有池子時：從網頁建立運算池(2026-12-13,主機那半已做;還沒在全新的機器上從頭走過)
 

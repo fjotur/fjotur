@@ -38,6 +38,19 @@ def by_a_temperature_alone(sampling) -> None:
                          "or to a share of the chance, nor go by penalties for what was written")
 
 
+def allowed_fit(allowed, last: int, gives_scores: bool) -> None:
+    """Refuses sets of allowed tokens (``contract.Allowed``) that are not said as a pass takes them: to a chunk
+    that gives no scores, not one to each of the ``last`` positions, or a set that is not one row of bytes. (Whether
+    a set has a bit to each token the model scores, and allows any, is for whoever reads its bits.)"""
+    if not gives_scores:
+        raise EngineError("tokens are chosen among allowed ones by the part of a model that gives scores, which this is not")
+    if len(allowed.at) != last:
+        raise EngineError(f"allowed tokens for {len(allowed.at)} positions, where a token is chosen at the last {last}")
+    for mask in allowed.masks:
+        if mask.dtype != "uint8" or tuple(mask.shape) != (len(mask.data),):
+            raise EngineError(f"a set of allowed tokens of shape {tuple(mask.shape)} in {mask.dtype}: it is one row of bytes (uint8)")
+
+
 class NoRoom(EngineError):
     """The device has no memory left for this job now (what it remembers, or the pass it would share): nothing is
     wrong with the job, and it can go on when there is room, or on another device. (A job that has read as much

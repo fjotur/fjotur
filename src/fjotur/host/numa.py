@@ -116,6 +116,55 @@ class WindowsNodes:
         return len(ids)
 
 
+def cpu_list(text: str) -> list[int]:
+    """The logical processors a kernel's list names: ``0-3,8-11`` (a range's ends included), as in ``cpulist``."""
+    found = []
+    for part in text.strip().split(","):
+        if not part:
+            continue
+        first, _, last = part.partition("-")
+        found.extend(range(int(first), int(last or first) + 1))
+    return found
+
+
+class LinuxNodes:
+    """Linux: the nodes from ``/sys/devices/system/node`` (each one's ``cpulist``), only the logical processors this
+    process may run on counted (a container's or ``taskset``'s); a process kept on one by its affinity. Memory follows
+    by the kernel's first touch: a page lands beside the processor that first writes it. The affinity set is the
+    calling thread's, which the threads it starts afterwards take: so it is bound before the engine starts any."""
+
+    ROOT = "/sys/devices/system/node"
+
+    def __init__(self, listdir=None, read=None, allowed=None, set_allowed=None):
+        import os
+
+        self._listdir = listdir or os.listdir
+        self._read = read or (lambda path: open(path, encoding="utf-8").read())
+        self._allowed = allowed or (lambda: os.sched_getaffinity(0))
+        self._set = set_allowed or (lambda ids: os.sched_setaffinity(0, ids))
+
+    def _nodes(self) -> list[list[int]]:
+        try:
+            names = self._listdir(self.ROOT)
+        except OSError:  # a kernel built without NUMA: one node
+            return []
+        numbered = sorted(int(n[4:]) for n in names if n.startswith("node") and n[4:].isdigit())
+        allowed = set(self._allowed())
+        nodes = [[i for i in cpu_list(self._read(f"{self.ROOT}/node{n}/cpulist")) if i in allowed] for n in numbered]
+        return [ids for ids in nodes if ids]  # a node of memory alone, or none of whose processors are ours, is not lent
+
+    def counts(self) -> tuple[int, ...]:
+        nodes = self._nodes()
+        return tuple(len(ids) for ids in nodes) if len(nodes) > 1 else ()
+
+    def bind(self, node: int) -> int:
+        nodes = self._nodes()
+        if not 0 <= node < len(nodes):
+            raise ValueError(f"there is no node {node} here: this machine has {len(nodes)}")
+        self._set(set(nodes[node]))
+        return len(nodes[node])
+
+
 def nodes_for(system: str) -> Nodes:
     """The platform's way of asking for and keeping to nodes (``platform.system()``'s name)."""
-    return WindowsNodes() if system == "Windows" else OneNode()
+    return {"Windows": WindowsNodes, "Linux": LinuxNodes}.get(system, OneNode)()

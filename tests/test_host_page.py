@@ -429,6 +429,7 @@ def test_a_batch_is_handed_in_followed_exported_retried_and_deleted_through_the_
     assert status == 200 and raw.decode("utf-8-sig").splitlines()[1].startswith("\"list.csv, row 2\",done,王,1,,plan_")
     pieces = json.loads(ask_page_as(actions, tmp_path, "GET", f"/api/batches/{batch}/results")[1])["pieces"]
     assert [p["code"] for p in pieces] == [None, "not_json"]
+    assert all("usage" in p for p in pieces) and pieces[0]["usage"]["seconds"] == 0.0  # what computing each took, through the page
     files = tmp_path / "web"
     server = PageServer(actions, files, TOKEN, port=0)
     try:  # a download by an ordinary link: no headers, the token in the link; without it, refused

@@ -38,7 +38,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ...contract import Allowed, Array, ChosenState, ChunkRef, JobState, LayerState, MatrixState, Output, Sampling, TableState
-from ...engine import CannotTakeBack, EngineError, NoRoom
+from ...engine import CannotTakeBack, EngineError, NoRoom, allowed_fit
 from . import chance
 from .drafts import Drafting, remembered
 from ..gathering import Gathering
@@ -593,14 +593,8 @@ class WholeEngine:
         most often the set of the step before."""
         if allowed is None:
             return None
-        if not chunk.gives_scores:
-            raise EngineError("tokens are chosen among allowed ones by the part of a model that gives scores, which this is not")
-        if len(allowed.at) != last:
-            raise EngineError(f"allowed tokens for {len(allowed.at)} positions, where a token is chosen at the last {last}")
+        allowed_fit(allowed, last, chunk.gives_scores)
         vocab = chunk.source.whole.vocab
-        for mask in allowed.masks:
-            if mask.dtype != "uint8" or tuple(mask.shape) != (len(mask.data),):
-                raise EngineError(f"a set of allowed tokens of shape {tuple(mask.shape)} in {mask.dtype}: it is one row of bytes (uint8)")
         try:
             sets = []
             for mask in allowed.masks:

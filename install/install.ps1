@@ -1,16 +1,20 @@
 # Installs Fjotur (its command: `fjotur`) on Windows, then looks at what this machine still needs.
 #   powershell -ExecutionPolicy ByPass -c "irm <where this file is published>/install.ps1 | iex"
 # FJOTUR_SOURCE: what to install (a wheel's address or path, or a package name); set by the published copy of this file.
+# Unpublished and not set, it installs nothing: the name on PyPI is only held, and a copy from the repository is not a release.
 # FJOTUR_RELEASE: the release whose signed manifest is checked before anything of it is installed (the published copy
 # says which; empty: nothing to check, as for a wheel built here). The checker: the code that checks it.
 # Run through `iex`, `exit` would close the owner's own window: a refusal throws instead.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Windows PowerShell 5.1 downloads many times slower while it draws progress
 
-$source = if ($env:FJOTUR_SOURCE) { $env:FJOTUR_SOURCE } else { "fjotur" }
+$source = if ($env:FJOTUR_SOURCE) { $env:FJOTUR_SOURCE } else { "" }
 $release = if ($null -ne $env:FJOTUR_RELEASE) { $env:FJOTUR_RELEASE } else { "" }
 $checker = ''
 $repository = "https://github.com/fjotur/fjotur"
+if (-not $source) {
+    throw "not installed: this copy of install.ps1 does not say what to install. Use the one on a release, irm $repository/releases/latest/download/install.ps1 | iex, or set FJOTUR_SOURCE to a wheel's address or path."
+}
 
 # uv (it installs Python and Fjotur into your user folder; nothing system-wide), this version only, its download checked
 # against the sha256 written here. It checks each Python it downloads against the sha256 it carries.

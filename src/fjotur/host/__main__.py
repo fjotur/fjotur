@@ -670,7 +670,9 @@ def main(argv=None) -> None:
 
             pool_now = lambda: snapshot.read(settings_path.parent / "pool.json", time.time)[0]  # noqa: E731
             entry_key = lambda: key_path.read_text(encoding="utf-8").strip()  # noqa: E731
-            ledger = Ledger(str(settings_path.parent / "batches.db"), time.time)
+            # a plan names the weights it runs, as this version pins them (catalog.Model.weights_digest)
+            ledger = Ledger(str(settings_path.parent / "batches.db"), time.time,
+                            weights_of=lambda model: pinned[model].weights_digest() if model in pinned else None)
             scheduler = Scheduler(ledger, entry_send(settings.front.http_port, entry_key), seats_from(pool_now))
             def machines_now():  # the pool's machines as its front last said them (with the driver's own); None until it has
                 pool = pool_now()

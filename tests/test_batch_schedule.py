@@ -38,7 +38,7 @@ def setup(tmp_path, entry, seats=4, clock=None):
     clock = clock or Clock()
     book = Ledger(str(tmp_path / "b.db"), clock)
     pool = {"m": Seats(seats)}
-    runs = Scheduler(book, entry, lambda: pool, clock=clock, start=lambda run: run(), jitter=lambda: 0.5)
+    runs = Scheduler(book, entry, lambda: pool, clock=clock, timer=clock, start=lambda run: run(), jitter=lambda: 0.5)
     return book, runs, pool, clock
 
 
@@ -357,3 +357,53 @@ def test_a_piece_the_pool_cut_short_is_yielded_with_the_machines_held_not_kept_o
         with pytest.raises(Yielded) as raised:
             send({"model": "m", "messages": USER, "temperature": 0}, 0, lambda: False)
         assert raised.value.held == {"mini": "the owner paused it"} and "no device" in str(raised.value)
+
+
+def test_each_kept_result_says_what_computing_it_took_and_one_taken_over_from_a_trial_says_nothing(tmp_path):
+    clock = Clock()
+
+    def how(body):
+        clock.now += 2.5  # the entry takes this long to answer
+        if "doc 1" in body["messages"][-1]["content"]:
+            return Sent(400, {"error": {"message": "too long", "type": "invalid_request_error"}})
+        return Sent(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                          "usage": {"prompt_tokens": 120, "completion_tokens": 7, "total_tokens": 127}}, ("pc.card",))
+
+    book, runs, _, _ = setup(tmp_path, Entry(how), clock=clock)
+    trial = book.create("alex", "m", "summarize", TEXT, {}, docs(1), trial=True)
+    runs.round()
+    assert book.results("alex", trial)[0]["usage"] == {"prompt_tokens": 120, "completion_tokens": 7, "seconds": 2.5}
+    batch = book.create("alex", "m", "summarize", TEXT, {}, docs(3))
+    for _ in range(3):
+        runs.round()
+    pieces = book.results("alex", batch)
+    assert pieces[0]["state"] == "done" and pieces[0]["usage"] is None  # the trial's, computed once and counted there
+    assert pieces[1]["state"] == "failed" and pieces[1]["usage"] is None  # refused: the entry computed nothing
+    assert pieces[2]["usage"] == {"prompt_tokens": 120, "completion_tokens": 7, "seconds": 2.5}
+    # the batch's sum, without its content: the piece computed here, not the trial's
+    assert runs.progress("alex", batch)["usage"] == {"prompt_tokens": 120, "completion_tokens": 7, "seconds": 2.5, "pieces": 1}
+
+
+def test_a_result_whose_entry_did_not_say_its_usage_keeps_the_seconds_and_no_tokens(tmp_path):
+    book, runs, _, _ = setup(tmp_path, Entry())
+    batch = book.create("alex", "m", "summarize", TEXT, {}, docs(1))
+    runs.round()
+    assert book.results("alex", batch)[0]["usage"] == {"prompt_tokens": None, "completion_tokens": None, "seconds": 0.0}
+
+
+def test_a_piece_done_again_in_a_later_batch_is_counted_in_that_batch_and_not_twice(tmp_path):
+    def how(body):
+        ok = "only JSON" in body["messages"][0]["content"]
+        return Sent(200, {"choices": [{"message": {"content": json.dumps({"甲方": "王", "金額": 1}) if ok else "?"}, "finish_reason": "stop"}],
+                          "usage": {"prompt_tokens": 10, "completion_tokens": 2}}, ("pc.card",))
+
+    book, runs, _, _ = setup(tmp_path, Entry(how))
+    first = book.create("alex", "m", "extract", FIELDS, {}, docs(2))
+    runs.round()
+    assert runs.progress("alex", first)["usage"]["pieces"] == 2  # both computed, both failed
+    draft = book.draft_retry("alex", first, "extract, only JSON")
+    again = book.start_plan("alex", draft["plan"])
+    runs.round()
+    assert runs.progress("alex", again)["usage"] == {"prompt_tokens": 20, "completion_tokens": 4, "seconds": 0.0, "pieces": 2}
+    assert runs.progress("alex", first)["counts"]["done"] == 2  # the first batch's pieces follow into the one that redid them
+    assert runs.progress("alex", first)["usage"]["pieces"] == 0  # but what that took is the later batch's

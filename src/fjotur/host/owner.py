@@ -10,6 +10,7 @@ the input says.
 from __future__ import annotations
 
 import ctypes
+import os
 import pathlib
 import time
 from typing import Callable, Protocol
@@ -97,7 +98,142 @@ def _mac_hid_idle_ns() -> Callable[[], int | None] | None:
     return read
 
 
+class SessionBus:
+    """The user's session D-Bus, through libdbus in this process: asked every second, a program of its own each time
+    (``gdbus``, ``busctl``) would cost what MacIdle's note says. ``call`` gives a method's first answer when it is a
+    number or a truth, None where it cannot be had (no session, nobody serving that name), and raises nothing. A host
+    started at boot by lingering is there before anyone logs in, so a connection is tried again, at most every
+    ``retry`` seconds, until a session's bus answers, and again after it goes."""
+
+    def __init__(self, address: Callable[[], str], clock: Callable[[], float] = time.monotonic, retry: float = 30.0,
+                 library: str = "libdbus-1.so.3"):
+        self.address, self.clock, self.retry, self.library = address, clock, retry, library
+        self._lib, self._conn, self._tried = None, None, None
+
+    def _connect(self):
+        if self._conn is not None:
+            if self._lib.dbus_connection_get_is_connected(self._conn):
+                return self._conn
+            self._drop()
+        if self._tried is not None and self.clock() - self._tried < self.retry:
+            return None
+        self._tried = self.clock()
+        lib = self._load()
+        if lib is None:
+            return None
+        error = ctypes.create_string_buffer(64)  # a DBusError: two pointers, some bits and padding
+        lib.dbus_error_init(error)
+        conn = lib.dbus_connection_open_private(self.address().encode(), error)
+        if not conn:
+            lib.dbus_error_free(error)
+            return None
+        lib.dbus_connection_set_exit_on_disconnect(conn, False)
+        if not lib.dbus_bus_register(conn, error):
+            lib.dbus_error_free(error)
+            lib.dbus_connection_close(conn)
+            lib.dbus_connection_unref(conn)
+            return None
+        self._conn = conn
+        return conn
+
+    def _load(self):
+        if self._lib is None:
+            try:
+                lib = ctypes.cdll.LoadLibrary(self.library)
+            except OSError:
+                return None
+            vp, c_char_p, c_int = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int
+            for name, res, args in (("dbus_threads_init_default", c_int, []), ("dbus_error_init", None, [vp]),
+                                    ("dbus_error_free", None, [vp]), ("dbus_error_is_set", c_int, [vp]),
+                                    ("dbus_connection_open_private", vp, [c_char_p, vp]), ("dbus_bus_register", c_int, [vp, vp]),
+                                    ("dbus_connection_set_exit_on_disconnect", None, [vp, c_int]),
+                                    ("dbus_connection_get_is_connected", c_int, [vp]), ("dbus_connection_close", None, [vp]),
+                                    ("dbus_connection_unref", None, [vp]),
+                                    ("dbus_message_new_method_call", vp, [c_char_p, c_char_p, c_char_p, c_char_p]),
+                                    ("dbus_connection_send_with_reply_and_block", vp, [vp, vp, c_int, vp]),
+                                    ("dbus_message_unref", None, [vp]), ("dbus_message_iter_init", c_int, [vp, vp]),
+                                    ("dbus_message_iter_get_arg_type", c_int, [vp]), ("dbus_message_iter_get_basic", None, [vp, vp])):
+                function = getattr(lib, name)
+                function.restype, function.argtypes = res, args
+            lib.dbus_threads_init_default()
+            self._lib = lib
+        return self._lib
+
+    def _drop(self):
+        self._lib.dbus_connection_close(self._conn)
+        self._lib.dbus_connection_unref(self._conn)
+        self._conn = None
+
+    def call(self, name: str, path: str, interface: str, method: str, timeout_ms: int = 500) -> int | None:
+        conn = self._connect()
+        if conn is None:
+            return None
+        lib = self._lib
+        message = lib.dbus_message_new_method_call(name.encode(), path.encode(), interface.encode(), method.encode())
+        if not message:
+            return None
+        error = ctypes.create_string_buffer(64)
+        lib.dbus_error_init(error)
+        reply = lib.dbus_connection_send_with_reply_and_block(conn, message, timeout_ms, error)
+        lib.dbus_message_unref(message)
+        if not reply:
+            lib.dbus_error_free(error)
+            return None
+        try:
+            where = ctypes.create_string_buffer(128)  # a DBusMessageIter
+            if not lib.dbus_message_iter_init(reply, where):
+                return None
+            kind = chr(lib.dbus_message_iter_get_arg_type(where))
+            if kind not in "tuxib":  # uint64, uint32, int64, int32, boolean
+                return None
+            value = (ctypes.c_uint64 if kind == "t" else ctypes.c_int64 if kind == "x" else
+                     ctypes.c_uint32 if kind in "ub" else ctypes.c_int32)()
+            lib.dbus_message_iter_get_basic(where, ctypes.byref(value))
+            return value.value
+        finally:
+            lib.dbus_message_unref(reply)
+
+
+def session_bus_address(environ=os.environ, uid: Callable[[], int] = os.getuid) -> str:
+    """Where the user's session bus is: as the environment says, or where systemd puts it for a host started before
+    any login set the environment."""
+    return environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{uid()}/bus"
+
+
+# How long since the last input, asked of the desktop the owner is logged in to, in the order tried: GNOME's
+# compositor (Mutter), on Wayland and on X11; KDE Plasma's screen locker, on X11 (on Wayland KWin answers that it is
+# not supported there, so it cannot be told). Both in milliseconds. KDE is asked by its own name: the freedesktop.org
+# screen saver name it also holds may be another desktop's, whose idle time the specification gives in seconds.
+LINUX_IDLE = (("gnome", ("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
+                         "org.gnome.Mutter.IdleMonitor", "GetIdletime"), 1000.0),
+              ("kde", ("org.kde.screensaver", "/ScreenSaver", "org.freedesktop.ScreenSaver",
+                       "GetSessionIdleTime"), 1000.0))
+
+
+class LinuxIdle:
+    """The idle time the owner's desktop keeps, over the session bus: GNOME's, else KDE's, whichever answers, the one
+    that answered asked first. None where none does (a server nobody sits at, another desktop): the units are then
+    held only by the pause file, as on a machine whose input cannot be told."""
+
+    def __init__(self, call: Callable[..., int | None], sources=LINUX_IDLE):
+        self.call, self.sources = call, list(sources)
+        self.said_by = None  # which desktop answered last
+
+    def seconds(self) -> float | None:
+        for i, (desktop, where, per_second) in enumerate(self.sources):
+            found = self.call(*where)
+            if found is not None:
+                if i:
+                    self.sources.insert(0, self.sources.pop(i))
+                self.said_by = desktop
+                return found / per_second
+        self.said_by = None
+        return None
+
+
 def idle_clock_for(system: str) -> IdleClock | None:
+    if system == "Linux":
+        return LinuxIdle(SessionBus(session_bus_address).call)
     return {"Windows": WindowsIdle, "Darwin": MacIdle}.get(system, lambda: None)()
 
 
@@ -276,6 +412,176 @@ def mac_full_screen() -> object:
         cf.CFRelease(windows)
 
 
+def user_environment(run: Callable[[list[str]], str] | None = None) -> dict[str, str] | None:
+    """The environment of the user's systemd manager, which GNOME and KDE fill in at login (DISPLAY, WAYLAND_DISPLAY,
+    XAUTHORITY): a host started at boot has none of it in its own. None where it cannot be had."""
+    import subprocess
+
+    def asked(words):
+        return subprocess.run(words, capture_output=True, text=True, timeout=5, check=True).stdout
+
+    try:
+        said = (run or asked)(["systemctl", "--user", "show-environment"])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return dict(line.split("=", 1) for line in said.splitlines() if "=" in line)
+
+
+def xauthority_cookie(path: str | None, display: str, read=lambda p: pathlib.Path(p).read_bytes()) -> bytes | None:
+    """The MIT-MAGIC-COOKIE-1 an Xauthority file keeps for a local ``display`` (":0", ":0.0"), None where there is
+    none (no file, or a server that asks for none). Each entry: a family (2 bytes), then address, display number, name
+    and data, each a 2-byte length and its bytes, all big-endian."""
+    if not path:
+        return None
+    try:
+        raw = read(path)
+    except OSError:
+        return None
+    number = display.rsplit(":", 1)[-1].split(".")[0].encode()
+    at, found = 0, []
+    while at + 2 <= len(raw):
+        family = int.from_bytes(raw[at:at + 2], "big")
+        at, fields = at + 2, []
+        for _ in range(4):
+            if at + 2 > len(raw):
+                return None
+            size = int.from_bytes(raw[at:at + 2], "big")
+            fields.append(raw[at + 2:at + 2 + size])
+            at += 2 + size
+        _, entry_number, name, data = fields
+        if name == b"MIT-MAGIC-COOKIE-1" and entry_number in (number, b"") and family in (256, 65535, 0):
+            found.append(data)  # local (by host name), any, or by address
+    return found[0] if found else None
+
+
+class X11FullScreen:
+    """Whether the active window of the owner's X11 session fills its screen, by what every window manager of the
+    freedesktop.org standard keeps on the root window (``_NET_ACTIVE_WINDOW``, and that window's ``_NET_WM_STATE``
+    holding ``_NET_WM_STATE_FULLSCREEN``): the window's class where one does, False where none does. None where it
+    cannot be told: no session, or a Wayland one, whose compositor tells no other program what fills the screen
+    (its X11 windows alone would leave out every other, so they are not asked). Through libxcb in this process,
+    which reports a server gone as an error where Xlib would end the host with it; the session's display is looked
+    for again, at most every ``retry`` seconds, until one answers, and again after it goes."""
+
+    def __init__(self, environment: Callable[[], dict[str, str] | None] = user_environment,
+                 clock: Callable[[], float] = time.monotonic, retry: float = 30.0, library: str = "libxcb.so.1"):
+        self.environment, self.clock, self.retry, self.library = environment, clock, retry, library
+        self._lib, self._conn, self._tried, self._atoms, self._root = None, None, None, {}, None
+
+    def __call__(self) -> object:
+        conn = self._connect()
+        if conn is None:
+            return None
+        try:
+            active = self._property(self._root, "_NET_ACTIVE_WINDOW", 1)
+            if active is None:
+                return None
+            window = int.from_bytes(active[:4], "little") if len(active) >= 4 else 0
+            if not window:
+                return False
+            state = self._property(window, "_NET_WM_STATE", 64) or b""
+            full = self._atom("_NET_WM_STATE_FULLSCREEN")
+            if not full or full not in [int.from_bytes(state[i:i + 4], "little") for i in range(0, len(state) - 3, 4)]:
+                return False
+            names = (self._property(window, "WM_CLASS", 64) or b"").split(b"\0")
+            return (names[1] if len(names) > 1 and names[1] else names[0]).decode("utf-8", "replace") or True
+        finally:
+            if self._lib.xcb_connection_has_error(conn):
+                self._drop()
+
+    def _connect(self):
+        if self._conn is not None:
+            return self._conn
+        if self._tried is not None and self.clock() - self._tried < self.retry:
+            return None
+        self._tried = self.clock()
+        found = self.environment() or {}
+        if found.get("WAYLAND_DISPLAY") or not found.get("DISPLAY") or self._load() is None:
+            return None
+        lib = self._lib
+        cookie = xauthority_cookie(found.get("XAUTHORITY"), found["DISPLAY"])
+        if cookie is not None:  # the session's own, handed to this connection alone: the host's environment is left
+            name, data = b"MIT-MAGIC-COOKIE-1", cookie
+            auth = self._Auth(len(name), name, len(data), data)
+            conn = lib.xcb_connect_to_display_with_auth_info(found["DISPLAY"].encode(), ctypes.byref(auth), None)
+        else:
+            conn = lib.xcb_connect(found["DISPLAY"].encode(), None)
+        if not conn or lib.xcb_connection_has_error(conn):
+            if conn:
+                lib.xcb_disconnect(conn)
+            return None
+        self._conn, self._atoms = conn, {}
+        self._root = lib.xcb_setup_roots_iterator(lib.xcb_get_setup(conn)).data.contents.root
+        return conn
+
+    def _load(self):
+        if self._lib is None:
+            try:
+                lib, libc = ctypes.cdll.LoadLibrary(self.library), ctypes.CDLL(None)
+            except OSError:
+                return None
+            vp, u32, c_int = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+
+            class Screen(ctypes.Structure):
+                _fields_ = [("root", u32)]
+
+            class ScreenIterator(ctypes.Structure):
+                _fields_ = [("data", ctypes.POINTER(Screen)), ("rem", c_int), ("index", c_int)]
+
+            class Cookie(ctypes.Structure):
+                _fields_ = [("sequence", ctypes.c_uint)]
+
+            class Auth(ctypes.Structure):
+                _fields_ = [("namelen", c_int), ("name", ctypes.c_char_p), ("datalen", c_int), ("data", ctypes.c_char_p)]
+
+            for name, res, args in (("xcb_connect", vp, [ctypes.c_char_p, vp]), ("xcb_connection_has_error", c_int, [vp]),
+                                    ("xcb_connect_to_display_with_auth_info", vp, [ctypes.c_char_p, vp, vp]),
+                                    ("xcb_disconnect", None, [vp]), ("xcb_get_setup", vp, [vp]),
+                                    ("xcb_setup_roots_iterator", ScreenIterator, [vp]),
+                                    ("xcb_intern_atom", Cookie, [vp, ctypes.c_uint8, ctypes.c_uint16, ctypes.c_char_p]),
+                                    ("xcb_intern_atom_reply", vp, [vp, Cookie, vp]),
+                                    ("xcb_get_property", Cookie, [vp, ctypes.c_uint8, u32, u32, u32, u32, u32]),
+                                    ("xcb_get_property_reply", vp, [vp, Cookie, vp]),
+                                    ("xcb_get_property_value", vp, [vp]), ("xcb_get_property_value_length", c_int, [vp])):
+                function = getattr(lib, name)
+                function.restype, function.argtypes = res, args
+            libc.free.argtypes = [vp]
+            self._lib, self._free, self._Auth = lib, libc.free, Auth
+        return self._lib
+
+    def _drop(self):
+        self._lib.xcb_disconnect(self._conn)
+        self._conn = None
+
+    def _atom(self, name: str) -> int:
+        if name not in self._atoms:
+            lib, error = self._lib, ctypes.c_void_p()
+            reply = lib.xcb_intern_atom_reply(self._conn, lib.xcb_intern_atom(self._conn, 1, len(name), name.encode()),
+                                              ctypes.byref(error))
+            self._free(error)
+            if not reply:
+                return 0
+            self._atoms[name] = ctypes.c_uint32.from_address(reply + 8).value  # after type, pad, sequence and length
+            self._free(reply)
+        return self._atoms[name]
+
+    def _property(self, window: int, name: str, longs: int) -> bytes | None:
+        """A property's bytes, None where it could not be read (a window gone between two asks, a server gone)."""
+        atom = self._atom(name)
+        if not atom:
+            return None
+        lib, error = self._lib, ctypes.c_void_p()
+        reply = lib.xcb_get_property_reply(self._conn, lib.xcb_get_property(self._conn, 0, window, atom, 0, 0, longs),
+                                           ctypes.byref(error))
+        self._free(error)
+        if not reply:
+            return None
+        try:
+            return ctypes.string_at(lib.xcb_get_property_value(reply), lib.xcb_get_property_value_length(reply))
+        finally:
+            self._free(reply)
+
+
 SLOW_CONDITIONS_S = 5.0  # how often the battery and a full screen are asked: input is asked every second
 
 
@@ -285,7 +591,7 @@ def conditions_for(system: str, full_screen: bool, on_battery: bool, clock: Call
     each asked every ``every`` seconds."""
     found, cannot = [], []
     battery = {"Darwin": mac_on_battery(), "Windows": windows_on_battery, "Linux": linux_on_battery}.get(system)
-    screen = {"Darwin": mac_full_screen, "Windows": windows_full_screen}.get(system)
+    screen = {"Darwin": mac_full_screen, "Windows": windows_full_screen, "Linux": X11FullScreen()}.get(system)
     if on_battery:
         (found.append(Every(OnBattery(battery), every, clock)) if battery else cannot.append(f"whether it runs on its battery cannot be told on {system}"))
     if full_screen:

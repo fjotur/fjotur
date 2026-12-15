@@ -1,5 +1,5 @@
 """What a piece of work is, as a value that can be compared: a spec, put in one canonical form and hashed (docs/
-work-ledger.md). Two plans with the same spec do the same thing; an approval names the spec's hash in full.
+web-api.md, Batches). Two plans with the same spec do the same thing; an approval names the spec's hash in full.
 
 The canonical form: JSON with keys sorted, no spaces, text as it is (UTF-8, not escaped), numbers as Python writes
 integers and as ``repr`` writes floats (no NaN or infinity), inside an envelope that says what it is and which version

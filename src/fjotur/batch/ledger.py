@@ -81,15 +81,31 @@ class Work:
     machines: tuple[str, ...] | None = None  # the only machines its content may go to, as approved; None: any
 
 
-def digest(content: str, instruction: str, shape: dict, model: str, settings: dict) -> str:
-    """What makes two pieces the same work: the same result may stand for both (a trial's, in the batch it tried)."""
-    said = json.dumps([content, instruction, shape, model, settings], ensure_ascii=False, sort_keys=True)
+def usage_of(response: dict, seconds: float) -> dict:
+    """What computing one piece took, as it is kept with its result: the tokens read and written, as the entry counted
+    them (None where it did not say), and the seconds from sending it to its answer. A result taken over from a trial
+    has none: it was computed once, and counted there."""
+    said = response.get("usage") or {}
+    tokens = lambda key: said[key] if isinstance(said.get(key), int) and not isinstance(said.get(key), bool) else None  # noqa: E731
+    return {"prompt_tokens": tokens("prompt_tokens"), "completion_tokens": tokens("completion_tokens"),
+            "seconds": round(max(seconds, 0.0), 3)}
+
+
+def digest(content: str, instruction: str, shape: dict, model: str, settings: dict, weights: str | None = None) -> str:
+    """What makes two pieces the same work: the same result may stand for both (a trial's, in the batch it tried).
+    ``weights``: the digest of the model's weights; a model whose files changed under the same name is other work."""
+    said = json.dumps([content, instruction, shape, model, settings, *([weights] if weights is not None else [])],
+                      ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(said.encode()).hexdigest()
 
 
 class Ledger:
-    def __init__(self, path: str, clock: Callable[[], float], new_id: Callable[[], str] = lambda: "batch_" + secrets.token_hex(8)):
-        self._clock, self._new_id, self._lock = clock, new_id, threading.Lock()
+    def __init__(self, path: str, clock: Callable[[], float], new_id: Callable[[], str] = lambda: "batch_" + secrets.token_hex(8),
+                 weights_of: Callable[[str], str | None] = lambda model: None):
+        """``weights_of``: the digest of a model's weights as this version pins them (``whole:`` or ``files:`` and a
+        SHA-256), or None where that is not known: a plan names the weights it runs, not only the model's name, so that
+        a model whose files changed under the same name is other work."""
+        self._clock, self._new_id, self._lock, self._weights_of = clock, new_id, threading.Lock(), weights_of
         if path != ":memory:" and not os.path.exists(path):  # the documents handed in are their owner's: no one else reads them
             os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)  # transactions are said
@@ -107,6 +123,10 @@ class Ledger:
             self._db.execute("ALTER TABLE pieces ADD COLUMN continues TEXT")  # pieces made before continuing: none
         if "draft" not in {row[1] for row in self._db.execute("PRAGMA table_info(plans)")}:
             self._db.execute("ALTER TABLE plans ADD COLUMN draft TEXT")
+        if "usage" not in {row[1] for row in self._db.execute("PRAGMA table_info(results)")}:
+            self._db.execute("ALTER TABLE results ADD COLUMN usage TEXT")  # results kept before usage: not known
+        if "weights" not in {row[1] for row in self._db.execute("PRAGMA table_info(batches)")}:
+            self._db.execute("ALTER TABLE batches ADD COLUMN weights TEXT")  # batches made before weights were named: not known
 
     def close(self) -> None:
         with self._lock:
@@ -136,7 +156,7 @@ class Ledger:
                proposed_by: str | None = None, replaces: str | None = None, machines: Sequence[str] | None = None,
                continues: dict[int, str] | None = None, plan_id: str | None = None) -> str:
         """A batch of ``pieces`` (where each came from, and its content), all or nothing, with the plan it carries out
-        and the approval that started it (docs/work-ledger.md). ``marked``: pieces that will not be computed, by their
+        and the approval that started it (docs/web-api.md, Batches). ``marked``: pieces that will not be computed, by their
         number: ``(UNREADABLE or TOO_LONG, why)``. A piece that is the same work as one of the caller's trials that
         came out well takes the trial's result.
 
@@ -153,15 +173,15 @@ class Ledger:
             found = self._read("SELECT batch FROM approvals WHERE actor = ? AND intent = ?", (caller, intent))
             if found:
                 return found[0]["batch"]
-        now, batch = self._clock(), self._new_id()
+        now, batch, weights = self._clock(), self._new_id(), self._weights_of(model)
         marked = dict(marked or {})
-        rows = [(n, place, content, digest(content, instruction, shape, model, settings)) for n, (place, content) in enumerate(pieces)]
+        rows = [(n, place, content, digest(content, instruction, shape, model, settings, weights)) for n, (place, content) in enumerate(pieces)]
         if not rows:
             raise ValueError("a batch has one piece or more")
         if any(state not in (UNREADABLE, TOO_LONG) for state, _ in marked.values()):
             raise ValueError("a piece is marked unreadable or too long, nothing else")
 
-        spec = self._spec(model, instruction, shape, settings, [(n, content) for n, _, content, _ in rows], machines)
+        spec = self._spec(model, instruction, shape, settings, [(n, content) for n, _, content, _ in rows], machines, weights)
         plan, approval = plan_id or f"plan_{int(now * 1000):012x}{secrets.token_hex(4)}", f"appr_{secrets.token_hex(8)}"
 
         def do(db: sqlite3.Connection) -> str:
@@ -183,10 +203,10 @@ class Ledger:
             if replaces is not None:
                 db.execute("UPDATE plans SET state = 'superseded' WHERE id = ? AND state != 'superseded'", (replaces,))
             db.execute("INSERT INTO batches (id, caller, model, instruction, shape, settings, source, trial, metadata, start_at,"
-                       " created_at, expires_at, state, plan, approval) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       " created_at, expires_at, state, plan, approval, weights) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (batch, caller, model, instruction, json.dumps(shape, ensure_ascii=False), json.dumps(settings), source,
                         int(trial), json.dumps(metadata) if metadata is not None else None,
-                        now if start_at is None else start_at, now, expires_at, OPEN, plan, approval))
+                        now if start_at is None else start_at, now, expires_at, OPEN, plan, approval, weights))
             for n, place, content, same in rows:
                 state = marked[n][0] if n in marked else WAITING
                 db.execute("INSERT INTO pieces (batch, n, place, content, digest, state, continues) VALUES (?,?,?,?,?,?,?)",
@@ -252,9 +272,10 @@ class Ledger:
     # -- results
 
     def commit(self, work: Work, outcome: str, value=None, reason: str | None = None, thinking: str | None = None,
-               machines: Sequence[str] = (), code: str | None = None) -> bool:
+               machines: Sequence[str] = (), code: str | None = None, usage: dict | None = None) -> bool:
         """Keep a piece's result, if it is still wanted: the revision is the piece's own, the piece has none yet, and
-        its batch is open. Whether it was kept; one that was not is dropped (another computing of it came first)."""
+        its batch is open. Whether it was kept; one that was not is dropped (another computing of it came first).
+        ``usage``: what computing it took (``usage_of``), kept with it; None where that is not known."""
         if outcome not in (DONE, FAILED):
             raise ValueError("a result is done or failed")
         now = self._clock()
@@ -264,10 +285,11 @@ class Ledger:
                              " WHERE p.batch = ? AND p.n = ?", (work.batch, work.n)).fetchone()
             if row is None or row["revision"] != work.revision or row["state"] != WAITING or row["batch_state"] != OPEN:
                 return False
-            db.execute("INSERT INTO results (batch, n, revision, outcome, value, code, reason, thinking, machines, at)"
-                       " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO results (batch, n, revision, outcome, value, code, reason, thinking, machines, at, usage)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (work.batch, work.n, work.revision, outcome, None if value is None else json.dumps(value, ensure_ascii=False),
-                        code if outcome == FAILED else None, reason, thinking, json.dumps(list(machines)), now))
+                        code if outcome == FAILED else None, reason, thinking, json.dumps(list(machines)), now,
+                        None if usage is None else json.dumps(usage)))
             db.execute("UPDATE pieces SET state = ? WHERE batch = ? AND n = ?", (outcome, work.batch, work.n))
             self._settle(db, work.batch, now)
             return True
@@ -375,14 +397,21 @@ class Ledger:
         (``continued_by``): a piece failed here and done in a later batch is counted done."""
         row = self._own(None, caller, batch)
         counts = {state: 0 for state in (WAITING, *ENDED)}
+        used = {"prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "pieces": 0}  # of the pieces computed and kept
         for piece in self.results(caller, batch):
             counts[piece["state"]] = counts.get(piece["state"], 0) + 1
+            if piece.get("usage") and piece["batch"] == batch:  # computed here: one redone in a later batch is counted there
+                used["pieces"] += 1
+                for key in ("prompt_tokens", "completion_tokens", "seconds"):
+                    used[key] += piece["usage"][key] or 0
         return {"id": row["id"], "model": row["model"], "instruction": row["instruction"], "shape": json.loads(row["shape"]),
                 "settings": json.loads(row["settings"]), "source": row["source"], "trial": bool(row["trial"]),
                 "metadata": json.loads(row["metadata"]) if row["metadata"] else None, "start_at": row["start_at"],
                 "created_at": row["created_at"], "expires_at": row["expires_at"], "state": row["state"],
                 "ended_at": row["ended_at"], "yielded": row["yielded"], "counts": {**counts, "total": sum(counts.values())},
-                "plan": row["plan"], "approval": row["approval"], "continued_by": self._continued_by(caller, batch)}
+                "usage": {**used, "seconds": round(used["seconds"], 3)},
+                "plan": row["plan"], "approval": row["approval"], "weights": row["weights"],
+                "continued_by": self._continued_by(caller, batch)}
 
     def batches(self, caller: str) -> list[str]:
         return [r["id"] for r in self._read("SELECT id FROM batches WHERE caller = ? ORDER BY created_at DESC", (caller,))]
@@ -394,7 +423,7 @@ class Ledger:
 
     def _own_results(self, batch: str) -> dict[int, dict]:
         rows = self._read(
-            "SELECT p.n, p.place, p.state, p.revision, r.outcome, r.value, r.code, r.reason, r.thinking, r.machines, r.at, b.plan"
+            "SELECT p.n, p.place, p.state, p.revision, r.outcome, r.value, r.code, r.reason, r.thinking, r.machines, r.at, r.usage, b.plan"
             " FROM pieces p JOIN batches b ON b.id = p.batch"
             " LEFT JOIN results r ON r.batch = p.batch AND r.n = p.n AND r.revision = p.revision"
             " WHERE p.batch = ? ORDER BY p.n", (batch,))
@@ -402,6 +431,7 @@ class Ledger:
                          "value": json.loads(r["value"]) if r["value"] is not None else None, "code": r["code"],
                          "reason": r["reason"], "thinking": r["thinking"],
                          "machines": json.loads(r["machines"]) if r["machines"] else [], "at": r["at"],
+                         "usage": json.loads(r["usage"]) if r["usage"] else None,
                          "plan": r["plan"], "batch": batch} for r in rows}
 
     def results(self, caller: str, batch: str) -> list[dict]:
@@ -443,7 +473,7 @@ class Ledger:
         machines = json.loads(approval[0]["machines"]) if approval and approval[0]["machines"] else None
         contents = {p["n"]: self.content(caller, p["batch"], p["held_as"]) for p in failed}
         spec = self._spec(about["model"], instruction, shape, settings,
-                          [(i, contents[p["n"]]) for i, p in enumerate(failed)], machines)
+                          [(i, contents[p["n"]]) for i, p in enumerate(failed)], machines, self._weights_of(about["model"]))
         plan = f"plan_{int(now * 1000):012x}{secrets.token_hex(4)}"
         draft = {"from": batch, "pieces": [p["n"] for p in failed], "instruction": instruction}
         self._write(lambda db: db.execute(
@@ -454,10 +484,14 @@ class Ledger:
                 "items": [{"n": p["n"], "place": p["place"], "code": p["code"]} for p in failed],
                 "diff": {"instruction": [about["instruction"], instruction]}}
 
-    def _spec(self, model, instruction, shape, settings, items, machines) -> dict:
+    def _spec(self, model, instruction, shape, settings, items, machines, weights=None) -> dict:
+        """The plan's spec. The method names the model's weights where they are known (``weights_of``); where they are
+        not, the spec is as it was before weights were named, so a plan made then keeps its hash."""
+        method = {"model": model, **({"weights": weights} if weights is not None else {}), "instruction": instruction,
+                  "shape": shape, "settings": settings}
         return {"kind": "command" if shape.get("kind") == "command" else "ask",
-                "method": {"model": model, "instruction": instruction, "shape": shape, "settings": settings},
-                "items": [{"id": n, "inputs": [{"sha256": digest(content, instruction, shape, model, settings)}]} for n, content in items],
+                "method": method,
+                "items": [{"id": n, "inputs": [{"sha256": digest(content, instruction, shape, model, settings, weights)}]} for n, content in items],
                 "destination": {"machines": sorted(machines)} if machines is not None else {"scope": "any"}}
 
     def start_plan(self, caller: str, plan: str, intent: str | None = None) -> str:

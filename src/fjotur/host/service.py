@@ -2,7 +2,7 @@
 
 The host keeps its workers running; what keeps the host running is the machine's own service manager, and each
 system has its own: Windows' Task Scheduler, launchd on macOS (or brunna, which writes launchd's for its
-projects, and then this is not used there), systemd on Linux (not written yet). A machine is given to one of them only. What is installed runs the host with
+projects, and then this is not used there), systemd on Linux (the user's own, ``systemctl --user``). A machine is given to one of them only. What is installed runs the host with
 ``--forever``; how the host's environment is set up on that machine (which Python, where its code is) is the
 owner's, given as the program and arguments to run.
 
@@ -224,13 +224,119 @@ class Launchd:
         return said + f"removed {path}"
 
 
+def systemd_quoted(word: str) -> str:
+    """One word of a systemd ``ExecStart``: quoted where it has a space or a quote, and its ``%`` and ``$`` doubled
+    (systemd would read them as its own specifiers and variables)."""
+    word = word.replace("%", "%%").replace("$", "$$")
+    if re.search(r'[\s"\'\\;]', word) or not word:
+        return '"' + word.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return word
+
+
+def systemd_unit(job: Job) -> str:
+    """A user service that starts with the user's manager (at boot, with lingering) and, for one that stays, again
+    whenever it ends, at most every 30 s and never given up on."""
+    command = " ".join(systemd_quoted(w) for w in (job.program, *job.arguments))
+    workdir = job.workdir.replace("%", "%%")
+    again = "Restart=always\nRestartSec=30\n" if job.stays else "Restart=no\n"
+    return (f"[Unit]\nDescription={job.name}: {job.what}\n"
+            "StartLimitIntervalSec=0\n\n"
+            f"[Service]\nType=simple\nExecStart={command}\nWorkingDirectory={workdir}\n{again}\n"
+            "[Install]\nWantedBy=default.target\n")
+
+
+class SystemdUser:
+    """systemd, as the user's own service (``~/.config/systemd/user``, ``systemctl --user``): no administrator rights.
+    A user's services run while the user is logged in, unless the user lingers: a server nobody logs in to needs it,
+    so it is asked for (``loginctl enable-linger``) first, which also starts the user's manager where no login did
+    (a shell reached by ``su``, a machine nobody has logged in to since boot). Where the system refuses it without an
+    administrator, the host is installed anyway if the user's manager runs, and the line an administrator runs is
+    said; where no manager runs either, nothing is installed and that line is said. Refused where a host already runs
+    that this did not install: a machine has one host."""
+
+    def __init__(self, run: Run, units: pathlib.Path | None = None, user: str | None = None,
+                 environ: dict | None = None, uid: int | None = None, sleep=time.sleep, patience: float = 10.0):
+        environ = os.environ if environ is None else environ
+        self.sleep, self.patience = sleep, patience
+        config = pathlib.Path(environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config")
+        self.run, self.units, self.user = run, units or config / "systemd" / "user", user or getpass.getuser()
+        # systemctl --user finds the user's manager through XDG_RUNTIME_DIR, which only a login sets.
+        uid = os.getuid() if uid is None else uid
+        self.systemctl = ["systemctl", "--user"] if environ.get("XDG_RUNTIME_DIR") else \
+            ["env", f"XDG_RUNTIME_DIR=/run/user/{uid}", "systemctl", "--user"]
+
+    @staticmethod
+    def unit_name(name: str) -> str:
+        return name.replace(" ", "-") + ".service"
+
+    def install(self, job: Job) -> str:
+        unit = self.unit_name(job.name)
+        said = ""
+        if (self.units / unit).exists():
+            said += _ran(self.run, [*self.systemctl, "stop", unit]) or ""
+        others = (_ran(self.run, ["pgrep", "-f", job.alone]) or "").split() if job.alone else []
+        if others:
+            raise SystemExit(f"a host already runs on this machine (pid {', '.join(others)}) that this command did not "
+                             "install, perhaps another user's or one started by hand: a machine has one host, so stop that "
+                             "one first")
+        refused = self._linger()
+        if not self._manager():
+            raise SystemExit(f"{self.user} has no systemd manager of their own running, which keeps the host running: "
+                             f"none starts without a login unless {self.user} lingers"
+                             + (f", which this system did not let {self.user} do ({refused})" if refused else "")
+                             + f". An administrator turns it on with:\n  sudo loginctl enable-linger {self.user}\n"
+                             "and then this is run again")
+        self.units.mkdir(parents=True, exist_ok=True)
+        (self.units / unit).write_text(systemd_unit(job), encoding="utf-8")
+        said += self.run([*self.systemctl, "daemon-reload"])
+        said += self.run([*self.systemctl, "enable", "--now", unit])
+        if refused:
+            said += (f"\nWARNING: the host runs now, but it will stop when {self.user} logs out and will not start at "
+                     f"boot: this system did not let {self.user} linger ({refused}). An administrator turns it on with:\n"
+                     f"  sudo loginctl enable-linger {self.user}\n")
+        return said
+
+    def _manager(self) -> bool:
+        """Whether the user's own manager answers: lingering just turned on starts it a moment later, not at once."""
+        waited = 0.0
+        while _ran(self.run, [*self.systemctl, "show-environment"]) is None:
+            if waited >= self.patience:
+                return False
+            self.sleep(1.0)
+            waited += 1.0
+        return True
+
+    def _linger(self) -> str | None:
+        """Lingering asked for: without it the host stops at logout and does not start at boot. What the system said
+        where it refused, None where the user lingers."""
+        shown = _ran(self.run, ["loginctl", "show-user", self.user, "--property=Linger"]) or ""
+        if "Linger=yes" in shown:
+            return None
+        try:
+            self.run(["loginctl", "enable-linger", self.user])
+            return None
+        except (OSError, subprocess.CalledProcessError, SystemExit) as error:
+            return str(error) or type(error).__name__
+
+    def uninstall(self, name: str) -> str:
+        unit = self.unit_name(name)
+        said = _ran(self.run, [*self.systemctl, "disable", "--now", unit]) or ""
+        path = self.units / unit
+        if not path.exists():
+            return said  # never installed (the icon, which Linux has none of)
+        path.unlink()
+        said += _ran(self.run, [*self.systemctl, "daemon-reload"]) or ""
+        return said + f"removed {path}"  # lingering is left as it was: the user's other services may need it
+
+
 def local_account(environ, user: str) -> str:
     computer = environ.get("COMPUTERNAME", "")
     return f"{computer}\\{user}" if computer else user
 
 
 def manager_for(system: str, run: Run, version: str = "0") -> ServiceManager:
-    managers = {"Windows": lambda: WindowsTask(run), "Darwin": lambda: Launchd(run, version=version)}
+    managers = {"Windows": lambda: WindowsTask(run), "Darwin": lambda: Launchd(run, version=version),
+                "Linux": lambda: SystemdUser(run)}
     if system not in managers:
-        raise NotImplementedError(f"installing the host as a service is written for Windows and macOS so far, not {system}")
+        raise NotImplementedError(f"installing the host as a service is written for Windows, macOS and Linux so far, not {system}")
     return managers[system]()

@@ -33,7 +33,7 @@ Between releases, every change merged into main must be ready to go out as it is
    The commands in the README, the install instructions and the download page all point to `https://github.com/fjotur/fjotur/releases/latest/download/install.sh`
    (`install.ps1` on Windows), so what gets installed is always the latest release. The release notes are the tag's message, and must be written for users.
    The tag must equal the version in `pyproject.toml`; if they differ, nothing is released. Pushing a tag to the private repo doesn't trigger it. PyPI is not used: `fjotur` there
-   only holds the name (0.0.1), and install scripts that haven't been released install that name by default, so to install the real version, the install script from the release must be used.
+   only holds the name (0.0.1), and an install script that hasn't been released installs nothing unless FJOTUR_SOURCE names a wheel, so to install the real version, the install script from the release must be used.
 6. **The owner checks it, then signs and releases**: on the owner's Mac run `python3 install/sign_release.py v<version> --key <signing key file>`. It downloads the draft's
    files, builds them again itself from a clean export of the tag's commit (the wheel, the source archive and the two install scripts are byte-for-byte the same wherever they are built; hatchling's version and the Python that builds are pinned, see `BUILD_PYTHON` in `sign_release.py`: the source archive is compressed by Python, and 3.14 and 3.15 compress it differently),
    and if a single byte differs it stops and doesn't sign. Only when all match does it write the list `manifest.json` (each file's size and sha256, the version, the release and expiry times),
@@ -74,6 +74,12 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - A request too long for any machine to hold says so in every API format and on the chat page, with how far it was read, and asks the user to start a new conversation.
 - While a model is still loading, a stream begins at once and reports how far the loading has come; a model is let go after 15 idle minutes (5 before). (checked on a real machine)
 - A job that never fits is said so within minutes instead of being read again for an hour. (checked on a real machine)
+- Linux machines can join a pool: the host takes stock of the processor, memory, NVIDIA cards and NUMA nodes, and `fjotur install` keeps it running as the user's own systemd service, from boot even with nobody logged in. A server with no screen lends always. With PyTorch for CUDA 13, a card on Linux gets its byte products again. (checked on a real machine)
+- On Linux, `fjotur install` also works for a user nobody has logged in as (reached by `su`, or a machine just booted): it lets the user linger, waits for their own systemd, and where the system allows neither, installs nothing and says the line an administrator runs. (checked on a real machine)
+- A machine that cannot load half the model to be timed (a card lending less than a big model's half) is timed 12 layers deep instead of being turned away; `--probe` still sets the depth.
+- A model that reads a table by its tokens after its first layers (Qwen4) says, when only cards are lent, that its line must begin on a processor, instead of that it fits nowhere.
+- A machine that lends through MLX (the original floating-point model, on a Mac) serves Qwen3.5 models, and keeps calls to tools to their grammar as the whole-number engine does, so a call can be required of it (`tool_choice` `required`, or a named function). (checked on a real machine)
+- On a Linux desktop the machine steps aside for its owner as on a Mac or a Windows PC: while the keyboard or mouse is in use (GNOME on Wayland and X11, KDE on X11), while something fills the screen (X11), and on battery. Where it cannot be told, it lends always, as before.
 
 ### v1.8.0 (2026-12-15)
 

@@ -208,7 +208,7 @@ A processor whole-number device lays the model out in memory every time it start
 ## Models larger than the graphics card (2026-11-28)
 
 - When the model doesn't fit in the graphics card, run a graphics card device and a processor device on the same machine, and the front splits the layers between the two. The graphics card device's `--memory-gib` has to be smaller than the card's capacity (leaving room for recording, replaying and working memory; 7.5 has been run on a 12 GB card). On Windows the driver quietly puts what doesn't fit on the card into system memory, without reporting that it doesn't fit; so the card kernel asks the card itself how much it has left before putting each piece on, and refuses if it isn't enough. The allowance still has to be right for the front to know how to split.
-- The front needs `--probe 2` (by default it measures the whole model on every device, and a device that can't hold all of it is refused).
+- The front times each device on half the model; a device that can't load that is timed again 12 layers deep (since 2026-12-16; before, it was refused and `--probe 2` had to be given). `--probe` still sets the depth for every device.
 - Whole-number files for large models are exported with `reference/integer_spec_large.py` (layer by layer, without reading the whole original model into memory).
 - Run: Qwen2.5-14B (13.8 GiB) on the PC, 26 layers on the processor and 22 on the graphics card, about 3.5 words per second; with the mini added the front changed it to 26 layers on the mini and 22 on the PC's graphics card, with the PC's processor rereading to verify, about 7 words per second, and all answers agreed.
 

@@ -93,7 +93,7 @@ class Desk:
         return self.progress(caller, batch)
 
     def _where(self, destination: dict) -> list[str] | None:
-        """The machines a batch may go to, fixed now (docs/work-ledger.md, 去向): ``own``, the pool's machines now;
+        """The machines a batch may go to, fixed now (docs/web-api.md, Batches): ``own``, the pool's machines now;
         ``named``, those named, each of them one of the pool's. A machine that joins later is not among them."""
         scope, now = destination.get("scope"), self._machines_now()
         if scope not in ("own", "named"):
@@ -151,8 +151,8 @@ class Desk:
         return [self.progress(caller, batch) for batch in self._ledger.batches(caller)]
 
     def results(self, caller: str, batch: str) -> list[dict]:
-        """Every piece: where it came from, its state, what was taken from it or why it failed."""
-        return [{key: piece.get(key) for key in ("n", "place", "state", "value", "code", "reason", "machines", "plan", "batch")}
+        """Every piece: where it came from, its state, what was taken from it or why it failed, and what computing it took."""
+        return [{key: piece.get(key) for key in ("n", "place", "state", "value", "code", "reason", "machines", "plan", "batch", "usage")}
                 for piece in self._ledger.results(caller, batch)]
 
     def export(self, caller: str, batch: str) -> tuple[str, str, bytes]:

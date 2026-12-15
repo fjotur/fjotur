@@ -520,8 +520,14 @@ def plan_line(
                 if allowed(stages):
                     feasible.append(stages)
     if not feasible:
+        if model.table_before is not None and not any(held_as[name].computes_table for name in free):
+            raise NoPlacement(f"{model.weights} cannot begin on any of these devices: it reads a table by its tokens "
+                              "after its first layers, so the line must begin on a device whose "
+                              f"engine computes that step, and none of these does ({', '.join(sorted(free))}); "
+                              "the whole engine on a processor does")
         raise NoPlacement(f"{model.weights} does not fit on these devices however it is cut; "
-                          + _whole_needs(held_as, devices, context_tokens, concurrency, headroom, kept))
+                          + _whole_needs(held_as, devices, context_tokens, concurrency, headroom, kept)
+                          + _who_begins(model, held_as))
 
     def decide(facts: Sequence[DeviceFacts], among: Sequence[tuple[Stage, ...]]) -> tuple[Layout, Layout | None, Layout | None]:
         """The choice these timings lead to, the best single device, and the best cut."""
@@ -572,6 +578,16 @@ def plan_line(
 
     table = {s.device: (Slot(model.weights, concurrency, None, frozenset({_chunk(model, s)})),) for s in chosen.stages}
     return Plan(chosen, single, fragile, len(feasible), table, tuple(narrowed))
+
+
+def _who_begins(model: ModelFacts, held_as: Mapping[str, ModelFacts]) -> str:
+    """For a model that reads a table by its tokens: which devices alone may begin its line, said after why it fits
+    nowhere, since the others cannot whatever they lend."""
+    if model.table_before is None:
+        return ""
+    able = sorted(name for name, held in held_as.items() if held.computes_table)
+    return (f"; only {', '.join(able)} can begin the line, as the model reads a table by its tokens after its first "
+            "layers")
 
 
 def _whole_needs(held_as: Mapping[str, ModelFacts], devices: Sequence[DeviceFacts], context_tokens: int, concurrency: int,

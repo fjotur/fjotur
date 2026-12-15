@@ -179,3 +179,23 @@ def test_a_model_written_its_own_way_says_so_and_its_text_files_may_be_another_m
         catalog.needs(model, catalog.WEIGHTS, shelf, lambda origin: [])
     assert front_words(model, "/text") == ["--text-files", "o/m=/text", "--chat-format", "o/m=qwen4"]
     assert front_words(plain, "/text") == ["--text-files", "o/m=/text"]
+
+
+def test_every_pinned_model_names_its_weights_and_the_two_ways_cannot_be_taken_for_each_other():
+    from fjotur.models import catalog
+
+    shipped = catalog.shipped()
+    for name, model in shipped.items():
+        said = model.weights_digest()
+        if model.whole is not None:
+            assert said == "whole:" + model.whole.sha256, name
+        elif any(model.is_weights(f) for f in model.files):
+            assert said.startswith("files:") and len(said) == len("files:") + 64, name
+    split = next(m for m in shipped.values() if any(m.is_weights(f) for f in m.files))
+    bare = catalog.Model(split.name, split.layers, split.original, split.files)
+    changed = catalog.Model(split.name, split.layers, split.original,
+                            tuple(catalog.Pinned(f.path, f.size, "0" * 64) if bare.is_weights(f) else f for f in split.files))
+    assert bare.weights_digest() != changed.weights_digest()  # another file under the same name: other weights
+    reordered = catalog.Model(split.name, split.layers, split.original, tuple(reversed(split.files)))
+    assert reordered.weights_digest() == bare.weights_digest()  # the order they are listed in says nothing
+    assert catalog.Model(split.name, split.layers, split.original, ()).weights_digest() is None

@@ -45,6 +45,11 @@ MOST_BODY = 1 << 20
 BATCH_PATHS = ("/api/batches", "/api/plans")
 PROGRAM_CALLER = re.compile(r"[A-Za-z0-9_-]{1,40}")
 PROGRAM_PREFIX = "local:"
+# The version of what a program may count on in the batches' interface (docs/web-api.md, "The batch contract"): said on
+# every answer under BATCH_PATHS. It goes up only when something promised there changes; a field, a state or a code
+# added is not such a change, and a program takes one it does not know as it is told to there.
+BATCH_API = 1
+BATCH_API_HEADER = "X-Fjotur-Batch-API"
 MOST_UPLOAD = 256 << 20  # a batch's files, in base64, in one request
 
 
@@ -179,6 +184,8 @@ def _handler(page: PageServer):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if any(self.path.split("?", 1)[0] == p or self.path.startswith(p + "/") for p in BATCH_PATHS):
+                self.send_header(BATCH_API_HEADER, str(BATCH_API))
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()

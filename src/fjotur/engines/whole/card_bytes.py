@@ -25,11 +25,18 @@ WORKING_ROOM = 32 << 20  # bytes the library may use while it works
 ROWS = 16  # rows are given to the library a whole number of these at a time
 
 
+def library_files(lib: str, windows: bool) -> list[str]:
+    """Where PyTorch's own copy of cublasLt is: beside its own libraries on Windows; on Linux in one of NVIDIA's
+    packages beside PyTorch, ``nvidia/cublas/lib`` up to CUDA 12 and ``nvidia/cu13/lib`` from 13 on."""
+    if windows:
+        return sorted(glob.glob(os.path.join(lib, "cublasLt64_*.dll")))
+    return sorted(glob.glob(os.path.join(lib, "libcublasLt.so*")) + glob.glob(os.path.join(lib, "..", "..", "nvidia", "*", "lib", "libcublasLt.so*")))
+
+
 class ByteProducts:
     def __init__(self, torch) -> None:
         lib = os.path.join(os.path.dirname(torch.__file__), "lib")
-        found = sorted(glob.glob(os.path.join(lib, "cublasLt64_*.dll")) if sys.platform == "win32" else
-                       glob.glob(os.path.join(lib, "libcublasLt.so*")) + glob.glob(os.path.join(lib, "..", "..", "nvidia", "cublas", "lib", "libcublasLt.so*")))
+        found = library_files(lib, sys.platform == "win32")
         self.t, self.lt, self.handle = torch, ctypes.CDLL(found[0]), ctypes.c_void_p()
         self.lt.cublasLtMatmulDescCreate.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
         self.lt.cublasLtMatmulDescSetAttribute.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]

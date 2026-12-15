@@ -69,8 +69,43 @@ def test_no_nvidia_smi_is_no_cards():
 
 
 def test_a_platform_without_a_prober_is_said():
-    with pytest.raises(NotImplementedError, match="Linux"):
-        inv.prober_for("Linux", canned({}), "x86_64")
+    with pytest.raises(NotImplementedError, match="FreeBSD"):
+        inv.prober_for("FreeBSD", canned({}), "amd64")
+
+
+# Two sockets of two cores, each core two logical processors, as /proc/cpuinfo lists them (trimmed).
+CPUINFO = "".join(f"processor\t: {n}\nmodel name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\nphysical id\t: {n // 4}\n"
+                  f"core id\t\t: {n % 2}\n\n" for n in range(8))
+MEMINFO = "MemTotal:       16070000 kB\nMemFree:         1000000 kB\n"
+
+
+class TwoNodes:
+    def counts(self):
+        return (4, 4)
+
+
+def test_linux_takes_stock_from_proc_and_its_cards_from_nvidia_smi():
+    files = {"/proc/cpuinfo": CPUINFO, "/proc/meminfo": MEMINFO}
+    smi = {"nvidia-smi --query-gpu": "Tesla T4, 15360, 14930, 570.86.15, 7.5\n", "nvidia-smi": "| CUDA Version: 12.8 |\n"}
+    prober = inv.prober_for("Linux", canned(smi), "x86_64")
+    prober.read, prober.allowed, prober._nodes = files.__getitem__, lambda: {0, 1, 2, 3, 4, 5}, TwoNodes()
+    cpu = prober.processor()
+    assert cpu == inv.Processor("Linux", "x86_64", "Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz", 4, 6,
+                                16070000 * 1024, (4, 4))  # the logical processors this process may run on: 6 of 8
+    [card] = prober.cards()
+    assert card.kind == "cuda" and card.name == "Tesla T4" and card.memory_bytes == 15360 * 2**20 and card.cuda == "12.8"
+
+
+def test_linux_says_no_cores_where_its_kernel_does_not_list_them_and_nothing_where_proc_cannot_be_read():
+    arm = "processor\t: 0\nBogoMIPS\t: 50.00\nCPU implementer\t: 0x41\n\nprocessor\t: 1\nBogoMIPS\t: 50.00\n\n"
+    assert inv.physical_cores(arm) is None  # not the logical processors taken for cores
+
+    def unreadable(path):
+        raise PermissionError(path)
+
+    prober = inv.LinuxProber(canned({}), "aarch64", read=unreadable, allowed=lambda: {0, 1}, nodes=types.SimpleNamespace(counts=lambda: ()))
+    assert prober.processor() == inv.Processor("Linux", "aarch64", None, None, 2, None, ())
+    assert prober.cards() == []
 
 
 def looks(installed, modules=None):
@@ -204,3 +239,17 @@ def test_an_engine_check_that_fails_is_said_and_the_others_still_answer(tmp_path
 def test_a_whole_stock_is_not_incomplete(tmp_path):
     stock = inv.take_stock(inv.MacProber(canned(MAC), "arm64"), looks(set()), str(tmp_path))
     assert stock.incomplete == () and json.loads(stock.to_json())["incomplete"] == []
+
+
+def test_pytorch_s_cublaslt_is_found_where_nvidia_s_packages_put_it_before_cuda_13_and_after(tmp_path):
+    from fjotur.engines.whole.card_bytes import library_files
+
+    site = tmp_path / "site-packages"
+    lib = site / "torch" / "lib"
+    lib.mkdir(parents=True)
+    for folder in ("cu13", "cublas"):
+        (site / "nvidia" / folder / "lib").mkdir(parents=True)
+    (site / "nvidia" / "cu13" / "lib" / "libcublasLt.so.13").write_bytes(b"")
+    assert [p.rsplit("nvidia", 1)[1] for p in library_files(str(lib), False)] == ["/cu13/lib/libcublasLt.so.13"]
+    (lib / "cublasLt64_13.dll").write_bytes(b"")
+    assert library_files(str(lib), True) == [str(lib / "cublasLt64_13.dll")]

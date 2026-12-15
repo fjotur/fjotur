@@ -7,6 +7,7 @@ too, so the host, the front and the units agree on paths without each making the
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 from dataclasses import dataclass, field
@@ -99,6 +100,17 @@ class Model:
 
     def is_weights(self, file: Pinned) -> bool:
         return file.path.endswith(".safetensors") or file.path.endswith(".safetensors.index.json")
+
+    def weights_digest(self) -> str | None:
+        """Which weights this version runs for the model, as one string: ``whole:`` and the sha256 of its whole-number
+        file where it has one, else ``files:`` and a sha256 over the original's weight files (their paths and sha256s,
+        in order of path). The two are told apart by their prefix. None where it pins no weights at all."""
+        if self.whole is not None:
+            return "whole:" + self.whole.sha256
+        weights = sorted((f.path, f.sha256) for f in self.files if self.is_weights(f))
+        if not weights:
+            return None
+        return "files:" + hashlib.sha256(json.dumps(weights, separators=(",", ":")).encode()).hexdigest()
 
 
 def _fingerprint(entry: dict) -> str:

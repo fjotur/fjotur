@@ -1,0 +1,183 @@
+"""Whose runtime a core computes on, and what is asked of it.
+
+A card is reached through PyTorch by a module of its maker's (``torch.cuda`` for NVIDIA's), which tells how much
+of the card's memory is free and held, waits for it, hands memory back, may record a pass to play it again, and
+may compile a kernel from text. Each maker also has settings that round sums of products to fewer bits than
+32-bit floating point holds, and each has its own; the whole-number core's sums are exact only where none of
+them is on. So the core asks its maker for all of this and never the module itself: another maker is one more
+class here and one more line in ``for_device``, and the core is not changed.
+
+Two now. ``Nvidia``: NVIDIA's cards, by ``torch.cuda``. ``Plain``: PyTorch's device as it is, with no card
+memory to tell and nothing recorded or compiled (the processor standing in for a card: the tests, and
+``device_hashes.py --card-device cpu``, go by it, through the same code a card goes by).
+"""
+
+from __future__ import annotations
+
+
+class Maker:
+    """What a core asks of the runtime it computes on. Each method that is not a card's has an answer here
+    that means "nothing of that kind": a maker overrides what its cards have."""
+
+    name = "plain"
+    records = False  # a pass can be recorded and played back (``new_recording``, ``recording_into``)
+    fuses = False  # runs of small steps can be made one kernel each from text (``kernel_from_text``)
+
+    def __init__(self, t) -> None:
+        self.t = t  # PyTorch
+
+    def exact(self) -> None:
+        """Raise ValueError where a setting of this runtime would round sums of products to fewer bits than
+        32-bit floating point holds: the core's sums would then not be exact."""
+
+    def memory(self, device):
+        """(bytes free, bytes in all) of the device's own memory, by its driver; None where there is none to tell."""
+        return None
+
+    def held(self, device=None) -> int:
+        """Bytes PyTorch holds of the device's memory, used or kept to use again."""
+        return 0
+
+    def used(self, device=None) -> int:
+        """Bytes PyTorch's tensors take of the device's memory."""
+        return 0
+
+    def give_back(self) -> None:
+        """Hand what PyTorch holds unused back to the device."""
+
+    def wait(self) -> None:
+        """Wait until the device has done what it was given."""
+
+    def new_recording(self):
+        raise NotImplementedError(f"{self.name}: a pass cannot be recorded here")
+
+    def recording_into(self, recording):
+        """A context in which what is computed goes into ``recording`` instead of being done."""
+        raise NotImplementedError(f"{self.name}: a pass cannot be recorded here")
+
+    def kernel_from_text(self, code: str, results: int, named: dict):
+        """A kernel made from ``code`` (one step over a tensor's numbers, ``results`` tensors out)."""
+        raise NotImplementedError(f"{self.name}: no kernel is made from text here")
+
+    def kernels_from_text(self) -> tuple[bool, str]:
+        """Whether ``kernel_from_text`` can be done with this PyTorch, and why not."""
+        return False, f"{self.name}: no kernel is made from text here"
+
+    def compile_kernel(self, source: str, name: str):
+        """The kernel ``name`` of ``source``, written by hand, compiled for this device."""
+        raise NotImplementedError(f"{self.name}: no kernel written by hand is compiled here")
+
+    def byte_products(self):
+        """What gives sums of products of bytes for several positions (``card_bytes.ByteProducts``), or None."""
+        return None
+
+    def own_kernels(self, device):
+        """The kernels written by hand for one position's sums (``card_own.OwnKernels``), or None."""
+        return None
+
+    # What this PyTorch offers of the maker's cards (``here.cards``).
+    def built_for(self):
+        """The version of the maker's runtime this PyTorch was built for, or None: built without it."""
+        return None
+
+    def available(self) -> bool:
+        return False
+
+    def count(self) -> int:
+        return 0
+
+    def device_name(self, number: int) -> str:
+        raise NotImplementedError
+
+    def capability(self, number: int) -> list[int]:
+        raise NotImplementedError
+
+
+Plain = Maker
+
+
+class Nvidia(Maker):
+    """NVIDIA's cards, by ``torch.cuda``: recorded as CUDA graphs, kernels made by the jiterator and NVRTC,
+    products of bytes by cublasLt."""
+
+    name = "nvidia"
+    records = True
+    fuses = True
+
+    def exact(self) -> None:
+        if self.t.backends.cuda.matmul.allow_tf32:
+            raise ValueError("products on this card are set to round to fewer bits than 32-bit floating point holds (allow_tf32): the sums would not be exact")
+
+    def memory(self, device):
+        return self.t.cuda.mem_get_info(device)
+
+    def held(self, device=None) -> int:
+        return self.t.cuda.memory_reserved(device)
+
+    def used(self, device=None) -> int:
+        return self.t.cuda.memory_allocated(device)
+
+    def give_back(self) -> None:
+        self.t.cuda.empty_cache()
+
+    def wait(self) -> None:
+        self.t.cuda.synchronize()
+
+    def new_recording(self):
+        return self.t.cuda.CUDAGraph()
+
+    def recording_into(self, recording):
+        return self.t.cuda.graph(recording)
+
+    def kernel_from_text(self, code: str, results: int, named: dict):
+        from torch.cuda.jiterator import _create_jit_fn, _create_multi_output_jit_fn
+
+        return _create_jit_fn(code, **named) if results == 1 else _create_multi_output_jit_fn(code, results, **named)
+
+    def kernels_from_text(self) -> tuple[bool, str]:
+        try:
+            from torch.cuda import jiterator
+        except ImportError as error:
+            return False, f"this PyTorch has no jiterator ({error})"
+        if not hasattr(jiterator, "_create_jit_fn"):
+            return False, "this PyTorch's jiterator has no way to make a kernel from text"
+        return True, ""
+
+    def compile_kernel(self, source: str, name: str):
+        return self.t.cuda._compile_kernel(source, name)
+
+    def byte_products(self):
+        from .whole.card_bytes import ByteProducts
+
+        return ByteProducts.here(self.t)
+
+    def own_kernels(self, device):
+        from .whole.card_own import OwnKernels
+
+        return OwnKernels.here(self.t, device, self)
+
+    def built_for(self):
+        return getattr(self.t.version, "cuda", None)
+
+    def available(self) -> bool:
+        return self.t.cuda.is_available()
+
+    def count(self) -> int:
+        return self.t.cuda.device_count()
+
+    def device_name(self, number: int) -> str:
+        return self.t.cuda.get_device_name(number)
+
+    def capability(self, number: int) -> list[int]:
+        return list(self.t.cuda.get_device_capability(number))
+
+
+def for_device(device, t) -> Maker:
+    """The maker whose runtime a PyTorch device of this type is reached by. ``cuda`` is NVIDIA's unless this
+    PyTorch was built for AMD's (which names its cards ``cuda`` too, and is not written here yet)."""
+    kind = getattr(device, "type", None) or str(device).split(":")[0]
+    if kind == "cuda":
+        if getattr(t.version, "hip", None):
+            raise NotImplementedError("this PyTorch is built for AMD's cards (ROCm), which the card's core does not compute on yet")
+        return Nvidia(t)
+    return Plain(t)

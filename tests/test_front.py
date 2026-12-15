@@ -1797,3 +1797,40 @@ def test_a_job_no_device_had_room_for_is_told_without_its_name_and_with_the_devi
     assert str(said).startswith("no device had room for this request within 60 s: the card has") and "job-1" not in str(said)
     plain = no_room_here(NoRoom("job-3: state for job-3: no room"), 60)
     assert (plain.positions, plain.read) == (None, None)
+
+
+class CardOutOfRoom(FakeEngine):
+    """Takes what it is lent by its account, then runs out of the card's own memory loading one chunk: as a card
+    whose driver leaves less than it lends does on the last piece of a deep probe."""
+
+    def __init__(self, too_big, **kwargs):
+        super().__init__(**kwargs)
+        self.too_big = too_big
+
+    def load(self, ref):
+        from fjotur.engine import EngineError
+
+        if ref == self.too_big:
+            raise EngineError("the card has 0.36 GiB of its own memory free, and this piece of the model takes 1.34")
+        return super().load(ref)
+
+
+@pytest.mark.parametrize("how", ["refused before loading", "runs out while loading"])
+def test_a_device_that_will_not_load_half_the_model_to_be_timed_is_timed_shallower_and_taken(how):
+    from fjotur.contract import Part
+    from fjotur.measure import TRUSTED_PROBE_LAYERS
+
+    half = ChunkRef("m", Part(0, 20, reads_tokens=True, gives_scores=False))
+    point = MeetingPoint(SECRET)
+    engine = FakeEngine(sizes={half: 10**9}) if how == "refused before loading" else CardOutOfRoom(half)
+    agent = DeviceAgent("a", engine, 10**6)  # half the model's 40 layers: more than it lends
+    server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
+    try:
+        made, queue = bring_up({"a": point.agent("a", wait=5)}, "m", 40, [PROMPT] * 2, coordinator="front",
+                               rule=HelpTheWaiting(), when="now", context_tokens=8, peers=False)
+        assert [stage.layers for stage in made.serving.plan.chosen.stages] == [40]
+        timed = {ref.part.last_layer for ref in engine.loads if ref.part.first_layer == 0 and not ref.part.gives_scores}
+        assert TRUSTED_PROBE_LAYERS in timed
+    finally:
+        server.close()
+        point.close()

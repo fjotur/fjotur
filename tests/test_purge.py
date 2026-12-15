@@ -123,3 +123,18 @@ def test_the_removal_after_exit_waits_for_programs_running_from_its_paths_and_is
         raise FileNotFoundError(2, "powershell.exe was not found")
 
     assert "not found" in purge.remove_after_exit(paths, start=fails)
+
+
+def test_what_was_not_a_release_is_found_in_uv_s_tool_environment_and_uv_s_other_tools_are_not(tmp_path):
+    home = tmp_path / "home"
+    settings = home / ".config" / "fjotur"
+    settings.mkdir(parents=True)
+    tools = home / ".local" / "share" / "uv" / "tools"
+    (tools / "fjotur" / "bin").mkdir(parents=True)
+    (tools / "fjotur" / "bin" / "fjotur").write_text("#!")
+    (tools / "ruff").mkdir()
+    (home / ".local" / "bin").mkdir(parents=True)
+    command = home / ".local" / "bin" / "fjotur"
+    command.symlink_to(tools / "fjotur" / "bin" / "fjotur")
+    found = [p.path for p in purge.places("Linux", {}, home, settings, command)]
+    assert found == [settings, tools / "fjotur", command]

@@ -57,3 +57,42 @@ def test_each_processor_unit_of_a_node_says_what_it_runs_on():
 
     found = hardware_of({"pc.cpu0": None, "pc.cpu1": None}, lendable(DUAL))
     assert found["pc.cpu1"]["threads"] == 48 and found["pc.cpu0"]["model"] == "Xeon"
+
+
+class Sys:
+    """/sys/devices/system/node of a machine, and the affinity set of the process asking."""
+
+    def __init__(self, nodes, allowed):
+        self.nodes, self.allowed, self.set = nodes, set(allowed), None
+
+    def listdir(self, path):
+        if self.nodes is None:
+            raise FileNotFoundError(path)
+        return [f"node{n}" for n in self.nodes] + ["has_cpu", "online", "possible"]
+
+    def read(self, path):
+        return self.nodes[int(path.split("/node")[-1].split("/")[0])] + "\n"
+
+    def linux(self):
+        from fjotur.host.numa import LinuxNodes
+
+        return LinuxNodes(self.listdir, self.read, lambda: self.allowed, lambda ids: setattr(self, "set", ids))
+
+
+def test_linux_reads_its_nodes_from_sys_counting_only_the_processors_this_process_may_use():
+    from fjotur.host.numa import cpu_list
+
+    assert cpu_list("0-3,8-11") == [0, 1, 2, 3, 8, 9, 10, 11] and cpu_list("5") == [5]
+    machine = Sys({0: "0-23,48-71", 1: "24-47,72-95"}, range(96))
+    assert machine.linux().counts() == (48, 48)
+    assert machine.linux().bind(1) == 48 and machine.set == set(range(24, 48)) | set(range(72, 96))
+    assert Sys({0: "0-23,48-71", 1: "24-47,72-95"}, range(48)).linux().counts() == (24, 24)  # a taskset of half each
+    assert Sys({0: "0-3", 1: ""}, range(4)).linux().counts() == ()  # a node of memory alone is not lent
+    assert Sys(None, range(4)).linux().counts() == ()  # a kernel without NUMA: one node
+
+
+def test_linux_refuses_a_node_it_does_not_have():
+    import pytest
+
+    with pytest.raises(ValueError, match="no node 2"):
+        Sys({0: "0-3", 1: "4-7"}, range(8)).linux().bind(2)

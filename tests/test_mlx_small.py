@@ -1,0 +1,336 @@
+"""The MLX engine on small models made here, of made-up weights: what it does with a family whose text model
+sits inside what the library loads, with layers that keep a state as it stands (Qwen3.5's linear attention), and
+with tokens chosen among allowed ones.
+
+Skipped unless MLX is installed; nothing is downloaded. What every engine must do is in
+``test_engine_contract.py``, on a real model.
+"""
+
+import json
+
+import pytest
+
+pytest.importorskip("mlx_lm")
+
+from dataclasses import replace  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+from fjotur.contract import Allowed, Array, ChunkRef, LayerState, MatrixState, Part, Sampling  # noqa: E402
+from fjotur.engine import CannotTakeBack, EngineError  # noqa: E402
+from fjotur.engines.mlx import MlxEngine  # noqa: E402
+
+TOKENS = 320
+SAME = (7, 11)  # two tokens made to score the same everywhere
+PROMPT = [5, 17, 200, 3, 3, 96, 41, 250, 8, 130, 64, 77]
+QWEN35 = dict(
+    model_type="qwen3_5", tie_word_embeddings=True,
+    text_config=dict(
+        model_type="qwen3_5_text", hidden_size=64, intermediate_size=128, num_hidden_layers=8, num_attention_heads=4,
+        num_key_value_heads=2, head_dim=16, vocab_size=TOKENS, linear_num_value_heads=4, linear_num_key_heads=2,
+        linear_key_head_dim=16, linear_value_head_dim=16, linear_conv_kernel_dim=4, tie_word_embeddings=True,
+        full_attention_interval=4, max_position_embeddings=512))
+QWEN2 = dict(
+    model_type="qwen2", hidden_size=64, intermediate_size=128, num_hidden_layers=4, num_attention_heads=4,
+    num_key_value_heads=2, vocab_size=TOKENS, rms_norm_eps=1e-6, tie_word_embeddings=False, max_position_embeddings=512)
+
+
+def made(folder, config, family) -> str:
+    """A model of this family with made-up weights, as files the library loads. The two tokens of ``SAME`` are
+    given the same row of whatever turns the stream into scores, so they score the same at every position."""
+    import importlib
+
+    import mlx.core as mx
+    from mlx.utils import tree_flatten, tree_unflatten
+    from tokenizers import Tokenizer, models
+
+    kind = importlib.import_module(f"mlx_lm.models.{family}")
+    model = kind.Model(kind.ModelArgs.from_dict(config))
+    mx.random.seed(3)
+    weights = {}
+    for name, w in tree_flatten(model.parameters()):
+        weights[name] = mx.random.normal(w.shape) * (0.5 if w.ndim > 1 else 0.1) + (1.0 if "norm" in name and w.ndim == 1 else 0.0)
+    text = getattr(model, "language_model", model)
+    tied = text.args.tie_word_embeddings
+    scoring = next(name for name in weights if name.endswith("embed_tokens.weight" if tied else "lm_head.weight"))
+    rows = np.array(weights[scoring])
+    rows[SAME[1]] = rows[SAME[0]]
+    weights[scoring] = mx.array(rows)
+    model.update(tree_unflatten(list(weights.items())))
+    folder.mkdir()
+    model.save_weights(str(folder / "model.safetensors"))
+    (folder / "config.json").write_text(json.dumps(config))
+    Tokenizer(models.WordLevel({f"t{n}": n for n in range(TOKENS)}, unk_token="t0")).save(str(folder / "tokenizer.json"))
+    (folder / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "PreTrainedTokenizerFast", "unk_token": "t0"}))
+    return str(folder)
+
+
+@pytest.fixture(scope="module")
+def stands(tmp_path_factory):
+    """A small Qwen3.5 (three layers that keep a state as it stands to each that looks back), whole and cut in two."""
+    whole = ChunkRef(made(tmp_path_factory.mktemp("models") / "qwen35", QWEN35, "qwen3_5"))
+    front = replace(whole, part=Part(0, 3, reads_tokens=True, gives_scores=False))
+    back = replace(whole, part=Part(3, None, reads_tokens=False, gives_scores=True))
+    engine = MlxEngine()
+    for ref in (whole, front, back):
+        engine.load(ref)
+    yield engine, whole, front, back
+    engine.close()
+
+
+@pytest.fixture(scope="module")
+def looks_back(tmp_path_factory):
+    """A small Qwen2: every layer looks back, and the output layer is its own."""
+    whole = ChunkRef(made(tmp_path_factory.mktemp("models") / "qwen2", QWEN2, "qwen2"))
+    engine = MlxEngine()
+    engine.load(whole)
+    yield engine, whole
+    engine.close()
+
+
+def scores(out) -> np.ndarray:
+    return np.frombuffer(out.scores.data, dtype=np.float32).reshape(out.scores.shape)
+
+
+def library(ref, pieces) -> np.ndarray:
+    """The scores the library's own model gives, fed these pieces one after another."""
+    import mlx.core as mx
+    from mlx_lm import load
+
+    model, _ = load(ref.weights)
+    text = getattr(model, "language_model", model)
+    cache = text.make_cache() if hasattr(text, "make_cache") else None
+    if cache is None:
+        from mlx_lm.models.cache import make_prompt_cache
+
+        cache = make_prompt_cache(model)
+    return np.concatenate([np.array(model(mx.array([piece]), cache=cache)[0].astype(mx.float32)) for piece in pieces])
+
+
+def a_set(*tokens) -> Array:
+    bits = np.zeros(-(-TOKENS // 8), dtype=np.uint8)
+    for token in tokens:
+        bits[token // 8] |= 1 << (token % 8)
+    return Array(bits.shape, "uint8", bits.tobytes())
+
+
+# -- a family whose text model sits inside what the library loads, with layers that keep a state as it stands
+
+
+def test_the_scores_are_the_library_s_own_however_the_text_is_fed(stands):
+    engine, whole, _, _ = stands
+    for pieces in ([PROMPT], [PROMPT[:5], PROMPT[5:9], *([t] for t in PROMPT[9:])]):
+        ours = []
+        for piece in pieces:
+            ours.append(scores(engine.run(whole, "fed", tokens=piece, last=len(piece), with_scores=True)))
+        engine.drop(whole, "fed")
+        assert np.array_equal(np.concatenate(ours), library(whole, pieces))
+
+
+def test_cut_between_layers_it_gives_what_the_whole_gives(stands):
+    engine, whole, front, back = stands
+    alone = engine.run(whole, "a", tokens=PROMPT, last=4, with_scores=True)
+    handed = engine.run(front, "a", tokens=PROMPT)
+    cut = engine.run(back, "a", hidden=handed.hidden, last=4, with_scores=True)
+    assert cut.tokens == alone.tokens and np.array_equal(scores(cut), scores(alone))
+    more = [alone.tokens[-1], 9]
+    alone = engine.run(whole, "a", tokens=more, last=2, with_scores=True)
+    cut = engine.run(back, "a", hidden=engine.run(front, "a", tokens=more).hidden, last=2, with_scores=True)
+    assert np.array_equal(scores(cut), scores(alone)) and cut.read == alone.read == len(PROMPT) + 2
+    for ref in (whole, front, back):
+        engine.drop(ref, "a")
+
+
+def test_a_job_with_a_state_that_stands_is_taken_back_whole_or_not_at_all(stands):
+    engine, whole, front, back = stands
+    assert engine.given_back(whole) == engine.goes_back(whole) == engine.given_back(front) == engine.goes_back(back) == 0
+    first = engine.run(whole, "b", tokens=PROMPT, last=2, with_scores=True)
+    with pytest.raises(CannotTakeBack):
+        engine.run(whole, "b", tokens=[1], rewind=3)
+    with pytest.raises(CannotTakeBack):
+        engine.rewind(whole, "b", 1)
+    # Refused, it stands as it stood: what it reads next is what a job that was never asked reads.
+    engine.run(whole, "never asked", tokens=PROMPT)
+    assert np.array_equal(scores(engine.run(whole, "b", tokens=[9], with_scores=True)), scores(engine.run(whole, "never asked", tokens=[9], with_scores=True)))
+    again = engine.run(whole, "b", tokens=PROMPT, rewind=len(PROMPT) + 1, last=2, with_scores=True)  # all of it: read anew
+    assert again.read == len(PROMPT) and np.array_equal(scores(again), scores(first))
+    engine.rewind(whole, "b", len(PROMPT))
+    assert engine.run(whole, "b", tokens=PROMPT[:4]).read == 4
+    for job in ("b", "never asked"):
+        engine.drop(whole, job)
+
+
+def test_a_state_that_stands_is_handed_over_and_forked_as_it_stands_and_not_as_it_stood(stands):
+    engine, whole, front, _ = stands
+    engine.run(whole, "c", tokens=PROMPT)
+    state = engine.export_state(whole, "c")
+    kinds = [type(state.layers[n]) for n in sorted(state.layers)]
+    assert kinds == [MatrixState, MatrixState, MatrixState, LayerState] * 2 and state.tokens_read == len(PROMPT)
+    # The state of a layer that stands is the same size however long the text; of one that looks back, it grows.
+    engine.run(whole, "c", tokens=[9, 9, 9])
+    longer = engine.export_state(whole, "c")
+    assert longer.layers[0].nbytes == state.layers[0].nbytes and longer.layers[3].nbytes > state.layers[3].nbytes
+    engine.import_state(whole, "came", state)
+    engine.fork(whole, "c", "forked")
+    there = scores(engine.run(whole, "c", tokens=[4], with_scores=True))
+    assert np.array_equal(scores(engine.run(whole, "forked", tokens=[4], with_scores=True)), there)
+    engine.run(whole, "came", tokens=[9, 9, 9])  # (fed as the first was: the same passes, the same numbers to the last digit)
+    assert np.array_equal(scores(engine.run(whole, "came", tokens=[4], with_scores=True)), there)
+    with pytest.raises(CannotTakeBack):
+        engine.fork(whole, "c", "as it stood", upto=5)
+    with pytest.raises(EngineError, match="nothing remembered"):
+        engine.export_state(whole, "as it stood")  # (no job is left behind by the fork that could not be made)
+    # What came for a layer must be of that layer's kind, laid out as this engine lays it.
+    with pytest.raises(EngineError, match="is not one laid out"):
+        engine.import_state(whole, "wrong", replace(state, layers={**state.layers, 0: replace(state.layers[0], layout="heads, values, keys")}))
+    with pytest.raises(EngineError, match="is not one laid out"):
+        engine.import_state(whole, "wrong", replace(state, layers={**state.layers, 0: state.layers[3]}))
+    with pytest.raises(EngineError, match="in every layer that looks back"):
+        engine.import_state(whole, "wrong", replace(state, layers={**state.layers, 3: state.layers[0]}))
+    engine.rewind(whole, "c", len(PROMPT) + 4)
+    with pytest.raises(EngineError, match="has read nothing"):
+        engine.export_state(whole, "c")
+    for job in ("c", "came", "forked"):
+        engine.drop(whole, job)
+
+
+def test_a_device_times_itself_holding_such_a_model_and_says_how_its_jobs_stand(stands):
+    from fjotur.agent import DeviceAgent
+    from fjotur.measure import time_layers
+
+    _, whole, _, _ = stands
+    lone = MlxEngine()
+    try:
+        timing = time_layers(DeviceAgent("d", lone, 2**30), whole.weights, 8, layers=4, repeats=2)
+        assert not timing.takes_back and timing.given_back == 0 and timing.scored == TOKENS and timing.job_bytes > 0
+    finally:
+        lone.close()
+
+
+def test_jobs_that_ask_to_share_passes_write_what_each_writes_alone(stands):
+    from concurrent.futures import ThreadPoolExecutor
+
+    engine, whole, _, _ = stands
+    prompts = {"e": PROMPT, "f": PROMPT[::-1], "g": PROMPT[3:]}
+    alone = {job: list(engine.generate(whole, job + " alone", tokens, 6)) for job, tokens in prompts.items()}
+    with ThreadPoolExecutor(3) as pool:
+        together = dict(zip(prompts, pool.map(lambda job: list(engine.generate(whole, job, prompts[job], 6, shared=True)), prompts)))
+    assert together == alone
+    for job in prompts:
+        engine.drop(whole, job)
+        engine.drop(whole, job + " alone")
+
+
+def test_computed_in_another_kind_of_number_when_the_chunk_says_so(stands):
+    engine, whole, _, _ = stands
+    halves = replace(whole, compute_dtype="float16")
+    engine.load(halves)
+    try:
+        assert engine.numerics(whole)[1] == "float32" and engine.numerics(halves)[1] == "float16"
+        ours, theirs = (scores(engine.run(ref, "h", tokens=PROMPT, last=3, with_scores=True)) for ref in (halves, whole))
+        assert not np.array_equal(ours, theirs) and np.abs(ours - theirs).max() < 0.5  # other arithmetic, the same model
+    finally:
+        engine.drop(whole, "h")
+        engine.unload(halves)
+    with pytest.raises(EngineError, match="no kind of floating-point number"):
+        engine.load(replace(whole, compute_dtype="int8"))
+
+
+# -- tokens chosen among allowed ones
+
+
+@pytest.fixture(params=["stands", "looks_back"])
+def chooser(request):
+    engine, whole, *_ = request.getfixturevalue(request.param)
+    return engine, whole
+
+
+def test_a_token_is_chosen_among_the_allowed_and_the_output_says_what_it_would_have_been(chooser):
+    engine, whole = chooser
+    assert engine.chooses_within and engine.scored_tokens(whole) == TOKENS
+    free = engine.run(whole, "i", tokens=PROMPT, last=3, with_scores=True)
+    rows = scores(free)
+    few = [40, 41, 42, 300]
+    out = engine.run(whole, "i", tokens=PROMPT, rewind=len(PROMPT), last=3, with_scores=True,
+                     allowed=Allowed((a_set(*few), a_set(free.tokens[1])), (0, 1, None)))
+    assert np.array_equal(scores(out), rows)  # the scores handed back are the model's: the sets change the choice alone
+    assert out.tokens[0] == few[int(np.argmax(rows[0, few]))] and out.tokens[1:] == free.tokens[1:]
+    best, of_best, of_chosen = out.unmasked[0]
+    assert best == free.tokens[0] and of_best == round(float(rows[0, best]) * 4096) and of_chosen == round(float(rows[0, out.tokens[0]]) * 4096)
+    assert out.unmasked[1] == (free.tokens[1], of := round(float(rows[1, free.tokens[1]]) * 4096), of) and out.unmasked[2] is None
+    assert engine.run(whole, "i", tokens=[1]).unmasked is None  # (no sets given: nothing said of them)
+    engine.drop(whole, "i")
+
+
+def test_of_allowed_tokens_that_score_the_same_the_first_is_chosen(chooser):
+    engine, whole = chooser
+    rows = scores(engine.run(whole, "j", tokens=PROMPT, last=2, with_scores=True))
+    assert np.array_equal(rows[:, SAME[0]], rows[:, SAME[1]])
+    worse = [int(t) for t in np.flatnonzero((rows < rows[:, [SAME[0]]]).all(axis=0))[:3]]  # tokens that score below both, at both positions
+    assert len(worse) == 3
+    for sets in ((a_set(*SAME),), (a_set(*SAME, *worse),)):
+        out = engine.run(whole, "j", tokens=PROMPT, rewind=len(PROMPT), last=2, allowed=Allowed(sets, (0, 0)))
+        assert out.tokens == (SAME[0], SAME[0])
+    engine.drop(whole, "j")
+
+
+def test_drawn_by_chance_a_token_is_still_one_of_the_allowed_and_the_same_for_the_same_seed(chooser):
+    engine, whole = chooser
+    few, heat = [12, 90, 91, 310], Sampling(temperature=5.0, seed=4)
+    engine.run(whole, "k", tokens=PROMPT)
+    drawn = []
+    for seed in range(12):
+        out = engine.run(whole, "k", tokens=PROMPT, rewind=len(PROMPT), sampling=replace(heat, seed=seed), allowed=Allowed((a_set(*few),), (0,)))
+        drawn.append(out.tokens[0])
+    assert set(drawn) <= set(few) and len(set(drawn)) > 1
+    again = engine.run(whole, "k", tokens=PROMPT, rewind=len(PROMPT), sampling=replace(heat, seed=3), allowed=Allowed((a_set(*few),), (0,)))
+    assert again.tokens[0] == drawn[3]
+    engine.drop(whole, "k")
+
+
+def test_sets_that_do_not_fit_are_refused_before_the_job_is_touched(chooser, stands):
+    engine, whole = chooser
+    before = engine.run(whole, "l", tokens=PROMPT, with_scores=True)
+    short = Array((8,), "uint8", bytes(8))
+    past = np.zeros(-(-TOKENS // 8) + 1, dtype=np.uint8)
+    for wrong, said in (
+        (Allowed((a_set(1),), (0, 0)), "positions"),
+        (Allowed((short,), (0,)), "bytes"),
+        (Allowed((a_set(),), (0,)), "allows none"),
+        (Allowed((Array(past.shape, "uint8", past.tobytes()),), (0,)), "bytes"),
+        (Allowed((Array((TOKENS // 8,), "int8", bytes(TOKENS // 8)),), (0,)), "uint8"),
+    ):
+        with pytest.raises(EngineError, match=said):
+            engine.run(whole, "l", tokens=PROMPT, rewind=len(PROMPT), allowed=wrong)
+    after = engine.run(whole, "l", tokens=[9], with_scores=True)
+    assert after.read == len(PROMPT) + 1  # (nothing of it was taken back by the passes that were refused)
+    fresh = engine.run(whole, "m", tokens=PROMPT + [9], with_scores=True)
+    assert np.abs(scores(after) - scores(fresh)).max() < 1e-3 and before.read == len(PROMPT)
+    front = stands[2]
+    with pytest.raises(EngineError, match="gives scores"):
+        stands[0].run(front, "l", tokens=PROMPT, allowed=Allowed((a_set(1),), (0,)))
+    for job in ("l", "m"):
+        engine.drop(whole, job)
+    stands[0].drop(front, "l")
+
+
+@pytest.mark.parametrize("kind", ["bfloat16", "float32"])
+def test_the_best_of_a_row_as_wide_as_a_real_model_s_is_the_first_of_equals(kind):
+    """What the choice rests on, with no model: of the highest scores of a row of some 250,000, the one with the
+    lowest number, alone and several rows at once, and again once a set has left the first of them out. Scores
+    kept in 16 bits stand on a coarse grid near the top, so equal best scores are everyday there."""
+    import mlx.core as mx
+
+    wide, kind = 248320, getattr(mx, kind)
+    random = np.random.default_rng(5)
+    for places in ((7, 5000, 200000), (200000, 248319), (131072, 131073), (0, 248319), (4095, 4096)):
+        row = np.clip(random.normal(0, 3, wide), None, 16).astype(np.float32)
+        row[list(places)] = 17.125
+        other = np.clip(random.normal(0, 3, wide), None, 5).astype(np.float32)
+        other[[9, 100000]] = 6.0
+        rows = mx.stack([mx.array(other), mx.array(row), mx.array(row)]).astype(kind)
+        assert int(mx.argmax(rows[1], axis=-1)) == places[0] and mx.argmax(rows, axis=-1).tolist() == [9, places[0], places[0]]
+        left = np.ones(wide, dtype=bool)
+        left[places[0]] = False
+        among = mx.where(mx.array(left), rows, mx.array(-float("inf"), dtype=kind))
+        assert int(mx.argmax(among[1], axis=-1)) == places[1] and mx.argmax(among, axis=-1).tolist() == [9, places[1], places[1]]

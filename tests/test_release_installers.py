@@ -46,6 +46,13 @@ def test_the_shell_installer_still_lets_the_environment_choose(tmp_path):
     assert run({"FJOTUR_SOURCE": "/tmp/mine.whl"}) == "/tmp/mine.whl"
 
 
+def test_the_shell_installer_unpublished_and_not_told_installs_nothing(tmp_path):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    done = subprocess.run(["sh", str(ROOT / "install" / "install.sh")], env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and "does not say what to install" in done.stderr and "releases/latest" in done.stderr
+    assert not any(tmp_path.iterdir())  # nothing downloaded, nothing written
+
+
 def test_a_tag_that_is_not_the_version_writes_nothing(tmp_path):
     with pytest.raises(SystemExit, match="not v"):
         release.main(["--tag", "v0.0.1", "--out", str(tmp_path / "out")])

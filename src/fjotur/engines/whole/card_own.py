@@ -502,8 +502,8 @@ UNIT = 15  # a row brought to length one is kept to 2^-15 (``shifts.UNIT``)
 class OwnKernels:
     """The kernels above, compiled for the card that is there."""
 
-    def __init__(self, t, device) -> None:
-        self.t, self.device = t, device
+    def __init__(self, t, device, maker) -> None:
+        self.t, self.device, self.maker = t, device, maker
         self._product = self._compiled("product_of_one")
         self._runs = self._compiled("runs_ended")
         self._each = self._compiled("product_of_each")
@@ -516,26 +516,24 @@ class OwnKernels:
         self._tops: dict = {}
 
     def _compiled(self, name: str):
-        t = self.t
         try:
-            return t.cuda._compile_kernel(SOURCE, name)
+            return self.maker.compile_kernel(SOURCE, name)
         except OSError:  # it asks where the card maker's headers are, which this text does not use: anywhere will do
             import torch.utils.cpp_extension as extension
 
             extension.CUDA_HOME = str(pathlib.Path(__file__).parent)
-            return t.cuda._compile_kernel(SOURCE, name)
+            return self.maker.compile_kernel(SOURCE, name)
 
     @classmethod
-    def here(cls, t, device):
-        """The kernels, or None (with a word) where this PyTorch and card cannot make them."""
-        if device.type != "cuda":
-            return None
+    def here(cls, t, device, maker):
+        """The kernels, or None (with a word) where this PyTorch and card cannot make them. ``maker``: whose
+        runtime compiles them (``makers``)."""
         if not hasattr(t.cuda, "_compile_kernel"):  # a function PyTorch keeps private: another version may not have it
             warnings.warn("this PyTorch does not compile a kernel written by hand (torch.cuda._compile_kernel is not there): one position's sums "
                           "go by the kernels of single steps (the same sums, more slowly)", stacklevel=2)
             return None
         try:
-            return cls(t, device)
+            return cls(t, device, maker)
         except Exception as error:  # noqa: BLE001  (whatever the compiler or the driver says: the sums go the other way)
             warnings.warn(f"the card's own kernel for one position's sums could not be made here ({type(error).__name__}: {str(error)[:200]}): "
                           "those sums go by the kernels of single steps (the same sums, more slowly)", stacklevel=2)

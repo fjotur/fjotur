@@ -59,6 +59,9 @@ WAITS_MS = (20.0, 40.0, 60.0)
 WAIT_REPEATS = 4
 
 
+TRUSTED_PROBE_LAYERS = 12  # the shallowest probe whose timing was found to hold (``time_layers``)
+
+
 def time_layers(
     agent: DeviceAgent,
     weights: str,
