@@ -115,3 +115,68 @@ def test_a_restart_stops_the_front_and_starts_it_again_at_once_without_counting_
     supervisor.step()
     assert len(started) == 2 and started[0].ended == 0  # the first asked to stop (its input closed), the second running
     assert supervisor.workers["front"].ends == [] and "RESTARTING front: a look at the devices has run 1900 s" in said
+
+
+class Talking(Process):
+    """A worker whose lines are given to it as the test goes: what it says of the jobs it computes for."""
+
+    def __init__(self):
+        super().__init__()
+        import queue
+
+        self.lines = queue.Queue()
+        self.stdout = iter(self.lines.get, None)
+
+    def say(self, line):
+        self.lines.put(line + "\n")
+
+
+def test_a_restart_that_can_wait_waits_until_the_unit_computes_for_nobody():
+    import time
+
+    started, said = [], []
+
+    def spawn(command):
+        started.append(Talking())
+        return started[-1]
+
+    def heard(worker, line):  # its lines are read on a thread of their own
+        for _ in range(200):
+            if supervisor.workers[worker].working == int(line.split()[1]):
+                return
+            time.sleep(0.01)
+        raise AssertionError(f"{worker} was not heard saying {line}")
+
+    supervisor = Supervisor({"cpu": ["serve"]}, spawn, say=said.append, clock=lambda: 0.0, rules=Rules())
+    supervisor.step()
+    started[0].say("WORKING 2")
+    heard("cpu", "WORKING 2")
+    supervisor.restart_when_idle("cpu", "its model is laid out to be mapped")
+    supervisor.restart_when_idle("cpu", "its model is laid out to be mapped")  # asked again on the next look: said once
+    supervisor.step()
+    assert len(started) == 1 and started[0].ended is None  # two questions half answered: it keeps computing
+    assert said.count("RESTARTING cpu once its 2 job(s) are done: its model is laid out to be mapped") == 1
+    started[0].say("WORKING 0")
+    heard("cpu", "WORKING 0")
+    supervisor.step()  # stopped, its input closed
+    supervisor.step()  # started again
+    assert len(started) == 2 and started[0].ended == 0 and "RESTARTING cpu: its model is laid out to be mapped" in said
+    assert supervisor.workers["cpu"].restart_after is None and supervisor.workers["cpu"].ends == []
+    started[1].say("WORKING 1")
+    heard("cpu", "WORKING 1")
+    supervisor.step()
+    assert len(started) == 2  # nothing waits to restart it now
+
+
+def test_a_restart_that_can_wait_is_at_once_for_a_unit_computing_for_nobody():
+    started, said = [], []
+
+    def spawn(command):
+        started.append(Process())
+        return started[-1]
+
+    supervisor = Supervisor({"cpu": ["serve"]}, spawn, say=said.append, clock=lambda: 0.0, rules=Rules())
+    supervisor.step()
+    supervisor.restart_when_idle("cpu", "its model is laid out to be mapped")
+    supervisor.step()
+    assert len(started) == 2 and started[0].ended == 0

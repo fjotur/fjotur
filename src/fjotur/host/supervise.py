@@ -55,6 +55,8 @@ class _Worker:
     starts: int = 0
     cannot_join: str | None = None  # why it could not join the pool, as it said last; None once it joined
     jobs_now: dict | None = None  # the job service's jobs as it said them last (``JOBS NOW {…}``): running, queued, memory
+    working: int = 0  # how many jobs it computes for now, as it said last (``WORKING n``)
+    restart_after: str | None = None  # to be started again once it computes for nobody, and why (``restart_when_idle``)
     last: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=20))  # its latest lines
 
 
@@ -69,6 +71,7 @@ class Supervisor:
     def _start(self, worker: _Worker) -> None:
         worker.process = self.spawn(worker.command)
         worker.started_at, worker.starts = self.clock(), worker.starts + 1
+        worker.working, worker.restart_after = 0, None
         self.say(f"STARTED {worker.name}")
         threading.Thread(target=self._pass_on, args=(worker, worker.process), daemon=True).start()
 
@@ -79,6 +82,11 @@ class Supervisor:
                 worker.cannot_join = line[len("CANNOT JOIN: "):].strip()
             elif line.startswith("JOINED"):
                 worker.cannot_join = None
+            elif line.startswith("WORKING "):
+                try:
+                    worker.working = int(line.split()[1])
+                except (IndexError, ValueError):
+                    pass
             elif line.startswith("JOBS NOW "):
                 try:
                     said = json.loads(line[len("JOBS NOW "):])
@@ -151,6 +159,8 @@ class Supervisor:
                 continue
             code = worker.process.poll()
             if code is None:
+                if worker.restart_after is not None and worker.working == 0:
+                    self.restart(worker.name, worker.restart_after)
                 continue
             worker.process = None
             worker.ends = [t for t in worker.ends if now - t < self.rules.window] + [now]
@@ -188,6 +198,18 @@ class Supervisor:
         self.say(f"RESTARTING {name}: {why}")
         self._stop([worker])
         worker.start_at = self.clock()
+
+    def restart_when_idle(self, name: str, why: str) -> None:
+        """``restart``, but not while the worker computes for a job: a question half answered would fail with it.
+        It is started again at the first ``step`` that finds it computing for nobody."""
+        worker = self.workers[name]
+        if worker.process is None or worker.held or self.stopping:
+            return
+        if worker.working == 0:
+            self.restart(name, why)
+        elif worker.restart_after is None:
+            worker.restart_after = why
+            self.say(f"RESTARTING {name} once its {worker.working} job(s) are done: {why}")
 
     def set_command(self, name: str, command: list[str] | None, why: str) -> None:
         """Change what this worker runs, starting it again with it if it runs; ``None``: it has nothing to do (``why``)

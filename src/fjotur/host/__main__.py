@@ -751,7 +751,7 @@ def main(argv=None) -> None:
             for laid in images.step(dict.fromkeys(path for paths in numbers.values() for path in paths)):
                 for device, paths in numbers.items():
                     if laid in paths:  # it maps the model from here on: started again, it loads in a fraction of the time
-                        supervisor.restart(device, f"{laid.name} is laid out to be mapped")
+                        supervisor.restart_when_idle(device, f"{laid.name} is laid out to be mapped")
 
     place_models()  # before anything starts: a unit with no model whole here waits
     threading.Thread(target=keeper.run, name="models", daemon=True).start()
