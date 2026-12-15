@@ -85,6 +85,8 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - A machine that lends through MLX (the original floating-point model, on a Mac) serves Qwen3.5 models, and keeps calls to tools to their grammar as the whole-number engine does, so a call can be required of it (`tool_choice` `required`, or a named function). (checked on a real machine)
 - On a Linux desktop the machine steps aside for its owner as on a Mac or a Windows PC: while the keyboard or mouse is in use (GNOME on Wayland and X11, KDE on X11), while something fills the screen (X11), and on battery. Where it cannot be told, it lends always, as before. (checked in a virtual machine)
 - On an x86 processor, weights stored in blocks (GGUF kinds of 3 to 8 bits) are summed 1.5 to 1.9 times as fast when a call has 16 positions or more, and faster from 2, so a prompt is read faster there (the first 23 layers of the 35B model on an i7-12700K: 1.36 times as fast); every result is bit-identical. (checked on a real machine)
+- A front that still answers but no longer looks at which devices are here is started again by its host within two minutes, as one that stopped answering is.
+- On Windows, `fjotur uninstall --purge` also removes what was installed from a wheel rather than a release, the command with it, instead of leaving `fjotur.exe` behind. (checked on GitHub's Windows machine)
 
 ### v1.8.0 (2026-12-15)
 
