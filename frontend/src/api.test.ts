@@ -201,3 +201,15 @@ describe("asking again", () => {
     expect(worthRetrying(new ApiError("failed", "boom", {}, 500))).toBe(true);
   });
 });
+
+describe("a busy pool", () => {
+  test("is said by its code and when to come back, in the page's words", async () => {
+    const { failureOf } = await import("./chatState");
+    const fetchImpl = async () => new Response(JSON.stringify({ error: { message: "every seat is taken", type: "server_error", code: "busy" } }), { status: 503, headers: { "Retry-After": "130" } });
+    const err = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl }).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.code).toBe("busy");
+    expect(failureOf(err)).toEqual({ key: "chatBusy", vars: { count: 3 } });
+    expect(failureOf(new ApiError("busy", "x", {}))).toEqual({ key: "chatBusyLater" });
+  });
+});

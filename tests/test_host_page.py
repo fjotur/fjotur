@@ -133,7 +133,15 @@ class Entry(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Entry.seen.append(self.headers["Authorization"])
-        if body.get("stream"):
+        if body.get("busy"):  # every seat taken for too long: told when to come back
+            data = json.dumps({"error": {"message": "every seat is taken", "type": "server_error", "code": "busy"}}).encode()
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Retry-After", "240")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif body.get("stream"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Transfer-Encoding", "chunked")
@@ -162,6 +170,24 @@ def test_the_page_asks_the_entry_through_this_server_which_adds_the_key(tmp_path
         assert status == 200 and raw.endswith(b"data: [DONE]\n\n")
         assert Entry.seen == ["Bearer the-key", "Bearer the-key"]
         assert json.loads(ask(server, "POST", "/v1/chat/completions", {})[1])["code"] == "bad_token"
+    finally:
+        server.close()
+        entry.shutdown()
+
+
+def test_a_busy_entry_is_passed_on_with_when_to_come_back(tmp_path):
+    entry = ThreadingHTTPServer(("127.0.0.1", 0), Entry)
+    threading.Thread(target=entry.serve_forever, daemon=True).start()
+    (tmp_path / "web").mkdir()
+    server = PageServer(Fake(entry=(entry.server_address[1], "the-key")), tmp_path / "web", TOKEN, port=0)
+    try:
+        link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+        link.request("POST", "/v1/chat/completions", json.dumps({"busy": True}).encode(),
+                     {"Host": f"127.0.0.1:{server.port}", "X-Fjotur-Token": TOKEN})
+        answer = link.getresponse()
+        assert answer.status == 503 and answer.getheader("Retry-After") == "240"
+        assert json.loads(answer.read())["error"]["code"] == "busy"
+        link.close()
     finally:
         server.close()
         entry.shutdown()

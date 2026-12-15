@@ -141,6 +141,8 @@
   "unreachable": "连不上，没有改。",
   "apiOnDriver": "端点与密钥在 {{driver}} 上",
   "chatOnDriver": "目前对话要在 {{driver}} 上使用。",
+  "chatBusy": "模型现在太忙，大约 {{count}} 分钟后再发送一次。",
+  "chatBusyLater": "模型现在太忙，请过一会儿再发送一次。",
   "seedNote": "种子 {{seed}}",
   "share.link": "生成机器图鉴报告",
   "share.title": "生成机器图鉴报告",

@@ -42,6 +42,10 @@ const answerOf = (m: ChatMessage) => view.replyParts(m.reasoning || "", m.conten
 export function failureOf(err: unknown): Failure {
   if (err instanceof ApiError && err.code === "not_driver") return { key: "chatOnDriver", vars: { driver: String(err.data.driver || "") || "?" } };
   if (err instanceof ApiError && err.code === "not_allowed") return { key: "notAllowed" };
+  if (err instanceof ApiError && err.code === "busy") {
+    const after = Number(err.data.retry_after);
+    return after > 0 ? { key: "chatBusy", vars: { count: Math.ceil(after / 60) } } : { key: "chatBusyLater" };
+  }
   return { key: "errorGeneric", vars: { msg: (err as Error).message } };
 }
 

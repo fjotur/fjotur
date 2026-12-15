@@ -471,6 +471,8 @@ def _handler(page: PageServer):
                 self.send_response(answer.status)
                 kind = answer.getheader("Content-Type", "application/json")
                 self.send_header("Content-Type", kind)
+                if answer.getheader("Retry-After"):  # a busy pool says when to come back; the page tells the person
+                    self.send_header("Retry-After", answer.getheader("Retry-After"))
                 streamed = "event-stream" in kind
                 if streamed:
                     self.send_header("Cache-Control", "no-cache")

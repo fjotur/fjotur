@@ -194,7 +194,10 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     if (data.interrupted) return { tokens: 0, perSecond: null, extra: { interrupted: data.interrupted } };
-    throw new ApiError(data.code || `http_${response.status}`, data.error?.message || data.error || response.statusText, data);
+    // OpenAI's shape keeps the code inside the error; a busy pool also says, in a header, when to come back.
+    const after = Number(response.headers.get("Retry-After"));
+    throw new ApiError(data.code || data.error?.code || `http_${response.status}`, data.error?.message || data.error || response.statusText,
+      after > 0 ? { ...data, retry_after: after } : data, response.status);
   }
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();

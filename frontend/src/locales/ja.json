@@ -141,6 +141,8 @@
   "unreachable": "接続できず、変更されませんでした。",
   "apiOnDriver": "エンドポイントとキーは {{driver}} にあります",
   "chatOnDriver": "今のところ、チャットは {{driver}} で使います。",
+  "chatBusy": "モデルが混み合っています。約 {{count}} 分後にもう一度送ってください。",
+  "chatBusyLater": "モデルが混み合っています。少し待ってからもう一度送ってください。",
   "seedNote": "シード {{seed}}",
   "share.link": "マシン図鑑のレポートを作成",
   "share.title": "マシン図鑑のレポートを作成",
