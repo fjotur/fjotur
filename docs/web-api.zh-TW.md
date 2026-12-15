@@ -215,7 +215,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 - `tools`:`function`,以及 `namespace`(一組 function)。namespace 裡的工具對模型列成 `<群組>.<名字>`,模型呼叫時再拆回 `name` 與 `namespace` 兩欄。`web_search` 這類 OpenAI 自己的工具不給模型，名字列在回覆的 `tools_not_run`;`custom`(用自由文字呼叫的)工具目前拒絕。
 - `reasoning.effort` 是 low 以上時，讓能思考的模型思考;沒給、`none` 或 `minimal` 時不思考。思考的內容用 `reasoning` 項目回(`reasoning_text`),不是摘要。
 - usage:`input_tokens` 是整個提示,`input_tokens_details.cached_tokens` 是沒有重讀的部分(Codex 把輸入加輸出當成對話長度來決定何時壓縮，所以提示不能少報)。
-- 錯誤照 OpenAI 的樣子回 `{"error": {"message", "type", "param", "code"}}`。提示超過上下文時 `code` 是 `context_length_exceeded`;池子現在接不了工作或回答中途斷掉時是 `server_is_overloaded`:整份回是 503,用戶端會再試;串流裡是 `response.failed`,Codex 讀成模型滿了，就停下來。在等模型載入時就先開始的串流(先送 `: warming` 註解行),之後被拒也是 `response.failed`,前面沒有 `response.created`:那裡如果送 `error` 事件,Codex 會當成串流斷掉，再試五次，最後只說串流斷了。碰到 `context_length_exceeded` 時,Codex 會說對話超過了上下文。
+- 錯誤照 OpenAI 的樣子回 `{"error": {"message", "type", "param", "code"}}`。提示超過上下文時 `code` 是 `context_length_exceeded`;池子現在接不了工作或回答中途斷掉時是 `server_is_overloaded`:整份回是 503,用戶端會再試;串流裡是 `response.failed`,Codex 讀成模型滿了，就停下來。在等模型載入時就先開始的串流(先送 `: warming` 註解行),之後被拒也是 `response.failed`,前面沒有 `response.created`:那裡如果送 `error` 事件,Codex 會當成串流斷掉，再試五次，最後只說串流斷了。碰到 `context_length_exceeded` 時,Codex 會說對話超過了上下文。等過之後還是沒有機器放得下的對話(OpenAI 格式的 `no_room`),在這裡也回 `context_length_exceeded`(整份回是 400),訊息裡寫著機器說的原因：再問一次還是會失敗，開新對話或清掉前面的紀錄才有用;Codex 顯示的是它自己的一句話，不是訊息本身。
 
 ## Ollama 的格式
 

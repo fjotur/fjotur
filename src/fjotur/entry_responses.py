@@ -32,7 +32,10 @@ format leaves open, or what this one does otherwise than OpenAI's own service, i
   adds input and output to know when to compact the conversation, so the prompt is never said shorter than it is).
 - A prompt with no room left to answer: 400 with code ``context_length_exceeded``, which Codex reads as a full
   window. No layout standing, or an answer cut short when a machine left: 503, or in a stream ``response.failed``
-  with code ``server_is_overloaded``, which clients try again after.
+  with code ``server_is_overloaded``, which clients try again after. A conversation no device had room for, once
+  it was waited for (``NoRoomHere``), is said as a full window too, with the device's words in the message: asked
+  again it fails again, and what Codex then says (start anew, or clear earlier history) is what helps; told the
+  model is at capacity, its person would wait or change models instead.
 - A caller that went away: its job is stopped. A stream waited on for its first piece begins after ``WATCH_EVERY``
   seconds and is kept alive with comments.
 """
@@ -47,7 +50,7 @@ from .contract import Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, Thought, TooLong
 from .entry_http import _Bad, _Started, _drawn, _send, begin_stream, chunked, gone, logged_failure, read_body, submitted
-from .jobs import LineLost, Reading
+from .jobs import LineLost, NoRoomHere, Reading
 
 RESPONSES, COUNT = "/v1/responses", "/v1/responses/input_tokens"
 PATHS = {RESPONSES: RESPONSES, COUNT: COUNT, "/responses": RESPONSES, "/responses/input_tokens": COUNT}
@@ -98,6 +101,8 @@ class ResponsesApi:
     def error(self, status: int, message: str, kind: str, code: str | None = None, why=None) -> tuple[int, dict]:
         if isinstance(why, TooLong):
             code = "context_length_exceeded"
+        elif isinstance(why, NoRoomHere):
+            status, kind, code = 400, "invalid_request_error", "context_length_exceeded"
         elif isinstance(why, LineLost) or (status == 503 and code != "outside"):
             code = "server_is_overloaded"
         return status, {"error": {"message": message, "type": _TYPES.get(kind, kind), "param": None,
@@ -399,9 +404,10 @@ def _whole(http: BaseHTTPRequestHandler, reply, about: dict, one_call: bool, nam
                 calls = piece.calls[:1] if one_call else piece.calls
             elif isinstance(piece, str):
                 text.append(piece)
-    except LineLost as error:  # cut short: asked again, as clients do on an overload
-        return _send(http, 503, {"error": {"message": f"request {reply.job}: {error}", "type": "server_error",
-                                           "param": None, "code": "server_is_overloaded"}})
+    except LineLost as error:  # cut short: asked again, as clients do on an overload (or, with no room, too long)
+        status, code = _lost(error)
+        kind = "server_error" if status == 503 else "invalid_request_error"
+        return _send(http, status, {"error": {"message": f"request {reply.job}: {error}", "type": kind, "param": None, "code": code}})
     except NotOffered as error:
         return _send(http, 400, {"error": {"message": f"request {reply.job}: {error}", "type": "invalid_request_error",
                                            "param": None, "code": None}})
@@ -512,7 +518,7 @@ class _Events:
                 overloaded = isinstance(error, LineLost)
                 if not overloaded:
                     logged_failure(job)
-                failed = {"code": "server_is_overloaded" if overloaded else "server_error",
+                failed = {"code": _lost(error)[1] if overloaded else "server_error",
                           "message": f"request {job}: {error}" if overloaded else f"request {job} failed"}
                 self.send("response.failed", {"response": {**self.about, "status": "failed", "error": failed,
                                                            "output": self._output, "usage": _usage(reply)}})
@@ -531,3 +537,8 @@ class _Events:
         finally:
             reply.close()  # stops the job if the answer was not read to its end
             http.close_connection = True
+
+
+def _lost(error: LineLost) -> tuple[int, str]:
+    """A lost line's status and code: no room for the conversation is a full window, anything else an overload."""
+    return (400, "context_length_exceeded") if isinstance(error, NoRoomHere) else (503, "server_is_overloaded")

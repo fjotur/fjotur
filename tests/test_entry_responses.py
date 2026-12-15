@@ -191,3 +191,18 @@ def test_a_stream_whose_prompt_takes_long_to_read_begins_and_is_kept_alive(monke
         assert kinds.count("response.created") == 1 and kinds[-1] == "response.incomplete"
         numbers = [json.loads(line[6:])["sequence_number"] for line in seen.decode().split("\n") if line.startswith("data: ")]
         assert numbers == list(range(len(numbers)))
+
+
+def test_a_conversation_no_device_had_room_for_is_a_full_window_with_why_whole_and_in_a_stream():
+    from test_entry_http import NoRoomAtAll
+
+    with serving(NoRoomAtAll()) as (server, _, _):
+        status, raw = call(server, {"model": "m", "input": "hello"})
+        said = json.loads(raw)["error"]
+        assert status == 400 and said["code"] == "context_length_exceeded" and said["type"] == "invalid_request_error"
+        assert "remember 4096 positions" in said["message"]  # the device's words, for the person to read
+        status, raw = call(server, {"model": "m", "input": "hello", "stream": True})
+        [failed] = [data for kind, data in events(raw) if kind == "response.failed"]
+        error = failed["response"]["error"]
+        # what Codex reads as a full window: it tells its person to start anew or clear earlier history
+        assert status == 200 and error["code"] == "context_length_exceeded" and "remember 4096 positions" in error["message"]
