@@ -170,12 +170,13 @@ fjotur invite macbook
 fjotur join
 ```
 
-Ask it something. `fjotur endpoint` prints the address and where the key is:
+Ask it something. `fjotur endpoint` prints the address, the models the pool serves and where the key is; `<model>` is
+one of those names, such as `Qwen/Qwen3.5-4B`:
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
   -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
-  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}],
+  -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}],
        "temperature": 0.8, "seed": 7}'
 ```
 
@@ -189,6 +190,9 @@ it can't do there is in [docs/web-api.md](docs/web-api.md).
 | `fjotur pause` / `fjotur resume` | Stop lending this machine / lend it again |
 | `fjotur leave` | This machine leaves the pool |
 | `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does |
+| `fjotur run [--each 'data/*'] -- <command>` | Hands this folder and a command to the pool as command jobs, one for each file `--each` matches; it shows the plan first |
+| `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | Follows a batch of command jobs / fetches what is done into `./fjotur-out/` / stops it |
+| `fjotur jobs status` | The command jobs running and queued on this machine |
 
 ## How it works
 
@@ -270,6 +274,8 @@ Every document is in English and in Traditional Chinese (`docs/<name>.zh-TW.md`)
 | [docs/coding-tools.md](docs/coding-tools.md) | Claude Code or OpenCode with the pool as their model: `fjotur connect` |
 | [docs/web-api.md](docs/web-api.md) | The local page and the API behind it |
 | [docs/privacy.md](docs/privacy.md) | What stays on your machines, and what another member's machine can see |
+| [docs/job-contract.md](docs/job-contract.md) | Command jobs: what one is handed in as, and what comes back |
+| [docs/releases.md](docs/releases.md) | What changed in each version, and how a release is checked and signed |
 
 ## Contributing and security
 

@@ -123,12 +123,12 @@ fjotur invite macbook
 fjotur join
 ```
 
-問它一個問題。`fjotur endpoint` 會印出位址和金鑰放在哪裡：
+問它一個問題。`fjotur endpoint` 會印出位址、池子提供的模型和金鑰放在哪裡;`<model>` 填其中一個名稱，例如 `Qwen/Qwen3.5-4B`:
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
   -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
-  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}],
+  -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}],
        "temperature": 0.8, "seed": 7}'
 ```
 
@@ -141,6 +141,9 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
 | `fjotur pause` / `fjotur resume` | 停止借出這台機器 / 再借出它 |
 | `fjotur leave` | 這台機器離開池子 |
 | `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過 |
+| `fjotur run [--each 'data/*'] -- <指令>` | 把這個資料夾和一個指令交給池子當指令工作,`--each` 對到的每個檔案各一個;交出去之前先列出計畫 |
+| `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | 追蹤一批指令工作 / 把做完的拿回 `./fjotur-out/` / 停掉它 |
+| `fjotur jobs status` | 這台機器上正在跑與排隊中的指令工作 |
 
 ## 運作方式
 
@@ -193,6 +196,8 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
 | [docs/coding-tools.zh-TW.md](docs/coding-tools.zh-TW.md) | 讓 Claude Code 或 OpenCode 用池子當它們的模型：`fjotur connect` |
 | [docs/web-api.zh-TW.md](docs/web-api.zh-TW.md) | 本機網頁與它背後的 API |
 | [docs/privacy.zh-TW.md](docs/privacy.zh-TW.md) | 什麼會留在你的機器上，以及別的成員的機器能看到什麼 |
+| [docs/job-contract.zh-TW.md](docs/job-contract.zh-TW.md) | 指令工作：交出去的是什麼樣子，拿回來的是什麼 |
+| [docs/releases.zh-TW.md](docs/releases.zh-TW.md) | 每一版改了什麼，以及發版時怎麼檢查、簽章 |
 
 ## 貢獻與安全
 
