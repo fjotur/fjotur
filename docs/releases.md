@@ -15,8 +15,14 @@ The version number is written in one place only, `pyproject.toml`; `fjotur versi
 
 ## How to release
 
-1. Everything to be released is already merged into main and pushed, and main has been deployed and runs (sessions open on brunna run main's HEAD directly).
-2. On a branch, change the version in `pyproject.toml` to the new one, run `uv lock`, add a section under "Versions" below, and merge into main.
+Between releases, every change merged into main must be ready to go out as it is, so:
+
+- A change users can see adds a line to "Unreleased" under "Versions" below, in both languages, in the commit that merges it. Once it has run on a real machine, the line ends with "(checked on a real machine)"; a line without that mark has been checked only by tests.
+- A feature not yet checked on a real machine stays switched off, out of users' reach, until it has been, so main can be released at any time.
+- Only whoever cuts the release changes the version and makes the tag, so two releases are never under way at once.
+
+1. Everything to be released is already merged into main and pushed, every line under "Unreleased" is marked as checked on a real machine, and main has been deployed and runs (sessions open on brunna run main's HEAD directly).
+2. On a branch, change the version in `pyproject.toml` to the new one, run `uv lock`, turn the "Unreleased" heading into this version and its date, edit its lines into notes for users, open a new empty "Unreleased" section above it, and merge into main.
 3. On that commit, make the tag `v<version>` (an annotated tag, whose message states the main points of this version), and push the tag.
 4. **A released tag is never moved or deleted.** If a release went wrong, release the next patch version.
 5. After the tag is pushed to the public repo (`fjotur/fjotur`), `.github/workflows/release.yml` makes the GitHub release itself: `uv build` builds the wheel,
@@ -60,6 +66,14 @@ Once done, push a test tag and confirm the job stops waiting for approval; after
 ## Versions
 
 The versions before going public (v1.0.0 to v1.4.0) were used only on the maintainer's own machines, so this starts from the first public version.
+
+### Unreleased
+
+- On the web page, each model has a context-length menu (8K to 128K); each length says how many conversations it keeps at once, or how much memory is short. The API screen shows the length in use.
+- A length beyond the positions the model's file can read says the most the file can read, instead of a memory shortfall.
+- A request too long for any machine to hold says so in every API format and on the chat page, with how far it was read, and asks the user to start a new conversation.
+- While a model is still loading, a stream begins at once and reports how far the loading has come; a model is let go after 15 idle minutes (5 before).
+- A job that never fits is said so within minutes instead of being read again for an hour.
 
 ### v1.8.0 (2026-12-15)
 
