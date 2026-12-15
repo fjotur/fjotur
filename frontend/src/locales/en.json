@@ -145,7 +145,7 @@
   "rename": "Rename",
   "renameSave": "Save",
   "unreachable": "Couldn't reach it, nothing changed.",
-  "apiOnDriver": "The endpoint and key are on {{driver}}",
+  "apiOnDriver": "The API is on {{driver}}. Open this page there.",
   "chatOnDriver": "For now, chat is used on {{driver}}.",
   "chatBusy": "The model is busy. Send it again in about {{count}} min.",
   "chatBusyLater": "The model is busy. Send it again in a little while.",

@@ -19,6 +19,10 @@ describe("a member's pool", () => {
     const api = hostApi({ token: "t", fetchImpl: answering(status, { error: "x", code, driver }) });
     expect(await api.pool()).toEqual({ noPool: code, driver: named });
   });
+  test("a member is told which machine has the entry and its key", async () => {
+    const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "x", code: "not_driver", driver: "mini" }) });
+    expect(await api.endpoint()).toEqual({ elsewhere: "mini" });
+  });
   test("a pool-wide change made on a member names the driver", async () => {
     const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "x", code: "not_driver", driver: "mini" }) });
     const err = await api.invite("macbook").catch((e) => e);

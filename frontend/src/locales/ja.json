@@ -145,7 +145,7 @@
   "rename": "名前を変更",
   "renameSave": "保存",
   "unreachable": "接続できず、変更されませんでした。",
-  "apiOnDriver": "エンドポイントとキーは {{driver}} にあります",
+  "apiOnDriver": "API は {{driver}} にあります。そのコンピューターでこのページを開いてください",
   "chatOnDriver": "今のところ、チャットは {{driver}} で使います。",
   "chatBusy": "モデルが混み合っています。約 {{count}} 分後にもう一度送ってください。",
   "chatBusyLater": "モデルが混み合っています。少し待ってからもう一度送ってください。",

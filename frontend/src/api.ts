@@ -45,11 +45,16 @@ export interface RecordElsewhere {
   elsewhere: string; // the driver, which keeps the record
 }
 
+// The entry and its key live on the driver; another machine is told which one that is.
+export interface EndpointElsewhere {
+  elsewhere: string;
+}
+
 export interface Api {
   status(): Promise<Status>;
   pool(): Promise<Pool | NoPool>;
   catalog(): Promise<Catalog>;
-  endpoint(): Promise<Endpoint>;
+  endpoint(): Promise<Endpoint | EndpointElsewhere>;
   pause(): Promise<unknown>;
   resume(): Promise<unknown>;
   setLend(units: Record<string, { memory_gib?: number; threads?: string }>): Promise<unknown>;
@@ -118,7 +123,15 @@ export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl
       }
     },
     catalog: () => call("GET", "/api/catalog"),
-    endpoint: () => call("GET", "/api/endpoint", undefined, true),
+    // "Not here" is an answer, not a failure: as a failure it would be asked again each time the screen is drawn.
+    endpoint: async () => {
+      try {
+        return await call<Endpoint>("GET", "/api/endpoint", undefined, true);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "not_driver") return { elsewhere: String(e.data.driver || "") || "?" };
+        throw e;
+      }
+    },
     pause: () => call("POST", "/api/pause"),
     resume: () => call("POST", "/api/resume"),
     setLend: (units) => call("PUT", "/api/lend", { units }),
@@ -273,7 +286,8 @@ export async function streamChat({ url, headers, model, messages, onToken, onThi
 // Made-up data from ./mock/, changed in memory, for working on the page without a pool.
 // `usageChoice` "no" starts past the usage question, for looking at the other screens (?mock&usage=no); `setup` starts
 // on a machine with no pool yet, at one of mockSetup's cases (?mock&setup=no_pool).
-export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () => Date.now() / 1000, usageChoice = "unasked" as "unasked" | "no", setup = null as string | null, chatBusy = false } = {}): Promise<Api> {
+// `driverElsewhere` answers as a member whose driver is another machine does (?mock&elsewhere=mini).
+export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () => Date.now() / 1000, usageChoice = "unasked" as "unasked" | "no", setup = null as string | null, chatBusy = false, driverElsewhere = null as string | null } = {}): Promise<Api> {
   const load = async <T,>(name: string): Promise<T> => (await fetchImpl(`${base}/${name}.json`)).json();
   const [status, pool, catalog, record] = await Promise.all([load<Status>("status"), load<Pool & { machines: Record<string, any> }>("pool"), load<Catalog>("catalog"), load<PoolRecord>("record")]);
   const opened = clock();
@@ -310,7 +324,9 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
     status: async () => (fresh(), structuredClone(status)),
     pool: async () => (fresh(), structuredClone(pool)),
     catalog: async () => structuredClone(catalog),
-    endpoint: async () => endpoint(),
+    endpoint: async () => {
+      return driverElsewhere ? { elsewhere: driverElsewhere } : endpoint();
+    },
     pause: async () => ((status.paused = true), {}),
     resume: async () => ((status.paused = false), {}),
     setLend: async () => ({}),

@@ -145,7 +145,7 @@
   "rename": "改名",
   "renameSave": "保存",
   "unreachable": "连不上，没有改。",
-  "apiOnDriver": "端点与密钥在 {{driver}} 上",
+  "apiOnDriver": "API 在 {{driver}} 上，请到那台电脑打开这一页",
   "chatOnDriver": "目前对话要在 {{driver}} 上使用。",
   "chatBusy": "模型现在太忙，大约 {{count}} 分钟后再发送一次。",
   "chatBusyLater": "模型现在太忙，请过一会儿再发送一次。",

@@ -116,9 +116,9 @@ export function useRecord() {
 
 // The pool's entry and its key. Read with the rest of the page's first reports, so the API screen is drawn whole on a
 // reload and is already known when someone goes to it; a machine that is not the driver answers which one is.
-export function useEndpoint() {
+export function useEndpoint(enabled = true) {
   const api = useApi();
-  const q = useQuery({ queryKey: ["endpoint"], queryFn: () => api.endpoint(), retry: false });
+  const q = useQuery({ queryKey: ["endpoint"], queryFn: () => api.endpoint(), retry: false, enabled });
   return { endpoint: q.data ?? null, error: q.error, loading: q.isLoading };
 }
 

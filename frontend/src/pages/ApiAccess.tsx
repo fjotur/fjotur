@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Icon, RotateCcw } from "../icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ApiError } from "../api";
 import { useApi, useAct, useEndpoint, usePoolView } from "../data";
 import { CopyButton } from "../parts";
 
@@ -32,8 +31,9 @@ export function ApiAccess() {
   const named = models.length > 1 ? ` --model ${modelName}` : "";
   const commands = CODING_TOOLS.map(({ tool, open }) => [`fjotur connect ${tool} --write --check${named}`, open]);
   const endpoint = useEndpoint();
-  const ep = endpoint.endpoint;
-  const elsewhere = endpoint.error instanceof ApiError && endpoint.error.code === "not_driver" ? String(endpoint.error.data.driver || "") || "?" : null;
+  const answer = endpoint.endpoint;
+  const elsewhere = answer && "elsewhere" in answer ? answer.elsewhere : null;
+  const ep = answer && !("elsewhere" in answer) ? answer : null;
   const masked = ep ? (ep.key.length > 8 ? `${ep.key.slice(0, 3)}••••••••${ep.key.slice(-4)}` : ep.key) : "";
   const sample = ep ? {
     chat: `URL    ${ep.url}\nKey    ${masked}\nModel  ${modelName}`,
@@ -48,10 +48,18 @@ export function ApiAccess() {
     const next = await act(() => api.newKey());
     if (next) client.setQueryData(["endpoint"], next);
   };
+  // The entry listens only on the driver, so another machine has nothing to set up here.
+  if (elsewhere) {
+    return (
+      <main className="page">
+        <h1>{t("navApi")}</h1>
+        <p className="muted">{t("apiOnDriver", { driver: elsewhere })}</p>
+      </main>
+    );
+  }
   return (
     <main className="page">
       <h1>{t("navApi")}</h1>
-      {elsewhere ? <p className="muted">{t("apiOnDriver", { driver: elsewhere })}</p> : null}
       {ep ? (
         <div className="keyvals">
           <span className="muted small">{t("endpoint")}</span>

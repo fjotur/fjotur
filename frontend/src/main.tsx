@@ -16,7 +16,7 @@ async function start() {
   const query = new URLSearchParams(location.search);
   const useMock = query.has("mock");
   const token = document.querySelector<HTMLMetaElement>('meta[name="fjotur-token"]')?.content || "";
-  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup"), chatBusy: query.has("busy") }) : hostApi({ token });
+  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup"), chatBusy: query.has("busy"), driverElsewhere: query.get("elsewhere") }) : hostApi({ token });
   // Made-up chats stay in memory, apart from the real ones.
   const chats = useMock ? memoryChats() : storageChats(localStorage);
   // Before anything is drawn, so a dark page never shows light first. A made-up page may ask for either (?theme=dark).

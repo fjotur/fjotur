@@ -45,7 +45,7 @@ export function App() {
   // A host that takes no batches has no work screen.
   const { batches, loading: batchesLoading } = useBatches();
   // The API screen draws the entry and key at its top; without them it would be drawn short and then grow.
-  const { loading: endpointLoading } = useEndpoint();
+  const { loading: endpointLoading } = useEndpoint(screen === "api");
   // A machine with no pool yet shows only the screen that makes one; once it is made, every report is read afresh.
   const { setup, loading: setupLoading } = useSetup();
   const settingUp = setup?.stage === "no_pool" || setup?.stage === "creating";
