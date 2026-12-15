@@ -1128,7 +1128,8 @@ class Folded:
     def __init__(self, source, config, layouts):
         kinds = getattr(source, "kinds", None)
         if kinds is None:
-            raise ValueError("a model of this family is read from its own files: how the weights are kept decides a constant of the model")
+            raise ValueError("a model of this family is read from its own files, or from a file whose original says how it keeps its numbers: "
+                             "how the weights are kept decides a constant of the model")
         self.source, self.said, self.heads_out, self.layouts, self.width = source, source.said, source.heads_out, layouts, config["hidden_size"]
         self.scales = [float(torch.tensor(self.width ** 0.5, dtype=torch.float32).to(STORED[kinds["embed_tokens.weight"]]))]
         for layer in range(config["num_hidden_layers"]):

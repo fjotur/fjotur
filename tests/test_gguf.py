@@ -553,3 +553,41 @@ def test_a_mixture_of_experts_with_layers_of_two_kinds_is_read_from_a_gguf_file(
         float_scores = theirs.forward(LONG[:80], plain, at=list(range(80)))
     gaps = (whole - float_scores).abs() / float(float_scores.std())
     assert float(gaps.median()) < 0.3 and float(torch.corrcoef(torch.stack([whole.flatten(), float_scores.flatten()]))[0, 1]) > 0.9
+
+
+def test_a_gemma_4_is_read_from_a_gguf_file(tmp_path):
+    """A GGUF file of a Gemma 4 model, named as llama.cpp has it, stands in for the model's own files: every gain
+    and every layer's own number comes back as the original has it (nothing is added to them in such a file), a
+    layer that looks at everything has no matrix for its values in either, the file's own table of what the
+    columns are turned by is no tensor of the model, and the scores are the original's to what 8 bits a weight
+    lose. A tensor of a name such a model has not is refused."""
+    from gguf_files import a_gguf_of_a_gemma
+    from test_gemma4 import a_gemma4
+    from test_gemma4_whole import asking_softly, tokens as of_a_gemma
+
+    a_gemma4(tmp_path, inner=64, change=asking_softly())  # (as it starts, a position's attention is all on one other: what 8 bits lose would move it)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    file = gguf.File(a_gguf_of_a_gemma(tmp_path, tmp_path / "model.gguf"))
+    assert "rope_freqs.weight" in file.tensors and "blk.2.attn_v.weight" not in file.tensors and "blk.0.attn_v.weight" in file.tensors
+    source = gguf.AsItsOriginal(file, said)
+    assert not any("rope" in name for name in source.names) and "layers.2.self_attn.v_proj.weight" not in source.names
+    from safetensors.torch import load_file
+
+    held = {key.removeprefix("model."): value for key, value in load_file(tmp_path / "model.safetensors").items()}
+    assert set(source.names) == set(held)
+    for name, value in held.items():
+        got = source.read(name)
+        assert tuple(got.shape) == tuple(value.shape), name
+        if value.ndim == 2:  # each matrix, to what 8 bits lose
+            assert 0 < float((got - value).norm() / value.norm()) < 0.02, name
+        else:  # a gain or a layer's own number: as it is
+            assert float((got - value).abs().max()) < 1e-6, name
+    plain = integer_model.How("as the library computes it")
+    with torch.no_grad():
+        read = of_a_gemma(40, 3)
+        want, got = (model.forward(read, plain, at=list(range(len(read)))) for model in (integer_model.Model(tmp_path), integer_model.Model(source)))
+    assert float(want.std()) > 0.05 and float((got - want).abs().median()) < 0.1 * float(want.std())
+    assert float(torch.corrcoef(torch.stack([got.flatten(), want.flatten()]))[0, 1]) > 0.98
+    stray = a_file(tmp_path / "stray.gguf", {"blk.0.ssm_out.weight": (0, (2, 2), np.ones((2, 2), dtype="<f4").tobytes())}, said=[("general.architecture", 8, text(gguf.GEMMA))])
+    with pytest.raises(ValueError, match="blk.0.ssm_out.weight is not a tensor of a model this knows the names of"):
+        gguf.AsItsOriginal(gguf.File(stray), said)

@@ -348,6 +348,22 @@ MIXTURE = TWO_KINDS + "moe"
 PARTS_OF_A_MIXTURE = {"ffn_gate_inp": "mlp.gate", "ffn_gate_inp_shexp": "mlp.shared_expert_gate", "ffn_gate_shexp": "mlp.shared_expert.gate_proj",
                       "ffn_up_shexp": "mlp.shared_expert.up_proj", "ffn_down_shexp": "mlp.shared_expert.down_proj"}
 EXPERTS_TOGETHER = {"ffn_gate_exps": "gate_proj", "ffn_up_exps": "up_proj", "ffn_down_exps": "down_proj"}
+# ... and in a Gemma 4 model of attention and one feed-forward step (the file calls it "gemma4"): each of a layer's
+# two steps is normalised before and after, queries and keys are normalised, and a layer has a number of its own
+# that what it adds is multiplied by. Every number is kept as the original has it: nothing is added to a gain.
+# (Checked against a real file of 4 bits a weight and the floating-point original it was trained to be written
+# as, three layers tensor by tensor: the gains and the layers' own numbers the same to the last bit, the matrices
+# the same way up and a twentieth of their length away, which is what 4 bits lose.)
+GEMMA = "gemma4"
+PARTS_OF_GEMMA = {**{name: theirs for name, theirs in PARTS.items() if not name.endswith("_norm")}, "attn_norm": "input_layernorm",
+                  "post_attention_norm": "post_attention_layernorm", "ffn_norm": "pre_feedforward_layernorm", "post_ffw_norm": "post_feedforward_layernorm",
+                  "attn_q_norm": "self_attn.q_norm", "attn_k_norm": "self_attn.k_norm", "layer_output_scale": "layer_scalar"}
+# What a file keeps that is llama.cpp's own and no tensor of the original: what each pair of columns is turned by,
+# which the original says in its account of itself.
+NOT_THE_ORIGINALS = ("rope_freqs.weight",)
+# The originals that are numbers of a layer and not a matrix or a gain: named without the file's ".weight"
+BARE = ("ssm_dt", "ssm_a", "layer_output_scale")
+KEPT_AS = {"bfloat16": "BF16", "float16": "F16", "float32": "F32", "float64": "F64"}  # what an original says its numbers are, as a file of its own names the kind
 # ... and where such a mixture model keeps several streams to a position (the file calls it "qwen4exp"): what mixes
 # the streams before a step (a gain, a wide matrix, and a narrow one kept as one tensor with the few rows that say
 # how much of the step goes back to each stream: the narrow one's rows first), the same once more before the scores,
@@ -359,6 +375,8 @@ EXPERTS_TOGETHER = {"ffn_gate_exps": "gate_proj", "ffn_up_exps": "up_proj", "ffn
 # other models of two kinds, the table's 4-bit steps multiplied out are the original's rows to 8 parts in 100 and
 # other rows' not at all.)
 SEVERAL = "qwen4exp"
+# A layer's tensors by what the file calls its model (one of another name: ``PARTS``); what a mixture or several streams add is added to these
+PARTS_BY_MODEL = {TWO_KINDS: PARTS_OF_TWO_KINDS, MIXTURE: PARTS_OF_TWO_KINDS, SEVERAL: PARTS_OF_TWO_KINDS, GEMMA: PARTS_OF_GEMMA}
 PARTS_OF_SEVERAL_STREAMS = {
     "hc_attn_norm": "attn_hyper_connection.hc_norm", "hc_ffn_norm": "mlp_hyper_connection.hc_norm", "hc_attn_up": "attn_hyper_connection.input_mix_weight_up",
     "hc_ffn_up": "mlp_hyper_connection.input_mix_weight_up", "ple_key": "ple.key_proj", "ple_value": "ple.value_proj", "ple_norm_key": "ple.norm_key",
@@ -386,8 +404,8 @@ class AsItsOriginal:
     read. A file that has a table of its own for the scores is a model that does not take them against the
     token table, whatever the original says: the two tables are kept with different numbers of bits.
 
-    Models of attention and one feed-forward step a layer, and models with layers of two kinds (as the file says
-    which it is), named as llama.cpp names them; a tensor of another name is refused. In a file of the second
+    Models of attention and one feed-forward step a layer, Gemma 4 models of the same, and models with layers of
+    two kinds (as the file says which it is), named as llama.cpp names them; a tensor of another name is refused. In a file of the second
     kind some numbers are kept changed, and are given here as the original has them: a gain of a normalising
     (but for the one after a matrix is read) is kept with the one the original leaves out; what a head's fading
     is multiplied by is kept as that, where the original keeps its logarithm; and the weights a column is summed
@@ -442,7 +460,7 @@ class AsItsOriginal:
                        "ssm_a": [("linear_attn.A_log", order, None)], "ssm_dt": [("linear_attn.dt_bias", order, None)],
                        "ssm_conv1d": [("linear_attn.conv1d", entering, None)], "ssm_out": [("linear_attn.out_proj", None, columns)]}
             as_it_lies = to_a_key == 1
-        parts, whole = PARTS_OF_TWO_KINDS if self.two_kinds else PARTS, WHOLE
+        parts, whole = PARTS_BY_MODEL.get(kind_of_model, PARTS), WHOLE
         if mixture:
             parts = {**parts, **PARTS_OF_A_MIXTURE}
         choosing = {}
@@ -480,6 +498,8 @@ class AsItsOriginal:
             if name in whole:
                 self.names[whole[name]], self.shapes[whole[name]] = name, shape
                 continue
+            if name in NOT_THE_ORIGINALS:
+                continue
             if several and name == TABLE:
                 self.names[table + "ngram_embedding.weight"], self.shapes[table + "ngram_embedding.weight"] = name, shape
                 continue
@@ -513,7 +533,7 @@ class AsItsOriginal:
             if first != "blk" or (what not in parts and what not in by_head) or len(last) > 1:
                 raise ValueError(f"{file.path.name}: {name} is not a tensor of a model this knows the names of")
             for part, rows, columns in by_head.get(what, [(parts.get(what), None, None)]):
-                theirs = f"{where}.{part}" + ("" if what in ("ssm_dt", "ssm_a") else "." + "".join(last))
+                theirs = f"{where}.{part}" + ("" if what in BARE else "." + "".join(last))
                 mine = shape if rows is None else (len(rows), *shape[1:])
                 if what in by_head and not (as_it_lies and len(by_head[what]) == 1):
                     if columns is not None and (not heads_put_back or (kind in READERS and wide % columns_a_block(kind))):
@@ -539,6 +559,10 @@ class AsItsOriginal:
         self.said = {**said, "tie_word_embeddings": tied}
         if "text_config" in said:
             self.said["text_config"] = {**said["text_config"], "tie_word_embeddings": tied}
+        # How the original keeps its numbers, where it says so of itself (the file keeps them its own way): a Gemma 4
+        # multiplies a token's row by a constant brought to that kind of number, so the model is not said without it.
+        kept = KEPT_AS.get(within.get("dtype") or said.get("dtype") or within.get("torch_dtype") or said.get("torch_dtype"))
+        self.kinds = None if kept is None else dict.fromkeys(self.names, kept)
 
     def read(self, name):
         import torch

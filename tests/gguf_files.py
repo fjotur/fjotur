@@ -239,6 +239,31 @@ def a_gguf_of(directory, path, kinds=None):
     return a_file(path, tensors)
 
 
+def a_gguf_of_a_gemma(directory, path, kinds=None):
+    """A small Gemma 4 model written as a GGUF file the way llama.cpp writes one: its names for a layer's tensors,
+    every number as the original has it, the file's own table of what the columns are turned by beside them, and
+    no table for the scores (they are taken against the token table). Matrices in blocks (as ``a_gguf_of``), the
+    rest 32-bit floating point."""
+    from safetensors.torch import load_file
+
+    names, parts = {theirs: mine for mine, theirs in gguf.WHOLE.items()}, {theirs: mine for mine, theirs in gguf.PARTS_OF_GEMMA.items()}
+    tensors = {}
+    for key, value in load_file(pathlib.Path(directory) / "model.safetensors").items():
+        key = key.removeprefix("model.")
+        if key == "lm_head.weight":
+            continue
+        if key in names:
+            name = names[key]
+        else:
+            _, layer, rest = key.split(".", 2)
+            part = rest.removesuffix(".weight")
+            name = f"blk.{layer}.{parts[part]}.weight"
+        kind = next((kind for ending, kind in (kinds or {}).items() if key.endswith(ending)), "Q8_0") if value.ndim == 2 else "F32"
+        tensors[name] = kept_as(kind, value)
+    tensors["rope_freqs.weight"] = (NUMBER["F32"], (4,), np.array([1.0, 1.0, 1e30, 1e30], dtype="<f4").tobytes())
+    return a_file(path, tensors, said=[("general.architecture", 8, text(gguf.GEMMA))])
+
+
 def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=None):
     """A small model with layers of two kinds written as a GGUF file the way llama.cpp writes one: its names, the
     gains with the one the original leaves out, a head's fading as what multiplies it, the weights over positions
