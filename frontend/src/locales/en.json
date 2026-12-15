@@ -46,6 +46,8 @@
   "greedy": "Greedy decoding used for this reply",
   "interruptedHeld": "The reply stopped because {{list}} stopped sharing.",
   "interruptedOffline": "The reply stopped because a device went offline.",
+  "interruptedNoRoom": "The reply stopped: the devices don't have enough memory for a conversation this long. Start a new conversation or choose a shorter context length.",
+  "interruptedNoRoomAt": "The reply stopped: the devices had memory to read only about {{n}} tokens of it. Start a new conversation or choose a shorter context length.",
   "retry": "Retry",
   "layersHeld": "Layers {{first}}–{{last}}",
   "tokensWritten": "{{n}} tokens written",

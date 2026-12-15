@@ -52,6 +52,18 @@ class LineLost(Exception):
     held by work whose device could not be asked whether it had ended."""
 
 
+class NoRoomHere(LineLost):
+    """Not served: no device of its line had room for the job (what it is to remember, or the passes it needs) for
+    as long as it may wait for some. Said to its caller with why (``code`` "no_room"): as far as the device said, how
+    many positions it was to remember (``positions``) and how far it had read (``read``); None where it did not say."""
+
+    code = "no_room"
+
+    def __init__(self, message: str, positions: int | None = None, read: int | None = None) -> None:
+        super().__init__(message)
+        self.positions, self.read = positions, read
+
+
 @dataclass(frozen=True)
 class Reading:
     """How far a job's prompt has been read, before anything of its answer: ``done`` positions of ``total``."""

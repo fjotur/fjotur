@@ -91,7 +91,7 @@ from typing import Protocol
 from .contract import MOST_SEED, MOST_TOP_K, Sampling, penalty_of, top_p_of
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought
-from .jobs import Busy, LineLost, Outside, Reading
+from .jobs import Busy, LineLost, NoRoomHere, Outside, Reading
 from .own_port import OwnPortServer
 
 MAX_BODY = 4 * 2**20
@@ -639,13 +639,14 @@ class EntryServer:
 def _interrupted(error: Exception) -> dict:
     """Why an answer could not go on, for the asker: in words, which machines are held for their owners and why (in
     words, and as fixed codes a page or an agent can act on)."""
-    return {"why": str(error), "held": dict(getattr(error, "held", {}) or {}), "held_for": dict(getattr(error, "held_for", {}) or {})}
+    room = {"no_room": {"positions": error.positions, "read": error.read}} if isinstance(error, NoRoomHere) else {}
+    return {"why": str(error), "held": dict(getattr(error, "held", {}) or {}), "held_for": dict(getattr(error, "held_for", {}) or {}), **room}
 
 
 def _cut_short(reply, error: Exception) -> dict:
     """An answer that could not go on, said as an error (code "interrupted"), with why (``interrupted``), what was
     used, and who wrote it; a whole answer adds what was written."""
-    return {"error": {"message": f"request {reply.job}: {error}", "type": "server_error", "code": "interrupted"},
+    return {"error": {"message": f"request {reply.job}: {error}", "type": "server_error", "code": getattr(error, "code", "interrupted")},
             "interrupted": _interrupted(error), "usage": _usage(reply), **({"served_by": reply.served_by} if reply.served_by else {})}
 
 

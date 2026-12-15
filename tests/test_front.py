@@ -383,7 +383,7 @@ def test_the_tokens_a_pool_counts_written_leave_out_the_one_an_answer_ends_on():
 import time as _time  # noqa: E402
 
 from fjotur.contract import Sampling  # noqa: E402
-from fjotur.jobs import LineLost  # noqa: E402
+from fjotur.jobs import LineLost, NoRoomHere  # noqa: E402
 
 
 class Slow(FakeEngine):
@@ -519,7 +519,7 @@ def test_a_job_that_never_finds_room_fails_and_what_it_remembered_is_given_back(
     there = Devices({"a": 1000}, engine=AlwaysFull, carry_wait=1.5)
     try:
         answer = there.pool.submit("full", PROMPT, 12)
-        with pytest.raises(NoRoom, match="no device had room"):
+        with pytest.raises(NoRoomHere, match="no device had room"):
             list(answer)
         last = answer._name  # the name it was last put in under: the one a device still holds
         deadline = _time.monotonic() + 5
@@ -546,8 +546,9 @@ def test_a_prompt_read_over_again_and_refused_again_counts_as_waiting_so_a_job_t
     there = Devices({"a": 1000}, engine=NeverFits, carry_wait=1.5)
     try:
         answer = there.pool.submit("long", [5, 6, 7, 8, 9, 10], 12)
-        with pytest.raises(NoRoom, match="no device had room.*remember 4096 positions"):
+        with pytest.raises(NoRoomHere, match="no device had room.*remember 4096 positions") as refused_here:
             list(answer)
+        assert refused_here.value.positions == 4096 and refused_here.value.read is None
         # Put in again a second after the first refusal, it read the prompt again (0.6 s) and was refused again with
         # nothing written: 1.6 s of the 1.5 it may wait. Counting only the second between, it was read a third time.
         assert len(refused) == 2 and answer.room_waits == 1
@@ -1784,3 +1785,15 @@ def test_a_context_written_to_the_front_lays_the_model_out_again_and_one_that_ca
     finally:
         server.close()
         point.close()
+
+
+def test_a_job_no_device_had_room_for_is_told_without_its_name_and_with_the_devices_numbers():
+    from fjotur.engine import NoRoom
+    from fjotur.front import no_room_here
+
+    said = no_room_here(NoRoom("job-1+2: the card has no memory of its own left for a job to remember 4096 positions "
+                               "(it stands at 2048 tokens read)"), 60)
+    assert isinstance(said, LineLost) and said.code == "no_room" and (said.positions, said.read) == (4096, 2048)
+    assert str(said).startswith("no device had room for this request within 60 s: the card has") and "job-1" not in str(said)
+    plain = no_room_here(NoRoom("job-3: state for job-3: no room"), 60)
+    assert (plain.positions, plain.read) == (None, None)

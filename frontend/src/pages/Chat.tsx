@@ -146,7 +146,9 @@ function Answer({ message, writing, onAgain }: { message: ChatMessage; writing: 
   if (message.perSecond) marks.unshift({ icon: Gauge, text: t("tokensPerSecond", { n: Math.round(message.perSecond) }), key: true });
   if (note.greedy) bits.push(t("greedy"));
   if (note.seed !== null) marks.push({ icon: Dices, text: t("seedNote", { seed: note.seed }) });
-  if (note.interrupted) bits.push(note.interrupted.kind === "held" ? t("interruptedHeld", { list: note.interrupted.machines.map((m) => labelOf(m.machine)).join(t("listSep")) }) : t("interruptedOffline"));
+  if (note.interrupted) bits.push(note.interrupted.kind === "held" ? t("interruptedHeld", { list: note.interrupted.machines.map((m) => labelOf(m.machine)).join(t("listSep")) })
+    : note.interrupted.kind === "noRoom" ? (note.interrupted.read ? t("interruptedNoRoomAt", { n: note.interrupted.read.toLocaleString() }) : t("interruptedNoRoom"))
+    : t("interruptedOffline"));
   const parts = view.replyParts(message.reasoning || "", message.content);
   const seconds = (to: number) => Math.max(1, Math.round((to - (message.thinkFrom ?? to)) / 1000));
   return (

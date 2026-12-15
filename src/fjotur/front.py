@@ -71,6 +71,7 @@ import ipaddress
 import math
 import queue
 import random
+import re
 import os
 import pathlib
 import secrets
@@ -93,7 +94,7 @@ from .capability import Capabilities, Source, model_key
 from .contract import ChunkRef, Sampling, Slot
 from .coordinate import DraftingLine
 from .dispatch import Dispatch, GuessCosts, HelpTheWaiting
-from .jobs import Busy, JobQueue, LineLost, Reading, Yielded
+from .jobs import Busy, JobQueue, LineLost, NoRoomHere, Reading, Yielded
 from .measure import measure_sharing, survey, time_checking, time_drafting, time_guessing
 from .pace import STRETCH_S, LineWatch, Slowdowns, busy_otherwise, scaled
 from .place import KeepShare, Link, NoPlacement, Stage, WithinBudget, line_of
@@ -1258,6 +1259,16 @@ STILL_WAITING_S = 2.0  # seconds between looks at the start while the devices th
 LAY_OUT_AGAIN_S = 15.0  # seconds between tries at laying out a model that is not served though devices are here
 
 
+def no_room_here(error: Exception, waited: float) -> NoRoomHere:
+    """What a job no device had room for is told as: the device's words without the job's name (it is no news to
+    the caller), and the numbers in them, where it said them (a card's: "… to remember 4096 positions (it stands at
+    2048 tokens read)")."""
+    said = re.sub(r"^\S+: ", "", str(error))
+    positions, read = re.search(r"remember (\d+) positions", said), re.search(r"stands at (\d+) tokens read", said)
+    return NoRoomHere(f"no device had room for this request within {waited:.0f} s: {said}",
+                      int(positions.group(1)) if positions else None, int(read.group(1)) if read else None)
+
+
 class Carried:
     """An answer that outlives the line it was being written on.
 
@@ -1392,7 +1403,7 @@ class Carried:
         try:
             while not self._closed:
                 if room and not stepped and self._room_waited + pool._clock() - began >= pool._carry_wait:
-                    raise NoRoom(f"no device had room for this job within {pool._carry_wait:.0f} s ({error})") from error
+                    raise no_room_here(error, pool._carry_wait) from error
                 if not room and pool._clock() - began >= pool._carry_wait:
                     raise LineLost(f"no layout took this job on within {pool._carry_wait:.0f} s of losing its line ({error})") from error
                 if not room and not pool.devices() and pool._clock() - began >= pool._alone_wait:

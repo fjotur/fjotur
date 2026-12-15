@@ -190,7 +190,7 @@ export interface Endpoint {
 
 export interface ReplyExtra {
   sampling?: { temperature_asked: number; temperature_used: number; why?: string };
-  interrupted?: { why?: string; held?: Record<string, string> };
+  interrupted?: { why?: string; held?: Record<string, string>; no_room?: { positions: number | null; read: number | null } };
   served_by?: { layers: LayerRange[]; helpers?: string[]; by_helper?: boolean; carries?: number; load_ms?: number };
   load_ms?: number; // how long this reply waited for the model to load
   seed?: number; // a sampled reply: the seed it was written with; the same request and seed write the same text

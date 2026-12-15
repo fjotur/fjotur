@@ -413,7 +413,7 @@ export function layerRuns(total: number, ranges: LayerRange[] | null): { device:
 export interface ReplyNote {
   greedy: boolean;
   seed: number | null;
-  interrupted: { kind: "held" | "offline"; machines: { machine: string; why: string }[] } | null;
+  interrupted: { kind: "held" | "offline" | "noRoom"; machines: { machine: string; why: string }[]; read?: number | null } | null;
 }
 
 // What a finished or interrupted reply carries, for the line under it.
@@ -422,7 +422,10 @@ export function replyNote(extra: ReplyExtra | null | undefined): ReplyNote {
   if (extra?.sampling) note.greedy = extra.sampling.temperature_used === 0 && extra.sampling.temperature_asked !== 0;
   if (extra?.interrupted) {
     const held = extra.interrupted.held || {};
-    note.interrupted = Object.keys(held).length ? { kind: "held", machines: Object.entries(held).map(([machine, why]) => ({ machine, why })) } : { kind: "offline", machines: [] };
+    const room = extra.interrupted.no_room;
+    // No device had room for it: the length is what to change (a shorter conversation, or a shorter context).
+    if (room) note.interrupted = { kind: "noRoom", machines: [], read: room.read };
+    else note.interrupted = Object.keys(held).length ? { kind: "held", machines: Object.entries(held).map(([machine, why]) => ({ machine, why })) } : { kind: "offline", machines: [] };
   }
   return note;
 }

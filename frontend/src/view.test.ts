@@ -163,6 +163,7 @@ test("a reply's note says greedy decoding and who held the devices", () => {
   expect(view.replyNote({}).greedy).toBe(false);
   expect(view.replyNote({ interrupted: { held: { mini: "the owner paused it" } } }).interrupted).toEqual({ kind: "held", machines: [{ machine: "mini", why: "the owner paused it" }] });
   expect(view.replyNote({ interrupted: { held: {} } }).interrupted?.kind).toBe("offline");
+  expect(view.replyNote({ interrupted: { held: {}, no_room: { positions: 4096, read: 2048 } } }).interrupted).toEqual({ kind: "noRoom", machines: [], read: 2048 });
 });
 
 describe("languages", () => {

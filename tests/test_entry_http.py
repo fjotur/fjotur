@@ -957,3 +957,25 @@ def test_how_far_the_loading_has_come_is_said_where_the_devices_say(warmth, said
     from fjotur.entry_http import warming_said
 
     assert warming_said(warmth) == said
+
+
+class NoRoomAtAll(FakeEngine):
+    """No device of the line has room for any job past its first token: as the front tells a job it gave up on."""
+
+    def generate(self, ref, job, tokens, max_tokens, sampling=None, *args, **kwargs):
+        from fjotur.jobs import NoRoomHere
+
+        raise NoRoomHere("no device had room for this request within 60 s: the card has no memory of its own left for a job "
+                         "to remember 4096 positions (it stands at 2048 tokens read)", 4096, 2048)
+        yield  # (a generator, as an engine's is)
+
+
+def test_a_request_no_device_had_room_for_says_so_and_how_many_positions_it_needed():
+    with serving(NoRoomAtAll()) as (server, _, _):
+        status, _, raw = call(server, {"model": "m", "messages": USER, "temperature": 0})
+        body = json.loads(raw)
+        assert status == 503 and body["error"]["code"] == "no_room" and "remember 4096 positions" in body["error"]["message"]
+        assert body["interrupted"]["no_room"] == {"positions": 4096, "read": 2048} and body["interrupted"]["held"] == {}
+        status, _, raw = call(server, {"model": "m", "messages": USER, "temperature": 0, "stream": True})
+        last = json.loads([line[6:] for line in raw.decode().split("\n\n") if line.startswith("data: ")][-1])
+        assert status == 200 and last["error"]["code"] == "no_room" and last["interrupted"]["no_room"]["positions"] == 4096

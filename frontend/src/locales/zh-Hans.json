@@ -46,6 +46,8 @@
   "greedy": "本次以最高概率解码",
   "interruptedHeld": "回复中断了，因为 {{list}} 停止提供。",
   "interruptedOffline": "回复中断了，因为有设备离线。",
+  "interruptedNoRoom": "回复中断了：设备的内存不够放这么长的对话。请开新对话，或改选短一点的上下文长度。",
+  "interruptedNoRoomAt": "回复中断了：设备的内存只够读大约 {{n}} 个 token。请开新对话，或改选短一点的上下文长度。",
   "retry": "重试",
   "layersHeld": "第 {{first}}–{{last}} 层",
   "tokensWritten": "已写 {{n}} 个 token",
