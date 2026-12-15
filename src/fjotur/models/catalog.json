@@ -37,6 +37,21 @@
     "revision": "7ae557604adf67be50417f59c2c2f167def9a775"
    },
    "whole": {
+    "measured": {
+     "answer_positions": 1115,
+     "answer_same": 1071,
+     "apart": 0.0264699017052547,
+     "original": {
+      "files": {
+       "model.safetensors": 988097824
+      },
+      "weights": "the original's own files"
+     },
+     "positions": 1624,
+     "same": 1531,
+     "texts": 8,
+     "texts_sha256": "00948d0e29061b2dc665ea606b42aed693ba1c8367045598d6c5e7104120a8a5"
+    },
     "path": "Qwen--Qwen2.5-0.5B-Instruct.npz",
     "repo": "fjotur/Qwen2.5-0.5B-Instruct-integer",
     "revision": "a001d7c37d2a9d52bb58a3c976014c42c7fe81f0",
@@ -81,6 +96,21 @@
     "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
    },
    "whole": {
+    "measured": {
+     "answer_positions": 1115,
+     "answer_same": 1056,
+     "apart": 0.04235423252748332,
+     "original": {
+      "files": {
+       "model.safetensors": 3087467144
+      },
+      "weights": "the original's own files"
+     },
+     "positions": 1624,
+     "same": 1518,
+     "texts": 8,
+     "texts_sha256": "00948d0e29061b2dc665ea606b42aed693ba1c8367045598d6c5e7104120a8a5"
+    },
     "path": "Qwen--Qwen2.5-1.5B-Instruct.npz",
     "repo": "fjotur/Qwen2.5-1.5B-Instruct-integer",
     "revision": "ae645bc10ab8a365ae17b354d29194d25ca5c34c",
