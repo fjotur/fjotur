@@ -9,6 +9,7 @@ import { memoryChats, storageChats } from "./chats";
 import { ChatProvider } from "./chatState";
 import { pickLanguage, startI18n } from "./i18n";
 import { App } from "./App";
+import { applyTheme, savedTheme } from "./theme";
 import "./styles.css";
 
 async function start() {
@@ -18,6 +19,9 @@ async function start() {
   const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup") }) : hostApi({ token });
   // Made-up chats stay in memory, apart from the real ones.
   const chats = useMock ? memoryChats() : storageChats(localStorage);
+  // Before anything is drawn, so a dark page never shows light first. A made-up page may ask for either (?theme=dark).
+  const asked = query.get("theme");
+  applyTheme(document.documentElement, useMock && (asked === "light" || asked === "dark") ? asked : savedTheme(localStorage));
   const lang = pickLanguage(localStorage.getItem("fjotur.lang"), navigator.language);
   await startI18n(lang);
   document.documentElement.lang = lang;

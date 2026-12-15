@@ -19,7 +19,8 @@ import { BatchDetail } from "./pages/BatchDetail";
 import { Work } from "./pages/Work";
 import { Setup } from "./pages/Setup";
 import { Mark } from "./parts";
-import { Icon, SCREEN_ICONS } from "./icons";
+import { Icon, SCREEN_ICONS, THEME_ICONS } from "./icons";
+import { applyTheme, keepTheme, nextTheme, savedTheme, type Theme } from "./theme";
 import { asksUsage } from "./view";
 
 const SCREENS = { overview: Overview, models: Models, chat: Chat, api: ApiAccess, add: AddDevice, device: Device, share: Share, usage: UsageScreen, record: RecordScreen, "batch-new": BatchNew, batch: BatchDetail, work: Work } as const;
@@ -75,6 +76,13 @@ export function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+  const [theme, setTheme] = useState<Theme>(() => (document.documentElement.dataset.theme as Theme | undefined) ?? savedTheme(localStorage));
+  const turnTheme = () => {
+    const next = nextTheme(theme);
+    applyTheme(document.documentElement, next);
+    keepTheme(localStorage, next);
+    setTheme(next);
+  };
   const changeLanguage = (lang: string) => {
     i18n.changeLanguage(lang);
     localStorage.setItem("fjotur.lang", lang);
@@ -88,12 +96,15 @@ export function App() {
   }, [screen, settled, waited]);
   if (!settled && !waited) return null;
   const languages = (
-    <>
+    <div className="prefs">
       <label className="sr" htmlFor="lang">{t("language")}</label>
       <select id="lang" value={i18n.language} onChange={(e) => changeLanguage(e.target.value)}>
         {LANGS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
-    </>
+      <button type="button" className="theme icon-only" onClick={turnTheme} aria-label={t(`theme.${theme}`)} title={t(`theme.${theme}`)}>
+        <Icon of={THEME_ICONS[theme]} />
+      </button>
+    </div>
   );
   if (settingUp) {
     return (

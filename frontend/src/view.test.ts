@@ -442,3 +442,19 @@ describe("a model's layers as runs", () => {
     ]);
   });
 });
+
+describe("light or dark", async () => {
+  const theme = await import("./theme");
+  test("goes round the system's, light and dark, and keeps only a choice", () => {
+    const kept = new Map<string, string>();
+    const store = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
+    expect(theme.savedTheme(store)).toBe("system");
+    theme.keepTheme(store, theme.nextTheme("system"));
+    expect(theme.savedTheme(store)).toBe("light");
+    theme.keepTheme(store, theme.nextTheme("light"));
+    expect(theme.savedTheme(store)).toBe("dark");
+    theme.keepTheme(store, theme.nextTheme("dark"));
+    expect(theme.savedTheme(store)).toBe("system");
+    expect(kept.size).toBe(0);
+  });
+});
