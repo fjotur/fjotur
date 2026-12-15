@@ -176,10 +176,12 @@ jobs:
         # left until it has ended, and it says so. Anything else left is a program of Fjotur's still running.
         run: |
           $said = fjotur uninstall --purge --yes 2>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
           $said
           $other = $said | Where-Object { $_ -like "left *" -and $_ -notmatch "(Scripts\\+python\.exe|bin\\+fjotur\.exe)'; remove it once this has ended$" }
           if ($other) { throw "left behind by a program still running: $other" }
           Start-Sleep 5
           if (Test-Path "$env:APPDATA\fjotur") { Get-ChildItem -Recurse "$env:APPDATA\fjotur"; throw "its settings are still there" }
-          # Leaving those two makes the uninstall end with 1, which is expected here; the step's result is what is checked above.
+          # Leaving those two makes the uninstall end with 1; any other code, or 1 with nothing left, is a failure of its own.
+          if ($code -ne 0 -and -not ($code -eq 1 -and ($said | Where-Object { $_ -like "left *" }))) { throw "the uninstall ended with $code" }
           $global:LASTEXITCODE = 0
