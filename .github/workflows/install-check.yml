@@ -173,15 +173,14 @@ jobs:
           "== host.log"; Get-Content host.log -Tail 300 -ErrorAction SilentlyContinue
       - name: Take it off the machine
         # Windows keeps a running program's own files: the fjotur command doing this, and the Python it runs on, are
-        # left until it has ended, and it says so. Anything else left is a program of Fjotur's still running.
+        # removed a moment after it has ended, by a program it starts for that. Anything left is a failure.
         run: |
           $said = fjotur uninstall --purge --yes 2>&1 | ForEach-Object { "$_" }
           $code = $LASTEXITCODE
           $said
-          $other = $said | Where-Object { $_ -like "left *" -and $_ -notmatch "(Scripts\\+python\.exe|bin\\+fjotur\.exe)'; remove it once this has ended$" }
-          if ($other) { throw "left behind by a program still running: $other" }
-          Start-Sleep 5
-          if (Test-Path "$env:APPDATA\fjotur") { Get-ChildItem -Recurse "$env:APPDATA\fjotur"; throw "its settings are still there" }
-          # Leaving those two makes the uninstall end with 1; any other code, or 1 with nothing left, is a failure of its own.
-          if ($code -ne 0 -and -not ($code -eq 1 -and ($said | Where-Object { $_ -like "left *" }))) { throw "the uninstall ended with $code" }
-          $global:LASTEXITCODE = 0
+          if ($code -ne 0) { throw "the uninstall ended with $code" }
+          if ($said | Where-Object { $_ -like "left *" }) { throw "it left something for its owner to remove" }
+          $places = "$env:APPDATA\fjotur", "$env:LOCALAPPDATA\fjotur", "$env:USERPROFILE\.local\bin\fjotur.exe"
+          for ($i = 0; $i -lt 60 -and ($places | Where-Object { Test-Path $_ }); $i++) { Start-Sleep 1 }
+          $still = $places | Where-Object { Test-Path $_ }
+          if ($still) { Get-Process | Where-Object { $_.Path -like "*fjotur*" } | Format-Table Id, Path; throw "still there a minute on: $still" }

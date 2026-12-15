@@ -9,10 +9,12 @@ did not make are left, even when Fjotur used them: uv's own cache and the Python
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import os
 import pathlib
-from typing import Callable, Mapping
+import subprocess
+from typing import Callable, Mapping, Sequence
 
 from .host.keep import cache_folder
 
@@ -78,6 +80,49 @@ def remove(place: Place, rmtree: Callable, unlink: Callable) -> str | None:
             rmtree(place.path)
         else:
             unlink(place.path)
+    except OSError as error:
+        return str(error)
+    return None
+
+
+WAIT_S = 300  # how long what is removed later waits for the programs running from it before it goes on anyway
+
+
+def after_exit_script(paths: Sequence[pathlib.Path], wait_s: int = WAIT_S) -> str:
+    """The PowerShell that removes ``paths`` once no program runs from them: on Windows a running program's own files
+    cannot be removed, and the uninstall itself runs on the fjotur command and the Python in Fjotur's folder."""
+    quoted = ", ".join("'" + str(path).replace("'", "''") + "'" for path in paths)
+    return f"""$ErrorActionPreference = 'SilentlyContinue'
+$paths = @({quoted})
+$until = (Get-Date).AddSeconds({wait_s})
+function Running {{ Get-Process | Where-Object {{ $p = $_.Path; $p -and ($paths | Where-Object {{ $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }}) }} }}
+while ((Running) -and (Get-Date) -lt $until) {{ Start-Sleep -Milliseconds 500 }}
+for ($i = 0; $i -lt 30; $i++) {{
+    foreach ($path in $paths) {{ if (Test-Path -LiteralPath $path) {{ Remove-Item -LiteralPath $path -Recurse -Force }} }}
+    if (-not ($paths | Where-Object {{ Test-Path -LiteralPath $_ }})) {{ break }}
+    Start-Sleep 1
+}}
+"""
+
+
+def start_detached(argv: list[str]) -> None:
+    """Start a program on its own, with no window, that goes on after this one has ended (Windows). Not detached from
+    any console: PowerShell started with none ends at once, having done nothing."""
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    try:  # out of a job that ends its processes with it (an SSH session's, a CI step's), where the job allows that
+        subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        subprocess.Popen(argv, creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def remove_after_exit(paths: Sequence[pathlib.Path], start: Callable[[list[str]], None] = start_detached) -> str | None:
+    """Have ``paths`` removed once the programs running from them have ended; why not, where that could not start."""
+    encoded = base64.b64encode(after_exit_script(paths).encode("utf-16-le")).decode("ascii")
+    try:
+        start(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
+               "-EncodedCommand", encoded])
     except OSError as error:
         return str(error)
     return None

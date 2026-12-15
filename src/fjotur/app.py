@@ -206,7 +206,8 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
          clock=time.time, reach=None, stock: Callable[[], dict] | None = None, ask: Callable[[str], str] = input,
          node: str | None = None, sleep: Callable[[float], None] = time.sleep, host=None, post=None,
          languages: Callable[[], list[str]] | None = None, rmtree: Callable[[pathlib.Path], None] | None = None,
-         page_answers: Callable[[int], bool] | None = None, open_page: Callable[[str], bool] | None = None) -> int:
+         page_answers: Callable[[int], bool] | None = None, open_page: Callable[[str], bool] | None = None,
+         remove_later: Callable[[list[pathlib.Path]], str | None] | None = None) -> int:
     import platform
 
     words = list(sys.argv[1:] if argv is None else argv)
@@ -263,8 +264,12 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
 
         run_host(["uninstall-service", "--settings", str(settings)])
         found = shutil.which("fjotur", path=environ.get("PATH", ""))
-        return purge(system or platform.system(), environ, home or pathlib.Path.home(), folder,
-                     pathlib.Path(found) if found else None, say, ask, yes="--yes" in args.rest, rmtree=rmtree or shutil.rmtree)
+        here = system or platform.system()
+        if remove_later is None and here == "Windows":
+            from .purge import remove_after_exit as remove_later  # noqa: N806
+        return purge(here, environ, home or pathlib.Path.home(), folder,
+                     pathlib.Path(found) if found else None, say, ask, yes="--yes" in args.rest, rmtree=rmtree or shutil.rmtree,
+                     later=remove_later)
     if args.what in ("install", "uninstall"):
         run_host([f"{args.what}-service", "--settings", str(settings), *args.rest])
         if args.what == "install":
@@ -534,9 +539,11 @@ def _lend(stock, ask, say, rest) -> tuple:
 
 
 def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, command: pathlib.Path | None, say, ask, *,
-          yes: bool, rmtree) -> int:
+          yes: bool, rmtree, later: Callable[[list[pathlib.Path]], str | None] | None = None) -> int:
     """Take Fjotur off this machine whole, once its owner says yes: what is there is listed first, with its size,
-    because the settings of a machine that made a pool hold the pool's keys, which nothing gives back."""
+    because the settings of a machine that made a pool hold the pool's keys, which nothing gives back. What cannot
+    be removed while this runs (on Windows, the command doing this and the Python it runs on) is given to ``later``,
+    which removes it once this has ended."""
     from . import purge as places_of
 
     found = places_of.places(system, environ, home, folder, command)
@@ -559,6 +566,10 @@ def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, comman
         why = places_of.remove(place, rmtree, pathlib.Path.unlink)
         if why:
             left.append((place, why))
+    if left and later is not None and later([place.path for place, _ in left]) is None:
+        for place, _ in left:
+            say(f"{place.path} is in use by this command: it is removed a moment after this ends")
+        left = []
     for place, why in left:
         say(f"left {place.path}: {why}; remove it once this has ended")
     say("removed" + (" the rest" if left else "") + ". Python and uv's cache are uv's, which other programs may use: "

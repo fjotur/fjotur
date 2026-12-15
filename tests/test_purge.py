@@ -74,3 +74,52 @@ def test_no_one_to_ask_removes_nothing(tmp_path):
 
     code, said = run(["uninstall", "--purge"], home, ask=nobody)
     assert code == 1 and settings.exists()
+
+
+def test_what_the_running_command_holds_is_given_to_be_removed_after_it_ends(tmp_path):
+    home, settings, command = made(tmp_path)
+    held = home / ".local" / "share" / "fjotur"
+    later = []
+
+    def rmtree(path):
+        if path == held:
+            raise PermissionError(5, "Access is denied")
+        import shutil
+        shutil.rmtree(path)
+
+    code, said = run(["uninstall", "--purge", "--yes"], home, environ={"PATH": str(command.parent)}, rmtree=rmtree,
+                     remove_later=lambda paths: later.append(paths))
+    assert code == 0 and later == [[held]] and not settings.exists()
+    assert f"{held} is in use by this command: it is removed a moment after this ends" in said and "left " not in said
+
+
+def test_where_nothing_can_remove_it_later_the_owner_is_told_to(tmp_path):
+    home, settings, command = made(tmp_path)
+    held = home / ".local" / "share" / "fjotur"
+
+    def rmtree(path):
+        if path == held:
+            raise PermissionError(5, "Access is denied")
+        import shutil
+        shutil.rmtree(path)
+
+    code, said = run(["uninstall", "--purge", "--yes"], home, environ={"PATH": str(command.parent)}, rmtree=rmtree,
+                     remove_later=lambda paths: "powershell.exe was not found")
+    assert code == 1 and f"left {held}" in said and "remove it once this has ended" in said
+
+
+def test_the_removal_after_exit_waits_for_programs_running_from_its_paths_and_is_started_detached():
+    started = []
+    paths = [pathlib.Path(r"C:\Users\o'neil\AppData\Local\fjotur"), pathlib.Path(r"C:\Users\o'neil\.local\bin\fjotur.exe")]
+    assert purge.remove_after_exit(paths, start=started.append) is None
+    argv = started[0]
+    assert argv[0] == "powershell.exe" and argv[-2] == "-EncodedCommand"
+    import base64
+    script = base64.b64decode(argv[-1]).decode("utf-16-le")
+    assert r"'C:\Users\o''neil\AppData\Local\fjotur', 'C:\Users\o''neil\.local\bin\fjotur.exe'" in script
+    assert "Get-Process" in script and "Remove-Item -LiteralPath $path -Recurse -Force" in script
+
+    def fails(argv):
+        raise FileNotFoundError(2, "powershell.exe was not found")
+
+    assert "not found" in purge.remove_after_exit(paths, start=fails)
