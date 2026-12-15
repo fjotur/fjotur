@@ -189,7 +189,7 @@ memory_gib = 16
   to load it; after that, a new version is deployed by running `bin/deploy.sh` (the first switch, to the version of 2026-11-30, restarted it and the front answered within the health check). The front's defaults: a slow helper opens a copy only when the queue is long enough
   (`--copy-patience 2`), and a batch request that has queued long enough may be given whole to a helper (`--give-batch 1.5`); to turn them off, add `--copy-patience 0` and `--give-batch 0` to the settings' `args`.
   How many requests the main line (and a helper that opens seats by its curve) writes at once is read from the curve the front measures when the device joins: `--token-budget-ms 50` (the default) takes the
-  largest number of requests at which each spends at most 50 ms per token, which is the common practice of inference services (see reports/LLM 服務合批與延遲取捨.md; settled 2026-12-02). Setting it to 0 goes back to the old rule: each request keeps 65% of its solo speed.
+  largest number of requests at which each spends at most 50 ms per token, which is the common practice of inference services (settled 2026-12-02). Setting it to 0 goes back to the old rule: each request keeps 65% of its solo speed.
   The old rule always read 1 request on the PC's card, because the card writing one request alone uses its own kernel (9.5 ms), and with two or more each takes over 18 ms; with the 50 ms budget it is 64 requests
   (36 ms), then limited by memory in practice.
   Chat first (2026-12-02): waiting chats are queued ahead of batches; when the main line's seats are all full and a chat is waiting, the batch request that started last steps aside once it finishes the token at hand,
