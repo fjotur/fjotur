@@ -1848,6 +1848,50 @@ This is the fourth thing the card core gained for Gemma 4: its kind of attention
   - Kernels for such a model, and speed. Everything here goes by the library's steps.
   - A card still keeps every position of a layer that looks at its last positions only.
 
+## Processor core: the real Gemma 4 26B, and why it is not in the list (2026-12-14)
+
+- **What was run**: `google/gemma-4-26B-A4B-it` (30 layers, 2,816 wide, 262,144 tokens; in every layer a dense step with 128 experts beside it, of which a position goes through 8; scores bent towards 30), written as whole numbers from its own files and read on the processor's core, on the mini.
+- **The file**: 24.34 GiB in 23,854 arrays, `whole numbers fc5e9d1b65b1ae4f; arithmetic 2`. Values are mixed in blocks of 64 and scaled a run of 1,024 columns at a time; the grids were chosen on 12 calibration texts; every layer keeps its attention scores to 10 bits. Writing it took 36 to 40 minutes and 22 to 28 GiB as the job service counted it. A layer's two sets of experts' weights are 5.67 GiB, and the run needs room for that much of the original at a time: given 5 GiB it was still reading the calibration texts after 78 minutes.
+- **The core against the spec**: after a short text of 18 tokens, all 262,144 scores the core gives are the spec's. The best token is the original's too, and the five best are the same five, the second and third the other way round.
+- **Against the original**, on the eight conversations (1,762 positions; the report is `results/measured/gemma-4-26b-a4b-it.json`):
+
+  | | Positions | The same best token | Distributions apart (nats, mean) | Middle | Most |
+  |---|---|---|---|---|---|
+  | All positions | 1,762 | 1,621 (92.0%) | 0.1354 | 0.0024 | 13.141 |
+  | The last answers | 1,358 | 1,301 (95.8%) | 0.0421 | 0.0011 | 9.131 |
+
+  The 31B on the same texts is at 96.9% and 0.0091 (the section "Processor core: the real Gemma 4 31B" above). Where the best token differs here, the original's best had led its second by as much as 11.27 over all positions and 4.39 in the answers: at some positions what is computed is far off, which is more than two close scores changing places.
+- **A baseline, before a verdict.** The original itself was read with every value a step hands on rounded to bfloat16, its sums left exact. That is less than a library running wholly in bfloat16 changes, so it is a lower bound on what 16-bit values cost this model.
+
+  | | Positions | The same best token | Distributions apart (nats, mean) |
+  |---|---|---|---|
+  | All positions, values rounded to bfloat16 | 1,762 | 1,691 (96.0%) | 0.0383 |
+  | The last answers, values rounded to bfloat16 | 1,358 | 1,329 (97.9%) | 0.0141 |
+
+  So this model moves under small differences of arithmetic by itself, as `docs/moe.md` found of another model with experts. The whole-number file changes the best token at about twice as many positions as that rounding does, and is 3 to 3.5 times as far.
+- **Where the distance comes from: which experts a position goes through.** Three of the eight texts were taken apart, on the file as it was first written (the next point):
+
+  | Text | Positions | The whole numbers, their own picks | The whole numbers through the original's picks | The original through the whole numbers' picks | The original through bfloat16's picks |
+  |---|---|---|---|---|---|
+  | 清單與格式 | 144 | 121 the same, 0.338 | 133, 0.079 | 130, 0.223 | 137, 0.029 |
+  | 兩種語言的摘要 | 162 | 138, 0.357 | 148, 0.092 | 141, 0.236 | 149, 0.109 |
+  | a function, written | 240 | 233, 0.081 | 230, 0.018 | 235, 0.036 | 237, 0.008 |
+
+  - Made to go through the experts the original chose, the whole-number model is about a quarter as far from it.
+  - The other way round, the original made to go through the whole numbers' picks moves 0.04 to 0.24 from itself, at the same positions. So the scores go off because a position went through other experts, and the experts themselves are computed as closely as the rest. The last layer's picks alone are 0.03 to 0.16 of it.
+  - Why the picks differ: the eight experts a position goes through weigh nearly alike (0.09 to 0.24 each) and the 128 scores lie close together. On the first text the eighth and the ninth are 0.03 to 0.09 apart (the middle, by layer), and the whole numbers' router scores are off by 0.010 to 0.030. Left to its own picks, a layer has 8 to 63 of the 144 positions going through another expert than the original's; with values rounded to bfloat16 it is 5 to 38.
+  - The router's own arithmetic is not where to mend it. Its scores are off by 0.006 to 0.008 from its own sums over 8-bit rows, and by 0.006 to 0.028 from the stream it reads, more the deeper the layer. Counted with every earlier layer made to go the original's way, the whole numbers' router picks another expert at 660 of the 4,320 pairs of layer and position, and the original's floating-point router, given the whole numbers' stream, at 564: a more exact router would take away 96 at most, about 15% (65 to 58 in the last layer). That isn't worth another form of file, and it is what `docs/moe.md` had measured on the other model.
+- **One defect found on the way, and mended in the exporter.** The grid of the last reading of the stream, before the scores, was chosen on samples from each calibration text's last position only, where every other reading is sampled at every position. On this model the grid came out too fine for the other positions: on the eight texts the last reading was cut off at 299 of the 1,762 positions (132 of the 237 of one text). The 31B's is cut at none.
+  - The exporter can now sample that reading at every position (`--last-reading-everywhere`). The extra samples are drawn apart from the others, so a file written with the option differs from one written without it in that reading's grid alone. Held on five kinds of small model, and on the real one: of the two files' 23,854 arrays only that grid differs (9 bits after the point became 8).
+  - On the file written with it the last reading is cut at none of the 1,762 positions. The distance over all positions went from 0.1453 to 0.1354 and over the answers from 0.0461 to 0.0421; the same best token at 1,621 positions both times (1,300 and 1,301 of the answers). The tables of the whole-number file above are of this second file. So it was a defect, and it is not what the distance is made of.
+  - Without the option the exporter writes what it wrote before, to the bit, and the files already given out were written without it. Whether their last reading is cut was measured only for the 31B.
+- **Where it stands.** The 26B computes on the processor's core, identical to the spec. Its whole-number file is not in the list of models and has not been given out: it is 3 to 3.5 times as far from the original as rounding to 16 bits alone, for a reason that is known and not mended.
+- **Not done, not checked**:
+  - What would bring the picks nearer. What moves them is the error the stream has gathered by the late layers, and nothing has been tried against that yet (more bits where the late layers' sums are made, or grids chosen for the router's reading).
+  - Quality by the multiple-choice ruler; only the distance from the original on the eight texts was measured.
+  - The model held whole in one process, or mapped from a file laid out; a token written at a time on the real weights; speed; a phone.
+  - The graphics card's core, which doesn't compute experts beside a dense step yet.
+
 ## Still unknown
 
 - The phone's processor has been measured (`docs/measuring_on_a_phone.md` section three: the C core compiled over as it is, same hashes, 0.5B about 52 tokens per second when cold and about 37 when hot); there are no numbers at all for the phone's graphics chip yet.
