@@ -21,7 +21,7 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
 - 還沒在真的機器上驗過的功能先關著,使用者碰不到,驗過才打開,這樣 main 隨時都能發。
 - 版號與 tag 只由發版的人改,不會有兩個版本同時在發。
 
-1. 要發的東西都已經合併進 main、推上去,「待發」的每一行都標了真機驗過(手上沒有那種真機時，寫明是在什麼上驗過，例如「在虛擬機上驗過」,由 Product 決定能不能就這樣發),而且 main 部署過、跑得動(brunna 上開著的 session 直接跑 main 的 HEAD)。
+1. 要發的東西都已經合併進 main、推上去,「待發」的每一行都標了真機驗過(手上沒有那種真機時，寫明是在什麼上驗過，例如「在虛擬機上驗過」,由 Product 決定能不能就這樣發),而且 main 部署過、跑得動(brunna 上開著的 session 直接跑 main 的 HEAD)。main 公開之後，在公開 repo 對它手動跑一次 `install-check`,讓 Mac、Windows、x86_64 與 Arm 的 Linux 都裝這個 commit 打包的 wheel(`gh workflow run install-check.yml -R fjotur/fjotur --ref main -f checkout=true`),四台都過才往下做。
 2. 在一個分支上把 `pyproject.toml` 的版號改成新的,`uv lock`,把「待發」段的標題改成這一版的版號與日期,整理成給使用者看的說明,在它上面再開一個空的「待發」段,合併進 main。
 3. 在那個提交上打 tag `v<版號>`(附註 tag,說明寫這一版的重點),推 tag。
 4. **發出去的 tag 不移動、不刪除。** 發錯了就發下一個修版號。
