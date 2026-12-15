@@ -7,6 +7,7 @@ from fjotur.models import upload
 
 REV = "a" * 40
 APACHE = "\n                                 Apache License\n                           Version 2.0, January 2004\n"
+MIT = "MIT License\n\nCopyright (c) 2026 Someone\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\n"
 
 
 class Source:
@@ -88,7 +89,7 @@ def test_a_file_made_of_someone_elses_quantized_file_says_so_on_its_card(tmp_pat
     plain = upload.card("Qwen/M", REV, "Qwen--M.npz", 1, "d" * 64, 32, 0)
     assert f"(commit `{REV[:12]}`), converted" in plain
     assert "From the original weights at the commit above" in plain and "Apache 2.0, the license of the original model. `LICENSE`" in plain
-    with pytest.raises(SystemExit, match="not apache-2.0"):
+    with pytest.raises(SystemExit, match="not one of apache-2.0, mit"):
         upload.quantized_source(Quantized(license="other"), "someone/M-GGUF", "b" * 40, "M-Q3_K_M.gguf")
     with pytest.raises(SystemExit, match="reports no sha256"):
         upload.quantized_source(Quantized(sha256=None), "someone/M-GGUF", "b" * 40, "M-Q3_K_M.gguf")
@@ -124,10 +125,10 @@ def test_card_license_and_file_go_up_in_one_commit_to_a_private_repository(tmp_p
     assert dict(target.committed)["LICENSE"] == APACHE.encode()
 
 
-def test_an_original_that_is_not_apache_is_not_uploaded(tmp_path):
+def test_an_original_under_another_license_is_not_uploaded(tmp_path):
     path, size, sha = whole(tmp_path)
     target = Target()
-    with pytest.raises(SystemExit, match="not apache-2.0"):
+    with pytest.raises(SystemExit, match="not one of apache-2.0, mit"):
         upload.upload(target, Source(tmp_path, license="other"), "o/m", REV, path, org="g", size=size, sha256=sha,
                       run=1024, mix=0, workdir=tmp_path)
     with pytest.raises(SystemExit, match="not the Apache License"):
@@ -149,7 +150,7 @@ def test_an_original_that_only_declares_its_license_goes_up_with_the_licenses_ow
         upload.upload(target, source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path)
     other = tmp_path / "other.txt"
     other.write_text("some other terms", encoding="utf-8")
-    with pytest.raises(SystemExit, match="other.txt is not the Apache License text"):
+    with pytest.raises(SystemExit, match="other.txt is not the Apache License 2.0 text"):
         upload.upload(target, source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path, standard=other)
     assert target.made == [] and target.committed == []
     upload.upload(target, source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path, standard=standard)
@@ -215,3 +216,42 @@ def test_a_card_written_again_goes_up_alone_and_the_file_is_checked_unchanged(tm
     upload.recard(declared, source, "o/m", REV, path.name, org="f", size=size, sha256=sha, run=1024, mix=64, workdir=tmp_path)
     assert dict(declared.committed)["README.md"].decode() == upload.card("o/m", REV, path.name, size, sha, 1024, 64,
                                                                            license_theirs=False)
+
+
+def test_an_mit_original_goes_up_with_its_license_named_on_the_card(tmp_path):
+    """MIT is accepted as well: the card declares it and says so, and the text checked is MIT's, not Apache's."""
+    path, size, sha = whole(tmp_path)
+    target = Target()
+    upload.upload(target, Source(tmp_path, license="mit", text=MIT), "o/m", REV, path, org="g", size=size, sha256=sha,
+                  run=1024, mix=0, workdir=tmp_path)
+    committed = dict(target.committed)
+    assert committed["LICENSE"] == MIT.encode()
+    text = committed["README.md"].decode()
+    assert text.startswith("---\nlicense: mit\n") and "MIT, the license of the original model. `LICENSE` is o's" in text
+    with pytest.raises(SystemExit, match="not the MIT License text"):
+        upload.upload(Target(), Source(tmp_path, license="mit", text=APACHE), "o/m", REV, path, org="g", size=size,
+                      sha256=sha, run=1024, mix=0, workdir=tmp_path)
+
+
+def test_an_mit_original_with_no_license_file_needs_mits_text_given(tmp_path):
+    path, size, sha = whole(tmp_path)
+    source = Source(tmp_path, license="mit")
+    source.file.unlink()
+    with pytest.raises(SystemExit, match="declares mit and keeps no LICENSE file.*MIT License's text.*--license-text"):
+        upload.upload(Target(), source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path)
+    apache = tmp_path / "apache.txt"
+    apache.write_text(APACHE, encoding="utf-8")
+    with pytest.raises(SystemExit, match="apache.txt is not the MIT License text"):
+        upload.upload(Target(), source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path,
+                      standard=apache)
+    given = tmp_path / "mit.txt"
+    given.write_text(MIT, encoding="utf-8")
+    target = Target()
+    upload.upload(target, source, "o/m", REV, path, org="g", size=size, sha256=sha, run=1024, mix=0, workdir=tmp_path, standard=given)
+    assert "so `LICENSE` here is the MIT License's own text" in dict(target.committed)["README.md"].decode()
+
+
+def test_a_file_made_of_a_quantized_file_under_another_accepted_license_says_both():
+    made_of = upload.quantized_source(Quantized(license="mit"), "someone/M-GGUF", "b" * 40, "M-Q4_K_M.gguf")
+    text = upload.card("Qwen/M", REV, "Qwen--M.npz", 1, "d" * 64, 32, 0, made_of)
+    assert "Apache 2.0, the license of the original model; someone/M-GGUF is MIT." in text

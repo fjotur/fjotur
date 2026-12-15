@@ -80,9 +80,9 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 所以替檔加上來源,不會讓還沒更新的機器跟池子對不上。上傳用 `fjotur` 組織的 token,執行時下載不用任何 token。
 
 放一個新的整數模型檔:`uv run --group torch python -m fjotur.models.upload <原模型> --revision <commit> --whole <檔>`
-(`HF_TOKEN_PATH` 指到 token 檔)。它先讀原模型在那個 commit 宣告的授權,不是 Apache 2.0 就不上傳(Qwen2.5 的 3B 與 72B 就不是);
+(`HF_TOKEN_PATH` 指到 token 檔)。它先讀原模型在那個 commit 宣告的授權,不是 Apache 2.0 或 MIT 就不上傳(Qwen2.5 的 3B 與 72B 兩種都不是);是哪一種,card 上就宣告哪一種;
 再開私有 repo,一個 commit 放 model card、原模型的 LICENSE 與檔,最後拿 Hugging Face 算的 sha256 對檔的。印出的 repo 與 commit
-交給 `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`。repo 改成公開是另外一步。原模型只在 model card 上標 Apache 2.0、repo 裡沒有 LICENSE 檔的(例如 Google 的 Gemma 4),改放 Apache 授權的原文,用 `--license-text <檔>` 給,card 上也會這樣寫;沒給那個檔,上傳就停下來。
+交給 `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`。repo 改成公開是另外一步。原模型只在 model card 上標授權、repo 裡沒有 LICENSE 檔的(例如 Google 的 Gemma 4 標的是 Apache 2.0,有些 MIT 的模型也是這樣),改放那份授權的原文(MIT 要帶上原模型寫的版權聲明),用 `--license-text <檔>` 給,card 上也會這樣寫;沒給那個檔,上傳就停下來。
 
 一個檔跟原模型有多接近,只對量過的那個檔說。`reference/integer_quality_positions.py` 讓這個檔與原模型讀同樣的幾段對話、
 每個位置都比,它寫出的報告(`--out`)帶著它讀的那個檔的 sha256,也記下原模型那一邊是用哪一份權重讀的(模型自己的檔,或某個 GGUF 檔)。上傳一個檔一定要給 `--measured <報告>`,
@@ -93,7 +93,7 @@ model card 就寫出數字(幾個位置上兩邊最可能的下一個字相同�
 
 整數檔若不是從原模型自己的權重轉的,而是從別人量化好的檔(GGUF)轉的,加 `--made-of <那個 repo> --made-of-revision <commit> --made-of-file <檔名>`:
 model card 會寫出那個檔、它的 commit 與 Hugging Face 回報的 sha256(向那個 repo 查,不是照參數寫),並說明哪些權重是原樣拿來、哪些是參考實作轉的;
-那個 repo 的授權也要是 Apache 2.0。這時 `--revision` 是原模型的設定檔與 LICENSE 所在的 commit。Qwen4-35B-A3B 的 3 位元檔就是這樣放的(2026-12-07,
+那個 repo 的授權也要是 Apache 2.0 或 MIT,跟原模型的不同時,card 上兩個都寫。這時 `--revision` 是原模型的設定檔與 LICENSE 所在的 commit。Qwen4-35B-A3B 的 3 位元檔就是這樣放的(2026-12-07,
 來源是 bartowski/Qwen4-35B-A3B-GGUF 的 Q3_K_M)。
 
 位置表加長不用重新換算:位置數只影響轉角表(`cos`、`sin`),把原檔這兩個表換成較長的、其餘陣列原樣留著,算出來的數字不變,只有檔案雜湊會變。

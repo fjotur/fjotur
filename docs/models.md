@@ -80,9 +80,9 @@ The list's `whole` records `repo` and `revision` (a commit), and the file is sti
 so adding a source to a file doesn't make machines that haven't updated stop matching the pool. Uploading uses the `fjotur` organization's token; downloading at run time needs no token.
 
 To publish a new whole-number model file: `uv run --group torch python -m fjotur.models.upload <original model> --revision <commit> --whole <file>`
-(with `HF_TOKEN_PATH` pointing to the token file). It first reads the license the original model declares at that commit, and doesn't upload if it isn't Apache 2.0 (Qwen2.5's 3B and 72B aren't);
+(with `HF_TOKEN_PATH` pointing to the token file). It first reads the license the original model declares at that commit, and doesn't upload if it isn't Apache 2.0 or MIT (Qwen2.5's 3B and 72B are neither); the card declares whichever of the two it is;
 it then opens a private repo, puts the model card, the original model's LICENSE and the file in one commit, and finally checks the sha256 Hugging Face computed against the file's. The repo and commit it prints
-are passed to `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`. Making the repo public is a separate step. An original that declares Apache 2.0 on its model card but keeps no LICENSE file in its repository (Google's Gemma 4, for one) goes up with the Apache License's own text instead, given with `--license-text <file>`, and its card says so; without that file the upload stops.
+are passed to `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`. Making the repo public is a separate step. An original that declares its license on its model card but keeps no LICENSE file in its repository (Google's Gemma 4 declares Apache 2.0 this way, and some MIT models do the same) goes up with that license's own text instead (for MIT, with the copyright notice the original gives), given with `--license-text <file>`, and its card says so; without that file the upload stops.
 
 How close a file is to the original model is said only of the file that was measured. `reference/integer_quality_positions.py` has the file and
 the original read the same conversations and compares them at every position, and its report (`--out`) carries the sha256 of the file it read and says which weights the original read them with (the model's own files, or a GGUF file's). Uploading a file needs
@@ -95,7 +95,7 @@ file's record, and the record isn't counted in the list's fingerprint (the file 
 
 If the whole-number file was converted not from the original model's own weights but from a file someone else quantized (GGUF), add `--made-of <that repo> --made-of-revision <commit> --made-of-file <file name>`:
 the model card then states that file, its commit and the sha256 Hugging Face reports (asked of that repo, not written from the arguments), and explains which weights were taken as they are and which were converted by the reference implementation;
-that repo's license must also be Apache 2.0. In this case `--revision` is the commit holding the original model's config files and LICENSE. Qwen4-35B-A3B's 3-bit file was published this way (2026-12-07,
+that repo's license must also be Apache 2.0 or MIT, and where it differs from the original's the card names both. In this case `--revision` is the commit holding the original model's config files and LICENSE. Qwen4-35B-A3B's 3-bit file was published this way (2026-12-07,
 from bartowski/Qwen4-35B-A3B-GGUF's Q3_K_M).
 
 Lengthening the position table needs no reconversion: the number of positions only affects the rotation tables (`cos`, `sin`); replacing these two tables in the original file with longer ones and leaving the other arrays as they are gives the same numbers, and only the file hash changes.

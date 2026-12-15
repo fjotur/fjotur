@@ -7,8 +7,8 @@
 
 The repository is ``<org>/<model>-integer`` and holds three files in one commit: a model card, the original model's
 LICENSE (unchanged) and the file. It is made private; making it public is a separate step, taken when the project goes
-public, and does not change the commit. Only a model whose original is Apache 2.0 is uploaded: the license is read from
-the original repository at the pinned commit, not assumed. After the upload the sha256 Hugging Face reports is checked
+public, and does not change the commit. Only a model whose original is under a license in ``LICENSES`` (Apache 2.0, MIT)
+is uploaded: the license is read from the original repository at the pinned commit, not assumed. After the upload the sha256 Hugging Face reports is checked
 against the file's. Then pin it: ``python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>``.
 
 ``--measured``: what ``reference/integer_quality_positions.py`` wrote (its ``--out``) of this file set against the
@@ -19,7 +19,7 @@ not been measured, in place of how near the original it is.
 
 ``--made-of``: the file was not made of the original's own weights but of a file someone else had quantized them
 into (a GGUF). The card then names that file, its repository's commit and the sha256 Hugging Face reports for it, and
-that repository must be Apache 2.0 as well.
+that repository must be under one of those licenses as well.
 
 The token is Hugging Face's own: ``HF_TOKEN_PATH`` names the file it is in. Nothing here reads or prints its value.
 """
@@ -36,7 +36,34 @@ from dataclasses import dataclass
 from .catalog import Measured
 from .pin import COMMIT, _sha256_of_file, measured_of
 
-LICENSE = "apache-2.0"
+@dataclass(frozen=True)
+class License:
+    """A license under which a model may be uploaded: its identifier as a model card declares it, its name as the card
+    says it, the name of its text, and a phrase every copy of that text holds near its start."""
+
+    id: str
+    name: str
+    text: str
+    marker: str
+
+    def holds(self, text: str) -> bool:
+        """Whether ``text`` is this license's text (its copyright notice, which MIT's begins with, may come first)."""
+        return self.marker in text[:2000]
+
+
+LICENSES = {each.id: each for each in (
+    License("apache-2.0", "Apache 2.0", "Apache License 2.0", "Apache License"),
+    License("mit", "MIT", "MIT License", "Permission is hereby granted, free of charge"),
+)}
+APACHE = LICENSES["apache-2.0"]
+
+
+def accepted(declared, repo: str, what: str) -> License:
+    """The license ``repo`` declares, where it is one a model may go up under; otherwise stop."""
+    if declared not in LICENSES:
+        raise SystemExit(f"{repo} is licensed {declared!r}, not one of {', '.join(LICENSES)}: {what} is not uploaded; "
+                         "read its license and decide by hand")
+    return LICENSES[declared]
 
 
 def settings_of(npz: pathlib.Path) -> tuple[int, int]:
@@ -56,25 +83,24 @@ def settings_of(npz: pathlib.Path) -> tuple[int, int]:
 @dataclass(frozen=True)
 class MadeOf:
     """A file someone else quantized the original's weights into, which the whole-number file was made of: its
-    repository, that repository's commit, the file's name and the sha256 the repository reports for it."""
+    repository, that repository's commit, the file's name, the sha256 the repository reports for it, and the license
+    that repository declares."""
 
     repo: str
     revision: str
     name: str
     sha256: str
+    license: License = APACHE
 
 
 def quantized_source(source, repo: str, revision: str, name: str) -> MadeOf:
-    """The quantized file a whole-number file was made of, after checking its repository is Apache 2.0 too; its
-    sha256 is what the repository reports at that commit, not what anyone says."""
-    declared = source.license(repo, revision)
-    if declared != LICENSE:
-        raise SystemExit(f"{repo} is licensed {declared!r}, not {LICENSE}: a file made of it is not uploaded; "
-                         "read its license and decide by hand")
+    """The quantized file a whole-number file was made of, after checking its repository's license is one a model may
+    go up under; its sha256 is what the repository reports at that commit, not what anyone says."""
+    licensed = accepted(source.license(repo, revision), repo, "a file made of it")
     sha256, _ = source.reported(repo, revision, name)
     if not sha256:
         raise SystemExit(f"{repo} at {revision[:12]} reports no sha256 for {name}: the card could not say what the file was made of")
-    return MadeOf(repo, revision, name, sha256)
+    return MadeOf(repo, revision, name, sha256, licensed)
 
 
 def differs(measured: Measured | None) -> str:
@@ -101,11 +127,13 @@ def read_with(measured: Measured) -> str:
 
 
 def card(original: str, revision: str, path: str, size: int, sha256: str, run: int, mix: int, made_of: MadeOf | None = None,
-         measured: Measured | None = None, known: Sequence[str] = (), license_theirs: bool = True) -> str:
+         measured: Measured | None = None, known: Sequence[str] = (), license_theirs: bool = True,
+         license: License = APACHE) -> str:
     """The model card: what the file is, where it came from, how it was made, how near the original it was found
     (``measured``: of this very file, or None), what is known of it that those conversations do not show
     (``known``: a sentence each, as written), its license (``license_theirs``: ``LICENSE`` is the original
-    repository's own file; otherwise that repository only declares the license and the file is the license's text)."""
+    repository's own file; otherwise that repository only declares the license and the file is the license's text),
+    and which license that is (``license``)."""
     if measured is not None and measured.sha256 != sha256:
         raise ValueError(f"what was measured is of a file with sha256 {measured.sha256[:12]}, not of this one ({sha256[:12]})")
     model = original.split("/")[1]
@@ -115,7 +143,7 @@ def card(original: str, revision: str, path: str, size: int, sha256: str, run: i
     at = f"commit `{revision[:12]}`" if made_of is None else f"its configuration and license at commit `{revision[:12]}`; its weights from a quantized file, below"
     if made_of is None:
         made = "From the original weights at the commit above, by Fjotur's reference conversion (`reference/` in the Fjotur\nrepository, which also defines the model step by step)."
-        licensed = "Apache 2.0, the license of the original model."
+        licensed = f"{license.name}, the license of the original model."
     else:
         made = (f"Not from the original weights directly, but from `{made_of.name}` of\n"
                 f"[{made_of.repo}](https://huggingface.co/{made_of.repo}/tree/{made_of.revision}) (commit `{made_of.revision[:12]}`, sha256\n"
@@ -124,12 +152,13 @@ def card(original: str, revision: str, path: str, size: int, sha256: str, run: i
                 "not quantized a second time. What it keeps in floating point, and the rest of the model, is made into whole\n"
                 "numbers by Fjotur's reference conversion (`reference/` in the Fjotur repository, which also defines the model\n"
                 "step by step).")
-        licensed = f"Apache 2.0, the license of the original model and of {made_of.repo}."
+        licensed = (f"{license.name}, the license of the original model and of {made_of.repo}." if made_of.license == license else
+                    f"{license.name}, the license of the original model; {made_of.repo} is {made_of.license.name}.")
     file = (f"`LICENSE` is {owner}'s, copied unchanged." if license_theirs else
-            f"{owner} declares it on the model's card and keeps no license file\nin its repository, so `LICENSE` here is the Apache License 2.0's own text.")
+            f"{owner} declares it on the model's card and keeps no license file\nin its repository, so `LICENSE` here is the {license.text}'s own text.")
     limits = "".join(f"\n\n{sentence.strip()}" for sentence in known)
     return f"""---
-license: {LICENSE}
+license: {license.id}
 base_model: {original}
 base_model_relation: quantized
 tags:
@@ -167,24 +196,23 @@ conversion described above.
 """
 
 
-def original_license(source, original: str, revision: str, standard: pathlib.Path | None = None) -> tuple[pathlib.Path, bool]:
-    """The license file that goes up with the model, after checking the original is Apache 2.0 (otherwise stop), and
-    whether it is the original's own: its LICENSE at ``revision``, or, where the original declares the license on its
-    card and keeps no such file, ``standard`` (the Apache License's text, which the license asks to be given along)."""
-    declared = source.license(original, revision)
-    if declared != LICENSE:
-        raise SystemExit(f"{original} is licensed {declared!r}, not {LICENSE}: its integer model is not uploaded; "
-                         "read its license and decide by hand")
+def original_license(source, original: str, revision: str,
+                     standard: pathlib.Path | None = None) -> tuple[pathlib.Path, bool, License]:
+    """The license file that goes up with the model, after checking the original's license is one a model may go up
+    under (otherwise stop); whether it is the original's own: its LICENSE at ``revision``, or, where the original
+    declares the license on its card and keeps no such file, ``standard`` (the license's text, which both licenses ask
+    to be given along; MIT's with the copyright notice the original gives); and which license it is."""
+    license = accepted(source.license(original, revision), original, "its integer model")
     path, theirs = source.download(original, "LICENSE", revision), True
     if path is None:
         if standard is None:
-            raise SystemExit(f"{original} declares {LICENSE} and keeps no LICENSE file at {revision[:12]}: give the "
-                             "Apache License's text to go up in its place (--license-text)")
+            raise SystemExit(f"{original} declares {license.id} and keeps no LICENSE file at {revision[:12]}: give the "
+                             f"{license.text}'s text to go up in its place (--license-text)")
         path, theirs = standard, False
-    if "Apache License" not in path.read_text(encoding="utf-8")[:300]:
-        raise SystemExit(f"{original}'s LICENSE at {revision[:12]} is not the Apache License text" if theirs else
-                         f"{path} is not the Apache License text")
-    return path, theirs
+    if not license.holds(path.read_text(encoding="utf-8")):
+        raise SystemExit(f"{original}'s LICENSE at {revision[:12]} is not the {license.text} text" if theirs else
+                         f"{path} is not the {license.text} text")
+    return path, theirs, license
 
 
 def upload(target, source, original: str, revision: str, whole: pathlib.Path, *, org: str, size: int, sha256: str,
@@ -194,10 +222,11 @@ def upload(target, source, original: str, revision: str, whole: pathlib.Path, *,
     ``source`` reads the original; ``target`` writes to ``org`` (``HuggingFace`` below, or a stand-in); ``standard``
     is the license's text for an original that keeps no license file (``original_license``). Returns the repository
     and the commit."""
-    license_file, theirs = original_license(source, original, revision, standard)
+    license_file, theirs, license = original_license(source, original, revision, standard)
     repo = f"{org}/{original.split('/')[1]}-integer"
     readme = workdir / "README.md"
-    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known, theirs), encoding="utf-8")
+    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known, theirs, license),
+                      encoding="utf-8")
     target.make_private(repo)
     commit = target.commit(repo, [("README.md", readme), ("LICENSE", license_file), (whole.name, whole)],
                            f"Integer model of {original}, for Fjotur")
@@ -217,8 +246,10 @@ def recard(target, source, original: str, revision: str, path: str, *, org: str,
     Returns the repository and the commit."""
     repo = f"{org}/{original.split('/')[1]}-integer"
     readme = workdir / "README.md"
+    license = accepted(source.license(original, revision), original, "its card")
     theirs = source.download(original, "LICENSE", revision) is not None
-    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known, theirs), encoding="utf-8")
+    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known, theirs, license),
+                      encoding="utf-8")
     commit = target.commit(repo, [("README.md", readme)], message)
     reported, reported_size = target.reported(repo, commit, path)
     if reported != sha256 or reported_size != size:
@@ -278,7 +309,8 @@ def main(argv=None) -> None:
     parser.add_argument("--known", action="append", default=[], metavar="SENTENCE",
                         help="something known of this file that the measured conversations do not show, as the card is to say it (once for each)")
     parser.add_argument("--license-text", type=pathlib.Path,
-                        help="the Apache License's text, to go up as LICENSE where the original declares the license on its card and keeps no such file")
+                        help="the license's text (MIT's with the copyright notice the original gives), to go up as LICENSE where the original "
+                             "declares the license on its card and keeps no such file")
     parser.add_argument("--made-of", help="the repository of a quantized file the whole-number file was made of, where it was not made of the original's own weights")
     parser.add_argument("--made-of-revision", help="that repository's commit")
     parser.add_argument("--made-of-file", help="the quantized file's name there")
