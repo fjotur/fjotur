@@ -301,6 +301,7 @@ class Pool:
         self.why_not = "no device has come yet"
         self.missing: dict | None = None  # with why_not, where placement worked out what would make it fit
         self._tried_for: tuple | None = None  # the devices and layout the contexts were last weighed for (``try_contexts``)
+        self._stands: dict[tuple, bool] = {}  # devices, layout and the devices left out -> whether it stands without them
         self._tried: dict[int, dict] = {}
 
     def devices(self) -> list[str]:
@@ -509,6 +510,29 @@ class Pool:
             print(f"CONTEXTS of {self._weights} weighed in {self._clock() - started:.1f} s: "
                   + ", ".join(f"{tokens}: {said['seats'] if said['fits'] else 'no'}" for tokens, said in found.items()), flush=True)
             return dict(found)
+
+    def stands_without(self, leaving: Collection[str]) -> bool | None:
+        """Whether this model would be laid out on the devices here besides ``leaving``, weighed as a layout is
+        (``_weigh``, with no guesser) and nothing loaded; None when ``leaving`` is none of the devices here. Weighed
+        again only once the devices or the layout have changed."""
+        with self._lock:
+            agents = dict(self._agents)
+            leaving = frozenset(leaving) & set(agents)
+            if not leaving:
+                return None
+            key = (tuple(sorted(agents)), id(self.made), leaving)
+            if key not in self._stands:
+                rest = {name: agent for name, agent in agents.items() if name not in leaving}
+                busy = {} if self._book is None else {"no_help": self._book.lines_of_others(self._weights)}
+                try:
+                    if not rest:
+                        raise NotAssembled("no device is here")
+                    self._weigh(scaled(self._cap, self.slowdowns.factors(self._clock())), rest, None, busy, self._placement)
+                    stands = True
+                except (NotAssembled, NoPlacement):
+                    stands = False
+                self._stands = {key: stands}  # only the devices and layout of now are asked about again
+            return self._stands[key]
 
     def lay_out(self) -> Assembled:
         """Lay the model out over the devices that are here and open its
@@ -2104,6 +2128,10 @@ def main(argv: list[str] | None = None) -> None:
                                          # whether each context the owner may choose would fit here now (``Pool.try_contexts``)
                                          "contexts": {str(tokens): said for tokens, said in pool.try_contexts().items()} if pool.made else {},
                                          "why_not": None if pool.made else pool.why_not,
+                                         # whether it would be laid out without the driver's own devices: where it would not,
+                                         # the driver's host does not step aside for its owner's input (``owner.Yielding``)
+                                         "stands_without_driver": pool.stands_without(
+                                             [name for name in pool.devices() if point.machine_of(name) == args.machine]),
                                          # a device measured before the model is served: nothing else here is current
                                          "measuring": pool.measuring,
                                          # what would make it fit: more lent by a device, or one more machine (bytes)

@@ -648,13 +648,17 @@ class Holding:
 class Yielding:
     """Hold the lent units while the owner is using the machine: from the moment there was input within ``active``
     seconds, until there has been none for ``away`` seconds. A machine whose idle time cannot be told is never held
-    by it (it is said once); the pause file holds whatever the idle time says."""
+    by it (it is said once); the pause file holds whatever the idle time says.
+
+    ``needed`` says why the owner's input is not to hold them now, or None: on the pool's driver, where the owner asks
+    the pool from this machine, a model no other machine here could serve. Stepping aside would leave the owner's own
+    question unanswered, so input alone does not; the pause file and the conditions hold all the same."""
 
     def __init__(self, idle: IdleClock | None, active: float = 60.0, away: float = 600.0,
                  pause_file: pathlib.Path | None = None, exists: Callable[[pathlib.Path], bool] = pathlib.Path.exists,
-                 conditions: list[Condition] = ()):
+                 conditions: list[Condition] = (), needed: Callable[[], str | None] | None = None):
         self.idle, self.active, self.away, self.pause_file, self.exists = idle, active, away, pause_file, exists
-        self.conditions = list(conditions)
+        self.conditions, self.needed = list(conditions), needed
         self.held, self.why = False, ""
         self._for = None  # what holds them now: "pause", a condition's code ("full_screen", "on_battery"), "input"
 
@@ -689,8 +693,39 @@ class Yielding:
             if self.held:
                 self.held, self.why, self._for = False, "not paused, and the owner's input cannot be told here", None
             return False
+        if seconds < self.away and (not self.held and seconds < self.active or self.held):
+            try:
+                kept = self.needed() if self.needed is not None else None
+            except Exception:  # noqa: BLE001 - what cannot be told keeps nothing: the owner comes first
+                kept = None
+            if kept:
+                if self.held or not self.why.startswith("the owner is using this machine, but"):
+                    self.held, self.why, self._for = False, f"the owner is using this machine, but {kept}", None
+                return False
         if not self.held and seconds < self.active:
             self.held, self.why, self._for = True, f"the owner is using this machine (input {seconds:.0f} s ago)", "input"
         elif self.held and seconds >= self.away:
             self.held, self.why, self._for = False, f"the owner has been away {seconds / 60:.0f} min", None
         return self.held
+
+
+POOL_STALE_S = 60.0  # the driver's front writes the pool every look (seconds apart): older than this, its front is not there
+
+
+def driver_needed(read: Callable[[], tuple[dict | None, float | None]], stale_s: float = POOL_STALE_S) -> Callable[[], str | None]:
+    """For ``Yielding.needed`` on the pool's driver: which model no other machine of the pool would serve, from the
+    pool its front writes (``read``: the pool and its age). A model laid out that would not be without the driver's
+    own devices; or one not served now at all (being made, or not laid out since the driver's units stepped aside),
+    which nothing else here serves either. None where the pool cannot be told (no front, or not lately): then the
+    owner's input holds as it always has."""
+
+    def needed() -> str | None:
+        pool, age = read()
+        if not pool or age is None or age > stale_s:
+            return None
+        for weights, model in sorted((pool.get("models") or {}).items()):
+            if not model.get("layout") or model.get("stands_without_driver") is False:
+                return f"no other machine in the pool can serve {weights}"
+        return None
+
+    return needed

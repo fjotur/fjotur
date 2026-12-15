@@ -28,7 +28,7 @@ import time
 from typing import Callable
 
 from ..job.run import HELD_FILE
-from .owner import Holding, Yielding, conditions_for, idle_clock_for
+from .owner import Holding, Yielding, conditions_for, driver_needed, idle_clock_for
 from .watchdog import FrontWatch
 from .plan import COMMANDS, lendable, on_card, pause_file_of, plan, propose, read_settings
 from .. import snapshot
@@ -333,8 +333,11 @@ def main(argv=None) -> None:
     conditions, cannot = conditions_for(platform.system(), settings.yield_full_screen, settings.yield_on_battery)
     for why in cannot:
         print(f"YIELD: {why}; only the pause file holds the units for it", flush=True)
+    # On the pool's driver the owner asks the pool from this machine: input does not step aside from a model that no
+    # other machine here would serve (``owner.driver_needed``), or the owner's own question would go unanswered.
+    needed = driver_needed(lambda: snapshot.read(settings_path.parent / "pool.json")) if settings.front is not None else None
     yielding = (Yielding(idle_clock_for(platform.system()) if watch_input else None, settings.yield_active_s, settings.yield_away_s, pause_file,
-                         conditions=conditions)
+                         conditions=conditions, needed=needed)
                 if lent else None)
     if watch_input and yielding.idle is None:
         print(f"YIELD: the owner's input cannot be told on {platform.system()}; only the pause file ({pause_file}) holds the units", flush=True)

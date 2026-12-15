@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from fjotur.host.owner import MacIdle, Yielding, to_hold
+from fjotur.host.owner import MacIdle, Yielding, driver_needed, to_hold
 from fjotur.host.plan import read_settings
 from fjotur.host.service import HOST_PROCESS, Job, windows_task_xml
 
@@ -432,3 +432,35 @@ def test_the_supervisor_passes_on_what_workers_say_takes_lines_to_them_and_keeps
     assert sup.pid_of("pc.cpu") == 4242 and not sup.tell("nobody", "x")
     sup.hold(["pc.cpu"], "out for memory")
     assert sup.pid_of("pc.cpu") is None and not sup.tell("pc.cpu", "x")
+
+
+def test_on_the_driver_input_does_not_step_aside_from_a_model_no_other_machine_would_serve(tmp_path):
+    """A pool of one Mac, made on its own page: the clicks that made it are input, and stepping aside then would
+    leave the owner's first question with no device at all. Pause and the conditions still hold."""
+    idle, pool = Idle(5.0), {"models": {"m": {"layout": None}}}  # just made: not laid out yet
+    pause = tmp_path / "pause"
+    y = Yielding(idle, active=60, away=600, pause_file=pause, needed=driver_needed(lambda: (pool, 2.0)))
+    assert y.look() is False and y.why == "the owner is using this machine, but no other machine in the pool can serve m"
+    pool["models"]["m"] = {"layout": "20 on a.cpu", "stands_without_driver": False}  # laid out on this machine alone
+    assert y.look() is False and y.held_for is None
+    pause.write_text("")
+    assert y.look() is True and y.held_for == "pause"
+    pause.unlink()
+    assert y.look() is False
+    # Another machine comes that would serve it alone: input steps aside again, as it always has.
+    pool["models"]["m"] = {"layout": "20 on a.cpu", "stands_without_driver": True}
+    assert y.look() is True and y.held_for == "input"
+    # It goes, and the model is not served without this machine's units: they are let go at once.
+    pool["models"]["m"] = {"layout": None}
+    assert y.look() is False and y.held_for is None and "no other machine" in y.why
+    # Where the pool cannot be told (no front, or not lately), the owner's input holds as before.
+    stale = Yielding(Idle(5.0), active=60, away=600, needed=driver_needed(lambda: (pool, 600.0)))
+    assert stale.look() is True and stale.held_for == "input"
+    assert Yielding(Idle(5.0), active=60, away=600, needed=driver_needed(lambda: (None, None))).look() is True
+
+
+def test_a_model_served_by_other_machines_without_the_drivers_units_lets_input_hold():
+    pool = {"models": {"m": {"layout": "20 on b.card", "stands_without_driver": None}}}  # the driver's units are held
+    assert driver_needed(lambda: (pool, 1.0))() is None
+    two = {"models": {"m": {"layout": "x", "stands_without_driver": True}, "n": {"layout": "y", "stands_without_driver": False}}}
+    assert driver_needed(lambda: (two, 1.0))() == "no other machine in the pool can serve n"

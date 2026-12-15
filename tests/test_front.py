@@ -1834,3 +1834,26 @@ def test_a_device_that_will_not_load_half_the_model_to_be_timed_is_timed_shallow
     finally:
         server.close()
         point.close()
+
+
+def test_whether_the_model_stands_without_some_of_its_devices_is_weighed_and_nothing_is_changed():
+    point = MeetingPoint(SECRET)
+    agents = {"a": DeviceAgent("a", FakeEngine(), 1000), "b": DeviceAgent("b", FakeEngine(), 1000), "c": DeviceAgent("c", FakeEngine(), 20)}
+    servers = [AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address) for agent in agents.values()]
+    from fjotur.front import Pool
+
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+    try:
+        assert all(point.came(name, ARRIVAL) for name in agents)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, list(agents), point.id_of, point.here)
+        assert pool.made is not None
+        before = {name: list(agent.table) for name, agent in agents.items()}
+        assert pool.stands_without(["a"]) is True  # b holds it whole
+        assert pool.stands_without(["a", "b"]) is False  # c alone is too small
+        assert pool.stands_without(["a", "b", "c"]) is False  # nothing left
+        assert pool.stands_without(["elsewhere"]) is None  # not a device here
+        assert {name: list(agent.table) for name, agent in agents.items()} == before
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
