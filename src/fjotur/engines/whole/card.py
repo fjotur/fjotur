@@ -52,16 +52,23 @@ MADE = 2**31 - 1  # what a step makes is cut off at, where it is normalised befo
 # Columns of a head whose scores are summed in one product of halves: half a number is at most 255, so a sum over
 # this many columns is at most 258 x 255 x 255 = 16,776,450, under 2^24, and one column more would pass it.
 SCORED = (LIMIT - 1) // (255 * 255)
+# What a router beside a dense step reads of the stream has more bits than a sum in floating point holds, so its
+# sums are taken a byte of the reading at a time: a byte is at most 255 and a weight at most 128 either way, so a sum
+# over this many columns is at most 514 x 255 x 128 = 16,776,960, under 2^24, and one column more would pass it.
+ASKED_MOST = 2 ** (by_grids.ASKED - 1) - 1
+ROUTED = (LIMIT - 1) // (255 * 128)
 # What a card's core computes of a file's forms (``shifts.Computed``): layers of one size or each of its own; a
 # stream of 24 bits or of 32, read with or without the original's small number under the root, through gains with
 # one scale or one to each column, the row on a grid of its own before them or as the division leaves it; what
 # a feed-forward step's last product takes on a grid of the layer's or of each position's own; and attention whose
 # queries, keys and values are each brought to length one (a value being its key's sum where the layer has no
-# matrix for it), with what each step makes normalised before it is added; and scores bent towards a limit before
-# they are given out (the file's "cap": ``BentThere``).
+# matrix for it), with what each step makes normalised before it is added; scores bent towards a limit before
+# they are given out (the file's "cap": ``BentThere``); and a feed-forward step that is a dense step with a mixture
+# of experts beside it (the file's "feed": ``OnCard._beside``).
 COMPUTES = dataclasses.replace(by_grids.EARLIEST, kinds=(*by_grids.EARLIEST.kinds, by_grids.NORMED), own_sizes=True, windows=(by_grids.ATTENTION, by_grids.NORMED),
                                floors=True, scales=True, values_from_keys=True, capped=True,
-                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1)})
+                               forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1),
+                                      "feed": (by_grids.DENSE_OR_MIXTURE, by_grids.BESIDE)})
 READINGS = ("attn", "mlp", "last")  # the normalisations a single stream is read through: before a layer's two steps, and before the scores
 MIXING = (("q", True), ("k", True), ("v", True), ("o", False))  # the products of what mixes a layer's positions, and whether each has a bias
 FEED = (("gate", False), ("up", False), ("down", False))  # those of a feed-forward step: a layer's own, or each of its experts'
@@ -1453,6 +1460,15 @@ class OnCard:
         # What the model reads from a table by its tokens, before one of its layers (the layer, and the rest as the
         # processor's core says it): not computed here yet, so that layer is refused where it is to be held.
         self.table_before = None if self.shifts.table is None else (self.shifts.table.layer,)
+        # A dense step with the experts beside it: the experts are then read and weighted that step's own way, and a
+        # position has in one at a time the inner numbers of the dense step or of every expert it goes through.
+        self.beside = self.shifts.layers[0].beside is not None
+        if self.beside:
+            if any(f"{n}.route" in self.in_runs for n in range(self.layers)):  # (the reference multiplies such rows out; no file has had them)
+                raise ValueError("the router of a dense step beside a mixture of experts is kept in runs of small whole numbers: this core sums it against 8-bit rows")
+            if any(tuple(self.shapes[f"{n}.route.w"]) != (self.experts, self.width) for n in range(self.layers)):
+                raise ValueError(f"the router of a dense step beside a mixture of experts is not of {self.experts} rows by the stream's {self.width} columns")
+            self._feed, self.fed = self._beside, max(self.fed, self.shapes["0.gate.w"][0])
         self.streams = self.shifts.streams  # how many streams a position keeps beside one another (1 in most models)
         self.stream_width = self.width * self.streams  # what a position's stream takes, as parts of the model hand it on
         # The stream's limit, and whether its rows are past 24 bits where they are normalised; how a row over its root
@@ -1523,6 +1539,14 @@ class OnCard:
                 self.always["each_back_" + step] = whole([getattr(of, "each_back_" + step) for of in self.shifts.layers])
                 self.floors_back[step] = [tuple(int(n) for n in pair) for pair in arrays["floor_back_" + step]]
             self.always["rows_fit_wide"] = whole([2 ** (14 + 2 * i) for i in range(9)])  # (what a step makes has up to 32 bits)
+        # Where experts stand beside a dense step: the gains the router and the experts read the stream through and
+        # those of what each half makes, every column's shift after each, and the number under each of the four roots.
+        self.floors_beside = {}
+        if self.beside:
+            for which, each in (("route", "asked"), ("experts", "read"), ("beside_dense", "dense"), ("beside_experts", "experts")):
+                self.always["G_" + which] = whole(arrays["G_" + which])
+                self.always["each_" + which] = whole([getattr(of.beside, each) for of in self.shifts.layers])
+                self.floors_beside[which] = [tuple(int(n) for n in pair) for pair in arrays["floor_" + which]]
         if keeping:  # what a head's fading is read by, and how far a row of up to 32 bits is brought down
             self.always["soft"], self.always["keep"] = whole(arrays["soft"]), whole(arrays["keep"])
             self.always["rows_fit_wide"] = whole([2 ** (14 + 2 * i) for i in range(9)])
@@ -1842,6 +1866,10 @@ class OnCard:
             held["curve"] = self.whole(self.a[f"{n}.curve"])
             if self.experts:  # every expert's gates as one product, their ups as another, their downs as a third
                 held["experts"] = {short: self._product(names, more, bias, at_once) for short, names, bias, more in self._experts(n)}
+            if self.beside:  # the experts' own curve; and the router's rows as they are, in pieces of columns, with each row's shift
+                held["experts.curve"] = self.whole(self.a[f"{n}.experts.curve"])
+                held["route"] = {"w": self._in_pieces(self.a[f"{n}.route.w"]),
+                                 "by": self.whole(np.asarray(self.a[f"{n}.route.f"]).astype(np.int64) + self.shifts.layers[n].beside.route)}
             if self.shared:
                 held["shared.curve"] = self.whole(self.a[f"{n}.shared.curve"])
             for name in self._gains(n):
@@ -1902,7 +1930,7 @@ class OnCard:
         """The products of a layer's experts, each of all the experts' matrices as one: by name (gate, up, down),
         the matrices' names, whether they have a bias, and what is added to their rows' grids. None where the
         layer's feed-forward step is not a mixture."""
-        of = self.shifts.layers[layer].mixture
+        of = self.shifts.layers[layer].mixture or self.shifts.layers[layer].beside  # (beside a dense step: on the experts' own grids)
         if of is None:
             return []
         return [(short, tuple(f"{layer}.e{expert}.{short}" for expert in range(self.experts)), bias and f"{layer}.e0.{short}.b" in self.shapes, of.products[short])
@@ -2000,6 +2028,8 @@ class OnCard:
         if self.shared:
             more += 8 * self.shapes[f"{piece}.shared.curve"][0]
         more += sum(product(names, bias) for _, names, bias, _ in self._experts(piece))
+        if self.beside:  # the experts' curve, and the router's rows as floating point in whole pieces with a shift to each
+            more += 8 * self.shapes[f"{piece}.experts.curve"][0] + 4 * self.experts * ROUTED * -(-self.width // ROUTED) + 8 * self.experts
         return 8 * self.shapes[f"{piece}.curve"][0] + more + sum(product(f"{piece}.{short}", bias) for short, bias, _ in self._products(piece))
 
     def a_position_takes(self, looking) -> int:
@@ -2607,7 +2637,7 @@ class OnCard:
         """The stream after a layer's second half: what its feed-forward step makes of the positions (by one gate,
         up and down, or by a mixture of experts: ``_feed``), added."""
         x, back = self._read(h, held, "second", 2 * layer + 1) if self.streams > 1 else (self._narrowed(self._reads(h, "mlp", layer)), None)
-        return self._joined(h, of.stream_mid, self._feed(x, held, of), back, layer, "mlp")
+        return self._joined(h, of.stream_mid, self._feed(x, held, of, h, layer), back, layer, "mlp")
 
     def _joined(self, h, by, made, back, layer, step):
         """The stream brought to the grid after a step, with what the step made added. Of several streams (``back``:
@@ -2647,9 +2677,84 @@ class OnCard:
         inner, less = self.inner_on.of(self, curve[gate + TOP] * up, by_inner)  # on the layer's grid, or on each position's own
         return self._product_of(self._narrowed(inner), down, None, which=which, less=less)
 
-    def _dense(self, x, held, of):
+    def _dense(self, x, held, of, h=None, layer=None):
         """A feed-forward step that is one gate, one up and one down every position goes through."""
         return self._through_one(x, held["gate"], held["up"], held["curve"], of.by_inner, held["down"])
+
+    def _in_pieces(self, rows):
+        """A router's rows (8-bit, experts x width) as floating point in pieces of ``ROUTED`` columns, the last
+        filled out with nothing: pieces x columns x experts, which is how the library takes them after a reading."""
+        t = self.card.t
+        experts, width = rows.shape
+        pieces = -(-width // ROUTED)
+        made = t.zeros((pieces * ROUTED, experts), dtype=t.float32, device=self.card.device)
+        made[:width] = self._there(np.ascontiguousarray(rows, dtype=np.int8)).float().T
+        return made.reshape(pieces, ROUTED, experts)
+
+    def _asked(self, h, layer):
+        """What the router beside a dense step reads of each position's stream: the row over its root (with the
+        number the file has under it), each column by its gain as the division leaves it, rounded once and cut
+        off at ``ASKED`` bits. The spec's ``DenseBesideExperts.route``, a step for a step."""
+        z, f = self._divided(h, *self._with_floor(h, self.floors_beside["route"][layer]), wide=self.wide)
+        return self._onto(z * self.always["G_route"][layer], f + self.always["each_route"][layer], ASKED_MOST)
+
+    def _routed(self, asked, route):
+        """Every expert's score for each position (positions x experts, cut off at 16 bits): what the router read
+        against each of its rows, exactly (``_summed``), by each row's shift."""
+        return self.card.t.clamp(self._shift(self._summed(asked, route), route["by"]), -TOP, TOP)
+
+    def _summed(self, asked, route):
+        """What a router read of each position against each of its rows, as whole numbers add up: positions x experts.
+
+        A reading has ``ASKED`` bits and a sum in floating point holds 24, so the reading goes a byte at a time
+        (the lower ones from 0 to 255; what is above them carries the sign) against the rows in pieces of
+        ``ROUTED`` columns: no such sum passes 2^24, so each is exact, and they are added up as whole numbers."""
+        t = self.card.t
+        count, width = asked.shape
+        pieces = route["w"].shape[0]
+        if pieces * ROUTED != width:
+            asked = t.cat([asked, t.zeros((count, pieces * ROUTED - width), dtype=asked.dtype, device=asked.device)], 1)
+        bytes_of, total = -(-by_grids.ASKED // 8), 0
+        for place in range(bytes_of):
+            part = asked >> (8 * place) if place == bytes_of - 1 else (asked >> (8 * place)) & 255
+            sums = t.matmul(part.float().reshape(count, pieces, 1, ROUTED), route["w"])  # positions x pieces x 1 x experts
+            total = total + (sums.long().sum(dim=(1, 2)) << (8 * place))
+        return total
+
+    def _read_by_experts(self, h, layer):
+        """What the experts beside a dense step read of each position's stream: the row over its root, through the
+        experts' own gains, on a 16-bit grid (as the stream's own readings are made in such a model). Not narrowed."""
+        return self.to_gains.gained(self, h, self.always["G_experts"][layer], None, self.always["each_experts"][layer], self.floors_beside["experts"][layer])
+
+    def _half(self, made, which, layer):
+        """What one of the two halves of a dense step beside experts made ("beside_dense" or "beside_experts"), cut
+        off at 32 bits, over its root and through its gains, rounded once onto the grid of what the step makes."""
+        t, a = self.card.t, self.always
+        return self._once_over_root(t.clamp(made, -MADE, MADE), self.floors_beside[which][layer], a["G_" + which][layer], a["each_" + which][layer], MADE, wide=True)
+
+    def _beside(self, x, held, of, h, layer):
+        """A feed-forward step that is a dense step with a mixture of experts beside it: positions x width, what
+        the two make together (the stream normalises that once more as it joins: ``_joined``).
+
+        The dense step reads what the stream's own normalisation gives it (``x``). The router and the experts
+        read the stream itself (``h``), over its root, each through gains of its own: the router a reading of
+        ``ASKED`` bits summed exactly against its rows, the experts a 16-bit one, narrowed as any product's
+        values. A position goes through its best-scoring experts (of equal scores the lower-numbered), each
+        (position, expert) against that expert's rows of the layer's experts kept as one matrix, on the experts'
+        own grids and curve, its inner values on a grid of its own; what they make is weighted by the softmax of
+        their own scores and added up. Each half is cut off, divided by its root and multiplied by its gains
+        before the two are added."""
+        t = self.card.t
+        own, experts = of.beside, held["experts"]
+        dense = self._half(self._through_one(x, held["gate"], held["up"], held["curve"], of.by_inner, held["down"]), "beside_dense", layer)
+        scores = self._routed(self._asked(h, layer), held["route"])
+        picked = self._chosen(scores)
+        counts = self.counted(self, scores, picked, own.fine)  # positions x experts gone through: what each counts for, of 2^16
+        mine = tuple(part.repeat_interleave(self.chosen, 1) for part in self._narrowed(self._read_by_experts(h, layer)))  # a position's values once for each expert it goes through
+        made = self._through_one(mine, experts["gate"], experts["up"], held["experts.curve"], of.by_inner, experts["down"], picked.reshape(-1))
+        finest = STREAM << (by_grids.FINER + own.reach)  # what an expert makes is cut off there
+        total = (t.clamp(made, -finest, finest).reshape(-1, self.chosen, self.width) * counts[:, :, None]).sum(dim=1)
+        return dense + self._half(self._shift(total, own.joined), "beside_experts", layer)
 
     def _chosen(self, scores):
         """The experts each position goes through, best-scoring first; of equal scores the lower-numbered, which
@@ -2660,7 +2765,7 @@ class OnCard:
         places = t.arange(self.experts - 1, -1, -1, device=scores.device)
         return t.topk(scores * self.experts + places, self.chosen, dim=-1).indices
 
-    def _mixture(self, x, held, of):
+    def _mixture(self, x, held, of, h=None, layer=None):
         """A feed-forward step that is a mixture of experts: positions x width, what it adds to the stream.
 
         A pass is of fixed sizes whatever it reads, so the experts are not taken one after another over the
