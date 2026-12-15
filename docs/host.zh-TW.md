@@ -186,7 +186,7 @@ memory_gib = 16
 - brunna 的登記:`runtime: {deploy: bin/deploy.sh}`;`services:` 一筆跑 `.venv/bin/python -m fjotur.host run --forever --settings host.toml`,
   `keepalive: true`,日誌寫在那份複本的資料夾;`secrets:` 兩筆。標準輸入是 `/dev/null`,停的時候收到 SIGTERM,20 秒後被強制結束。
 - 2026-11-29 起 mini 上真的常駐了(由 brunna 的 launchd 工作開，只開前台、服務 1.5B、`--anyone`,不借 mini 的算力)。第一次登記後平台約 30 分鐘
-  才載入;之後換版本跑 `bin/deploy.sh`(第一次換到 40f6a6e 時重開、前台在健康檢查內回答)。前台的預設:慢的助手要排得夠長才開副本
+  才載入;之後換版本跑 `bin/deploy.sh`(第一次換到 2026-11-30 的版本時重開、前台在健康檢查內回答)。前台的預設:慢的助手要排得夠長才開副本
   (`--copy-patience 2`)、排得夠長的批次請求可以整份交給助手(`--give-batch 1.5`);要關掉就在設定的 `args` 加 `--copy-patience 0`、`--give-batch 0`。
   主線(與照曲線開位子的幫手)一次寫幾份,由前台在裝置加入時量的曲線讀出:`--token-budget-ms 50`(預設)取每份每字不超過 50 毫秒的
   最多份數,這是推論服務的通行做法(見 reports/LLM 服務合批與延遲取捨.md;2026-12-02 定)。設成 0 回到舊規則:每份保有單獨速度的 65%。
