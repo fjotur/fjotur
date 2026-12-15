@@ -38,6 +38,13 @@ TOKEN_HEADER = "X-Fjotur-Token"
 CALLER_HEADER = "X-Fjotur-Caller"  # who an ask is for, as the local program that holds the token says (the page: the owner)
 CLIENT_HEADER = "X-Fjotur-Client"
 MOST_BODY = 1 << 20
+# The batches' token: for a program on this machine that hands in batches for several people (a team's own service),
+# not the owner's whole page. It opens only these paths, and every request it makes names who it is for, kept apart from
+# the owner and the pool's machines as ``local:<name>``: a ':' is in no machine's name, so no caller it names can be
+# the owner's or a member's.
+BATCH_PATHS = ("/api/batches", "/api/plans")
+PROGRAM_CALLER = re.compile(r"[A-Za-z0-9_-]{1,40}")
+PROGRAM_PREFIX = "local:"
 MOST_UPLOAD = 256 << 20  # a batch's files, in base64, in one request
 
 
@@ -125,8 +132,12 @@ class OpenWhenFree:
 
 
 class PageServer:
-    def __init__(self, actions: Actions, files: pathlib.Path, token: str, *, port: int = PAGE_PORT, say: Callable[[str], None] = print):
+    def __init__(self, actions: Actions, files: pathlib.Path, token: str, *, port: int = PAGE_PORT, say: Callable[[str], None] = print,
+                 batches_token: str | None = None):
+        """``batches_token``: the token that opens only the batches (``BATCH_PATHS``), for a program on this machine;
+        None: there is none."""
         self.actions, self.files, self.token, self.say = actions, files.resolve(), token, say
+        self.batches_token = batches_token
         handler = _handler(self)
         self._server = OwnPortServer(("127.0.0.1", port), handler)
         self._server.daemon_threads = True
@@ -178,15 +189,23 @@ def _handler(page: PageServer):
             self._json(error.status, {"error": str(error), "code": error.code, **error.more},
                        {"Retry-After": str(after)} if after is not None else None)
 
-        def _checked(self, writes: bool) -> None:
+        def _checked(self, writes: bool, path: str = "") -> None:
+            self._program = False
             if self.headers.get("Host", "") not in page.hosts:
                 raise PageError("bad_host", "this page answers only as 127.0.0.1 or localhost on its own port", 403)
             if writes:
                 origin = self.headers.get("Origin")
                 if origin is not None and origin not in page.origins:
                     raise PageError("bad_origin", "a request from another site is not taken", 403)
-                if self.headers.get(TOKEN_HEADER) != page.token:
-                    raise PageError("bad_token", "this request does not carry the page's token", 403)
+                given = (self.headers.get(TOKEN_HEADER) or "").encode()
+                if hmac.compare_digest(given, page.token.encode()):
+                    return
+                if page.batches_token and hmac.compare_digest(given, page.batches_token.encode()):
+                    if not any(path == p or path.startswith(p + "/") for p in BATCH_PATHS):
+                        raise PageError("bad_token", "the batches' token opens only the batches", 403)
+                    self._program = True
+                    return
+                raise PageError("bad_token", "this request does not carry the page's token", 403)
 
         def _body(self, most: int = MOST_BODY) -> dict:
             length = int(self.headers.get("Content-Length") or 0)
@@ -202,7 +221,12 @@ def _handler(page: PageServer):
             return body
 
         def _caller(self) -> str:
-            return self.headers.get(CALLER_HEADER) or "owner"
+            named = self.headers.get(CALLER_HEADER)
+            if not getattr(self, "_program", False):
+                return named or "owner"
+            if named is None or not PROGRAM_CALLER.fullmatch(named):
+                raise PageError("bad_caller", "with the batches' token, every request names who it is for: 1 to 40 letters, digits, - or _")
+            return PROGRAM_PREFIX + named
 
         def _batch_api(self) -> bool:
             """The OpenAI batch API, as the front's entry hands it here: the entry's key, not the page's token, is what
@@ -239,7 +263,7 @@ def _handler(page: PageServer):
                 # An export is a download by an ordinary link, which carries no headers: its token is in the link instead.
                 linked = re.fullmatch(r"/api/batches/[A-Za-z0-9_-]+/export", path) and hmac.compare_digest(
                     (parse_qs(query).get("token") or [""])[0].encode(), page.token.encode())
-                self._checked(writes=not linked and (path == "/api/endpoint" or path.startswith(("/api/asks", "/api/batches", "/api/plans"))))
+                self._checked(not linked and (path == "/api/endpoint" or path.startswith(("/api/asks", "/api/batches", "/api/plans"))), path)
                 if path == "/api/asks":
                     state = (parse_qs(query).get("state") or [None])[0]
                     return self._json(200, {"jobs": page.actions.list_asks(self._caller(), state)})
@@ -289,7 +313,7 @@ def _handler(page: PageServer):
                 return
             path = self.path.split("?", 1)[0]
             try:
-                self._checked(writes=True)
+                self._checked(True, path)
                 if path.startswith("/v1/") and method == "POST":
                     return self._relay(path)
                 body = self._body(MOST_UPLOAD if method == "POST" and path == "/api/batches" else MOST_BODY)

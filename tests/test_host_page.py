@@ -745,3 +745,58 @@ def test_each_piece_passed_on_from_an_ask_says_how_many_tokens_are_written_so_fa
         assert status == 200 and piece["choices"][0]["delta"]["content"] == "Par" and piece["written_tokens"] == 3
     finally:
         server.close()
+
+
+def test_the_batches_token_opens_only_the_batches_and_only_under_the_names_its_program_gives(tmp_path):
+    import base64
+
+    from fjotur.batch.desk import Desk
+    from fjotur.batch.ledger import Ledger
+    from fjotur.batch.schedule import Scheduler, Seats
+
+    actions, _ = actions_on(tmp_path, [])
+    model = "Qwen/Qwen2.5-1.5B-Instruct"
+    book = Ledger(str(tmp_path / "batches.db"), lambda: 1000.0)
+    runs = Scheduler(book, lambda body, behind, stopped: None, lambda: {model: Seats(8)}, clock=lambda: 1000.0, start=lambda run: None)
+    actions.batches = Desk(book, runs, lambda requests: None, lambda m: None)
+    hand = {"model": model, "instruction": "整理", "shape": {"kind": "text"},
+            "files": [{"name": "a.txt", "data": base64.b64encode("一份".encode()).decode()}]}
+    files = tmp_path / "web"
+    files.mkdir(exist_ok=True)
+    server = PageServer(actions, files, TOKEN, port=0, batches_token="b4tches")
+    try:
+        def as_program(method, path, body=None, caller="alice"):
+            return ask(server, method, path, body, {"X-Fjotur-Token": "b4tches", **({"X-Fjotur-Caller": caller} if caller else {})})
+
+        status, raw = as_program("POST", "/api/batches", hand)
+        assert status == 200
+        hers = json.loads(raw)["id"]
+        mine = json.loads(ask(server, "POST", "/api/batches", hand, {"X-Fjotur-Token": TOKEN})[1])["id"]  # the owner's own, from the page
+        # each name the program gives is a caller of its own, apart from the owner and from every machine of the pool
+        assert [b["id"] for b in json.loads(as_program("GET", "/api/batches")[1])["batches"]] == [hers]
+        assert as_program("GET", f"/api/batches/{mine}")[0] == 404
+        assert as_program("GET", f"/api/batches/{hers}", caller="bob")[0] == 404
+        assert ask(server, "GET", f"/api/batches/{hers}", None, {"X-Fjotur-Token": TOKEN})[0] == 404  # the owner's page lists its own
+        assert ask(server, "GET", f"/api/batches/{hers}", None, {"X-Fjotur-Token": TOKEN, "X-Fjotur-Caller": "local:alice"})[0] == 200
+        # it names who every request is for, in a name that cannot pass for the owner or a machine's member
+        for caller in (None, "owner.x", "local:alice", "", "a" * 41):
+            status, raw = as_program("GET", "/api/batches", caller=caller)
+            assert status == 400 and json.loads(raw)["code"] == "bad_caller"
+        assert as_program("GET", "/api/batches", caller="owner")[0] == 200  # "local:owner", not the owner
+        assert json.loads(as_program("GET", "/api/batches", caller="owner")[1])["batches"] == []
+        # nothing but the batches and their plans: not the key, the entry, the asks, a setting or the pool's membership
+        for method, path in (("GET", "/api/endpoint"), ("POST", "/api/endpoint/key"), ("POST", "/v1/chat/completions"),
+                             ("GET", "/api/asks"), ("POST", "/api/asks"), ("POST", "/api/pause"), ("PUT", "/api/idle"),
+                             ("POST", "/api/invite"), ("POST", "/api/leave"), ("POST", "/api/catalog/report"),
+                             ("GET", "/api/batchesX"), ("POST", "/api/plansX/start")):
+            status, raw = as_program(method, path, {})
+            assert status == 403 and json.loads(raw)["code"] == "bad_token", (method, path)
+        assert ask(server, "GET", f"/api/batches/{hers}/export?token=b4tches")[0] == 403  # a link opens with the page's token only
+        assert as_program("POST", f"/api/batches/{hers}/cancel")[0] == 200
+    finally:
+        server.close()
+    without = PageServer(actions, files, TOKEN, port=0)  # a host with no batches' token: it opens nothing
+    try:
+        assert ask(without, "GET", "/api/batches", None, {"X-Fjotur-Token": "", "X-Fjotur-Caller": "alice"})[0] == 403
+    finally:
+        without.close()
