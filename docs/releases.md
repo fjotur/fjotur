@@ -79,7 +79,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - A machine that cannot load half the model to be timed (a card lending less than a big model's half) is timed 12 layers deep instead of being turned away; `--probe` still sets the depth.
 - A model that reads a table by its tokens after its first layers (Qwen4) says, when only cards are lent, that its line must begin on a processor, instead of that it fits nowhere.
 - A machine that lends through MLX (the original floating-point model, on a Mac) serves Qwen3.5 models, and keeps calls to tools to their grammar as the whole-number engine does, so a call can be required of it (`tool_choice` `required`, or a named function). (checked on a real machine)
-- On a Linux desktop the machine steps aside for its owner as on a Mac or a Windows PC: while the keyboard or mouse is in use (GNOME on Wayland and X11, KDE on X11), while something fills the screen (X11), and on battery. Where it cannot be told, it lends always, as before.
+- On a Linux desktop the machine steps aside for its owner as on a Mac or a Windows PC: while the keyboard or mouse is in use (GNOME on Wayland and X11, KDE on X11), while something fills the screen (X11), and on battery. Where it cannot be told, it lends always, as before. (checked in a virtual machine)
 
 ### v1.8.0 (2026-12-15)
 
