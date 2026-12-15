@@ -73,21 +73,18 @@ every engine core is checked against it bit for bit.
 ## Close to the original model
 
 Fjotur turns a model's weights into integers once: 8-bit for Qwen2.5; for Qwen4-35B-A3B, so that it fits on home
-machines, experts at 3 bits and the rest at 6 to 8. That makes a model close to the original, not the same. Against
+machines, experts mostly at 3 bits (a few at 4 or 5), its large word table at 4 and the rest at 6 to 8. That makes a model close to the original, not the same. Against
 the original model run in 32-bit floating point:
 
 | Model | Multiple-choice answers right: original → whole-number | Same answer as the original |
 | --- | --- | --- |
 | Qwen2.5 0.5B | 235 → 227 of 600 | 551 of 600 |
 | Qwen2.5 1.5B | 165 → 159 of 300 | 277 of 300 |
-| Qwen2.5 14B | 223 → 221 of 300 | 278 of 300 |
-| Qwen2.5 32B | 238 → 238 of 300 | 290 of 300 |
 
 The questions are answered by their first letter, with no examples, so the numbers can't be compared with published
-scores; with 300 questions, a difference under about 5 points is noise. The next word the model scores highest differs
-from the original's at about one position in ten (0.5B and 1.5B); the original's own library, computing in bfloat16,
-differs at 0.7% and 3.3% of the same positions. The 32B comparison can be rerun with
-[reference/integer_quality_large.py](reference/integer_quality_large.py).
+scores; with 300 questions, a difference under about 5 points is noise. Over eight conversations in the model's own
+chat format, the next word the model scores highest is the original's at 94.3% of 1,624 positions for 0.5B and 93.5%
+for 1.5B. The 14B and 32B files are being made again, and their numbers are left out until then.
 
 Qwen4-35B-A3B has not been compared with its original weights. Against the same 4-bit weights computed in floating
 point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
