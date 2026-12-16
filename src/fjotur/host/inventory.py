@@ -49,6 +49,7 @@ class Card:
     driver: str | None = None
     cuda: str | None = None
     compute_capability: str | None = None
+    maker: str | None = None  # nvidia | amd: whose runtime reaches it (a ROCm PyTorch calls AMD's cards cuda too)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -135,8 +136,57 @@ def nvidia_cards(run: Run) -> list[Card]:
         name, total, free, driver, capability = parts[:5]
         mib = 1024 * 1024
         found.append(Card("cuda", name, _int(total) * mib if _int(total) is not None else None,
-                          _int(free) * mib if _int(free) is not None else None, driver, cuda.group(1) if cuda else None, capability))
+                          _int(free) * mib if _int(free) is not None else None, driver, cuda.group(1) if cuda else None, capability,
+                          "nvidia"))
     return found
+
+
+AMD = "0x1002"  # AMD's PCI vendor number
+
+
+def amd_cards(run: Run, read: Callable[[str], str], listdir: Callable[[str], list[str]], drm: str = "/sys/class/drm") -> list[Card]:
+    """AMD cards as the amdgpu driver shows them under ``/sys/class/drm`` (no administrator rights, no ROCm
+    needed): their memory from ``mem_info_vram_*``, their name from ``lspci`` (the PCI number where it is not there).
+    The processor's own graphics is left out where the driver says it is one (its ``apu`` file, in newer kernels):
+    its memory is the processor's. Where the driver does not say, the card's core tells it apart (``here.cards``)."""
+    try:
+        names = sorted(n for n in listdir(drm) if re.fullmatch(r"card\d+", n))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        device = f"{drm}/{name}/device"
+
+        def field(leaf):
+            try:
+                return read(f"{device}/{leaf}").strip()
+            except OSError:
+                return None
+
+        if field("vendor") != AMD or field("apu") == "1":
+            continue
+        total, used = _int(field("mem_info_vram_total")), _int(field("mem_info_vram_used"))
+        if total is None:  # (not a card amdgpu computes on)
+            continue
+        found.append(Card("cuda", _pci_name(run, read, device) or f"AMD card {field('device')}", total,
+                          total - used if used is not None else None, field("driver/module/version"), maker="amd"))
+    return found
+
+
+def _pci_name(run: Run, read: Callable[[str], str], device: str) -> str | None:
+    """The card's model as ``lspci`` names it from its PCI numbers (``Navi 44 [Radeon RX 9060 XT]``)."""
+    try:
+        slot = read(f"{device}/uevent")
+        address = re.search(r"^PCI_SLOT_NAME=(\S+)", slot, re.M)
+        if not address:
+            return None
+        fields = re.findall(r'"([^"]*)"', run(["lspci", "-mm", "-s", address.group(1)]))
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if len(fields) < 3:
+        return None
+    model = re.search(r"\[([^\]]+)\]", fields[2])  # the marketing name, where the PCI table gives one
+    return f"AMD {model.group(1)}" if model else fields[2]
 
 
 class WindowsProber:
@@ -178,16 +228,16 @@ def read_text(path: str) -> str:
 
 
 class LinuxProber:
-    """Linux: ``/proc`` for the processor and memory, ``nvidia-smi`` for cards (the engines use NVIDIA's alone).
+    """Linux: ``/proc`` for the processor and memory; ``nvidia-smi`` for NVIDIA's cards, ``/sys/class/drm`` for AMD's.
 
     The logical processors are those this process may run on (``sched_getaffinity``): a container or a ``taskset``
     gives fewer than the machine has, and those are the ones lent."""
 
     def __init__(self, run: Run, arch: str, read: Callable[[str], str] = read_text, allowed: Callable[[], set[int]] | None = None,
-                 nodes=None):
+                 nodes=None, listdir: Callable[[str], list[str]] | None = None):
         import os
 
-        self.run, self.arch, self.read, self._nodes = run, arch, read, nodes
+        self.run, self.arch, self.read, self._nodes, self.listdir = run, arch, read, nodes, listdir or os.listdir
         self.allowed = allowed or (lambda: os.sched_getaffinity(0))
 
     def _file(self, path: str) -> str | None:
@@ -213,7 +263,7 @@ class LinuxProber:
                          int(memory.group(1)) * 1024 if memory else None, tuple(nodes))
 
     def cards(self) -> list[Card]:
-        return nvidia_cards(self.run)
+        return nvidia_cards(self.run) + amd_cards(self.run, self.read, self.listdir)
 
 
 def physical_cores(cpuinfo: str) -> int | None:

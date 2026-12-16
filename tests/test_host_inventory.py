@@ -89,11 +89,54 @@ def test_linux_takes_stock_from_proc_and_its_cards_from_nvidia_smi():
     smi = {"nvidia-smi --query-gpu": "Tesla T4, 15360, 14930, 570.86.15, 7.5\n", "nvidia-smi": "| CUDA Version: 12.8 |\n"}
     prober = inv.prober_for("Linux", canned(smi), "x86_64")
     prober.read, prober.allowed, prober._nodes = files.__getitem__, lambda: {0, 1, 2, 3, 4, 5}, TwoNodes()
+    prober.listdir = lambda path: []  # (no other cards)
     cpu = prober.processor()
     assert cpu == inv.Processor("Linux", "x86_64", "Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz", 4, 6,
                                 16070000 * 1024, (4, 4))  # the logical processors this process may run on: 6 of 8
     [card] = prober.cards()
     assert card.kind == "cuda" and card.name == "Tesla T4" and card.memory_bytes == 15360 * 2**20 and card.cuda == "12.8"
+    assert card.maker == "nvidia"
+
+
+def sysfs(cards):
+    """``read`` and ``listdir`` over a ``/sys/class/drm`` said by hand: {card name: {file: text}}."""
+    files = {f"/sys/class/drm/{card}/device/{leaf}": text for card, leaves in cards.items() for leaf, text in leaves.items()}
+
+    def read(path):
+        if path not in files:
+            raise FileNotFoundError(path)
+        return files[path]
+
+    return read, lambda path: [*cards, "card1-DP-1", "renderD128", "version"]
+
+
+RADEON = {"vendor": "0x1002\n", "device": "0x7590\n", "mem_info_vram_total": str(16 << 30), "mem_info_vram_used": str(1 << 30),
+          "uevent": "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:03:00.0\n", "driver/module/version": "6.14.4\n"}
+LSPCI = '03:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Navi 44 [Radeon RX 9060 XT]" -rc0 "ASUSTeK" "Device 05c1"\n'
+
+
+def test_amds_cards_are_found_by_their_driver_with_their_memory_and_name():
+    read, listdir = sysfs({"card1": RADEON, "card0": {"vendor": "0x8086\n"}})
+    [card] = inv.amd_cards(canned({"lspci -mm -s 0000:03:00.0": LSPCI}), read, listdir)
+    assert card == inv.Card("cuda", "AMD Radeon RX 9060 XT", 16 << 30, 15 << 30, "6.14.4", maker="amd")
+    [unnamed] = inv.amd_cards(canned({}), read, listdir)  # no lspci: the PCI number
+    assert unnamed.name == "AMD card 0x7590"
+
+
+def test_the_processors_own_graphics_is_left_out_where_the_driver_says_it_is_one():
+    read, listdir = sysfs({"card1": RADEON, "card2": {**RADEON, "apu": "1\n"}})
+    assert len(inv.amd_cards(canned({}), read, listdir)) == 1
+
+
+def test_no_drm_is_no_amd_cards_and_linux_lists_both_makers():
+    def nowhere(path):
+        raise FileNotFoundError(path)
+
+    assert inv.amd_cards(canned({}), lambda path: "", nowhere) == []
+    read, listdir = sysfs({"card1": RADEON})
+    smi = {"nvidia-smi --query-gpu": "Tesla T4, 15360, 14930, 570.86.15, 7.5\n", "nvidia-smi": "| CUDA Version: 12.8 |\n"}
+    prober = inv.LinuxProber(canned(smi), "x86_64", read=read, allowed=lambda: {0}, nodes=types.SimpleNamespace(counts=lambda: ()), listdir=listdir)
+    assert [card.maker for card in prober.cards()] == ["nvidia", "amd"]
 
 
 def test_linux_says_no_cores_where_its_kernel_does_not_list_them_and_nothing_where_proc_cannot_be_read():
@@ -103,7 +146,8 @@ def test_linux_says_no_cores_where_its_kernel_does_not_list_them_and_nothing_whe
     def unreadable(path):
         raise PermissionError(path)
 
-    prober = inv.LinuxProber(canned({}), "aarch64", read=unreadable, allowed=lambda: {0, 1}, nodes=types.SimpleNamespace(counts=lambda: ()))
+    prober = inv.LinuxProber(canned({}), "aarch64", read=unreadable, allowed=lambda: {0, 1}, nodes=types.SimpleNamespace(counts=lambda: ()),
+                             listdir=lambda path: ["card0"])
     assert prober.processor() == inv.Processor("Linux", "aarch64", None, None, 2, None, ())
     assert prober.cards() == []
 

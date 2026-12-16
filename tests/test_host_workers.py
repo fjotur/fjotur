@@ -312,6 +312,12 @@ def test_each_of_several_cards_is_a_unit_of_its_own_and_one_card_keeps_its_name(
     assert (card.name, card.device) == ("card", "cuda") and lendable(PC)["card"]["device"] == "cuda"
 
 
+def test_an_amd_card_is_in_the_stock_but_not_yet_a_unit():
+    with_amd = {**PC, "cards": [*PC["cards"], {"kind": "cuda", "maker": "amd", "name": "AMD Radeon RX 9060 XT",
+                                               "memory_bytes": 16 * GIB, "free_bytes": 15 * GIB}]}
+    assert [unit.name for unit in propose(with_amd)] == [unit.name for unit in propose(PC)]
+
+
 def test_a_card_unit_is_held_to_its_own_cards_memory_and_to_a_card_that_is_here():
     settings = Settings("pc", "h:1", ("w",), "D:/m", units=(Unit("card1", "whole", device="cuda:1", memory_gib=16),
                                                               Unit("card0", "whole", device="cuda:0", memory_gib=16),

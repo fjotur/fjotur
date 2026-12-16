@@ -139,8 +139,10 @@ def on_card(device: str | None) -> bool:
 
 
 def nvidia(stock: dict) -> list[tuple[int, dict]]:
-    """The machine's NVIDIA cards with the index ``nvidia-smi`` gives each (the order of their PCI buses)."""
-    return list(enumerate(c for c in stock.get("cards", []) if c.get("kind") == "cuda"))
+    """The machine's NVIDIA cards with the index ``nvidia-smi`` gives each (the order of their PCI buses). Other
+    makers' cards (AMD's, which a ROCm PyTorch also calls ``cuda``) are in the stock but not made units: which
+    process sees which of them is not yet said for them (``serve.one_card``)."""
+    return list(enumerate(c for c in stock.get("cards", []) if c.get("kind") == "cuda" and c.get("maker") in (None, "nvidia")))
 
 
 def card_units(stock: dict) -> list[tuple[str, str, dict]]:
