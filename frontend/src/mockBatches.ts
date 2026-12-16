@@ -40,7 +40,7 @@ export function mockBatches(clock: () => number) {
   const opened = clock();
   kept.push({
     batch: {
-      id: id(), model: "Qwen/Qwen2.5-14B-Instruct", instruction: "幫每篇筆記寫兩三句摘要，最後列出裡面提到的待辦。",
+      id: id(), model: "Qwen/Qwen4-35B-A3B", instruction: "幫每篇筆記寫兩三句摘要，最後列出裡面提到的待辦。",
       shape: { kind: "text" }, source: "web", trial: false, created_at: opened - 3 * 3600, state: "running",
       counts: { total: 1284, done: 0, failed: 0, waiting: 0, running: 0, unreadable: 0, too_long: 0 },
       held: { pc: "taken back by its owner" }, machines: ["mini.gpu"], yielded: 2, plan: "plan_mock_notes",
