@@ -7,9 +7,12 @@ import pytest
 from fjotur.engines import makers
 
 
-def a_pytorch(cuda="13.2", hip=None, tf32=False):
-    return types.SimpleNamespace(version=types.SimpleNamespace(cuda=cuda, hip=hip),
-                                 backends=types.SimpleNamespace(cuda=types.SimpleNamespace(matmul=types.SimpleNamespace(allow_tf32=tf32))))
+def a_pytorch(cuda="13.2", hip=None, tf32=False, highest="highest", onednn="none", onednn_tf32=False):
+    return types.SimpleNamespace(version=types.SimpleNamespace(cuda=cuda, hip=hip, xpu="20250201"),
+                                 get_float32_matmul_precision=lambda: highest,
+                                 backends=types.SimpleNamespace(cuda=types.SimpleNamespace(matmul=types.SimpleNamespace(allow_tf32=tf32)),
+                                                                mkldnn=types.SimpleNamespace(matmul=types.SimpleNamespace(fp32_precision=onednn),
+                                                                                             allow_tf32=onednn_tf32)))
 
 
 def test_a_card_named_cuda_is_nvidias_and_anything_else_is_pytorchs_device_as_it_is():
@@ -61,3 +64,20 @@ def test_pytorchs_device_as_it_is_has_no_card_memory_and_nothing_recorded_or_com
     assert plain.memory("cpu") is None and not plain.records and not plain.fuses
     assert plain.byte_products() is None and plain.own_kernels("cpu") is None
     assert plain.kernels_from_text()[0] is False
+
+
+def test_a_card_named_xpu_is_intels_and_is_not_computed_on_before_it_has_been_checked():
+    t = a_pytorch()
+    with pytest.raises(NotImplementedError, match="intel's cards"):
+        makers.for_device("xpu", t)
+    intel = makers.for_device("xpu:0", t, untried=True)
+    assert type(intel) is makers.Intel and intel.records and not intel.fuses
+    assert intel.byte_products() is None and intel.own_kernels("xpu") is None and intel.built_for() == "20250201"
+
+
+@pytest.mark.parametrize("set_to", [{"highest": "high"}, {"onednn": "tf32"}, {"onednn": "bf16"}, {"onednn_tf32": True}])
+def test_intels_products_set_to_round_are_refused(set_to):
+    makers.Intel(a_pytorch()).exact()
+    makers.Intel(a_pytorch(onednn="ieee")).exact()
+    with pytest.raises(ValueError, match="round"):
+        makers.Intel(a_pytorch(**set_to)).exact()

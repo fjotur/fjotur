@@ -8,7 +8,7 @@ them is on. So the core asks its maker for all of this and never the module itse
 class here and one more line in ``for_device``, and the core is not changed.
 
 ``Nvidia``: NVIDIA's cards, by ``torch.cuda``. ``Amd``: AMD's, by the same module of a PyTorch built for
-ROCm, which names its cards ``cuda`` too. ``Plain``: PyTorch's device as it is, with no card memory to tell
+ROCm, which names its cards ``cuda`` too. ``Intel``: Intel's, by ``torch.xpu``. ``Plain``: PyTorch's device as it is, with no card memory to tell
 and nothing recorded or compiled (the processor standing in for a card: the tests, and
 ``device_hashes.py --card-device cpu``, go by it, through the same code a card goes by).
 
@@ -202,6 +202,58 @@ class Amd(Nvidia):
         return getattr(self.t.version, "hip", None)
 
 
+class Intel(Maker):
+    """Intel's cards, by ``torch.xpu``: recorded as XPU graphs. No kernel from text, none written by hand and no
+    product of bytes: the steps go one by one, the same steps. Its products go through oneDNN, which rounds
+    them to fewer bits where PyTorch's precision of 32-bit products is set below the highest, or oneDNN's own."""
+
+    name = "intel"
+    records = True
+
+    def exact(self) -> None:
+        t = self.t
+        set_to = (t.get_float32_matmul_precision(), t.backends.mkldnn.matmul.fp32_precision, t.backends.mkldnn.allow_tf32)
+        if set_to[0] != "highest" or set_to[1] not in ("none", "ieee") or set_to[2]:
+            raise ValueError(f"products on this card are set to round to fewer bits than 32-bit floating point holds "
+                             f"(float32 matmul precision {set_to[0]}, oneDNN's {set_to[1]}, allow_tf32 {set_to[2]}): the sums would not be exact")
+
+    def memory(self, device):
+        return self.t.xpu.mem_get_info(device)
+
+    def held(self, device=None) -> int:
+        return self.t.xpu.memory_reserved(device)
+
+    def used(self, device=None) -> int:
+        return self.t.xpu.memory_allocated(device)
+
+    def give_back(self) -> None:
+        self.t.xpu.empty_cache()
+
+    def wait(self) -> None:
+        self.t.xpu.synchronize()
+
+    def new_recording(self):
+        return self.t.xpu.XPUGraph()
+
+    def recording_into(self, recording):
+        return self.t.xpu.graph(recording)
+
+    def built_for(self):
+        return getattr(self.t.version, "xpu", None)
+
+    def available(self) -> bool:
+        return self.t.xpu.is_available()
+
+    def count(self) -> int:
+        return self.t.xpu.device_count()
+
+    def device_name(self, number: int) -> str:
+        return self.t.xpu.get_device_name(number)
+
+    def capability(self, number: int) -> list[int]:
+        return []  # (``torch.xpu`` tells a card's features by name, not as a version)
+
+
 # Makers whose cards have given, on a real one, what the processor's core gives: on the systems named (None: on
 # any, as the core went before there was more than one maker).
 TRIED: dict = {"nvidia": None, "plain": None}
@@ -209,10 +261,13 @@ TRIED: dict = {"nvidia": None, "plain": None}
 
 def for_device(device, t, untried: bool = False, system: str | None = None) -> Maker:
     """The maker whose runtime a PyTorch device of this type is reached by: ``cuda`` is AMD's where this PyTorch
-    was built for ROCm, NVIDIA's otherwise. ``system``: the one this runs on (``platform.system()``). One not in
+    was built for ROCm, NVIDIA's otherwise; ``xpu`` is Intel's. ``system``: the one this runs on (``platform.system()``). One not in
     ``TRIED`` for it is refused unless ``untried``."""
     kind = getattr(device, "type", None) or str(device).split(":")[0]
-    maker = (Amd(t) if getattr(t.version, "hip", None) else Nvidia(t)) if kind == "cuda" else Plain(t)
+    if kind == "cuda":
+        maker = Amd(t) if getattr(t.version, "hip", None) else Nvidia(t)
+    else:
+        maker = Intel(t) if kind == "xpu" else Plain(t)
     if not untried and (maker.name not in TRIED or (TRIED[maker.name] is not None and system not in TRIED[maker.name])):
         raise NotImplementedError(f"the card's core has not yet been checked on {maker.name}'s cards on {system or 'this system'} to compute "
                                   "what the processor's does: it does not compute on them there yet")
