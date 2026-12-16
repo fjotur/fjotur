@@ -68,7 +68,7 @@ def _whole(args):
         from .engines.whole.card import Card
 
         device = one_card(args.device)
-        core = Card(device, weights=args.card_weights, fused=False if args.card_separate_steps else None, maker=makers.for_device(device, torch))
+        core = Card(device, weights=args.card_weights, fused=False if args.card_separate_steps else None, maker=makers.for_device(device, torch, untried=os.environ.get("FJOTUR_UNTRIED_CARDS") == "1"))
     else:
         if args.card_weights:
             raise SystemExit("--card-weights is for the whole-number engine on a card (--device)")

@@ -7,12 +7,19 @@ may compile a kernel from text. Each maker also has settings that round sums of 
 them is on. So the core asks its maker for all of this and never the module itself: another maker is one more
 class here and one more line in ``for_device``, and the core is not changed.
 
-Two now. ``Nvidia``: NVIDIA's cards, by ``torch.cuda``. ``Plain``: PyTorch's device as it is, with no card
-memory to tell and nothing recorded or compiled (the processor standing in for a card: the tests, and
+``Nvidia``: NVIDIA's cards, by ``torch.cuda``. ``Amd``: AMD's, by the same module of a PyTorch built for
+ROCm, which names its cards ``cuda`` too. ``Plain``: PyTorch's device as it is, with no card memory to tell
+and nothing recorded or compiled (the processor standing in for a card: the tests, and
 ``device_hashes.py --card-device cpu``, go by it, through the same code a card goes by).
+
+A maker whose cards have not yet been checked on a real one to give what the processor's core gives, to the
+bit, is not in ``TRIED``: ``for_device`` refuses it unless told to take it all the same (``untried``), so that
+nobody computes on it before it has been checked.
 """
 
 from __future__ import annotations
+
+import os
 
 
 class Maker:
@@ -174,12 +181,35 @@ class Nvidia(Maker):
         return list(self.t.cuda.get_device_capability(number))
 
 
-def for_device(device, t) -> Maker:
-    """The maker whose runtime a PyTorch device of this type is reached by. ``cuda`` is NVIDIA's unless this
-    PyTorch was built for AMD's (which names its cards ``cuda`` too, and is not written here yet)."""
+class Amd(Nvidia):
+    """AMD's cards, by ``torch.cuda`` of a PyTorch built for ROCm: recorded as HIP graphs, kernels made by the
+    jiterator and compiled by hiprtc (as that PyTorch does it). No product of bytes yet: the sums over several
+    positions go by floating point, the same sums."""
+
+    name = "amd"
+
+    def exact(self) -> None:
+        super().exact()
+        if os.environ.get("HIPBLASLT_ALLOW_TF32", "0") not in ("", "0"):  # the library's own switch, on the cards that have it
+            raise ValueError("products on this card are set to round to fewer bits than 32-bit floating point holds (HIPBLASLT_ALLOW_TF32): "
+                             "the sums would not be exact")
+
+    def byte_products(self):
+        return None
+
+    def built_for(self):
+        return getattr(self.t.version, "hip", None)
+
+
+TRIED = {"nvidia", "plain"}  # makers whose cards have given, on a real one, what the processor's core gives
+
+
+def for_device(device, t, untried: bool = False) -> Maker:
+    """The maker whose runtime a PyTorch device of this type is reached by: ``cuda`` is AMD's where this PyTorch
+    was built for ROCm, NVIDIA's otherwise. One not in ``TRIED`` is refused unless ``untried``."""
     kind = getattr(device, "type", None) or str(device).split(":")[0]
-    if kind == "cuda":
-        if getattr(t.version, "hip", None):
-            raise NotImplementedError("this PyTorch is built for AMD's cards (ROCm), which the card's core does not compute on yet")
-        return Nvidia(t)
-    return Plain(t)
+    maker = (Amd(t) if getattr(t.version, "hip", None) else Nvidia(t)) if kind == "cuda" else Plain(t)
+    if maker.name not in TRIED and not untried:
+        raise NotImplementedError(f"the card's core has not yet been checked on {maker.name}'s cards to compute what the processor's does: "
+                                  f"it does not compute on them yet")
+    return maker

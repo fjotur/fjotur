@@ -21,8 +21,22 @@ def test_a_card_named_cuda_is_nvidias_and_anything_else_is_pytorchs_device_as_it
 
 
 def test_amds_pytorch_names_its_cards_cuda_too_and_is_not_taken_for_nvidias():
-    with pytest.raises(NotImplementedError, match="AMD"):
-        makers.for_device("cuda", a_pytorch(cuda=None, hip="7.2"))
+    t = a_pytorch(cuda=None, hip="7.2")
+    with pytest.raises(NotImplementedError, match="amd's cards"):  # not yet checked on a real one
+        makers.for_device("cuda", t)
+    amd = makers.for_device("cuda", t, untried=True)
+    assert type(amd) is makers.Amd and amd.built_for() == "7.2" and amd.byte_products() is None
+    assert amd.records and amd.fuses
+
+
+def test_amds_library_set_to_round_its_products_is_refused(monkeypatch):
+    amd = makers.Amd(a_pytorch(cuda=None, hip="7.2"))
+    amd.exact()
+    monkeypatch.setenv("HIPBLASLT_ALLOW_TF32", "1")
+    with pytest.raises(ValueError, match="HIPBLASLT_ALLOW_TF32"):
+        amd.exact()
+    with pytest.raises(ValueError, match="allow_tf32"):
+        makers.Amd(a_pytorch(cuda=None, hip="7.2", tf32=True)).exact()
 
 
 def test_a_card_set_to_round_its_products_is_refused():
