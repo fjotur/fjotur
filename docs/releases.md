@@ -70,7 +70,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 ### Unreleased
 
 - A unit may be lent only in its hours (`hours = "08:00-24:00"` in its settings, by its machine's clock; nights only is `"22:00-07:00"`). Ten minutes before it closes, requests longer than the rest of the pool would hold are refused at once, saying from when they are served again; requests already running are finished first, 20 minutes at most. Outside its hours, its memory goes to command jobs.
-- A model whose machines cannot hold the length chosen is served for the longest that they do, instead of not at all, and goes back to the length chosen when they can.
+- A model whose machines cannot hold the length chosen is served for the longest that they do, instead of not at all, and goes back to the length chosen when they can. (checked on a real machine)
 - On the web page, each model has a context-length menu (8K to 128K); each length says how many conversations it keeps at once, or how much memory is short. The API screen shows the length in use. A length that keeps none does not say it keeps 0. (checked on a real machine)
 - A length beyond the positions the model's file can read says the most the file can read, instead of a memory shortfall. (checked on a real machine)
 - A pool made to serve Qwen3.8-27B gives a request 8,192 positions (2,048 before), room for its thinking.
