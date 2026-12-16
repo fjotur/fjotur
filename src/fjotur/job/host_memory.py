@@ -2,8 +2,9 @@
 
 The room is what command jobs here may hold together, beyond what they hold already; ``take_new`` false: none starts
 now; a stop asks for one job here (the newest worth stopping) or all of them to be stopped, by an id, answered with
-``MEMORY STOPPED <id> <attempt|none>`` once its processes are gone. Before the host has said anything (a host from
-before this) nothing here changes. Once it has, a host that has gone quiet for ``QUIET_S`` by this process's own clock
+``MEMORY STOPPED <id> <attempt|none>`` once its processes are gone. For ``QUIET_S`` after this process starts, no
+job starts until the host has said how much memory is free (just started, it says so within seconds); a host that has
+said nothing by then is one from before this, and nothing here changes. Once it has, a host that has gone quiet for ``QUIET_S`` by this process's own clock
 lets no new job start.
 """
 
@@ -24,6 +25,7 @@ class HostMemory:
         self._word: dict | None = None
         self._heard_at: float | None = None
         self._handled: set[int] = set()
+        self._born = clock()
 
     def take(self, line: str) -> None:
         try:
@@ -60,6 +62,8 @@ class HostMemory:
         """Why no new job starts here now, or None."""
         with self._lock:
             if self._word is None:
+                if self.clock() - self._born <= QUIET_S:
+                    return "waiting for this machine's host to say how much memory is free"
                 return None
             if self.quiet():
                 return "this machine's host has not said how much memory is free"

@@ -69,3 +69,12 @@ def test_the_settings_give_a_unit_its_hours_and_refuse_hours_that_are_not_a_wind
     assert read_settings(base).units[0].hours is None
     with pytest.raises(ValueError, match="HH:MM-HH:MM"):
         read_settings(base + 'hours = "daytime"\n')
+
+
+def test_the_folder_of_whole_models_may_be_written_from_the_home_folder():
+    import os
+
+    from fjotur.host.plan import read_settings
+
+    text = 'machine = "mini"\njoin = "127.0.0.1:1"\nweights = ["m"]\nwhole_models = "~/fjotur/models/whole"\n'
+    assert read_settings(text).whole_models == os.path.join(os.path.expanduser("~"), "fjotur", "models", "whole")

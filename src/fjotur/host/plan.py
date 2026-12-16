@@ -11,6 +11,7 @@ Nothing here runs anything: it takes the stock as data and gives commands as dat
 from __future__ import annotations
 
 import dataclasses
+import pathlib
 import re
 import tomllib
 
@@ -238,7 +239,8 @@ def read_settings(text: str) -> Settings:
     for name in yield_units:
         if name not in names:
             raise ValueError(f"[yield] names a unit '{name}' the settings do not have")
-    return Settings(data["machine"], data["join"], tuple(data["weights"]), data.get("whole_models"), units,
+    whole_models = str(pathlib.Path(data["whole_models"]).expanduser()) if data.get("whole_models") else None  # "~/…" as the owner writes it
+    return Settings(data["machine"], data["join"], tuple(data["weights"]), whole_models, units,
                     bool(data.get("direct", True)), front, data.get("secret_file"), data.get("key_file"),
                     yield_units, float(given_way.get("active_seconds", 60)), float(given_way.get("away_minutes", 10)) * 60,
                     given_way.get("pause_file"), commands, data.get("credential_file"),

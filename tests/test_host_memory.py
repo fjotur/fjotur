@@ -156,6 +156,8 @@ def test_nothing_lent_left_to_give_is_said_once():
 def test_the_job_side_follows_the_host_and_takes_none_once_it_has_gone_quiet():
     clock = Clock()
     memory = HostMemory(clock)
+    assert "waiting for this machine's host" in memory.not_taking()  # just started: no job before the host says its room
+    clock.t += 121
     assert memory.not_taking() is None and memory.room_gib() is None  # a host from before this says nothing
     memory.take(json.dumps({"seq": 1, "room_gib": 12.5, "cap_gib": None, "take_new": True, "why": None}))
     assert memory.room_gib() == 12.5 and memory.not_taking() is None
