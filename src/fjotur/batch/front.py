@@ -112,17 +112,47 @@ def _whole(text: list[str], thinking: list[str], last: dict, finish: str) -> Sen
     return Sent(200, body, machines_of(last.get("served_by")))
 
 
-def _missing(said) -> dict | None:
-    """What would make a model fit, as the front's file says it, kept to the two things a program may be told: the bytes
-    more each unit would have to lend, and the bytes a machine not in the pool would have to bring. None when it says
-    neither."""
+KINDS = ("nvidia", "mac", "cpu")  # what a unit is, as the host tells it
+
+
+def _units(lend: dict, machines) -> dict:
+    """For each unit asked to lend more, what a screen needs to name it in its own words: its machine, the name the
+    owner gave that machine (None if none), and what the unit is (None where it cannot be told). Nothing else of the
+    machine: not its hardware's model, not its other units."""
+    machines = machines if isinstance(machines, dict) else {}
+    named = {}
+    for unit in lend:
+        machine, about = next(((name, (m.get("units") or {}).get(unit)) for name, m in machines.items()
+                               if isinstance(m, dict) and isinstance(m.get("units"), dict) and unit in m["units"]),
+                              (unit.split(".")[0], None))
+        kind = about.get("kind") if isinstance(about, dict) else None
+        named[unit] = {"machine": machine, "display_name": _shown(machines.get(machine)), "kind": kind if kind in KINDS else None}
+    return named
+
+
+def _shown(machine) -> str | None:
+    """The machine's display name as the host takes one (``members.shown_name``: 1 to 40 characters, none a control
+    character), or None: a name that would not be taken now is not passed on."""
+    from ..members import shown_name
+
+    said = machine.get("display_name") if isinstance(machine, dict) else None
+    try:
+        return shown_name(said) or None if said == shown_name(said) else None
+    except ValueError:
+        return None
+
+
+def _missing(said, machines=None) -> dict | None:
+    """What would make a model fit, as the front's file says it, kept to what a program may be told: the bytes more each
+    unit would have to lend, with each such unit's machine, that machine's display name and the unit's kind (``units``),
+    and the bytes a machine not in the pool would have to bring. None when it says neither."""
     if not isinstance(said, dict):
         return None
     count = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0  # noqa: E731
     lend = {unit: v for unit, v in (said.get("lend_more") or {}).items() if isinstance(unit, str) and count(v)} \
         if isinstance(said.get("lend_more"), dict) else {}
     another = said.get("another_machine") if count(said.get("another_machine")) else None
-    return {"lend_more": lend, "another_machine": another} if lend or another is not None else None
+    return {"lend_more": lend, "units": _units(lend, machines), "another_machine": another} if lend or another is not None else None
 
 
 def seats_from(read: Callable[[], dict | None]) -> Callable[[], dict[str, Seats]]:
@@ -135,7 +165,7 @@ def seats_from(read: Callable[[], dict | None]) -> Callable[[], dict[str, Seats]
         found = {}
         for model, said in (pool.get("models") or {}).items():
             if not said.get("layers"):
-                found[model] = Seats(0, held, said.get("why_not"), _missing(said.get("missing")))  # nothing can take its work
+                found[model] = Seats(0, held, said.get("why_not"), _missing(said.get("missing"), pool.get("machines")))  # nothing can take its work
                 continue
             found[model] = Seats(int(said.get("seats") or 0) + sum(int(n) for n in (said.get("helper_seats") or {}).values()), held)
         return found

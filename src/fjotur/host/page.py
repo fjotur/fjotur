@@ -49,7 +49,7 @@ PROGRAM_PREFIX = "local:"
 # every answer under CONTRACT_PATHS, as "major.minor". The major part goes up only when something promised there changes
 # or goes away, and a program stops on one it does not know; the minor part goes up when something is added (a path, a
 # field, a state, a code), and a program built for an older one goes on.
-BATCH_API = "1.3"
+BATCH_API = "1.4"
 CONTRACT_PATHS = (*BATCH_PATHS, "/api/models")  # /api/models: read with no token, as /api/pool is
 BATCH_API_HEADER = "X-Fjotur-Batch-API"
 MOST_UPLOAD = 256 << 20  # a batch's files, in base64, in one request

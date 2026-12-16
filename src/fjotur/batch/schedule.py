@@ -319,7 +319,8 @@ class Scheduler:
         if waiting and state == "waiting_for":
             out["waiting_for"] = waiting
             if "pool" in waiting and missing:
-                out["missing"] = {"lend_more": dict(missing.get("lend_more") or {}), "another_machine": missing.get("another_machine")}
+                out["missing"] = {"lend_more": dict(missing.get("lend_more") or {}), "units": dict(missing.get("units") or {}),
+                                  "another_machine": missing.get("another_machine")}
         if state == "running" and rate:
             out["eta_s"] = round(left / rate)
         return out

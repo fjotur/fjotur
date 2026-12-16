@@ -282,7 +282,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 - `plan`、`approval`:這一批照的計畫與開始它的核准(見 work-ledger.md,不公開);2026-12-04 之前建的批次是 null。
 - `weights`(2026-12-15):這一批用的是哪一份權重，照這個版本釘住的寫：有整數模型檔的寫 `whole:` 加上它的 SHA-256,沒有的寫 `files:` 加上對原始權重檔清單算的 SHA-256;計畫的 `spec.method` 也會記下它，所以同一個名字的模型換過檔案，就是另一份計畫，試做的結果也不會沿用過去。不知道權重時是 null(這個版本沒有釘住、或沒有釘任何權重檔的模型，或加這一欄之前建的批次),這種計畫的內容跟以前一樣。
-- `missing`(2026-12-16):只在狀態是 `waiting_for`、而且鍵是 `pool` 的時候才有，說的是怎樣才放得下這個模型，跟池子的模型資料說的一樣:`{"lend_more": {"pc.card": 位元組}, "another_machine": 位元組 | null}`,也就是各單位還要再借出多少，或是要一台池子外的機器帶來多少。它不含任何批次的內容。前台沒算出來時就沒有這個欄位。
+- `missing`(2026-12-16):只在狀態是 `waiting_for`、而且鍵是 `pool` 的時候才有，說的是怎樣才放得下這個模型，跟池子的模型資料說的一樣:`{"lend_more": {"pc.card": 位元組}, "units": {"pc.card": {"machine": "pc", "display_name": "PC" | null, "kind": "nvidia" | "mac" | "cpu" | null}}, "another_machine": 位元組 | null}`,也就是各單位還要再借出多少，或是要一台池子外的機器帶來多少。`units`(2026-12-17)替 `lend_more` 裡的每個單位(只有這些)附上畫面用自己的話稱呼它所需要的東西：它在哪台機器、機器主人替這台機器取的顯示名稱(照主機收名字的規則:1 到 40 個字，沒有控制字元;沒取過或不符合這個規則就是 null),以及這個單位是哪一類(看不出來就是 null);機器的其他資料一概不給。顯示名稱會被讀這批的每個團隊成員看到：主人如果把人名取進去(例如「小明的 PC」),團隊成員就看得到這個名字。這是主人自己打的字，畫面一律當純文字顯示，不要當成標記，也不要放進連結或屬性裡。它不含任何批次的內容。前台沒算出來時就沒有這個欄位。
 - `state`:`waiting_for` 是「沒有任何一台能做」,這時有 `waiting_for`(哪幾台、為什麼;排不出版面時鍵是 `pool`;前端連不上時——例如主機或前端正在重新啟動——鍵是 `front`;線或幫手經過這一批不能去的機器、要等能去的那幾台排出線時,鍵是 `destination`),沒有 `eta_s`。還有機器在做、只是少了一台時是 `running`,`held` 寫被主人拿回的那幾台(「PC 已讓出,mini 繼續處理」),照池子當下的狀態,不必等到有一份被打斷。
 - `machines`:最近一分鐘真的做完過的裝置,被主人拿回的機器不算在內。慢的機器只在「交給它整批會比較早做完」時才分到,所以不會每台都出現,畫面不寫「每台都在做」。
 - `yielded`:因為機器讓出、前端重新部署而重排的次數(那幾份從頭再做,不算失敗)。
@@ -354,9 +354,9 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
 
-### 批次合約(第 1.3 版)
+### 批次合約
 
-這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches`、`/api/plans` 與 `/api/models` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API`,寫的是主版本與次版本，現在是 `1.3`。只有這裡答應的東西改掉或拿掉時，主版本才會往上加;程式看到不是為它寫的主版本，就停下來說明，不要自己猜。加了東西時次版本往上加(1.1,2026-12-16:`GET /api/models`;1.2,同一天：進度的 `missing`、結果的 `tries` 與 `used`、`same_answer`;1.3,同一天：代號 `thought_out`),為舊版本寫的程式照舊繼續。
+這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches`、`/api/plans` 與 `/api/models` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API`,寫的是主版本與次版本，現在是 `1.4`。只有這裡答應的東西改掉或拿掉時，主版本才會往上加;程式看到不是為它寫的主版本，就停下來說明，不要自己猜。加了東西時次版本往上加(1.1,2026-12-16:`GET /api/models`;1.2,同一天：進度的 `missing`、結果的 `tries` 與 `used`、`same_answer`;1.3,同一天：代號 `thought_out`;1.4,2026-12-17:`missing` 裡的 `units`),為舊版本寫的程式照舊繼續。
 
 - **路徑與方法:**`POST /api/batches`、`GET /api/batches`、`GET /api/batches/{id}`、`GET /api/batches/{id}/results`、`GET /api/batches/{id}/export`(權杖放在標頭，不走連結)、`POST /api/batches/{id}/cancel`、`POST /api/batches/{id}/retry`、`GET /api/plans/{plan}`、`POST /api/plans/{plan}/start`;內容照上面寫的。從 1.1 起還有 `GET /api/models`:池子在服務的模型，名字跟 `unknown_model` 拒絕時 `available` 列的一樣，每個附上載入的狀態:`{"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": "cold" | "warming" | "warm" | null}]}`(前台還沒回報時是 null)。它跟 `GET /api/pool` 一樣不用權杖，也不說任何機器的事;不是驅動的機器回 409 `not_driver`。
 - **權杖與名字:** 權杖放在 `X-Fjotur-Token`,從 `secrets/batches-token.json` 讀;替誰交的寫在 `X-Fjotur-Caller`(1 到 40 個英文字母、數字、`-` 或 `_`)。每個名字只看得到自己的批次與計畫，它提出的計畫、給的核准，主機都記在 `local:<名字>` 底下。名字要由程式自己分清楚：拿著權杖的人可以用任何名字，所以看得到、也取消得了任何名字底下交的批次;分辨誰是誰是程式的工作。

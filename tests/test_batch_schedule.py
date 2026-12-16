@@ -204,7 +204,8 @@ def test_the_pools_file_says_each_models_seats_with_its_helpers_and_the_machines
                                             "devices": ["pc.card"], "why": "no room"}},
                         "huge": {"layers": [], "missing": {"lend_more": {}, "another_machine": None}}}}
     found = seats_from(lambda: short)()
-    assert found["big"].missing == {"lend_more": {"pc.card": 3 << 30}, "another_machine": None}  # its two things, nothing else
+    assert found["big"].missing == {"lend_more": {"pc.card": 3 << 30}, "units": {"pc.card": {"machine": "pc", "display_name": None, "kind": None}},
+                                    "another_machine": None}  # its two things and the units' names, nothing else
     assert found["huge"].missing is None  # said nothing that would make it fit
     assert machines_of({"layers": [{"device": "mini.cpu"}, {"device": "pc.card"}], "by_helper": False}) == ("mini.cpu", "pc.card")
     assert machines_of({"layers": [{"device": "pc.card"}], "by_helper": True, "helper": "mbp.cpu"}) == ("mbp.cpu",)
@@ -419,7 +420,8 @@ def test_a_piece_done_again_in_a_later_batch_is_counted_in_that_batch_and_not_tw
 def test_a_batch_waiting_for_the_pool_says_what_would_make_its_model_fit_and_stops_saying_it_once_laid_out(tmp_path):
     clock = [1000.0]
     book = Ledger(str(tmp_path / "b.db"), lambda: clock[0])
-    missing = {"lend_more": {"pc.card": 2 << 30}, "another_machine": None}
+    missing = {"lend_more": {"pc.card": 2 << 30}, "units": {"pc.card": {"machine": "pc", "display_name": "PC", "kind": "nvidia"}},
+               "another_machine": None}
     pool = {"m": Seats(0, {}, "no device can hold it", missing)}
     runs = Scheduler(book, lambda body, behind, stopped: Sent(200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}),
                      lambda: pool, clock=lambda: clock[0], start=lambda run: run())
@@ -433,3 +435,30 @@ def test_a_batch_waiting_for_the_pool_says_what_would_make_its_model_fit_and_sto
     pool["m"] = Seats(4)
     runs.round()
     assert "missing" not in runs.progress("alex", batch)
+
+
+def test_the_units_asked_to_lend_more_are_named_by_their_machine_its_display_name_and_their_kind_and_nothing_more(tmp_path):
+    """What the batches' token reads of the machines: for each unit asked to lend more, its machine, that machine's
+    display name and the unit's kind, built from those three alone; nothing else the pool's file says of them."""
+    from fjotur.batch.front import seats_from
+
+    said = {"models": {"m": {"layers": [], "why_not": "no device can hold it",
+                             "missing": {"lend_more": {"pc.card": 1 << 30, "mbp.cpu": 2 << 30}, "another_machine": None}}},
+            "machines": {"pc": {"display_name": "PC", "address": "10.0.0.2", "account": "alex@example.com", "memory": 64 << 30,
+                                "units": {"pc.card": {"kind": "nvidia", "model": "NVIDIA GeForce RTX 4070 Ti", "memory": 12 << 30},
+                                          "pc.cpu": {"kind": "cpu"}}},
+                         "mbp": {"display_name": "x" * 41, "units": {"mbp.cpu": {"kind": "a toaster"}}},
+                         "nas": {"display_name": "Basement", "units": {"nas.cpu": {"kind": "cpu"}}}}}
+    clock = [1000.0]
+    book = Ledger(str(tmp_path / "b.db"), lambda: clock[0])
+    runs = Scheduler(book, lambda body, behind, stopped: Sent(200, {}), seats_from(lambda: said), clock=lambda: clock[0],
+                     start=lambda run: run())
+    batch = book.create("alex", "m", "summarize", TEXT, {}, docs(1))
+    runs.round()
+    shown = runs.progress("alex", batch)["missing"]
+    assert shown == {"lend_more": {"pc.card": 1 << 30, "mbp.cpu": 2 << 30}, "another_machine": None,
+                     "units": {"pc.card": {"machine": "pc", "display_name": "PC", "kind": "nvidia"},  # not its model, memory, address
+                               "mbp.cpu": {"machine": "mbp", "display_name": None, "kind": None}}}  # too long, a kind not known
+    for name, expected in (("PC\n<b>", None), (" PC ", None), ("", None), ("書房的 Mac", "書房的 Mac")):
+        said["machines"]["pc"]["display_name"] = name
+        assert seats_from(lambda: said)()["m"].missing["units"]["pc.card"]["display_name"] == expected

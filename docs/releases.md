@@ -111,6 +111,7 @@ Only the minor version is raised: settings and APIs were added (a unit's `hours`
 - A batch waiting because its model does not fit says what would make it fit (how much more a unit would lend, or what a machine not yet in the pool would bring). (checked on a real machine)
 - A finished piece with a field not found can be done again another way; done again as it was, it is refused, since the same instruction gives the same answer. Of a piece's answers, the one that found the most fields stands (the newer when they found as many), so doing a piece again never loses what was found, and each piece says which of its answers it shows. (checked on a real machine)
 - A piece whose answer limit was spent on the model's thinking before it began to answer says so, and how much room to give (4,096 or more for a model that thinks), instead of only that it reached its limit; the page's batch screen says so too. (checked on a real machine)
+- A batch waiting because its model does not fit names each unit that would have to lend more by its machine, the name its owner gave that machine, and what the unit is, so a screen can say "PC's graphics card" instead of `pc.card`.
 
 ### v1.8.0 (2026-12-15)
 
