@@ -118,12 +118,12 @@ class Engine(Protocol):
         ...
 
     def room_by_length(self) -> dict[str, dict[int, int]] | None:
-        """``room_bytes`` where jobs are to read long texts, for each model the engine has had open (by its
-        weights' name): a length of text -> the most the device can then hold of weights and what jobs
+        """``room_bytes`` where jobs are to read long texts, for each model the engine has open (by its
+        weights' name; one stays open when its chunks are unloaded): a length of text -> the most the device can then hold of weights and what jobs
         remember. The lengths are 2,048 positions, twice that, and so on, and last the most the model reads; a
         text of a length between two is to go by the longer. Reading a long text takes room of the device
         beside those two, more as the text is longer, and a device filled by ``room_bytes`` may have none left
-        for it. None where the engine says no such thing; a model it has not had open is not in it. Answered as
+        for it. None where the engine says no such thing; a model it has not opened is not in it. Answered as
         ``room_bytes`` is: never waits."""
         ...
 

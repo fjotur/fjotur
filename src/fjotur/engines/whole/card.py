@@ -417,11 +417,6 @@ class Card:
         self.others = max(self.others, self.unshown)
         return total - self.others - (held if settled else used)
 
-    def reading_takes(self, model, positions: int) -> int:
-        """Bytes one job reading a text of ``positions`` with ``model`` (one opened here) cannot do without on
-        the card, beside the weights and what it remembers: ``OnCard.reading_takes``."""
-        return model.reading_takes(positions)
-
     def room_bytes(self, taking: int | None = None) -> int | None:
         """The most this process can hold here of weights and what jobs remember: the card's own memory, less what
         others use of it, less what is never taken (``LEFT_FREE``), less what its passes take. By what was last
@@ -429,7 +424,7 @@ class Card:
         told (not a card).
 
         ``taking``: where what is said for the passes is to be no less than so many bytes: what a read of some
-        length takes of a model, by its own word (``reading_takes``). The passes that are kept give way to the
+        length takes of a model, by its own word (``OnCard.reading_takes``). The passes that are kept give way to the
         one being made, but that one the read cannot do without, and where it is more than the share said for
         the passes, a card filled by the figure below turns every such read away. Unlike that figure, this one
         falls where a pass is found to take more to make than the model's sum had said: a layout made before

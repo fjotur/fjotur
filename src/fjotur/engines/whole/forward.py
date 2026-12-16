@@ -951,11 +951,8 @@ class Processor:
         self.threads, self.timed = (one, several), (timed_one, timed_several)
         whole.use(one, several)
 
-    def room_bytes(self, taking=None):
+    def room_bytes(self):
         return None  # the machine's memory: what the owner lends is the measure
-
-    def reading_takes(self, model, positions):
-        return None  # (nor is anything said of what a read takes of it beside what its job remembers)
 
     def close(self):
         if self.pool is not None:

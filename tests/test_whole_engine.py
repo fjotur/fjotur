@@ -3681,10 +3681,10 @@ def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_o
     more), raised as passes of its kind have been found to take more to make, with what the card takes beside
     its recordings; of a text longer than the model reads, as of its longest.
 
-    The engine says it for each model it has had open, by lengths from 2,048 positions, each twice the last,
-    to the most the model reads, and still when the model is let go; a model says nothing of another's (one
-    whose passes are large does not leave a card without room for the long texts of one whose passes are
-    small). An engine on a processor says none."""
+    The engine says it for each model it has open, by lengths from 2,048 positions, each twice the last, to
+    the most the model reads, and still when the model's chunks are unloaded; a model says nothing of
+    another's (one whose passes are large does not leave a card without room for the long texts of one whose
+    passes are small). An engine on a processor says none."""
     gib = 1 << 30
     core = card.Card("cpu", kept=card.computed_again)
     core.memory_bytes, core.others, core.others_first = 12 * gib, gib, gib
@@ -3701,7 +3701,7 @@ def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_o
         return max(model._said(model._of_one(0, model.layers, True, memory, count, memory)) for count in (min(card.AT_ONCE, memory), 1)) + beside
 
     assert [model.reading_takes(n) for n in (1, 64, 65, size, size + 1, 1 << 17)] == [read_of(n) for n in (1, 64, 65, size, size, size)]
-    assert core.reading_takes(model, size) == model.reading_takes(size) > model.reading_takes(64) > beside and model.reading_takes(size) < model.passes_to_come()
+    assert model.reading_takes(size) > model.reading_takes(64) > beside and model.reading_takes(size) < model.passes_to_come()
     for_all = core.room_bytes()
     assert for_all == 11 * gib - card.LEFT_FREE - model.passes_to_come()
     assert all(core.room_bytes(model.reading_takes(length)) == for_all for length in (1, 2048, size))  # the passes kept are said for already, and hold the largest
@@ -3734,15 +3734,12 @@ def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_o
     assert less[lengths[-1]] == 11 * gib - card.LEFT_FREE - whole.reading_takes(lengths[-1]) < core.room_bytes()
     engine.load(b)
     engine.unload(a)
-    del whole
-    engine._forget(same_weights(a))  # (as a model is let go whose load came to nothing)
-    assert same_weights(a) not in engine._models
     both = engine.room_by_length()
-    assert both["a"] == less and both["b"][lengths[-1]] == core.room_bytes() > less[lengths[-1]]  # a's is remembered, and is not b's
+    assert both["a"] == less and both["b"][lengths[-1]] == core.room_bytes() > less[lengths[-1]]  # a's is still said, and is not b's
     engine.close()
     on_a_processor = WholeEngine(lambda weights: tmp_path / f"{weights}.npz", Processor())
     on_a_processor.load(a)
-    assert on_a_processor.room_bytes() is None and on_a_processor.room_by_length() is None and on_a_processor._reads == {}
+    assert on_a_processor.room_bytes() is None and on_a_processor.room_by_length() is None
     on_a_processor.close()
 
 

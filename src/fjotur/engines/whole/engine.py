@@ -198,10 +198,6 @@ class WholeEngine:
         self.rooms: dict[str, int] = {}  # as last placed: lane -> positions a job started there may fill at most
         self._chunks: dict[ChunkRef, _Chunk] = {}
         self._models: dict[tuple, _Model] = {}
-        # weights' name -> a length of text -> what the core said a read of it takes of the device beside weights and
-        # what jobs remember (``room_by_length``). Kept when the model is let go: a layout is made after a device has
-        # tried a model and let it go again, and it is that model the layout puts here.
-        self._reads: dict[str, dict[int, int]] = {}
         self._digests: dict[tuple, str] = {}  # (path, size, time written) -> what the file holds
         self._gathering = Gathering(self._write_together)
         self.pass_sizes = self._gathering.pass_sizes  # how many jobs asked together -> times
@@ -265,7 +261,6 @@ class WholeEngine:
                 raise EngineError(f"{ref.weights}: {error}") from None
             self._models[key] = _Model(path, whole, arrays)
             self._open_layer(self._models[key], ref.weights)
-            self._hears(key[0], whole)
         return self._models[key]
 
     def _open_layer(self, model: _Model, name: str) -> None:
@@ -421,18 +416,14 @@ class WholeEngine:
     def room_bytes(self) -> int | None:
         return self._core.room_bytes()  # not under ``_one``: it is what the core last found, and never waits
 
-    def _hears(self, weights: str, whole) -> None:
-        """Keep what the core says a read of each length takes with this model (nothing, of a core that says none)."""
-        said = {length: self._core.reading_takes(whole, length) for length in lengths_read(whole.positions)}
-        if None not in said.values():
-            self._reads[weights] = said
-
     def room_by_length(self) -> dict[str, dict[int, int]] | None:
+        # (As ``room_bytes``, not under ``_one``. A model stays open when its chunks are unloaded, so one a device
+        # has tried and let go is still said for when the layout is made. Asked anew each time: what a pass takes
+        # is found as passes are made. Only a core that says its room is asked, and its models say what a read takes.)
         if self._core.room_bytes() is None:
             return None
-        for key, model in list(self._models.items()):  # the ones open say anew: what a pass takes is found as passes are made
-            self._hears(key[0], model.whole)
-        return {weights: {length: self._core.room_bytes(takes) for length, takes in said.items()} for weights, said in list(self._reads.items())}
+        return {key[0]: {length: self._core.room_bytes(model.whole.reading_takes(length)) for length in lengths_read(model.whole.positions)}
+                for key, model in list(self._models.items())}
 
     def used_bytes(self) -> int:
         return (sum(source.whole.held(piece) for source in self._models.values() for piece in source.users)
