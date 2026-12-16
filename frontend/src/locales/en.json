@@ -311,6 +311,7 @@
   "batch.why.noField": "None of the fields was found",
   "batch.why.shape": "The answer was not in the asked shape",
   "batch.why.cutOff": "The answer was cut off at its limit",
+  "batch.why.thoughtOut": "The limit ran out while the model was thinking; raise max_tokens to at least 4,096",
   "batch.why.noText": "No text could be read",
   "batch.why.tooLong": "Too long for the model",
   "batch.why.empty": "The answer was empty",

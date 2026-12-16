@@ -622,7 +622,7 @@ export function size(bytes: number): string {
 // Why a piece was not done, in the page's words: the host sends a code for it (the English reason is for logs).
 const WHY: Record<string, string> = {
   no_field: "batch.why.noField", not_json: "batch.why.shape", not_object: "batch.why.shape", wrong_fields: "batch.why.shape",
-  not_one_value: "batch.why.shape", empty: "batch.why.empty", cut_off: "batch.why.cutOff", refused: "batch.why.refused",
+  not_one_value: "batch.why.shape", empty: "batch.why.empty", cut_off: "batch.why.cutOff", thought_out: "batch.why.thoughtOut", refused: "batch.why.refused",
   unreadable: "batch.why.noText", too_long: "batch.why.tooLong", pool_error: "batch.why.pool", bad_request: "batch.why.request",
   exit: "batch.why.exit", environment: "batch.why.environment", runner: "batch.why.runner", timeout: "batch.why.timeout",
   memory: "batch.why.memory", output_too_large: "batch.why.outputTooLarge", input_mismatch: "batch.why.inputChanged", cannot_meet: "batch.why.cannotMeet",

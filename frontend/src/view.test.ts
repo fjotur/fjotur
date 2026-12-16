@@ -326,6 +326,7 @@ describe("why a piece failed", () => {
     expect(view.reasonKey("no_field")).toBe("batch.why.noField");
     expect(view.reasonKey("wrong_fields")).toBe("batch.why.shape");
     expect(view.reasonKey("cut_off")).toBe("batch.why.cutOff");
+    expect(view.reasonKey("thought_out")).toBe("batch.why.thoughtOut");
     expect(view.reasonKey("something_new")).toBeNull();
     expect(view.reasonKey(null)).toBeNull();
   });

@@ -311,6 +311,7 @@
   "batch.why.noField": "沒有找到任何一個欄位",
   "batch.why.shape": "回答不是要的格式",
   "batch.why.cutOff": "寫到上限還沒寫完",
+  "batch.why.thoughtOut": "模型還在思考時就用完了字數上限，請把 max_tokens 調到 4,096 以上",
   "batch.why.noText": "讀不出文字",
   "batch.why.tooLong": "太長，模型讀不完",
   "batch.why.empty": "回答是空的",

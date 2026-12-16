@@ -311,6 +311,7 @@
   "batch.why.noField": "どの項目も見つかりませんでした",
   "batch.why.shape": "回答の形式が違います",
   "batch.why.cutOff": "上限に達しても書き終わりませんでした",
+  "batch.why.thoughtOut": "モデルが考えている間に上限に達しました。max_tokens を 4,096 以上にしてください",
   "batch.why.noText": "文字を読み取れません",
   "batch.why.tooLong": "長すぎてモデルが読み切れません",
   "batch.why.empty": "回答が空です",

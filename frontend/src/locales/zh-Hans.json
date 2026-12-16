@@ -311,6 +311,7 @@
   "batch.why.noField": "没有找到任何一个字段",
   "batch.why.shape": "回答不是要的格式",
   "batch.why.cutOff": "写到上限还没写完",
+  "batch.why.thoughtOut": "模型还在思考时就用完了字数上限，请把 max_tokens 调到 4,096 以上",
   "batch.why.noText": "读不出文字",
   "batch.why.tooLong": "太长，模型读不完",
   "batch.why.empty": "回答是空的",
