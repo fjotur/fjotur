@@ -294,6 +294,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
   - `not_one_value`:某個欄位是清單或物件,不是一個值
   - `empty`:回答是空的(文字)
   - `cut_off`:寫到上限還沒寫完
+  - `thought_out`(2026-12-16):模型還在思考、還沒開始回答，字數上限就用完了;`reason` 會說要調高 `max_tokens`,會思考的模型至少 4,096(沒設 `max_tokens` 時，批次給這種模型的就是這個數)
   - `refused`:前端拒絕了這份(例如提示太長而事先沒數到)
   - `unreadable`:檔案讀不出文字;`too_long`:提示加上留給回答的字數超過上下文
   - `pool_error`:池子本身出錯三次;`bad_request`:這份的請求送不出去
@@ -353,9 +354,9 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
 
-### 批次合約(第 1.2 版)
+### 批次合約(第 1.3 版)
 
-這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches`、`/api/plans` 與 `/api/models` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API`,寫的是主版本與次版本，現在是 `1.2`。只有這裡答應的東西改掉或拿掉時，主版本才會往上加;程式看到不是為它寫的主版本，就停下來說明，不要自己猜。加了東西時次版本往上加(1.1,2026-12-16:`GET /api/models`;1.2,同一天：進度的 `missing`、結果的 `tries` 與 `used`、`same_answer`),為舊版本寫的程式照舊繼續。
+這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches`、`/api/plans` 與 `/api/models` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API`,寫的是主版本與次版本，現在是 `1.3`。只有這裡答應的東西改掉或拿掉時，主版本才會往上加;程式看到不是為它寫的主版本，就停下來說明，不要自己猜。加了東西時次版本往上加(1.1,2026-12-16:`GET /api/models`;1.2,同一天：進度的 `missing`、結果的 `tries` 與 `used`、`same_answer`;1.3,同一天：代號 `thought_out`),為舊版本寫的程式照舊繼續。
 
 - **路徑與方法:**`POST /api/batches`、`GET /api/batches`、`GET /api/batches/{id}`、`GET /api/batches/{id}/results`、`GET /api/batches/{id}/export`(權杖放在標頭，不走連結)、`POST /api/batches/{id}/cancel`、`POST /api/batches/{id}/retry`、`GET /api/plans/{plan}`、`POST /api/plans/{plan}/start`;內容照上面寫的。從 1.1 起還有 `GET /api/models`:池子在服務的模型，名字跟 `unknown_model` 拒絕時 `available` 列的一樣，每個附上載入的狀態:`{"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": "cold" | "warming" | "warm" | null}]}`(前台還沒回報時是 null)。它跟 `GET /api/pool` 一樣不用權杖，也不說任何機器的事;不是驅動的機器回 409 `not_driver`。
 - **權杖與名字:** 權杖放在 `X-Fjotur-Token`,從 `secrets/batches-token.json` 讀;替誰交的寫在 `X-Fjotur-Caller`(1 到 40 個英文字母、數字、`-` 或 `_`)。每個名字只看得到自己的批次與計畫，它提出的計畫、給的核准，主機都記在 `local:<名字>` 底下。名字要由程式自己分清楚：拿著權杖的人可以用任何名字，所以看得到、也取消得了任何名字底下交的批次;分辨誰是誰是程式的工作。

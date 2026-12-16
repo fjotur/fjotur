@@ -14,11 +14,10 @@ from dataclasses import dataclass
 from .ledger import TOO_LONG, UNREADABLE, Ledger, NotFound
 from .readers import Unreadable, read
 from .schedule import Scheduler
-from .shapes import Fields, shape_of
+from .shapes import THINKING_ROOM, Fields, shape_of
 
 TRIAL = 3
 ANSWER_ROOM = {"text": 1024, "fields": 512}  # what is left for an answer unless the caller says
-THINKING_ROOM = 4096  # for a model that cannot be asked not to think: its thinking is written first, in the same room
 MOST_PIECES = 10_000
 
 Count = Callable[[list[dict]], list[dict] | None]  # chat requests -> [{prompt_tokens, context} or {error}], None: not now

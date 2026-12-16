@@ -66,3 +66,16 @@ def test_a_request_from_a_batch_file_is_sent_as_it_is_and_its_answer_or_refusal_
     assert shape_of({"kind": "fields", "names": ["a"]}) == Fields(("a",)) and isinstance(shape_of({"kind": "request"}), Request)
     with pytest.raises(ValueError):
         shape_of({"kind": "table"})
+
+
+def test_a_limit_spent_on_thinking_before_the_answer_began_says_so_and_how_much_room_to_give():
+    from fjotur.batch.shapes import THINKING_ROOM, Fields, Text
+
+    def said(content, thought):
+        return {"choices": [{"message": {"content": content, "reasoning_content": thought}, "finish_reason": "length"}]}
+
+    for shape in (Text(), Fields(("party",))):
+        state, value, code, reason = shape.result(200, said("", "Let me think about which country"))
+        assert (state, value, code) == ("failed", None, "thought_out") and str(THINKING_ROOM) in reason and "max_tokens" in reason
+        assert shape.result(200, said("Lis", "Portugal: Lisbon"))[2] == "cut_off"  # it had begun to answer
+        assert shape.result(200, said("", ""))[2] == "cut_off"  # nothing thought, nothing written: only the limit

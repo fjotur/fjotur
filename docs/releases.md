@@ -99,6 +99,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - Each batch's usage is what it computed itself, whichever answer stands for a piece in the end, so a batch that was partly done again keeps what its own tries took.
 - A batch waiting because its model does not fit says what would make it fit (how much more a unit would lend, or what a machine not yet in the pool would bring).
 - A finished piece with a field not found can be done again another way; done again as it was, it is refused, since the same instruction gives the same answer. Of a piece's answers, the one that found the most fields stands (the newer when they found as many), so doing a piece again never loses what was found, and each piece says which of its answers it shows.
+- A piece whose answer limit was spent on the model's thinking before it began to answer says so, and how much room to give (4,096 or more for a model that thinks), instead of only that it reached its limit.
 
 ### v1.8.0 (2026-12-15)
 

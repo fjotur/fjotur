@@ -37,9 +37,13 @@ class Shape(Protocol):
         ...
 
 
-def _message(response: dict) -> tuple[str, str | None]:
+THINKING_ROOM = 4096  # for a model that cannot be asked not to think: its thinking is written first, in the same room
+
+
+def _message(response: dict) -> tuple[str, str | None, str]:
     choice = (response.get("choices") or [{}])[0]
-    return (choice.get("message") or {}).get("content") or "", choice.get("finish_reason")
+    message = choice.get("message") or {}
+    return message.get("content") or "", choice.get("finish_reason"), message.get("reasoning_content") or ""
 
 
 class _Asked:
@@ -60,7 +64,10 @@ class _Asked:
     def result(self, status: int, response: dict) -> tuple[str, object, str | None, str | None]:
         if status != 200:
             return FAILED, None, "refused", ((response.get("error") or {}).get("message") or f"refused ({status})")
-        answer, finish = _message(response)
+        answer, finish, thought = _message(response)
+        if finish == "length" and thought.strip() and not answer.strip():
+            return FAILED, None, "thought_out", (f"the length limit was spent on thinking before the answer began: raise"
+                                                 f" max_tokens (for a model that thinks, {THINKING_ROOM} or more)")
         if finish == "length":
             return FAILED, None, "cut_off", "the answer reached its length limit before it ended"
         try:
