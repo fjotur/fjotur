@@ -22,7 +22,7 @@ for example `Qwen/Qwen2.5-1.5B-Instruct`), holding:
 - `whole`: the whole-number model file's size and sha256, and where it is downloaded from (see "Where the whole-number model files come from");
 - `layers`, and the size of the whole-number model file: used by the web page to work out "which models the pool can hold together".
 - `context` (optional): for pools newly created with this model (`fjotur pool create`), the most positions one request may take (prompt, thinking and answer together),
-  written as the `context` at the top of the driver's settings file; when not written, the front's default of 2,048 is used. Qwen4 and Qwen3.8-27B think for a long time first by default, so they are written as 8,192 (Qwen4's combination table was also measured at this length).
+  written as the `context` at the top of the driver's settings file; when not written, the front's default of 2,048 is used. Qwen4, Qwen3.6-35B-A3B and Qwen3.8-27B think for a long time first by default, so they are written as 8,192 (Qwen4's combination table was also measured at this length).
   It is a setting of the pool, not of the model itself, so it isn't counted in the fingerprint; it is kept when pinning again.
 - `guessing` (optional): the layer the model itself uses to guess the next few tokens, in its whole-number version, kept next to the whole-number model file (`<model file name>.guessing.npz`,
   where the whole-number engine looks for it). Written the same way as `whole`: path, size, sha256, optionally with `repo` and `revision` saying where it is downloaded from.

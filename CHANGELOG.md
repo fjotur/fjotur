@@ -14,6 +14,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - The front can compute one of the models it serves in another precision on every device (`--compute-dtype WEIGHTS=float32`, or float16 or bfloat16), the same weights set against their own engine's precision. (checked on a real machine)
 - On Linux, a machine's AMD graphics cards are listed in its inventory with their name and memory. They are not lent yet: that waits until the card's core has been checked on a real one. A processor's own graphics is not counted as a card.
 - A batch waiting because its model does not fit names each unit that would have to lend more by its machine, the name its owner gave that machine, and what the unit is, so a screen can say "PC's graphics card" instead of `pc.card`.
+- Qwen3.6-35B-A3B can be served whole: its whole-number file (21.96 GB, made from ggml-org's 4-bit GGUF) gives the same best token as the original at 1,280 of 1,332 positions where the last answers are written (96.1%), and the list gives it 8,192 positions.
 
 ## v1.9.0 (2026-12-17)
 
