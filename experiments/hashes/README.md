@@ -19,3 +19,17 @@ The first line is what the file holds: the others can only be the same on the sa
 turnings reaches 8,192 positions; the file before it, `013e504caa79d2ca`, reached 2,048 and gives the same other
 lines.) The long texts are stretches
 of `docs/cores.md`.
+
+## The same request in floating point
+
+`experiments/float_hashes.py` gives the 1.5B model's request to the engine's floating-point core on the original
+weights, and keeps the numbers a run gives, so that runs on two devices can be set side by side (`--compare`):
+
+    python experiments/float_hashes.py Qwen/Qwen2.5-1.5B-Instruct --texts experiments/hashes/Qwen--Qwen2.5-1.5B-Instruct.texts.json \
+        --prompts experiments/hashes/Qwen--Qwen2.5-1.5B-Instruct.prompts.json --device cpu --threads 8 --out OUT/NAME
+    python experiments/float_hashes.py --compare OUT/NAME OUT/OTHER
+
+`--device` is `cpu`, `mps` or `cuda`; `--dtype` is `float32` (the default) or `bfloat16`. The prompts are the eight
+conversations the closeness of a model is read on, each up to where its last answer begins. What one Mac gave is in
+`results/float-control/`.
+
