@@ -153,8 +153,10 @@ class Nvidia(Maker):
 
     def own_kernels(self, device):
         from .whole.card_own import OwnKernels
+        from .whole.card_several import SeveralAtOnce
 
-        return OwnKernels.here(self.t, device, self)
+        # (the kernel that reads a row's weights once for several positions before the others: its text is compiled by itself, and where it cannot be made the others are as they were)
+        return SeveralAtOnce.here(OwnKernels.here(self.t, device, self), self.t, device, self)
 
     def built_for(self):
         return getattr(self.t.version, "cuda", None)

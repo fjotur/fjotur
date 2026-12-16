@@ -258,7 +258,7 @@ def here(t, turns: str = TURNS[0]) -> OnAProcessor:
 
 
 @functools.cache
-def several_here(t, from_: int = 2, most: int = 8, turns: str = TURNS[0]):
+def several_here(t, from_: int = 2, most: int | None = None, turns: str = TURNS[0]):
     """``here`` with the kernels for several positions at once before it (``card_several.SeveralAtOnce``), their
     text built by itself as a card builds it, and run on this processor. Three places past what a kernel may
     write are looked at after each call."""

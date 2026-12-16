@@ -3890,6 +3890,16 @@ def test_the_cards_kernel_for_several_positions_takes_only_the_passes_it_is_for(
     assert told.narrowed == own.narrowed and told.at == own.at  # (what it has not is the kernels' own)
     assert [card_several.size_for(positions, 8) for positions in (2, 3, 4, 7, 8, 9, 4096)] == [2, 2, 4, 4, 8, 8, 8]
     assert [card_several.size_for(4096, most) for most in card_several.SIZES] == list(card_several.SIZES)
+    # Not told how many at once: as many as were found fastest for the kind of run (whole bytes fewer than the others).
+    sizes, by_kind = [], card_several.SeveralAtOnce(own, lambda size, tensors, numbers, blocks: (sizes.append((numbers[0], size)), started(size, tensors, numbers, blocks)), torch, device)
+    for kind in (0, 3):
+        arrays_of, replaced_of = products_at_their_most(exported_in_runs, runs.KINDS[kind], made)
+        other = cards_core("on a card, step by step" if device == "cuda" else "step by step").open(arrays_of)
+        other.hold(0)
+        held_of = its_first_rows(other.kept[0]["down"], ROWS_TRIED)
+        given = given_to_the_kernel(other, made.integers(-32767, 32768, (37, replaced_of["down"][1])), device)
+        assert torch.equal(by_kind.runs_ended(held_of, *given, card_fused.FREE), own.runs_ended(held_of, *given, card_fused.FREE)), kind
+    assert sizes == [(0, 16), (3, card_several.AT_ONCE[3])] and card_several.AT_ONCE[3] == 8
     assert card_several.blocks_for(9, 20, 4) == (3 * 20 * 32 + 255) // 256
     for from_, most in ((1, 8), (2, 3), (2, 32)):
         with pytest.raises(ValueError, match="at once"):

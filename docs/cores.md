@@ -2017,16 +2017,37 @@ every kind, every count of positions at once, passes of one position fewer than 
 more, and twice the count and three, rows with every number at its most, with a bias and without, with a limit
 and without: each gives the reference's product, and the numbers the kernel for a position at a time gives.
 
-**Not done.** It has not run on a card: no time is known, and the card's own compiler has not seen the text. The
-core uses it only when handed it (`SeveralAtOnce`, standing before the card's own kernels); the serving program
-does not hand it. A whole model cannot go this way on a machine without a card, since the core that calls these
-kernels is made by the card's compiler. `experiments/card_several_positions.py` is what measures it where the
-card is: passes as a unit runs them and a long read by the kernels as they are, every product of the layers held
-by each kernel alone at each width (with whether they gave the same), and the passes again by the new kernel, with
-hashes of what the part leaves held against each other; what the kernels as they are give is written before the
-new one first runs. What to expect is a guess until then: a pass's values are a few
-megabytes and stay in the card's cache while a layer's weights do not, so reading the weights once for eight
-positions should take most of a wide pass's cost away.
+**On a card** (the PC's RTX 4070 Ti, PyTorch 2.15.0 for CUDA 13.2, the resident unit stopped; the first 20 layers
+of the 27B model, 190 products kept in runs: 60 of four bits with scales, 130 of whole bytes; 2026-12-16 10:14 to
+10:22, `experiments/card_several_positions.py`, run by the session that runs the machines). Every product gave
+the same numbers by both kernels at every width and every count of positions at once, and every pass and the
+long read left the same hashes by both. Milliseconds a pass of one job, kept and played back, by its positions:
+
+| Positions a pass | 1 | 2 | 4 | 8 | 16 | 64 | 256 |
+|---|---|---|---|---|---|---|---|
+| A position at a time | 21.2 | 31.4 | 52.2 | 94.1 | 178.6 | 686.6 | 2,759.7 |
+| 16 at once | 20.9 | 25.8 | 36.6 | 57.2 | 101.4 | 383.6 | 1,559.9 |
+| Times as fast | 1.01 | 1.22 | 1.43 | 1.64 | 1.76 | 1.79 | 1.77 |
+
+One job reading 4,064 positions in one call: 45.1 seconds before, 25.9 after (the first of three calls, which
+makes the passes, 55.1 and 31.1). The products alone, 256 positions: 2,435 milliseconds a position at a time
+(the card reading 519 GB a second of weights), 1,848 at 2 at once, 1,529 at 4, 1,340 at 8, 1,235 at 16. By
+kind: the four-bit ones 2,166 down to 971 at 16, still falling with each doubling; the whole bytes 269 down to
+181 at 8, and 264 at 16, no better than before. So the count is by kind (16, and 8 for whole bytes), and the
+card maker's own kernels now come with this one before them (`makers.Nvidia.own_kernels`): it is what a unit
+on an NVIDIA card uses.
+
+What was expected was wrong by much: reading the weights once did not take most of a wide pass away, it took
+under half. With the weights read once the sums themselves are what a product takes (two products of four bytes
+and a 64-bit product for every thread, position and super-block), and they are four fifths of a pass (1,235 of
+1,560 milliseconds); a position still costs a layer 0.30 milliseconds, about half what the mini's processor
+takes (0.56, at 32 positions).
+
+**Not done.** The kind of run is read by the kernel as it runs; a kernel written for each kind would spare the
+four-bit ones two of their four products of bytes, and has not been tried. Kinds 1, 2 and 4 have run on no
+card (the 27B file has none): they go the way the four-bit ones go. Only one card and one model were timed. A
+whole model cannot go this way on a machine without a card, since the core that calls these kernels is made by
+the card's compiler: that check is the script's, on a card.
 
 **Which models it is for.** Only the core made of the card's own kernels calls either kernel, and only for weights
 kept in runs. Of the files on the mini (read 2026-12-16): the 27B model's is such a file (every layer laid out

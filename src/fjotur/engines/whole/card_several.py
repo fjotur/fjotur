@@ -11,6 +11,10 @@ A kernel is made for each count of positions taken at once (``SIZES``): the coun
 positions' sums stay in registers. A pass whose positions are not a whole number of that count has the last few
 summed again with the last position's values, and not written.
 
+What it gained on a card is in ``docs/cores.md`` (2026-12-16): passes of 16 positions and more about 1.8 times as
+fast where nearly all of a pass was these sums. The sums themselves are now what a pass takes, not reading the
+weights.
+
 The text is not part of ``card_own.SOURCE``: every kernel there is compiled from the whole of it, so a line a
 card's compiler turns away would take all of them with it. This one is compiled by itself, and where it cannot be
 made the sums go as they went (``SeveralAtOnce.here``).
@@ -27,6 +31,11 @@ import warnings
 from . import card_own
 
 SIZES = (2, 4, 8, 16)  # positions the 32 threads take at once: a kernel each
+# How many at once, by the kind of run, where it is not the most there is a kernel for. Timed on one card (an RTX
+# 4070 Ti, the first 20 layers of a 27B model, 2026-12-16): weights of four bits with scales went faster with each
+# doubling up to 16; whole bytes (kind 3), whose every thread sums eight words a row for each position, were fastest
+# at 8 and no faster at 16 than a position at a time.
+AT_ONCE = {3: 8}
 BLOCK = card_own.BLOCK
 
 # ``small``, ``scale``, ``less``, ``block_scale``, ``block_less``, ``kind``, ``blocks``: as ``card_own``'s
@@ -125,11 +134,12 @@ def blocks_for(positions: int, rows: int, size: int) -> int:
 class SeveralAtOnce:
     """Stands before the card's own kernels (``own``) and gives a product's sums against weights kept in runs for
     every position against every row, from ``from_`` positions, by the kernels above, at most ``most`` positions
-    at once. ``started``: what starts the kernel for a count of positions: called with the count, the tensors
-    and numbers the kernel takes, and its blocks of threads. Anything else goes to ``own``."""
+    at once (if not said: as many as were found fastest for the product's kind of run, ``AT_ONCE``). ``started``:
+    what starts the kernel for a count of positions: called with the count, the tensors and numbers the kernel
+    takes, and its blocks of threads. Anything else goes to ``own``."""
 
-    def __init__(self, own, started, t, device, from_: int = 2, most: int = 8) -> None:
-        if from_ < 2 or most not in SIZES:
+    def __init__(self, own, started, t, device, from_: int = 2, most: int | None = None) -> None:
+        if from_ < 2 or (most is not None and most not in SIZES):
             raise ValueError(f"several positions are two or more, taken {', '.join(map(str, SIZES))} at once; not from {from_}, {most} at once")
         self.own, self.started, self.t, self.device, self.from_, self.most = own, started, t, device, from_, most
         self._tops: dict = {}
@@ -138,7 +148,7 @@ class SeveralAtOnce:
         return getattr(self.own, name)
 
     @classmethod
-    def here(cls, own, t, device, maker, from_: int = 2, most: int = 8):
+    def here(cls, own, t, device, maker, from_: int = 2, most: int | None = None):
         """``own`` with these kernels before it, compiled for the card that is there by ``maker``'s runtime; or
         ``own`` as it is (with a word) where they cannot be made, or where there is no ``own`` to stand before."""
         if own is None:
@@ -166,7 +176,7 @@ class SeveralAtOnce:
             self._tops[limit] = t.tensor([limit], dtype=t.int64, device=self.device)
         out = t.empty((positions, rows), dtype=t.int64, device=self.device)
         nothing = self._tops[limit]  # (what a kind has not is not read)
-        size = size_for(positions, self.most)
+        size = size_for(positions, AT_ONCE.get(int(packed["kind"]), SIZES[-1]) if self.most is None else self.most)
         self.started(size, [packed["small"], packed.get("run.scale", nothing), packed.get("run.less", nothing), packed["block.scale"], packed.get("block.less", nothing),
                             values, steps, offs, held.get("b", nothing), held["by"], self._tops[limit], out],
                      [packed["kind"], positions, rows, packed["block.scale"].shape[1], int("b" in held)], blocks_for(positions, rows, size))
