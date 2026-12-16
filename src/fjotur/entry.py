@@ -17,6 +17,7 @@ of this is ``entry_http``.
 
 from __future__ import annotations
 
+import datetime
 import threading
 from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -46,10 +47,19 @@ class TooLong(Refused):
     """The prompt fills every position the model is served for, leaving no room to answer: with both numbers, for
     each format to say it as its clients read it."""
 
-    def __init__(self, model: str, tokens: int, context: int) -> None:
+    def __init__(self, model: str, tokens: int, context: int, back: tuple[int, float] | None = None) -> None:
+        """``back``: where the model is served for more again later (a machine lent only in its hours), how many
+        positions and from when, in seconds since the epoch."""
         super().__init__(f"the prompt is {tokens} tokens; {model!r} is served here for at most {context}, "
-                         "the prompt and the answer together")
-        self.tokens, self.context = tokens, context
+                         "the prompt and the answer together" + (f"; for up to {back[0]} again from {said_at(back[1])}" if back else ""))
+        self.tokens, self.context, self.back = tokens, context, back
+
+
+def said_at(at: float) -> str:
+    """A time as a reader anywhere can tell it: this machine's clock, with its offset from UTC."""
+    when = datetime.datetime.fromtimestamp(at).astimezone()
+    offset = when.strftime("%z")
+    return f"{when:%Y-%m-%d %H:%M} (UTC{offset[:3]}:{offset[3:]})"
 
 
 class Codec(Protocol):
@@ -80,6 +90,7 @@ class Model:
     line: JobQueue
     codec: Codec
     context: int
+    back: tuple[int, float] | None = None  # served for more again later: how many positions, from when (``TooLong``)
 
 
 @dataclass(frozen=True)
@@ -436,6 +447,8 @@ class Entry:
         self.records: list[Record] = []  # the latest (``KEPT_RECORDS``): a front that runs for weeks keeps no more
         self._masks: dict[tuple[str, int], Masks] = {}  # per model and length of a set: kept, they only grow
         self._masks_lock = threading.Lock()
+        self._open: dict[str, tuple[str, int]] = {}  # job -> its model, and the positions it may fill, until it ends
+        self._open_lock = threading.Lock()
 
     def submit(
         self,
@@ -532,7 +545,7 @@ class Entry:
         # where the context ends, and says it was cut (it hit its limit), as one cut at max_tokens does. With no
         # max_tokens the answer may run until the context ends.
         if len(tokens) >= target.context:
-            raise TooLong(model, len(tokens), target.context)
+            raise TooLong(model, len(tokens), target.context, target.back)
         room = target.context - len(tokens)
         max_tokens = room if max_tokens is None else min(max_tokens, room)
         # The id is made here and never taken from the caller: devices key state by it.
@@ -557,6 +570,8 @@ class Entry:
             **({"machines": machines} if machines is not None else {}),
             **({"within": within} if within is not None else {}),
         )
+        with self._open_lock:
+            self._open[about["job"]] = (model, len(tokens) + max_tokens)
         sorting = getattr(target.codec, "sorting", None)
         reply = Reply(self, answer, target.codec, about, sorting=sorting(tokens) if sorting is not None else None, within=within)
         return CallsAt(reply, target.codec.calls, tools, kept=within is not None) if tools else reply
@@ -619,11 +634,18 @@ class Entry:
         warmth = getattr(self._models[model].line, "warmth", None)
         return warmth.said() if warmth is not None else None
 
-    def set_context(self, model: str, tokens: int) -> None:
-        """Serve ``model`` for ``tokens`` positions from the next request on: its devices were laid out for them."""
+    def set_context(self, model: str, tokens: int, back: tuple[int, float] | None = None) -> None:
+        """Serve ``model`` for ``tokens`` positions from the next request on: its devices were laid out for them (or
+        will be laid out for no more soon). ``back``: served for more again later, how many and from when."""
         if model not in self._models:
             raise Refused(f"no model called {model!r} is served here")
-        self._models[model] = replace(self._models[model], context=tokens)
+        self._models[model] = replace(self._models[model], context=tokens, back=back)
+
+    def longest_open(self, model: str) -> int:
+        """The most positions a request to ``model`` not ended yet may fill, its prompt and its answer's limit
+        together: 0 when none is open."""
+        with self._open_lock:
+            return max((need for name, need in self._open.values() if name == model), default=0)
 
     def count(self, model: str, prompt: str | Sequence[Mapping[str, str]], thinking: bool | None = None,
               tools: Sequence[Mapping] | None = None) -> tuple[int, int]:
@@ -641,6 +663,8 @@ class Entry:
         return len(target.codec.encode(prompt, **asked)), target.context
 
     def _ended(self, about: dict, first_text, tokens: int, by_helper, outcome: str) -> None:
+        with self._open_lock:
+            self._open.pop(about["job"], None)
         record = Record(**about, first_text=first_text, ended=self._clock(), tokens=tokens, by_helper=by_helper, outcome=outcome)
         self.records.append(record)
         if len(self.records) > 2 * KEPT_RECORDS:  # let go of the older half at once, not one at a time

@@ -355,10 +355,30 @@ def main(argv=None) -> None:
             tuple((["jobs"] if planned.jobs and settings.commands else []) + [w.device for w in planned.workers if w.unit.engine == "program"]),
             supervisor.tell, supervisor.pid_of, keep_free_gib=settings.keep_free_gib, lend_at_most_gib=settings.lend_at_most_gib,
             short_of_memory=settings.short_of_memory, say=lambda line: print(line, flush=True))
-        supervisor.heard = lending_memory.heard
+    # Units that give hours are held outside them, once what they answer is done (``hours``); their memory is not set
+    # aside then, for command jobs to take.
+    import datetime as _dt
+
+    from .hours import Hours, Schedule, Working
+
+    working = Working(time.monotonic)
+    schedule = Schedule({w.device: Hours(w.unit.hours) for w in planned.workers if w.unit.hours},
+                        lambda: _dt.datetime.now().astimezone(), working.busy, say=lambda line: print(line, flush=True))
+    if lending_memory is not None:
+        lending_memory.part_time = frozenset(schedule.hours)
+    supervisor.heard = (lambda worker, line: (working.heard(worker, line), lending_memory.heard(worker, line))) \
+        if lending_memory is not None else working.heard
+
+    def held_for_hours() -> tuple[frozenset[str], str]:
+        held = schedule.look()
+        if lending_memory is not None:
+            lending_memory.set_away(held)
+        return held, schedule.why() if held else "its hours have begun"
+
+    sources = ([held_for_hours] if schedule.hours else []) + (
+        [lambda: (lending_memory.held(), lending_memory.why or "memory is free again")] if lending_memory else [])
     holding = (Holding(yielding, supervisor, settings.machine, lent, settings.yield_units, commands_held,
-                       say=lambda line: print(line, flush=True),
-                       also=(lambda: (lending_memory.held(), lending_memory.why or "memory is free again")) if lending_memory else None)
+                       say=lambda line: print(line, flush=True), also=sources)
                if yielding is not None else None)
 
     import shutil
@@ -432,6 +452,8 @@ def main(argv=None) -> None:
                 # Only what it lends: not the front, the meeting point or the job service it runs as the driver
                 "units": {name: {"state": p["state"], "waiting_for": p.get("waiting_for"),
                                  "memory_bytes": lent_bytes(lent), "does": lent["does"],
+                                 # lent only in its hours: whether it is open, and when it next closes and opens
+                                 **schedule.said(name),
                                  # the unit lent to command jobs: what runs and waits there, so the page shows it working
                                  **({"jobs": p["jobs_now"]} if lent["does"] == "commands" and p.get("jobs_now") else {}),
                                  # what it runs on (nvidia, mac, cpu) and its model as the system says it: each card its own

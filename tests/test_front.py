@@ -1764,7 +1764,7 @@ def test_a_context_written_to_the_front_lays_the_model_out_again_and_one_that_ca
         def __init__(self):
             self.contexts = {}
 
-        def set_context(self, model, tokens):
+        def set_context(self, model, tokens, back=None):
             self.contexts[model] = tokens
 
     entry = Entry()
@@ -1951,5 +1951,56 @@ def test_a_pool_not_told_how_many_conversations_to_keep_keeps_as_many_as_fit_bes
             assert pool.made is None and "4 kept" in pool.why_not and pool.kept == 0
     finally:
         for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_device_lent_in_its_hours_is_left_out_at_its_close_once_no_long_request_needs_it_and_the_rest_serve_less(monkeypatch):
+    import fjotur.front as front
+
+    monkeypatch.setattr(front, "CONTEXTS_TRIED", (8, 16, 32, 64))
+    point = MeetingPoint(SECRET)
+    agents = {"big": DeviceAgent("big", FakeEngine(), 3000), "small": DeviceAgent("small", FakeEngine(), 1000)}
+    servers = {name: AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address) for name, agent in agents.items()}
+    pool = front.Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=64)
+    offered = []
+    pool.on_context = lambda: offered.append(pool.offered())
+
+    def look():
+        return pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, list(agents), point.id_of, point.here)
+
+    try:
+        assert all(point.came(name, ARRIVAL) for name in agents)
+        look()
+        assert pool.context == 64 and pool.offered() == (64, None)  # "small" alone would hold 16
+        hours = {"big": {"hours": "08:00-24:00", "open": True, "closes_at": 1000.0, "opens_at": 30000.0}}
+        assert pool.follow_hours(hours, 0, 0.0) == [] and pool.offered() == (64, None)
+        # Ten minutes before its close, a new request may fill only what the rest would hold, and is told when more comes back.
+        said = pool.follow_hours(hours, 60, 1000.0 - front.HOURS_NOTICE_S)
+        assert said == ["HOURS m: a request may fill 16 until its devices open again"]
+        assert pool.offered() == (16, (64, 30000.0)) and offered[-1] == pool.offered() and pool.context == 64
+        # At its close a request that may still fill 60 is waited for; once none may need more, it is left out.
+        assert pool.follow_hours(hours, 60, 1000.0) == [] and pool.leaving == frozenset()
+        said = pool.follow_hours(hours, 16, 1001.0)
+        assert said[:1] == ["HOURS m: laid out without big"] and said[1].startswith("PLACED 4 layers on small")
+        assert pool.context == 16 and pool.offered() == (16, (64, 30000.0))
+        # Its host holds it: said closed, and gone. It stays out meanwhile, and more is said to come back when it opens.
+        hours = {"big": {"hours": "08:00-24:00", "open": False, "closes_at": None, "opens_at": 30000.0}}
+        assert pool.follow_hours(hours, 0, 1100.0) == ["HOURS m: none of its devices closes soon"]
+        servers.pop("big").close()
+        assert look()[0] == "LEFT big (LineLost)" and pool.offered() == (16, (64, 30000.0))
+        # Open again, and back: laid out for the context asked.
+        servers["big"] = AgentServer(agents["big"], SECRET, allowed_weights={"m"}, join=point.address)
+        assert point.came("big", ARRIVAL)
+        look()
+        hours = {"big": {"hours": "08:00-24:00", "open": True, "closes_at": 116400.0, "opens_at": 145200.0}}
+        said = pool.follow_hours(hours, 0, 30000.0)
+        assert "HOURS m: laid out with every device here again" in said and pool.context == 64 and pool.offered() == (64, None)
+        # A device that goes away with no hours: the rest serve the longest context they hold, not nothing.
+        servers.pop("big").close()
+        look()
+        assert pool.made is not None and pool.context == 16 and pool.offered() == (16, None) and offered[-1] == (16, None)
+    finally:
+        for server in servers.values():
             server.close()
         point.close()

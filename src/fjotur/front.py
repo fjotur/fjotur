@@ -161,6 +161,7 @@ def budget_outgrew(curve, rule) -> bool:
 BUSY_AFTER_S = 120.0  # what an interactive caller is let wait for a seat before it is told to come back (``Busy``)
 # The contexts a model is weighed at for its owner to choose from (``Pool.try_contexts``): 8K to 128K.
 CONTEXTS_TRIED = (8192, 16384, 32768, 65536, 131072)
+HOURS_NOTICE_S = 600.0  # a device lent in its hours that closes within this takes no new request that would need it
 # Answered conversations a pool keeps when it is not told how many: as many as fit beside the layout, up to these.
 KEEP_MOST = 4
 
@@ -313,6 +314,110 @@ class Pool:
         self._tried_for: tuple | None = None  # the devices and layout the contexts were last weighed for (``try_contexts``)
         self._stands: dict[tuple, bool] = {}  # devices, layout and the devices left out -> whether it stands without them
         self._tried: dict[int, dict] = {}
+        # The context asked for (``--context-of``, or the owner's change): served where the devices here hold it, else
+        # the longest of ``CONTEXTS_TRIED`` below it that they do, until they hold it again (a machine lent only in its
+        # hours closed, or one went away). ``on_context``: told when what a request may fill changes (``offered``).
+        self.asked_context = self.context
+        self._fits_for: tuple | None = None
+        self._fitting = self.asked_context
+        self.on_context: Callable[[], object] | None = None
+        # Devices lent in their hours (``follow_hours``): those left out of the layout as their hours end, the context
+        # a request may fill while some close soon and when they open again, and when the asked context comes back.
+        self.leaving: frozenset[str] = frozenset()
+        self.notice: tuple[int, float] | None = None
+        self.back_at: float | None = None
+        self._seen: set[str] = set()  # every device that was ever here: a closed one is waited for
+        self._short_for: dict[tuple, int] = {}  # the devices that stay as some close -> the context they hold
+
+    def offered(self) -> tuple[int, tuple[int, float] | None]:
+        """What a new request may fill now, and where more comes back later: how many positions and from when. Less
+        than the layout's own while a device that holds part of it closes soon, so nothing new needs it at its close."""
+        tokens, back = self.context, self.back_at
+        if self.notice is not None:
+            tokens, back = min(tokens, self.notice[0]), self.notice[1]
+        return tokens, ((self.asked_context, back) if back is not None and tokens < self.asked_context else None)
+
+    def _fit(self, agents: dict, tokens: int) -> None:
+        """Raises where the model would not be laid out on ``agents`` for ``tokens`` positions a request, weighed as a
+        layout is (``_weigh``, with no guesser) and nothing loaded."""
+        if not agents:
+            raise NotAssembled("no device is here")
+        busy = {} if self._book is None else {"no_help": self._book.lines_of_others(self._weights)}
+        measured = scaled(self._cap, self.slowdowns.factors(self._clock()))
+        placement = {**self._placement, "context_tokens": tokens}
+        keep, _ = self._keep_for(measured, agents, busy, placement)
+        self._weigh(measured, agents, None, busy, placement, keep=keep)
+
+    def longest_fitting(self, agents: dict) -> int:
+        """The asked context where ``agents`` would hold it, else the longest of ``CONTEXTS_TRIED`` below it that they
+        would; the asked one where none would (the layout then says why not)."""
+        for tokens in [self.asked_context] + sorted((t for t in CONTEXTS_TRIED if t < self.asked_context), reverse=True):
+            try:
+                self._fit(agents, tokens)
+                return tokens
+            except (NotAssembled, NoPlacement):
+                continue
+        return self.asked_context
+
+    def _laid_out_for(self, agents: dict) -> None:
+        """Set the context the layout is made for: weighed again only once the devices or the asked context changed."""
+        key = (tuple(sorted(agents)), self.asked_context)
+        if key != self._fits_for:
+            try:
+                self._fitting = self.longest_fitting(agents)
+            except Exception:  # noqa: BLE001 - not weighed (a device not measured yet): the asked one, as before
+                self._fitting = self.asked_context
+            self._fits_for = key
+        self._placement["context_tokens"] = self._fitting
+
+    def follow_hours(self, units: Mapping[str, dict], longest_open: int, now: float) -> list[str]:
+        """Follow the devices lent only in their hours, as their hosts say (``host.hours``: ``open``, ``closes_at``,
+        ``opens_at`` of each unit, by device): from ``HOURS_NOTICE_S`` before one of this model's devices closes, a
+        new request may fill only what the rest would hold (``offered``); at its close, once no request open may
+        need more (``longest_open``), the model is laid out without it, and its host then holds it. While one is
+        closed, a request too long is told when the asked context comes back. What happened, to say."""
+        told = []
+        with self._lock:
+            here = set(self._agents)
+            closing = {name: unit for name, unit in units.items() if name in here and unit.get("open")
+                       and unit.get("closes_at") is not None and unit["closes_at"] - now <= HOURS_NOTICE_S}
+            closed = {name: unit for name, unit in units.items() if name in self._seen and unit.get("open") is False}
+            # Left out until its host says it is open again: gone, or held, it stays out of the layout meanwhile.
+            leaving = frozenset(name for name in self.leaving if name in closing or units.get(name, {}).get("open") is not True)
+            notice = None
+            if closing:
+                rest = {name: agent for name, agent in self._agents.items() if name not in closing and name not in leaving}
+                key = (tuple(sorted(rest)), self.asked_context)
+                if key not in self._short_for:  # weighed once for these devices, not at every look of the notice
+                    try:
+                        self._short_for = {key: self.longest_fitting(rest) if rest else 0}
+                    except Exception:  # noqa: BLE001 - not weighed: nothing is held back for it
+                        self._short_for = {key: self.asked_context}
+                short = self._short_for[key]
+                opens = [unit["opens_at"] for unit in closing.values() if unit.get("opens_at")]
+                if short < self.asked_context:
+                    notice = (short, min(opens) if opens else now)
+                if short >= self.context or longest_open <= short:
+                    leaving |= {name for name, unit in closing.items() if now >= unit["closes_at"]}
+            opening = [unit["opens_at"] for unit in closed.values() if unit.get("opens_at")]
+            back_at = min(opening) if opening else None
+            changed = (notice, back_at) != (self.notice, self.back_at)
+            if notice != self.notice:
+                told.append(f"HOURS {self._weights}: " + (f"a request may fill {notice[0]} until its devices open again"
+                                                          if notice else "none of its devices closes soon"))
+            self.notice, self.back_at = notice, back_at
+            moved = leaving != self.leaving
+            self.leaving = leaving
+        if moved:
+            told.append(f"HOURS {self._weights}: " + (f"laid out without {', '.join(sorted(leaving))}" if leaving
+                                                       else "laid out with every device here again"))
+            try:
+                told.append("PLACED " + said(self.lay_out()))
+            except Exception as error:  # noqa: BLE001 - said as any layout that cannot stand
+                told.append(f"CANNOT SERVE: {str(error) or type(error).__name__}")
+        elif changed and self.on_context is not None:
+            self.on_context()
+        return told
 
     def devices(self) -> list[str]:
         with self._lock:
@@ -412,6 +517,7 @@ class Pool:
             if built is not None:
                 self._cap.builds[name] = built  # what was measured above, was measured of this build
             self._agents[name] = agent if self.warmth is None else self.warmth.kept(agent)
+            self._seen.add(name)
 
     def _let_go_of_strays(self, name: str, agent) -> None:
         """A device that comes in may still be writing or remembering jobs of this model that no queue here knows of:
@@ -487,11 +593,13 @@ class Pool:
         """Lay the model out again for ``tokens`` positions a request, with no new start: the devices keep what they
         hold, and a layout that cannot have them raises and leaves the one before standing."""
         with self._lock:
-            before = dict(self._placement)
-            self._placement["context_tokens"] = tokens
+            before, asked = dict(self._placement), self.asked_context
             try:
+                self._fit({name: agent for name, agent in self._agents.items() if name not in self.leaving}, tokens)
+                self.asked_context = tokens
                 return self.lay_out()
             except Exception:
+                self.asked_context = asked
                 self._placement.clear()
                 self._placement.update(before)
                 try:
@@ -557,7 +665,17 @@ class Pool:
         queue, which replaces the one before. Raises, and leaves the pool
         without a queue, when they cannot serve it."""
         with self._lock:
-            agents, when = dict(self._agents), self._when()
+            agents, when = {name: agent for name, agent in self._agents.items() if name not in self.leaving}, self._when()
+            offered = self.offered()
+            self._laid_out_for(agents)
+            try:
+                return self._lay_out(agents, when)
+            finally:
+                if self.offered() != offered and self.on_context is not None:
+                    self.on_context()
+
+    def _lay_out(self, agents: dict, when: str) -> Assembled:
+        with self._lock:
             names = sorted(agents)
             if self._peers:
                 for i, a in enumerate(names):
@@ -1770,7 +1888,7 @@ def said_to_front(line: str, pools: Mapping[str, "Pool"], entry) -> str:
         except Exception as error:  # noqa: BLE001 - the layout before stands, and the context it was made for
             done.append(f"NOT DONE context {weights}={tokens}: {error}; it stays at {pool.context}")
             continue
-        entry.set_context(weights, tokens)
+        entry.set_context(weights, *pool.offered())
         done.append(f"CONTEXT {weights}: {tokens} positions a request, laid out again: {said(pool.made)}")
     return "\n".join(done) if done else f"NOT DONE (not a change this front knows): {line.strip()[:200]}"
 
@@ -2148,8 +2266,10 @@ def main(argv: list[str] | None = None) -> None:
         for weights, why in unserved.items():
             print(f"NOT SERVED YET {weights}: {why}; its requests are refused until devices come that can serve it", flush=True)
         ids = count()
-        entry = Entry({weights: Model(pool, codecs[weights], context_of(weights)) for weights, pool in pools.items()}, lambda: f"job-{next(ids)}", time.monotonic,
+        entry = Entry({weights: Model(pool, codecs[weights], *pool.offered()) for weights, pool in pools.items()}, lambda: f"job-{next(ids)}", time.monotonic,
                       calls_within=not args.calls_read_after, on_record=lambda record: print(calls_said(record), flush=True) if record.calls else None)
+        for weights, pool in pools.items():  # what a request may fill follows the layout, and the devices' hours
+            pool.on_context = lambda weights=weights, pool=pool: entry.set_context(weights, *pool.offered())
         new_seed = lambda: secrets.randbelow(2**31)  # noqa: E731
         server = EntryServer(
             entry, list(pools), key, kind="interactive", equivalence="distribution", max_tokens=args.max_tokens,
@@ -2226,7 +2346,11 @@ def main(argv: list[str] | None = None) -> None:
                                          # answered conversations remembered, so the next turn is not read again; and
                                          # why not ``KEEP_MOST``, where as many as fit are kept
                                          "kept": pool.kept, "kept_why": pool.kept_why,
-                                         "context": pool.context,  # positions one request may fill now
+                                         "context": pool.offered()[0],  # positions one request may fill now
+                                         # what the owner asked for; where less is served now, from when it is again
+                                         # (a machine lent only in its hours opens): ``Pool.offered``
+                                         "context_asked": pool.asked_context,
+                                         "context_back_at": (pool.offered()[1] or (None, None))[1],
                                          # whether each context the owner may choose would fit here now (``Pool.try_contexts``)
                                          "contexts": {str(tokens): said for tokens, said in pool.try_contexts().items()} if pool.made else {},
                                          "why_not": None if pool.made else pool.why_not,
@@ -2309,10 +2433,20 @@ def main(argv: list[str] | None = None) -> None:
             keep_going(stopping, args.look_every, marked(first, went_round),
                        marked(lambda: look_round(told, tallies, holdings), went_round), "WATCH")
 
+        def follow_hours() -> None:
+            """Each pool follows the devices lent only in their hours, as every machine's host says (``Pool.follow_hours``)."""
+            units = {}
+            for report in [*machines().values(), own_report() or {}]:
+                units.update(report.get("units") or {})
+            for weights, pool in pools.items():
+                for line in pool.follow_hours(units, entry.longest_open(weights), time.time()):
+                    print(line, flush=True)
+
         def look_round(told: set, tallies: dict, holdings: dict) -> None:
             for name in point.drop_revoked():  # a machine taken out leaves at once, not when it next reconnects
                 print(f"DROPPED {name}: its machine may no longer come in", flush=True)
             look_now()
+            follow_hours()
             say_serving()
             write_status()
             keep_measured()

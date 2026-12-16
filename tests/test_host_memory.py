@@ -250,3 +250,26 @@ def test_a_process_family_is_the_process_and_all_it_started():
     assert family(10, parents)[0] == 10
     assert family(99, parents) == [99]
     assert sorted(family(0, parents)) == [0, 4, 10, 11, 12, 20, 21]
+
+
+def test_a_model_outside_its_hours_leaves_its_share_to_jobs_and_comes_back_when_they_begin_once_there_is_room():
+    # The mini: 64 GiB, a model lent 40 of it in its hours. A 36 GiB job fits only outside them, so it is not one
+    # that would never start, and waits for them.
+    reader = Reader(available_gib=60)
+    lent, clock, told, said = lending(reader, models={"mini.cpu": 40 * GIB}, stopped=("mini.cpu",))
+    lent.part_time = frozenset({"mini.cpu"})
+    lent.look()
+    assert abs(told[-1][1]["room_gib"] - (60 - 40 - 12.8 - 3.2)) < 0.01  # in its hours: its share set aside
+    assert abs(told[-1][1]["most_gib"] - (64 - 12.8 - 3.2)) < 0.01
+    lent.set_away({"mini.cpu"})
+    lent.look()
+    assert abs(told[-1][1]["room_gib"] - (60 - 12.8 - 3.2)) < 0.01 and lent.held() == frozenset()
+    reader.available = 20  # a 36 GiB job runs
+    lent.set_away(set())  # its hours begin: it waits for room, and the job is not stopped for it
+    assert lent.held() == frozenset({"mini.cpu"}) and said[-1] == "MEMORY: mini.cpu opened: waiting for room"
+    run(lent, clock, BACK_S + 60)
+    assert lent.held() == frozenset({"mini.cpu"}) and told[-1][1]["take_new"] is True and "stop" not in told[-1][1]
+    assert not any("stop" in word for _, word in told) and told[-1][1]["room_gib"] == 0  # no new job takes its room
+    reader.available = 60  # the job is done
+    run(lent, clock, BACK_S + 10)
+    assert lent.held() == frozenset() and said[-1] == "MEMORY: mini.cpu came back"

@@ -196,6 +196,21 @@ def test_a_prompt_that_leaves_no_room_for_an_answer_is_refused_before_any_device
     assert entry.records == []
 
 
+def test_a_model_served_for_less_until_a_machine_opens_says_how_much_and_from_when_and_open_requests_are_counted():
+    from fjotur.entry import said_at
+
+    entry = an_entry(context=2048)
+    reply = ask(entry, "hello", n=100)  # open until it is read to its end: 5 positions of prompt, up to 100 of answer
+    assert entry.longest_open("m") == 105
+    entry.set_context("m", 5, back=(2048, 1797465600.0))
+    with pytest.raises(Refused, match="served here for at most 5, the prompt and the answer together; for up to 2048 "
+                                      "again from 20.."):
+        ask(entry, "hello")
+    assert said_at(1797465600.0).endswith(")") and "(UTC" in said_at(1797465600.0)
+    list(reply)
+    assert entry.longest_open("m") == 0
+
+
 def test_an_answer_that_would_not_fit_is_cut_where_the_context_ends_and_says_it_hit_its_limit():
     entry = an_entry(context=8)
     reply = ask(entry, "hello", n=12)

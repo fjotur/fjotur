@@ -16,6 +16,7 @@ import tomllib
 
 NAME = re.compile(r"^[A-Za-z0-9._-]+$")  # the characters the meeting point takes in a device's name
 from ..transport import NAME as POOL_NAME  # noqa: E402 - and how long a name it takes
+from .hours import Hours  # noqa: E402
 GIB = 2**30
 
 
@@ -35,6 +36,7 @@ class Unit:
     weights: tuple[str, ...] = ()  # empty: the machine's list
     one_token_a_pass: bool = False  # whole: write one token a pass, without guessing ahead from the text (for measuring)
     program: "ProgramRun | None" = None  # engine "program": a program unit lending this machine to command jobs
+    hours: str | None = None  # "08:00-24:00": lent only then, by this machine's clock (``hours.Hours``); none: all day
 
     @property
     def does(self) -> str:
@@ -224,7 +226,8 @@ def read_settings(text: str) -> Settings:
                        node=int(u["node"]) if u.get("node") is not None else None,
                        weights=tuple(u.get("weights", ())), one_token_a_pass=bool(u.get("one_token_a_pass", False)),
                        program=ProgramRun(str(u["folder"]), u.get("wsl"), u.get("wsl_user"), u.get("python"), u.get("code"),
-                                          u.get("credential"), u.get("uv")) if u["engine"] == "program" else None)
+                                          u.get("credential"), u.get("uv")) if u["engine"] == "program" else None,
+                       hours=str(Hours(u["hours"])) if u.get("hours") is not None else None)
                   for u in data.get("unit", []))
     given_way = data.get("yield", {})
     # What this machine lends to command jobs ([commands]) steps aside like a unit, under the name "commands": on a

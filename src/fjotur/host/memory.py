@@ -13,6 +13,10 @@ waited for until the job's processes are gone, and memory is looked at again bef
 says memory is critical, everything lent goes at once. A model that stepped aside stays out at least ``OUT_S`` and comes
 back once there has been room for it for ``BACK_S``.
 
+A model unit held outside its hours (``hours``) is not lent then, and its share is not set aside: command jobs may take
+it. When its hours begin it waits, its share still not set aside (a job running then is not stopped for it), until
+there has been room for its share for ``BACK_S``.
+
 The host tells the job processes over their standard input, one JSON line every look: the room, whether to take new
 jobs, and a stop to make, by its id until they answer ``MEMORY STOPPED <id> <attempt|none>``. Only the host decides.
 """
@@ -52,6 +56,9 @@ class Lending:
         self.keep_free_gib, self.lend_at_most_gib, self.short_of_memory = keep_free_gib, lend_at_most_gib, short_of_memory
         self.clock, self.say = clock, say
         self.out: dict[str, float] = {}  # model units stepped aside for memory, since when
+        self.away: frozenset[str] = frozenset()  # model units outside their hours: not lent, no share set aside
+        self.part_time: frozenset[str] = frozenset()  # model units that give hours: away some of every day
+        self.opening: dict[str, float | None] = {}  # their hours begun, waiting for room: since when there has been room
         self.take_new, self.why = True, ""
         self.short: dict | None = None  # why memory is short now, as a code with its numbers
         self.reading = None
@@ -74,6 +81,19 @@ class Lending:
     def change(self, **values) -> None:
         for key, value in values.items():
             setattr(self, key, value)
+
+    def set_away(self, names) -> None:
+        """The model units outside their hours now. One whose hours have begun waits for room like one that stepped
+        aside, and comes back once there has been room for it for ``BACK_S``."""
+        names = frozenset(names) & set(self.models)
+        opened = self.away - names
+        for name in names:
+            self.opening.pop(name, None)
+        if opened:
+            for name in opened:
+                self.opening[name] = None
+            self._did(f"{', '.join(sorted(opened))} opened: waiting for room", self.clock(), "opened", units=sorted(opened))
+        self.away = names
 
     def keep_bytes(self, total: int) -> int:
         return int((self.keep_free_gib if self.keep_free_gib is not None else keep_free_default(total)) * GIB)
@@ -103,7 +123,8 @@ class Lending:
         now = self.clock()
         r = self.reading = self.reader.now()
         keep, margin = self.keep_bytes(r.total_bytes), margin_bytes(r.total_bytes)
-        reserved = sum(self._unclaimed(name, lent) for name, lent in self.models.items())
+        reserved = sum(self._unclaimed(name, lent) for name, lent in self.models.items()
+                       if name not in self.away and name not in self.opening)
         headroom = r.available_bytes - reserved - keep  # what is left once the owner and the models have theirs
         commit = r.commit_left_bytes
         low = (headroom < 0 or r.pressure in ("warn", "critical") or (commit is not None and commit < 2 * GIB))
@@ -132,7 +153,9 @@ class Lending:
             elif now - self._low_since >= LOW_FOR_S:
                 self._give_one(now)
         self._maybe_back(now, low, headroom, margin)
-        self._tell_jobs(r, headroom, margin, reserved)
+        self._maybe_open(now, low, headroom, margin)
+        # A model waiting for room as its hours begin stops no job, and no new one takes its room meanwhile.
+        self._tell_jobs(r, headroom - sum(self.models[name] for name in self.opening), margin, reserved)
 
     def _unclaimed(self, name: str, lent: int) -> int:
         """What of a model unit's share the system still counts as available: all of it while it is stopped."""
@@ -141,7 +164,8 @@ class Lending:
         return lent if holds is None else max(0, lent - holds)
 
     def _running(self) -> list[str]:
-        return [m for m in self.models if m not in self.out and self.process_of(m) is not None]
+        return [m for m in self.models if m not in self.out and m not in self.away and m not in self.opening
+                and self.process_of(m) is not None]
 
     def _why(self, r, headroom: int) -> tuple[str, dict]:
         """Why memory is short: for the log, and as a code with its numbers for the page to say in its own words."""
@@ -221,18 +245,33 @@ class Lending:
             self._back_since = None
             self._did(f"{', '.join(names)} came back", now, "came_back", units=names)
 
+    def _maybe_open(self, now: float, low: bool, headroom: int, margin: int) -> None:
+        """A model whose hours have begun comes back once there has been room for its share for ``BACK_S``."""
+        for name, since in list(self.opening.items()):
+            if low or headroom - self.models[name] < margin:
+                self.opening[name] = None
+            elif since is None:
+                self.opening[name] = now
+            elif now - since >= BACK_S:
+                del self.opening[name]
+                self._did(f"{name} came back", now, "came_back", units=[name])
+
     def _did(self, what: str, now: float, code: str, **detail) -> None:
         self.last = (what, now, {"code": code, **detail})
         self.say(f"MEMORY: {what}")
 
     def _tell_jobs(self, r, headroom: int, margin: int, reserved: int) -> None:
         self._seq += 1
-        cap = None if self.lend_at_most_gib is None else self.lend_at_most_gib * GIB - sum(self.models.values())
+        lent_now = sum(lent for name, lent in self.models.items() if name not in self.away)
+        cap = None if self.lend_at_most_gib is None else self.lend_at_most_gib * GIB - lent_now
         self.room_gib = round(max(0, headroom - margin) / GIB, 1)
         # The most jobs could ever have here, with nothing else running: all of it less what the owner keeps, the
-        # models' shares and the margin, and no more than the owner lends. A job asking more will never start here.
-        most = r.total_bytes - self.keep_bytes(r.total_bytes) - sum(self.models.values()) - margin
-        most = most if cap is None else min(most, cap)
+        # shares of the models lent all day and the margin, and no more than the owner lends. A job asking more will
+        # never start here; one that fits only outside a model's hours waits for them.
+        all_day = sum(lent for name, lent in self.models.items() if name not in self.part_time)
+        most = r.total_bytes - self.keep_bytes(r.total_bytes) - all_day - margin
+        if self.lend_at_most_gib is not None:
+            most = min(most, self.lend_at_most_gib * GIB - all_day)
         word = {"seq": self._seq, "room_gib": round(max(0, headroom - margin) / GIB, 3),
                 "cap_gib": None if cap is None else round(max(0, cap) / GIB, 3), "most_gib": round(max(0, most) / GIB, 3),
                 "take_new": self.take_new, "why": self.why or None}
@@ -245,8 +284,8 @@ class Lending:
     # -- what the host holds, and what it says ------------------------------------------------------------------
 
     def held(self) -> frozenset[str]:
-        """The model units stepped aside for memory, by their workers' names."""
-        return frozenset(self.out)
+        """The model units stepped aside for memory, or waiting for room as their hours begin, by their workers' names."""
+        return frozenset(self.out) | frozenset(self.opening)
 
     def status(self) -> dict:
         r = self.reading

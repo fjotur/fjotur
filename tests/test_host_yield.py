@@ -393,7 +393,7 @@ def test_model_units_stepped_aside_for_memory_are_held_beside_what_the_owner_hol
     pause = tmp_path / "pause"
     supervisor = Supervisor()
     holding = Holding(Yielding(None, pause_file=pause), supervisor, "pc", ("card", "cpu"), (), None, say=lambda line: None,
-                      also=lambda: (memory["held"], memory["why"]))
+                      also=[lambda: (memory["held"], memory["why"])])
     holding.look()
     assert supervisor.held == set()
     memory.update(held=frozenset({"pc.cpu"}), why="3.0 GiB short of what the owner keeps")

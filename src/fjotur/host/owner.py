@@ -13,7 +13,7 @@ import ctypes
 import os
 import pathlib
 import time
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 
 from .plan import COMMANDS  # what a machine lends to command jobs, among its units' names: held by a file, not stopped
 
@@ -617,14 +617,14 @@ class Holding:
 
     def __init__(self, yielding: Yielding, supervisor, machine: str, lent: tuple[str, ...], given_way: tuple[str, ...],
                  commands_held: pathlib.Path | None = None, say: Callable[[str], None] = print,
-                 also: Callable[[], tuple[frozenset[str], str]] | None = None):
-        """``also``: workers (machine.unit) held for something else besides, and why: the model units stepped aside
-        for memory (``memory.Lending``)."""
+                 also: Sequence[Callable[[], tuple[frozenset[str], str]]] = ()):
+        """``also``: workers (machine.unit) held for something else besides, each source with why: the model units
+        stepped aside for memory (``memory.Lending``), units outside their hours (``hours.Schedule``)."""
         if not all(isinstance(name, str) and "." not in name for name in lent):
             raise ValueError(f"what a machine lends is named by its units' names, not its devices': {lent}")
         self._yielding, self._supervisor, self._machine = yielding, supervisor, machine
         self._lent, self._given_way, self._commands_held, self._say = tuple(lent), tuple(given_way), commands_held, say
-        self._also = also
+        self._also = tuple(also)
 
     def look(self) -> frozenset[str]:
         """Hold what should be held now and let go of the rest; what is held, by the units' names."""
@@ -632,10 +632,13 @@ class Holding:
         holding = to_hold(self._yielding.held_for, self._lent, self._given_way)
         units = [f"{self._machine}.{name}" for name in holding if name != COMMANDS]
         lent_units = [f"{self._machine}.{name}" for name in self._lent if name != COMMANDS]
-        also, also_why = self._also() if self._also is not None else (frozenset(), "")
-        self._supervisor.let_go([u for u in lent_units if u not in units and u not in also], self._yielding.why or also_why)
+        besides = [source() for source in self._also]
+        also = frozenset().union(*(held for held, _ in besides))
+        self._supervisor.let_go([u for u in lent_units if u not in units and u not in also],
+                                self._yielding.why or next((why for _, why in besides if why), ""))
         self._supervisor.hold(units, self._yielding.why)
-        self._supervisor.hold([u for u in sorted(also) if u not in units], also_why)
+        for held, why in besides:
+            self._supervisor.hold([u for u in sorted(held) if u not in units], why)
         held = self._commands_held
         if held is not None and (COMMANDS in holding) != held.exists():
             if COMMANDS in holding:

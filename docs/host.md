@@ -160,6 +160,7 @@ engine = "whole"
 threads = "8,16"
 memory_gib = 16
 # one_token_a_pass = true          # whole-number engine: write one token per pass, without guessing from the text so far (used when measuring device speed; the text written is the same)
+# hours = "08:00-24:00"            # lent only in these hours, by this machine's clock; may run past midnight ("22:00-07:00"); left out: all day
 ```
 
 - `python -m fjotur.host plan --settings host.toml [--build]`: takes stock of this machine and prints how each unit would start `serve`, plus the units that can't start and why
@@ -177,6 +178,8 @@ memory_gib = 16
   refused (the message is "a job on its lane may fill N positions, and this model's file has M"), never silently taking the smaller one. Today most whole-number model files have
   2,048 positions (27B and 35B-A3B have 8,192), so to raise `context` above 2,048, the position tables of the model files the pool will use must first be made longer
   (`reference/integer_spec.py` can swap them directly, with no need to export again). The front also checks this before laying out: each unit reports how many positions it can read its model to on its own core (the same file can give different numbers on different cores), and a unit whose number is short of `context` is left out of that model, with the reason in the front's log. A model may also have a context of its own (`--context-of MODEL=TOKENS` in `[front] args`, which the page's `PUT /api/context` writes): the front lays that model out for it and is told a new one while running, with no restart; the units need no change, since the front's layout tells them each row's `room`.
+- `hours` on a unit (since 2026-12-16): the unit is lent only in that daily window, by this machine's own clock, written `HH:MM-HH:MM` (`24:00` is midnight at its end; a window may run past midnight, such as `"22:00-07:00"` for nights only). The host's report says for each such unit `hours`, `open`, `closes_at` and `opens_at` (seconds since the epoch). Ten minutes before it closes, the front takes no new request longer than the pool's other devices would hold, and refuses it at once, saying how long a request may be and from when more is served again. At the close it waits for the requests that may still need more, then lays the model out without the unit, and the host holds the unit once it no longer answers, or 20 minutes after the close at the latest. Outside its hours the unit's memory share is not set aside, so command jobs may use it, and a job that fits only then waits for those hours rather than being refused. When its hours begin, it waits until there has been room for its share for two minutes (a job running then is not stopped for it, and no new job takes that room meanwhile), then comes back, and the front lays the model out for the context asked again.
+- A model is served for the context asked where the devices here hold it, and otherwise for the longest of 8,192, 16,384, 32,768, 65,536 and 131,072 below it that they do (since 2026-12-16), until they hold it again: a machine that goes away no longer leaves the model unserved when the rest could serve a shorter one.
 
 ## Staying on on the mini (brunna)
 
