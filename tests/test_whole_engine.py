@@ -3753,25 +3753,33 @@ def test_a_pass_of_a_model_in_later_forms_is_said_to_hold_what_such_passes_held_
     import types
 
     mib = 1 << 20
-    fed, _, looked_at, remembered = card.HELD[False]
+    fed, _, looked_at, remembered, at_least = card.HELD[False]
     inner, heads, kept, positions = 21504, 32, 4096, 256  # that model's sizes: a pass of 256 positions, what a job remembers gathered for it
-    said = lambda places: card.HOLDS_AT_LEAST + fed * inner * positions + looked_at * positions * heads * (places + 1) + remembered * kept * places  # noqa: E731
+    of = lambda count, places: at_least + fed * inner * count + looked_at * count * heads * (places + 1) + remembered * kept * places  # noqa: E731
+    said = lambda places: of(positions, places)  # noqa: E731
     # MiB, by the places looked back over. (Every layer then had all of them before it; since, a layer that looks at
     # its last 1,024 has no more than 1,279 for such a pass, so of the passes over more places these are what the
     # numbers were set by, and no longer what such a pass holds.)
     held = {256: 1184, 512: 1184, 1024: 1226, 2048: 1676, 4096: 2196, 8192: 4246}
     assert all(said(places) >= took * mib for places, took in held.items())
-    assert said(256) < 1.03 * held[256] * mib and said(8192) < 1.03 * held[8192] * mib and max(said(places) / (took * mib) for places, took in held.items()) < 1.3
+    assert said(256) < 1.1 * held[256] * mib and said(8192) < 1.04 * held[8192] * mib and max(said(places) / (took * mib) for places, took in held.items()) < 1.3
+    # Its narrower passes, the same day: the smallest held some 150 MiB whatever they looked over. Reckoned at what a
+    # pass of a model in the first forms holds at the least, they were over three times their sums, and every pass
+    # not made yet was taken to be so too: none of them is over its sum now, so none raises another.
+    narrower = {1: {64: 156, 128: 154, 256: 152, 512: 154, 4096: 1118}, 64: {64: 320, 128: 280, 256: 316, 512: 316, 1024: 316, 2048: 592}}
+    assert all(of(count, places) >= took * mib for count, by_places in narrower.items() for places, took in by_places.items())
+    assert max(of(count, places) / (took * mib) for count, by_places in narrower.items() for places, took in by_places.items()) < 2.5
+    assert all(of(1, places) >= 2 * card.HOLDS_AT_LEAST for places in narrower[1])  # (large enough to be heard if they were over: ``_keep``)
     model = card.Card("cpu", kept=card.computed_again).open(exported[AS_USED])
     assert model.first_forms and model.lies is None
     name = model._of_one(0, model.layers, True, model.positions, 16, model.positions)
     asks, most_kept = max(at.heads for at in model.at), max(at.kept for at in model.at)
 
     def by(numbers):
-        of_fed, _, of_looked, of_remembered = numbers
-        return card.HOLDS_AT_LEAST + of_fed * model.fed * 16 + of_looked * 16 * asks * (model.positions + 1) + of_remembered * most_kept * model.positions
+        of_fed, _, of_looked, of_remembered, least = numbers
+        return (card.HOLDS_AT_LEAST if least is None else least) + of_fed * model.fed * 16 + of_looked * 16 * asks * (model.positions + 1) + of_remembered * most_kept * model.positions
 
-    assert model._said(name) == by(card.HELD[True]) == by((52, 128, 4, 40))
+    assert model._said(name) == by(card.HELD[True]) == by((52, 128, 4, 40, 22 << 20)) and card.HELD[True][-1] is None
     model.first_forms = False
     assert model._said(name) == by(card.HELD[False]) > by(card.HELD[True])
     # Layers that look at their last positions only are said to have before them what their positions can see, and
@@ -3786,9 +3794,9 @@ def test_a_pass_of_a_model_in_later_forms_is_said_to_hold_what_such_passes_held_
     # A layer that looks at every place takes more than two stretches of them a stretch at a time: past 2,048 places
     # the pass is said to hold the same whatever the text's length (the layers of last positions then have the most).
     assert card.STRETCH == 1024 and [card.at_a_time(places) for places in (1024, 2048, 2049, 131072)] == [1024, 2048, 1024, 1024]
-    assert [now(places) for places in (2048, 4096, 8192, 32768, 131072)] == [1661, 1613, 1613, 1613, 1613] and now(2048) < said(2048) // mib
+    assert [now(places) for places in (2048, 4096, 8192, 32768, 131072)] == [1736, 1688, 1688, 1688, 1688] and now(2048) < said(2048) // mib
     gemma.in_stretches = False  # (a core that takes them all at once: as much more as there are places)
-    assert [now(places) for places in (2048, 4096, 8192, 32768)] == [1661, 2042, 2970, 8538]
+    assert [now(places) for places in (2048, 4096, 8192, 32768)] == [1736, 2117, 3045, 8613]
     gemma.in_stretches = True
     # ... and of several jobs' positions, each of a text of its own, the layers of last positions have their 1,024 at
     # most, and what the layers that look at every place remember is brought together as it lies, 16 bits a number

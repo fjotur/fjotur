@@ -142,14 +142,18 @@ FOR_PASSES = (3, 10)
 BESIDE_A_PASS = 32 << 20
 HOLDS_AT_LEAST = 22 << 20  # bytes a kept pass holds whatever its size, about (the smallest took 22 MiB each on the card these were measured on, or 2)
 # Bytes a pass of the layers holds (``OnCard._said``): for each of a position's inner numbers of the feed-forward step
-# (of a model of experts, of the experts chosen for it); for each place each head of a position looks at; and, where
-# what a job remembers is gathered for the pass, for each number it remembers of a place. By whether the file is in
-# the first form of each of its steps (``in_the_first_forms``): the first were set by six such models; the others by
-# the one model in later forms that has been on a card (Gemma 4 31B, layers 30 to 39 of it and 33 to 36, passes of
-# 256 positions over 256 to 8,192 places, an RTX 4070 Ti, 2026-12-16), whose passes held 2.1 to 3.5 times what the
-# first say: the least that none of those six passes held more than. A pass of fewer positions of such a model has
-# not been looked at.
-HELD = {True: (52, 128, 4, 40), False: (208, 208, 8, 84)}
+# (of a model of experts, of the experts chosen for it); for each place each head of a position looks at; where
+# what a job remembers is gathered for the pass, for each number it remembers of a place; and whatever its size. By
+# whether the file is in the first form of each of its steps (``in_the_first_forms``): the first were set by six
+# such models; the others by the one model in later forms that has been on a card (Gemma 4 31B, layers 30 to 39 of
+# it and 33 to 36, an RTX 4070 Ti, 2026-12-16: passes of 256 positions over 256 to 8,192 places, of 64 over 64 to
+# 2,048 and of 1 over 64 to 4,096, every layer then having all the places before it), the least that none of
+# those passes held more than. Its smallest passes held 152 to 156 MiB whatever they looked over: reckoned at 22,
+# they were three times over their sums, and every pass not made yet was then taken to be (a job that wrote a
+# token before it read a long text had no room for the read on a card with 4 GiB free). The sum is over what was
+# held by up to 2.4 times in the middle (a pass of 64 over 1,024 places): room kept for nothing, which is the
+# cheaper way to be wrong.
+HELD = {True: (52, 128, 4, 40, None), False: (196, 196, 8, 84, 160 << 20)}  # (None: what any kept pass holds at the least, ``HOLDS_AT_LEAST``)
 # Places a layer's attention takes at a time where it has more than twice as many before it and they are gathered for
 # the pass (``OnCard._attend_in_stretches``): what the pass holds of them is then no more than of so many, however
 # long the text. About what a layer that looks at its last 1,024 positions has before it at once.
@@ -2246,11 +2250,11 @@ class OnCard:
             as_they_lie = 4 * jobs * max((at.kept * over for at, over in zip(self.at, places) if at_a_time(over) < over), default=0) if name[0] == "together" else 0
             places = [at_a_time(over) for over in places]
         kept, asks = max(at.kept * over for at, over in zip(self.at, places)), max(at.heads * (over + 1) for at, over in zip(self.at, places))
-        fed, fed_of_experts, looked_at, remembered = HELD[self.first_forms]
+        fed, fed_of_experts, looked_at, remembered, at_least = HELD[self.first_forms]
         gathered = 0 if self.lies is not None else remembered * jobs * kept
         key_heads, heads, key_wide, wide, _ = self.matrices  # (where layers keep a matrix: a position's sums, values and what it reads, several times over)
         several = STREAMS_HOLD * positions * self.stream_width if self.streams > 1 else 0  # (the streams normalised, narrowed, and a weight for every number of each)
-        return (HOLDS_AT_LEAST + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered + as_they_lie
+        return ((HOLDS_AT_LEAST if at_least is None else at_least) + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered + as_they_lie
                 + 40 * positions * (key_heads * key_wide + heads * wide) + several)
 
     def passes_to_come(self) -> int:
