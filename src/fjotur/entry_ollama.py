@@ -80,6 +80,9 @@ class OllamaApi:
     def serves(self, path: str) -> bool:
         return path in _PATHS or path.startswith(_NOT_HERE)
 
+    def answers(self, path: str) -> bool:
+        return path in ("/api/chat", "/api/generate")
+
     def handle(self, http: BaseHTTPRequestHandler, path: str) -> None:
         if path.startswith(_NOT_HERE):
             raise _Bad(501, f"{path}: models are not pulled, made or embedded here; the pool serves {self._listed()}")

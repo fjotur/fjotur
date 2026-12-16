@@ -94,6 +94,9 @@ class AnthropicMessages:
     def serves(self, path: str) -> bool:
         return path in PATHS
 
+    def answers(self, path: str) -> bool:
+        return PATHS.get(path) == MESSAGES
+
     def handle(self, http: BaseHTTPRequestHandler, path: str) -> None:
         if http.command != "POST":
             raise _Bad(404, f"nothing at {http.command} {path}", "not_found_error")

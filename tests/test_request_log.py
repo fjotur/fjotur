@@ -137,4 +137,5 @@ def test_the_list_of_models_and_counting_are_not_requests_for_an_answer(tmp_path
     with logged(tmp_path) as server:
         assert post(server, "/v1/fjotur/count", {"requests": [{"model": "nope", "messages": []}]}) == 200
         assert post(server, "/v1/models", {}) == 404
+        assert post(server, "/v1/messages/count_tokens", {"model": "nope", "messages": []}) >= 400  # another format's count
     assert lines(tmp_path) == []

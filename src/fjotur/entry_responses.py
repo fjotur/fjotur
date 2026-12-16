@@ -90,6 +90,9 @@ class ResponsesApi:
     def serves(self, path: str) -> bool:
         return path in PATHS or path.startswith(RESPONSES + "/")
 
+    def answers(self, path: str) -> bool:
+        return PATHS.get(path) == RESPONSES
+
     def handle(self, http: BaseHTTPRequestHandler, path: str) -> None:
         if path not in PATHS:
             raise _Bad(404, f"nothing at {path}: a response is not kept here", "not_found_error")

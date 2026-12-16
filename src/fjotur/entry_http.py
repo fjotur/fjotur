@@ -174,6 +174,10 @@ class ApiFormat(Protocol):
     def serves(self, path: str) -> bool:
         ...
 
+    def answers(self, path: str) -> bool:
+        """Whether a request at ``path`` (one it serves) asks for an answer to be written, not for a count or a list."""
+        ...
+
     def handle(self, http: BaseHTTPRequestHandler, path: str) -> None:
         ...
 
@@ -194,6 +198,9 @@ class _OpenAIErrors:
 
     def serves(self, path: str) -> bool:
         return False
+
+    def answers(self, path: str) -> bool:
+        return path == "/v1/chat/completions"
 
     def handle(self, http, path: str) -> None:
         raise _Bad(404, f"nothing at {path}")
@@ -416,10 +423,10 @@ class EntryServer:
             http.stream_begun = False
 
     def _turned_away(self, http: BaseHTTPRequestHandler, api, path: str, why: str, model: str | None = None) -> None:
-        """A request for an answer turned away, told to the request log: one asked at a path of an answer (OpenAI's
-        chat completions, or any other format's). The list of models, counting, batches and paths of nothing are not
-        requests for an answer."""
-        if self._requests is not None and http.command == "POST" and (api is not self._openai or path == "/v1/chat/completions"):
+        """A request for an answer turned away, told to the request log: one asked at a path where its format writes an
+        answer (``ApiFormat.answers``). The list of models, counting, batches and paths of nothing are not requests for
+        an answer."""
+        if self._requests is not None and http.command == "POST" and api.answers(path):
             self._requests.refused(via=http.via, why=why, model=model)
 
     @staticmethod
