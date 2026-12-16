@@ -2078,12 +2078,15 @@ library's steps, and what the job remembers is gathered for each pass.
 **What turned the jobs away.** The core takes a pass not made yet to take what its sum says, raised by as much
 as the worst pass made so far was over its own sum. The worst was the smallest (3.45 times), so the pass over
 4,096 places, which holds 2.2 GiB, was taken to need 3.6. Replayed with the file's sizes through the core's own
-rule (no card: what is free given, and the least found at which the job is let in): by the old sum the job is
-turned away while the card's own figure for what is free is under 0.44 GiB, with 3.99 GiB of passes kept; by a
-sum that says what the pass holds it is let in with nothing free, since the passes kept give way. The driver's
-figure a moment after the refusal was 1.28 GiB free, which by that rule would have let the job in: the card's own
-figure was lower than the driver's by at least 0.85 GiB at that moment, and why is not known. The script now
-says the card's own figure and what it is made of when a job is turned away.
+rule (no card: what is free given, and the least found at which the job is let in), with the two passes kept
+that the card's memory then had room for (those over 1,024 and 2,048 places, 2.83 GiB; the earlier ones had
+given way while the last was made): by the old sum the job is turned away while less than 1.59 GiB is free, and
+the driver said 1.28 was; by a sum that says what the pass holds it is let in from 0.66 GiB free. How many
+passes were kept at that moment was not printed: two is what the card's memory comes to (the weights of the ten
+layers are 4.52 GiB, the job remembered 0.30, and in the run of four layers, where only one pass can have been
+kept, PyTorch held about 1.5 GiB beside weights, memory and that pass). With one kept the new sum would still
+turn the job away (1.86 GiB wanted free). The script now says, when a job is turned away, the card's own
+figure for what is free, what it is made of and how many passes are kept.
 
 **What is changed.**
 
