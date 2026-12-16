@@ -140,7 +140,7 @@ answers have not been measured for any model.
 | Model | Kind | Split across machines | Same text on every kind of device |
 | --- | --- | --- | --- |
 | Qwen4-35B-A3B | mixture of experts, 40 layers | yes | yes, on the three kinds in the table above |
-| Qwen3.8-27B | linear and full attention, 64 layers | not checked yet (served so far from one machine's processor) | not checked yet |
+| Qwen3.8-27B | linear and full attention, 64 layers | yes: served with 45 layers on a Mac mini's processor and 19 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
 | Qwen3.5 4B (the default where 7 GiB or more is lent) | linear and full attention, 32 layers | between two units on one machine (7 and 25 layers), with the same text; across two machines not checked yet | yes, on the M4 Pro processor and an NVIDIA T4 |
 | Qwen2.5 0.5B Instruct | dense, 24 layers | yes | yes |
 | Qwen2.5 1.5B Instruct (the default where less than 7 GiB is lent) | dense, 28 layers | yes | yes |
