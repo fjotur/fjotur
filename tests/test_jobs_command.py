@@ -432,9 +432,14 @@ def test_a_job_starts_here_only_into_the_room_the_host_says_and_is_stopped_uncou
     memory.take(json.dumps({"seq": 3, "room_gib": 4, "take_new": True}))
     drive(runner, folder, "owner", "roomy", until=("running",))
     attempt = folder.state("owner", "roomy")["attempts"][-1]["id"]
-    memory.take(json.dumps({"seq": 4, "room_gib": 0, "take_new": False, "why": "x", "stop": {"id": 7, "all": False}}))
+    memory.take(json.dumps({"seq": 4, "room_gib": 0, "take_new": False, "why": "x",
+                            "stop": {"id": 7, "all": False, "why": "the system says memory is warn (at 12:00:05: numbers)"}}))
     state = drive(runner, folder, "owner", "roomy", until=("queued",))
     assert state["attempts"][-1]["end"] == "memory"  # back in the line: said as such, then as what it waits for
+    assert state["attempts"][-1]["room_gib"] == 4.0  # what jobs here could have as it started
+    assert state["attempts"][-1]["why"].startswith(
+        "this machine's owner needed the memory back: the system says memory is warn (at 12:00:05: numbers)")
+    assert any(line.startswith("JOB owner/roomy RUNNING on ") and line.endswith("; 4.0 GiB room for jobs, 1 asked)") for line in lines)
     for _ in range(5):
         runner.step()
         time.sleep(0.05)

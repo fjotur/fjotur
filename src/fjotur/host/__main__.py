@@ -356,7 +356,7 @@ def main(argv=None) -> None:
                      if w.module == "fjotur.serve" and not on_card(w.unit.device)},
             tuple((["jobs"] if planned.jobs and settings.commands else []) + [w.device for w in planned.workers if w.unit.engine == "program"]),
             supervisor.tell, supervisor.pid_of, keep_free_gib=settings.keep_free_gib, lend_at_most_gib=settings.lend_at_most_gib,
-            short_of_memory=settings.short_of_memory, say=lambda line: print(line, flush=True))
+            short_of_memory=settings.short_of_memory, say=lambda line: print(line, flush=True), wall_clock=time.time)
     # Units that give hours are held outside them, once what they answer is done (``hours``); their memory is not set
     # aside then, for command jobs to take.
     import datetime as _dt

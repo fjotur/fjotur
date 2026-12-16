@@ -9,6 +9,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ## Unreleased
 
+- A command job stopped because its machine needed its memory back says when and the numbers the stop was decided on, in its attempt's `why` and in the host's log, and each attempt says the room there was for jobs as it started (`room_gib`). (checked by tests only)
 - The front writes a line for each request asked of the pool, answered or turned away, into `requests/` beside the host's settings (time, model, which way it came in, how it ended, tokens; nothing of what was asked or answered), kept 92 days. (checked by tests only)
 - The front can compute one of the models it serves in another precision on every device (`--compute-dtype WEIGHTS=float32`, or float16 or bfloat16), the same weights set against their own engine's precision. (checked on a real machine)
 - On Linux, a machine's AMD graphics cards are listed in its inventory with their name and memory. They are not lent yet: that waits until the card's core has been checked on a real one. A processor's own graphics is not counted as a card.

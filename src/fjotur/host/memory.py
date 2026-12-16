@@ -23,6 +23,7 @@ jobs, and a stop to make, by its id until they answer ``MEMORY STOPPED <id> <att
 
 from __future__ import annotations
 
+import datetime
 import json
 import time
 from collections.abc import Callable
@@ -48,13 +49,15 @@ class Lending:
     def __init__(self, reader, models: dict[str, int], jobs: tuple[str, ...], tell: Callable[[str, str], bool],
                  process_of: Callable[[str], int | None] = lambda name: None, *, keep_free_gib: float | None = None, lend_at_most_gib: float | None = None,
                  short_of_memory: str = "by_busy", clock: Callable[[], float] = time.monotonic,
-                 say: Callable[[str], None] = print):
+                 say: Callable[[str], None] = print, wall_clock: Callable[[], float] = time.time):
         """``reader``: this system's ``memory_now`` reader. ``models``: the model units lent here (workers' names) and the
         bytes each is lent. ``jobs``: the workers that run command jobs here. ``tell(worker, line)``: a line to a
-        worker's standard input. ``process_of(worker)``: the process of a model unit running now, or None."""
+        worker's standard input. ``process_of(worker)``: the process of a model unit running now, or None.
+        ``wall_clock``: the time of day, said with a stop and the numbers it was made on."""
         self.reader, self.models, self.jobs, self.tell, self.process_of = reader, dict(models), tuple(jobs), tell, process_of
         self.keep_free_gib, self.lend_at_most_gib, self.short_of_memory = keep_free_gib, lend_at_most_gib, short_of_memory
-        self.clock, self.say = clock, say
+        self.clock, self.say, self.wall_clock = clock, say, wall_clock
+        self._seen: tuple | None = None  # what the last look read and worked out: (reading, keep, reserved, headroom)
         self.out: dict[str, float] = {}  # model units stepped aside for memory, since when
         self.away: frozenset[str] = frozenset()  # model units outside their hours: not lent, no share set aside
         self.part_time: frozenset[str] = frozenset()  # model units that give hours: away some of every day
@@ -126,6 +129,7 @@ class Lending:
         reserved = sum(self._unclaimed(name, lent) for name, lent in self.models.items()
                        if name not in self.away and name not in self.opening)
         headroom = r.available_bytes - reserved - keep  # what is left once the owner and the models have theirs
+        self._seen = (r, keep, reserved, headroom)
         commit = r.commit_left_bytes
         low = (headroom < 0 or r.pressure in ("warn", "critical") or (commit is not None and commit < 2 * GIB))
         self._low_since = (self._low_since or now) if low else None
@@ -181,12 +185,13 @@ class Lending:
         if self._stop is not None:
             if set(self._answers) >= set(self.jobs) or now >= self._stop["until"]:
                 stopped = [a for a in self._answers.values() if a != "none"]
+                said = self._stop["why"]
                 self._stop, self._answers = None, {}
                 if not stopped:  # none runs here (a worker that did not answer has no job service to stop one for):
                     self._no_jobs_since = now  # nothing was given back, so the next in the order goes at once
                     self._settling_until = None
                     return
-                self._did(f"stopped command job {', '.join(stopped)}: {self.why}", now, "stopped_jobs", jobs=sorted(stopped))
+                self._did(f"stopped command job {', '.join(stopped)}: {said}", now, "stopped_jobs", jobs=sorted(stopped))
                 self._settling_until = now + AFTER_STOP_S
         if self._settling_until is not None and now >= self._settling_until:
             self._settling_until = None
@@ -222,7 +227,18 @@ class Lending:
 
     def _ask_stop(self, now: float, every: bool) -> None:
         self._stop_id += 1
-        self._stop, self._answers = {"id": self._stop_id, "all": every, "until": now + SETTLE_S}, {}
+        self._stop, self._answers = {"id": self._stop_id, "all": every, "until": now + SETTLE_S, "why": self._why_now()}, {}
+
+    def _why_now(self) -> str:
+        """Why memory is short, with when and the numbers it was worked out from: said with a stop, in this host's log
+        and in the stopped attempt's record, so that what stopped a job can be told apart afterwards."""
+        at = datetime.datetime.fromtimestamp(self.wall_clock()).strftime("%H:%M:%S")
+        if self._seen is None:
+            return f"{self.why} (at {at})"
+        r, keep, reserved, headroom = self._seen
+        return (f"{self.why} (at {at}: {r.available_bytes / GIB:.1f} GiB available, {keep / GIB:.1f} kept for the owner, "
+                f"{reserved / GIB:.1f} set aside for the model units, {headroom / GIB:.1f} left; the system says "
+                f"{r.pressure or 'nothing'} of its pressure)")
 
     def _step_aside(self, names: list[str], now: float) -> None:
         for name in names:
@@ -276,7 +292,7 @@ class Lending:
                 "cap_gib": None if cap is None else round(max(0, cap) / GIB, 3), "most_gib": round(max(0, most) / GIB, 3),
                 "take_new": self.take_new, "why": self.why or None}
         if self._stop is not None:
-            word["stop"] = {"id": self._stop["id"], "all": self._stop["all"]}
+            word["stop"] = {"id": self._stop["id"], "all": self._stop["all"], "why": self._stop["why"]}
         line = json.dumps(word)
         for worker in self.jobs:
             self.tell(worker, line)

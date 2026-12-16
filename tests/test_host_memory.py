@@ -274,3 +274,19 @@ def test_a_model_outside_its_hours_leaves_its_share_to_jobs_and_comes_back_when_
     reader.available = 60  # the job is done
     run(lent, clock, BACK_S + 10)
     assert lent.held() == frozenset() and said[-1] == "MEMORY: mini.cpu came back"
+
+
+def test_a_stop_says_when_and_the_numbers_it_was_made_on_to_the_jobs_and_in_the_log():
+    import datetime
+
+    noon = datetime.datetime(2026, 12, 17, 12, 0, 5).timestamp()
+    lent, clock, told, said = lending(Reader(available_gib=25), wall_clock=lambda: noon)
+    lent.heard("pc.cpu", "WORKING 1")
+    run(lent, clock, LOW_FOR_S + 2)
+    why = told[-1][1]["stop"]["why"]
+    # 64 GiB: 12.8 kept for the owner, the model's 16 set aside: 25 - 12.8 - 16 = -3.8 left
+    assert why == ("3.8 GiB short of what the owner keeps (at 12:00:05: 25.0 GiB available, 12.8 kept for the owner, "
+                   "16.0 set aside for the model units, -3.8 left; the system says normal of its pressure)")
+    lent.heard("jobs", f"MEMORY STOPPED {told[-1][1]['stop']['id']} a1")
+    lent.look()
+    assert said[-1] == f"MEMORY: stopped command job a1: {why}"

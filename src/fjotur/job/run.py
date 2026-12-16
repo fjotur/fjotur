@@ -105,6 +105,7 @@ class _Attempt:
     began: float | None = None  # when its command started (the runner's tick), on this machine
     cancel: threading.Event = dataclasses.field(default_factory=threading.Event)
     memory_stop: int | None = None  # the host asked for it to be stopped for memory, by this stop's id
+    memory_why: str | None = None  # and why, as it said: when, and the numbers it went by
     over: float | None = None  # the most it held once past what it asked (GiB): it is the first stopped for memory
 
 
@@ -577,7 +578,7 @@ class Runner:
         running = [(a.id, a.began, a.holding) for a in self.here.values() if a.began is not None and a.memory_stop is None]
         chosen = victim(running, bool(stop.get("all")), frozenset(a.id for a in self.here.values() if a.over is not None))
         for attempt_id in chosen:
-            self.here[attempt_id].memory_stop = stop["id"]
+            self.here[attempt_id].memory_stop, self.here[attempt_id].memory_why = stop["id"], stop.get("why")
         if chosen:
             self._memory_stops[stop["id"]] = set(chosen)
         else:
@@ -701,9 +702,14 @@ class Runner:
 
     def _begin(self, attempt: _Attempt, device: str) -> list:
         state = self.folder.state(attempt.caller, attempt.key)
-        attempts = state.get("attempts", []) + [{"id": attempt.id, "device": device, "started": self.clock().isoformat(), "end": None}]
+        # What jobs here could have as it started (the host's room, beside the others running): with what it asked, what a
+        # stop for memory later is set against.
+        room = self.memory.room_gib() if self.memory is not None and attempt.unit is None else None
+        attempts = state.get("attempts", []) + [{"id": attempt.id, "device": device, "started": self.clock().isoformat(), "end": None,
+                                                 **({"room_gib": round(room, 1)} if room is not None else {})}]
         self._write(attempt.caller, attempt.key, state="running", waiting=None, attempts=attempts)
-        self.say(f"JOB {attempt.caller}/{attempt.key} RUNNING on {device} (attempt {len(attempts)})")
+        self.say(f"JOB {attempt.caller}/{attempt.key} RUNNING on {device} (attempt {len(attempts)}"
+                 + (f"; {room:.1f} GiB room for jobs, {attempt.job.memory_gib:g} asked" if room is not None else "") + ")")
         with open(self.folder.job(attempt.caller, attempt.key) / "log.txt", "a", encoding="utf-8") as log:
             log.write(f"--- attempt {len(attempts)} on {device}, {attempts[-1]['started']} ---\n")
         return attempts
@@ -753,7 +759,8 @@ class Runner:
         if end == "runner stopped":
             attempts[-1]["why"] = self._stopping_said() or self.why_stopped()
         elif end == "memory":
-            attempts[-1]["why"] = "this machine's owner needed the memory back" + self._busiest("memory")
+            attempts[-1]["why"] = ("this machine's owner needed the memory back"
+                                   + (f": {attempt.memory_why}" if attempt.memory_why else "") + self._busiest("memory"))
             if attempt.over is not None:  # tried again asking the same, it would only be stopped again
                 attempts[-1]["why"] += f"; it held {outcome.peak_memory_gib:.1f} GiB, {attempt.job.memory_gib:g} GiB asked"
                 self._write(caller, key, attempts=attempts, **{k: v for k, v in changes.items() if v is not None})

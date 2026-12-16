@@ -181,6 +181,12 @@ or `footprint -p <pid>` (adding child processes too); on Linux, the Maximum resi
 with child processes, add them up). When handing in, leave at least **20%** more, and no less than **2 GiB**; when the data grows with the input, measure with the largest input.
 Each of the `attempts` has its own `peak_memory_gib` (the peak measured), and `memory`: one point every 30 seconds, `[seconds since the start, the highest GiB in those 30 seconds]`, which shows when memory grew (since 2026-12-13; earlier records don't have it). The `peak_memory_gib` on the record as a whole is the last attempt's. The next batch can be adjusted by it.
 
+An attempt that ran on the machine that took the job in also has `room_gib`: what command jobs there could have as it started,
+beside the others running (since 2026-12-17). One stopped because the machine needed its memory back says why in its `why`:
+the time, and the numbers the stop was decided on, either the system's own word that memory is under pressure or how far
+short of what the owner keeps the machine was, with the memory available, kept for the owner, set aside for the model units
+and left. The host's log says the same.
+
 ## The record you get back
 
 Every job has one, listing as many attempts as were made (redoing and spot checks both count):
