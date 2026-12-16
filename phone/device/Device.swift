@@ -453,6 +453,7 @@ final class Device {
                 "free_memory_bytes": memory - engine.usedBytes(),
                 // the phone's memory is shared with everything on it: what its owner lends is the measure
                 "device_room_bytes": NSNull(),
+                "device_room_by_context": NSNull(),  // (as the line above: nothing is said of the phone's memory by length of text)
                 "job_memory_bytes": Pairs(items: remembered),  // not counted against any row's budget
                 "measured_at": clock(),
             ]

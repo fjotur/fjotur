@@ -390,6 +390,7 @@ An assignment table (`assign`):
 | `running` | A list, each item `{"chunk_id", "job", "chunk": ref, "kind", "tokens_so_far"}` |
 | `free_memory_bytes` | The memory limit given to this system minus what the engine has already used |
 | `device_room_bytes` | The most weights plus job memory this device itself can hold, regardless of how much the owner lends: on a graphics card, the card's total minus what other programs use (the desktop, this process's CUDA runtime) minus the 256 MiB it never takes. Recorded passes that are replayed are not subtracted, because they step aside for weights and jobs. `null` when it cannot say (processors, MLX); units from before 2026-12-04 do not send it |
+| `device_room_by_context` | `map`: weights' name → { positions of text → bytes }: `device_room_bytes` where jobs are to read texts that long, for each model the unit has had open. Reading a long text takes room on a graphics card beside weights and job memory (the largest pass the read makes), more as the text is longer, so the figure falls with the length and can be 0. The lengths are 2,048, each twice the last, and last the most the model reads; a length between two goes by the longer one, and a length past the last does not fit. A model the unit has not had open is not in the map: `device_room_bytes` is then all there is to go by. `null` when the engine says no such thing (processors, MLX); units from before 2026-12-16 do not send it |
 | `job_memory_bytes` | `map`: `ref` → { job name → number of bytes } |
 | `measured_at` | The device's clock |
 

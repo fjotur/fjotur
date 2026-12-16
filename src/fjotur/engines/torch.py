@@ -432,6 +432,9 @@ class TorchEngine:
     def room_bytes(self) -> int | None:
         return None  # not told here: what the owner lends is the measure
 
+    def room_by_length(self) -> dict | None:
+        return None  # not told here
+
     def used_bytes(self) -> int:
         def total() -> int:
             return sum(self._nbytes(source, piece) for source in self._models.values() for piece in source.users)

@@ -241,6 +241,9 @@ class FakeEngine:
     def room_bytes(self):
         return self.room
 
+    def room_by_length(self):
+        return getattr(self, "rooms_by_length", None)  # set by a test
+
 
 class Stepped(FakeEngine):
     """Computes only when let: each pass waits for ``let(n)`` to have allowed

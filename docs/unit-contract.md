@@ -417,6 +417,7 @@ The concurrency curve is the most important item. The simulation found that a si
 | `running` | Which work chunks are being done now, and how far each has got | `ServerView.running` |
 | `free_memory_bytes` | The memory available now | None |
 | `device_room_bytes` | The most the device itself can hold (the card's total minus what other programs use), regardless of how much is lent; null when it cannot say | None |
+| `device_room_by_context` | The same where jobs are to read long texts, for each model the unit has had open: weights' name → positions of text → bytes; null when the engine says no such thing | None |
 | `owner_present` | Whether this device is now taken up by work the system does not manage, and what share is left available | `owner_load`, `available` |
 | `measured_at` | When this live data was measured | The simulator assumes it is current |
 

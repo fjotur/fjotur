@@ -417,6 +417,7 @@
 | `running` | 現在在做哪些工作塊、各自做了多少 | `ServerView.running` |
 | `free_memory_bytes` | 現在可用的記憶體 | 沒有 |
 | `device_room_bytes` | 裝置自己最多放得下多少(卡上的總量減去別的程式用的),不管借出多少;說不出來時是 null | 沒有 |
+| `device_room_by_context` | 工作要讀長文字時的同一個數字,這個單位開過的每個模型各一份:權重的名字 → 文字的位置數 → 位元組數;引擎說不出來時是 null | 沒有 |
 | `owner_present` | 這台現在是否被系統管不到的工作佔用,以及剩多少比例可用 | `owner_load`、`available` |
 | `measured_at` | 這份即時資料是什麼時候量的 | 模擬器假設是當下 |
 

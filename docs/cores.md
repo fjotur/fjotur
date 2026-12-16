@@ -2056,6 +2056,63 @@ are of two layouts (a window of 1,024 positions in some) and in later forms, so 
 library's steps, whose product already reads the weights once for a pass. Nothing here changes what Gemma takes
 on a card; where its time goes there has not been measured.
 
+## Graphics card: what a pass of the Gemma 4 31B holds, and room said by the length of text (2026-12-16)
+
+**What was found.** A unit holding ten layers of the Gemma 4 31B on the PC's card (12 GB) turned away every job
+that read past 2,048 positions. Three runs on that card (RTX 4070 Ti, the resident unit stopped, 2026-12-16
+10:23, `experiments/card_passes_kept.py`, layers 30 to 39 and 33 to 36) give what each pass of 256 positions
+held, by PyTorch's count, beside what the core's sum had said it would:
+
+| Places looked back over | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 |
+|---|---|---|---|---|---|---|
+| Held (MiB) | 1,184 | 1,184 | 1,226 | 1,676 | 2,196 | 4,246 |
+| The sum said (MiB) | 343 | 391 | 487 | 679 | 1,063 | 1,831 |
+| Times over | 3.45 | 3.03 | 2.52 | 2.47 | 2.07 | 2.32 |
+| The sum says now (MiB) | 1,214 | 1,314 | 1,514 | 1,914 | 2,714 | 4,314 |
+
+Four layers held what ten did: a pass's memory does not go by how many layers it is of. Making a pass took no
+more than it then held. The sum's numbers had been set by six models that are all in the first form of each step,
+whose heads read what a job remembers where it lies; this file is in later forms, its passes are made of the
+library's steps, and what the job remembers is gathered for each pass.
+
+**What turned the jobs away.** The core takes a pass not made yet to take what its sum says, raised by as much
+as the worst pass made so far was over its own sum. The worst was the smallest (3.45 times), so the pass over
+4,096 places, which holds 2.2 GiB, was taken to need 3.6. Replayed with the file's sizes through the core's own
+rule (no card: what is free given, and the least found at which the job is let in): by the old sum the job is
+turned away while the card's own figure for what is free is under 0.44 GiB, with 3.99 GiB of passes kept; by a
+sum that says what the pass holds it is let in with nothing free, since the passes kept give way. The driver's
+figure a moment after the refusal was 1.28 GiB free, which by that rule would have let the job in: the card's own
+figure was lower than the driver's by at least 0.85 GiB at that moment, and why is not known. The script now
+says the card's own figure and what it is made of when a job is turned away.
+
+**What is changed.**
+
+- The sum for a pass has numbers of its own for a file in later forms (`card.HELD`): the least that none of the
+  six passes held more than. It is over by up to a quarter in the middle (2,714 for 2,196). It is set by passes
+  of 256 positions over up to 8,192 places of one model on one card; narrower passes and longer texts have not
+  been looked at, and the last step measured (4,096 to 8,192) grew faster than the sum's line does, so past
+  8,192 it may say too little.
+- One worst ratio for every pass of the layers is as it was. With the sum near what was held it raises
+  nothing here; a pass of few positions far over its sum would still raise every wide one.
+- A card says its room by the length of text (`Engine.room_by_length`, sent by a unit as
+  `device_room_by_context`): for each model it has had open, from 2,048 positions, each length twice the last,
+  to the most the model reads. What is said for the passes is a share of the card (three tenths) or what the
+  model's kept passes come to; a read cannot do without the largest pass it makes, and where that is more than
+  the share, the room is less by the difference. A layout made by the one figure for every length filled the
+  card so that no long read fitted. On a card of 11.99 GiB with 1.20 used by others, by the sums (GiB):
+
+| Positions of text | 2,048 | 4,096 | 8,192 | 16,384 | 32,768 | 131,072 |
+|---|---|---|---|---|---|---|
+| Gemma 4 31B: a read takes | 2.37 | 3.15 | 4.71 | 7.84 | 14.09 | 51.59 |
+| Gemma 4 31B: room for weights and memory | 6.94 | 6.94 | 5.83 | 2.70 | 0 | 0 |
+| 27B: a read takes | 0.86 | 0.91 | 1.00 | 1.19 | 1.57 | 3.82 |
+| 27B: room for weights and memory | 6.94 | 6.94 | 6.94 | 6.94 | 6.94 | 6.72 |
+
+**Not done.** The layout does not read the new figure yet. Nothing here makes a pass of this model smaller: it
+gathers all a job remembers for every pass, 344 KB a place, though 50 of its 60 layers look at their last 1,024
+places only; a text of 32,768 positions takes more than the card has for one pass. No run on a card has been made
+since the change.
+
 ## Still unknown
 
 - The phone's processor has been measured (`docs/measuring_on_a_phone.md` section three: the C core compiled over as it is, same hashes, 0.5B about 52 tokens per second when cold and about 37 when hot); there are no numbers at all for the phone's graphics chip yet.

@@ -21,7 +21,8 @@ import integer_spec  # noqa: E402
 
 from fjotur.contract import Allowed, Array, ChunkRef, JobState, LayerState, MatrixState, Part, Sampling  # noqa: E402
 from fjotur.engine import CannotTakeBack, EngineError, NoRoom  # noqa: E402
-from fjotur.engines.whole.engine import WholeEngine  # noqa: E402
+from fjotur.engines.layout import same_weights  # noqa: E402
+from fjotur.engines.whole.engine import WholeEngine, lengths_read  # noqa: E402
 from fjotur.engines import makers  # noqa: E402
 from fjotur.engines.whole import card, chance, image  # noqa: E402
 from fjotur.engines.whole.forward import Processor  # noqa: E402
@@ -3670,22 +3671,26 @@ def test_what_a_card_can_hold_is_its_own_memory_less_what_others_use_what_is_nev
     assert Processor((2, 3), laid=None).room_bytes() is None
 
 
-def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_of_them_makes(exported):
+def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_of_them_makes(exported, tmp_path):
     """What a card says for its passes is a share of it, or what the passes its model keeps come to where that is
-    less. A read of a long text cannot do without the one largest pass it makes, whatever is kept: asked its
-    room for texts of a length, the card says no less for its passes than that. So a small card says less room
-    for long texts than for short ones, and none where the pass alone is more than it has; a large one says
-    the same for every length. What a read takes is the core's sum for the pass of as many positions as are
-    computed at once looking back over all the job then remembers (or the pass of one, where that is more),
-    raised as passes of its kind have been found to take more to make, with what the card takes beside its
-    recordings; of a text longer than the model reads, as of its longest; and it is still said when the model
-    is gone."""
-    import gc
+    less. A read of a long text cannot do without the one largest pass it makes, whatever is kept: told what
+    a read takes, the card says no less for its passes than that. So a small card says less room for long
+    texts than for short ones, and none where the pass alone is more than it has; a large one says the same
+    for every length. What a read takes is the model's own word: its sum for the pass of as many positions as
+    are computed at once looking back over all the job then remembers (or the pass of one, where that is
+    more), raised as passes of its kind have been found to take more to make, with what the card takes beside
+    its recordings; of a text longer than the model reads, as of its longest.
 
-    gib, mib = 1 << 30, 1 << 20
+    The engine says it for each model it has had open, by lengths from 2,048 positions, each twice the last,
+    to the most the model reads, and still when the model is let go; a model says nothing of another's (one
+    whose passes are large does not leave a card without room for the long texts of one whose passes are
+    small). An engine on a processor says none."""
+    gib = 1 << 30
     core = card.Card("cpu", kept=card.computed_again)
     core.memory_bytes, core.others, core.others_first = 12 * gib, gib, gib
-    assert core.room_bytes(8192) == core.room_bytes() == 11 * gib - card.LEFT_FREE - for_passes(12 * gib)  # no model has said anything
+    share = for_passes(12 * gib)
+    assert core.room_bytes(1) == core.room_bytes() == 11 * gib - card.LEFT_FREE - share  # no model has said anything: the share
+    assert core.room_bytes(share + 5) == core.room_bytes() - 5 and core.room_bytes(20 * gib) == 0
     model = core.open(exported[AS_USED])
     size, beside = model.positions, card.BESIDE_A_PASS * card.KEPT
 
@@ -3696,24 +3701,77 @@ def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_o
         return max(model._said(model._of_one(0, model.layers, True, memory, count, memory)) for count in (min(card.AT_ONCE, memory), 1)) + beside
 
     assert [model.reading_takes(n) for n in (1, 64, 65, size, size + 1, 1 << 17)] == [read_of(n) for n in (1, 64, 65, size, size, size)]
-    assert model.reading_takes(size) > model.reading_takes(64) > beside and model.reading_takes(size) < model.passes_to_come()
-    assert core.reads_said == {length: read_of(length) for length in card.READ_UP_TO}
+    assert core.reading_takes(model, size) == model.reading_takes(size) > model.reading_takes(64) > beside and model.reading_takes(size) < model.passes_to_come()
     for_all = core.room_bytes()
     assert for_all == 11 * gib - card.LEFT_FREE - model.passes_to_come()
-    assert all(core.room_bytes(length) == for_all for length in (1, 2048, 8192, 1 << 17, 1 << 20))  # the passes kept are said for already, and hold the largest
-    # A model found to take far more to make a pass than its sum says (as one computed by the library's steps did): a read is past the share.
-    model.over["layers"] = (1.0, 1.5 * for_passes(12 * gib) / model._said(model._of_one(0, model.layers, True, size, min(card.AT_ONCE, size), size)))
+    assert all(core.room_bytes(model.reading_takes(length)) == for_all for length in (1, 2048, size))  # the passes kept are said for already, and hold the largest
+    # A model found to take far more to make a pass than its sum says: a read is past the share.
+    model.over["layers"] = (1.0, 1.5 * share / model._said(model._of_one(0, model.layers, True, size, min(card.AT_ONCE, size), size)))
     takes = model.reading_takes(size)
-    assert takes > for_passes(12 * gib) > model.passes_to_come() and core.room_bytes() == for_all  # (what is kept gives way: the figure for no length does not fall)
-    assert core.room_bytes(size) == core.room_bytes(1 << 17) == 11 * gib - card.LEFT_FREE - takes < for_all
-    assert core.room_bytes(1) == 11 * gib - card.LEFT_FREE - core.reads_said[card.READ_UP_TO[0]]
+    assert takes > share > model.passes_to_come() and core.room_bytes() == for_all  # (what is kept gives way: the figure for no length does not fall)
+    assert core.room_bytes(takes) == 11 * gib - card.LEFT_FREE - takes < for_all
     core.memory_bytes = 4 * gib  # a card the pass alone is too much for: nothing can be put on it for such texts, though the share leaves some
-    assert takes > 3 * gib and core.room_bytes(size) == 0 < core.room_bytes()
-    core.memory_bytes = 12 * gib
-    said = dict(core.reads_said)
-    del model
-    gc.collect()
-    assert not core.models and core.reads_said == said and core.room_bytes(size) == 11 * gib - card.LEFT_FREE - takes
+    assert takes > 3 * gib and core.room_bytes(takes) == 0 < core.room_bytes()
+
+    # the engine: for each model it has had open, by length
+    assert lengths_read(131072) == [2048, 4096, 8192, 16384, 32768, 65536, 131072] and lengths_read(40960) == [2048, 4096, 8192, 16384, 32768, 40960]
+    assert lengths_read(2048) == [2048] and lengths_read(96) == [96] and lengths_read(2049) == [2048, 2049]
+    np.savez(tmp_path / "a.npz", **exported[AS_USED])
+    np.savez(tmp_path / "b.npz", **exported[AS_USED])
+    core = card.Card("cpu", kept=card.computed_again)
+    engine = WholeEngine(lambda weights: tmp_path / f"{weights}.npz", core)
+    assert engine.room_by_length() is None  # the card has told nothing yet
+    core.memory_bytes, core.others, core.others_first = 12 * gib, gib, gib
+    assert engine.room_by_length() == {}
+    a, b = ChunkRef("a"), ChunkRef("b")
+    engine.load(a)
+    whole = engine._models[same_weights(a)].whole
+    lengths = lengths_read(whole.positions)
+    said = engine.room_by_length()
+    assert said == {"a": {length: core.room_bytes(whole.reading_takes(length)) for length in lengths}} and said["a"][lengths[-1]] == core.room_bytes()
+    whole.over["layers"] = (1.0, 1.5 * share / whole._said(whole._of_one(0, whole.layers, True, lengths[-1], min(card.AT_ONCE, lengths[-1]), lengths[-1])))
+    less = engine.room_by_length()["a"]  # (asked while the model is open, it says anew)
+    assert less[lengths[-1]] == 11 * gib - card.LEFT_FREE - whole.reading_takes(lengths[-1]) < core.room_bytes()
+    engine.load(b)
+    engine.unload(a)
+    del whole
+    engine._forget(same_weights(a))  # (as a model is let go whose load came to nothing)
+    assert same_weights(a) not in engine._models
+    both = engine.room_by_length()
+    assert both["a"] == less and both["b"][lengths[-1]] == core.room_bytes() > less[lengths[-1]]  # a's is remembered, and is not b's
+    engine.close()
+    on_a_processor = WholeEngine(lambda weights: tmp_path / f"{weights}.npz", Processor())
+    on_a_processor.load(a)
+    assert on_a_processor.room_bytes() is None and on_a_processor.room_by_length() is None and on_a_processor._reads == {}
+    on_a_processor.close()
+
+
+def test_a_pass_of_a_model_in_later_forms_is_said_to_hold_what_such_passes_held_on_a_card(exported):
+    """The core's sum for what a pass of the layers holds was set by models in the first form of each step. The
+    passes of the one model in later forms that has been on a card (Gemma 4 31B on a 12 GB card, 2026-12-16)
+    held two to three and a half times that, so a read the card had room for was turned away and a layout was
+    made by too little. For such a file the sum goes by numbers of its own: no less than each of those passes
+    held, and not a third more than the largest of them; a file in the first forms is said to hold what it
+    was."""
+    mib = 1 << 20
+    fed, _, looked_at, remembered = card.HELD[False]
+    inner, heads, kept, positions = 21504, 32, 4096, 256  # that model's sizes: a pass of 256 positions, what a job remembers gathered for it
+    said = lambda places: card.HOLDS_AT_LEAST + fed * inner * positions + looked_at * positions * heads * (places + 1) + remembered * kept * places  # noqa: E731
+    held = {256: 1184, 512: 1184, 1024: 1226, 2048: 1676, 4096: 2196, 8192: 4246}  # MiB, by the places looked back over
+    assert all(said(places) >= took * mib for places, took in held.items())
+    assert said(256) < 1.03 * held[256] * mib and said(8192) < 1.03 * held[8192] * mib and max(said(places) / (took * mib) for places, took in held.items()) < 1.3
+    model = card.Card("cpu", kept=card.computed_again).open(exported[AS_USED])
+    assert model.first_forms and model.lies is None
+    name = model._of_one(0, model.layers, True, model.positions, 16, model.positions)
+    asks, most_kept = max(at.heads for at in model.at), max(at.kept for at in model.at)
+
+    def by(numbers):
+        of_fed, _, of_looked, of_remembered = numbers
+        return card.HOLDS_AT_LEAST + of_fed * model.fed * 16 + of_looked * 16 * asks * (model.positions + 1) + of_remembered * most_kept * model.positions
+
+    assert model._said(name) == by(card.HELD[True]) == by((52, 128, 4, 40))
+    model.first_forms = False
+    assert model._said(name) == by(card.HELD[False]) > by(card.HELD[True])
 
 
 class ToldBeside(card.Card):

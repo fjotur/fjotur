@@ -493,6 +493,9 @@ class MlxEngine:
     def room_bytes(self) -> int | None:
         return None  # the machine's memory is shared with everything else on it: what the owner lends is the measure
 
+    def room_by_length(self) -> dict | None:
+        return None  # as ``room_bytes``: what the owner lends is the measure
+
     def used_bytes(self) -> int:
         """Memory held by model weights, counting what chunks share once."""
 

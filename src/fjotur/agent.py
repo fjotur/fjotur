@@ -104,6 +104,12 @@ class _Stream:
 
 
 
+def by_length(rooms: dict | None) -> dict | None:
+    """An engine's room by length of text as a report carries it: the lengths as text (they are names in what
+    crosses between devices)."""
+    return None if rooms is None else {weights: {str(length): room for length, room in said.items()} for weights, said in rooms.items()}
+
+
 def _counts_what_it_is_given(sampling: Sampling, ref: ChunkRef, tokens, hidden) -> None:
     """Refuse a pass a penalty would be counted wrong in, before anything is read: one that does not say where the
     answer begins, and one that reaches the chunk that chooses with a hidden state and not the tokens it is of (a
@@ -854,6 +860,9 @@ class DeviceAgent:
                 "free_memory_bytes": self._memory - self._engine.used_bytes(),
                 # the most the device itself can hold, whatever is lent: a card shared with the desktop has less
                 "device_room_bytes": self._engine.room_bytes(),
+                # the same where jobs are to read long texts, which take room of the device beside weights and what
+                # jobs remember: weights' name -> positions of text -> bytes; None where the engine says no such thing
+                "device_room_by_context": by_length(self._engine.room_by_length()),
                 "job_memory_bytes": remembered,  # not counted against any slot's budget
                 "measured_at": self._clock(),
             }

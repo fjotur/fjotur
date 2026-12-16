@@ -411,6 +411,10 @@ def test_the_device_says_how_much_it_holds_of_its_own_where_its_engine_can_tell(
     assert agent.live()["device_room_bytes"] is None
     engine.room = 80
     assert agent.live()["device_room_bytes"] == 80 and agent.live()["free_memory_bytes"] == 63
+    # ... and how much where jobs are to read long texts, for each model its engine has had open: the lengths as names
+    assert agent.live()["device_room_by_context"] is None
+    engine.rooms_by_length = {"a": {2048: 80, 4096: 61, 8192: 0}, "b": {96: 80}}
+    assert agent.live()["device_room_by_context"] == {"a": {"2048": 80, "4096": 61, "8192": 0}, "b": {"96": 80}}
 
 
 def test_how_long_a_job_may_grow_reaches_the_engine_with_the_rows_that_say_it():

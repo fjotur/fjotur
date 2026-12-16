@@ -117,6 +117,16 @@ class Engine(Protocol):
         by. Answered from what is already known: never waits for a computation, nor for the engine's lock."""
         ...
 
+    def room_by_length(self) -> dict[str, dict[int, int]] | None:
+        """``room_bytes`` where jobs are to read long texts, for each model the engine has had open (by its
+        weights' name): a length of text -> the most the device can then hold of weights and what jobs
+        remember. The lengths are 2,048 positions, twice that, and so on, and last the most the model reads; a
+        text of a length between two is to go by the longer. Reading a long text takes room of the device
+        beside those two, more as the text is longer, and a device filled by ``room_bytes`` may have none left
+        for it. None where the engine says no such thing; a model it has not had open is not in it. Answered as
+        ``room_bytes`` is: never waits."""
+        ...
+
     def bytes_together(self, refs: Collection[ChunkRef]) -> int:
         """Memory these chunks would take if loaded together, shared weights
         counted once. Answers without loading anything."""
