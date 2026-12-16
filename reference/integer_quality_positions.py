@@ -5,6 +5,7 @@ in the model's own chat format.
     python reference/integer_quality_positions.py --texts FILE --original DIR --gguf PART.gguf [PART.gguf ...] --config CONFIG.json
     python reference/integer_quality_positions.py --texts FILE --original DIR --weights MODEL_DIR                (the original's own files)
     python reference/integer_quality_positions.py --texts FILE --original DIR --model FILE.npz [--out FILE.json] [--threads 8,16] [--parts 3]
+    python reference/integer_quality_positions.py --texts FILE --original DIR --reading DIR [--out FILE.json]       (another floating-point reading)
 
 Three steps, each on the machine that has what it needs. The first writes the texts as tokens: a handful of
 conversations kept here (two languages; explaining, code, steps of reasoning, a list, several turns), each worded
@@ -281,9 +282,16 @@ def whole_numbers(args, texts):
         finally:
             engine.unload(ref)
     del streams
+    set_against(args, texts, report, everywhere, answers, took,
+                lambda number, name, tokens: torch.frombuffer(bytearray(scores.pop(name).data), dtype=torch.float32).reshape(len(tokens), -1))
+
+
+def set_against(args, texts, report, everywhere, answers, took, reading):
+    """Each text as ``reading`` gives it (its scores at every position), set against what the original gave; what is
+    found goes into ``report`` and, with ``--out``, is written."""
     for number, (name, text) in enumerate(texts["texts"].items()):
         tokens = text["tokens"]
-        whole = torch.frombuffer(bytearray(scores.pop(name).data), dtype=torch.float32).reshape(len(tokens), -1)
+        whole = reading(number, name, tokens)
         found = compared(whole, torch.from_numpy(np.load(args.original / f"{number}.npy")))
         writing = {key: value[max(text["answer"] - 1, 0):] for key, value in found.items()}  # the position before the answer's first token chooses it
         everywhere.append(found)
@@ -302,6 +310,20 @@ def whole_numbers(args, texts):
         args.out.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
 
 
+def another_reading(args, texts):
+    """Another floating-point reading of the same texts (``--reading``: what ``--gguf`` or ``--weights`` wrote into a
+    folder, such as a quantized file's weights read in floating point), set against what the original gave as a
+    whole-number model is: how far that reading alone is from the original."""
+    for folder in (args.original, args.reading):
+        if json.loads((folder / "texts.json").read_text(encoding="utf-8")) != texts:
+            raise SystemExit(f"{folder} holds a reading of other texts than {args.texts}")
+    read_by = [json.loads((folder / "read.json").read_text(encoding="utf-8")) if (folder / "read.json").exists() else None for folder in (args.original, args.reading)]
+    report = {"model": None, "sha256": None, "reading": read_by[1], "texts_sha256": hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest(),
+              "numerics": ["floating point"], "format": texts["format"], "original": read_by[0], "parts": None, "texts": {}}
+    set_against(args, texts, report, [], [], {name: 0.0 for name in texts["texts"]},
+                lambda number, name, tokens: torch.from_numpy(np.load(args.reading / f"{number}.npy")))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--prepare", type=pathlib.Path, help="write --texts with this folder's tokenizer, and stop")
@@ -313,6 +335,7 @@ def main():
     parser.add_argument("--weights", type=pathlib.Path, help="the original's own files (a folder): read the texts with those, into --original")
     parser.add_argument("--room-gib", type=float, default=8.0, help="the file's weights kept in memory at once, in floating point")
     parser.add_argument("--model", type=pathlib.Path, help="the whole-number model: read the texts with it and set them against --original")
+    parser.add_argument("--reading", type=pathlib.Path, help="a folder: another floating-point reading of the texts (as --gguf or --weights wrote it), set against --original")
     parser.add_argument("--threads", default="8,16")
     parser.add_argument("--parts", type=int, default=1, help="with --model: the engine holds the model so many parts of its layers one after another (a model larger than the memory there is)")
     parser.add_argument("--out", type=pathlib.Path, help="what was found, as numbers (JSON)")
@@ -323,14 +346,16 @@ def main():
             raise SystemExit("--prepare goes with --format: the texts are worded as the model's own chat format words them")
         prepare(args)
         return
-    if args.original is None or sum(given is not None for given in (args.gguf, args.weights, args.model)) != 1 or (args.gguf is not None and args.config is None):
-        raise SystemExit("with --original, one of: --gguf and --config, or --weights (the floating-point model reads the texts); --model (the whole-number model is set against it)")
+    if args.original is None or sum(given is not None for given in (args.gguf, args.weights, args.model, args.reading)) != 1 or (args.gguf is not None and args.config is None):
+        raise SystemExit("with --original, one of: --gguf and --config, or --weights (the floating-point model reads the texts); --model (the whole-number model is set against it); --reading (another reading is)")
     if args.stop_below_gib is not None:
         memory_watch.watch(args.stop_below_gib, str(args.original) + ".trace.log")
     texts = json.loads(args.texts.read_text(encoding="utf-8"))
     with torch.no_grad():
         if args.model is not None:
             whole_numbers(args, texts)
+        elif args.reading is not None:
+            another_reading(args, texts)
         else:
             original(args, texts, a_gguf_files if args.gguf is not None else its_own_files)
 
