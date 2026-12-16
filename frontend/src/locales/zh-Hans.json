@@ -30,6 +30,8 @@
   "m.measuring": "首次启动，正在测速度",
   "m.measuringEta": "首次启动，正在测速度 · 约 {{n}} 分钟",
   "m.running": "运行中",
+  "m.kept_one": "记住 {{count}} 段对话",
+  "m.kept_other": "记住 {{count}} 段对话",
   "m.downloading": "下载中 {{pct}}%",
   "m.failed": "下载失败",
   "m.noRoom": "磁盘还差 {{missing}}",

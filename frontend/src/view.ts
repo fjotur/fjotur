@@ -66,8 +66,10 @@ export interface ModelView {
   thinking: "optional" | "always" | null;
   measuring: { etaS: number | null } | null;
   context: number | null;
-  // The lengths that may be chosen, shortest first: how many conversations each keeps, or what it is short of.
-  contexts: { tokens: number; fits: boolean; seats: number | null; short: ModelView["short"]; fileMost: number | null; why: string | null }[];
+  kept: number | null; // answered conversations kept now
+  // The lengths that may be chosen, shortest first: how many requests each serves at once and how many answered
+  // conversations it keeps, or what it is short of.
+  contexts: { tokens: number; fits: boolean; seats: number | null; kept: number | null; short: ModelView["short"]; fileMost: number | null; why: string | null }[];
 }
 
 export interface WarmthView {
@@ -361,10 +363,12 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
       thinking: placed?.thinking ?? null,
       measuring: placed?.measuring ? { etaS: placed.measuring.eta_s ?? null } : null,
       context: placed?.context ?? null,
+      kept: placed?.kept ?? null,
       contexts: Object.entries(placed?.contexts || {}).map(([tokens, c]) => ({
         tokens: Number(tokens),
         fits: c.fits,
         seats: c.fits ? c.seats ?? null : null,
+        kept: c.fits ? c.kept ?? null : null,
         short: c.fits ? null : shortOf(c.missing),
         fileMost: c.fits ? null : c.file_positions ?? null,
         why: c.fits ? null : c.why ?? null,

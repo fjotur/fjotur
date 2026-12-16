@@ -36,26 +36,26 @@
     }
    ],
    "thinking": "optional",
-   "context": 32768,
+   "context": 32768, "kept": 3,
    "contexts": {
     "8192": {
      "fits": true,
-     "seats": 6,
+     "seats": 6, "kept": 4,
      "devices": ["mini.gpu"]
     },
     "16384": {
      "fits": true,
-     "seats": 4,
+     "seats": 4, "kept": 4,
      "devices": ["mini.gpu"]
     },
     "32768": {
      "fits": true,
-     "seats": 3,
+     "seats": 3, "kept": 3,
      "devices": ["mini.gpu"]
     },
     "65536": {
      "fits": true,
-     "seats": 1,
+     "seats": 1, "kept": 1,
      "devices": ["mini.gpu"]
     },
     "131072": {

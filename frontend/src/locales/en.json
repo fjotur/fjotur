@@ -30,6 +30,8 @@
   "m.measuring": "First start, measuring speed",
   "m.measuringEta": "First start, measuring speed · about {{n}} min",
   "m.running": "Running",
+  "m.kept_one": "Remembers {{count}} conversation",
+  "m.kept_other": "Remembers {{count}} conversations",
   "m.downloading": "Downloading {{pct}}%",
   "m.failed": "Download failed",
   "m.noRoom": "{{missing}} more disk needed",

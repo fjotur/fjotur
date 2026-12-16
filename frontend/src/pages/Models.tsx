@@ -40,13 +40,13 @@ export function Models() {
               <span className="kind" aria-hidden="true"><Icon of={drawn} /></span>
               <div>
                 <div className="name">{view.shortName(m.name)}</div>
-                <div className="muted small">{view.gib(m.size) ?? ""}</div>
+                <div className="muted small">{[view.gib(m.size), m.running && m.kept != null && !(m.context && m.contexts.length) ? t("m.kept", { count: m.kept }) : null].filter(Boolean).join(" · ")}</div>
                 {m.running && m.context && m.contexts.length ? (
                   <select className="small-select" aria-label={t("ctx.label")} value={m.context} onChange={(e) => chooseContext(m.name, Number(e.target.value))}>
                     {m.contexts.some((c) => c.tokens === m.context) ? null : <option value={m.context}>{view.contextLabel(m.context)}</option>}
                     {m.contexts.map((c) => (
                       <option key={c.tokens} value={c.tokens} disabled={!c.fits} title={c.why ?? undefined}>
-                        {c.fits ? (c.seats ? t("ctx.seats", { size: view.contextLabel(c.tokens), seats: c.seats }) : view.contextLabel(c.tokens))
+                        {c.fits ? [c.seats ? t("ctx.seats", { size: view.contextLabel(c.tokens), seats: c.seats }) : view.contextLabel(c.tokens), c.kept != null ? t("m.kept", { count: c.kept }) : null].filter(Boolean).join(" · ")
                           : c.fileMost ? t("ctx.fileMost", { size: view.contextLabel(c.tokens), most: view.contextLabel(c.fileMost) })
                           : c.short ? t("ctx.short", { size: view.contextLabel(c.tokens), more: view.gib(c.short.bytes) })
                           : t("ctx.noFit", { size: view.contextLabel(c.tokens) })}

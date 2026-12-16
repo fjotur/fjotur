@@ -30,6 +30,8 @@
   "m.measuring": "初回起動、速度を測定中",
   "m.measuringEta": "初回起動、速度を測定中 · 約 {{n}} 分",
   "m.running": "実行中",
+  "m.kept_one": "会話を {{count}} 件記憶",
+  "m.kept_other": "会話を {{count}} 件記憶",
   "m.downloading": "ダウンロード中 {{pct}}%",
   "m.failed": "ダウンロード失敗",
   "m.noRoom": "ディスクがあと {{missing}} 足りません",

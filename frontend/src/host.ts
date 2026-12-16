@@ -136,10 +136,13 @@ export interface PlacedModel {
   // here now (docs/web-api.md, PUT /api/context).
   context?: number;
   contexts?: Record<string, ContextFit>;
+  // Answered conversations kept, so that a next turn does not read again what came before; why not more stays in
+  // pool.json (kept_why) for those who look there.
+  kept?: number;
 }
 
 export type ContextFit =
-  | { fits: true; seats?: number; devices?: string[] }
+  | { fits: true; seats?: number; kept?: number; devices?: string[] }
   // file_positions: the model file holds no more positions than this, so no added memory makes the length fit.
   | { fits: false; why?: string; missing?: PlacedModel["missing"]; file_positions?: number };
 
