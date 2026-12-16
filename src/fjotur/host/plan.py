@@ -239,7 +239,7 @@ def read_settings(text: str) -> Settings:
     for name in yield_units:
         if name not in names:
             raise ValueError(f"[yield] names a unit '{name}' the settings do not have")
-    whole_models = str(pathlib.Path(data["whole_models"]).expanduser()) if data.get("whole_models") else None  # "~/…" as the owner writes it
+    whole_models = str(pathlib.Path(data["whole_models"]).expanduser()) if data.get("whole_models") else None  # a folder given from the home folder ("~/…")
     return Settings(data["machine"], data["join"], tuple(data["weights"]), whole_models, units,
                     bool(data.get("direct", True)), front, data.get("secret_file"), data.get("key_file"),
                     yield_units, float(given_way.get("active_seconds", 60)), float(given_way.get("away_minutes", 10)) * 60,
