@@ -52,6 +52,29 @@ def test_devices_that_came_are_surveyed_the_model_is_placed_and_requests_are_ans
         point.close()
 
 
+def test_a_model_asked_for_in_another_precision_is_timed_and_held_under_it_on_every_device():
+    point, devices, servers, agents = pool({"a": 1000, "b": 1000})
+    try:
+        made, queue = bring_up(agents, "m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when="now",
+                               context_tokens=8, peers=False, compute_dtype="float32")
+        held = {ref for agent in devices.values() for ref in agent._loaded}
+        assert held and all(ref.compute_dtype == "float32" for ref in held)
+        assert [token for token, _ in queue.submit("job", PROMPT, 8)] == alone()
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_precision_is_given_only_to_a_model_served_here_and_only_one_the_engines_compute_in():
+    from fjotur.front import dtypes_of
+
+    assert dtypes_of(["m", "n"], ["m=float32"]) == {"m": "float32", "n": ""}
+    for wrong in ("x=float32", "m=float64", "m"):
+        with pytest.raises(ValueError):
+            dtypes_of(["m"], [wrong])
+
+
 def test_devices_that_cannot_reach_each_other_are_not_given_a_model_none_of_them_holds():
     point, devices, servers, agents = pool({"a": 200, "b": 200})  # the model and what a job remembers take about 300; half of it about 150
     try:

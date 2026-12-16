@@ -206,6 +206,7 @@ class Pool:
         rule: Dispatch,
         when: Callable[[], str],
         probe: int | None = None,
+        compute_dtype: str = "",
         peers: bool = False,
         link_gbps: float = 1.0,
         keep: int | None = 0,
@@ -230,6 +231,9 @@ class Pool:
         """``idle_after``: seconds after the last request when the devices let the model go, to load it again at the
         next request (``warmth``); None: the model stays loaded for as long as it is laid out."""
         self._weights, self._layers, self._prompts = weights, layers, prompts
+        # The model as every device is to hold it: computed in ``compute_dtype`` ("": the engine's own) and timed,
+        # sized and laid out under that name, since the same weights computed otherwise are another model to time.
+        self._ref, self._compute_dtype = ChunkRef(weights, compute_dtype=compute_dtype), compute_dtype
         self.warmth = None if idle_after is None else Warmth(idle_after, say=lambda line: print(line, flush=True), name=weights)
         self.load_waits: dict[str, float] = {}  # job -> seconds it waited for the model to load, until it is said
         self._coordinator, self._rule, self._when, self._clock = coordinator, rule, when, clock
@@ -455,8 +459,9 @@ class Pool:
         self._let_go_of_strays(name, agent)
         try:
             not_the_model = None
-            if (name, model_key(ChunkRef(self._weights))) not in self._cap.timings and name not in self.only_guesser:
-                options = {} if self._probe is None else {"layers": self._probe}
+            if (name, model_key(self._ref)) not in self._cap.timings and name not in self.only_guesser:
+                options = {**({} if self._probe is None else {"layers": self._probe}),
+                           **({"compute_dtype": self._compute_dtype} if self._compute_dtype else {})}
                 self._measuring("layers")
                 try:
                     try:
@@ -469,7 +474,7 @@ class Pool:
                             raise
                         try:
                             survey(self._cap, agent, self._weights, self._layers, self._prompts, when=self._when(), curves=(),
-                                   layers=shallow)
+                                   **{**options, "layers": shallow})
                         except AgentError as again:
                             raise AgentError(f"{again} (timed {shallow} layers deep, after half the model: {error}; "
                                              "--probe sets how deep)") from None
@@ -565,7 +570,7 @@ class Pool:
             devices = len(agents) if ways(len(agents), most, self._layers - 1) <= MOST_WAYS else most
             every = 1 if ways(devices, most, self._layers - 1) <= MOST_WAYS else max(1, self._layers // 12)
             try:
-                made = plan_from(measured, ChunkRef(self._weights), agents, self._coordinator, self._rule,
+                made = plan_from(measured, self._ref, agents, self._coordinator, self._rule,
                                  most_devices=most, guesser=small, pass_ms=pass_ms, draft_ms=draft_ms, cut_every=every,
                                  narrow_above=MOST_WAYS, kept=self._kept(keep), **busy, **placement)
             except NoPlacement:
@@ -804,7 +809,7 @@ class Pool:
 
     def _watch_line(self, made: Assembled, queue: JobQueue) -> None:
         """Watch the pace of a new layout's main line from now on: every token it writes for a job by itself."""
-        chosen, key = made.serving.plan.chosen, model_key(ChunkRef(self._weights))
+        chosen, key = made.serving.plan.chosen, model_key(self._ref)
         expected = {}
         for stage in chosen.stages:  # each device's own time per pass, as its timings predict it (no round trip in it)
             timing = self._cap.timings.get((stage.device, key))
@@ -928,7 +933,7 @@ class Pool:
     def whole_bytes(self) -> dict[str, int]:
         """What holding the whole model takes on each device it was measured on (one job, at full context): to tell
         whether some one machine could hold it by itself."""
-        key, context = model_key(ChunkRef(self._weights)), self._placement.get("context_tokens", 2048)
+        key, context = model_key(self._ref), self._placement.get("context_tokens", 2048)
         return {name: needs(found[0], Stage("", 0, self._layers), context, 1)
                 for (name, k), found in list(self._cap.models.items()) if k == key}
 
@@ -1033,7 +1038,7 @@ class Pool:
             return None
         first = plan(None)
         stages = first.serving.plan.chosen.stages
-        home, main, small = stages[0].device, ChunkRef(self._weights), ChunkRef(self._guesser[0])
+        home, main, small = stages[0].device, self._ref, ChunkRef(self._guesser[0])
         pair = (home, model_key(main), model_key(small))
         if (first.serving.guesser is not None or len(stages) != 1 or first.serving.main_seats != 1
                 or (home, model_key(small)) not in self._cap.models or pair in self._cap.guesses or pair in self._no_gain):
@@ -1082,7 +1087,7 @@ class Pool:
             made, agents = self.made, dict(self._serving_agents)
         if made is None:
             return "no layout stands"
-        key, wrote = model_key(ChunkRef(self._weights)), {(name, process) for name, process, _ in writers}
+        key, wrote = model_key(self._ref), {(name, process) for name, process, _ in writers}
         why = "no other device holds the whole model"
         for name in self._check_order(sorted(made.serving.helpers)):
             if name not in agents or name in self.no_seat:
@@ -1169,7 +1174,7 @@ class Pool:
     def planned_bytes(self, made: Assembled) -> dict[str, int]:
         """What this layout counts on having on each device: the weights there, and what every seat's job and every
         job the main line keeps remember at full context."""
-        serving, key = made.serving, model_key(ChunkRef(self._weights))
+        serving, key = made.serving, model_key(self._ref)
         context, whole = self._placement.get("context_tokens", 2048), Stage("", 0, self._layers)
         planned: dict[str, int] = {}
         for stage in serving.plan.chosen.stages:
@@ -1356,7 +1361,7 @@ class Pool:
     def scored(self) -> int | None:
         """How many tokens the model scores, where a device that chooses within a set of them has said (the length of
         a set): the model's, whichever device said it."""
-        key = model_key(ChunkRef(self._weights))
+        key = model_key(self._ref)
         return next((facts.scored for (_, k), (facts, _) in list(self._cap.models.items())
                      if k == key and getattr(facts, "scored", None) is not None), None)
 
@@ -1397,7 +1402,7 @@ class Pool:
             waited = time.monotonic() - began
             if waited >= 0.05:  # this job waited for the model to load: said with who wrote it (``Carried.served_by``)
                 self.load_waits[job] = waited
-        key = model_key(ChunkRef(self._weights))
+        key = model_key(self._ref)
         # Who wrote it is kept as the process and how it computes, not as a name: a name can be
         # another machine by the time the job is carried on.
         line = [(name, self._ids.get(name, ""), (self._cap.profiles.get((name, key)) or (None,))[0]) for name, _ in line_of(made.serving.plan)]
@@ -1904,6 +1909,20 @@ def contexts_of(served: list[str], given: list[str], default: int) -> dict[str, 
     return contexts
 
 
+COMPUTE_DTYPES = ("float32", "float16", "bfloat16")
+
+
+def dtypes_of(served: list[str], given: list[str]) -> dict[str, str]:
+    """What each model served is computed in: what ``--compute-dtype WEIGHTS=DTYPE`` gives it, else "" (the engine's own)."""
+    dtypes = dict.fromkeys(served, "")
+    for one in given:
+        weights, _, dtype = one.rpartition("=")
+        if weights not in dtypes or dtype not in COMPUTE_DTYPES:
+            raise ValueError(f"--compute-dtype {one}: the name of a model served here, = one of {', '.join(COMPUTE_DTYPES)}")
+        dtypes[weights] = dtype
+    return dtypes
+
+
 def keep_going(stopping: threading.Event, every: float, first: Callable[[], object], then: Callable[[], object],
                name: str) -> None:
     """Run ``first``, then ``then`` every ``every`` seconds until ``stopping`` is set. A round that fails is said, with
@@ -2064,6 +2083,9 @@ def main(argv: list[str] | None = None) -> None:
                         help="positions one request may fill, the prompt and the answer together: what each seat is planned to remember, and longer prompts are refused")
     parser.add_argument("--context-of", action="append", default=[], metavar="WEIGHTS=TOKENS",
                         help="the context of one of the models served, where it is not --context's (each model is laid out by its own)")
+    parser.add_argument("--compute-dtype", action="append", default=[], metavar="WEIGHTS=DTYPE",
+                        help="compute one of the models served in this precision (float32, float16 or bfloat16) on every device, "
+                             "instead of each engine's own: the same weights in another precision, to compare against")
     args = parser.parse_args(argv)
     if hasattr(signal, "SIGUSR1"):  # where every thread stands, to the log, when the front is sent SIGUSR1: for one that is stuck
         faulthandler.register(signal.SIGUSR1, all_threads=True)
@@ -2109,6 +2131,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("the same model was named twice")
     try:
         contexts = contexts_of([weights for weights, _ in served], args.context_of, args.context)
+        dtypes = dtypes_of([weights for weights, _ in served], args.compute_dtype)
     except ValueError as error:
         raise SystemExit(str(error)) from None
     context_of = contexts.__getitem__
@@ -2181,7 +2204,7 @@ def main(argv: list[str] | None = None) -> None:
             prompts = [list(codecs[weights].encode(text)) for text in ("Explain why the sky is blue.", "What is a mutex?")]
             pools[weights] = Pool(
                 weights, layers, prompts, coordinator="front", rule=HelpTheWaiting(patience=args.copy_patience or None, give_margin=args.give_batch or None),
-                when=lambda: time.strftime("%Y-%m-%d %H:%M"), probe=args.probe, peers=not args.whole_only,
+                when=lambda: time.strftime("%Y-%m-%d %H:%M"), probe=args.probe, compute_dtype=dtypes[weights], peers=not args.whole_only,
                 link_gbps=args.link_gbps, keep=args.keep, read_in=args.read_in, context_tokens=context_of(weights), carry_wait=args.carry_wait, busy_after=args.busy_after, book=book,
                 direct=point.direct_of, idle_after=None if args.idle_after < 0 else args.idle_after,
                 check_share=args.check_share,
