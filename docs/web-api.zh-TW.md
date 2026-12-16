@@ -287,7 +287,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 - `machines`:最近一分鐘真的做完過的裝置,被主人拿回的機器不算在內。慢的機器只在「交給它整批會比較早做完」時才分到,所以不會每台都出現,畫面不寫「每台都在做」。
 - `yielded`:因為機器讓出、前端重新部署而重排的次數(那幾份從頭再做,不算失敗)。
 - `rate_per_minute`、`eta_s`:只看現在這組機器最近幾分鐘做完的;機器多了或少了就重新數,數夠之前是 null 或沒有。
-- `GET /api/batches/{id}/results`:`{"pieces": [{"n", "place", "state", "value", "code", "reason", "machines", "usage"}]}`,每份照順序。`usage`(2026-12-15)是算這一份花了多少:`{"prompt_tokens", "completion_tokens", "seconds"}`,前兩個是入口算的讀與寫的字數(入口沒說時是 null),`seconds` 是從送到入口到拿到回答的秒數(在前台等座位的時間也算在裡面，所以不只是運算的時間),用的是不會因系統校時而跳動的時鐘。入口拒絕的那份、沿用試做結果的那份(只算了一次，記在試做那裡)、加這一欄之前存的結果，都是 null;做到一半被打斷(機器被拿回、前台重新啟動)而白做的，不算進來。一批的進度也會帶這一批的加總，不含任何內容:`usage: {prompt_tokens, completion_tokens, seconds, pieces}`,只加在這一批裡算的、有 `usage` 的那幾份(`pieces` 是有幾份);在後來的批次裡重做的那份，算在那一批，不會重複算。`place` 是來源(「list.csv, row 3」「合約.pdf」,有幾頁沒字時也寫在這裡);`state` 是 `waiting`、`done`、`failed`、`unreadable`、`too_long`;`value` 是文字或欄位的物件(沒找到的欄位是 null)。沒做成的那份有 `code`,是固定的代號,網頁照它用自己的話說;`reason` 是英文的原句,給紀錄用,不會引用模型的回答。代號:
+- `GET /api/batches/{id}/results`:`{"pieces": [{"n", "place", "state", "value", "code", "reason", "machines", "usage"}]}`,每份照順序。`usage`(2026-12-15)是算這一份花了多少:`{"prompt_tokens", "completion_tokens", "seconds"}`,前兩個是入口算的讀與寫的字數(入口沒說時是 null),`seconds` 是從送到入口到拿到回答的秒數(在前台等座位的時間也算在裡面，所以不只是運算的時間),用的是不會因系統校時而跳動的時鐘。入口拒絕的那份、沿用試做結果的那份(只算了一次，記在試做那裡)、加這一欄之前存的結果，都是 null;做到一半被打斷(機器被拿回、前台重新啟動)而白做的，不算進來。一批的進度也會帶這一批的加總，不含任何內容:`usage: {prompt_tokens, completion_tokens, seconds, pieces}`,只加在這一批裡算的、有 `usage` 的那幾份(`pieces` 是有幾份):每一批算自己算過的，不管最後哪個答案算數;在後來的批次裡重做的那份，兩批各算自己那一次，不會重複算。`place` 是來源(「list.csv, row 3」「合約.pdf」,有幾頁沒字時也寫在這裡);`state` 是 `waiting`、`done`、`failed`、`unreadable`、`too_long`;`value` 是文字或欄位的物件(沒找到的欄位是 null)。沒做成的那份有 `code`,是固定的代號,網頁照它用自己的話說;`reason` 是英文的原句,給紀錄用,不會引用模型的回答。代號:
   - `no_field`:欄位全部是 null(沒有找到任何一個欄位)
   - `not_json`、`not_object`:回答不是一個 JSON 物件
   - `wrong_fields`:欄位不是要的那幾個(缺了或多了)
@@ -302,8 +302,8 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 **改:**
 
 - `POST /api/batches/{id}/retry`:失敗的那幾份(`{"pieces": [3, 7]}` 可以不給,不給就是全部失敗的)。
-  - **照原樣重做**(不帶 `instruction`):同一個做法、新的一次嘗試,留在這一批。回進度。只有失敗的份能這樣重做:在 `pieces` 指名已經做完的份，回 400 `same_answer`(2026-12-16),因為同一個指示、設定與權重會得到一樣的答案;做完的份有欄位沒找到、想再找一次，要換個做法。
-  - **換個做法**(`{"instruction": "…", "draft": true}`):不馬上重做,回一份計畫草稿 `{plan, replaces, spec_hash, items: [{n, place, code}], diff: {instruction: [舊, 新]}}`。改了指示就是另一份計畫,要另外按開始:`POST /api/plans/{plan}/start`,body `{"intent": "…"}`(可以不給;同一個 intent 再按一次拿回同一批)。開始後建一批新的,只含那幾份,`plan.replaces` 指回原本的計畫。不帶 `pieces` 時拿失敗的份;帶 `pieces` 時，指名的份裡已經做完、但有欄位沒找到(null)的，也一起拿(欄位的工作,2026-12-16)。
+  - **照原樣重做**(不帶 `instruction`):同一個做法、新的一次嘗試,留在這一批。回進度。不帶 `pieces` 時只重做失敗的份。在 `pieces` 指名已經做完的份(2026-12-16):如果它的設定每次會重新抽答案(`temperature` 大於 0,而且沒有 `seed`),就重做;否則回 400 `same_answer`,因為同一個指示、設定與權重會得到一樣的答案，這時做完的份有欄位沒找到、想再找一次，要換個做法。
+  - **換個做法**(`{"instruction": "…", "draft": true}`):不馬上重做,回一份計畫草稿 `{plan, replaces, spec_hash, items: [{n, place, code}], diff: {instruction: [舊, 新]}}`。改了指示就是另一份計畫,要另外按開始:`POST /api/plans/{plan}/start`,body `{"intent": "…"}`(可以不給;同一個 intent 再按一次拿回同一批)。開始後建一批新的,只含那幾份,`plan.replaces` 指回原本的計畫。草稿接在做草稿當下算數的答案後面：如果之後已經有別的計畫重做過那幾份，再按開始會回 400 `bad_request`(請從現在算數的答案重新做草稿),所以兩份草稿不會從同一個答案分岔出去。不帶 `pieces` 時拿失敗的份;帶 `pieces` 時，指名的份裡已經做完、但有欄位沒找到(null)的，也一起拿(欄位的工作,2026-12-16)。
   - 帶 `instruction` 卻不帶 `draft` 的回 400(改了指示就是另一份計畫,要用草稿)。
 - `GET /api/plans/{plan}`:一份計畫:`{id, spec_hash, spec, labels, proposed_by, replaces, state, at}`(`state`:proposed、approved、superseded)。
 - **接續的批次併回原本那一批**:原本那一批的 `results` 與 `export` 每份給「最後的狀態」(跟著換做法重做的那一批追下去),每份多 `plan`(哪一份計畫做的)與 `batch`(在哪一批做的);匯出的 CSV 最後多一欄 `plan`。`counts` 也照接上去之後算(原本失敗、後來做完的算做完)。原本那一批多一個 `continued_by: [批次…]`。哪一個答案算數(2026-12-16):後來的答案找到的欄位一樣多或更多，才取代前一個(失敗算沒找到;文字做完算找到一個),所以重做永遠不會把已經找到的弄丟;重做還沒回來時，做完的答案留著。每一份都說有幾個答案 `tries`,現在用的是第幾個 `used`(從 1 算),畫面就能說「用的是重試前的答案」;每個答案都留在紀錄裡。

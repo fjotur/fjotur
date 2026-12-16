@@ -100,7 +100,8 @@ def digest(content: str, instruction: str, shape: dict, model: str, settings: di
 
 
 class SameAnswer(ValueError):
-    """Doing a finished piece again as it was: the same instruction, settings and weights give the same answer."""
+    """Doing a finished piece again as it was, when its settings give one answer (temperature 0, or a fixed seed): the
+    same instruction, settings and weights give the same answer."""
 
     code = "same_answer"
 
@@ -355,13 +356,16 @@ class Ledger:
             row = self._own(db, caller, batch)
             if row["state"] != OPEN:
                 raise ValueError(f"the batch is {row['state']}: it does nothing more")
-            if pieces and instruction is None and db.execute(
+            settings = json.loads(row["settings"] or "{}")
+            repeats = not settings.get("temperature") or settings.get("seed") is not None  # greedy, or sampled from a fixed seed
+            if pieces and instruction is None and repeats and db.execute(
                     f"SELECT 1 FROM pieces WHERE batch = ? AND state = ? AND n IN ({','.join('?' * len(pieces))})",
                     (batch, DONE, *pieces)).fetchone():
                 raise SameAnswer("the same instruction gives the same answer: to look again for what a finished piece"
                                  " did not find, ask another way (a draft with another instruction)")
-            chosen = db.execute("SELECT n FROM pieces WHERE batch = ? AND state = ?", (batch, FAILED)).fetchall()
-            numbers = [r["n"] for r in chosen if pieces is None or r["n"] in set(pieces)]
+            chosen = db.execute("SELECT n, state FROM pieces WHERE batch = ? AND state IN (?, ?)", (batch, FAILED, DONE)).fetchall()
+            numbers = [r["n"] for r in chosen if (r["state"] == FAILED and (pieces is None or r["n"] in set(pieces)))
+                       or (r["state"] == DONE and pieces and r["n"] in set(pieces))]  # finished ones: named, drawn again
             for n in numbers:
                 db.execute("UPDATE pieces SET revision = revision + 1, state = ?, strikes = 0, instruction = COALESCE(?, instruction)"
                            " WHERE batch = ? AND n = ?", (WAITING, instruction, batch, n))
@@ -420,9 +424,10 @@ class Ledger:
         row = self._own(None, caller, batch)
         counts = {state: 0 for state in (WAITING, *ENDED)}
         used = {"prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "pieces": 0}  # of the pieces computed and kept
-        for piece in self.results(caller, batch):
+        for piece in self.results(caller, batch):  # the counts: as the answers that stand now
             counts[piece["state"]] = counts.get(piece["state"], 0) + 1
-            if piece.get("usage") and piece["batch"] == batch:  # computed here: one redone in a later batch is counted there
+        for piece in self._own_results(batch).values():  # what this batch computed, whichever answer stands for a piece
+            if piece.get("usage"):
                 used["pieces"] += 1
                 for key in ("prompt_tokens", "completion_tokens", "seconds"):
                     used[key] += piece["usage"][key] or 0
@@ -473,7 +478,7 @@ class Ledger:
             best, used = chain[0], 1
             for i, (where, at) in enumerate(chain[1:], start=2):
                 now_found, best_found = _found(loaded[where][at]), _found(loaded[best[0]][best[1]])
-                if (now_found is None and best_found is not None and loaded[best[0]][best[1]]["state"] == DONE) or (
+                if (now_found is None and loaded[best[0]][best[1]]["state"] == DONE) or (
                         now_found is not None and best_found is not None and now_found < best_found):
                     continue  # the answer before stands: the new one is not back, or found less
                 best, used = (where, at), i
@@ -520,7 +525,9 @@ class Ledger:
         spec = self._spec(about["model"], instruction, shape, settings,
                           [(i, contents[p["n"]]) for i, p in enumerate(failed)], machines, self._weights_of(about["model"]))
         plan = f"plan_{int(now * 1000):012x}{secrets.token_hex(4)}"
-        draft = {"from": batch, "pieces": [p["n"] for p in failed], "instruction": instruction}
+        last = {n: chain[-1] for n, chain in self._chains(caller, batch, self._own_results(batch)).items()}
+        draft = {"from": batch, "pieces": [p["n"] for p in failed], "instruction": instruction,
+                 "after": {str(p["n"]): f"{last[p['n']][0]}:{last[p['n']][1]}" for p in failed}}  # the answers it follows
         self._write(lambda db: db.execute(
             "INSERT INTO plans (id, spec_hash, spec, labels, proposed_by, replaces, state, at, draft) VALUES (?,?,?,?,?,?,?,?,?)",
             (plan, spec_hash(spec), canonical(spec).decode(), json.dumps({str(i): p["place"] for i, p in enumerate(failed)}, ensure_ascii=False),
@@ -555,6 +562,8 @@ class Ledger:
             raise ValueError(f"{plan} is {rows[0]['state']}: it was started, or another took its place")
         by_n = {p["n"]: p for p in self.results(caller, draft["from"])}
         last = {n: chain[-1] for n, chain in self._chains(caller, draft["from"], self._own_results(draft["from"])).items()}
+        if any(draft.get("after", {}).get(str(n), f"{last[n][0]}:{last[n][1]}") != f"{last[n][0]}:{last[n][1]}" for n in draft["pieces"]):
+            raise ValueError(f"another plan did these pieces again after {plan} was drafted: draft it again from what stands now")
         pieces = [(by_n[n]["place"], self.content(caller, by_n[n]["batch"], by_n[n]["held_as"])) for n in draft["pieces"]]
         approval = self._read("SELECT machines FROM approvals WHERE id = ?", (old["approval"],)) if old["approval"] else []
         machines = json.loads(approval[0]["machines"]) if approval and approval[0]["machines"] else None

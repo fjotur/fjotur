@@ -413,7 +413,7 @@ def test_a_piece_done_again_in_a_later_batch_is_counted_in_that_batch_and_not_tw
     runs.round()
     assert runs.progress("alex", again)["usage"] == {"prompt_tokens": 20, "completion_tokens": 4, "seconds": 0.0, "pieces": 2}
     assert runs.progress("alex", first)["counts"]["done"] == 2  # the first batch's pieces follow into the one that redid them
-    assert runs.progress("alex", first)["usage"]["pieces"] == 0  # but what that took is the later batch's
+    assert runs.progress("alex", first)["usage"]["pieces"] == 2  # each batch counts what it computed: the failed tries were its own
 
 
 def test_a_batch_waiting_for_the_pool_says_what_would_make_its_model_fit_and_stops_saying_it_once_laid_out(tmp_path):

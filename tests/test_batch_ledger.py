@@ -327,3 +327,44 @@ def test_doing_a_piece_again_another_way_takes_the_new_answer_when_it_finds_as_m
     _redo(book, batch, 0, "answer in JSON, the party first", {"party": "B", "amount": None, "due": None})  # as much: the new one
     piece = book.results("alex", batch)[0]
     assert (piece["value"]["party"], piece["tries"], piece["used"]) == ("B", 4, 4)
+
+
+def test_a_batchs_usage_is_what_it_computed_whichever_answer_stands_for_a_piece(tmp_path):
+    book = ledger(tmp_path)
+    batch = book.create("alex", "m", "extract", FIELDS, SETTINGS, pieces(1))
+    book.commit(book.to_do(1)[0], DONE, {"party": "A", "amount": "3", "due": None},
+                usage={"prompt_tokens": 10, "completion_tokens": 5, "seconds": 1.0})
+    again = _redo(book, batch, 0, "look harder", None)
+    book.commit(book.to_do(1)[0], DONE, {"party": None, "amount": None, "due": None},
+                usage={"prompt_tokens": 12, "completion_tokens": 2, "seconds": 0.5})  # found less: the first answer stands
+    assert book.results("alex", batch)[0]["used"] == 1
+    assert book.about("alex", batch)["usage"] == {"prompt_tokens": 10, "completion_tokens": 5, "seconds": 1.0, "pieces": 1}
+    assert book.about("alex", again)["usage"] == {"prompt_tokens": 12, "completion_tokens": 2, "seconds": 0.5, "pieces": 1}
+
+
+def test_a_finished_piece_is_done_again_as_it_was_only_when_its_settings_would_give_another_answer(tmp_path):
+    from fjotur.batch.ledger import SameAnswer
+
+    book = ledger(tmp_path)
+    sampled = book.create("alex", "m", "extract", FIELDS, {"max_tokens": 256, "temperature": 0.7}, pieces(1))
+    seeded = book.create("alex", "m", "extract", FIELDS, {"max_tokens": 256, "temperature": 0.7, "seed": 4}, pieces(1))
+    for work in book.to_do(10):
+        book.commit(work, DONE, {"party": "A", "amount": None, "due": None})
+    assert book.retry("alex", sampled, None, [0]) == 1  # drawn again: it may find what it did not
+    with pytest.raises(SameAnswer):  # drawn from the same seed: the same answer
+        book.retry("alex", seeded, None, [0])
+
+
+def test_two_plans_drafted_from_the_same_answers_cannot_both_be_started(tmp_path):
+    book = ledger(tmp_path)
+    batch = book.create("alex", "m", "extract", FIELDS, SETTINGS, pieces(1))
+    book.commit(book.to_do(1)[0], FAILED, reason="the answer is not one JSON object")
+    one = book.draft_retry("alex", batch, "answer in JSON")["plan"]
+    two = book.draft_retry("alex", batch, "answer in JSON, all three")["plan"]
+    book.start_plan("alex", one)
+    with pytest.raises(ValueError, match="draft it again"):  # it would branch off the answer the first one follows
+        book.start_plan("alex", two)
+    book.commit(book.to_do(1)[0], FAILED, reason="the answer is not one JSON object")
+    three = book.draft_retry("alex", batch, "answer in JSON, all three")["plan"]  # drafted from what stands now: it follows on
+    book.start_plan("alex", three)
+    assert book.results("alex", batch)[0]["tries"] == 3
