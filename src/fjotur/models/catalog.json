@@ -383,6 +383,7 @@
    }
   },
   "Qwen/Qwen3.8-27B": {
+   "context": 8192,
    "layers": 64,
    "original": {
     "files": {
