@@ -558,7 +558,7 @@ class HostActions:
         except (NotFound, CommandNotFound) as e:
             raise PageError("not_found", str(e), 404) from e
         except Refused as e:
-            raise PageError("bad_request", str(e), 400) from e
+            raise PageError(e.code, str(e), 400) from e
 
     def hand_in_batch(self, caller: str, body: dict) -> dict:
         """A batch from the page: ``model``, ``instruction``, ``shape``, ``files`` (each ``{name, data}``, the data in

@@ -25,7 +25,11 @@ Count = Callable[[list[dict]], list[dict] | None]  # chat requests -> [{prompt_t
 
 
 class Refused(Exception):
-    """What was handed in cannot be taken; the message says why."""
+    """What was handed in cannot be taken; the message says why, and ``code`` what the page answers."""
+
+    def __init__(self, message: str, code: str = "bad_request") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -152,7 +156,7 @@ class Desk:
 
     def results(self, caller: str, batch: str) -> list[dict]:
         """Every piece: where it came from, its state, what was taken from it or why it failed, and what computing it took."""
-        return [{key: piece.get(key) for key in ("n", "place", "state", "value", "code", "reason", "machines", "plan", "batch", "usage")}
+        return [{key: piece.get(key) for key in ("n", "place", "state", "value", "code", "reason", "machines", "plan", "batch", "usage", "tries", "used")}
                 for piece in self._ledger.results(caller, batch)]
 
     def export(self, caller: str, batch: str) -> tuple[str, str, bytes]:
@@ -190,7 +194,7 @@ class Desk:
                 raise ValueError("another instruction is another plan: send it with draft, and start the plan that comes back")
             self._ledger.retry(caller, batch, None, pieces)
         except ValueError as why:
-            raise Refused(str(why)) from None
+            raise Refused(str(why), getattr(why, "code", "bad_request")) from None
         self._scheduler.wake()
         return self.progress(caller, batch)
 

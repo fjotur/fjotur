@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from fjotur.batch.desk import Desk
+from fjotur.batch.desk import Desk, Refused
 from fjotur.batch.ledger import Ledger
 from fjotur.batch.schedule import Scheduler, Seats, Sent
 from fjotur.host.page import BATCH_API, PageServer
@@ -52,7 +52,7 @@ class Batches:
         return self._found(lambda: self.desk.cancel(caller, batch))
 
     def batch_retry(self, caller, batch, body):
-        return self._found(lambda: self.desk.retry(caller, batch, body.get("instruction"), draft=bool(body.get("draft"))))
+        return self._found(lambda: self.desk.retry(caller, batch, body.get("instruction"), body.get("pieces"), draft=bool(body.get("draft"))))
 
     def plan_get(self, caller, plan):
         return self._found(lambda: self.desk.plan(caller, plan))
@@ -69,6 +69,8 @@ class Batches:
             return do()
         except NotFound as why:
             raise PageError("not_found", str(why), 404) from None
+        except Refused as why:
+            raise PageError(why.code, str(why), 400) from None
 
 
 @pytest.fixture
@@ -108,7 +110,7 @@ def hand(texts, **more):
 def test_handing_in_following_and_reading_back_a_batch_answers_in_the_fields_the_contract_promises(host):
     server, runs = host
     status, batch, version = call(server, "POST", "/api/batches", hand(["一份", "bad"], intent="night-1"))
-    assert status == 200 and version == BATCH_API == "1.1"
+    assert status == 200 and version == BATCH_API == "1.2"
     for key in ("id", "model", "instruction", "shape", "settings", "state", "counts", "created_at", "plan", "weights", "usage"):
         assert key in batch, key
     assert batch["state"] in STATES and batch["counts"]["total"] == 2
@@ -122,7 +124,8 @@ def test_handing_in_following_and_reading_back_a_batch_answers_in_the_fields_the
     assert [b["id"] for b in call(server, "GET", "/api/batches")[1]["batches"]] == [batch["id"]]
     pieces = call(server, "GET", f"/api/batches/{batch['id']}/results")[1]["pieces"]
     for piece in pieces:
-        assert set(piece) >= {"n", "place", "state", "value", "code", "reason", "machines", "usage"} and piece["state"] in PIECE_STATES
+        assert set(piece) >= {"n", "place", "state", "value", "code", "reason", "machines", "usage", "tries", "used"}
+        assert piece["state"] in PIECE_STATES and (piece["tries"], piece["used"]) == (1, 1)
     assert [(p["state"], p["code"]) for p in pieces] == [("done", None), ("failed", "empty")]
     plan = call(server, "GET", f"/api/plans/{batch['plan']}")[1]
     assert set(plan) >= {"id", "spec_hash", "spec", "state"} and plan["spec"]["method"]["weights"] == "a" * 64
@@ -136,7 +139,7 @@ def test_what_the_batches_token_is_refused_is_part_of_the_contract(host):
     owners = call(server, "POST", "/api/batches", hand(["一份"]), caller=None, token=PAGE)[1]["id"]
     for batch in (theirs, owners):  # another name's batch, or the owner's, is not there for this one
         status, said, version = call(server, "GET", f"/api/batches/{batch}")
-        assert (status, said["code"], version) == (404, "not_found", "1.1")
+        assert (status, said["code"], version) == (404, "not_found", "1.2")
     status, said, _ = call(server, "GET", "/api/batches", caller=None)
     assert (status, said["code"]) == (400, "bad_caller")
     status, said, _ = call(server, "DELETE", f"/api/batches/{theirs}", caller="bob")
@@ -151,7 +154,7 @@ def test_the_models_a_batch_may_name_are_read_like_the_pool_and_written_by_no_on
     server, _ = host
     for token in (BATCHES, "none"):  # a read that needs no token, as the pool's
         status, said, version = call(server, "GET", "/api/models", caller=None, token=token)
-        assert (status, version) == (200, "1.1") and said == {"models": [{"id": MODEL, "state": "warm"}]}
+        assert (status, version) == (200, "1.2") and said == {"models": [{"id": MODEL, "state": "warm"}]}
     for method in ("POST", "PUT", "DELETE"):
         status, said, _ = call(server, method, "/api/models", {}, caller=None)
         assert (status, said["code"]) == (403, "bad_token")
@@ -176,3 +179,11 @@ def test_an_export_says_the_contract_version_too_before_and_after_its_pieces_are
         link.close()
         assert (answer.status, answer.getheader("X-Fjotur-Batch-API")) == (200, BATCH_API)
         runs.round()
+
+
+def test_a_finished_piece_done_again_as_it_was_is_refused_with_a_code_the_screen_can_say(host):
+    server, runs = host
+    batch = call(server, "POST", "/api/batches", hand(["一份"]))[1]["id"]
+    runs.round()
+    status, said, version = call(server, "POST", f"/api/batches/{batch}/retry", {"pieces": [0]})
+    assert (status, said.get("code"), version) == (400, "same_answer", BATCH_API), said

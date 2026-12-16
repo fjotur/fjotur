@@ -99,6 +99,23 @@ def digest(content: str, instruction: str, shape: dict, model: str, settings: di
     return hashlib.sha256(said.encode()).hexdigest()
 
 
+class SameAnswer(ValueError):
+    """Doing a finished piece again as it was: the same instruction, settings and weights give the same answer."""
+
+    code = "same_answer"
+
+
+def _found(piece: dict) -> int | None:
+    """How much an answer found, to weigh it against another for the same piece: a finished one its fields found (a
+    text, one), one that did not succeed -1, one not back yet None."""
+    if piece["state"] == WAITING:
+        return None
+    if piece["state"] != DONE:
+        return -1
+    value = piece["value"]
+    return sum(v is not None for v in value.values()) if isinstance(value, dict) else 1
+
+
 class Ledger:
     def __init__(self, path: str, clock: Callable[[], float], new_id: Callable[[], str] = lambda: "batch_" + secrets.token_hex(8),
                  weights_of: Callable[[str], str | None] = lambda model: None):
@@ -338,6 +355,11 @@ class Ledger:
             row = self._own(db, caller, batch)
             if row["state"] != OPEN:
                 raise ValueError(f"the batch is {row['state']}: it does nothing more")
+            if pieces and instruction is None and db.execute(
+                    f"SELECT 1 FROM pieces WHERE batch = ? AND state = ? AND n IN ({','.join('?' * len(pieces))})",
+                    (batch, DONE, *pieces)).fetchone():
+                raise SameAnswer("the same instruction gives the same answer: to look again for what a finished piece"
+                                 " did not find, ask another way (a draft with another instruction)")
             chosen = db.execute("SELECT n FROM pieces WHERE batch = ? AND state = ?", (batch, FAILED)).fetchall()
             numbers = [r["n"] for r in chosen if pieces is None or r["n"] in set(pieces)]
             for n in numbers:
@@ -435,28 +457,47 @@ class Ledger:
                          "plan": r["plan"], "batch": batch} for r in rows}
 
     def results(self, caller: str, batch: str) -> list[dict]:
-        """Every piece, in order, with its latest result (or none yet), followed into the batches that did it again
-        (with another instruction, ``draft_retry``): each piece as it stands at the end of that chain, saying which
-        plan and which batch gave it."""
+        """Every piece, in order, followed into the batches that did it again (with another instruction,
+        ``draft_retry``), with the answer that stands for it: a later answer takes the place of the one before when it
+        found as many fields or more (a failure finds none, and a finished answer stays while the one doing it again has
+        not come back), so doing a piece again never loses what was found. Each says which plan and which batch gave
+        it, how many answers there are (``tries``) and which of them it is (``used``, counted from 1)."""
         self._own(None, caller, batch)
         own = self._own_results(batch)
-        later = {}  # "batch:n" -> (batch, n) of the piece that does it again, the latest one
+        loaded: dict[str, dict[int, dict]] = {batch: own}
+        out = []
+        for n, chain in self._chains(caller, batch, own).items():
+            for where, _ in chain:
+                if where not in loaded:
+                    loaded[where] = self._own_results(where)
+            best, used = chain[0], 1
+            for i, (where, at) in enumerate(chain[1:], start=2):
+                now_found, best_found = _found(loaded[where][at]), _found(loaded[best[0]][best[1]])
+                if (now_found is None and best_found is not None and loaded[best[0]][best[1]]["state"] == DONE) or (
+                        now_found is not None and best_found is not None and now_found < best_found):
+                    continue  # the answer before stands: the new one is not back, or found less
+                best, used = (where, at), i
+            piece = dict(loaded[best[0]][best[1]])
+            piece["n"], piece["place"], piece["held_as"] = n, own[n]["place"], best[1]  # held_as: its number in the batch that holds it
+            piece["tries"], piece["used"] = len(chain), used
+            out.append(piece)
+        return out
+
+    def _chains(self, caller: str, batch: str, own: dict[int, dict]) -> dict[int, list[tuple[str, int]]]:
+        """Each piece of ``batch`` and every piece that did it again, in the order they were made: (batch, n)."""
+        later = {}  # "batch:n" -> (batch, n) of the piece that does it again
         for r in self._read("SELECT p.batch, p.n, p.continues FROM pieces p JOIN batches b ON b.id = p.batch"
                             " WHERE b.caller = ? AND p.continues IS NOT NULL ORDER BY b.created_at", (caller,)):
             later[r["continues"]] = (r["batch"], r["n"])
-        loaded: dict[str, dict[int, dict]] = {batch: own}
-        out = []
+        chains = {}
         for n in sorted(own):
-            where, at, seen = batch, n, set()
+            chain, where, at, seen = [(batch, n)], batch, n, set()
             while f"{where}:{at}" in later and (where, at) not in seen:
                 seen.add((where, at))
                 where, at = later[f"{where}:{at}"]
-            if where not in loaded:
-                loaded[where] = self._own_results(where)
-            piece = dict(loaded[where][at])
-            piece["n"], piece["place"], piece["held_as"] = n, own[n]["place"], at  # held_as: its number in the batch that holds it
-            out.append(piece)
-        return out
+                chain.append((where, at))
+            chains[n] = chain
+        return chains
 
     # -- doing pieces again, another way
 
@@ -465,9 +506,13 @@ class Ledger:
         ``instruction``: nothing runs until it is started (``create`` with ``plan_id``). What it would do, what it
         replaces, and what differs."""
         about, now = self._own(None, caller, batch), self._clock()
-        failed = [p for p in self.results(caller, batch) if p["state"] == FAILED and (pieces is None or p["n"] in set(pieces))]
+        named = set(pieces) if pieces is not None else None
+        failed = [p for p in self.results(caller, batch)
+                  if (p["state"] == FAILED and (named is None or p["n"] in named))
+                  or (named is not None and p["n"] in named and p["state"] == DONE and isinstance(p["value"], dict)
+                      and None in p["value"].values())]  # a finished one with a field not found, when it is named
         if not failed:
-            raise ValueError("no failed pieces to do again")
+            raise ValueError("no failed pieces, nor named ones with a field not found, to do again")
         shape, settings = json.loads(about["shape"]), json.loads(about["settings"])
         approval = self._read("SELECT machines FROM approvals WHERE id = ?", (about["approval"],)) if about["approval"] else []
         machines = json.loads(approval[0]["machines"]) if approval and approval[0]["machines"] else None
@@ -509,12 +554,13 @@ class Ledger:
         if rows[0]["state"] != "proposed":
             raise ValueError(f"{plan} is {rows[0]['state']}: it was started, or another took its place")
         by_n = {p["n"]: p for p in self.results(caller, draft["from"])}
+        last = {n: chain[-1] for n, chain in self._chains(caller, draft["from"], self._own_results(draft["from"])).items()}
         pieces = [(by_n[n]["place"], self.content(caller, by_n[n]["batch"], by_n[n]["held_as"])) for n in draft["pieces"]]
         approval = self._read("SELECT machines FROM approvals WHERE id = ?", (old["approval"],)) if old["approval"] else []
         machines = json.loads(approval[0]["machines"]) if approval and approval[0]["machines"] else None
         return self.create(caller, old["model"], draft["instruction"], json.loads(old["shape"]), json.loads(old["settings"]), pieces,
                            source=old["source"], intent=intent, replaces=rows[0]["replaces"], machines=machines,
-                           continues={i: f"{by_n[n]['batch']}:{by_n[n]['held_as']}" for i, n in enumerate(draft["pieces"])},
+                           continues={i: f"{last[n][0]}:{last[n][1]}" for i, n in enumerate(draft["pieces"])},  # the latest of its answers
                            plan_id=plan)
 
     def content(self, caller: str, batch: str, n: int) -> str:

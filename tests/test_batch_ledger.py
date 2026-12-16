@@ -274,3 +274,56 @@ def test_where_the_weights_are_not_known_a_plan_is_what_it_was_before_they_were_
     spec = book.plan("alex", book.about("alex", batch)["plan"])["spec"]
     assert "weights" not in spec["method"] and book.about("alex", batch)["weights"] is None
     assert spec["items"][0]["inputs"][0]["sha256"] == digest("doc", "summarize", {"kind": "text"}, "m", {})
+
+
+FIELDS = {"kind": "fields", "names": ["party", "amount", "due"]}
+
+
+def _redo(book, batch, n, instruction, value, state=DONE):
+    plan = book.draft_retry("alex", batch, instruction, [n])["plan"]
+    again = book.start_plan("alex", plan)
+    work = [w for w in book.to_do(10) if w.batch == again]
+    if value is not None or state != DONE:
+        book.commit(work[0], state, value, reason=None if state == DONE else "none of the fields was found")
+    return again
+
+
+def test_a_finished_piece_with_a_field_not_found_is_done_again_only_another_way_and_never_loses_what_it_found(tmp_path):
+    from fjotur.batch.ledger import SameAnswer
+
+    book = ledger(tmp_path)
+    batch = book.create("alex", "m", "extract", FIELDS, SETTINGS, pieces(2))
+    first, second = book.to_do(10)
+    book.commit(first, DONE, {"party": "A", "amount": "3", "due": None})
+    book.commit(second, DONE, {"party": "B", "amount": "4", "due": "May"})
+    with pytest.raises(SameAnswer):  # as it was: the same instruction gives the same answer
+        book.retry("alex", batch, None, [0])
+    with pytest.raises(ValueError):  # nothing to look for again in one that found every field
+        book.draft_retry("alex", batch, "look harder", [1])
+    with pytest.raises(ValueError):  # not named, and nothing failed: a finished one is done again only when named
+        book.draft_retry("alex", batch, "look harder")
+
+    _redo(book, batch, 0, "look harder", None)  # not back yet: the finished answer stands
+    piece = book.results("alex", batch)[0]
+    assert (piece["value"]["party"], piece["tries"], piece["used"]) == ("A", 2, 1)
+    book.commit([w for w in book.to_do(10)][0], DONE, {"party": "A", "amount": None, "due": None})  # found less
+    piece = book.results("alex", batch)[0]
+    assert (piece["value"], piece["tries"], piece["used"], piece["batch"]) == ({"party": "A", "amount": "3", "due": None}, 2, 1, batch)
+
+    third = _redo(book, batch, 0, "the due date is near the end", {"party": "A", "amount": "3", "due": "June"})  # found more
+    piece = book.results("alex", batch)[0]
+    assert (piece["value"]["due"], piece["tries"], piece["used"], piece["batch"]) == ("June", 3, 3, third)
+    assert book.about("alex", batch)["counts"]["done"] == 2
+
+
+def test_doing_a_piece_again_another_way_takes_the_new_answer_when_it_finds_as_much_and_a_failure_never_hides_a_finding(tmp_path):
+    book = ledger(tmp_path)
+    batch = book.create("alex", "m", "extract", FIELDS, SETTINGS, pieces(1))
+    book.commit(book.to_do(1)[0], FAILED, reason="the answer is not one JSON object")
+    _redo(book, batch, 0, "answer in JSON", {"party": "A", "amount": None, "due": None})
+    _redo(book, batch, 0, "answer in JSON, all three", None, state=FAILED)  # worse than what was found: it stays
+    piece = book.results("alex", batch)[0]
+    assert (piece["state"], piece["value"]["party"], piece["tries"], piece["used"]) == (DONE, "A", 3, 2)
+    _redo(book, batch, 0, "answer in JSON, the party first", {"party": "B", "amount": None, "due": None})  # as much: the new one
+    piece = book.results("alex", batch)[0]
+    assert (piece["value"]["party"], piece["tries"], piece["used"]) == ("B", 4, 4)

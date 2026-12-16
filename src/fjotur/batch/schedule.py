@@ -65,11 +65,14 @@ Send = Callable[[dict, int, Callable[[], bool]], Sent]  # (body, behind, stopped
 @dataclass(frozen=True)
 class Seats:
     """What the pool has for one model now: ``seats`` (its main line's and its helpers' together; 0 when it is not laid
-    out), the machines taken back by their owners (machine -> why), and, when it is not laid out, why not."""
+    out), the machines taken back by their owners (machine -> why), and, when it is not laid out, why not and, where the
+    front worked it out, what would make it fit (``missing``: ``lend_more``, unit -> bytes more; ``another_machine``,
+    the bytes a machine not in the pool would have to bring)."""
 
     seats: int
     held: Mapping[str, str] = field(default_factory=dict)
     why_not: str | None = None
+    missing: Mapping | None = None
 
 
 @dataclass
@@ -115,6 +118,7 @@ class Scheduler:
         self._backoff: dict[str, float] = {}
         self._held: dict[str, dict] = {}  # model -> machines taken back, as the front said last
         self._waiting_for: dict[str, dict] = {}  # model -> machines it waits for, when nothing of it can be done
+        self._missing: dict[str, Mapping] = {}  # model -> what would make it fit, while it waits for the pool
         self._pace: dict[str, _Pace] = {}
         self._thread: threading.Thread | None = None
         self._forgot_at = float("-inf")
@@ -171,6 +175,10 @@ class Scheduler:
                         self._waiting_for.pop(model, None)  # laid out, nobody's machine held, and its pause is over
                 else:  # nothing can take its work: it waits for the machines taken back, or for a layout
                     self._waiting_for[model] = dict(have.held) or {"pool": have.why_not or "the model is not laid out"}
+                if have.seats <= 0 and not have.held and have.missing:
+                    self._missing[model] = have.missing
+                else:
+                    self._missing.pop(model, None)
         for model, have in pool.items():
             if have.seats <= 0 or self._paused.get(model, 0.0) > now:
                 continue
@@ -287,6 +295,7 @@ class Scheduler:
             running = sum(1 for (b, _) in self._running if b == batch)
             held = dict(self._held.get(about["model"], {}))
             waiting = dict(self._waiting_for.get(about["model"], {}))
+            missing = self._missing.get(about["model"])
             pace = self._pace.get(batch)
             rate = pace.per_second(now) if pace else None
             taken = set(held)
@@ -309,6 +318,8 @@ class Scheduler:
                "rate_per_minute": None if rate is None else round(rate * 60, 2)}
         if waiting and state == "waiting_for":
             out["waiting_for"] = waiting
+            if "pool" in waiting and missing:
+                out["missing"] = {"lend_more": dict(missing.get("lend_more") or {}), "another_machine": missing.get("another_machine")}
         if state == "running" and rate:
             out["eta_s"] = round(left / rate)
         return out

@@ -282,6 +282,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 - `plan`、`approval`:這一批照的計畫與開始它的核准(見 work-ledger.md,不公開);2026-12-04 之前建的批次是 null。
 - `weights`(2026-12-15):這一批用的是哪一份權重，照這個版本釘住的寫：有整數模型檔的寫 `whole:` 加上它的 SHA-256,沒有的寫 `files:` 加上對原始權重檔清單算的 SHA-256;計畫的 `spec.method` 也會記下它，所以同一個名字的模型換過檔案，就是另一份計畫，試做的結果也不會沿用過去。不知道權重時是 null(這個版本沒有釘住、或沒有釘任何權重檔的模型，或加這一欄之前建的批次),這種計畫的內容跟以前一樣。
+- `missing`(2026-12-16):只在狀態是 `waiting_for`、而且鍵是 `pool` 的時候才有，說的是怎樣才放得下這個模型，跟池子的模型資料說的一樣:`{"lend_more": {"pc.card": 位元組}, "another_machine": 位元組 | null}`,也就是各單位還要再借出多少，或是要一台池子外的機器帶來多少。它不含任何批次的內容。前台沒算出來時就沒有這個欄位。
 - `state`:`waiting_for` 是「沒有任何一台能做」,這時有 `waiting_for`(哪幾台、為什麼;排不出版面時鍵是 `pool`;前端連不上時——例如主機或前端正在重新啟動——鍵是 `front`;線或幫手經過這一批不能去的機器、要等能去的那幾台排出線時,鍵是 `destination`),沒有 `eta_s`。還有機器在做、只是少了一台時是 `running`,`held` 寫被主人拿回的那幾台(「PC 已讓出,mini 繼續處理」),照池子當下的狀態,不必等到有一份被打斷。
 - `machines`:最近一分鐘真的做完過的裝置,被主人拿回的機器不算在內。慢的機器只在「交給它整批會比較早做完」時才分到,所以不會每台都出現,畫面不寫「每台都在做」。
 - `yielded`:因為機器讓出、前端重新部署而重排的次數(那幾份從頭再做,不算失敗)。
@@ -301,11 +302,11 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 **改:**
 
 - `POST /api/batches/{id}/retry`:失敗的那幾份(`{"pieces": [3, 7]}` 可以不給,不給就是全部失敗的)。
-  - **照原樣重做**(不帶 `instruction`):同一個做法、新的一次嘗試,留在這一批。回進度。
-  - **換個做法**(`{"instruction": "…", "draft": true}`):不馬上重做,回一份計畫草稿 `{plan, replaces, spec_hash, items: [{n, place, code}], diff: {instruction: [舊, 新]}}`。改了指示就是另一份計畫,要另外按開始:`POST /api/plans/{plan}/start`,body `{"intent": "…"}`(可以不給;同一個 intent 再按一次拿回同一批)。開始後建一批新的,只含那幾份,`plan.replaces` 指回原本的計畫。
+  - **照原樣重做**(不帶 `instruction`):同一個做法、新的一次嘗試,留在這一批。回進度。只有失敗的份能這樣重做:在 `pieces` 指名已經做完的份，回 400 `same_answer`(2026-12-16),因為同一個指示、設定與權重會得到一樣的答案;做完的份有欄位沒找到、想再找一次，要換個做法。
+  - **換個做法**(`{"instruction": "…", "draft": true}`):不馬上重做,回一份計畫草稿 `{plan, replaces, spec_hash, items: [{n, place, code}], diff: {instruction: [舊, 新]}}`。改了指示就是另一份計畫,要另外按開始:`POST /api/plans/{plan}/start`,body `{"intent": "…"}`(可以不給;同一個 intent 再按一次拿回同一批)。開始後建一批新的,只含那幾份,`plan.replaces` 指回原本的計畫。不帶 `pieces` 時拿失敗的份;帶 `pieces` 時，指名的份裡已經做完、但有欄位沒找到(null)的，也一起拿(欄位的工作,2026-12-16)。
   - 帶 `instruction` 卻不帶 `draft` 的回 400(改了指示就是另一份計畫,要用草稿)。
 - `GET /api/plans/{plan}`:一份計畫:`{id, spec_hash, spec, labels, proposed_by, replaces, state, at}`(`state`:proposed、approved、superseded)。
-- **接續的批次併回原本那一批**:原本那一批的 `results` 與 `export` 每份給「最後的狀態」(跟著換做法重做的那一批追下去),每份多 `plan`(哪一份計畫做的)與 `batch`(在哪一批做的);匯出的 CSV 最後多一欄 `plan`。`counts` 也照接上去之後算(原本失敗、後來做完的算做完)。原本那一批多一個 `continued_by: [批次…]`。
+- **接續的批次併回原本那一批**:原本那一批的 `results` 與 `export` 每份給「最後的狀態」(跟著換做法重做的那一批追下去),每份多 `plan`(哪一份計畫做的)與 `batch`(在哪一批做的);匯出的 CSV 最後多一欄 `plan`。`counts` 也照接上去之後算(原本失敗、後來做完的算做完)。原本那一批多一個 `continued_by: [批次…]`。哪一個答案算數(2026-12-16):後來的答案找到的欄位一樣多或更多，才取代前一個(失敗算沒找到;文字做完算找到一個),所以重做永遠不會把已經找到的弄丟;重做還沒回來時，做完的答案留著。每一份都說有幾個答案 `tries`,現在用的是第幾個 `used`(從 1 算),畫面就能說「用的是重試前的答案」;每個答案都留在紀錄裡。
 - `POST /api/batches/{id}/cancel`:不再送新的,正在做的停掉;做完的留著,可以匯出。回進度。
 - `DELETE /api/batches/{id}`:連內容、結果一起刪掉。
 
@@ -352,13 +353,13 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
 
-### 批次合約(第 1.1 版)
+### 批次合約(第 1.2 版)
 
-這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches`、`/api/plans` 與 `/api/models` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API`,寫的是主版本與次版本，現在是 `1.1`。只有這裡答應的東西改掉或拿掉時，主版本才會往上加;程式看到不是為它寫的主版本，就停下來說明，不要自己猜。加了東西時次版本往上加(1.1,2026-12-16:`GET /api/models`),為舊版本寫的程式照舊繼續。
+這台機器上拿著批次權杖的程式，在 fjotur 一版換過一版時能一直依靠的東西(2026-12-15)。`/api/batches`、`/api/plans` 與 `/api/models` 底下的每個回應都帶著標頭 `X-Fjotur-Batch-API`,寫的是主版本與次版本，現在是 `1.2`。只有這裡答應的東西改掉或拿掉時，主版本才會往上加;程式看到不是為它寫的主版本，就停下來說明，不要自己猜。加了東西時次版本往上加(1.1,2026-12-16:`GET /api/models`;1.2,同一天：進度的 `missing`、結果的 `tries` 與 `used`、`same_answer`),為舊版本寫的程式照舊繼續。
 
 - **路徑與方法:**`POST /api/batches`、`GET /api/batches`、`GET /api/batches/{id}`、`GET /api/batches/{id}/results`、`GET /api/batches/{id}/export`(權杖放在標頭，不走連結)、`POST /api/batches/{id}/cancel`、`POST /api/batches/{id}/retry`、`GET /api/plans/{plan}`、`POST /api/plans/{plan}/start`;內容照上面寫的。從 1.1 起還有 `GET /api/models`:池子在服務的模型，名字跟 `unknown_model` 拒絕時 `available` 列的一樣，每個附上載入的狀態:`{"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": "cold" | "warming" | "warm" | null}]}`(前台還沒回報時是 null)。它跟 `GET /api/pool` 一樣不用權杖，也不說任何機器的事;不是驅動的機器回 409 `not_driver`。
 - **權杖與名字:** 權杖放在 `X-Fjotur-Token`,從 `secrets/batches-token.json` 讀;替誰交的寫在 `X-Fjotur-Caller`(1 到 40 個英文字母、數字、`-` 或 `_`)。每個名字只看得到自己的批次與計畫，它提出的計畫、給的核准，主機都記在 `local:<名字>` 底下。名字要由程式自己分清楚：拿著權杖的人可以用任何名字，所以看得到、也取消得了任何名字底下交的批次;分辨誰是誰是程式的工作。
-- **答應會有的欄位:** 進度有 `id`、`model`、`instruction`、`shape`、`settings`、`state`、`counts`、`created_at`、`plan`、`weights` 與 `usage`;`results` 的每一份有 `n`、`place`、`state`、`value`、`code`、`reason`、`machines` 與 `usage`;計畫有 `id`、`spec_hash`、`spec` 與 `state`。上面說可以是 null 的欄位，就可能是 null。
+- **答應會有的欄位:** 進度有 `id`、`model`、`instruction`、`shape`、`settings`、`state`、`counts`、`created_at`、`plan`、`weights` 與 `usage`;`results` 的每一份有 `n`、`place`、`state`、`value`、`code`、`reason`、`machines`、`usage`、`tries` 與 `used`;進度在等池子、而且前台算得出來時，有 `missing`;計畫有 `id`、`spec_hash`、`spec` 與 `state`。上面說可以是 null 的欄位，就可能是 null。
 - **狀態:** 批次是 `scheduled`、`running`、`waiting_for`、`done`、`cancelled` 或 `expired`;每一份是 `waiting`、`done`、`failed`、`unreadable` 或 `too_long`。代號就是上面列的那些。
 - **intent:** 同一個名字帶同一個 `intent` 再交一次，拿回的是第一次建的那批;要再跑一次，就用新的 `intent`。
 - **會被拒絕的:** 沒寫名字，或名字不合規則，回 400 `bad_caller`;別的名字的批次、主人的批次，回 404 `not_found`,就像不存在一樣;刪除、寫入 `/api/models`,以及每條要網頁權杖的路徑(其他的寫入、金鑰、問答),回 403 `bad_token`。不用權杖的讀取(`/api/status`、`/api/pool`、`/api/models`…)對這台上的每支程式都會回答，帶不帶權杖都一樣，但除了 `/api/models`,其他的不在這份合約的承諾裡。權杖不對也是 403 `bad_token`:主機重新啟動、換了權杖，程式重讀一次檔案再試一次。錯誤的內容是 `{"error", "code"}`;程式看 `code`,`error` 是留作紀錄的英文句子。

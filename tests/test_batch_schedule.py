@@ -199,6 +199,13 @@ def test_the_pools_file_says_each_models_seats_with_its_helpers_and_the_machines
     assert seats["m"] == Seats(67, {"mbp": "taken back by its owner"})
     assert seats["big"] == Seats(0, {"mbp": "taken back by its owner"}, "no device can hold it")
     assert seats_from(lambda: None)() == {}
+    short = {"models": {"big": {"layers": [], "why_not": "no device can hold it",
+                                "missing": {"lend_more": {"pc.card": 3 << 30, "x": True, "y": -1}, "another_machine": None,
+                                            "devices": ["pc.card"], "why": "no room"}},
+                        "huge": {"layers": [], "missing": {"lend_more": {}, "another_machine": None}}}}
+    found = seats_from(lambda: short)()
+    assert found["big"].missing == {"lend_more": {"pc.card": 3 << 30}, "another_machine": None}  # its two things, nothing else
+    assert found["huge"].missing is None  # said nothing that would make it fit
     assert machines_of({"layers": [{"device": "mini.cpu"}, {"device": "pc.card"}], "by_helper": False}) == ("mini.cpu", "pc.card")
     assert machines_of({"layers": [{"device": "pc.card"}], "by_helper": True, "helper": "mbp.cpu"}) == ("mbp.cpu",)
 
@@ -407,3 +414,22 @@ def test_a_piece_done_again_in_a_later_batch_is_counted_in_that_batch_and_not_tw
     assert runs.progress("alex", again)["usage"] == {"prompt_tokens": 20, "completion_tokens": 4, "seconds": 0.0, "pieces": 2}
     assert runs.progress("alex", first)["counts"]["done"] == 2  # the first batch's pieces follow into the one that redid them
     assert runs.progress("alex", first)["usage"]["pieces"] == 0  # but what that took is the later batch's
+
+
+def test_a_batch_waiting_for_the_pool_says_what_would_make_its_model_fit_and_stops_saying_it_once_laid_out(tmp_path):
+    clock = [1000.0]
+    book = Ledger(str(tmp_path / "b.db"), lambda: clock[0])
+    missing = {"lend_more": {"pc.card": 2 << 30}, "another_machine": None}
+    pool = {"m": Seats(0, {}, "no device can hold it", missing)}
+    runs = Scheduler(book, lambda body, behind, stopped: Sent(200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}),
+                     lambda: pool, clock=lambda: clock[0], start=lambda run: run())
+    batch = book.create("alex", "m", "summarize", TEXT, {}, docs(1))
+    runs.round()
+    said = runs.progress("alex", batch)
+    assert said["state"] == "waiting_for" and said["missing"] == missing
+    pool["m"] = Seats(0, {"pc": "taken back by its owner"}, "no device can hold it", missing)
+    runs.round()
+    assert "missing" not in runs.progress("alex", batch)  # it waits for a machine taken back, not for more room
+    pool["m"] = Seats(4)
+    runs.round()
+    assert "missing" not in runs.progress("alex", batch)

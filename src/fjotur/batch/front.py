@@ -112,6 +112,19 @@ def _whole(text: list[str], thinking: list[str], last: dict, finish: str) -> Sen
     return Sent(200, body, machines_of(last.get("served_by")))
 
 
+def _missing(said) -> dict | None:
+    """What would make a model fit, as the front's file says it, kept to the two things a program may be told: the bytes
+    more each unit would have to lend, and the bytes a machine not in the pool would have to bring. None when it says
+    neither."""
+    if not isinstance(said, dict):
+        return None
+    count = lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0  # noqa: E731
+    lend = {unit: v for unit, v in (said.get("lend_more") or {}).items() if isinstance(unit, str) and count(v)} \
+        if isinstance(said.get("lend_more"), dict) else {}
+    another = said.get("another_machine") if count(said.get("another_machine")) else None
+    return {"lend_more": lend, "another_machine": another} if lend or another is not None else None
+
+
 def seats_from(read: Callable[[], dict | None]) -> Callable[[], dict[str, Seats]]:
     """What the pool has for each model, from the front's file (``read`` gives it, or None while there is none): the
     seats of the main line and of every helper, and the machines their owners have taken back."""
@@ -122,7 +135,7 @@ def seats_from(read: Callable[[], dict | None]) -> Callable[[], dict[str, Seats]
         found = {}
         for model, said in (pool.get("models") or {}).items():
             if not said.get("layers"):
-                found[model] = Seats(0, held, said.get("why_not"))  # served, but not laid out now: nothing can take its work
+                found[model] = Seats(0, held, said.get("why_not"), _missing(said.get("missing")))  # nothing can take its work
                 continue
             found[model] = Seats(int(said.get("seats") or 0) + sum(int(n) for n in (said.get("helper_seats") or {}).values()), held)
         return found
