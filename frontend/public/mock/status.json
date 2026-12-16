@@ -46,11 +46,11 @@
     }
   },
   "models": {
-    "Qwen/Qwen2.5-14B-Instruct": {
+    "Qwen/Qwen4-35B-A3B": {
       "whole": {
         "state": "ready",
-        "done_bytes": 14802728892,
-        "total_bytes": 14802728892,
+        "done_bytes": 30397631037,
+        "total_bytes": 30397631037,
         "error": null,
         "no_room": false
       }
