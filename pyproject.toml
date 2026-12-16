@@ -1,6 +1,6 @@
 [project]
 name = "fjotur"
-version = "1.8.0"  # vMAJOR.MINOR.PATCH, MAJOR = the brunna service interface (docs/releases.md); tagged as such
+version = "1.9.0"  # vMAJOR.MINOR.PATCH, MAJOR = the brunna service interface (docs/releases.md); tagged as such
 description = "Your own computers, pooled: one model too large for any of them, run across all of them, the same answer on each"
 requires-python = ">=3.13"
 license = "Apache-2.0"

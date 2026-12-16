@@ -62,8 +62,8 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 | Mac with Apple silicon | Supported |
 | Windows with an NVIDIA card | Supported: the card, and the processor beside it |
 | Windows without an NVIDIA card | Runs on the processor. Every release is installed on a clean Windows machine with no card, which makes a pool of the smallest model and answers a question |
-| Linux with an NVIDIA card | From the next release (1.9); 1.8 does not run on Linux. Supported: the card, and the processor beside it. Checked on Ubuntu 24.04 with a Tesla T4 on x86_64, in a pool driven from Windows |
-| Linux without a card, or on Arm | From the next release (1.9). Runs on the processor. Every release is installed on two clean Ubuntu 24.04 machines with no card, one x86_64 and one Arm, which each make a pool of the smallest model and answer a question |
+| Linux with an NVIDIA card | Supported: the card, and the processor beside it. Checked on Ubuntu 24.04 with a Tesla T4 on x86_64, in a pool driven from Windows |
+| Linux without a card, or on Arm | Runs on the processor. Every release is installed on two clean Ubuntu 24.04 machines with no card, one x86_64 and one Arm, which each make a pool of the smallest model and answer a question |
 | AMD or Intel graphics cards | Not yet |
 
 Measured on 2026-12-15 with Qwen4-35B-A3B, the 3-bit file this release serves: one request at a time, a new prompt
@@ -76,8 +76,7 @@ thinking token appears.
 | One Windows PC: its processor and its RTX 4070 Ti 12 GB | 522 tokens in 5.6 s, 1,975 in 17.0 s, 7,751 in 64.2 s: 94 to 121 tokens/s | About 12 tokens/s |
 
 Reading a long new prompt is the slow part. The next turn of the same conversation does not read again what came
-before (on by default from the next release, 1.9; in 1.8 only when the pool's `[front] args` in `host.toml` give
-`--keep 4`): on the one-PC setup, with a 3,917-token first prompt, a follow-up of about 55 new tokens started writing in
+before: on the one-PC setup, with a 3,917-token first prompt, a follow-up of about 55 new tokens started writing in
 about 1 s and one of about 480 in about 5.8 s, where reading the whole prompt new took 32 s (2026-12-15, not
 thinking). Only a small result passes between the machines for each token, never the
 weights. The second row is slower because the layers that don't fit on the card run on the PC's processor, which is
@@ -139,12 +138,18 @@ whole-number file.
 
 ## Install
 
-You need two or more computers (a Mac with Apple silicon, or Windows with an NVIDIA card) on the same network (the
+You need two or more computers (Macs with Apple silicon, Windows PCs or Linux machines, as in the table above) on the same network (the
 same Wi-Fi or cable). With only one computer, Fjotur can't help. On a Mac, macOS asks once whether Fjotur may find
 devices on the local network; allow it. Using the pool from outside the home still needs a free Tailscale account,
 signed in with the same account on each machine, and `fjotur pool create --network tailnet`.
 
 On each Mac (Terminal):
+
+```bash
+curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
+```
+
+On each Linux machine (a terminal):
 
 ```bash
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
@@ -244,8 +249,9 @@ Not yet: other model families, and machines of people you don't know.
 - **Models:** only the [models](#models) in the table, all from one family so far. Qwen4-35B-A3B: a 12 GB card
   can't hold all of it, so the card's column was checked a part at a time; on a Mac it runs on the processor, because
   the Mac GPU core doesn't compute its kinds of layer.
-- **Long thinking:** Qwen4-35B-A3B thinks before it answers, and the prompt, the thinking and the answer share 8,192
-  positions. Everyday questions fit; one hard counting problem used all of them thinking and gave no answer. The chat
+- **Long thinking:** Qwen4-35B-A3B thinks before it answers, and the prompt, the thinking and the answer share the
+  context length the pool serves (8K to 128K, chosen on the page). Everyday questions fit in 8K; there, one hard
+  counting problem used all of it thinking and gave no answer. The chat
   says when a reply hit that limit; turning Think off there leaves the positions to the answer.
 - **Close to, not the same as, the original model.** The whole-number model differs a little from the floating-point
   one it was made from, so for the same prompt it does not always choose the same tokens the original would
@@ -260,9 +266,9 @@ Not yet: other model families, and machines of people you don't know.
   part of this repository. Command jobs, too, take programs only from your own projects and run them only on your own
   machines; they are not a way to run other people's work.
 - **Systems:** tested on macOS with Apple silicon, on Windows with NVIDIA cards, on Ubuntu 24.04 with an NVIDIA card,
-  and on Ubuntu 24.04 without a card, on x86_64 and on Arm (Linux from the next release, 1.9). On Linux, Fjotur runs as
+  and on Ubuntu 24.04 without a card, on x86_64 and on Arm. On Linux, Fjotur runs as
   your own background service, with no `sudo`, and comes back after a restart.
-- **Linux desktops (from the next release, 1.9):** a Linux machine without a screen always lends. On GNOME, and on KDE
+- **Linux desktops:** a Linux machine without a screen always lends. On GNOME, and on KDE
   under X11, Fjotur sees when you are typing or moving the pointer and steps aside; on KDE under Wayland it can't yet
   tell, and on Wayland it can't see a full-screen window, so there it keeps lending until you pause it. Checked in
   virtual machines running GNOME 46 and KDE Plasma 5.27, not yet on a Linux desktop someone sits at.
