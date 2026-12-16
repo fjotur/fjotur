@@ -117,7 +117,10 @@ for 1.5B. Qwen3.5 4B, made from the original's own files and read the same way a
 floating point, is the original's at 97.1% of 1,718 positions, and at 97.4% of the 1,332 positions in the answers; its multiple-choice questions have not
 been asked yet. The 14B and 32B files are being made again, and their numbers are left out until then.
 
-Qwen4-35B-A3B has not been compared with its original weights. Against the same 4-bit weights computed in floating
+Qwen4-35B-A3B, read the same way against its original weights, is the original's at 86.7% of 1,802 positions over
+eight conversations, and at 89.5% of the 1,316 positions in the answers. Most of that gap comes from the community's
+3-bit file it is made from: against that file computed in floating point, it is the same at 94.4% of the answer
+positions. Against the same 4-bit weights computed in floating
 point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
 loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). Long
 answers have not been measured for any model.
