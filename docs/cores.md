@@ -2188,7 +2188,7 @@ time):
   GiB: a recording keeps for itself the memory its pass took, and that is not a tensor. Kept passes give way
   to a job only where all that could go, with what is free, is enough for what the job is to remember and
   the passes it then needs, and it was not: of 11.99 GiB others used 1.5 to 1.75, the ten layers 5.1 to 5.5
-  as they lie on the card (4.52 in the file), and the rest was the first job's memory, the second job's, the
+  by the driver's figures (4.95 by the core's own count), and the rest was the first job's memory, the second job's, the
   seats recorded passes are made on (a copy of a job's memory for each size) and the passes. Which of those
   takes how much has not been told apart; the script now says, when a job is turned away, what holds the
   tensors alive. (For a few hours this document called the difference memory PyTorch had taken and was not
@@ -2223,9 +2223,11 @@ reckons each place from the tensor that says where the job stands, with one more
 
 **Not done.** The numbers of the sum were set while every layer had all the places before it, by the passes
 measured above: what a pass taken by stretches holds has been seen on no card, so what is said of it is a
-reckoning, not a measurement. Nor has a job that keeps only its last positions been on one. What the ten
-layers take as they lie on the card (5.1 to 5.5 GiB by the driver's figures, 4.52 in the file) has not been
-looked into. The mini makes no recordings.
+reckoning, not a measurement. Nor has a job that keeps only its last positions been on one. The ten layers
+are 4.95 GiB on the card by the core's own count (what it says of each piece before it is brought there); the
+driver's figures gave 5.1 to 5.5, and what others were taken to use rose from 1.20 to 1.56 GiB in the same
+runs, so the difference is most likely what the process takes beside its tensors, which has not been told
+apart. The mini makes no recordings.
 
 ## Still unknown
 
