@@ -2194,13 +2194,34 @@ time):
   tensors alive. (For a few hours this document called the difference memory PyTorch had taken and was not
   using. It is not.)
 
-**Not done.** The layout does not read the new figure yet. The numbers of the sum were set while every layer had
-all the places before it, by passes of 256 positions only: what grows with the places and what grows with the
-places and the positions cannot be told apart from them, and what a pass taken by stretches holds has been
-seen on no card, so what is said above of the sum is a reckoning, not a measurement. A job still remembers
-every position of every layer (4.75 GiB for ten layers at 32,768 positions, beside 4.52 of weights): that, not
-the pass, is now what keeps ten layers of this model from reading so long a text on a card of 12 GB. No run on
-a card has been made since any of these changes; the mini makes no recordings.
+**A job remembers of such a layer its last positions only (later the same day).** A layer that looks at its
+last 1,024 positions has places in a job's memory for the 1,023 before the one that is read and 256 more, as
+many as a pass reads at the most, however long the text; a position lies at the place its number leaves when
+divided by the places there are, as on the processor's core, so nothing is moved as the job reads on. What a
+pass writes goes over positions that nothing still to be read looks at. The job says the earliest position it
+still has of each such layer, hands over what it has from there, and is taken back as far as 256 positions
+from the furthest it has read and refused past that; a mark of it is refused once more than that has been
+read since. A unit with such a model on a card now says so (`goes_back` and `given_back` 256, where it said
+any number; `keeps_last` for what the layout counts as fixed). For layers 30 to 39 of the Gemma 4 31B (nine
+that look at their last 1,024, one that looks at every position) a job's memory at 32,768 positions comes to
+0.43 GiB where it was 4.75, and for all sixty layers to 3.5 GiB where it was 27.5; the seats and places that
+recorded passes are made on, copies of that memory, shrink with it.
+
+Checked on the mini, with a pass made to read 4, 8 or 32 positions at the most so that a text of 160 goes
+round the places many times (with 32, the layer that looks at 40 first has a place for every position and
+then not): the spec's scores, each way a card's core goes without a card, read in calls of several sizes and
+by jobs sharing passes after texts shorter and longer than what is kept; what is handed over is to the byte
+what a job that keeps every position has of those positions; jobs brought from a processor's core that keeps
+fewer or more, and to one; a job that stands as another; marks; taking back at the edge and one past it.
+Fourteen places broken on purpose, each caught. The engine's tests, these layers', the guessing layer's, this
+model's on a card's core, the unit's and the contract's: 1,569 passing. Not run on a card: a recorded pass now
+reckons each place from the tensor that says where the job stands, with one more step (a remainder).
+
+**Not done.** The numbers of the sum were set while every layer had all the places before it, by the passes
+measured above: what a pass taken by stretches holds has been seen on no card, so what is said of it is a
+reckoning, not a measurement. Nor has a job that keeps only its last positions been on one. What the ten
+layers take as they lie on the card (5.1 to 5.5 GiB by the driver's figures, 4.52 in the file) has not been
+looked into. The mini makes no recordings.
 
 ## Still unknown
 

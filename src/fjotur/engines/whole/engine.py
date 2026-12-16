@@ -155,9 +155,16 @@ class _Chunk:
         """How many of the last positions of a pass a job on it can be given back, the pass read for that: None,
         any number (every layer keeps each position's own); where a layer keeps something as it stands only, or
         its last positions only, as many as the core says it gives back (``gives_back``), which may be none."""
-        if not (self.keeping() or self.choosing() or WholeEngine._table_before(self) is not None or self.last_only()):
+        stands_only = bool(self.keeping() or self.choosing() or WholeEngine._table_before(self) is not None)
+        if not (stands_only or self.last_only()):
             return None
-        return int(getattr(self.source.whole, "gives_back", 0))
+        return int(getattr(self.source.whole, "gives_back", 0)) if stands_only else self._kept_beyond()
+
+    def _kept_beyond(self) -> int:
+        """How many positions its layers that keep their last positions only keep beyond those they look at: what
+        the core says (``kept_beyond``), or as many as it gives back of a pass."""
+        whole = self.source.whole
+        return int(getattr(whole, "kept_beyond", getattr(whole, "gives_back", 0)))
 
     def goes_back(self) -> int | None:
         """How many of the tokens it has read a job at rest on it can be taken back, from the furthest it has read:
@@ -165,7 +172,7 @@ class _Chunk:
         the pass just read); else what the layers that keep their last positions keep beyond those."""
         if self.keeping() or self.choosing() or WholeEngine._table_before(self) is not None:
             return 0
-        return int(getattr(self.source.whole, "gives_back", 0)) if self.last_only() else None
+        return self._kept_beyond() if self.last_only() else None
 
     def stands_whole(self) -> bool:
         """Whether a job on it can only be taken back whole."""

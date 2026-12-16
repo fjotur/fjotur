@@ -674,6 +674,16 @@ class _Back:
         self.start, self.first, self.end, self.given, self.at = start, first, end, given, end
 
 
+def kept_of(window: int, size: int) -> int:
+    """How many positions' keys and values a layer has places for in a job's memory for ``size`` positions: every
+    one, where it looks at every position (``window`` 0); where it looks at its last ``window`` only, those
+    before the position that is read (``window`` - 1) and as many more as a pass reads at the most, however
+    long the text. A position then lies at the place its number leaves when divided by the places there are,
+    as on the processor's core (``forward.kept_at_most``): what a pass writes goes over the positions that
+    nothing still to be read looks at, and a job can be taken back as many positions as a pass reads."""
+    return min(size, window - 1 + AT_ONCE) if window else size
+
+
 class Memory:
     """What one job remembers of a part of the model: each layer's keys and values, 16-bit. It may read ``room``
     tokens at most; it holds memory for ``size`` of them and one place more, which starts small and doubles when
@@ -681,11 +691,14 @@ class Memory:
     every job, is what a card runs out of first when many write at once.
 
     It lies in one place on the card: in tensors of the job's own (``kept``), or, while the job sits beside others
-    that share passes, in its place among them (``kept`` is then None: ``_Seats``)."""
+    that share passes, in its place among them (``kept`` is then None: ``_Seats``).
+
+    A layer that looks at its last positions only has places for those and a pass's more (``kept_of``), a
+    position at the place its number leaves when divided by them: the earliest it still has is in ``oldest``."""
 
     def __init__(self, model: OnCard, room: int, first: int, last: int, reads_tokens: bool, gives_scores: bool) -> None:
         self.model, self.room, self.first, self.last = model, room, first, last
-        self.reads_tokens, self.gives_scores, self.read = reads_tokens, gives_scores, 0
+        self.reads_tokens, self.gives_scores, self._read = reads_tokens, gives_scores, 0
         # where each layer of the part lies among those of its sort: the ones that look back, the ones that keep a matrix
         keeping = [model.kinds[n] == by_grids.MATRIX for n in range(first, last)]
         self.looking = {first + at: sum(not kept for kept in keeping[:at]) for at, kept in enumerate(keeping) if not kept}
@@ -701,14 +714,29 @@ class Memory:
         # make), and the small keys of the group not yet whole, added up. Made once, and kept as it stands only.
         self.chosen = self._made_for_choosing()
         self.reads_to = None  # (a job brought here without those keys reads no further than this: ``forward.Job.reads_to``)
-        # A layer that looks at its last positions only keeps every position here, as the others do, and is not shown
-        # the earlier ones. A job brought from where such a layer keeps only its last comes without the earlier: the
-        # first place it has of each such layer (``put``), where that is not the first of all.
+        # The earliest position it has of each layer that looks at its last positions only, where that is not the
+        # first of all: such a layer's places are written over as the job reads on (``read``), and a job brought
+        # from elsewhere may come with its last positions only (``put``).
         self.oldest: dict[int, int] = {}
         # What gives back the last positions of a pass read for that (``OnCard.part``'s ``to_take_back``): a copy of
         # what stands only as it is, in tensors made when a pass first asks; and which pass it is of (``_Back``:
         # None once the job has read on).
         self._stood, self.back = None, None
+
+    @property
+    def read(self) -> int:
+        """How many tokens it has read."""
+        return self._read
+
+    @read.setter
+    def read(self, read: int) -> None:
+        # What was read up to here has been written: of a layer that keeps its last positions only, over the
+        # positions as many places before. (Going back writes nothing: what is lost stays lost.)
+        self._read = read
+        for number in self.looking:
+            window = int(self.model.at[number].window)
+            if window and read - kept_of(window, self.size) > self.oldest.get(number, 0):
+                self.oldest[number] = read - kept_of(window, self.size)
 
     def _stands_only(self) -> list:
         """What it remembers that stands only as it is: a pass changes it where it lies, and how it stood before is
@@ -788,7 +816,7 @@ class Memory:
         not be handed back to the card, and a card with gigabytes free in such pieces had no room for a pass."""
         t, model = self.model.card.t, self.model
         # (each layer's in the layer's own size: its remembered heads and a head's width; one after another in the piece)
-        shapes = [(2, model.at[number].kv_heads, size + 1, model.at[number].head) for number in self.looking]
+        shapes = [(2, model.at[number].kv_heads, kept_of(int(model.at[number].window), size) + 1, model.at[number].head) for number in self.looking]
         with t.inference_mode(False):  # it may be made in the middle of a pass, and is written to outside one
             whole = t.zeros(sum(int(np.prod(shape)) for shape in shapes), dtype=t.int16, device=model.card.device)
         made, begins = [], 0
@@ -828,6 +856,9 @@ class Memory:
         except model.card.t.OutOfMemoryError:
             raise MemoryError(f"the card has no memory left for a job to remember {size} positions") from None
         # (with the positions of a pass it may still remember again, having given them back: ``take_back``)
+        # (Of a layer that keeps its last positions only too: while it had a place for every position each lay at
+        # its own number, and has so far; once it has not, it has as many places in the new memory as in the old,
+        # and has read past them all.)
         upto = self.read if self.back is None else max(self.read, self.back.end)
         for (keys, values), (k, v) in zip(lies, made):
             k[:, :upto].copy_(keys[:, :upto])
@@ -868,10 +899,8 @@ class Memory:
         keep, back = max(self.read - tokens, 0), self.back
         if keep == self.read:
             return
-        if 0 < keep < self.goes_back_to():
-            raise ValueError(f"cannot take back {tokens} of the {self.read} tokens read: its layers that look at their last positions only were "
-                             f"brought here with those, and what a job that has read {keep} tokens looks at is not among them (it goes back to "
-                             f"{self.goes_back_to()} tokens read at the least, or to none)")
+        if tokens > 0:
+            self._still_has(keep, f"cannot take back {tokens} of the {self.read} tokens read")
         if back is not None and back.first <= keep <= back.end:
             if keep < back.at:
                 self.stand_as_kept()
@@ -892,9 +921,19 @@ class Memory:
 
     def goes_back_to(self) -> int:
         """As ``forward.Job.goes_back_to``: the earliest position, short of the first, that the job can be taken back
-        to and read on from. 0, any, but for a job brought here with only the last positions of a layer that looks
-        at those: then one whose every layer has the earliest place it looks at."""
-        return max((oldest + int(self.model.at[number].window) - 1 for number, oldest in self.oldest.items()), default=0)
+        to and read on from. 0, any, but where a layer that looks at its last positions only no longer has the
+        first (it was written over as the job read on, or the job was brought here without it): then one whose
+        every layer has the earliest place it looks at."""
+        return max((oldest + int(self.model.at[number].window) - 1 for number, oldest in self.oldest.items() if oldest), default=0)
+
+    def _still_has(self, at: int, doing: str) -> None:
+        """Refuse to stand at ``at`` tokens read where a layer no longer has what a job that has read so many looks
+        at. As ``forward.Job._still_has``."""
+        least = self.goes_back_to()
+        if 0 < at < least:
+            raise ValueError(f"{doing}: its layers that look at their last positions only keep those and {AT_ONCE - 1} more (or were brought here "
+                             f"with fewer), and what a job that has read {at} tokens looks at is not among them (it goes back to {least} "
+                             f"tokens read at the least, or to none)")
 
     def past_what_it_reads(self, more: int) -> None:
         """As ``forward.Job.past_what_it_reads``."""
@@ -939,6 +978,7 @@ class Memory:
         """As ``forward.Job.back_to``: put the job where it stood when ``mark`` was taken, having read no further
         than that since but for positions past it, which are forgotten."""
         read, reads_to, stands, back, oldest = mark
+        self._still_has(read, f"cannot go back to the {read} tokens read when it was marked")
         for kept, had in zip(self._stands_only(), stands, strict=True):
             kept.copy_(had)
         if back is None:
@@ -950,7 +990,9 @@ class Memory:
                 kept.copy_(had)
             self.back = _Back(start, first, end, given)
             self.back.at = at
-        self.read, self.reads_to, self.oldest = read, reads_to, dict(oldest)
+        # (what was written over since the mark stays so: the earliest it has now, not the earliest it had then)
+        self.oldest = {number: max(self.oldest.get(number, 0), oldest.get(number, 0)) for number in {*self.oldest, *oldest}} if read else {}
+        self._read, self.reads_to = read, reads_to
 
     def stands_as(self, other: "Memory") -> None:
         """As ``forward.Job.stands_as``: come to stand as ``other`` does, a job of the same part of the same model
@@ -982,7 +1024,9 @@ class Memory:
         """What layer ``number`` remembers of the tokens read, as ``forward.Job.layer`` gives it, to the byte: keys and
         values, each tokens x numbers a token (of every token read, or, where the job was brought here with only the
         last positions of a layer that looks at those, from the earliest it has); or, of a layer that keeps a matrix,
-        every head's matrix, share and coarseness and what the last positions were summed to."""
+        every head's matrix, share and coarseness and what the last positions were summed to. Of a layer that looks
+        at its last positions only: from the earliest it still has (``oldest``), each from the place its number
+        leaves when divided by the places there are."""
         self.model.reads_what_it_owes(self)
         self.model.seats.back_to(self)
         if number in self.keeping:
@@ -991,8 +1035,10 @@ class Memory:
         if self.chosen:
             groups, filling = self.chosen
             chosen_by = [groups[self.looking[number], :self.read // self.model.chooses[1]].cpu().numpy(), filling[self.looking[number]].cpu().numpy()]
-        oldest = self.oldest.get(number, 0)
-        return [kept[:, oldest:self.read].permute(1, 0, 2).reshape(self.read - oldest, -1).cpu().numpy() for kept in self.kept[self.looking[number]]] + chosen_by
+        oldest, t = self.oldest.get(number, 0), self.model.card.t
+        keys, values = self.kept[self.looking[number]]
+        still = t.arange(oldest, self.read, device=keys.device) % (keys.shape[1] - 1)
+        return [kept.index_select(1, still).permute(1, 0, 2).reshape(self.read - oldest, -1).cpu().numpy() for kept in (keys, values)] + chosen_by
 
     def put(self, number: int, *given) -> None:
         """Take what a layer remembered elsewhere (as ``layer`` gives it, and then how many tokens had been read). Of
@@ -1018,9 +1064,11 @@ class Memory:
             if not (min(read, window - 1) if window else read) <= came <= read:
                 raise ValueError(f"layer {number} came with {came} of the {read} positions read: " + (
                     f"it looks at its last {window}, so the last {min(read, window - 1)} at least" if window else "it looks at every one, so all of them"))
-            kept[:, read - came:read] = mine.permute(1, 0, 2).to(model.card.device)
-        if came < read:
-            self.oldest[number] = read - came
+            lie = min(came, kept.shape[1] - 1)  # (as many as it has places for: the last of them)
+            at = t.arange(read - lie, read, device=kept.device) % (kept.shape[1] - 1)
+            kept.index_copy_(1, at, mine[came - lie:].permute(1, 0, 2).to(model.card.device))
+        if lie < read:
+            self.oldest[number] = read - lie
         else:
             self.oldest.pop(number, None)
 
@@ -1155,7 +1203,8 @@ class _Seats:
                 self.side_by_side[key] = ([(keys.cpu(), values.cpu()) for keys, values in old], who)
             old = None  # the card's memory for them is free once nothing here names them
             gc.collect()
-        shapes = [(count + 1, model.at[number].kv_heads, first.size + 1, model.at[number].head) for number in range(first.first, first.last)]
+        shapes = [(count + 1, model.at[number].kv_heads, kept_of(int(model.at[number].window), first.size) + 1, model.at[number].head)
+                  for number in range(first.first, first.last)]
         try:
             with t.inference_mode(False):
                 made = [tuple(t.zeros(shape, dtype=t.int16, device=device) for _ in range(2)) for shape in shapes]
@@ -1255,6 +1304,14 @@ def _looked_at(model, t, first, last, positions: int, looks_over: int):
     return each
 
 
+def _has_them(over: int, places: int) -> None:
+    """A pass gives a layer ``over`` places of the ``places`` it has: no more than there are (a layer that keeps
+    its last positions only has them for a pass of the most positions there is, ``kept_of``; a larger pass would
+    be given some of them twice, for positions written over)."""
+    if over > places:
+        raise ValueError(f"a pass looks over {over} places of a layer that has {places}")
+
+
 class _OfOneJob:
     """The positions of a pass as one job's: one after another in its text, all remembered in the same memory.
     ``kept``: each layer's keys and values, written at the real positions' places (what is not real goes to the
@@ -1266,10 +1323,8 @@ class _OfOneJob:
         self.model, self.kept, self.n, self.looks_over = model, kept, n, looks_over
         if kept:
             each = t.arange(n, device=start.device)
-            at, room = start + each, kept[0][0].shape[1] - 1  # the positions' places in the text
+            self.stand = at = start + each  # the positions' places in the text
             self.real = each < count
-            self.place = t.where(self.real, at, at * 0 + room)
-            self.last = t.clamp(at, max=room)  # the last place each position looks at (one that is not real: whatever is there)
             self.seen = seen = t.clamp(at, max=model.positions - 1)
             self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
             # A position looks at the places up to its own (one that is not real, at whatever there is).
@@ -1290,8 +1345,12 @@ class _OfOneJob:
         """Write the positions' keys and values (remembered heads x positions x head) where layer ``number`` of the
         pass remembers them."""
         t, (keys, values) = self.model.card.t, self.kept[number]
-        keys.index_copy_(1, self.place, k.to(t.int16))
-        values.index_copy_(1, self.place, v.to(t.int16))
+        # (the layer's own places: a position at what its number leaves divided by them, which is its number where
+        # the layer has a place for every position; what is not real at the one place more)
+        places = keys.shape[1] - 1
+        place = t.where(self.real, self.stand % places, self.stand * 0 + places)
+        keys.index_copy_(1, place, k.to(t.int16))
+        values.index_copy_(1, place, v.to(t.int16))
 
     def before(self, at) -> int:
         """How many places a layer of these sizes has before it in this pass."""
@@ -1303,8 +1362,11 @@ class _OfOneJob:
         self.write(number, k, v)
         (keys, values), places = self.kept[number], self.looked_at[at.window][0]
         if places is None:
+            _has_them(self.looks_over, keys.shape[1] - 1)
             return keys[:, :self.looks_over], values[:, :self.looks_over]
-        return keys.index_select(1, places[0]), values.index_select(1, places[0])
+        _has_them(places.shape[1], keys.shape[1] - 1)
+        places = places[0] % (keys.shape[1] - 1)
+        return keys.index_select(1, places), values.index_select(1, places)
 
     def back(self, mixed, at):
         """What attention gives, as positions x the layer's heads' widths together."""
@@ -1322,8 +1384,7 @@ class _OfSeveralJobs:
         self.model, self.kept, self.n, self.looks_over = model, kept, n, looks_over
         self.real = real = t.arange(n, device=start.device) < count
         self.seat = t.where(real, seat, seat * 0 + (kept[0][0].shape[0] - 1))  # what is not real: the one more, at its place more
-        self.place = t.where(real, start, start * 0 + (kept[0][0].shape[2] - 1))
-        self.last = t.where(real, t.clamp(start, max=kept[0][0].shape[2] - 1), start * 0)  # the last place each job looks at
+        self.start = start
         self.seen = seen = t.clamp(start, max=model.positions - 1)
         self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
         own = t.clamp(start, max=looks_over - 1)
@@ -1344,7 +1405,9 @@ class _OfSeveralJobs:
 
     def write(self, number, k, v):
         t, (keys, values) = self.model.card.t, self.kept[number]
-        at = (self.seat[:, None], t.arange(keys.shape[1], device=keys.device)[None, :], self.place[:, None])  # (each job's, every remembered head of the layer)
+        places = keys.shape[2] - 1  # (the layer's own, as ``_OfOneJob.write``)
+        place = t.where(self.real, self.start % places, self.start * 0 + places)
+        at = (self.seat[:, None], t.arange(keys.shape[1], device=keys.device)[None, :], place[:, None])  # (each job's, every remembered head of the layer)
         keys.index_put_(at, k.swapaxes(0, 1).to(t.int16))
         values.index_put_(at, v.swapaxes(0, 1).to(t.int16))
 
@@ -1352,12 +1415,14 @@ class _OfSeveralJobs:
         self.write(number, k, v)
         (keys, values), places = self.kept[number], self.looked_at[at.window][0]
         if places is None:
+            _has_them(self.looks_over, keys.shape[2] - 1)
             over = (self.n * keys.shape[1], self.looks_over, keys.shape[3])  # (the layer's own remembered heads and head's width)
             return (keys[:, :, :self.looks_over].index_select(0, self.seat).reshape(over),
                     values[:, :, :self.looks_over].index_select(0, self.seat).reshape(over))
         t = self.model.card.t
+        _has_them(places.shape[1], keys.shape[2] - 1)
         over = (self.n * keys.shape[1], places.shape[1], keys.shape[3])
-        of = (self.seat[:, None, None], t.arange(keys.shape[1], device=keys.device)[None, :, None], places[:, None, :])  # (each job's, every remembered head, its own stretch)
+        of = (self.seat[:, None, None], t.arange(keys.shape[1], device=keys.device)[None, :, None], (places % (keys.shape[2] - 1))[:, None, :])  # (each job's, every remembered head, its own stretch)
         return keys[of].reshape(over), values[of].reshape(over)
 
     def back(self, mixed, at):
@@ -2040,7 +2105,23 @@ class OnCard:
         keeping = sum(self.kinds[n] == by_grids.MATRIX for n in range(first, last))
         fixed = sum(int(np.prod(shape)) * int(kind[3:]) // 8 for shape, kind in self.kept_shapes()) if keeping else 0
         looking = [self.at[n] for n in range(first, last) if self.kinds[n] != by_grids.MATRIX]
-        return sum(2 * at.kv_heads * (size + 1) * at.head * 2 for at in looking) + keeping * fixed
+        return sum(2 * at.kv_heads * (kept_of(int(at.window), size) + 1) * at.head * 2 for at in looking) + keeping * fixed
+
+    # How many positions a job at rest can be taken back from the furthest it has read, where a layer keeps its last
+    # positions only: what such a layer keeps beyond those it looks at (``kept_of``).
+    @property
+    def kept_beyond(self) -> int:
+        return AT_ONCE
+
+    def last_only(self, first=0, last=None):
+        """As ``forward.Passes.last_only``: the layers of a part that look at their last positions only, of which
+        a job here keeps those and a pass's more."""
+        return [number for number in range(first, self.layers if last is None else last)
+                if self.kinds[number] != by_grids.MATRIX and int(self.at[number].window)]
+
+    def keeps_last(self, first=0, last=None):
+        """Those layers, each with the most positions a job here keeps of it however long its text."""
+        return {number: int(self.at[number].window) - 1 + AT_ONCE for number in self.last_only(first, last)}
 
     def let_go(self, piece) -> None:
         self.kept.pop(piece, None)
@@ -3123,7 +3204,9 @@ class OnCard:
             # stands only as it is: the pass that failed may have changed it in some layers and not in others, and
             # how it stood is kept nowhere that is sure to be of this pass. Such a job has read nothing any more,
             # and that is said.
-            job.read = 0 if stands_only else began
+            # (nor what a layer that keeps its last positions only had of the positions before, once the passes
+            # wrote over it)
+            job.read = 0 if stands_only or 0 < began < job.goes_back_to() else began
             if not job.read:
                 job.stands_at_nothing()
             out = None

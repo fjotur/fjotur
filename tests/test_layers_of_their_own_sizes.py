@@ -207,7 +207,13 @@ def test_layers_of_their_own_sizes_are_the_references_on_a_cards_core(own, how):
     job = model.job(64)
     assert job.a_position_takes() == sum(2 * 2 * kept for kept in KEPT) and model.a_jobs_sizes()[0] == job.a_position_takes()
     assert model.remembers(0, 3, 64) == sum(2 * 2 * kept * 65 for kept in KEPT) and model.remembers(1, 2, 10) == 2 * 2 * KEPT[1] * 11
-    assert [at.window for at in model.at] == [int(n) for n in own["layout"][:, 5]] and not hasattr(model, "keeps_last") and not hasattr(model, "last_only")
+    assert [at.window for at in model.at] == [int(n) for n in own["layout"][:, 5]]
+    # a layer that looks at its last positions only: a job keeps those and as many more as a pass reads at the most
+    windows = [int(n) for n in own["layout"][:, 5]]
+    assert model.last_only() == [number for number, window in enumerate(windows) if window] and model.last_only(0, 1) == [] and model.kept_beyond == card.AT_ONCE == 256
+    assert model.keeps_last() == {number: window + 255 for number, window in enumerate(windows) if window}
+    assert [card.kept_of(window, size) for window, size in ((0, 64), (0, 100000), (5, 64), (5, 259), (5, 260), (5, 261), (5, 100000), (1024, 1024), (1024, 2048))] == [
+        64, 100000, 64, 259, 260, 260, 260, 1024, 1279]
 
 
 @pytest.mark.parametrize("how", CARDS)
@@ -333,6 +339,104 @@ def test_a_layer_with_many_places_before_it_takes_them_a_stretch_at_a_time_and_g
     assert card.OnCard.in_stretches and not card_fused.Fused.in_stretches
 
 
+@pytest.mark.parametrize("at_once", [4, 8, 32])
+@pytest.mark.parametrize("how", CARDS)
+def test_a_cards_job_keeps_of_a_layer_that_looks_at_its_last_positions_those_and_a_passes_more(own, lib, pool, how, at_once, monkeypatch):  # noqa: F811
+    """A card's job has places, for a layer that looks at its last so many positions, for those before the one
+    read and as many more as a pass reads at the most: however long its text, and each position at the place its
+    number leaves when divided by them, as on the processor's core. Here a pass reads 4, 8 or 32 positions at the
+    most, so a text of 160 goes round such a layer's places many times (and, with 32, the layer that looks at 40
+    first has a place for every position and then not). Read in calls of several sizes it gives the spec's
+    scores, each way the core can go; so do jobs sharing passes after texts of their own. The job says the
+    earliest position it still has of each such layer, hands over what it has from there (to the byte what a job
+    that keeps every position has of those), goes back as far as a pass reads and is refused past that, in
+    words; what is brought to another job of a card or of a processor goes on there; a job that stands as it
+    does, and a mark of it, are held to the same."""
+    windows = [int(n) for n in own["layout"][:, 5]]
+    if not any(windows):
+        pytest.skip("every layer looks at every position: a place for each")
+    monkeypatch.setattr(card, "AT_ONCE", at_once)
+    for name in ("ALL_SCORES_UP_TO", "FILLED_TO"):  # (no pass is larger than that, whatever it is for)
+        monkeypatch.setattr(card, name, min(getattr(card, name), at_once))
+    reference = integer_spec.Reference(own)
+    model = holding_every_piece(cards_core(how).open(own))
+    on_processor = loaded(own, lib, pool)
+    assert model.kept_beyond == at_once and model.keeps_last() == {1: 4 + at_once, 2: 39 + at_once} and model.last_only() == [1, 2]
+    text = LONG[:160]
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    every = forward.Job(on_processor, 256)  # (a processor's job that keeps every position of every layer)
+    assert np.array_equal(read_on(on_processor, every, text, (120,)), want[:120])
+    whole = [[np.array(kept) for kept in every.layer(number)] for number in range(3)]
+
+    def taken(job, source, read):
+        for number in range(3):
+            job.put(number, *source.layer(number), read)
+        job.stands_at(read)
+        return job
+
+    for sizes in ((120,), (1,) * 120, (7, 1, 30, 2, 80), (63, 1, 56), (64, 56)):
+        job = model.job(256)
+        assert np.array_equal(read_on(model, job, text, sizes), want[:120]), (how, sizes)
+        places = [128, min(128, 4 + at_once), min(128, 39 + at_once)]
+        assert job.size == 128 and [keys.shape[1] - 1 for keys, _ in model.seats.where(job)] == places
+        assert job.nbytes == model.remembers(0, 3, 128) == sum(2 * 2 * kept * (rows + 1) for kept, rows in zip(KEPT, places))
+        assert job.oldest == {1: 120 - places[1], 2: 120 - places[2]} and job.goes_back_to() == 120 - at_once
+        # what it hands over: of each such layer from the earliest it has, as the job that kept every position has them
+        for number in range(3):
+            for mine, theirs in zip(job.layer(number), whole[number], strict=True):
+                assert np.array_equal(mine, theirs[job.oldest.get(number, 0):]), (how, sizes, number)
+        # ... which another job goes on from, on a card or on a processor
+        assert np.array_equal(read_on(model, taken(model.job(256), job, 120), text, (9, 31)), want[120:160]), (how, sizes)
+        assert np.array_equal(read_on(on_processor, taken(forward.Job(on_processor, 256, gives_back=3), job, 120), text, (40,)), want[120:160]), (how, sizes)
+        # a job that stands as it does; and a mark of it, put back after as many positions as a pass reads, and refused after more
+        copy = model.job(256)
+        copy.stands_as(job)
+        assert copy.oldest == job.oldest and np.array_equal(read_on(model, copy, text, (40,)), want[120:160])
+        mark = job.marked()
+        assert np.array_equal(read_on(model, job, text, (at_once,)), want[120:120 + at_once])
+        job.back_to(mark)
+        assert job.read == 120 and job.goes_back_to() == 120
+        assert np.array_equal(read_on(model, job, text, (at_once + 1,)), want[120:121 + at_once])
+        with pytest.raises(ValueError, match="cannot go back to the 120 tokens read when it was marked: its layers that look at their last positions only keep "
+                                             f"those and {at_once - 1} more .or were brought here with fewer., and what a job that has read 120 tokens looks at "
+                                             f"is not among them .it goes back to 121 tokens read at the least, or to none."):
+            job.back_to(mark)
+        # taken back: as many positions as a pass reads, and no more; or all of them, to a job that has every position again
+        furthest = job.read
+        job.take_back(at_once)
+        assert np.array_equal(read_on(model, job, text, (at_once, 160 - furthest)), want[furthest - at_once:160]), (how, sizes)
+        assert job.read == 160 and job.goes_back_to() == 160 - at_once  # (the furthest it has read is what it goes back from)
+        with pytest.raises(ValueError, match=f"cannot take back {at_once + 1} of the 160 tokens read: its layers that look"):
+            job.take_back(at_once + 1)
+        job.take_back(at_once)
+        with pytest.raises(ValueError, match=f"cannot take back 1 of the {160 - at_once} tokens read: its layers that look"):
+            job.take_back(1)
+        assert np.array_equal(read_on(model, job, text, (at_once,)), want[160 - at_once:]), (how, sizes)
+        job.take_back(job.read)
+        assert job.oldest == {} and job.goes_back_to() == 0
+        assert np.array_equal(read_on(model, job, text, (160,)), want), (how, sizes)
+    # a processor's job that keeps fewer positions than a card's, or more, comes to a card's as it is, and goes on
+    for gives_back in (1, 3, at_once + 20, None):
+        ring = forward.Job(on_processor, 256, gives_back=gives_back) if gives_back else forward.Job(on_processor, 256)
+        assert np.array_equal(read_on(on_processor, ring, text, (100,)), want[:100])
+        mine = taken(model.job(256), ring, 100)
+        had = {1: min(100, 4 + max(gives_back or 1000, 1), 4 + at_once), 2: min(100, 39 + max(gives_back or 1000, 1), 39 + at_once)}
+        assert mine.oldest == {number: 100 - kept for number, kept in had.items() if kept < 100}, (how, gives_back)
+        assert np.array_equal(read_on(model, mine, text, (1, 59)), want[100:160]), (how, gives_back)
+    # jobs sharing passes after texts of their own, shorter and longer than what such a layer keeps
+    texts = [tokens(length + 3, 40 + length) for length in (2, 4 + at_once, 5 + at_once, 39 + at_once, 40 + at_once, 2 * (39 + at_once) + 1, 117)]
+    jobs = [model.job(256) for _ in texts]
+    for job, mine in zip(jobs, texts):
+        model.part(job, tokens=mine[:-3], wanted=0)
+    for back in (3, 2, 1):
+        _, rows = model.together(jobs, [mine[-back] for mine in texts], scores=True)
+        with torch.no_grad():
+            for mine, row in zip(texts, rows):
+                assert np.array_equal(row, reference.forward(mine[:len(mine) - back + 1])[0].numpy()), (how, len(mine), back)
+    read_on_a_card_as_the_reference_reads(model, reference, how)
+
+
 def test_a_layers_last_positions_come_to_a_cards_job_and_go_from_it(own, lib, pool):  # noqa: F811
     """A processor's job that keeps only the last positions of the layers that look at those hands them to a
     card's job, which goes on as the spec does, gives out what it has of each layer (from the earliest that came)
@@ -361,8 +465,8 @@ def test_a_layers_last_positions_come_to_a_cards_job_and_go_from_it(own, lib, po
     assert [len(mine.layer(number)[0]) for number in range(3)] == [75, 22, 57]
     for how in ({"gives_back": 3}, {"gives_back": 20}, {}):  # and on to a processor's job again: with fewer rows, more, or one for every position
         assert np.array_equal(read_on(on_processor, taken(forward.Job(on_processor, 128, **how), mine, 75), text, (5,)), want[75:80]), how
-    with pytest.raises(ValueError, match="cannot take back 19 of the 75 tokens read: its layers that look at their last positions only were brought here "
-                                         "with those, and what a job that has read 56 tokens looks at is not among them .it goes back to 57 tokens read"):
+    with pytest.raises(ValueError, match="cannot take back 19 of the 75 tokens read: its layers that look at their last positions only keep those and 255 more .or were "
+                                         "brought here with fewer., and what a job that has read 56 tokens looks at is not among them .it goes back to 57 tokens read"):
         mine.take_back(19)
     copy = on_card.job(128)
     copy.stands_as(mine)
@@ -414,9 +518,11 @@ def test_a_layers_last_positions_come_to_a_cards_job_and_go_from_it(own, lib, po
 def test_a_job_of_layers_of_their_own_sizes_goes_between_a_cards_core_and_a_processors(own, files, first_on):
     """What a job remembers is handed over a layer at a time in the layer's own size, from a processor's core to a
     card's or the other way, and the job goes on there exactly; and a model cut between the two, before or after
-    the layer that differs, gives what one core gives. A card's chunk of such layers says of itself what one of
-    layers of one size says: every position is kept, so a job may be taken back any number of tokens. With layers
-    that look at their last positions only, a job long enough for the processor to have let go of some comes to
+    the layer that differs, gives what one core gives. A card's chunk of layers that look at every position says of
+    itself what one of layers of one size says: every position is kept, so a job may be taken back any number of
+    tokens; of layers that look at their last positions only it says which they are, how many positions a job
+    keeps of each (those and as many more as a pass reads at the most), and that a job at rest goes back so many.
+    With such layers, a job long enough for the processor to have let go of some comes to
     the card with what the processor kept: it goes on there, is taken back as far as that reaches and refused
     past it, is copied as it is, and goes to a processor again."""
     windowed = any(int(n) for n in own["layout"][:, 5])
@@ -428,7 +534,10 @@ def test_a_job_of_layers_of_their_own_sizes_goes_between_a_cards_core_and_a_proc
         here.load(ref)
         other.load(ref)
         on_card = other if first_on == "a processor" else here
-        assert on_card.keeps_last(ref) == {} and on_card.goes_back(ref) is None and on_card.given_back(ref) is None
+        if windowed:
+            assert on_card.keeps_last(ref) == {1: 5 + 255, 2: 40 + 255} and on_card.goes_back(ref) == on_card.given_back(ref) == 256
+        else:
+            assert on_card.keeps_last(ref) == {} and on_card.goes_back(ref) is None and on_card.given_back(ref) is None
         first = here.run(ref, "here", tokens=SHORT, last=len(SHORT), with_scores=True)
         assert np.array_equal(scores(first), wanted(reference, SHORT, list(range(len(SHORT)))))
         state = here.export_state(ref, "here")
@@ -463,7 +572,7 @@ def test_a_job_of_layers_of_their_own_sizes_goes_between_a_cards_core_and_a_proc
                 other.fork(ref, "long", "long too")
                 for job in ("long", "long too"):  # (it has the layer's places from 32 on: a job that has read 36 looks at those, one that has read 35 at one before)
                     with pytest.raises(CannotTakeBack, match="cannot take back 69 of the 104 tokens read: its layers that look at their last positions only "
-                                                             "were brought here with those"):
+                                                             "keep those and 255 more .or were brought here with fewer."):
                         other.rewind(ref, job, 69)
                 other.rewind(ref, "long", 68)
                 again = other.run(ref, "long", tokens=LONG[36:40], last=4, with_scores=True)
