@@ -3750,11 +3750,16 @@ def test_a_pass_of_a_model_in_later_forms_is_said_to_hold_what_such_passes_held_
     made by too little. For such a file the sum goes by numbers of its own: no less than each of those passes
     held, and not a third more than the largest of them; a file in the first forms is said to hold what it
     was."""
+    import types
+
     mib = 1 << 20
     fed, _, looked_at, remembered = card.HELD[False]
     inner, heads, kept, positions = 21504, 32, 4096, 256  # that model's sizes: a pass of 256 positions, what a job remembers gathered for it
     said = lambda places: card.HOLDS_AT_LEAST + fed * inner * positions + looked_at * positions * heads * (places + 1) + remembered * kept * places  # noqa: E731
-    held = {256: 1184, 512: 1184, 1024: 1226, 2048: 1676, 4096: 2196, 8192: 4246}  # MiB, by the places looked back over
+    # MiB, by the places looked back over. (Every layer then had all of them before it; since, a layer that looks at
+    # its last 1,024 has no more than 1,279 for such a pass, so of the passes over more places these are what the
+    # numbers were set by, and no longer what such a pass holds.)
+    held = {256: 1184, 512: 1184, 1024: 1226, 2048: 1676, 4096: 2196, 8192: 4246}
     assert all(said(places) >= took * mib for places, took in held.items())
     assert said(256) < 1.03 * held[256] * mib and said(8192) < 1.03 * held[8192] * mib and max(said(places) / (took * mib) for places, took in held.items()) < 1.3
     model = card.Card("cpu", kept=card.computed_again).open(exported[AS_USED])
@@ -3769,6 +3774,18 @@ def test_a_pass_of_a_model_in_later_forms_is_said_to_hold_what_such_passes_held_
     assert model._said(name) == by(card.HELD[True]) == by((52, 128, 4, 40))
     model.first_forms = False
     assert model._said(name) == by(card.HELD[False]) > by(card.HELD[True])
+    # Layers that look at their last positions only are said to have before them what their positions can see, and
+    # the sum goes by the layer that has the most: that model's passes, with its ten layers that look at every place
+    # (a quarter as many heads to remember, twice as wide) among fifty that look at their last 1,024.
+    assert [card.looked_over(1024, 256, places) for places in (256, 1024, 2048, 131072)] == [256, 1024, 1279, 1279] and card.looked_over(1024, 1, 4096) == 1024
+    layers = [types.SimpleNamespace(window=0, kept=2048, heads=32)] + [types.SimpleNamespace(window=1024, kept=4096, heads=32)] * 5
+    gemma = types.SimpleNamespace(at=layers, first_forms=False, lies=None, fed=inner, experts=(), matrices=(0, 0, 0, 0, 0), streams=1, stream_width=5376, vocab=262144)
+    now = lambda places: card.OnCard._said(gemma, (30, 40, False, places, positions, places)) // mib  # noqa: E731
+    assert [now(places) for places in (256, 512, 1024)] == [said(places) // mib for places in (256, 512, 1024)]  # (as measured: nothing is beyond what they see)
+    assert [now(places) for places in (2048, 4096, 8192, 32768)] == [1661, 2042, 2970, 8538] and now(2048) < said(2048) // mib
+    # ... and of several jobs' positions, each of a text of its own, the layers of last positions have their 1,024 at most
+    together = lambda places, jobs: card.OnCard._said(gemma, ("together", places, jobs, places))  # noqa: E731
+    assert together(8192, 4) - together(4096, 4) == looked_at * 4 * 32 * 4096 + remembered * 4 * 2048 * 4096
 
 
 class ToldBeside(card.Card):

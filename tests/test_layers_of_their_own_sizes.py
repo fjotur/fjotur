@@ -245,6 +245,53 @@ def test_layers_alike_that_look_at_their_last_positions_only_are_the_references_
     read_on_a_card_as_the_reference_reads(model, reference, how)
 
 
+def test_a_pass_has_before_a_layer_that_looks_at_its_last_positions_only_the_stretch_they_can_see():
+    """A pass on a card gives a layer that looks at its last so many positions the stretch of remembered places
+    its positions can see between them, not every place the job remembers: what such a pass gathers then stops
+    growing with the text. Whatever the place the job stands at, the count of the pass's positions that are
+    real, and the places looked over: the stretch lies within what is remembered; each position is shown in
+    it exactly the places it was shown among them all (its last so many, up to its own), one that is not real
+    its own place at the least; and where the stretch would be all of them, it is. A layer that looks at
+    every place has them all. The same of positions that are each of a text of its own."""
+    import types
+
+    import torch
+
+    def model_of(*windows):
+        return types.SimpleNamespace(at=[types.SimpleNamespace(window=window) for window in windows])
+
+    assert [card.looked_over(window, n, 64) for window, n in ((0, 1), (5, 1), (5, 4), (5, 60), (5, 61), (40, 30), (1, 1))] == [64, 5, 8, 64, 64, 64, 1]
+    seen = 0
+    for looks_over in (8, 64, 128):
+        for window in (1, 2, 5, 40):
+            for n in (1, 3, 16, 64):
+                for start in sorted({0, 1, window - 2, window - 1, window, looks_over - n - 1, looks_over - n, looks_over - 2, looks_over - 1} & set(range(looks_over))):
+                    own = torch.clamp(torch.tensor(start) + torch.arange(n), max=looks_over - 1)  # (as a pass of one job's positions has it: the ones past the end stand at the last place)
+                    each = card._looked_at(model_of(0, window), torch, torch.tensor(start).reshape(1), own, n, looks_over)
+                    places, hidden = each[0]
+                    assert places is None and hidden.shape == (n, looks_over)
+                    everywhere = (torch.arange(looks_over)[None, :] > own[:, None]) | (torch.arange(looks_over)[None, :] <= own[:, None] - window)
+                    places, hidden = each[window]
+                    if card.looked_over(window, n, looks_over) == looks_over:
+                        assert places is None and torch.equal(hidden, everywhere)
+                        continue
+                    seen += 1
+                    assert places.shape == (1, card.looked_over(window, n, looks_over)) and hidden.shape == (n, places.shape[1])
+                    assert 0 <= int(places.min()) and int(places.max()) < looks_over and torch.equal(places[0], places[0, 0] + torch.arange(places.shape[1]))
+                    for position in range(n):
+                        shown = set(places[0][~hidden[position]].tolist())
+                        assert shown == set(torch.arange(looks_over)[~everywhere[position]].tolist()) and int(own[position]) in shown, (looks_over, window, n, start, position)
+    assert seen > 100
+    # positions each of a text of its own: every one its own stretch
+    for looks_over, window in ((64, 5), (64, 1), (128, 40), (8, 5)):
+        stand = torch.tensor(sorted({0, 1, window - 1, window, looks_over - 2, looks_over - 1, looks_over + 3} - {-1}))
+        own = torch.clamp(stand, max=looks_over - 1)
+        places, hidden = card._looked_at(model_of(window), torch, own, own, 1, looks_over)[window]
+        assert places.shape == hidden.shape == (len(stand), min(looks_over, window)) and 0 <= int(places.min()) and int(places.max()) < looks_over
+        for job in range(len(stand)):
+            assert set(places[job][~hidden[job]].tolist()) == set(range(max(int(own[job]) - window + 1, 0), int(own[job]) + 1)), (looks_over, window, job)
+
+
 def test_a_layers_last_positions_come_to_a_cards_job_and_go_from_it(own, lib, pool):  # noqa: F811
     """A processor's job that keeps only the last positions of the layers that look at those hands them to a
     card's job, which goes on as the spec does, gives out what it has of each layer (from the earliest that came)

@@ -2111,10 +2111,37 @@ figure for what is free, what it is made of and how many passes are kept.
 | 27B: a read takes | 0.86 | 0.91 | 1.00 | 1.19 | 1.57 | 3.82 |
 | 27B: room for weights and memory | 6.94 | 6.94 | 6.94 | 6.94 | 6.94 | 6.72 |
 
-**Not done.** The layout does not read the new figure yet. Nothing here makes a pass of this model smaller: it
-gathers all a job remembers for every pass, 344 KB a place, though 50 of its 60 layers look at their last 1,024
-places only; a text of 32,768 positions takes more than the card has for one pass. No run on a card has been made
-since the change.
+**A layer that looks at its last positions has only those before it (later the same day).** A pass gave every
+layer all the places the job remembers and hid from a layer that looks at its last 1,024 the ones before them.
+Such a layer is now given the stretch its positions can see between them: its count and the pass's positions
+less one (1,279 places for a pass of 256; 1,024 for positions that are each of a text of its own), whatever the
+text's length. Where the stretch begins is reckoned from the place the job stands at by the card's own steps, so
+a recorded pass serves wherever it is played. What comes out is the same numbers: the places left out were
+hidden from every position of the pass. The sum goes by the layer that has the most before it, which past
+2,048 places is one of the ten that look at every place (half as much to remember of a place). By the sums, on
+the same card (GiB):
+
+| Positions of text | 2,048 | 4,096 | 8,192 | 16,384 | 32,768 | 65,536 |
+|---|---|---|---|---|---|---|
+| Gemma 4 31B: a read takes | 2.12 | 2.49 | 3.40 | 5.21 | 8.84 | 16.09 |
+| Gemma 4 31B: room for weights and memory | 6.94 | 6.94 | 6.94 | 5.33 | 1.70 | 0 |
+
+Checked on the mini: `tests/test_layers_of_their_own_sizes.py` and
+`tests/test_layers_that_keep_their_last_positions.py` (71 passing; the models of layers that look at their last
+5 and 40, read in several lengths, a position at a time, side by side, handed over), with a test of the stretch
+itself over 310 cases of place, width and count (in 237 of them it is shorter than all the places); with those
+two files, the whole of `tests/test_whole_engine.py`, `tests/test_guessing_card.py` and the three files of
+Gemma's forms on a card's core: 1,399 passing. Six places were broken on purpose (the stretch a place late,
+a place early, a place short, not held within what is remembered, every job given the first job's, one job
+given the first places): each is caught. The mini makes no recordings: that a recorded pass reads the right
+stretch when played elsewhere has not run anywhere.
+
+**Not done.** The layout does not read the new figure yet. The numbers of the sum were set while every layer had
+all the places before it, by passes of 256 positions only: what grows with the places and what grows with the
+places and the positions cannot be told apart from them, so the table above is a reckoning, not a measurement.
+The ten layers that look at every place still gather all of it for every pass (a text of 32,768 positions takes
+8.8 GiB by the sum), and a job still remembers every position of every layer (4.75 GiB for ten layers at 32,768).
+No run on a card has been made since either change.
 
 ## Still unknown
 

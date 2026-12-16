@@ -1207,12 +1207,38 @@ def _turning(rows, at):
     return tuple(t.cat([turn, turn], -1) for turn in (a["cos" + at.table].index_select(0, rows.seen), a["sin" + at.table].index_select(0, rows.seen)))
 
 
-def _hidden_from(model, ahead):
-    """Where positions may not look, for each number of positions a layer of ``model`` looks at (its window; 0:
-    every one): the places after their own, and, of a layer that looks at its last so many, the ones that many
-    before it or more (its own place counts as one of them). ``ahead``: positions x places, how far each place
-    is after the position's own."""
-    return {window: (ahead > 0) | (ahead <= -window) if window else ahead > 0 for window in sorted({int(layer.window) for layer in model.at})}
+def looked_over(window: int, positions: int, looks_over: int) -> int:
+    """How many places a pass of ``positions`` one after another in a text has before a layer that looks at its
+    last ``window`` (0: at every one), of the ``looks_over`` the job remembers: no more than the first of them
+    and the last can see between them. (Of positions each of a text of its own, ``positions`` is 1.)"""
+    return min(looks_over, window + positions - 1) if window else looks_over
+
+
+def _looked_at(model, t, first, last, positions: int, looks_over: int):
+    """For each number of positions a layer of ``model`` looks at (its window; 0: every one): the places a pass
+    has before such a layer, and where its positions may not look among them.
+
+    ``first``, ``last``: tensors of the place the first of the pass's positions stands at and of the last place
+    each position looks at (its own), the first as many as there are texts in the pass (1, or one to a position),
+    the last one to a position. A layer that looks at every place has them all, ``looks_over``; one that looks
+    at its last so many has only the stretch that its first position's earliest and its last position's own lie
+    in (``looked_over``): what lies before it no position of the pass is shown, and what lies after it is after
+    them all. Where the stretch begins is reckoned from ``first`` with the card's own steps, never as a number
+    of this program: a recorded pass is played wherever the job then stands.
+
+    Gives window -> (places: texts x how many, or None where they are the first ``looks_over``; hidden: positions x
+    how many, true where a position may not look: the places after its own, and, of a layer that looks at its
+    last so many, the ones that many before it or more, its own place counting as one of them)."""
+    each = {}
+    for window in sorted({int(layer.window) for layer in model.at}):
+        over = looked_over(window, positions, looks_over)
+        if over == looks_over:
+            places, among = None, t.arange(looks_over, device=last.device)[None, :]
+        else:
+            places = among = t.clamp(first - (window - 1), min=0, max=looks_over - over)[:, None] + t.arange(over, device=last.device)[None, :]
+        ahead = among - last[:, None]  # positions x places: how far each place is after the position's own
+        each[window] = (places, (ahead > 0) | (ahead <= -window) if window else ahead > 0)
+    return each
 
 
 class _OfOneJob:
@@ -1233,13 +1259,13 @@ class _OfOneJob:
             self.seen = seen = t.clamp(at, max=model.positions - 1)
             self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
             # A position looks at the places up to its own (one that is not real, at whatever there is).
-            self.hidden = _hidden_from(model, t.arange(looks_over, device=start.device)[None, :] - t.clamp(at, max=looks_over - 1)[:, None])
+            self.looked_at = _looked_at(model, t, start.reshape(1), t.clamp(at, max=looks_over - 1), n, looks_over)
 
     turning = _turning
 
     def hiding(self, at):
         """Where each position may not look, as attention in a layer of these sizes takes it."""
-        return self.hidden[at.window]
+        return self.looked_at[at.window][1]
 
     def asking(self, q, at):
         """Heads x positions x head, as attention takes what asks: remembered heads x heads sharing one x positions x head
@@ -1253,11 +1279,14 @@ class _OfOneJob:
         keys.index_copy_(1, self.place, k.to(t.int16))
         values.index_copy_(1, self.place, v.to(t.int16))
 
-    def remember(self, number, k, v):
-        """Write them, and give what attention looks over: remembered heads x places x head."""
+    def remember(self, number, k, v, at):
+        """Write them, and give what attention in a layer of these sizes looks over: remembered heads x places x
+        head (the places ``hiding`` is of)."""
         self.write(number, k, v)
-        keys, values = self.kept[number]
-        return keys[:, :self.looks_over].long(), values[:, :self.looks_over].long()
+        (keys, values), places = self.kept[number], self.looked_at[at.window][0]
+        if places is None:
+            return keys[:, :self.looks_over].long(), values[:, :self.looks_over].long()
+        return keys.index_select(1, places[0]).long(), values.index_select(1, places[0]).long()
 
     def back(self, mixed, at):
         """What attention gives, as positions x the layer's heads' widths together."""
@@ -1279,13 +1308,15 @@ class _OfSeveralJobs:
         self.last = t.where(real, t.clamp(start, max=kept[0][0].shape[2] - 1), start * 0)  # the last place each job looks at
         self.seen = seen = t.clamp(start, max=model.positions - 1)
         self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
-        self.hidden = _hidden_from(model, t.arange(looks_over, device=start.device)[None, :] - t.clamp(start, max=looks_over - 1)[:, None])  # each: jobs x places
+        own = t.clamp(start, max=looks_over - 1)
+        self.looked_at = _looked_at(model, t, own, own, 1, looks_over)  # each: (jobs x places, jobs x places)
 
     turning = _turning
 
     def hiding(self, at):
         """For each (job, remembered head of the layer): the places it may not look at."""
-        return self.hidden[at.window].repeat_interleave(at.kv_heads, 0).reshape(self.n * at.kv_heads, 1, 1, self.looks_over)
+        hidden = self.looked_at[at.window][1]
+        return hidden.repeat_interleave(at.kv_heads, 0).reshape(self.n * at.kv_heads, 1, 1, hidden.shape[1])
 
     def asking(self, q, at):
         return q.swapaxes(0, 1).reshape(self.n * at.kv_heads, at.heads // at.kv_heads, 1, at.head)
@@ -1296,12 +1327,17 @@ class _OfSeveralJobs:
         keys.index_put_(at, k.swapaxes(0, 1).to(t.int16))
         values.index_put_(at, v.swapaxes(0, 1).to(t.int16))
 
-    def remember(self, number, k, v):
+    def remember(self, number, k, v, at):
         self.write(number, k, v)
-        keys, values = self.kept[number]
-        over = (self.n * keys.shape[1], self.looks_over, keys.shape[3])  # (the layer's own remembered heads and head's width)
-        return (keys[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long(),
-                values[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long())
+        (keys, values), places = self.kept[number], self.looked_at[at.window][0]
+        if places is None:
+            over = (self.n * keys.shape[1], self.looks_over, keys.shape[3])  # (the layer's own remembered heads and head's width)
+            return (keys[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long(),
+                    values[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long())
+        t = self.model.card.t
+        over = (self.n * keys.shape[1], places.shape[1], keys.shape[3])
+        of = (self.seat[:, None, None], t.arange(keys.shape[1], device=keys.device)[None, :, None], places[:, None, :])  # (each job's, every remembered head, its own stretch)
+        return keys[of].reshape(over).long(), values[of].reshape(over).long()
 
     def back(self, mixed, at):
         return mixed.reshape(self.n, at.across)
@@ -2181,12 +2217,16 @@ class OnCard:
         if name[0] == "scores":
             return HOLDS_AT_LEAST + 18 * self.vocab * name[1]
         positions, looks_over, jobs = (name[2], name[3], name[2]) if name[0] == "together" else (name[4], name[5], 1)
-        kept, asks = max(at.kept for at in self.at), max(at.heads for at in self.at)  # (of the layer that keeps the most of a position, and has the most heads)
+        # Of the layer that has the most before it: one that looks at its last positions only has no more places
+        # than its positions can see between them (``looked_over``; positions of several jobs are each of a text
+        # of its own), whatever the text's length.
+        places = [looked_over(int(at.window), 1 if name[0] == "together" else positions, looks_over) for at in self.at]
+        kept, asks = max(at.kept * over for at, over in zip(self.at, places)), max(at.heads * (over + 1) for at, over in zip(self.at, places))
         fed, fed_of_experts, looked_at, remembered = HELD[self.first_forms]
-        gathered = 0 if self.lies is not None else remembered * jobs * kept * looks_over
+        gathered = 0 if self.lies is not None else remembered * jobs * kept
         key_heads, heads, key_wide, wide, _ = self.matrices  # (where layers keep a matrix: a position's sums, values and what it reads, several times over)
         several = STREAMS_HOLD * positions * self.stream_width if self.streams > 1 else 0  # (the streams normalised, narrowed, and a weight for every number of each)
-        return (HOLDS_AT_LEAST + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks * (looks_over + 1) + gathered
+        return (HOLDS_AT_LEAST + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered
                 + 40 * positions * (key_heads * key_wide + heads * wide) + several)
 
     def passes_to_come(self) -> int:
@@ -2486,7 +2526,7 @@ class OnCard:
         and values written where the pass remembers them first. ``looks``: the places each looks at and the last
         of them that counts (``_places_chosen``), where that is not every place up to its own."""
         if self.lies is None:
-            keys, values = rows.remember(number, k, v)
+            keys, values = rows.remember(number, k, v, self.at[layer])
             return self._attend(q, keys, values, layer, rows.hiding(self.at[layer]))
         rows.write(number, k, v)
         key_at, value_at, last, row = rows.where(number)
