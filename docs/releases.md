@@ -99,11 +99,11 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - On Windows, `fjotur uninstall --purge` also removes what was installed from a wheel rather than a release, the command with it, instead of leaving `fjotur.exe` behind. (checked on GitHub's Windows machine)
 - A program on the pool's driver can hand in batches for several people with a token of its own (`secrets/batches-token.json`, new at every start), which opens only the batches and plans, under names it gives, and never deletes; `GET /api/models` lists the models the pool serves and whether each is loaded, without a token. Every answer about batches says the version of what a program may count on (`X-Fjotur-Batch-API`), the export too. (checked on a real machine)
 - Each result of a batch says what computing it took (tokens read and written, seconds), and a batch's progress the sum. (checked on a real machine)
-- A plan names the weights it runs: when a model's files change under the same name, a trial's results are no longer taken over for it.
-- Each batch's usage is what it computed itself, whichever answer stands for a piece in the end, so a batch that was partly done again keeps what its own tries took.
-- A batch waiting because its model does not fit says what would make it fit (how much more a unit would lend, or what a machine not yet in the pool would bring).
-- A finished piece with a field not found can be done again another way; done again as it was, it is refused, since the same instruction gives the same answer. Of a piece's answers, the one that found the most fields stands (the newer when they found as many), so doing a piece again never loses what was found, and each piece says which of its answers it shows.
-- A piece whose answer limit was spent on the model's thinking before it began to answer says so, and how much room to give (4,096 or more for a model that thinks), instead of only that it reached its limit; the page's batch screen says so too.
+- A plan names the weights it runs: when a model's files change under the same name, a trial's results are no longer taken over for it. (checked on a real machine)
+- Each batch's usage is what it computed itself, whichever answer stands for a piece in the end, so a batch that was partly done again keeps what its own tries took. (checked on a real machine)
+- A batch waiting because its model does not fit says what would make it fit (how much more a unit would lend, or what a machine not yet in the pool would bring). (checked on a real machine)
+- A finished piece with a field not found can be done again another way; done again as it was, it is refused, since the same instruction gives the same answer. Of a piece's answers, the one that found the most fields stands (the newer when they found as many), so doing a piece again never loses what was found, and each piece says which of its answers it shows. (checked on a real machine)
+- A piece whose answer limit was spent on the model's thinking before it began to answer says so, and how much room to give (4,096 or more for a model that thinks), instead of only that it reached its limit; the page's batch screen says so too. (checked on a real machine)
 
 ### v1.8.0 (2026-12-15)
 
