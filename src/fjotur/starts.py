@@ -20,7 +20,8 @@ A new conversation shares all of neither: it begins as the caller's last one did
 tools) and parts from it before that one's prompt ended. So such a line also keeps a job as it stood where its prompt
 parted from what was kept (``shares`` says where): a beginning several conversations have in common (``common``),
 which the next new one shares all of. A job that begins from one does not take its place, as a conversation's next
-turn takes the place of the turn before.
+turn takes the place of the turn before. Those are counted by themselves (``most_common``), not with the conversations
+a line keeps: one that took a conversation's place would have every conversation in turn read again what the last let go.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ class Kept:
     used: float  # when it was kept or last started from
     job: str = ""  # the job it was kept of: a job keeps what it read of its prompt, and what it read of its answer
     common: bool = False  # what several conversations begin with: a job that began from it does not take its place
+    prompt: int = 0  # how many of its tokens are its caller's prompt, the rest what was written after; 0: all of them
 
 
 @dataclasses.dataclass(frozen=True)
@@ -62,8 +64,9 @@ def shared(a: Sequence[int], b: Sequence[int]) -> int:
 
 
 class Starts:
-    def __init__(self, clock: Callable[[], float], least: int = LEAST, most_on_a_line: int = MOST_ON_A_LINE):
-        self._clock, self._least, self._most = clock, least, most_on_a_line
+    def __init__(self, clock: Callable[[], float], least: int = LEAST, most_on_a_line: int = MOST_ON_A_LINE,
+                 most_common: int = 0):
+        self._clock, self._least, self._most, self._most_common = clock, least, most_on_a_line, most_common
         self._kept: dict[str, Kept] = {}
 
     def __len__(self) -> int:
@@ -77,21 +80,26 @@ class Starts:
         return self._kept.pop(key, None)
 
     def keep(self, key: str, caller: str, line: Hashable, tokens: Sequence[int], back: int | None, held: int,
-             job: str | None = None, replaces: str | None = None, common: bool = False) -> list[Kept]:
+             job: str | None = None, replaces: str | None = None, common: bool = False, prompt: int = 0) -> list[Kept]:
         """Keep a beginning, of ``job`` (``key`` where not said). Returned, to be let go (their devices are to forget
         them): the caller's kept beginnings on the line that this one begins with all of, where this one can be taken
         back any number of tokens (``back`` None; anything they would start, this starts as well: the turn before in
         the same conversation; one taken back only so many does not reach them), but never one of the same job; those of the job ``replaces`` (the one the job began from: the
         conversation has moved on from it), but for what several conversations begin with (``common``: the next new
-        one begins from it as well); then the least lately used while the line keeps more than its most."""
+        one begins from it as well); where this one is ``common``, the caller's other one of the same tokens (two
+        conversations that began at once each kept it); then the least lately used while the line keeps more than
+        its most, of what is kept in common and of the rest each by itself. ``prompt``: how many of ``tokens`` are
+        the caller's prompt, where what was written follows them."""
         tokens, job = tuple(tokens), job or key
         superseded = [k for k in self._kept.values() if k.caller == caller and k.line == line and k.key != key
-                      and ((k.job == replaces and not k.common) or (back is None and k.job != job and len(k.tokens) <= len(tokens)
+                      and ((k.job == replaces and not k.common) or (common and k.common and k.tokens == tokens) or (back is None and k.job != job and len(k.tokens) <= len(tokens)
                                                  and tokens[:len(k.tokens)] == k.tokens))]
         let_go = [self._kept.pop(k.key) for k in superseded]
-        self._kept[key] = Kept(key, caller, line, tokens, back, held, self._clock(), job, common)
-        on_line = sorted((k for k in self._kept.values() if k.line == line), key=lambda k: k.used)
-        return let_go + [self._kept.pop(k.key) for k in on_line[:max(0, len(on_line) - self._most)]]
+        self._kept[key] = Kept(key, caller, line, tokens, back, held, self._clock(), job, common, prompt)
+        for of_them, most in ((True, self._most_common), (False, self._most)):
+            on_line = sorted((k for k in self._kept.values() if k.line == line and k.common == of_them), key=lambda k: k.used)
+            let_go += [self._kept.pop(k.key) for k in on_line[:max(0, len(on_line) - most)]]
+        return let_go
 
     def find(self, caller: str, line: Hashable, tokens: Sequence[int]) -> Found | None:
         """The kept beginning a prompt of ``tokens`` on ``line`` starts from best: the most tokens it need not read.
@@ -109,15 +117,19 @@ class Starts:
             best.kept.used = self._clock()
         return best
 
-    def shares(self, caller: str, line: Hashable, tokens: Sequence[int], but: str = "") -> int:
-        """How many tokens a prompt of ``tokens`` begins with alike with one of the caller's kept beginnings on
-        ``line``, the most of any of them, whether or not it can start from that one (``find``); the prompt's last
-        token is not counted, being always read. Where a new conversation parts from the caller's earlier ones.
-        ``but``: not counting what is kept of this job (the one the prompt carries on from: its next turn parts from
-        it wherever the answer was written back otherwise, which no later prompt begins with)."""
-        most = max((shared(kept.tokens, tokens) for kept in self._kept.values()
-                    if kept.caller == caller and kept.line == line and not (but and kept.job == but and not kept.common)),
-                   default=0)
+    def shares(self, caller: str, line: Hashable, tokens: Sequence[int]) -> int:
+        """Where a new conversation parts from the caller's earlier ones on ``line``: how many tokens a prompt of
+        ``tokens`` begins with alike with one of the caller's kept beginnings, the most of any it parts from before
+        that one's own prompt ends, whether or not it can start from that one (``find``). One whose whole prompt it
+        begins with is not parted from so: that is the conversation's next turn (which parts from it where its
+        answer was written back otherwise, where no later prompt begins) or the same prompt again, and what is kept
+        of a read prompt is there for those. The prompt's last token is not counted, being always read."""
+        most = 0
+        for kept in self._kept.values():
+            if kept.caller == caller and kept.line == line:
+                alike = shared(kept.tokens, tokens)
+                if alike < (kept.prompt or len(kept.tokens)):
+                    most = max(most, alike)
         return min(most, len(tokens) - 1)
 
     def give_way(self, line: Hashable, wanted: int) -> list[Kept]:

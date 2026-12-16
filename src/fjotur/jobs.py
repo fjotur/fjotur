@@ -252,6 +252,7 @@ class JobQueue:
         read_in: int = 0,
         keep_least: int = LEAST,
         goes_back: int | None = None,
+        keep_common: int = 0,
         drafts: DraftCosts | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -297,15 +298,20 @@ class JobQueue:
         # What the main line goes on remembering of answered jobs (``starts``): a later job of the same caller that
         # begins the same is forked from one, and reads only what is new.
         # Two for a job where its read prompt is kept too: ``keep`` still counts conversations.
-        self._starts = Starts(time.monotonic, least=keep_least, most_on_a_line=keep * (1 if goes_back is None else 2))
+        # ... and so many more for what new conversations have in common (``keep_common``, below).
+        keep_common = keep_common if keep > 0 and goes_back is not None else 0
+        self._starts = Starts(time.monotonic, least=keep_least, most_on_a_line=keep * (1 if goes_back is None else 2),
+                              most_common=keep_common)
         # A line whose jobs cannot be taken back part of the way also keeps each job as it stood when its prompt was
         # read (``starts``): what it wrote is kept too, but a next turn shares all of it only where the chat format
         # writes it back as it was written.
         # ... and as it stood where its prompt parted from the caller's kept jobs: a new conversation begins as the
         # last one did and shares all of neither that one's prompt nor its answer, so what the two have in common is
-        # kept by itself, for the next new one. It counts as any kept job does (``keep`` is what the devices have
-        # room for), and stays while new conversations go on beginning from it.
+        # kept by itself, for the next new one: ``keep_common`` of them at the most, each a job's memory more on
+        # the main line's devices, counted apart from the conversations (none unless whoever lays the line out has
+        # that room: 0).
         self._goes_back, self._keeps_read, self._keep_least = goes_back, goes_back is not None, keep_least
+        self._keep_common = keep_common
         self.kept_in_common = 0  # how many times a job was kept where its prompt parted from what was kept
         # How work on the main line began: from kept state, or reading everything; "lost" counts
         # those that found kept state and could not take it over. A job a helper answered before
@@ -322,7 +328,7 @@ class JobQueue:
         with self._lock:
             job.kept = True
             # Nothing of the job it began from is let go here: only its own read prompt, once kept, takes that place.
-            let_go = self._starts.keep(job.name, job.caller, MAIN, read, back=self._goes_back, held=0)
+            let_go = self._starts.keep(job.name, job.caller, MAIN, read, back=self._goes_back, held=0, prompt=job.prompt_ends)
         for kept in let_go:
             self._forget(self._main, kept.key)
             with self._lock:
@@ -778,9 +784,9 @@ class JobQueue:
                 feed = self._begin(job)
                 before, total = len(job.tokens) - len(feed), len(job.tokens)  # what was kept counts as read
                 upto = job.prompt_ends - 1  # all of the prompt but its last token, which gives the scores the answer begins from
-                if self._keeps_read and self._keep > 0 and not job.common_kept:
+                if self._keep_common > 0 and not job.common_kept:
                     with self._lock:
-                        parts = self._starts.shares(job.caller, MAIN, job.tokens, but=job.began_from)
+                        parts = self._starts.shares(job.caller, MAIN, job.tokens)
                     if parts - before >= self._keep_least and parts < upto:
                         # Its prompt begins as a kept job does for longer than the line could carry on from: read to
                         # where the two part and keep the job as it stands there, for the next that begins so. Once,

@@ -84,7 +84,7 @@ def test_a_turn_kept_lets_go_of_the_turn_before_it_whose_whole_beginning_it_hold
 
 
 def test_what_several_conversations_begin_with_is_not_let_go_by_a_job_that_began_from_it():
-    starts = Starts(Clock(), least=2)
+    starts = Starts(Clock(), least=2, most_common=1)
     starts.keep("b@common", "me", "line", [1, 2, 3], back=0, held=0, job="b", common=True)
     starts.keep("b@read", "me", "line", [1, 2, 3, 4, 5], back=0, held=0, job="b")
     let_go = starts.keep("b2@read", "me", "line", [1, 2, 3, 4, 5, 6, 7], back=0, held=0, job="b2", replaces="b")
@@ -100,12 +100,27 @@ def test_where_a_prompt_parts_from_what_is_kept_is_said_whether_or_not_it_can_st
     assert starts.find("me", "line", [1, 2, 3, 9, 9, 9]) is None  # it goes back none, and not all of it is shared
     assert starts.shares("me", "line", [1, 2, 3, 9, 9, 9]) == 3  # the caller's own, on this line
     assert starts.shares("me", "line", [1, 2, 3]) == 2  # a prompt's last token is always read
-    assert starts.shares("me", "line", [1, 2, 3, 4, 8], but="a") == 0  # not what is kept of the job it carries on from
+    assert starts.shares("me", "line", [1, 2, 3, 4, 5, 8]) == 0  # it begins with all of that prompt: its next turn
+    starts.keep("a", "me", "line", [1, 2, 3, 4, 5, 6, 7, 7, 7], back=0, held=0, prompt=6)  # the job, with what it wrote
+    assert starts.shares("me", "line", [1, 2, 3, 4, 5, 6, 7, 8, 8]) == 0  # parts from it in what was written: a next turn
+    assert starts.shares("me", "line", [1, 2, 3, 4, 9, 9]) == 4  # parts from it within its prompt
     assert starts.shares("nobody", "line", [1, 2, 3]) == 0
 
 
-def test_what_several_conversations_begin_with_is_let_go_as_any_other_once_it_is_the_least_lately_used():
-    starts = Starts(Clock(), least=2, most_on_a_line=2)
+def test_what_is_kept_in_common_is_counted_by_itself_and_takes_no_conversations_place():
+    starts = Starts(Clock(), least=2, most_on_a_line=2, most_common=1)
     starts.keep("b@common", "me", "line", [1, 2, 3], back=0, held=0, job="b", common=True)
     starts.keep("b", "me", "line", [1, 2, 3, 4], back=0, held=0)
-    assert [kept.key for kept in starts.keep("c", "me", "line", [7, 8, 9], back=0, held=0)] == ["b@common"]
+    assert starts.keep("c", "me", "line", [7, 8, 9], back=0, held=0) == []  # two conversations and one in common
+    assert [kept.key for kept in starts.keep("d", "me", "line", [7, 7, 7], back=0, held=0)] == ["b"]
+    let_go = starts.keep("d@common", "me", "line", [7, 7], back=0, held=0, job="d", common=True)
+    assert [kept.key for kept in let_go] == ["b@common"] and "c" in starts and "d" in starts  # one in common at the most
+
+
+def test_two_alike_kept_in_common_by_conversations_that_began_at_once_are_kept_as_one():
+    starts = Starts(Clock(), least=2, most_common=4)
+    starts.keep("b@common", "me", "line", [1, 2, 3], back=0, held=0, job="b", common=True)
+    starts.keep("b@read", "me", "line", [1, 2, 3], back=0, held=0, job="b")
+    let_go = starts.keep("c@common", "me", "line", [1, 2, 3], back=0, held=0, job="c", common=True)
+    assert [kept.key for kept in let_go] == ["b@common"] and "b@read" in starts  # not what is not kept in common
+    assert starts.keep("d@common", "you", "line", [1, 2, 3], back=0, held=0, job="d", common=True) == []  # nor another's
