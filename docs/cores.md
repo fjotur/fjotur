@@ -2218,16 +2218,47 @@ layers it came through: the job says what a pass will write over before the pass
 in its first pass leaves the job where it began, and one that fails later, having written over what the
 position it began at looks at, leaves it at nothing read and says so (the engine tells the caller where the
 job stands). Seventeen places broken on purpose, each caught. The engine's tests, these layers', the guessing
-layer's, this model's on a card's core, the unit's and the contract's: 1,572 passing. Not run on a card: a recorded pass now
-reckons each place from the tensor that says where the job stands, with one more step (a remainder).
+layer's, this model's on a card's core, the unit's and the contract's: 1,572 passing. A recorded pass now reckons each place from
+the tensor that says where the job stands, with one more step (a remainder): what the mini cannot run, and a
+card did the same afternoon (below).
 
-**Not done.** The numbers of the sum were set while every layer had all the places before it, by the passes
-measured above: what a pass taken by stretches holds has been seen on no card, so what is said of it is a
-reckoning, not a measurement. Nor has a job that keeps only its last positions been on one. The ten layers
-are 4.95 GiB on the card by the core's own count (what it says of each piece before it is brought there); the
-driver's figures gave 5.1 to 5.5, and what others were taken to use rose from 1.20 to 1.56 GiB in the same
-runs, so the difference is most likely what the process takes beside its tensors, which has not been told
-apart. The mini makes no recordings.
+**On the card with all of it (the same card, 14:14 to 14:50).** The stretch for layers of last positions, the
+places a stretch at a time, the least of the sum and the job that keeps its last positions, together:
+
+- The tests of such layers, recorded passes among them: 146 passing, none failing (the 59 skipped are the
+  cases of a model whose layers all look at every position, in tests that are of the others).
+- A job of ten layers (30 to 39) read 65,536 positions, 256 at a time, and was turned away when it came to
+  grow for 131,072; the same morning it was turned away at 4,096, and at noon at 8,192. A job that read 2,048
+  and wrote 4, and one that read 4,096 and wrote 4 after it, were not turned away; nor were they a position
+  at a time, which at noon was turned away at 1,024 with 4.28 GiB of the card free (the most a pass was over
+  its sum then: 3.3 times; now none is over).
+- What a pass holds no longer grows with the text (MiB held; the sum's word beside it):
+
+| Places looked back over | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 | 16,384 | 32,768 | 65,536 |
+|---|---|---|---|---|---|---|---|---|---|
+| A pass of 256 positions | 1,184 | 1,184 | 1,226 | 1,484 | 1,228 | 1,230 | 1,230 | 1,188 | 1,218 |
+| ... by the sum | 1,289 | 1,389 | 1,589 | 1,737 | 1,689 | 1,689 | 1,689 | 1,689 | 1,689 |
+| A pass of 1 position | 154 | 154 | 186 | 346 | 218 | 218 | | | |
+| ... by the sum | 248 | 332 | 500 | 501 | 500 | 500 | | | |
+
+  The largest is the one over 2,048 places, the most a layer that looks at every place is given at once; past
+  that it has them a stretch at a time. The pass over 4,096 places that held 2,508 MiB at noon holds 1,228.
+  The sum is over what is held by up to 1.4 times, and by 2.7 for a pass of one position over 1,024 places.
+- What a job remembers: 0.21 GiB at 2,048 positions and 0.24 at 4,096 (0.59 at noon), 0.68 at 65,536, as
+  reckoned.
+- When the job was turned away at 131,072 the card's tensors were 8.35 GiB: the model's pieces 4.95, what the
+  job remembered 0.68, seats 2.30, anything else 0.40. The seats are the copies of a job's memory that
+  recorded passes are made on, one for each size the job has been: the one in use is 0.68, and the 1.6 GiB of
+  the sizes the job has grown out of are kept though no job is of them any more.
+
+**Not done.** The seats of sizes no job is of are not let go (1.6 GiB of a 12 GB card by the time a job has
+read 65,536 positions). The sum for a pass of 256 positions is over what such passes hold by 1.1 to 1.4 times, room kept
+for nothing. A layer that looks at every place is given up to 2,048 of them at once, and that pass is the
+largest a read makes; a stretch at a time from 1,025 on would make it some 250 MiB smaller. What it costs in
+time to go over the places three times has not been set beside going over them once (the job of ten layers
+read 65,536 positions in under 618 seconds). The ten layers are 4.95 GiB on the card by the core's own count;
+the driver's figures gave 5.1 to 5.5, and what others were taken to use rose from 1.20 to 1.55 GiB in the same
+runs, so the difference is most likely what the process takes beside its tensors.
 
 ## Still unknown
 
