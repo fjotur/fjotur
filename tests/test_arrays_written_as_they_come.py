@@ -211,3 +211,30 @@ def test_a_large_model_is_written_in_one_run_and_its_short_text_read_in_another(
     assert np.array_equal(np.load(tmp_path / "apart.npz.short_scores.npy"), np.load(tmp_path / "both.npz.short_scores.npy"))
     with np.load(tmp_path / "both.npz") as one, np.load(tmp_path / "apart.npz") as other:
         assert set(one.files) == set(other.files) and all(np.array_equal(one[key], other[key]) for key in one.files)
+
+
+def test_a_large_model_written_with_smaller_arrays_going_into_the_file_as_they_come_holds_the_same_arrays(tmp_path, monkeypatch, capsys):
+    """``--written-from-kib``: a model of many experts has matrices that are each under the size from which an
+    array is written when it is made, and together the size of the model. Asked to write from a smaller size, the
+    run keeps fewer bytes in memory until the end, and says the same digest of the same arrays; the short text
+    read with the file in a run of its own, asked the same, says what one run for both says."""
+    a_gemma4(tmp_path, change=asking_softly())
+    (tmp_path / "texts.json").write_text(json.dumps({"calibration": [of_a_gemma(40, seed) for seed in range(10, 16)], "short": of_a_gemma(9, 3)}), encoding="utf-8")
+    shared = ["integer_spec_large.py", "--weights", str(tmp_path), "--texts", str(tmp_path / "texts.json"), "--run", "1024", "--mix", "16", "--positions", "64"]
+    kept = []
+    closed = written_as_they_come.AsTheyCome.close
+    monkeypatch.setattr(written_as_they_come.AsTheyCome, "close", lambda self: kept.append((self.large, sum(value.nbytes for value in self.small.values()), len(self.lying))) or closed(self))
+
+    def ran(*more):
+        monkeypatch.setattr(sys, "argv", [*shared, *more])
+        integer_spec_large.main()
+        return [line for line in capsys.readouterr().out.splitlines() if not line.startswith(("made in", "the texts read"))]
+
+    both = ran("--out", str(tmp_path / "late.npz"))
+    assert ran("--out", str(tmp_path / "early.npz"), "--written-from-kib", "1", "--step", "write") == both[:1]
+    assert ran("--out", str(tmp_path / "early.npz"), "--written-from-kib", "1", "--step", "short") == both
+    (late, held_late, lying_late), (early, held_early, lying_early) = kept
+    assert (late, early) == (written_as_they_come.LARGE, 1024) and held_early < held_late and lying_early > lying_late
+    with np.load(tmp_path / "late.npz") as one, np.load(tmp_path / "early.npz") as other:
+        assert one.files != other.files and set(one.files) == set(other.files) and all(np.array_equal(one[key], other[key]) for key in one.files)
+

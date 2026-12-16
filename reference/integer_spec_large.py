@@ -125,6 +125,9 @@ def main():
                         "last only: for a model that gives scores at positions unlike a text's last (changes which file is written)")
     parser.add_argument("--samples", type=pathlib.Path, help="what reading the texts leaves is kept here the first time and read from here after (the file written is the same)")
     parser.add_argument("--kept-gib", type=float, default=spec.WEIGHTS_KEPT / 2**30, help="weights the reference keeps in the form its sums take; for a model of experts, more than a layer's experts (the file written is the same)")
+    parser.add_argument("--written-from-kib", type=int, default=written_as_they_come.LARGE >> 10,
+                        help="an array of this many KiB or more goes into the file when it is made and is read back from there; a smaller one stays in memory until the end. Below the size of an "
+                        "expert's matrix for a model of many experts, whose matrices are each under the default and together the size of the model (the same arrays are written, in another order)")
     parser.add_argument("--stop-below-gib", type=float, help="end the run before the machine has less memory than this free")
     parser.add_argument("--longer", type=pathlib.Path, help="a model already written: --out is it with a table of turnings for --positions positions (with --config alone, from what the model says of itself: its weights are not needed)")
     parser.add_argument("--step", choices=("both", "write", "short"), default="both",
@@ -158,7 +161,7 @@ def main():
     if args.stop_below_gib is not None:
         memory_watch.watch(args.stop_below_gib, str(args.out) + ".trace.log", holds=lambda: holding(model))
     if args.step == "short":
-        arrays = written_as_they_come.AsTheyLie(args.out)
+        arrays = written_as_they_come.AsTheyLie(args.out, large=args.written_from_kib << 10)
     else:
         arrays = written(args, model, texts, began)
     print(f"the whole-number model: {sum(value.nbytes for value in arrays.values()) / 2**30:.2f} GiB, digest {spec.digest_of(arrays)}", flush=True)
@@ -179,7 +182,7 @@ def written(args, model, texts, began):
         read_for_samples(model, texts["calibration"], args.a_layer_at_a_time, args.samples, args.last_reading_everywhere)
         print(f"the texts read for the samples after {time.time() - began:.0f} s ({memory_watch.held()}): {len(model.samples)} sites", flush=True)
         # (the large arrays go into the file as each is made, and are read back from there: never the whole model in memory)
-        coming = written_as_they_come.AsTheyCome(args.out)
+        coming = written_as_they_come.AsTheyCome(args.out, large=args.written_from_kib << 10)
         try:
             arrays, reach, fine = spec.whole_numbers(model, texts["calibration"], run=args.run, mix=args.mix, positions=args.positions, a_layer_at_a_time=args.a_layer_at_a_time,
                                                      recorded=True, out=coming, once_made=let_go, ends_everywhere=args.last_reading_everywhere)

@@ -4672,6 +4672,14 @@ def test_a_gguf_files_model_is_written_by_the_large_models_program_and_again_fro
         assert set(written.files) == set(want) and all(np.array_equal(written[key], want[key]) for key in want), run
         with torch.no_grad():
             assert np.array_equal(np.load(str(tmp_path / f"{run}.npz") + ".short_scores.npy"), integer_spec.Reference(want).forward(texts["short"])[0].numpy())
+    # (Asked to put smaller arrays into the file as they are made, the weights kept in runs among them: the same arrays, lying in another order.)
+    monkeypatch.setattr(sys, "argv", [*argv[:7], "--out", str(tmp_path / "early.npz"), *argv[9:], "--written-from-kib", "1"])
+    integer_spec_large.main()
+    capsys.readouterr()
+    early = np.load(tmp_path / "early.npz")
+    assert early.files != written.files and set(early.files) == set(want) and all(np.array_equal(early[key], want[key]) for key in want)
+    in_runs = [key for key in want if key.endswith(".small") and want[key].nbytes >= 1024]
+    assert in_runs and all(early.files.index(key) < early.files.index("embed.runs") and written.files.index("embed.runs") < written.files.index(key) for key in in_runs)  # (written when made, before what is kept to the end)
     torch.manual_seed(0)
     with torch.no_grad():
         first = source()
