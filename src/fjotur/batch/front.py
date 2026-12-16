@@ -122,10 +122,11 @@ def _units(lend: dict, machines) -> dict:
     machines = machines if isinstance(machines, dict) else {}
     named = {}
     for unit in lend:
-        machine, about = next(((name, (m.get("units") or {}).get(unit)) for name, m in machines.items()
-                               if isinstance(m, dict) and isinstance(m.get("units"), dict) and unit in m["units"]),
-                              (unit.split(".")[0], None))
-        kind = about.get("kind") if isinstance(about, dict) else None
+        has = lambda m, part: isinstance(m, dict) and isinstance(m.get(part), dict) and unit in m[part]  # noqa: E731
+        machine = next((name for name, m in machines.items() if has(m, "units") or has(m, "hardware")), unit.split(".")[0])
+        # a unit not lent now (one too small to be taken) is not in ``units``; the machine's ``hardware`` still says it
+        said = [m[part][unit] for m in (machines.get(machine),) for part in ("units", "hardware") if has(m, part)]
+        kind = next((one.get("kind") for one in said if isinstance(one, dict) and one.get("kind") in KINDS), None)
         named[unit] = {"machine": machine, "display_name": _shown(machines.get(machine)), "kind": kind if kind in KINDS else None}
     return named
 

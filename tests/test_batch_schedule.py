@@ -448,7 +448,7 @@ def test_the_units_asked_to_lend_more_are_named_by_their_machine_its_display_nam
                                 "units": {"pc.card": {"kind": "nvidia", "model": "NVIDIA GeForce RTX 4070 Ti", "memory": 12 << 30},
                                           "pc.cpu": {"kind": "cpu"}}},
                          "mbp": {"display_name": "x" * 41, "units": {"mbp.cpu": {"kind": "a toaster"}}},
-                         "nas": {"display_name": "Basement", "units": {"nas.cpu": {"kind": "cpu"}}}}}
+                         "nas": {"display_name": "Basement", "units": {}}}}
     clock = [1000.0]
     book = Ledger(str(tmp_path / "b.db"), lambda: clock[0])
     runs = Scheduler(book, lambda body, behind, stopped: Sent(200, {}), seats_from(lambda: said), clock=lambda: clock[0],
@@ -459,6 +459,9 @@ def test_the_units_asked_to_lend_more_are_named_by_their_machine_its_display_nam
     assert shown == {"lend_more": {"pc.card": 1 << 30, "mbp.cpu": 2 << 30}, "another_machine": None,
                      "units": {"pc.card": {"machine": "pc", "display_name": "PC", "kind": "nvidia"},  # not its model, memory, address
                                "mbp.cpu": {"machine": "mbp", "display_name": None, "kind": None}}}  # too long, a kind not known
+    said["machines"]["nas"]["hardware"] = {"nas.cpu": {"kind": "cpu", "model": "Intel N100", "threads": 4}}
+    said["models"]["m"]["missing"]["lend_more"]["nas.cpu"] = 1 << 29  # not in its units (not lent now), in its hardware
+    assert seats_from(lambda: said)()["m"].missing["units"]["nas.cpu"] == {"machine": "nas", "display_name": "Basement", "kind": "cpu"}
     for name, expected in (("PC\n<b>", None), (" PC ", None), ("", None), ("書房的 Mac", "書房的 Mac")):
         said["machines"]["pc"]["display_name"] = name
         assert seats_from(lambda: said)()["m"].missing["units"]["pc.card"]["display_name"] == expected
