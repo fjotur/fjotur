@@ -21,6 +21,8 @@ import threading
 import time
 from typing import Callable, Iterator
 
+from ..request_log import CALLER_HEADER
+
 KEEP_DAYS = 7
 HEARTBEAT_S = 20.0
 DONE = ("done", "failed", "cancelled", "lost")
@@ -326,7 +328,7 @@ def entry_stream(port: int, key: Callable[[], str], timeout: float = 900.0) -> S
         link = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         try:
             link.request("POST", "/v1/chat/completions", json.dumps(body).encode(),
-                         {"Authorization": f"Bearer {key()}", "Content-Type": "application/json"})
+                         {"Authorization": f"Bearer {key()}", CALLER_HEADER: "asks", "Content-Type": "application/json"})
             answer = link.getresponse()
             if answer.status != 200:
                 said = json.loads(answer.read() or b"{}")

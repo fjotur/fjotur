@@ -105,6 +105,7 @@ from .place import _needs as needs
 from .share import Book
 from .tolerance import Within, why_not
 from .engine import NoRoom
+from .request_log import RequestLog
 from .transport import TransportError
 from .checks import CheckRate, Earned
 from .verify import Checked, recheck
@@ -1974,7 +1975,7 @@ class OneAtATime:
 
 def main(argv: list[str] | None = None) -> None:
     from .engines.chat import ChatCodec
-    from .entry import Entry, Model
+    from .entry import Entry, Model, Record
     from .entry_anthropic import AnthropicMessages
     from .entry_ollama import OllamaApi
     from .entry_responses import ResponsesApi
@@ -2016,6 +2017,10 @@ def main(argv: list[str] | None = None) -> None:
                         help="how fast data moves between devices; not measured here (0.12 was measured on one wireless network)")
     parser.add_argument("--keep", type=int, default=None,
                         help="how many answered conversations stay remembered, so the next turn is not read again (default: as many as fit beside the model, up to %d; 0: none)" % KEEP_MOST)
+    parser.add_argument("--request-log", type=pathlib.Path, metavar="FOLDER",
+                        help="write a line for each request asked of the entry into a file a day in this folder: when, "
+                             "the model, which way it came in, how it ended and how many tokens; nothing of what was "
+                             "asked or answered (left out: nothing is written)")
     parser.add_argument("--batches-port", type=int, default=0,
                         help="the port of this machine's host, which keeps batches: the entry's /v1/files and /v1/batches "
                              "are handed to it (0: not served here)")
@@ -2289,8 +2294,20 @@ def main(argv: list[str] | None = None) -> None:
         for weights, why in unserved.items():
             print(f"NOT SERVED YET {weights}: {why}; its requests are refused until devices come that can serve it", flush=True)
         ids = count()
+        requests = (RequestLog(args.request_log, time.time, list(pools), lambda said: print(said, flush=True))
+                    if args.request_log is not None else None)
+
+        def on_record(record: Record) -> None:
+            if record.calls:
+                print(calls_said(record), flush=True)
+            if requests is not None:
+                requests.answered(via=record.via, model=record.model, kind=record.kind, outcome=record.outcome,
+                                  prompt_tokens=record.prompt_tokens, cached_tokens=record.cached_tokens, written=record.tokens,
+                                  waited_s=None if record.first_text is None else record.first_text - record.arrived,
+                                  took_s=record.ended - record.arrived)
+
         entry = Entry({weights: Model(pool, codecs[weights], *pool.offered()) for weights, pool in pools.items()}, lambda: f"job-{next(ids)}", time.monotonic,
-                      calls_within=not args.calls_read_after, on_record=lambda record: print(calls_said(record), flush=True) if record.calls else None)
+                      calls_within=not args.calls_read_after, on_record=on_record)
         for weights, pool in pools.items():  # what a request may fill follows the layout, and the devices' hours
             pool.on_context = lambda weights=weights, pool=pool: entry.set_context(weights, *pool.offered())
         new_seed = lambda: secrets.randbelow(2**31)  # noqa: E731
@@ -2298,7 +2315,7 @@ def main(argv: list[str] | None = None) -> None:
             entry, list(pools), key, kind="interactive", equivalence="distribution", max_tokens=args.max_tokens,
             new_seed=new_seed, clock=time.time, bind=args.http_bind, port=args.http_port,
             allow_non_loopback=args.allow_non_loopback, tls=tls,
-            batches=batches_at(args.batches_port, key) if args.batches_port else None,
+            batches=batches_at(args.batches_port, key) if args.batches_port else None, requests=requests,
             formats=[AnthropicMessages(entry, list(pools), kind="interactive", equivalence="distribution", new_seed=new_seed,
                                        temperature=args.messages_temperature),
                      OllamaApi(entry, list(pools), kind="interactive", equivalence="distribution", new_seed=new_seed,

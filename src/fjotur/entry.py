@@ -52,7 +52,7 @@ class TooLong(Refused):
         positions and from when, in seconds since the epoch."""
         super().__init__(f"the prompt is {tokens} tokens; {model!r} is served here for at most {context}, "
                          "the prompt and the answer together" + (f"; for up to {back[0]} again from {said_at(back[1])}" if back else ""))
-        self.tokens, self.context, self.back = tokens, context, back
+        self.model, self.tokens, self.context, self.back = model, tokens, context, back
 
 
 def said_at(at: float) -> str:
@@ -122,6 +122,10 @@ class Record:
     chosen_under: int = 0
     against: int = 0
     most_against: int = 0
+    # The way it came in (``request_log.VIA``), as the server that took it said; and how many tokens of its prompt
+    # were not read again, its line having begun from a beginning it kept.
+    via: str = ""
+    cached_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -209,6 +213,7 @@ class Reply:
         if self._within is not None:
             self._about.update(chosen_under=self._within.chosen_under, against=self._within.against,
                                most_against=self._within.most_against)
+        self._about["cached_tokens"] = self.cached_tokens
         self._entry._ended(self._about, self._first_text, self._written, self._by_helper, outcome)
 
     def _give(self, said: _Said, final: bool) -> None:
@@ -465,6 +470,7 @@ class Entry:
         tools: Sequence[Mapping] | None = None,
         tool_choice: str | Mapping = "auto",
         unlisted: Collection[str] = (),
+        via: str = "",
     ) -> Reply:
         """Take a request, or raise ``Refused``. ``prompt`` is one user
         message as text, or the conversation so far as messages.
@@ -494,6 +500,8 @@ class Entry:
             opening for the model where its answer begins, and that one by
             writing the call within the grammar of that function alone: so
             refused where its calls are not written within their grammar.
+        via: the way the request came in (``request_log.VIA``), kept in
+            its record.
         unlisted: names of tools the model may call that are not written
             where the tools are listed for it: a client that puts a tool's
             definition into the conversation only when it is asked for (as
@@ -551,7 +559,7 @@ class Entry:
         # The id is made here and never taken from the caller: devices key state by it.
         about = {
             "job": self._new_id(), "model": model, "kind": kind, "equivalence": equivalence,
-            "prompt_tokens": len(tokens), "arrived": self._clock(), "max_tokens": max_tokens,
+            "prompt_tokens": len(tokens), "arrived": self._clock(), "max_tokens": max_tokens, "via": via,
         }
         if sampling.counts and sampling.counted_from is None:  # a penalty counts what this answer writes, not the prompt
             sampling = replace(sampling, counted_from=len(tokens))

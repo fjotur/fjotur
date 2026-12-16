@@ -302,6 +302,7 @@ def main(argv=None) -> None:
                              "--status-file", str(settings_path.parent / "pool.json"),
                              "--capabilities-file", str(settings_path.parent / "measured.json"),  # what was measured, kept across starts
                              "--alive-file", str(settings_path.parent / FRONT_ALIVE),
+                             "--request-log", str(settings_path.parent / "requests"),  # one line a request: no content
                              "--batches-port", str(settings.page_port)]  # the entry's batch API, kept by this host
         # The view the last front left is not this one's: shown while this one measures the machines (minutes, the
         # first time a model is laid on them), it would say what was true before, such as a lend since changed.

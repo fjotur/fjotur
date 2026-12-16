@@ -84,6 +84,8 @@ class AnthropicMessages:
     """``ApiFormat`` for Anthropic's Messages. ``kind`` and ``equivalence``: what its requests are taken as (the
     format has no place for them); ``temperature``: the one a request that says none is drawn at."""
 
+    api = "anthropic"
+
     def __init__(self, entry: Entry, models: Sequence[str], *, kind: str, equivalence: str, new_seed: Callable[[], int],
                  temperature: float = 1.0) -> None:
         self._entry, self._models, self._kind, self._equivalence = entry, list(models), kind, equivalence
@@ -172,7 +174,7 @@ class AnthropicMessages:
             def put():
                 return self._entry.submit(
                     model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
-                    thinking=thinking, **({"tools": tools} if tools else {}),
+                    thinking=thinking, via=http.via, **({"tools": tools} if tools else {}),
                     **({"tool_choice": choice} if tools and choice != "auto" else {}),
                     **({"unlisted": unlisted} if tools and unlisted else {}),
                 )

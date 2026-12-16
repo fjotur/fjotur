@@ -70,6 +70,8 @@ class OllamaApi:
     """``ApiFormat`` for Ollama's API. ``kind`` and ``equivalence``: what its requests are taken as; ``clock``: the
     time, in seconds (``time.time``), for ``created_at`` and the durations."""
 
+    api = "ollama"
+
     def __init__(self, entry: Entry, models: Sequence[str], *, kind: str, equivalence: str, new_seed: Callable[[], int],
                  clock: Callable[[], float]) -> None:
         self._entry, self._models, self._kind, self._equivalence = entry, list(models), kind, equivalence
@@ -183,7 +185,7 @@ class OllamaApi:
 
         def submit(sampling):
             return _Started(self._entry.submit(model, messages, kind=self._kind, equivalence=self._equivalence,
-                                               max_tokens=limit, sampling=sampling, thinking=thinking,
+                                               max_tokens=limit, sampling=sampling, thinking=thinking, via=http.via,
                                                **({"tools": tools} if tools else {})), http)
 
         reply = submit(Sampling(float(temperature), seed, **drawn) if temperature > 0 else Sampling(**drawn))

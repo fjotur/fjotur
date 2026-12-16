@@ -7,6 +7,7 @@ import http.client
 import json
 from collections.abc import Callable
 
+from ..request_log import CALLER_HEADER
 from .schedule import Broken, Seats, Send, Sent, Unreached, Yielded
 
 
@@ -41,7 +42,7 @@ def entry_send(port: int, key: Callable[[], str], timeout: float = 3600.0, host:
 def _asked(link, request: dict, key: Callable[[], str], stopped: Callable[[], bool]) -> Sent:
     try:
         link.request("POST", "/v1/chat/completions", json.dumps(request).encode(),
-                     {"Authorization": f"Bearer {key()}", "Content-Type": "application/json"})
+                     {"Authorization": f"Bearer {key()}", CALLER_HEADER: "batch", "Content-Type": "application/json"})
         answer = link.getresponse()
     except OSError as why:
         raise Unreached(f"the front could not be reached: {type(why).__name__}") from None

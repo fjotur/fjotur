@@ -90,9 +90,10 @@ from typing import Protocol
 
 from .contract import MOST_SEED, MOST_TOP_K, Sampling, penalty_of, top_p_of
 from .engine import NotOffered
-from .entry import Calls, Entry, Refused, StopAt, Thought
+from .entry import Calls, Entry, Refused, StopAt, Thought, TooLong
 from .jobs import Busy, LineLost, NoRoomHere, Outside, Reading
 from .own_port import OwnPortServer
+from .request_log import CALLER_HEADER, RequestLog, via_of
 
 MAX_BODY = 4 * 2**20
 WATCH_EVERY = 1.0  # seconds between looks at whether the caller is still there, while its answer is awaited
@@ -165,7 +166,10 @@ class ApiFormat(Protocol):
     """One API's way of asking and answering over the same entry: the paths that are its, what is answered there,
     and how a refusal is said (each API's clients read errors in their own shape, and some retry or give up by it).
     ``kind`` is the server's own word for what went wrong, OpenAI's error types ("invalid_request_error",
-    "authentication_error", "not_found_error", "server_error"); ``why`` the exception, where there is one."""
+    "authentication_error", "not_found_error", "server_error"); ``why`` the exception, where there is one. ``api`` is
+    its name among the ways in a request log tells apart (``request_log.APIS``)."""
+
+    api: str
 
     def serves(self, path: str) -> bool:
         ...
@@ -185,6 +189,8 @@ class ApiFormat(Protocol):
 
 class _OpenAIErrors:
     """OpenAI's shape of an error, for its paths and any path no format serves."""
+
+    api = "openai"
 
     def serves(self, path: str) -> bool:
         return False
@@ -276,6 +282,7 @@ class EntryServer:
         tls: ssl.SSLContext | None = None,
         batches: Callable[[str, str, str, bytes], tuple[int, str, bytes]] | None = None,
         formats: Sequence[ApiFormat] = (),
+        requests: RequestLog | None = None,
     ) -> None:
         """``kind``, ``equivalence`` and ``max_tokens`` apply to requests that
         do not say. ``new_seed`` gives the seed for a sampling request that
@@ -291,7 +298,10 @@ class EntryServer:
         body) -> (status, content type, body). Without it they are not here.
 
         ``formats``: other APIs answered beside OpenAI's (``ApiFormat``), each at its own paths, with the same key
-        (given as ``Authorization: Bearer`` or ``x-api-key``)."""
+        (given as ``Authorization: Bearer`` or ``x-api-key``).
+
+        ``requests``: told of each request for an answer that is turned away, with the way it came in; the entry
+        tells it of those it takes, as they end. Without it nothing of them is written."""
         if not key:
             raise ValueError("refusing to serve without a key")
         if not ipaddress.ip_address(bind).is_loopback:
@@ -303,7 +313,7 @@ class EntryServer:
         self._entry, self._models, self._key = entry, list(models), key
         self._defaults = {"kind": kind, "equivalence": equivalence, "max_tokens": max_tokens}
         self._new_seed, self._clock, self._batches = new_seed, clock, batches
-        self._formats, self._openai = list(formats), _OpenAIErrors()
+        self._formats, self._openai, self._requests = list(formats), _OpenAIErrors(), requests
         self._unserved: list[float] = []  # when requests were turned away for want of a layout (monotonic seconds)
         outer = self
 
@@ -361,6 +371,7 @@ class EntryServer:
     def _handle(self, http: BaseHTTPRequestHandler, body: bool) -> None:
         path = normal_path(http.path)
         api = next((f for f in self._formats if f.serves(path)), self._openai)
+        http.via = via_of(http.headers.get(CALLER_HEADER), api.api)  # read by each format, for the entry's record
         try:
             given, key = http.headers.get("Authorization", ""), http.headers.get("x-api-key", "")
             if not (hmac.compare_digest(given.encode(), b"Bearer " + self._key) or hmac.compare_digest(key.encode(), self._key)):
@@ -381,23 +392,35 @@ class EntryServer:
                 raise _Bad(404, f"nothing at {http.path}")
             self._complete(http, self._read(http))
         except _Bad as error:
+            self._turned_away(http, api, path, "key" if error.status == 401 else "invalid")
             _refuse(http, api, *api.error(error.status, str(error), error.kind, why=error))
         except (Refused, NotImplementedError) as error:
+            self._turned_away(http, api, path, "too_long" if isinstance(error, TooLong) else "refused", getattr(error, "model", None))
             _refuse(http, api, *api.error(400, str(error), "invalid_request_error", why=error))
         except Outside as error:  # waits for a line within where its content may go; not counted as unserved
+            self._turned_away(http, api, path, "outside")
             _refuse(http, api, *api.error(503, str(error), "server_error", "outside", why=error))
         except Busy as error:  # every seat taken for longer than a caller is let wait: told when to come back
+            self._turned_away(http, api, path, "busy")
             _refuse(http, api, *api.error(503, str(error), "server_error", "busy", why=error),
                   headers={"Retry-After": str(error.retry_after)})
         except LineLost as error:
             now = time.monotonic()
             self._unserved = [t for t in self._unserved if now - t < 600] + [now]
+            self._turned_away(http, api, path, "unserved")
             _refuse(http, api, *api.error(503, "this model cannot take work right now", "server_error", why=error))
         except OSError:  # the caller went away before anything was sent: its job, if any, was stopped
             http.close_connection = True
         finally:
             http.keep_alive = None  # a connection may carry another request: nothing of this one's stream is kept
             http.stream_begun = False
+
+    def _turned_away(self, http: BaseHTTPRequestHandler, api, path: str, why: str, model: str | None = None) -> None:
+        """A request for an answer turned away, told to the request log: one asked at a path of an answer (OpenAI's
+        chat completions, or any other format's). The list of models, counting, batches and paths of nothing are not
+        requests for an answer."""
+        if self._requests is not None and http.command == "POST" and (api is not self._openai or path == "/v1/chat/completions"):
+            self._requests.refused(via=http.via, why=why, model=model)
 
     @staticmethod
     def _read(http: BaseHTTPRequestHandler) -> dict:
@@ -501,7 +524,7 @@ class EntryServer:
                 return self._entry.submit(
                     model, messages, kind=request.get("kind", self._defaults["kind"]),
                     equivalence=request.get("equivalence", self._defaults["equivalence"]), max_tokens=limit, sampling=sampling,
-                    thinking=thinking, behind=behind, **({"machines": machines} if machines is not None else {}),
+                    thinking=thinking, behind=behind, via=http.via, **({"machines": machines} if machines is not None else {}),
                     **({"tools": tools} if tools is not None else {}),
                     **({"tool_choice": choice} if choice != "auto" else {}),
                 )

@@ -80,6 +80,8 @@ class ResponsesApi:
     has no place for them); ``temperature``: the one a request that says none is drawn at; ``clock``: seconds, for
     ``created_at``."""
 
+    api = "responses"
+
     def __init__(self, entry: Entry, models: Sequence[str], *, kind: str, equivalence: str, new_seed: Callable[[], int],
                  clock: Callable[[], float], temperature: float = 0.0) -> None:
         self._entry, self._models, self._kind, self._equivalence = entry, list(models), kind, equivalence
@@ -186,7 +188,7 @@ class ResponsesApi:
             def put():
                 return self._entry.submit(
                     model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
-                    thinking=thinking, **({"tools": tools} if tools else {}),
+                    thinking=thinking, via=http.via, **({"tools": tools} if tools else {}),
                     **({"tool_choice": choice} if tools and choice != "auto" else {}),
                 )
             return _Started(submitted(put, http, lambda: self._entry.warmth(model)) if stream else put(), http)

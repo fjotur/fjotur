@@ -32,6 +32,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from .request_log import CALLER_HEADER
+
 LEAST_OUTPUT = 4096  # the longest answer a tool is let ask for, at least: a compaction summary is asked for at this length
 # At or below this, a tool's full prompt leaves too little room: before the conversation itself, about 12,000 positions
 # with Qwen's tokenizers for Claude Code (2.1.337, 11 tools listed) and 11,025 for OpenCode (1.19.6, 10 tools, the
@@ -299,7 +301,7 @@ class ClaudeCode:
                              {"role": "system", "content": "# Environment\nA check from fjotur connect."}]}
 
     def check(self, target: Target, post: Post) -> list[str]:
-        headers = {"Authorization": f"Bearer {target.key}", "anthropic-version": "2023-06-01", "Content-Type": "application/json",
+        headers = {"Authorization": f"Bearer {target.key}", CALLER_HEADER: "check", "anthropic-version": "2023-06-01", "Content-Type": "application/json",
                    "anthropic-beta": "claude-code-20250219,context-management-2025-06-27,advanced-tool-use-2025-11-20"}
         said = []
         if target.context < CLAUDE_CODE_LEAST_WINDOW:
@@ -412,7 +414,7 @@ class OpenCode:
         return said
 
     def check(self, target: Target, post: Post) -> list[str]:
-        headers = {"Authorization": f"Bearer {target.key}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {target.key}", CALLER_HEADER: "check", "Content-Type": "application/json"}
         said = []
         status, raw = post("/v1/chat/completions", {"model": target.model, "max_tokens": 64, "stream": True,
                                                     "messages": [{"role": "user", "content": QUESTION}]}, headers)
@@ -504,7 +506,7 @@ class Codex:
         return said
 
     def check(self, target: Target, post: Post) -> list[str]:
-        headers = {"Authorization": f"Bearer {target.key}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {target.key}", CALLER_HEADER: "check", "Content-Type": "application/json"}
         said = []
         status, raw = post("/v1/responses", {"model": target.model, "stream": True, "store": False,
                                              "input": [{"type": "message", "role": "user",

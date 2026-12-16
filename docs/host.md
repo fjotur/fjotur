@@ -109,6 +109,22 @@ Not done yet: the unit contract's "slowing each other down" (the processor one's
 On the machine designated as coordinator, the host agent also starts the front and connects its own worker processes to it. Which machine is the front is written in the settings; moving the front to another machine means changing the settings and
 restarting the host agents of those two machines.
 
+The front it starts writes a line for each request asked of the pool into `requests/` beside the settings, one file a day,
+kept 92 days. A line holds the time, the model, which way the request came in, how it ended, and how many tokens were read,
+taken from a kept beginning and written. Nothing of what was asked or answered is written, and nothing of who asked beyond
+the way in:
+
+| Way in | What it is |
+|---|---|
+| `openai`, `anthropic`, `responses`, `ollama` | A caller of that API (its own program, or a tool such as Claude Code or Codex) |
+| `asks` | The host's asks: its chat page, the MCP server and the agents on this machine |
+| `batch` | A batch run |
+| `check` | The check of a tool's setup (`fjotur connect`) |
+
+A request turned away is written too, with why in a word: `busy` (every seat taken longer than it may wait), `unserved` (no
+device can take it), `outside` (no device it may go to can), `too_long`, `refused` (asked for what is not served), `invalid`
+or `key` (a wrong key). These are the requests the pool did not meet.
+
 ## Staying on
 
 Keeping the host agent running (starting at boot, restarting after a crash) is the operating system's job, and each operating system does it differently, so **this too is one common interface, with one implementation per manager**:

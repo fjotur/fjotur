@@ -9,6 +9,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ## Unreleased
 
+- The front writes a line for each request asked of the pool, answered or turned away, into `requests/` beside the host's settings (time, model, which way it came in, how it ended, tokens; nothing of what was asked or answered), kept 92 days. (checked by tests only)
 - The front can compute one of the models it serves in another precision on every device (`--compute-dtype WEIGHTS=float32`, or float16 or bfloat16), the same weights set against their own engine's precision. (checked on a real machine)
 - On Linux, a machine's AMD graphics cards are listed in its inventory with their name and memory. They are not lent yet: that waits until the card's core has been checked on a real one. A processor's own graphics is not counted as a card.
 - A batch waiting because its model does not fit names each unit that would have to lend more by its machine, the name its owner gave that machine, and what the unit is, so a screen can say "PC's graphics card" instead of `pc.card`.
