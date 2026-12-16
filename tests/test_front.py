@@ -1743,7 +1743,7 @@ def test_each_context_is_weighed_for_whether_the_model_would_fit_and_only_again_
         assert happened[-1].startswith("PLACED")
         seats = pool.made.serving.main_seats
         tried = pool.try_contexts((8, 10**9))
-        assert tried[8] == {"fits": True, "seats": seats, "devices": ["a"]}
+        assert tried[8] == {"fits": True, "seats": seats, "kept": 0, "devices": ["a"]}
         assert tried[10**9]["fits"] is False and tried[10**9]["why"]
         assert pool.made.serving.main_seats == seats and [slot.name for slot in agent.table] == ["m"]  # nothing changed by weighing
         assert pool.try_contexts((8, 10**9)) == tried and capsys.readouterr().out.count("CONTEXTS of m weighed") == 1
@@ -1928,3 +1928,28 @@ def test_a_round_of_the_watch_is_marked_when_it_ends_even_when_it_fails():
 
     keep_going(stopping, 0, marked(work, lambda: marks.append(1)), marked(work, lambda: marks.append(1)), "WATCH")
     assert len(marks) == 3  # the first round, the one that failed, and the one after it
+
+
+@pytest.mark.parametrize("told", [None, 4])
+def test_a_pool_not_told_how_many_conversations_to_keep_keeps_as_many_as_fit_beside_the_model(told):
+    """Not told, a pool keeps the answered conversations that fit beside the model, up to ``KEEP_MOST``, and never one
+    that would cost the model its layout; told, it keeps that many or is not served."""
+    from fjotur.front import KEEP_MOST, Pool
+
+    point = MeetingPoint(SECRET)
+    agents = {"a": DeviceAgent("a", FakeEngine(), 1000)}  # room for the model and two conversations, not three
+    servers = [AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address) for agent in agents.values()]
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, keep=told)
+    try:
+        assert all(point.came(name, ARRIVAL) for name in agents)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, list(agents), point.id_of, point.here)
+        if told is None:
+            assert pool.made is not None and pool.kept == 2 < KEEP_MOST
+            assert pool.kept_why.startswith(f"{KEEP_MOST} would not fit")
+            assert pool.try_contexts((8,))[8]["kept"] == 2
+        else:
+            assert pool.made is None and "4 kept" in pool.why_not and pool.kept == 0
+    finally:
+        for server in servers:
+            server.close()
+        point.close()

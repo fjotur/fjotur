@@ -161,6 +161,8 @@ def budget_outgrew(curve, rule) -> bool:
 BUSY_AFTER_S = 120.0  # what an interactive caller is let wait for a seat before it is told to come back (``Busy``)
 # The contexts a model is weighed at for its owner to choose from (``Pool.try_contexts``): 8K to 128K.
 CONTEXTS_TRIED = (8192, 16384, 32768, 65536, 131072)
+# Answered conversations a pool keeps when it is not told how many: as many as fit beside the layout, up to these.
+KEEP_MOST = 4
 
 
 class Pool:
@@ -205,7 +207,7 @@ class Pool:
         probe: int | None = None,
         peers: bool = False,
         link_gbps: float = 1.0,
-        keep: int = 0,
+        keep: int | None = 0,
         read_in: int = 0,
         guesser: tuple[str, int] | None = None,
         carry_wait: float = 60.0,
@@ -230,7 +232,12 @@ class Pool:
         self.warmth = None if idle_after is None else Warmth(idle_after, say=lambda line: print(line, flush=True), name=weights)
         self.load_waits: dict[str, float] = {}  # job -> seconds it waited for the model to load, until it is said
         self._coordinator, self._rule, self._when, self._clock = coordinator, rule, when, clock
-        self._probe, self._peers, self._link_gbps, self._keep, self._placement = probe, peers, link_gbps, keep, placement
+        self._probe, self._peers, self._link_gbps, self._placement = probe, peers, link_gbps, placement
+        # Answered conversations kept, so that the next turn does not read again what came before. None: as many as
+        # fit, up to ``KEEP_MOST``, never at the cost of the layout (``_keep_for``); what was chosen is ``_keep``.
+        self._auto_keep, self._keep = keep is None, (0 if keep is None else keep)
+        self.kept_why: str | None = None  # why fewer than ``KEEP_MOST`` are kept, where they are chosen
+        self._opened_keep = self._keep  # what the queue that stands was opened with
         self._read_in = read_in  # positions a pass for a long prompt, where every device of the line reads in pieces exactly
         self._lay_out_again_at = 0.0  # when a model not served though devices are here is laid out again (``_look``)
         self._held_last: dict[str, tuple[int, int, int | None]] = {}  # what ``holding`` found last, said again while warming
@@ -436,7 +443,8 @@ class Pool:
         if cut is not None:
             cut()
 
-    def _weigh(self, measured, agents: dict, small, busy: dict, placement: dict, pass_ms=None, draft_ms=None) -> Assembled:
+    def _weigh(self, measured, agents: dict, small, busy: dict, placement: dict, pass_ms=None, draft_ms=None,
+               keep: int | None = None) -> Assembled:
         """A layout of this model over ``agents`` by ``placement``: weighed, nothing loaded or assigned."""
         # Every way of laying a line over k of n devices is weighed, and that grows very fast
         # with both (12 devices, any number of them in the line: minutes). So lines over few
@@ -453,7 +461,7 @@ class Pool:
             try:
                 made = plan_from(measured, ChunkRef(self._weights), agents, self._coordinator, self._rule,
                                  most_devices=most, guesser=small, pass_ms=pass_ms, draft_ms=draft_ms, cut_every=every,
-                                 narrow_above=MOST_WAYS, kept=self._kept(), **busy, **placement)
+                                 narrow_above=MOST_WAYS, kept=self._kept(keep), **busy, **placement)
             except NoPlacement:
                 if fits is not None:
                     break
@@ -464,6 +472,11 @@ class Pool:
                 return made
             fits = made
         return fits
+
+    @property
+    def kept(self) -> int:
+        """How many answered conversations the queue that stands remembers."""
+        return self._opened_keep if self.queue is not None else 0
 
     @property
     def context(self) -> int:
@@ -502,8 +515,10 @@ class Pool:
             found = {}
             for tokens in tried:
                 try:
-                    made = self._weigh(measured, agents, None, busy, {**self._placement, "context_tokens": tokens})
-                    found[tokens] = {"fits": True, "seats": made.serving.main_seats,
+                    placement = {**self._placement, "context_tokens": tokens}
+                    keep, _ = self._keep_for(measured, agents, busy, placement)
+                    made = self._weigh(measured, agents, None, busy, placement, keep=keep)
+                    found[tokens] = {"fits": True, "seats": made.serving.main_seats, "kept": keep,
                                      "devices": [name for name, _ in line_of(made.serving.plan)]}
                 except (NotAssembled, NoPlacement) as error:
                     missing, positions = getattr(error, "missing", None), getattr(error, "file_positions", None)
@@ -558,6 +573,7 @@ class Pool:
                 busy = {} if self._book is None else {"no_help": self._book.lines_of_others(self._weights)}
                 factors = self.slowdowns.factors(self._clock())
                 measured = scaled(self._cap, factors)  # a device found slower is counted so; what was measured stays
+                self._keep, self.kept_why = self._keep_for(measured, agents, busy, self._placement)
 
                 def plan(pass_ms, draft_ms=None) -> Assembled:
                     return self._weigh(measured, agents, small, busy, self._placement, pass_ms, draft_ms)
@@ -589,6 +605,7 @@ class Pool:
                             serving.drafts, serving.draft_costs)
 
                 same = (self.queue is not None and self.made is not None and noticed(made) == noticed(self.made)
+                        and self._keep == self._opened_keep
                         and type(made.rule) is type(self.made.rule) and getattr(made.rule, "guesses", 0) == getattr(self.made.rule, "guesses", 0)
                         and set(made.serving.table) <= set(self._serving_agents) and all(agents[n] is self._serving_agents[n] for n in made.serving.table))
                 self._made_with = factors
@@ -640,7 +657,7 @@ class Pool:
                                        yields=self._carry_wait > 0,  # its readers (``Carried``) put a job that stepped aside in again
                                        read_in=self._read_in if made.reads_in_pieces else 0)
                     self.no_seat = {name: str(error) or type(error).__name__ for name in made.serving.helpers}
-                self._serving_agents = agents
+                self._serving_agents, self._opened_keep = agents, self._keep
             except Exception as error:
                 self.made, self.queue, self.why_not = None, None, str(error) or type(error).__name__
                 self.missing = getattr(error, "missing", None)
@@ -832,22 +849,47 @@ class Pool:
     def _loaded(self) -> bool:
         return self.warmth is None or self.warmth.state == WARM
 
-    def _kept(self) -> int:
-        """How many jobs' memory the main line holds besides its seats: the answered conversations it keeps, and,
-        where the prompt as it was read is kept too, as many again (``JobQueue``)."""
-        return self._keep * (1 if self._goes_back() is None else 2)
+    def _kept(self, keep: int | None = None) -> int:
+        """How many jobs' memory the main line holds besides its seats: the answered conversations it keeps (``keep``,
+        else what is kept now), and, where the prompt as it was read is kept too, as many again (``JobQueue``)."""
+        keep = self._keep if keep is None else keep
+        return keep * (1 if self._goes_back(keep) is None else 2)
+
+    def _keep_for(self, measured, agents: dict, busy: dict, placement: dict) -> tuple[int, str | None]:
+        """How many answered conversations to keep, where it is chosen: the most up to ``KEEP_MOST`` with which the
+        model is laid out as it is keeping none (the same devices, the same layers on each, no fewer seats), and why
+        not more. Remembering a conversation never takes a layer off a device or a seat from a request."""
+        if not self._auto_keep:
+            return self._keep, None
+        try:
+            alone = self._weigh(measured, agents, None, busy, placement, keep=0)
+        except (NotAssembled, NoPlacement):
+            return 0, "the model is not laid out"
+        line = line_of(alone.serving.plan)
+        why = None
+        for keep in range(KEEP_MOST, 0, -1):
+            try:
+                made = self._weigh(measured, agents, None, busy, placement, keep=keep)
+            except (NotAssembled, NoPlacement) as error:
+                why = why or f"{keep} would not fit: {str(error) or type(error).__name__}"
+                continue
+            if line_of(made.serving.plan) == line and made.serving.main_seats >= alone.serving.main_seats:
+                return keep, why
+            why = why or (f"{keep} would take a seat from requests" if line_of(made.serving.plan) == line
+                          else f"{keep} would move layers: {said(made)}")
+        return 0, why
 
     def trips(self) -> dict[str, float]:
         """Device -> the round trip to it from here in milliseconds, as measured when it came."""
         with self._lock:
             return dict(self._trips)
 
-    def _goes_back(self) -> int | None:
+    def _goes_back(self, keep: int | None = None) -> int | None:
         """How many tokens this model's jobs at rest can be taken back, the least its devices measured
         (``place.ModelFacts.back_at_rest``); None: any number, or nothing is kept. Where it is a number, each job is
         also kept as it stood when its prompt was read, and a kept job is used only so far back (``JobQueue``)."""
         said = [facts.back_at_rest() for (_, key), (facts, _) in self._cap.models.items() if key[0] == self._weights]
-        return min((back for back in said if back is not None), default=None) if self._keep > 0 else None
+        return min((back for back in said if back is not None), default=None) if (self._keep if keep is None else keep) > 0 else None
 
     def _cannot_guess(self) -> str:
         """Why nothing is guessed for this model, if the guesser is there and that is so. The guesser writes a token a
@@ -1835,7 +1877,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--whole-only", action="store_true", help="never cut the model between devices")
     parser.add_argument("--link-gbps", type=float, default=1.0,
                         help="how fast data moves between devices; not measured here (0.12 was measured on one wireless network)")
-    parser.add_argument("--keep", type=int, default=0, help="how many answered conversations stay remembered")
+    parser.add_argument("--keep", type=int, default=None,
+                        help="how many answered conversations stay remembered, so the next turn is not read again (default: as many as fit beside the model, up to %d; 0: none)" % KEEP_MOST)
     parser.add_argument("--batches-port", type=int, default=0,
                         help="the port of this machine's host, which keeps batches: the entry's /v1/files and /v1/batches "
                              "are handed to it (0: not served here)")
@@ -2180,6 +2223,9 @@ def main(argv: list[str] | None = None) -> None:
                                          "helpers": sorted(pool.made.serving.helpers) if pool.made else [],
                                          "helper_seats": dict(pool.made.serving.helpers) if pool.made else {},
                                          "seats": pool.made.serving.main_seats if pool.made else 0,
+                                         # answered conversations remembered, so the next turn is not read again; and
+                                         # why not ``KEEP_MOST``, where as many as fit are kept
+                                         "kept": pool.kept, "kept_why": pool.kept_why,
                                          "context": pool.context,  # positions one request may fill now
                                          # whether each context the owner may choose would fit here now (``Pool.try_contexts``)
                                          "contexts": {str(tokens): said for tokens, said in pool.try_contexts().items()} if pool.made else {},
