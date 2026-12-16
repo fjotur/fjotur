@@ -100,6 +100,11 @@ class Maker:
     def capability(self, number: int) -> list[int]:
         raise NotImplementedError
 
+    def integrated(self, number: int) -> bool:
+        """Whether the card is the processor's own graphics, sharing the machine's memory: not one of the cards
+        lent (its memory is the processor's, which the processor's units are already lent)."""
+        return False
+
 
 Plain = Maker
 
@@ -181,6 +186,9 @@ class Nvidia(Maker):
     def capability(self, number: int) -> list[int]:
         return list(self.t.cuda.get_device_capability(number))
 
+    def integrated(self, number: int) -> bool:
+        return bool(getattr(self.t.cuda.get_device_properties(number), "is_integrated", False))
+
 
 class Amd(Nvidia):
     """AMD's cards, by ``torch.cuda`` of a PyTorch built for ROCm: recorded as HIP graphs, kernels made by the
@@ -259,16 +267,28 @@ class Intel(Maker):
 TRIED: dict = {"nvidia": None, "plain": None}
 
 
+def this_system(system=None, release=None) -> str:
+    """The system a card is reached on, as ``TRIED`` names it: ``platform.system()``'s name, but ``WSL2`` for Linux
+    under Windows, whose cards are reached through Windows' driver and are checked apart."""
+    import platform
+
+    system = system or platform.system()
+    if system == "Linux" and "microsoft" in (release if release is not None else platform.release()).lower():
+        return "WSL2"
+    return system
+
+
 def for_device(device, t, untried: bool = False, system: str | None = None) -> Maker:
     """The maker whose runtime a PyTorch device of this type is reached by: ``cuda`` is AMD's where this PyTorch
-    was built for ROCm, NVIDIA's otherwise; ``xpu`` is Intel's. ``system``: the one this runs on (``platform.system()``). One not in
+    was built for ROCm, NVIDIA's otherwise; ``xpu`` is Intel's. ``system``: the one this runs on (``this_system()`` if not said). One not in
     ``TRIED`` for it is refused unless ``untried``."""
     kind = getattr(device, "type", None) or str(device).split(":")[0]
     if kind == "cuda":
         maker = Amd(t) if getattr(t.version, "hip", None) else Nvidia(t)
     else:
         maker = Intel(t) if kind == "xpu" else Plain(t)
+    system = system or this_system()
     if not untried and (maker.name not in TRIED or (TRIED[maker.name] is not None and system not in TRIED[maker.name])):
-        raise NotImplementedError(f"the card's core has not yet been checked on {maker.name}'s cards on {system or 'this system'} to compute "
+        raise NotImplementedError(f"the card's core has not yet been checked on {maker.name}'s cards on {system} to compute "
                                   "what the processor's does: it does not compute on them there yet")
     return maker

@@ -69,7 +69,7 @@ def _whole(args):
         from .engines.whole.card import Card
 
         device = one_card(args.device)
-        maker = makers.for_device(device, torch, untried=os.environ.get("FJOTUR_UNTRIED_CARDS") == "1", system=platform.system())
+        maker = makers.for_device(device, torch, untried=os.environ.get("FJOTUR_UNTRIED_CARDS") == "1", system=makers.this_system())
         core = Card(device, weights=args.card_weights, fused=False if args.card_separate_steps else None, maker=maker)
     else:
         if args.card_weights:

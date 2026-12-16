@@ -81,3 +81,26 @@ def test_intels_products_set_to_round_are_refused(set_to):
     makers.Intel(a_pytorch(onednn="ieee")).exact()
     with pytest.raises(ValueError, match="round"):
         makers.Intel(a_pytorch(**set_to)).exact()
+
+
+def test_linux_under_windows_is_a_system_of_its_own():
+    assert makers.this_system("Linux", "6.8.0-generic") == "Linux"
+    assert makers.this_system("Linux", "6.6.87.2-microsoft-standard-WSL2") == "WSL2"
+    assert makers.this_system("Windows", "11") == "Windows"
+
+
+def test_a_maker_checked_on_linux_is_not_taken_under_wsl2(monkeypatch):
+    t = a_pytorch(cuda=None, hip="7.2")
+    monkeypatch.setitem(makers.TRIED, "amd", {"Linux"})
+    with pytest.raises(NotImplementedError, match="on WSL2"):
+        makers.for_device("cuda", t, system="WSL2")
+    monkeypatch.setattr(makers, "this_system", lambda: "Linux")  # (not said: the system it runs on)
+    assert type(makers.for_device("cuda", t)) is makers.Amd
+
+
+def test_the_processors_own_graphics_is_told_apart():
+    t = a_pytorch()
+    t.cuda = types.SimpleNamespace(get_device_properties=lambda n: types.SimpleNamespace(is_integrated=n == 1))
+    nvidia = makers.Nvidia(t)
+    assert not nvidia.integrated(0) and nvidia.integrated(1)
+    assert not makers.Plain(t).integrated(0)

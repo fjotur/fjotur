@@ -104,17 +104,18 @@ def test_a_compiler_that_cannot_be_run_or_that_fails_to_build_is_said():
     assert all(way["usable"] is not True and "could not be built" in way["why_not"] for way in told["ways"])
 
 
-def a_pytorch(cuda, cards=(), available=True, jiterator=True):
-    """What ``here.cards`` asks of PyTorch, said by hand."""
+def a_pytorch(cuda, cards=(), available=True, jiterator=True, integrated=()):
+    """What ``here.cards`` asks of PyTorch, said by hand. ``integrated``: the numbers of the processor's own graphics."""
     asked = types.SimpleNamespace(
         is_available=lambda: available and bool(cards), device_count=lambda: len(cards),
         get_device_name=lambda number: cards[number][0], get_device_capability=lambda number: (8, 9),
+        get_device_properties=lambda number: types.SimpleNamespace(is_integrated=number in integrated),
         mem_get_info=lambda number: (cards[number][2], cards[number][1]))
     return types.SimpleNamespace(__version__="2.15.0+test", version=types.SimpleNamespace(cuda=cuda), cuda=asked)
 
 
 def test_a_machine_without_a_card_says_why():
-    assert here.cards(a_pytorch(None)) == {"torch": "2.15.0+test", "cuda": None, "cards": [], "why_not": "this PyTorch is built without CUDA"}
+    assert here.cards(a_pytorch(None)) == {"torch": "2.15.0+test", "cuda": None, "cards": [], "why_not": "this PyTorch is built for no card"}
     told = here.cards(a_pytorch("13.2"))
     assert told["cards"] == [] and told["why_not"] == "PyTorch finds no card it can use here"
 
@@ -132,3 +133,10 @@ def test_each_card_is_told_with_its_memory_and_whether_the_makers_product_of_byt
     told = here.cards(torch, memory=False, products=lambda torch: (object(), ""), kernels=lambda torch: (True, ""))
     assert told["cards"][0]["memory_bytes"] is None and told["cards"][0]["byte_product"] == {"usable": True, "why_not": None}
     assert told["cards"][0]["one_step_kernels"] == {"usable": True, "why_not": None}
+
+
+def test_the_processors_own_graphics_is_left_out_and_said_and_the_cards_keep_pytorchs_numbers():
+    torch = a_pytorch("13.2", cards=[("the processor's", 2 << 30, 1 << 30), ("a card", 16 << 30, 15 << 30)], integrated=(0,))
+    told = here.cards(torch, products=lambda torch: (None, ""), kernels=lambda torch: (True, ""))
+    assert [(card["device"], card["name"]) for card in told["cards"]] == [("cuda:1", "a card")]
+    assert told["left_out"] == [{"device": "cuda:0", "name": "the processor's", "why": "the processor's own graphics, sharing the machine's memory"}]

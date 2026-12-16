@@ -122,7 +122,7 @@ def cards(torch=..., memory: bool = True, products=None, kernels=None) -> dict:
         told["why_not"] = str(error)
         return told
     if not maker.available():
-        told["why_not"] = ("this PyTorch is built without CUDA" if told["cuda"] is None else "PyTorch finds no card it can use here")
+        told["why_not"] = ("this PyTorch is built for no card" if maker.built_for() is None else "PyTorch finds no card it can use here")
         return told
     if products is None:
         from .card_bytes import ByteProducts
@@ -130,7 +130,12 @@ def cards(torch=..., memory: bool = True, products=None, kernels=None) -> dict:
         products = ByteProducts.tried
     product, why = products(torch)
     made, why_kernels = maker.kernels_from_text() if kernels is None else kernels(torch)
+    told["left_out"] = []
     for number in range(maker.count()):
+        if maker.integrated(number):  # (its memory is the processor's: lent with the processor's units, not as a card)
+            told["left_out"].append({"device": f"cuda:{number}", "name": maker.device_name(number),
+                                     "why": "the processor's own graphics, sharing the machine's memory"})
+            continue
         card = {"device": f"cuda:{number}", "name": maker.device_name(number), "capability": maker.capability(number),
                 "memory_bytes": None, "memory_free_bytes": None,
                 "byte_product": {"usable": product is not None, "why_not": None if product is not None else why},
