@@ -26,7 +26,7 @@ Fjotur 把你手邊已經有的機器，例如一台 Mac 和一台裝了 NVIDIA 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-  <img alt="本機網頁：兩台裝置，共 58 GB，載入了 Qwen2.5-14B，它的 48 層分在一台 Mac mini 和一台電腦的 NVIDIA 顯示卡上；一批工作正在跑，電腦的主人在用電腦時，Mac mini 就自己接著做" src="docs/images/overview.png" width="800">
+  <img alt="本機網頁：載入了 Qwen4-35B-A3B，它的 40 層分在一台 Mac mini 和一台電腦的 NVIDIA 顯示卡上；一批工作正在跑，電腦的主人在用電腦時，Mac mini 就自己接著做" src="docs/images/overview.png" width="800">
 </picture>
 </p>
 

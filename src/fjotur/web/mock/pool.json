@@ -16,23 +16,23 @@
   }
  },
  "models": {
-  "Qwen/Qwen2.5-14B-Instruct": {
+  "Qwen/Qwen4-35B-A3B": {
    "devices": [
     "mini.gpu",
     "pc.card"
    ],
-   "layout": "26 layers on mini.gpu, 22 on pc.card",
+   "layout": "29 layers on mini.gpu, 11 on pc.card",
    "why_not": null,
    "layers": [
     {
      "device": "mini.gpu",
      "first": 1,
-     "last": 26
+     "last": 29
     },
     {
      "device": "pc.card",
-     "first": 27,
-     "last": 48
+     "first": 30,
+     "last": 40
     }
    ],
    "thinking": "optional",
@@ -70,14 +70,12 @@
     }
    }
   },
-  "Qwen/Qwen4-35B-A3B": {
+  "Qwen/Qwen3.5-122B-A10B": {
    "devices": [],
-   "why_not": "needs 9.57 GiB on mbp.cpu, 9.0 usable",
+   "why_not": "needs 21.4 GiB more than the pool can lend",
    "missing": {
-    "lend_more": {
-     "mbp.cpu": 740881858
-    },
-    "another_machine": 1073741824
+    "lend_more": {},
+    "another_machine": 22978075034
    }
   }
  },
@@ -85,7 +83,7 @@
   "pc": {
    "version": "1.6.0",
    "models": {
-    "Qwen/Qwen2.5-14B-Instruct": {
+    "Qwen/Qwen4-35B-A3B": {
      "whole": {
       "state": "ready",
       "done_bytes": 1,

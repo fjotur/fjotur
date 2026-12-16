@@ -31,7 +31,7 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-  <img alt="The local page: two devices, 58 GB shared, Qwen2.5-14B loaded with its 48 layers split between a Mac mini and a PC's NVIDIA card; a batch is under way, and while the PC's owner is using it, the Mac mini carries on alone" src="docs/images/overview.png" width="800">
+  <img alt="The local page: Qwen4-35B-A3B loaded with its 40 layers split between a Mac mini and a PC's NVIDIA card; a batch is under way, and while the PC's owner is using it, the Mac mini carries on alone" src="docs/images/overview.png" width="800">
 </picture>
 </p>
 
