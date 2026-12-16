@@ -181,14 +181,18 @@ def _handler(page: PageServer):
         def log_message(self, *args) -> None:  # the host's log is for what happens, not for every request
             pass
 
+        def _contract_version(self) -> None:
+            """Every answer under the contract's paths says its version, whatever it carries (JSON, an export's file)."""
+            if any(self.path.split("?", 1)[0] == p or self.path.startswith(p + "/") for p in CONTRACT_PATHS):
+                self.send_header(BATCH_API_HEADER, BATCH_API)
+
         def _json(self, status: int, body, headers: dict[str, str] | None = None) -> None:
             data = json.dumps(body, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            if any(self.path.split("?", 1)[0] == p or self.path.startswith(p + "/") for p in CONTRACT_PATHS):
-                self.send_header(BATCH_API_HEADER, BATCH_API)
+            self._contract_version()
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
@@ -302,6 +306,7 @@ def _handler(page: PageServer):
                         self.send_header("Content-Disposition", f'attachment; filename="{name}"')
                         self.send_header("Content-Length", str(len(data)))
                         self.send_header("Cache-Control", "no-store")
+                        self._contract_version()
                         self.end_headers()
                         self.wfile.write(data)
                         return

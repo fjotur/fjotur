@@ -45,6 +45,9 @@ class Batches:
     def batch_results(self, caller, batch):
         return self._found(lambda: self.desk.results(caller, batch))
 
+    def batch_export(self, caller, batch):
+        return self._found(lambda: self.desk.export(caller, batch))
+
     def batch_cancel(self, caller, batch):
         return self._found(lambda: self.desk.cancel(caller, batch))
 
@@ -159,3 +162,17 @@ def test_the_models_a_batch_may_name_are_read_like_the_pool_and_written_by_no_on
     answer = link.getresponse()
     assert answer.status == 403 and json.loads(answer.read())["code"] == "bad_host"
     link.close()
+
+
+def test_an_export_says_the_contract_version_too_before_and_after_its_pieces_are_done(host):
+    server, runs = host
+    batch = call(server, "POST", "/api/batches", hand(["一份"]))[1]["id"]
+    for _ in range(2):  # with nothing done yet, then with the result
+        link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+        link.request("GET", f"/api/batches/{batch}/export",
+                     headers={"Host": f"127.0.0.1:{server.port}", "X-Fjotur-Token": BATCHES, "X-Fjotur-Caller": "alice"})
+        answer = link.getresponse()
+        answer.read()
+        link.close()
+        assert (answer.status, answer.getheader("X-Fjotur-Batch-API")) == (200, BATCH_API)
+        runs.round()
