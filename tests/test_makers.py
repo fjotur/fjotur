@@ -29,6 +29,14 @@ def test_amds_pytorch_names_its_cards_cuda_too_and_is_not_taken_for_nvidias():
     assert amd.records and amd.fuses
 
 
+def test_a_maker_checked_on_one_system_is_not_taken_on_another(monkeypatch):
+    t = a_pytorch(cuda=None, hip="7.2")
+    monkeypatch.setitem(makers.TRIED, "amd", {"Linux"})
+    assert type(makers.for_device("cuda", t, system="Linux")) is makers.Amd
+    with pytest.raises(NotImplementedError, match="on Windows"):
+        makers.for_device("cuda", t, system="Windows")
+
+
 def test_amds_library_set_to_round_its_products_is_refused(monkeypatch):
     amd = makers.Amd(a_pytorch(cuda=None, hip="7.2"))
     amd.exact()

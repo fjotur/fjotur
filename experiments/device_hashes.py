@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import platform
 import sys
 import time
 
@@ -143,7 +144,7 @@ def main():
 
         from fjotur.engines import makers
         from fjotur.engines.whole.card import Card  # (PyTorch, only where a card is asked for)
-        cores.append(Card(args.card_device, maker=makers.for_device(args.card_device, torch, untried=args.card_untried)))
+        cores.append(Card(args.card_device, maker=makers.for_device(args.card_device, torch, untried=args.card_untried, system=platform.system())))
         models[True] = cores[-1].open(arrays, mapped_from=args.model)
     for first, last, on_card in parts:
         for piece in [*(["table"] if first == 0 else []), *range(first, last), *(["scores"] if last == models[False].layers else [])]:

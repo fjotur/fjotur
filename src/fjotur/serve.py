@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import platform
 import sys
 import threading
 import time
@@ -68,7 +69,8 @@ def _whole(args):
         from .engines.whole.card import Card
 
         device = one_card(args.device)
-        core = Card(device, weights=args.card_weights, fused=False if args.card_separate_steps else None, maker=makers.for_device(device, torch, untried=os.environ.get("FJOTUR_UNTRIED_CARDS") == "1"))
+        maker = makers.for_device(device, torch, untried=os.environ.get("FJOTUR_UNTRIED_CARDS") == "1", system=platform.system())
+        core = Card(device, weights=args.card_weights, fused=False if args.card_separate_steps else None, maker=maker)
     else:
         if args.card_weights:
             raise SystemExit("--card-weights is for the whole-number engine on a card (--device)")
@@ -76,14 +78,10 @@ def _whole(args):
 
         most = None
         if args.node is not None:  # before the engine starts its threads: they, and the weights' pages, stay on the node
-            import platform
-
             from .host.numa import nodes_for
 
             most = nodes_for(platform.system()).bind(args.node)
         if args.threads == "measured":
-            import os
-
             core = Processor(most=most or os.cpu_count() or 8)  # it times itself on the first model it holds whole
         else:
             one, _, several = args.threads.partition(",")

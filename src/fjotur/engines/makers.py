@@ -12,9 +12,10 @@ ROCm, which names its cards ``cuda`` too. ``Plain``: PyTorch's device as it is, 
 and nothing recorded or compiled (the processor standing in for a card: the tests, and
 ``device_hashes.py --card-device cpu``, go by it, through the same code a card goes by).
 
-A maker whose cards have not yet been checked on a real one to give what the processor's core gives, to the
-bit, is not in ``TRIED``: ``for_device`` refuses it unless told to take it all the same (``untried``), so that
-nobody computes on it before it has been checked.
+A maker's cards that have not yet been checked on a real one, on a system, to give what the processor's core
+gives, to the bit, are not in ``TRIED`` for that system: ``for_device`` refuses them unless told to take them
+all the same (``untried``), so that nobody computes on them before they have been checked. (A maker's runtime
+is another program on each system: AMD's on Windows is not what it is on Linux.)
 """
 
 from __future__ import annotations
@@ -201,15 +202,18 @@ class Amd(Nvidia):
         return getattr(self.t.version, "hip", None)
 
 
-TRIED = {"nvidia", "plain"}  # makers whose cards have given, on a real one, what the processor's core gives
+# Makers whose cards have given, on a real one, what the processor's core gives: on the systems named (None: on
+# any, as the core went before there was more than one maker).
+TRIED: dict = {"nvidia": None, "plain": None}
 
 
-def for_device(device, t, untried: bool = False) -> Maker:
+def for_device(device, t, untried: bool = False, system: str | None = None) -> Maker:
     """The maker whose runtime a PyTorch device of this type is reached by: ``cuda`` is AMD's where this PyTorch
-    was built for ROCm, NVIDIA's otherwise. One not in ``TRIED`` is refused unless ``untried``."""
+    was built for ROCm, NVIDIA's otherwise. ``system``: the one this runs on (``platform.system()``). One not in
+    ``TRIED`` for it is refused unless ``untried``."""
     kind = getattr(device, "type", None) or str(device).split(":")[0]
     maker = (Amd(t) if getattr(t.version, "hip", None) else Nvidia(t)) if kind == "cuda" else Plain(t)
-    if maker.name not in TRIED and not untried:
-        raise NotImplementedError(f"the card's core has not yet been checked on {maker.name}'s cards to compute what the processor's does: "
-                                  f"it does not compute on them yet")
+    if not untried and (maker.name not in TRIED or (TRIED[maker.name] is not None and system not in TRIED[maker.name])):
+        raise NotImplementedError(f"the card's core has not yet been checked on {maker.name}'s cards on {system or 'this system'} to compute "
+                                  "what the processor's does: it does not compute on them there yet")
     return maker
