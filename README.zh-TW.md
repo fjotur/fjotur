@@ -224,7 +224,8 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
 | [docs/web-api.zh-TW.md](docs/web-api.zh-TW.md) | 本機網頁與它背後的 API |
 | [docs/privacy.zh-TW.md](docs/privacy.zh-TW.md) | 什麼會留在你的機器上，以及別的成員的機器能看到什麼 |
 | [docs/job-contract.zh-TW.md](docs/job-contract.zh-TW.md) | 指令工作：交出去的是什麼樣子，拿回來的是什麼 |
-| [docs/releases.zh-TW.md](docs/releases.zh-TW.md) | 每一版改了什麼，以及發版時怎麼檢查、簽章 |
+| [CHANGELOG.zh-TW.md](CHANGELOG.zh-TW.md) | 每一版改了什麼 |
+| [docs/releases.zh-TW.md](docs/releases.zh-TW.md) | 版號怎麼定，以及發版時怎麼檢查、簽章 |
 
 ## 貢獻與安全
 

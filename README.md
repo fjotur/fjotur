@@ -317,7 +317,8 @@ Every document is in English and in Traditional Chinese (`docs/<name>.zh-TW.md`)
 | [docs/web-api.md](docs/web-api.md) | The local page and the API behind it |
 | [docs/privacy.md](docs/privacy.md) | What stays on your machines, and what another member's machine can see |
 | [docs/job-contract.md](docs/job-contract.md) | Command jobs: what one is handed in as, and what comes back |
-| [docs/releases.md](docs/releases.md) | What changed in each version, and how a release is checked and signed |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
+| [docs/releases.md](docs/releases.md) | How versions are numbered, and how a release is checked and signed |
 
 ## Contributing and security
 
