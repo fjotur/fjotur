@@ -18,7 +18,7 @@ torch = pytest.importorskip("torch")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "reference"))
 import gguf  # noqa: E402
 import runs  # noqa: E402
-from gguf_files import a_block_q3_k, a_block_q4_k, a_block_q5_k, a_block_q6_k, a_file, a_run_q4_0, a_gguf_of, a_gguf_of_two_kinds, block_q4_k, half, text  # noqa: E402
+from gguf_files import a_block_q3_k, a_block_q4_k, a_block_q5_k, a_block_q6_k, a_file, a_run_q4_0, a_run_q5_0, a_gguf_of, a_gguf_of_two_kinds, block_q4_k, half, text  # noqa: E402
 
 
 def test_each_kind_of_block_is_read_as_the_numbers_it_was_written_from(tmp_path):
@@ -87,6 +87,31 @@ def test_blocks_of_three_bits_and_of_four_less_eight_are_read(tmp_path):
     # every small number of six bits goes into its bytes and comes back
     q = rng.integers(-32, 32, (5, 16, 16)).astype(np.int8)
     assert np.array_equal(runs.six_bits(runs.six_bits_packed(q)), q)
+
+
+def test_blocks_of_five_bits_less_sixteen_are_read_and_are_no_table_as_they_lie(tmp_path):
+    """5 bits less 16 in runs of 32, a run's fifth bits in four bytes before its sixteen of low halves: read as the
+    format's arithmetic makes them and kept as the kind of 8 bits, like the 4 bits less 8. Some rows alone are
+    read as the whole is. A large table kept so is none a model's file keeps as it lies: the reader says none."""
+    rng = np.random.default_rng(11)
+    five = [a_run_q5_0(rng) for _ in range(24)]
+    file = gguf.File(a_file(tmp_path / "a.gguf", {"five.weight": (6, (6, 128), b"".join(run for run, _, _ in five))}))
+    assert {name: (kind, shape, size) for name, (kind, shape, _, size) in file.tensors.items()} == {"five.weight": ("Q5_0", (6, 128), 24 * 22)}
+    blocks = file.blocks("five.weight")
+    assert blocks.kind is runs.KINDS[3] and blocks.run == 32 and blocks.small.shape == (24, 32) and blocks.scale is None
+    assert np.array_equal(blocks.q.reshape(-1), np.concatenate([q for _, _, q in five])) and (int(blocks.q.min()), int(blocks.q.max())) == (-16, 15)
+    assert np.array_equal(file.plain("five.weight"), np.concatenate([weights for _, weights, _ in five]).reshape(6, 128))
+    assert np.array_equal(file.blocks("five.weight").rows(slice(1, 5)).plain(), file.plain("five.weight")[1:5])
+    assert np.array_equal(file.rows("five.weight", np.array([4, 0])), file.plain("five.weight")[[4, 0]])
+    assert file.steps("five.weight") is None
+    # (one weight alone in a run, at each place: its fifth bit and its low four land where the format puts them)
+    for at in (0, 7, 15, 16, 23, 31):
+        packed = np.zeros((1, 20), dtype=np.uint8)
+        packed[0, at // 8] = 1 << (at % 8)
+        packed[0, 4 + at % 16] = 5 << (4 * (at // 16))
+        want = np.full(32, -16)
+        want[at] = 5
+        assert np.array_equal(runs.five_bits_from_the_middle(packed).reshape(-1), want), at
 
 
 def test_the_data_starts_where_the_file_says_it_is_aligned(tmp_path):

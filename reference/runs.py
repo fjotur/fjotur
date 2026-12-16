@@ -106,6 +106,17 @@ def four_bits_from_the_middle(packed):
     return (np.concatenate([packed & 15, packed >> 4], 1).astype(np.int8) - np.int8(8)).reshape(-1, 1, 32)
 
 
+def five_bits_from_the_middle(packed):
+    """Another packing that is no kind here, kept 8 bits a weight the same way. A run of 32 small numbers of 5 bits
+    in 20 bytes: four bytes that are a 32-bit number, low byte first, whose bit ``j`` is the fifth bit of the run's
+    weight ``j``; then 16 bytes of the low four bits, the low halves the first sixteen. Each is what its 5 bits
+    say, less 16 (-16..15). Gives runs x 1 x 32."""
+    packed = np.asarray(packed)
+    fifth = np.unpackbits(packed[:, :4], axis=1, bitorder="little")
+    low = np.concatenate([packed[:, 4:] & 15, packed[:, 4:] >> 4], 1)
+    return ((low | (fifth << 4)).astype(np.int8) - np.int8(16)).reshape(-1, 1, 32)
+
+
 @dataclasses.dataclass(frozen=True)
 class Kind:
     name: str  # in words, for saying which

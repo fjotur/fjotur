@@ -11,15 +11,16 @@ model's weights a few bits each, in runs of 16 or 32 weights along a row, every 
   whole number (-128..127) times one 16-bit floating-point number for the 256;
 - "Q3_K": 256 weights at a time, in 16 runs of 16. A weight is 3 bits (-4..3) times its run's scale, a 6-bit
   whole number less 32 (-32..31) times one 16-bit floating-point number for the 256;
-- "Q4_0": runs of 32, each weight 4 bits less 8 (-8..7) times the run's scale (a 16-bit floating-point number).
+- "Q4_0": runs of 32, each weight 4 bits less 8 (-8..7) times the run's scale (a 16-bit floating-point number);
+- "Q5_0": runs of 32, each weight 5 bits less 16 (-16..15) times the run's scale (a 16-bit floating-point number).
 
 A 16-bit floating-point number is a whole number times a power of two, so every such weight is exactly a whole
 number times a power of two: nothing here is rounded. ``Blocks`` keeps the parts apart (the small whole numbers
 still packed as the file has them, every run's scale and offset, every super-block's scales), which is what an
 engine that sums whole numbers a run at a time needs (``runs.py``: what such a weight is as a model's);
-``Blocks.plain`` multiplies them out. The last kind is not summed as it lies by any core: its small numbers are
-read and kept in the kind of 8 bits, which has the same runs and holds the same numbers and scales, so the weights
-are the file's exactly and take twice the room the file gives them.
+``Blocks.plain`` multiplies them out. The last two kinds are not summed as they lie by any core: their small
+numbers are read and kept in the kind of 8 bits, which has the same runs and holds the same numbers and scales, so
+the weights are the file's exactly and take more room than the file gives them (twice, or eight bits for five).
 
 Written from the format's description and the layout of its blocks, not from another reader's code. Only what is
 listed above (and tensors kept as 32- or 16-bit floating point) is read; a file with another kind is refused.
@@ -39,12 +40,12 @@ import runs  # noqa: E402
 
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}  # a value's kind by its number in the file
 STRING, ARRAY = 8, 9
-KINDS = {0: "F32", 1: "F16", 2: "Q4_0", 8: "Q8_0", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 20: "IQ4_NL", 30: "BF16"}  # a tensor's kind by its number, of those read here
-NAMED = {3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 9: "Q8_1", 10: "Q2_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 21: "IQ3_S", 22: "IQ2_S",
+KINDS = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 8: "Q8_0", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 20: "IQ4_NL", 30: "BF16"}  # a tensor's kind by its number, of those read here
+NAMED = {3: "Q4_1", 7: "Q5_1", 9: "Q8_1", 10: "Q2_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 21: "IQ3_S", 22: "IQ2_S",
          23: "IQ4_XS", 29: "IQ1_M", 39: "MXFP4"}  # kinds not read here, for saying which
 # weights a block, bytes a block
 SIZES = {"F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "Q8_0": (32, 34), "Q4_K": (256, 144), "Q5_K": (256, 176), "Q6_K": (256, 210), "IQ4_NL": (32, 18),
-         "Q3_K": (256, 110), "Q4_0": (32, 18)}
+         "Q3_K": (256, 110), "Q4_0": (32, 18), "Q5_0": (32, 22)}
 
 
 def floating(kind, data):
@@ -171,7 +172,13 @@ def q4_0(data, shape):
     return Blocks(runs.KINDS[3], shape, runs.four_bits_from_the_middle(blocks[:, 2:]).view(np.uint8).reshape(-1, 32), halves(blocks[:, :2]), None, None, None)
 
 
-READERS = {"Q3_K": q3_k, "Q4_0": q4_0, "Q8_0": q8_0, "Q4_K": with_offsets(runs.KINDS[0], 144), "Q5_K": with_offsets(runs.KINDS[1], 176), "Q6_K": q6_k, "IQ4_NL": iq4_nl}
+def q5_0(data, shape):
+    """(Kept as the kind of 8 bits, as the 4 bits less 8 are.)"""
+    blocks = data.reshape(-1, 22)
+    return Blocks(runs.KINDS[3], shape, runs.five_bits_from_the_middle(blocks[:, 2:]).view(np.uint8).reshape(-1, 32), halves(blocks[:, :2]), None, None, None)
+
+
+READERS = {"Q3_K": q3_k, "Q4_0": q4_0, "Q5_0": q5_0, "Q8_0": q8_0, "Q4_K": with_offsets(runs.KINDS[0], 144), "Q5_K": with_offsets(runs.KINDS[1], 176), "Q6_K": q6_k, "IQ4_NL": iq4_nl}
 
 
 IN_FOUR_BITS = {"IQ4_NL": "steps", "Q4_0": "even"}  # the kinds a large table can be kept in as it lies, and what such a table is called
@@ -180,7 +187,7 @@ IN_FOUR_BITS = {"IQ4_NL": "steps", "Q4_0": "even"}  # the kinds a large table ca
 def columns_a_block(kind):
     """The columns a super-block of a kind of tensor takes (the file's name for the kind)."""
     return {"Q8_0": runs.KINDS[3], "Q4_K": runs.KINDS[0], "Q5_K": runs.KINDS[1], "Q6_K": runs.KINDS[2], "IQ4_NL": runs.IN_STEPS, "Q3_K": runs.KINDS[4],
-            "Q4_0": runs.KINDS[3]}[kind].columns
+            "Q4_0": runs.KINDS[3], "Q5_0": runs.KINDS[3]}[kind].columns
 
 
 class File:

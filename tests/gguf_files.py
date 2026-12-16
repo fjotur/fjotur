@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "reference"))
 import gguf  # noqa: E402
 
-NUMBER = {"F32": 0, "Q4_0": 2, "Q8_0": 8, "Q3_K": 11, "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "IQ4_NL": 20, "BF16": 30}  # a kind's number in a file
+NUMBER = {"F32": 0, "Q4_0": 2, "Q5_0": 6, "Q8_0": 8, "Q3_K": 11, "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "IQ4_NL": 20, "BF16": 30}  # a kind's number in a file
 
 
 def half(value):
@@ -102,6 +102,16 @@ def a_run_q4_0(rng):
     d, q = 0.0078125 * int(rng.integers(1, 60)), rng.integers(-8, 8, 32)
     stored = (q + 8).astype(np.uint8)
     return half(d) + (stored[:16] | (stored[16:] << 4)).tobytes(), d * q, q
+
+
+def a_run_q5_0(rng):
+    """A run of 32 weights, 5 bits each less 16, with its scale: its bytes, and what it stands for. The fifth bits
+    are a 32-bit number, low byte first, weight ``j``'s at bit ``j``; the low four bits follow, sixteen bytes."""
+    d, q = 0.0078125 * int(rng.integers(1, 60)), rng.integers(-16, 16, 32)
+    stored = (q + 16).astype(np.uint8)
+    fifth = sum(int(bit) << at for at, bit in enumerate(stored >> 4))
+    low = stored & 15
+    return half(d) + fifth.to_bytes(4, "little") + (low[:16] | (low[16:] << 4)).astype(np.uint8).tobytes(), d * q, q
 
 
 def a_block_q4_k(rng):
