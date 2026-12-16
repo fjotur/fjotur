@@ -292,6 +292,47 @@ def test_a_pass_has_before_a_layer_that_looks_at_its_last_positions_only_the_str
             assert set(places[job][~hidden[job]].tolist()) == set(range(max(int(own[job]) - window + 1, 0), int(own[job]) + 1)), (looks_over, window, job)
 
 
+@pytest.mark.parametrize("stretch", [7, 16, 31])
+def test_a_layer_with_many_places_before_it_takes_them_a_stretch_at_a_time_and_gives_the_same(own, stretch, monkeypatch):
+    """A layer that looks at every place of a long text has more before it than a card has room to gather for a
+    pass. Where there are more than two stretches of them, attention takes them a stretch at a time, going over
+    them three times (the best score, the sum of the weights, the values), and holds no more than a stretch's:
+    the numbers that come out are the same, whatever the stretch, where the last stretch is short, for one
+    job's positions and for several jobs' side by side, and beside layers that look at their last positions
+    (which have only those before them). The step by itself is held against the one that takes them all at
+    once; the models are held against the spec."""
+    monkeypatch.setattr(card, "STRETCH", stretch)
+    assert [card.at_a_time(places) for places in (1, stretch, 2 * stretch, 2 * stretch + 1, 100 * stretch)] == [1, stretch, 2 * stretch, stretch, stretch]
+    taken, whole = [], card.OnCard._attend_in_stretches
+
+    def counted(self, q, keys, values, layer, hidden, a_stretch):
+        taken.append((keys.shape[1], a_stretch, hidden.ndim))
+        return whole(self, q, keys, values, layer, hidden, a_stretch)
+
+    monkeypatch.setattr(card.OnCard, "_attend_in_stretches", counted)
+    how = "step by step"
+    model = cards_core(how).open(own)
+    read_on_a_card_as_the_reference_reads(model, integer_spec.Reference(own), how)
+    assert taken and all(a_stretch == stretch < places / 2 for places, a_stretch, _ in taken)
+    assert {ndim for _, _, ndim in taken} == {2, 4} or stretch > 20  # (one job's positions, and several jobs' side by side)
+    assert any(places % stretch for places, _, _ in taken)  # (a last stretch that is short)
+    # the step itself: against the one that takes every place at once, on numbers as large as they come
+    made, t = np.random.default_rng(stretch), torch
+    at = model.at[0]
+    for places, positions in ((2 * stretch + 1, 3), (5 * stretch, 1), (4 * stretch + 3, 6)):
+        q = t.from_numpy(made.integers(-32768, 32768, (at.kv_heads, at.heads // at.kv_heads, positions, at.head)))
+        keys, values = (t.from_numpy(made.integers(-32768, 32768, (at.kv_heads, places, at.head)).astype(np.int16)) for _ in range(2))
+        own_place = t.from_numpy(made.integers(0, places, positions))
+        hidden = t.arange(places)[None, :] > own_place[:, None]
+        with t.no_grad():
+            assert t.equal(whole(model, q, keys, values, 0, hidden, stretch), model._attend(q, keys.long(), values.long(), 0, hidden)), (places, positions)
+            assert t.equal(whole(model, q, keys, values, 0, hidden, places + 5), model._attend(q, keys.long(), values.long(), 0, hidden))  # (one stretch: all of them)
+    # a core whose own kernels attend takes the places as they are handed over
+    from fjotur.engines.whole import card_fused
+
+    assert card.OnCard.in_stretches and not card_fused.Fused.in_stretches
+
+
 def test_a_layers_last_positions_come_to_a_cards_job_and_go_from_it(own, lib, pool):  # noqa: F811
     """A processor's job that keeps only the last positions of the layers that look at those hands them to a
     card's job, which goes on as the spec does, gives out what it has of each layer (from the earliest that came)

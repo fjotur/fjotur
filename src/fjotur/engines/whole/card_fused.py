@@ -141,6 +141,8 @@ def kernel(name: str, maker):
 
 
 class Fused(OnCard):
+    in_stretches = False  # (its kernels attend, and take the places before a layer as they are handed over)
+
     def __init__(self, arrays, card, products=None, own=None, stored=None, tables=None) -> None:
         """``products``: what gives sums of products of bytes for several positions (``of``, as ``ByteProducts``
         has it), or None: those sums are then taken in floating point. ``own``: what gives one position's sums

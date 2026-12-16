@@ -150,6 +150,10 @@ HOLDS_AT_LEAST = 22 << 20  # bytes a kept pass holds whatever its size, about (t
 # first say: the least that none of those six passes held more than. A pass of fewer positions of such a model has
 # not been looked at.
 HELD = {True: (52, 128, 4, 40), False: (208, 208, 8, 84)}
+# Places a layer's attention takes at a time where it has more than twice as many before it and they are gathered for
+# the pass (``OnCard._attend_in_stretches``): what the pass holds of them is then no more than of so many, however
+# long the text. About what a layer that looks at its last 1,024 positions has before it at once.
+STRETCH = 1024
 STREAMS_HOLD = 12  # bytes a pass holds for each number of a position's several streams beside what any pass holds, about (one model on one card)
 SLOWEST, FASTEST = -22 * 2**11, 4 * 2**11  # the logarithms of a rate the table of what a matrix keeps goes from and to, in 2^-11 (the spec's)
 ALL_OR_NONE = "a layer that keeps a matrix does not keep it as it stood at each token, so all of them or none"
@@ -1207,6 +1211,12 @@ def _turning(rows, at):
     return tuple(t.cat([turn, turn], -1) for turn in (a["cos" + at.table].index_select(0, rows.seen), a["sin" + at.table].index_select(0, rows.seen)))
 
 
+def at_a_time(places: int) -> int:
+    """How many of the ``places`` a layer has before it its attention takes at a time, where they are gathered for
+    the pass: all of them, or a stretch where there are more than two (``STRETCH``)."""
+    return places if places <= 2 * STRETCH else STRETCH
+
+
 def looked_over(window: int, positions: int, looks_over: int) -> int:
     """How many places a pass of ``positions`` one after another in a text has before a layer that looks at its
     last ``window`` (0: at every one), of the ``looks_over`` the job remembers: no more than the first of them
@@ -1279,14 +1289,18 @@ class _OfOneJob:
         keys.index_copy_(1, self.place, k.to(t.int16))
         values.index_copy_(1, self.place, v.to(t.int16))
 
+    def before(self, at) -> int:
+        """How many places a layer of these sizes has before it in this pass."""
+        return self.looked_at[at.window][1].shape[-1]
+
     def remember(self, number, k, v, at):
-        """Write them, and give what attention in a layer of these sizes looks over: remembered heads x places x
-        head (the places ``hiding`` is of)."""
+        """Write them, and give what attention in a layer of these sizes looks over, as it is remembered (16
+        bits): remembered heads x places x head (the places ``hiding`` is of)."""
         self.write(number, k, v)
         (keys, values), places = self.kept[number], self.looked_at[at.window][0]
         if places is None:
-            return keys[:, :self.looks_over].long(), values[:, :self.looks_over].long()
-        return keys.index_select(1, places[0]).long(), values.index_select(1, places[0]).long()
+            return keys[:, :self.looks_over], values[:, :self.looks_over]
+        return keys.index_select(1, places[0]), values.index_select(1, places[0])
 
     def back(self, mixed, at):
         """What attention gives, as positions x the layer's heads' widths together."""
@@ -1318,6 +1332,9 @@ class _OfSeveralJobs:
         hidden = self.looked_at[at.window][1]
         return hidden.repeat_interleave(at.kv_heads, 0).reshape(self.n * at.kv_heads, 1, 1, hidden.shape[1])
 
+    def before(self, at) -> int:
+        return self.looked_at[at.window][1].shape[-1]
+
     def asking(self, q, at):
         return q.swapaxes(0, 1).reshape(self.n * at.kv_heads, at.heads // at.kv_heads, 1, at.head)
 
@@ -1332,12 +1349,12 @@ class _OfSeveralJobs:
         (keys, values), places = self.kept[number], self.looked_at[at.window][0]
         if places is None:
             over = (self.n * keys.shape[1], self.looks_over, keys.shape[3])  # (the layer's own remembered heads and head's width)
-            return (keys[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long(),
-                    values[:, :, :self.looks_over].index_select(0, self.seat).reshape(over).long())
+            return (keys[:, :, :self.looks_over].index_select(0, self.seat).reshape(over),
+                    values[:, :, :self.looks_over].index_select(0, self.seat).reshape(over))
         t = self.model.card.t
         over = (self.n * keys.shape[1], places.shape[1], keys.shape[3])
         of = (self.seat[:, None, None], t.arange(keys.shape[1], device=keys.device)[None, :, None], places[:, None, :])  # (each job's, every remembered head, its own stretch)
-        return keys[of].reshape(over).long(), values[of].reshape(over).long()
+        return keys[of].reshape(over), values[of].reshape(over)
 
     def back(self, mixed, at):
         return mixed.reshape(self.n, at.across)
@@ -1453,6 +1470,8 @@ class OnCard:
     A layer a model carries for guessing at tokens to come is opened the same way, from its own numbers with the
     model's tables beside them (``tables``): a model of one layer, with one piece more, what enters it ("entering",
     ``enter``). As the processor's core has it (``forward.Whole``)."""
+
+    in_stretches = True  # attention by the library's steps takes many places a stretch at a time (``_attend_in_stretches``)
 
     tied = False  # the scores keep their own copy of the weights they are taken against, in the form products want
     guessed_by = None  # of a model: the layer for guessing opened for it on this card, if one was and is still there (a weak reference)
@@ -2221,12 +2240,17 @@ class OnCard:
         # than its positions can see between them (``looked_over``; positions of several jobs are each of a text
         # of its own), whatever the text's length.
         places = [looked_over(int(at.window), 1 if name[0] == "together" else positions, looks_over) for at in self.at]
+        as_they_lie = 0
+        if self.in_stretches and self.lies is None:  # (and of many places, a stretch at a time: ``_attend_in_stretches``)
+            # (several jobs' are first brought together as they are remembered, 16 bits a number, keys and values)
+            as_they_lie = 4 * jobs * max((at.kept * over for at, over in zip(self.at, places) if at_a_time(over) < over), default=0) if name[0] == "together" else 0
+            places = [at_a_time(over) for over in places]
         kept, asks = max(at.kept * over for at, over in zip(self.at, places)), max(at.heads * (over + 1) for at, over in zip(self.at, places))
         fed, fed_of_experts, looked_at, remembered = HELD[self.first_forms]
         gathered = 0 if self.lies is not None else remembered * jobs * kept
         key_heads, heads, key_wide, wide, _ = self.matrices  # (where layers keep a matrix: a position's sums, values and what it reads, several times over)
         several = STREAMS_HOLD * positions * self.stream_width if self.streams > 1 else 0  # (the streams normalised, narrowed, and a weight for every number of each)
-        return (HOLDS_AT_LEAST + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered
+        return (HOLDS_AT_LEAST + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered + as_they_lie
                 + 40 * positions * (key_heads * key_wide + heads * wide) + several)
 
     def passes_to_come(self) -> int:
@@ -2504,6 +2528,44 @@ class OnCard:
         mixed = t.matmul(spread, vh).long() * 256 + t.matmul(spread, vl).long()
         return t.clamp(self._shift(mixed, by_mixed), -TOP, TOP)
 
+    def _attend_in_stretches(self, q, keys, values, layer, hidden, stretch: int):
+        """As ``_attend``, of keys and values as they are remembered (16 bits), ``stretch`` places at a time: what
+        is held while it works is of so many places, not of all there are before the layer. The same numbers
+        come out. A position's weights are its scores under the best of them all, over the sum of them all, so
+        the places are gone over three times: for the best score of each row; for the sum of what each place
+        then weighs; and for the values, weighed and added up (each stretch's sum is a whole number below 2^24,
+        as the sum of them all is, so adding the stretches' sums is adding whole numbers)."""
+        t, a = self.card.t, self.always
+        by_scores, fine, by_mixed = self._shifts(layer)
+        stretches = [(begin, min(begin + stretch, keys.shape[1])) for begin in range(0, keys.shape[1], stretch)]
+
+        def scores_of(begin, end):
+            scores = t.clamp(self._shift(self._asked_of(q, keys[:, begin:end].long()), by_scores), -STREAM, STREAM)
+            return t.where(hidden[..., begin:end], -(2**40), scores)
+
+        best = None
+        for begin, end in stretches:
+            most = scores_of(begin, end).amax(dim=-1, keepdim=True)
+            best = most if best is None else t.maximum(best, most)
+
+        def weighing(begin, end):
+            index = t.clamp(self._shift(best - scores_of(begin, end), fine - 7), max=2560)  # how far under the best, in 128ths
+            return t.where(hidden[..., begin:end], 0, a["exp"][index])
+
+        total = None
+        for begin, end in stretches:
+            part = weighing(begin, end).sum(dim=-1, keepdim=True)
+            total = part if total is None else total + part
+        k_ = (total >= a["totals"]).long().sum(dim=-1, keepdim=True)  # (as ``_shares``: each over the row's sum, to 16 bits, by a 12-bit reciprocal)
+        by = 2**23 // (total >> k_)
+        mixed = None
+        for begin, end in stretches:
+            spread = ((weighing(begin, end) * by) >> (k_ + 7)).float()
+            vh, vl = (part[:, None] for part in self._halves(values[:, begin:end].long()))
+            piece = t.matmul(spread, vh).long() * 256 + t.matmul(spread, vl).long()
+            mixed = piece if mixed is None else mixed + piece
+        return t.clamp(self._shift(mixed, by_mixed), -TOP, TOP)
+
     def _shares(self, e):
         """Each of a row's numbers over the row's sum, to 16 bits, by a 12-bit reciprocal."""
         total = e.sum(dim=-1, keepdim=True)
@@ -2526,8 +2588,13 @@ class OnCard:
         and values written where the pass remembers them first. ``looks``: the places each looks at and the last
         of them that counts (``_places_chosen``), where that is not every place up to its own."""
         if self.lies is None:
-            keys, values = rows.remember(number, k, v, self.at[layer])
-            return self._attend(q, keys, values, layer, rows.hiding(self.at[layer]))
+            at = self.at[layer]
+            keys, values = rows.remember(number, k, v, at)
+            # A layer with many places before it takes them a stretch at a time (the library's steps: a core
+            # whose own kernels attend takes them as they are handed over).
+            if self.in_stretches and at_a_time(rows.before(at)) < rows.before(at):
+                return self._attend_in_stretches(q, keys, values, layer, rows.hiding(at), at_a_time(rows.before(at)))
+            return self._attend(q, keys.long(), values.long(), layer, rows.hiding(at))
         rows.write(number, k, v)
         key_at, value_at, last, row = rows.where(number)
         if looks is not None:

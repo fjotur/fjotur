@@ -2136,12 +2136,33 @@ a place early, a place short, not held within what is remembered, every job give
 given the first places): each is caught. The mini makes no recordings: that a recorded pass reads the right
 stretch when played elsewhere has not run anywhere.
 
+**A layer that looks at every place takes many of them a stretch at a time (later again).** Such a layer has
+all the job remembers before it, and gathering that for a pass is what grew with the text. Where it has more
+than 2,048 places before it, attention by the library's steps now takes them 1,024 at a time, read as they are
+remembered (16 bits a number), and goes over them three times: for each row's best score, for the sum of what
+each place then weighs, and for the values weighed and added up. A row's weights are its scores under the best
+of them all over the sum of them all, so neither can be had from one stretch; a stretch's sum of weighed values
+is a whole number below 2^24, as the sum of all is, so the stretches' sums add as whole numbers. The numbers
+that come out are the same. The core whose own kernels attend takes the places as they are handed over, as
+before. By the sum a pass of 256 positions of the Gemma 4 31B is then said to hold 1.6 GiB over any number of
+places past 2,048 (the layers of last positions have the most before them), a read to take 2.1 GiB, and the
+card to have its 6.94 GiB for weights and memory at every length to 131,072.
+
+Checked on the mini: the step held against the one that takes every place at once, on numbers as large as
+they come, stretches of 7, 16 and 31 places with a last one that is short, and one stretch; the model of
+layers that look at every place, at their last 5 and at their last 40 held against the spec with such
+stretches, one job's positions and several jobs' side by side; eight places broken on purpose (the best, the
+sum or the values of the last stretch only; keys, values or what is hidden taken from the first stretch; never
+in stretches), each caught; with the files named above, 1,405 passing. It costs time that has not been
+measured: such a layer's product of queries and keys is taken three times.
+
 **Not done.** The layout does not read the new figure yet. The numbers of the sum were set while every layer had
 all the places before it, by passes of 256 positions only: what grows with the places and what grows with the
-places and the positions cannot be told apart from them, so the table above is a reckoning, not a measurement.
-The ten layers that look at every place still gather all of it for every pass (a text of 32,768 positions takes
-8.8 GiB by the sum), and a job still remembers every position of every layer (4.75 GiB for ten layers at 32,768).
-No run on a card has been made since either change.
+places and the positions cannot be told apart from them, and what a pass taken by stretches holds has been
+seen on no card, so what is said above of the sum is a reckoning, not a measurement. A job still remembers
+every position of every layer (4.75 GiB for ten layers at 32,768 positions, beside 4.52 of weights): that, not
+the pass, is now what keeps ten layers of this model from reading so long a text on a card of 12 GB. No run on
+a card has been made since any of these changes; the mini makes no recordings.
 
 ## Still unknown
 

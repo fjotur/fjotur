@@ -3779,13 +3779,21 @@ def test_a_pass_of_a_model_in_later_forms_is_said_to_hold_what_such_passes_held_
     # (a quarter as many heads to remember, twice as wide) among fifty that look at their last 1,024.
     assert [card.looked_over(1024, 256, places) for places in (256, 1024, 2048, 131072)] == [256, 1024, 1279, 1279] and card.looked_over(1024, 1, 4096) == 1024
     layers = [types.SimpleNamespace(window=0, kept=2048, heads=32)] + [types.SimpleNamespace(window=1024, kept=4096, heads=32)] * 5
-    gemma = types.SimpleNamespace(at=layers, first_forms=False, lies=None, fed=inner, experts=(), matrices=(0, 0, 0, 0, 0), streams=1, stream_width=5376, vocab=262144)
+    gemma = types.SimpleNamespace(at=layers, first_forms=False, lies=None, fed=inner, experts=(), matrices=(0, 0, 0, 0, 0), streams=1, stream_width=5376, vocab=262144,
+                                  in_stretches=True)
     now = lambda places: card.OnCard._said(gemma, (30, 40, False, places, positions, places)) // mib  # noqa: E731
     assert [now(places) for places in (256, 512, 1024)] == [said(places) // mib for places in (256, 512, 1024)]  # (as measured: nothing is beyond what they see)
-    assert [now(places) for places in (2048, 4096, 8192, 32768)] == [1661, 2042, 2970, 8538] and now(2048) < said(2048) // mib
-    # ... and of several jobs' positions, each of a text of its own, the layers of last positions have their 1,024 at most
+    # A layer that looks at every place takes more than two stretches of them a stretch at a time: past 2,048 places
+    # the pass is said to hold the same whatever the text's length (the layers of last positions then have the most).
+    assert card.STRETCH == 1024 and [card.at_a_time(places) for places in (1024, 2048, 2049, 131072)] == [1024, 2048, 1024, 1024]
+    assert [now(places) for places in (2048, 4096, 8192, 32768, 131072)] == [1661, 1613, 1613, 1613, 1613] and now(2048) < said(2048) // mib
+    gemma.in_stretches = False  # (a core that takes them all at once: as much more as there are places)
+    assert [now(places) for places in (2048, 4096, 8192, 32768)] == [1661, 2042, 2970, 8538]
+    gemma.in_stretches = True
+    # ... and of several jobs' positions, each of a text of its own, the layers of last positions have their 1,024 at
+    # most, and what the layers that look at every place remember is brought together as it lies, 16 bits a number
     together = lambda places, jobs: card.OnCard._said(gemma, ("together", places, jobs, places))  # noqa: E731
-    assert together(8192, 4) - together(4096, 4) == looked_at * 4 * 32 * 4096 + remembered * 4 * 2048 * 4096
+    assert together(8192, 4) - together(4096, 4) == 4 * 4 * 2048 * 4096 and together(2048, 4) - together(1024, 4) == looked_at * 4 * 32 * 1024
 
 
 class ToldBeside(card.Card):
