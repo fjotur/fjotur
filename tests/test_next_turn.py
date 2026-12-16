@@ -649,3 +649,106 @@ def test_a_job_started_again_for_room_keeps_its_read_prompt_for_the_next_turn():
     assert "one@read" in kept_on(engine)  # started again from it, and kept after its answer was
     trimmed = FIRST + one[1:] + [40]
     assert turn(queue, "two", trimmed)[1] == len(FIRST) - 1
+
+
+OPENING = list(range(100, 140))  # what every new conversation of a caller begins with: a tool's instructions and tools
+
+
+def new_conversation(n):
+    return OPENING + [200 + n, 300 + n, 400 + n]
+
+
+def test_where_jobs_cannot_be_taken_back_a_new_conversation_is_kept_where_it_parts_from_the_last_and_the_next_begin_there():
+    engine, queue = matrix_queue(goes_back=0)
+    a, reused = turn(queue, "a", new_conversation(1))
+    assert a == fresh(new_conversation(1), 5) and reused == 0 and kept_on(engine) == ["a", "a@read"]
+    b, reused = turn(queue, "b", new_conversation(2))  # shares all of nothing kept: read whole, and kept where it parts
+    assert b == fresh(new_conversation(2), 5) and reused == 0 and queue.kept_in_common == 1
+    assert kept_on(engine) == ["a", "a@read", "b", "b@common", "b@read"]
+    assert engine.history[(WHOLE, "b@common")] == OPENING
+    for n, name in enumerate(["c", "d", "e"], 3):  # every new conversation after begins from there, and it stays
+        written, reused = turn(queue, name, new_conversation(n))
+        assert written == fresh(new_conversation(n), 5) and reused == len(OPENING)
+        assert "b@common" in kept_on(engine) and queue.kept_in_common == 1  # kept once: they part where it stands
+        if name == "c":
+            assert {"b", "b@read"} <= set(kept_on(engine))  # the conversation it was kept of is none of c's to let go
+    c_again = new_conversation(3) + fresh(new_conversation(3), 5) + [41]
+    assert turn(queue, "c2", c_again)[1] == len(c_again) - 2  # a next turn still carries on from its own turn before
+    assert "b@common" in kept_on(engine)
+    assert turn(queue, "f", new_conversation(9))[1] == len(OPENING)
+
+
+def test_where_jobs_go_back_a_few_tokens_a_new_conversation_is_kept_where_it_parts_too():
+    engine, queue = ring_queue(2)
+    a, b, c = (OPENING + [n] * 6 for n in (1, 2, 3))  # they part further back than a job goes
+    turn(queue, "a", a)
+    assert turn(queue, "b", b) == (fresh(b, 5), 0)
+    assert engine.history[(WHOLE, "b@common")] == OPENING
+    assert turn(queue, "c", c) == (fresh(c, 5), len(OPENING))
+    assert not engine.refused
+
+
+def test_where_jobs_can_be_taken_back_anywhere_nothing_more_is_kept_for_new_conversations():
+    engine = FakeEngine()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1)
+    turn(queue, "a", new_conversation(1))
+    assert turn(queue, "b", new_conversation(2))[1] == len(OPENING)  # taken back to where they part
+    assert kept_on(engine) == ["a", "b"] and queue.kept_in_common == 0
+
+
+def test_a_parting_only_a_little_past_where_a_job_carried_on_from_is_not_kept_by_itself():
+    engine = KeepsAMatrix()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=8, goes_back=0)
+    turn(queue, "a", OPENING + [1, 2, 3, 4, 5, 6])
+    turn(queue, "b", OPENING + [1, 2, 9, 9, 9, 9])  # parts from a two tokens past the opening
+    assert engine.history[(WHOLE, "b@common")] == OPENING + [1, 2]
+    written, reused = turn(queue, "c", OPENING + [7, 7, 7, 7, 7, 7])  # parts from both where the opening ends
+    assert reused == 0 and engine.history[(WHOLE, "c@common")] == OPENING
+    written, reused = turn(queue, "d", OPENING + [1, 2, 9, 8, 8, 8])  # three past the opening: too little to keep
+    assert reused == len(OPENING) + 2 and queue.kept_in_common == 2  # b's, which it shares all of
+    written, reused = turn(queue, "e", OPENING + [1, 8, 8, 8, 8, 8])  # one past c's: carried on from c's, none kept
+    assert written == fresh(OPENING + [1, 8, 8, 8, 8, 8], 5) and reused == len(OPENING) and queue.kept_in_common == 2
+
+
+def test_a_device_with_no_room_for_what_is_kept_in_common_keeps_none_and_the_answer_is_the_same():
+    class NoRoomForCopies(KeepsAMatrix):
+        def fork(self, ref, job, as_job, upto=None):
+            if as_job.endswith("@common"):
+                raise NoRoom(f"no room for {as_job}")
+            super().fork(ref, job, as_job, upto)
+
+    engine = NoRoomForCopies()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=0)
+    turn(queue, "a", new_conversation(1))
+    assert turn(queue, "b", new_conversation(2)) == (fresh(new_conversation(2), 5), 0)
+    assert kept_on(engine) == ["a", "a@read", "b", "b@read"] and queue.kept_in_common == 0
+    assert turn(queue, "c", new_conversation(3)) == (fresh(new_conversation(3), 5), 0)
+
+
+def test_over_several_devices_reading_in_pieces_what_is_kept_in_common_stands_where_they_part_on_each():
+    engines = KeepsAMatrix(), KeepsAMatrix()
+    line = [(device("a", (FRONT,), engines[0]), FRONT), (device("b", (BACK,), engines[1]), BACK)]
+    queue = JobQueue(HelpTheWaiting(), line, 1, keep=4, keep_least=1, goes_back=0, read_in=7)
+    a, b, c = (OPENING + list(range(n, n + 30)) for n in (1000, 2000, 3000))  # each goes on for several pieces more
+    turn(queue, "a", a)
+    answer = list(queue.submit("b", b, 5))
+    assert [item[0] for item in answer if isinstance(item, tuple)] == fresh(b, 5)
+    said = [item.done for item in answer if not isinstance(item, tuple)]  # how far it had read, as it read
+    assert said == sorted(set(said)) and said[:6] == [7, 14, 21, 28, 35, len(OPENING) + 7] and said[-1] < len(b)  # counted on from where they part
+    assert all(engine.history[(ref, "b@common")] == OPENING for engine, ref in zip(engines, (FRONT, BACK)))
+    assert turn(queue, "c", c) == (fresh(c, 5), len(OPENING))
+
+
+def test_another_callers_conversations_are_not_what_a_new_one_parts_from():
+    engine, queue = matrix_queue(goes_back=0)
+    list(queue.submit("a", new_conversation(1), 5, caller="one"))
+    list(queue.submit("b", new_conversation(2), 5, caller="two"))
+    assert kept_on(engine) == ["a", "a@read", "b", "b@read"] and queue.kept_in_common == 0
+
+
+def test_with_room_for_one_conversation_only_what_is_kept_in_common_gives_way_to_it():
+    engine = KeepsAMatrix()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=1, keep_least=1, goes_back=0)
+    turn(queue, "a", new_conversation(1))
+    assert turn(queue, "b", new_conversation(2)) == (fresh(new_conversation(2), 5), 0)
+    assert kept_on(engine) == ["b", "b@read"]  # two are kept, the conversation's: no more than the devices have room for

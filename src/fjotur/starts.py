@@ -15,6 +15,12 @@ can be taken back only so many tokens (a model whose layers keep the last positi
 of use where a prompt shares all of it but so many: a next turn whose format ends a prompt with a few tokens the
 turn after does not have shares all but those of the prompt as it was read. At least one token of a prompt is always
 left to read: reading it is what gives the scores the answer begins from.
+
+A new conversation shares all of neither: it begins as the caller's last one did (a coding tool's instructions and
+tools) and parts from it before that one's prompt ended. So such a line also keeps a job as it stood where its prompt
+parted from what was kept (``shares`` says where): a beginning several conversations have in common (``common``),
+which the next new one shares all of. A job that begins from one does not take its place, as a conversation's next
+turn takes the place of the turn before.
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ class Kept:
     bytes: int  # what the line's devices hold for it
     used: float  # when it was kept or last started from
     job: str = ""  # the job it was kept of: a job keeps what it read of its prompt, and what it read of its answer
+    common: bool = False  # what several conversations begin with: a job that began from it does not take its place
 
 
 @dataclasses.dataclass(frozen=True)
@@ -70,18 +77,19 @@ class Starts:
         return self._kept.pop(key, None)
 
     def keep(self, key: str, caller: str, line: Hashable, tokens: Sequence[int], back: int | None, held: int,
-             job: str | None = None, replaces: str | None = None) -> list[Kept]:
+             job: str | None = None, replaces: str | None = None, common: bool = False) -> list[Kept]:
         """Keep a beginning, of ``job`` (``key`` where not said). Returned, to be let go (their devices are to forget
         them): the caller's kept beginnings on the line that this one begins with all of, where this one can be taken
         back any number of tokens (``back`` None; anything they would start, this starts as well: the turn before in
         the same conversation; one taken back only so many does not reach them), but never one of the same job; those of the job ``replaces`` (the one the job began from: the
-        conversation has moved on from it); then the least lately used while the line keeps more than its most."""
+        conversation has moved on from it), but for what several conversations begin with (``common``: the next new
+        one begins from it as well); then the least lately used while the line keeps more than its most."""
         tokens, job = tuple(tokens), job or key
         superseded = [k for k in self._kept.values() if k.caller == caller and k.line == line and k.key != key
-                      and (k.job == replaces or (back is None and k.job != job and len(k.tokens) <= len(tokens)
+                      and ((k.job == replaces and not k.common) or (back is None and k.job != job and len(k.tokens) <= len(tokens)
                                                  and tokens[:len(k.tokens)] == k.tokens))]
         let_go = [self._kept.pop(k.key) for k in superseded]
-        self._kept[key] = Kept(key, caller, line, tokens, back, held, self._clock(), job)
+        self._kept[key] = Kept(key, caller, line, tokens, back, held, self._clock(), job, common)
         on_line = sorted((k for k in self._kept.values() if k.line == line), key=lambda k: k.used)
         return let_go + [self._kept.pop(k.key) for k in on_line[:max(0, len(on_line) - self._most)]]
 
@@ -100,6 +108,17 @@ class Starts:
         if best is not None:
             best.kept.used = self._clock()
         return best
+
+    def shares(self, caller: str, line: Hashable, tokens: Sequence[int], but: str = "") -> int:
+        """How many tokens a prompt of ``tokens`` begins with alike with one of the caller's kept beginnings on
+        ``line``, the most of any of them, whether or not it can start from that one (``find``); the prompt's last
+        token is not counted, being always read. Where a new conversation parts from the caller's earlier ones.
+        ``but``: not counting what is kept of this job (the one the prompt carries on from: its next turn parts from
+        it wherever the answer was written back otherwise, which no later prompt begins with)."""
+        most = max((shared(kept.tokens, tokens) for kept in self._kept.values()
+                    if kept.caller == caller and kept.line == line and not (but and kept.job == but and not kept.common)),
+                   default=0)
+        return min(most, len(tokens) - 1)
 
     def give_way(self, line: Hashable, wanted: int) -> list[Kept]:
         """Those to let go on ``line`` so that ``wanted`` bytes are free for a job, the least lately used first, as

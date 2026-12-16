@@ -81,3 +81,31 @@ def test_a_turn_kept_lets_go_of_the_turn_before_it_whose_whole_beginning_it_hold
     let_go = starts.keep("two", "me", "line", [1, 2, 3, 4, 5], back=None, held=10)
     assert [k.key for k in let_go] == ["one"] and "other" in starts and "two" in starts
     assert starts.keep("branch", "me", "line", [1, 2, 9], back=None, held=10) == []  # an edited history: both stay
+
+
+def test_what_several_conversations_begin_with_is_not_let_go_by_a_job_that_began_from_it():
+    starts = Starts(Clock(), least=2)
+    starts.keep("b@common", "me", "line", [1, 2, 3], back=0, held=0, job="b", common=True)
+    starts.keep("b@read", "me", "line", [1, 2, 3, 4, 5], back=0, held=0, job="b")
+    let_go = starts.keep("b2@read", "me", "line", [1, 2, 3, 4, 5, 6, 7], back=0, held=0, job="b2", replaces="b")
+    assert [kept.key for kept in let_go] == ["b@read"]  # the turn before; what a new conversation begins with stays
+    assert starts.find("me", "line", [1, 2, 3, 9, 9]).kept.key == "b@common"
+
+
+def test_where_a_prompt_parts_from_what_is_kept_is_said_whether_or_not_it_can_start_there():
+    starts = Starts(Clock(), least=2)
+    starts.keep("a@read", "me", "line", [1, 2, 3, 4, 5], back=0, held=0, job="a")
+    starts.keep("other", "you", "line", [1, 2, 3, 9, 9, 9], back=0, held=0)
+    starts.keep("far", "me", "elsewhere", [1, 2, 3, 9, 9, 9], back=0, held=0)
+    assert starts.find("me", "line", [1, 2, 3, 9, 9, 9]) is None  # it goes back none, and not all of it is shared
+    assert starts.shares("me", "line", [1, 2, 3, 9, 9, 9]) == 3  # the caller's own, on this line
+    assert starts.shares("me", "line", [1, 2, 3]) == 2  # a prompt's last token is always read
+    assert starts.shares("me", "line", [1, 2, 3, 4, 8], but="a") == 0  # not what is kept of the job it carries on from
+    assert starts.shares("nobody", "line", [1, 2, 3]) == 0
+
+
+def test_what_several_conversations_begin_with_is_let_go_as_any_other_once_it_is_the_least_lately_used():
+    starts = Starts(Clock(), least=2, most_on_a_line=2)
+    starts.keep("b@common", "me", "line", [1, 2, 3], back=0, held=0, job="b", common=True)
+    starts.keep("b", "me", "line", [1, 2, 3, 4], back=0, held=0)
+    assert [kept.key for kept in starts.keep("c", "me", "line", [7, 8, 9], back=0, held=0)] == ["b@common"]

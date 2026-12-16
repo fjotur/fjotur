@@ -125,6 +125,7 @@ class _Job:
     began_from: str = ""  # the job whose kept state it began from
     prompt_ends: int = 0  # where its caller's prompt ends in its tokens (before what it wrote, where it is carried on)
     read_kept: bool = False  # the main line was asked to keep it as it stood when its prompt was read (once)
+    common_kept: bool = False  # ... and as it stood where its prompt parted from what the line kept (once)
     kept: bool = False  # the main line was left remembering it, for a later job to carry on from
     broken: bool = False  # its answer did not reach its end
     copy_used: bool = False  # a helper's copy answered it
@@ -300,7 +301,12 @@ class JobQueue:
         # A line whose jobs cannot be taken back part of the way also keeps each job as it stood when its prompt was
         # read (``starts``): what it wrote is kept too, but a next turn shares all of it only where the chat format
         # writes it back as it was written.
+        # ... and as it stood where its prompt parted from the caller's kept jobs: a new conversation begins as the
+        # last one did and shares all of neither that one's prompt nor its answer, so what the two have in common is
+        # kept by itself, for the next new one. It counts as any kept job does (``keep`` is what the devices have
+        # room for), and stays while new conversations go on beginning from it.
         self._goes_back, self._keeps_read, self._keep_least = goes_back, goes_back is not None, keep_least
+        self.kept_in_common = 0  # how many times a job was kept where its prompt parted from what was kept
         # How work on the main line began: from kept state, or reading everything; "lost" counts
         # those that found kept state and could not take it over. A job a helper answered before
         # the main line began it is in none of them.
@@ -322,11 +328,12 @@ class JobQueue:
             with self._lock:
                 self._names.discard(kept.key)
 
-    def _keep_read(self, job: _Job, reach: int) -> None:
+    def _keep_read(self, job: _Job, reach: int, common: bool = False) -> None:
         """Keep the job as it stands, having read the first ``reach`` tokens of its prompt: a copy on every device of
         the main line, for the same caller's later jobs. Not kept where a device has no room for the copy, or no
-        longer has the job: the job goes on as it would have."""
-        key = f"{job.name}@read"
+        longer has the job: the job goes on as it would have. ``common``: it stands where its prompt parts from what
+        the line kept, and is kept for the caller's next new conversation rather than for this one's next turn."""
+        key = f"{job.name}@{'common' if common else 'read'}"
         with self._lock:
             if key in self._names:
                 return
@@ -340,7 +347,9 @@ class JobQueue:
             return
         with self._lock:
             let_go = self._starts.keep(key, job.caller, MAIN, job.tokens[:reach], back=self._goes_back, held=0, job=job.name,
-                                       replaces=job.began_from if job.began_from and job.began_from != job.name else None)
+                                       replaces=job.began_from if job.began_from and job.began_from != job.name else None,
+                                       common=common)
+            self.kept_in_common += common
         for kept in let_go:
             self._forget(self._main, kept.key)
             with self._lock:
@@ -769,6 +778,19 @@ class JobQueue:
                 feed = self._begin(job)
                 before, total = len(job.tokens) - len(feed), len(job.tokens)  # what was kept counts as read
                 upto = job.prompt_ends - 1  # all of the prompt but its last token, which gives the scores the answer begins from
+                if self._keeps_read and self._keep > 0 and not job.common_kept:
+                    with self._lock:
+                        parts = self._starts.shares(job.caller, MAIN, job.tokens, but=job.began_from)
+                    if parts - before >= self._keep_least and parts < upto:
+                        # Its prompt begins as a kept job does for longer than the line could carry on from: read to
+                        # where the two part and keep the job as it stands there, for the next that begins so. Once,
+                        # as below.
+                        job.common_kept = True
+                        reach = read_only(self._main, job.name, feed[:parts - before], read_in=self._pieces(), start=before,
+                                          read=lambda done: job.out.put(Reading(before + done, total)), sampling=job.sampling,
+                                          sharing=self._main_seats)
+                        self._keep_read(job, reach, common=True)
+                        feed, before = feed[parts - before:], reach
                 if self._keeps_read and self._keep > 0 and not job.read_kept and upto > before and upto >= self._keep_least:
                     # Read so far, keep the job as it stands then, and write from there. Once: a job started again for
                     # room does not keep it again, or it would take the room it was started again for.
@@ -918,7 +940,9 @@ class JobQueue:
             return job.tokens
         with self._lock:
             self.began["carried on"] += 1
-            job.carried, job.reused, job.began_from = True, upto, kept.job
+            # What several conversations begin with is not this one's turn before: nothing of that job is let go
+            # when this one's read prompt is kept.
+            job.carried, job.reused, job.began_from = True, upto, "" if kept.common else kept.job
         return job.tokens[upto:]
 
     def _abandon(self, job: _Job) -> None:
