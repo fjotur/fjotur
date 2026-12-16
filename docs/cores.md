@@ -2153,7 +2153,8 @@ they come, stretches of 7, 16 and 31 places with a last one that is short, and o
 layers that look at every place, at their last 5 and at their last 40 held against the spec with such
 stretches, one job's positions and several jobs' side by side; eight places broken on purpose (the best, the
 sum or the values of the last stretch only; keys, values or what is hidden taken from the first stretch; never
-in stretches), each caught; with the files named above, 1,405 passing. It costs time that has not been
+in stretches), each caught; the engine's tests, these layers', the guessing layer's and this model's on a
+card's core, 1,411 passing. It costs time that has not been
 measured: such a layer's product of queries and keys is taken three times.
 
 **On the card again (the same card, 12:15 to 12:32, two versions side by side).** The version before the
@@ -2177,12 +2178,21 @@ time):
   file now has a least of its own (160 MiB, with 196 bytes for each inner number): none of the 17 passes
   measured is over it, the middle ones are under it by up to 2.4 times.
 - One pass with the stretch held more than without: 256 positions over 4,096 places, 2,508 MiB where it had
-  been 2,196, and 1.23 times its sum. Why is not known.
-- What turns jobs away now is neither sum. When a job was turned away PyTorch held 9.7 to 10.2 GiB of the
-  card of which its tensors were 7.1 to 7.4: 2.4 to 2.7 GiB it had taken and was not using, after it had been
-  asked to hand back what it could. The card's own figure for what is free counts that as taken (a large
-  piece may not fit in it), so passes that are kept give way and the figure does not rise. The earlier
-  reckoning of "1.5 GiB beside weights, memory and passes" was this. What holds it there is not known.
+  been 2,196, and 1.23 times its sum. Why is not known. It is the only pass measured whose layers have
+  different numbers of places before them, and the 17 above were all made the old way: a pass taken a stretch
+  at a time (that one is now said to hold 1,688) has been on no card. Should it hold what it did, every pass
+  not made yet is taken to be one and a half times its sum again.
+- What turned these jobs away was a card that was full, by a count that was right. When a job was turned away
+  PyTorch held 9.7 to 10.2 GiB of the card and its tensors were 7.1 to 7.4; in every run the difference (0.64
+  GiB in the run of passes of one position, 2.4 to 2.7 in the others) is what the kept passes held, to 0.1
+  GiB: a recording keeps for itself the memory its pass took, and that is not a tensor. Kept passes give way
+  to a job only where all that could go, with what is free, is enough for what the job is to remember and
+  the passes it then needs, and it was not: of 11.99 GiB others used 1.5 to 1.75, the ten layers 5.1 to 5.5
+  as they lie on the card (4.52 in the file), and the rest was the first job's memory, the second job's, the
+  seats recorded passes are made on (a copy of a job's memory for each size) and the passes. Which of those
+  takes how much has not been told apart; the script now says, when a job is turned away, what holds the
+  tensors alive. (For a few hours this document called the difference memory PyTorch had taken and was not
+  using. It is not.)
 
 **Not done.** The layout does not read the new figure yet. The numbers of the sum were set while every layer had
 all the places before it, by passes of 256 positions only: what grows with the places and what grows with the
