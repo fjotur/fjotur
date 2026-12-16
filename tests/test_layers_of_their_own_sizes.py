@@ -437,6 +437,62 @@ def test_a_cards_job_keeps_of_a_layer_that_looks_at_its_last_positions_those_and
     read_on_a_card_as_the_reference_reads(model, reference, how)
 
 
+@pytest.mark.parametrize("fails_in", [1, 2, 3])
+def test_a_read_that_fails_half_way_leaves_a_job_of_such_layers_where_it_can_read_on_from(own, fails_in, monkeypatch):
+    """A call that reads many positions is several passes, and each writes over the places of positions a pass's
+    reach before. A pass that finds no memory half way has written in the layers it came through. Where the
+    passes of the call, that one among them, have written no further than the places such layers have to spare,
+    the job stands where it began and reads on from there as the spec does; where they have, what the position
+    it began at looks at is gone in some layers: the job stands at nothing read, that is said, and it is not
+    read on as if it stood where it did."""
+    if not any(int(n) for n in own["layout"][:, 5]):
+        pytest.skip("for layers that look at their last positions only")
+    for name in ("AT_ONCE", "ALL_SCORES_UP_TO", "FILLED_TO"):
+        monkeypatch.setattr(card, name, 4)
+    reference = integer_spec.Reference(own)
+    model = holding_every_piece(card.Card("cpu", kept=None).open(own))
+    text = LONG[:80]
+    with torch.no_grad():
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    job = model.job(128)
+    assert np.array_equal(read_on(model, job, text, (40,)), want[:40]) and job.goes_back_to() == 36
+    attended, attend = [], model._attend
+
+    def failing(*given):
+        attended.append(1)
+        if len(attended) == 3 * (fails_in - 1) + 3:  # (in the last layer of that pass: the two before it have written)
+            raise MemoryError("none left")
+        return attend(*given)
+
+    monkeypatch.setattr(model, "_attend", failing)
+    said = "the card has no memory left for this pass" + ("" if fails_in == 1 else
+                                                         "; what its layers that look at their last positions only kept before these is written over: it stands at nothing read")
+    with pytest.raises(MemoryError, match=f"^{said}$"):
+        model.part(job, tokens=text[40:52], wanted=0)
+    monkeypatch.setattr(model, "_attend", attend)
+    if fails_in == 1:  # the first pass of the call: the four places it wrote are of positions nothing from 40 on looks at
+        assert job.read == 40 and job.goes_back_to() == 40
+        assert np.array_equal(read_on(model, job, text, (40,)), want[40:])
+    else:
+        assert job.read == 0 and job.oldest == {} and job.goes_back_to() == 0
+        assert np.array_equal(read_on(model, job, text, (80,)), want)
+        return
+    # A pass of one position of each of several jobs that fails so has written that position's place in the layers
+    # before: the job stands where it did, and goes back one position less far than it did.
+    other = model.job(128)
+    assert np.array_equal(read_on(model, other, text, (60,)), want[:60]) and (job.read, job.goes_back_to(), other.goes_back_to()) == (80, 76, 56)
+    attended.clear()
+    monkeypatch.setattr(model, "_attend", failing)
+    with pytest.raises(MemoryError, match="the card has no memory left for this pass$"):
+        model.together([job, other], [text[60], text[60]])
+    monkeypatch.setattr(model, "_attend", attend)
+    assert (job.read, other.read) == (80, 60) and (job.goes_back_to(), other.goes_back_to()) == (77, 57)
+    with pytest.raises(ValueError, match="cannot take back 4 of the 60 tokens read"):
+        other.take_back(4)
+    other.take_back(3)
+    assert np.array_equal(read_on(model, other, text, (23,)), want[57:])
+
+
 def test_a_layers_last_positions_come_to_a_cards_job_and_go_from_it(own, lib, pool):  # noqa: F811
     """A processor's job that keeps only the last positions of the layers that look at those hands them to a
     card's job, which goes on as the spec does, gives out what it has of each layer (from the earliest that came)

@@ -698,7 +698,7 @@ class Memory:
 
     def __init__(self, model: OnCard, room: int, first: int, last: int, reads_tokens: bool, gives_scores: bool) -> None:
         self.model, self.room, self.first, self.last = model, room, first, last
-        self.reads_tokens, self.gives_scores, self._read = reads_tokens, gives_scores, 0
+        self.reads_tokens, self.gives_scores, self.read = reads_tokens, gives_scores, 0
         # where each layer of the part lies among those of its sort: the ones that look back, the ones that keep a matrix
         keeping = [model.kinds[n] == by_grids.MATRIX for n in range(first, last)]
         self.looking = {first + at: sum(not kept for kept in keeping[:at]) for at, kept in enumerate(keeping) if not kept}
@@ -715,28 +715,23 @@ class Memory:
         self.chosen = self._made_for_choosing()
         self.reads_to = None  # (a job brought here without those keys reads no further than this: ``forward.Job.reads_to``)
         # The earliest position it has of each layer that looks at its last positions only, where that is not the
-        # first of all: such a layer's places are written over as the job reads on (``read``), and a job brought
-        # from elsewhere may come with its last positions only (``put``).
+        # first of all: such a layer's places are written over as the job reads on (``writes_to``), and a job
+        # brought from elsewhere may come with its last positions only (``put``).
         self.oldest: dict[int, int] = {}
         # What gives back the last positions of a pass read for that (``OnCard.part``'s ``to_take_back``): a copy of
         # what stands only as it is, in tensors made when a pass first asks; and which pass it is of (``_Back``:
         # None once the job has read on).
         self._stood, self.back = None, None
 
-    @property
-    def read(self) -> int:
-        """How many tokens it has read."""
-        return self._read
-
-    @read.setter
-    def read(self, read: int) -> None:
-        # What was read up to here has been written: of a layer that keeps its last positions only, over the
-        # positions as many places before. (Going back writes nothing: what is lost stays lost.)
-        self._read = read
+    def writes_to(self, upto: int) -> None:
+        """The positions up to ``upto`` are about to be written: of a layer that keeps its last positions only,
+        over the positions as many places before, which it has no more. Said before a pass begins: one that
+        fails half way has written in the layers it came through. (Going back writes nothing, and what is lost
+        stays lost.)"""
         for number in self.looking:
             window = int(self.model.at[number].window)
-            if window and read - kept_of(window, self.size) > self.oldest.get(number, 0):
-                self.oldest[number] = read - kept_of(window, self.size)
+            if window and upto - kept_of(window, self.size) > self.oldest.get(number, 0):
+                self.oldest[number] = upto - kept_of(window, self.size)
 
     def _stands_only(self) -> list:
         """What it remembers that stands only as it is: a pass changes it where it lies, and how it stood before is
@@ -992,7 +987,7 @@ class Memory:
             self.back.at = at
         # (what was written over since the mark stays so: the earliest it has now, not the earliest it had then)
         self.oldest = {number: max(self.oldest.get(number, 0), oldest.get(number, 0)) for number in {*self.oldest, *oldest}} if read else {}
-        self._read, self.reads_to = read, reads_to
+        self.read, self.reads_to = read, reads_to
 
     def stands_as(self, other: "Memory") -> None:
         """As ``forward.Job.stands_as``: come to stand as ``other`` does, a job of the same part of the same model
@@ -3188,6 +3183,7 @@ class OnCard:
                         if not (copied and done == 0):
                             job.keep_as_it_stands()
                 want = (wanted if ends else 0) if ahead else take if scored else 1 if ends and wanted == 1 and done + take == n else 0
+                job.writes_to(job.read + take)
                 passed = self._pass(job, given[done:done + take], take, want, *((True,) if left else ()))
                 if left:
                     passed, streams = passed
@@ -3204,16 +3200,18 @@ class OnCard:
             # stands only as it is: the pass that failed may have changed it in some layers and not in others, and
             # how it stood is kept nowhere that is sure to be of this pass. Such a job has read nothing any more,
             # and that is said.
-            # (nor what a layer that keeps its last positions only had of the positions before, once the passes
-            # wrote over it)
-            job.read = 0 if stands_only or 0 < began < job.goes_back_to() else began
+            # Nor what a layer that keeps its last positions only had of the positions before where the job began,
+            # once the passes of this call (the one that failed among them) have written over it.
+            written_over = not stands_only and 0 < began < job.goes_back_to()
+            job.read = 0 if stands_only or written_over else began
             if not job.read:
                 job.stands_at_nothing()
             out = None
             self._forget_recordings()
             raise MemoryError("the card has no memory left for this pass" + (
                 "; the job's matrices are no longer what they were: it stands at nothing read" if job.keeping else
-                "; the keys the job's positions are chosen by are no longer what they were: it stands at nothing read" if stands_only else "")) from None
+                "; the keys the job's positions are chosen by are no longer what they were: it stands at nothing read" if stands_only else
+                "; what its layers that look at their last positions only kept before these is written over: it stands at nothing read" if written_over else "")) from None
         if kept_from is not None:
             job.back = _Back(began + kept_from, job.read - to_give, job.read, given[kept_from:].copy())
         if not ends:
@@ -3359,6 +3357,7 @@ class OnCard:
             job.past_what_it_reads(1)
         for job in jobs:
             job.hold(job.read + 1)
+            job.writes_to(job.read + 1)
         most = max(job.size for job in jobs)
         if not in_place:
             for job in jobs:  # they sit side by side in places of one size: that of the one that remembers most

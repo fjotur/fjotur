@@ -2212,9 +2212,13 @@ round the places many times (with 32, the layer that looks at 40 first has a pla
 then not): the spec's scores, each way a card's core goes without a card, read in calls of several sizes and
 by jobs sharing passes after texts shorter and longer than what is kept; what is handed over is to the byte
 what a job that keeps every position has of those positions; jobs brought from a processor's core that keeps
-fewer or more, and to one; a job that stands as another; marks; taking back at the edge and one past it.
-Fourteen places broken on purpose, each caught. The engine's tests, these layers', the guessing layer's, this
-model's on a card's core, the unit's and the contract's: 1,569 passing. Not run on a card: a recorded pass now
+fewer or more, and to one; a job that stands as another; marks; taking back at the edge and one past it. A
+call that reads many positions is several passes, and one that finds no memory half way has written in the
+layers it came through: the job says what a pass will write over before the pass begins, so a call that fails
+in its first pass leaves the job where it began, and one that fails later, having written over what the
+position it began at looks at, leaves it at nothing read and says so (the engine tells the caller where the
+job stands). Seventeen places broken on purpose, each caught. The engine's tests, these layers', the guessing
+layer's, this model's on a card's core, the unit's and the contract's: 1,572 passing. Not run on a card: a recorded pass now
 reckons each place from the tensor that says where the job stands, with one more step (a remainder).
 
 **Not done.** The numbers of the sum were set while every layer had all the places before it, by the passes
