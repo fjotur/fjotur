@@ -118,9 +118,9 @@ floating point, is the original's at 97.1% of 1,718 positions, and at 97.4% of t
 been asked yet. The 14B and 32B files are being made again, and their numbers are left out until then.
 
 Qwen4-35B-A3B, read the same way against its original weights, is the original's at 86.7% of 1,802 positions over
-eight conversations, and at 89.5% of the 1,316 positions in the answers. Against the same community 3-bit
-weights it is made from, computed in floating point, it is the same at 94.4% of the answer positions; how far that
-3-bit file itself is from the original has not been measured. Against the same 4-bit weights computed in floating
+eight conversations, and at 89.5% of the 1,316 positions in the answers. The community 3-bit file it is made
+from, computed in floating point, is itself at 86.8% and 89.4%, so nearly all of that gap is the 3-bit file's; against
+that file, the whole-number model is the same at 94.4% of the answer positions. Against the same 4-bit weights computed in floating
 point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
 loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). Long
 answers have not been measured for any model.
