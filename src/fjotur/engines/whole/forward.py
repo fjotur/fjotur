@@ -846,13 +846,13 @@ def read_through(mapped) -> None:
 
 
 def table_mapped(arrays, beside):
-    """Of a model that keeps a table as its file has it (4 bits a weight, too large to read whole): the table's
+    """Of a model that keeps a table as its file has it (a few bits a weight, too large to read whole): the table's
     arrays mapped where they lie in the model's file ``beside``, by their names; None for any other model, or
     where no file is said (the arrays are then read as they are asked for)."""
     if beside is None or "table" not in arrays.keys():
         return None
     under = f"{int(arrays['table'][0])}.table."
-    names = [under + part for part in (*by_tokens.IN_FOUR_BITS, "m") if under + part in arrays.keys()]
+    names = [under + part for part in (*by_tokens.AS_IT_LIES, "m") if under + part in arrays.keys()]
     if len(names) != 2 or under + "m" not in names:
         return None
     from ...npz_map import mapped

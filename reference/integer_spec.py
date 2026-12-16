@@ -1345,14 +1345,15 @@ class Table:
         if lying is not None:
             # The table as its file keeps it: the small numbers as they lie there (not read here: a table can be
             # larger than the memory), and for every run's scale a 16-bit whole number on the table's grid.
-            # Which sixteen numbers the 4 bits name is said by the name the small numbers go under ("steps",
-            # "even": ``runs.TABLE_IN_FOUR_BITS``), with the power of two a product is taken over.
+            # What the bits name is said by the name the small numbers go under ("steps", "even", "five":
+            # ``runs.TABLE_AS_IT_LIES``), with the power of two a product is taken over.
             steps, scales, way = lying
-            over = runs.TABLE_IN_FOUR_BITS[way][1]
+            over = runs.TABLE_AS_IT_LIES[way].over
             f = min(f, math.floor(math.log2(32767 / (float(np.abs(scales).max()) * 2**over))))  # (so that the largest scale's whole number has 16 bits)
             out[f"{layer}.table.{way}"], out[f"{layer}.table.m"] = steps, self.multipliers(scales, f, over)
         elif sum(table.rows) > 2**22:
-            raise NotImplementedError(f"a table of {sum(table.rows)} rows that its source does not keep in sixteen steps: one that large is written as it lies in its file, and is not multiplied out")
+            raise NotImplementedError(f"a table of {sum(table.rows)} rows that its source keeps in none of the ways a model's file can keep one as it lies ({', '.join(runs.TABLE_AS_IT_LIES)}: "
+                                      "runs of 32 with a scale each, 4 or 5 bits a weight): one that large is not multiplied out")
         else:
             rows = torch.cat([model.source.rows(piece, range(count)).to(F) for piece, count in zip(table.pieces, table.rows)])
             out[f"{layer}.table.rows"] = torch.floor(rows * 2.0**f + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()
@@ -1386,18 +1387,17 @@ class Table:
 
     def rows(self, ref, layer, which):
         """The rows numbered ``which`` (positions x heads), as whole numbers on the table's grid, a position's end
-        to end. From a table kept 4 bits a weight: a weight is the number its 4 bits name (one of sixteen fixed
-        steps, or the 4 bits less 8, as the table's name in the file says; the low halves of a run's bytes are its
-        first sixteen) times the run's whole number, over 2^8 or 2^4, rounded as every shift here is."""
+        to end. From a table kept as it lay in its file: a weight is the number its bits name (one of sixteen
+        fixed steps, the 4 bits less 8, or the 5 bits less 16, as the table's name in the file says:
+        ``runs.TABLE_AS_IT_LIES``) times the run's whole number, over 2^8 or 2^4, rounded as every shift here is."""
         kept, part = ref.of_table, f"{layer}.table"
         if part + ".rows" in kept:
             return torch.from_numpy(np.asarray(kept[part + ".rows"][which.numpy()]).astype(np.int64)).reshape(len(which), -1)
-        way = next(way for way in runs.TABLE_IN_FOUR_BITS if f"{part}.{way}" in kept)
-        sixteen, over = runs.TABLE_IN_FOUR_BITS[way]
-        packed = torch.from_numpy(np.asarray(kept[f"{part}.{way}"][which.numpy()]).astype(np.int64))  # positions x heads x runs x 16
+        way = next(way for way in runs.TABLE_AS_IT_LIES if f"{part}.{way}" in kept)
+        lying = runs.TABLE_AS_IT_LIES[way]
+        small = torch.from_numpy(lying.small(np.asarray(kept[f"{part}.{way}"][which.numpy()])))  # positions x heads x runs x 32
         by = torch.from_numpy(np.asarray(kept[part + ".m"][which.numpy()]).astype(np.int64))  # positions x heads x runs
-        steps = torch.from_numpy(sixteen.astype(np.int64))[torch.cat([packed & 15, packed >> 4], -1)]
-        return shift(steps * by[..., None], over).reshape(len(which), -1)
+        return shift(small * by[..., None], lying.over).reshape(len(which), -1)
 
     def which(self, ref, layer, tokens):
         """The rows of the table each position reads: positions x heads."""
@@ -1999,7 +1999,7 @@ class Reference:
         # The weights are kept once, in the form the sums are taken in; everything else as 64-bit integers.
         in_runs = [key[:-len(".runs")] for key in arrays if key.endswith(".runs")]  # the matrices kept in runs of small whole numbers (``runs``)
         apart = tuple("." + part for part in runs.PARTS)
-        table = (".table.rows", ".table.steps", ".table.even", ".table.m")  # a table's rows are read a few at a time from where they are, and never all made 64-bit
+        table = (".table.rows", *(f".table.{way}" for way in runs.TABLE_AS_IT_LIES), ".table.m")  # a table's rows are read a few at a time from where they are, and never all made 64-bit
         self.a = {key: torch.from_numpy(np.asarray(value)).to(torch.int64) for key, value in arrays.items() if not key.endswith((".w", *apart, *table))}
         self.of_table = {key: arrays[key] for key in arrays if key.endswith(table)}
 

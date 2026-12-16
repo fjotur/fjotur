@@ -216,8 +216,20 @@ def as_bf16(values):
     return (np.asarray(values, dtype="<f4").reshape(-1).view("<u4") >> 16).astype("<u2").tobytes()
 
 
-COLUMNS = {"Q8_0": 32, "Q4_0": 32, "IQ4_NL": 32}  # the columns a block of a kind takes, where not 256
-PACKED = {"Q8_0": as_q8_0, "Q4_K": as_q4_k, "Q5_K": as_q5_k, "Q6_K": as_q6_k, "IQ4_NL": as_iq4_nl, "Q3_K": as_q3_k, "Q4_0": as_q4_0}
+def as_q5_0(matrix):
+    """Runs of 32 weights, each a scale (16-bit floating point), four bytes of fifth bits and 16 bytes of low
+    halves: every weight 5 bits, less 16, times the scale (every other run's scale below nothing)."""
+    out = b""
+    for at, run in enumerate(np.asarray(matrix, dtype=np.float64).reshape(-1, 32)):
+        scale = float(np.float16(max(float(np.abs(run).max()), 1e-6) / 15)) * (-1 if at % 2 else 1)
+        stored = (np.clip(np.rint(run / scale), -16, 15) + 16).astype(np.uint8)
+        fifth, low = sum(int(bit) << place for place, bit in enumerate(stored >> 4)), stored & 15
+        out += half(scale) + fifth.to_bytes(4, "little") + (low[:16] | (low[16:] << 4)).astype(np.uint8).tobytes()
+    return out
+
+
+COLUMNS = {"Q8_0": 32, "Q4_0": 32, "Q5_0": 32, "IQ4_NL": 32}  # the columns a block of a kind takes, where not 256
+PACKED = {"Q8_0": as_q8_0, "Q4_K": as_q4_k, "Q5_K": as_q5_k, "Q6_K": as_q6_k, "IQ4_NL": as_iq4_nl, "Q3_K": as_q3_k, "Q4_0": as_q4_0, "Q5_0": as_q5_0}
 
 
 def kept_as(kind, value):

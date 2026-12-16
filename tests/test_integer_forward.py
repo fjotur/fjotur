@@ -4326,6 +4326,63 @@ def test_several_streams_kept_in_runs_are_the_references_on_a_cards_core(exporte
     assert packed and len(packed) < 16  # some of what mixes the streams is on the card packed, some laid out as rows
 
 
+def test_a_table_its_file_keeps_five_bits_a_weight_goes_into_the_model_as_it_lies_and_every_core_reads_it(tmp_path, monkeypatch, capsys, lib, pool):
+    """A model whose GGUF file keeps the table 5 bits a weight (rows of whole runs of 32): the model's file has the
+    table's bytes as they lie there with a 16-bit whole number a run, written at once or by the large models'
+    program; the reference's scores from it are near the original's, and the processor's core, given the table
+    mapped from the file, gives the reference's."""
+    import integer_spec_large
+    from gguf_files import a_gguf_of_several_streams
+    from safetensors.torch import load_file, save_file
+
+    from fjotur.engines.whole import table as by_tokens
+
+    held, generator = load_file(SEVERAL_STREAMS / "model.safetensors"), torch.Generator().manual_seed(5)
+    wider = [name for name in held if ".ple.ple_embedding.ngram_embedding." in name or name.endswith((".ple.key_proj.weight", ".ple.value_proj.weight"))]
+    for name in wider:  # (a head's row twice as wide, 32: the file's runs then hold whole rows)
+        held[name] = torch.cat([held[name], torch.randn(held[name].shape, generator=generator).to(held[name].dtype) * held[name].std()], 1)
+    save_file(held, tmp_path / "model.safetensors")
+    said = {**json.loads((SEVERAL_STREAMS / "config.json").read_text(encoding="utf-8")), "ple_embed_dim": 128, "indexer_budget": 512}
+    (tmp_path / "config.json").write_text(json.dumps(said), encoding="utf-8")
+    file = a_gguf_of_several_streams(tmp_path, tmp_path / "model.gguf", kinds={"": "F32"}, table="Q5_0")
+    opened = gguf.File(file)
+    assert opened.tensors["per_layer_token_embd.weight"][:2] == ("Q5_0", (1248, 32))
+    texts = {"calibration": [its_text(40, seed, ends=(seed, 30)) for seed in range(10, 14)], "short": its_text(9, 3)}
+    (tmp_path / "texts.json").write_text(json.dumps(texts), encoding="utf-8")
+    torch.manual_seed(0)
+    with torch.no_grad():
+        original = integer_model.Model(gguf.AsItsOriginal(opened, said))
+        arrays = integer_spec.whole_numbers(original, texts["calibration"], run=32)[0]
+    lying, scales, _ = opened.steps("per_layer_token_embd.weight")
+    assert "1.table.rows" not in arrays and arrays["1.table.five"].shape == (1248, 1, 20) and np.array_equal(arrays["1.table.five"], lying)
+    by, f = arrays["1.table.m"], int(arrays["table.f"][0])
+    assert by.dtype == np.int16 and by.shape == (1248, 1) and int((by < 0).sum()) > 400 and np.array_equal(by, np.floor(scales.astype(np.float64) * 2.0 ** (f + 4) + 0.5))
+    assert 16384 <= int(np.abs(by).max()) <= 32767  # (the grid is as fine as the largest scale's 16 bits let it be)
+    reference = integer_spec.Reference(arrays)
+    text = its_text(30, 77, ends=(3, 11))
+    with torch.no_grad():
+        want, theirs = reference.forward(text, at=list(range(len(text)))), original.forward(text, integer_model.How("as the library computes it"), at=list(range(len(text))))
+    gaps = (want.to(torch.float64) / 2.0**integer_spec.LOGIT - theirs).abs() / float(theirs.std())
+    assert float(theirs.std()) > 0.05 and float(gaps.median()) < 0.08 and float(gaps.max()) < 0.8, "the whole numbers' scores are not the original's"
+    # the large models' program writes the same file, the table's arrays among them
+    argv = ["integer_spec_large.py", "--gguf", str(file), "--config", str(tmp_path / "config.json"), "--texts", str(tmp_path / "texts.json"), "--out", str(tmp_path / "large.npz"),
+            "--run", "32", "--mix", "0", "--room-gib", str(1 / 128), "--written-from-kib", "1"]
+    monkeypatch.setattr(sys, "argv", argv)
+    torch.manual_seed(0)
+    integer_spec_large.main()
+    capsys.readouterr()
+    with np.load(tmp_path / "large.npz") as written:
+        assert set(written.files) == set(arrays) and all(np.array_equal(written[key], arrays[key]) for key in arrays)
+        given = core.table_mapped(written, tmp_path / "large.npz")
+        assert sorted(given) == ["1.table.five", "1.table.m"] and all(isinstance(value, np.memmap) for value in given.values())
+        rest = {key: written[key] for key in written.files if key not in given}
+    model = core.Whole(rest, lib, 1, room=64, pool=pool, table_numbers=given)
+    assert np.array_equal(model.read(text, wanted=len(text), scores=True)[1], want.numpy()) and model._by_tokens.way == "five" and model._by_tokens.steps is given["1.table.five"]
+    # (a program from before this way of keeping a table knew two names: it says the file was written by a later one)
+    with pytest.raises(ValueError, match="written by a later program"):
+        by_tokens.said({("1.table.unknown" if key == "1.table.five" else key): value for key, value in arrays.items()})
+
+
 def test_what_a_pass_reads_from_a_table_is_what_the_reference_reads():
     """The rows a pass reads from a model's table and their numbers, as every core is given them
     (``fjotur.engines.whole.table``): the reference's, for a text with ends of text in it; the same read in pieces,
@@ -4372,8 +4429,29 @@ def test_what_a_pass_reads_from_a_table_is_what_the_reference_reads():
     assert lying.way == "even" and np.array_equal(by_tokens.read(lying, text), by_tokens.read(multiplied, text)) and not np.array_equal(even, out)
     kept = type("Kept", (), {"of_table": {"1.table.even": steps, "1.table.m": by_run}})
     assert np.array_equal(by_tokens.read(lying, text), integer_spec.TABLE.rows(kept, 1, rows).numpy())
-    with pytest.raises(ValueError, match="neither multiplied out nor 4 bits a weight"):
+    with pytest.raises(ValueError, match="neither multiplied out nor in a way known here"):
         by_tokens.said({key: value for key, value in arrays.items() if key != "1.table.rows"})
+    # ... and 5 bits a weight: each its 5 bits less 16, times its run's whole number over 2^4. A run's fifth bits
+    # are its first four bytes (weight j's is bit j of them as one number, low byte first), its low halves the rest.
+    fives = generator.integers(0, 256, size=(len(steps), 2, 20)).astype(np.uint8)
+    bits = np.array([[[(int.from_bytes(bytes(run[:4]), "little") >> j & 1) << 4 | (int(run[4 + j % 16]) >> (4 if j >= 16 else 0)) & 15 for j in range(32)] for run in row] for row in fives.tolist()])
+    five = ((bits - 16) * by_run.astype(np.int64)[:, :, None] + 8) >> 4
+    in_fives = {**{key: value for key, value in arrays.items() if key != "1.table.rows"}, "1.table.five": fives, "1.table.m": by_run}
+    lying, multiplied = by_tokens.said(in_fives), by_tokens.said({**arrays, "1.table.rows": five.reshape(len(fives), -1).astype(np.int16)})
+    assert lying.way == "five" and lying.wide == multiplied.wide == 4 * 64 and (int(bits.min()), int(bits.max())) == (0, 31)
+    assert np.array_equal(by_tokens.read(lying, text), by_tokens.read(multiplied, text))
+    kept = type("Kept", (), {"of_table": {"1.table.five": fives, "1.table.m": by_run}})
+    assert np.array_equal(by_tokens.read(lying, text), integer_spec.TABLE.rows(kept, 1, rows).numpy())
+    # (the largest a weight can be, either sign: the least small number times the largest whole number of a run, still 16 bits)
+    ends = {**in_fives, "1.table.five": np.zeros_like(fives), "1.table.m": np.where(np.arange(len(fives))[:, None] % 2, 32767, -32767).astype(np.int16) * np.ones((1, 2), dtype=np.int16)}
+    largest = by_tokens.numbers(by_tokens.said(ends), [[0, 1]])
+    assert largest.dtype == np.int16 and set(largest[0, :64].tolist()) == {32767} and set(largest[0, 64:].tolist()) == {-32767}
+    kept = type("Kept", (), {"of_table": {"1.table.five": ends["1.table.five"], "1.table.m": ends["1.table.m"]}})
+    assert np.array_equal(integer_spec.TABLE.rows(kept, 1, torch.tensor([[0, 1]])).numpy(), largest)
+    with pytest.raises(ValueError, match="rows x runs x 20 bytes"):  # (a run's bytes are as many as the way's)
+        by_tokens.said({**in_fives, "1.table.five": steps})
+    with pytest.raises(ValueError, match="rows x runs x 16 bytes"):
+        by_tokens.said({**evenly, "1.table.even": fives})
 
 
 def its_text(count, seed, ends=()):
@@ -4556,6 +4634,14 @@ def test_a_table_is_read_from_the_models_file_where_it_lies(exported_with_a_tabl
         even = by_tokens.said(opened, given)
     assert even.way == "even" and even.steps is given["1.table.even"] and np.array_equal(by_tokens.numbers(even, [[3, 39], [0, 3]]), by_tokens.numbers(by_tokens.said(evenly), [[3, 39], [0, 3]]))
     assert not np.array_equal(by_tokens.numbers(even, [[3, 39]]), by_tokens.numbers(said, [[3, 39]]))
+    # ... or 5 bits a weight, a run's 20 bytes: mapped alike, by that name
+    in_fives = {**without, "1.table.five": generator.integers(0, 256, size=(40, 2, 20)).astype(np.uint8), "1.table.m": in_steps["1.table.m"]}
+    np.savez(tmp_path / "in_fives.npz", **in_fives)
+    with np.load(tmp_path / "in_fives.npz") as opened:
+        given = core.table_mapped(opened, tmp_path / "in_fives.npz")
+        assert sorted(given) == ["1.table.five", "1.table.m"] and all(isinstance(value, np.memmap) for value in given.values())
+        five = by_tokens.said(opened, given)
+    assert five.way == "five" and five.steps is given["1.table.five"] and np.array_equal(by_tokens.numbers(five, [[3, 39], [0, 3]]), by_tokens.numbers(by_tokens.said(in_fives), [[3, 39], [0, 3]]))
 
 
 @pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))

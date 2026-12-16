@@ -9,6 +9,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ## Unreleased
 
+- A model whose GGUF file keeps its large per-layer vocabulary table 5 bits a weight (Q5_0, as many community Q4_K_M files do) can be made into an integer file: the table stays as it lies in the GGUF file and is read a few rows at a time. Every machine serving such a file needs this version or later; an earlier one says the file was written by a later program. (checked by tests only)
 - A command job stopped because its machine needed its memory back says when and the numbers the stop was decided on, in its attempt's `why` and in the host's log, and each attempt says the room there was for jobs as it started (`room_gib`). (checked by tests only)
 - The front writes a line for each request asked of the pool, answered or turned away, into `requests/` beside the host's settings (time, model, which way it came in, how it ended, tokens; nothing of what was asked or answered), kept 92 days. (checked by tests only)
 - The front can compute one of the models it serves in another precision on every device (`--compute-dtype WEIGHTS=float32`, or float16 or bfloat16), the same weights set against their own engine's precision. (checked on a real machine)

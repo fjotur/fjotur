@@ -181,7 +181,7 @@ def q5_0(data, shape):
 READERS = {"Q3_K": q3_k, "Q4_0": q4_0, "Q5_0": q5_0, "Q8_0": q8_0, "Q4_K": with_offsets(runs.KINDS[0], 144), "Q5_K": with_offsets(runs.KINDS[1], 176), "Q6_K": q6_k, "IQ4_NL": iq4_nl}
 
 
-IN_FOUR_BITS = {"IQ4_NL": "steps", "Q4_0": "even"}  # the kinds a large table can be kept in as it lies, and what such a table is called
+AS_A_TABLE = {"IQ4_NL": "steps", "Q4_0": "even", "Q5_0": "five"}  # the kinds a large table can be kept in as it lies, and what such a table is called (``runs.TABLE_AS_IT_LIES``)
 
 
 def columns_a_block(kind):
@@ -275,17 +275,17 @@ class File:
         return floating(kind, self.bytes[start:start + size]).reshape(shape)
 
     def steps(self, name):
-        """A tensor that is kept 4 bits a weight in runs of 32, each with its scale, as it lies in the file: the
-        small numbers still packed (rows x runs x 16 bytes: the file's own bytes, not read until they are asked
-        for), every run's scale (rows x runs, 16-bit floating point), and which sixteen numbers the 4 bits name
-        (``runs.TABLE_IN_FOUR_BITS``: "steps", sixteen fixed ones, or "even", the 4 bits less 8). None for a tensor
-        kept any other way. For a table too large to multiply out, which a model written from this file keeps as
-        it is here."""
+        """A tensor that is kept 4 or 5 bits a weight in runs of 32, each with its scale, as it lies in the file:
+        the small numbers still packed (rows x runs x the bytes of a run, 16 or 20: the file's own bytes, not read
+        until they are asked for), every run's scale (rows x runs, 16-bit floating point), and what the bits name
+        (``runs.TABLE_AS_IT_LIES``: "steps", one of sixteen fixed ones; "even", 4 bits less 8; "five", 5 bits less
+        16). None for a tensor kept any other way. For a table too large to multiply out, which a model written
+        from this file keeps as it is here."""
         kind, shape, start, size = self.tensors[name]
-        if kind not in IN_FOUR_BITS or len(shape) != 2:
+        if kind not in AS_A_TABLE or len(shape) != 2:
             return None
-        lying = np.frombuffer(self.bytes, dtype=np.uint8, count=size, offset=start).reshape(shape[0], shape[1] // 32, 18)
-        return lying[:, :, 2:], np.ascontiguousarray(lying[:, :, :2]).view("<f2")[:, :, 0], IN_FOUR_BITS[kind]
+        lying = np.frombuffer(self.bytes, dtype=np.uint8, count=size, offset=start).reshape(shape[0], shape[1] // 32, SIZES[kind][1])
+        return lying[:, :, 2:], np.ascontiguousarray(lying[:, :, :2]).view("<f2")[:, :, 0], AS_A_TABLE[kind]
 
     def rows(self, name, which):
         """Some rows of a tensor (of its last dimension's rows, one after another; a slice, or the rows' numbers)

@@ -111,10 +111,22 @@ def five_bits_from_the_middle(packed):
     in 20 bytes: four bytes that are a 32-bit number, low byte first, whose bit ``j`` is the fifth bit of the run's
     weight ``j``; then 16 bytes of the low four bits, the low halves the first sixteen. Each is what its 5 bits
     say, less 16 (-16..15). Gives runs x 1 x 32."""
-    packed = np.asarray(packed)
-    fifth = np.unpackbits(packed[:, :4], axis=1, bitorder="little")
-    low = np.concatenate([packed[:, 4:] & 15, packed[:, 4:] >> 4], 1)
-    return ((low | (fifth << 4)).astype(np.int8) - np.int8(16)).reshape(-1, 1, 32)
+    return five_bits_less_sixteen(packed).astype(np.int8).reshape(-1, 1, 32)
+
+
+def halves(packed):
+    """The 4 bits of each of a run's 32 weights from the run's 16 bytes (any shape x 16, whole numbers): the low
+    halves of the bytes are the first sixteen weights, the high halves the rest. Any shape x 32."""
+    packed = np.asarray(packed).astype(np.int64)
+    return np.concatenate([packed & 15, packed >> 4], -1)
+
+
+def five_bits_less_sixteen(packed):
+    """What a run's 20 bytes of 5 bits a weight say (any shape x 20, whole numbers): each weight's 5 bits less 16,
+    its fifth bit from the first four bytes and its low four from the other sixteen. Any shape x 32, 64-bit."""
+    packed = np.asarray(packed).astype(np.uint8)
+    fifth = np.unpackbits(packed[..., :4], axis=-1, bitorder="little").astype(np.int64)
+    return (halves(packed[..., 4:]) | (fifth << 4)) - 16
 
 
 @dataclasses.dataclass(frozen=True)
@@ -152,12 +164,30 @@ def one_of_sixteen(packed):
     return np.concatenate([SIXTEEN_STEPS[packed & 15], SIXTEEN_STEPS[packed >> 4]], 1).reshape(-1, 1, 32)
 
 
-# A table read a few rows at a time may also be kept 4 bits a weight evenly: each what its 4 bits say, less 8.
-# What a table kept either way is, by the name its model's file has it under: the sixteen numbers 4 bits name, and
-# the power of two a number times its run's 16-bit multiplier is taken over (so that the multiplier has 16 bits
-# whichever the sixteen are).
+# A table read a few rows at a time may also be kept evenly, as the file it came from has it: 4 bits a weight,
+# each what its 4 bits say less 8, or 5 bits a weight, each what its 5 bits say less 16.
 SIXTEEN_EVEN = np.arange(-8, 8, dtype=np.int8)
-TABLE_IN_FOUR_BITS = {"steps": (SIXTEEN_STEPS, 8), "even": (SIXTEEN_EVEN, 4)}
+
+
+@dataclasses.dataclass(frozen=True)
+class Lying:
+    """A way a large table's small numbers are kept in a model's file as they lay in the file it came from.
+    ``wide``: the bytes a run of 32 weights takes (after its scale, which the model keeps apart as a 16-bit whole
+    number). ``small``: those bytes (any shape x ``wide``) to the run's 32 small numbers (any shape x 32, 64-bit).
+    ``over``: the power of two a small number times its run's whole number is taken over to be the weight on the
+    table's grid: no small number is larger than 2^``over``, so the weight has 16 bits whatever the two are."""
+
+    wide: int
+    over: int
+    small: typing.Callable
+
+
+# The ways there are, by the name a model's file has its table's small numbers under ("N.table.NAME").
+TABLE_AS_IT_LIES = {
+    "steps": Lying(16, 8, lambda packed: SIXTEEN_STEPS.astype(np.int64)[halves(packed)]),  # 4 bits, each one of sixteen fixed steps
+    "even": Lying(16, 4, lambda packed: halves(packed) - 8),  # 4 bits less 8
+    "five": Lying(20, 4, five_bits_less_sixteen),  # 5 bits less 16
+}
 
 
 IN_STEPS = Kind("4 bits a weight, each one of sixteen fixed steps: runs of 32, each with a scale of its own", 32, 1, 127, False, False, 16, one_of_sixteen)

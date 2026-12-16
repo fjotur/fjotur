@@ -2,7 +2,8 @@
 
 Some models add to their streams, before one of their layers, numbers read from a large table: for each position a
 few rows, found by the position's token and the one or two before it. Which rows is whole-number arithmetic on the
-tokens alone; a row's numbers are the table's, kept one of three ways in a model's file. Neither depends on the core
+tokens alone; a row's numbers are the table's, kept multiplied out or as they lay in the file the model came from
+(``AS_IT_LIES``). Neither depends on the core
 that computes the rest of the step, so both are here, once: a core is given the rows a pass reads (positions x a
 position's rows end to end, 16-bit) and takes the step from there. The reference has the same two steps
 (``reference/integer_spec.py``: ``Table.which`` and ``Table.rows``), and this is set against it.
@@ -13,16 +14,46 @@ model's file keeps them (a table larger than the memory there is), which behave 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
-# What a weight kept in 4 bits names, by the name its table has in the file (both the file formats' own): one of
-# sixteen fixed steps ("steps"), or the 4 bits less 8 ("even"). A weight is that number times its run's 16-bit
-# whole number, over a power of two that leaves the whole number its 16 bits whichever the sixteen are.
 SIXTEEN_STEPS = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=np.int64)
-SIXTEEN_EVEN = np.arange(-8, 8, dtype=np.int64)
-IN_FOUR_BITS = {"steps": (SIXTEEN_STEPS, 8), "even": (SIXTEEN_EVEN, 4)}
+RUN = 32  # the weights of a run, in every way a table is kept as it lies
+
+
+def halves(packed: np.ndarray) -> np.ndarray:
+    """A run's 16 bytes to the 4 bits of each of its 32 weights: the low halves of the bytes the first sixteen."""
+    return np.concatenate([packed & 15, packed >> 4], -1)
+
+
+def five_bits(packed: np.ndarray) -> np.ndarray:
+    """A run's 20 bytes to the 5 bits of each of its 32 weights: the first four bytes are a 32-bit number, low
+    byte first, whose bit ``j`` is weight ``j``'s fifth bit; the other sixteen hold the low four (``halves``)."""
+    fifth = (packed[..., :4, None] >> np.arange(8)) & 1  # … x 4 bytes x 8 bits, a byte's low bit first
+    return halves(packed[..., 4:]) | (fifth.reshape(*packed.shape[:-1], RUN) << 4)
+
+
+@dataclass(frozen=True)
+class Lying:
+    """A way a table's small numbers are kept as they lay in the file the model came from (the file formats'
+    own). ``wide``: the bytes a run of 32 weights takes. ``small``: those bytes (any shape x ``wide``, 64-bit) to
+    the run's 32 small numbers. ``over``: a weight is its small number times its run's 16-bit whole number, over
+    this power of two."""
+
+    wide: int
+    over: int
+    small: Callable[[np.ndarray], np.ndarray]
+
+
+# The ways there are, by the name a model's file has the small numbers under ("N.table.NAME"): 4 bits a weight
+# naming one of sixteen fixed steps, 4 bits less 8, and 5 bits less 16.
+AS_IT_LIES = {
+    "steps": Lying(16, 8, lambda packed: SIXTEEN_STEPS[halves(packed)]),
+    "even": Lying(16, 4, lambda packed: halves(packed) - 8),
+    "five": Lying(20, 4, lambda packed: five_bits(packed) - 16),
+}
 
 
 @dataclass(frozen=True)
@@ -35,10 +66,9 @@ class Table:
     ``starts``: each head's rows in the table, how many and from where.
 
     The numbers, one of two ways: ``rows`` (every row multiplied out, 16-bit, on the table's grid); or ``steps``
-    and ``by_run`` (rows x runs x 16 bytes, the 4 bits of every weight where its file has them, the low halves of
-    a run's bytes its first sixteen weights; and rows x runs, the 16-bit whole number a run's steps are multiplied
-    by, the product over a power of two being the weight on the table's grid), with ``way``: which numbers the 4
-    bits name and which power of two (``IN_FOUR_BITS``)."""
+    and ``by_run`` (rows x runs x a run's bytes, every weight's few bits where its file had them; and rows x runs,
+    the 16-bit whole number a run's small numbers are multiplied by, the product over a power of two being the
+    weight on the table's grid), with ``way``: which of ``AS_IT_LIES`` the bytes are read by."""
 
     layer: int
     size: int
@@ -61,7 +91,7 @@ class Table:
     @property
     def wide(self) -> int:
         """How many numbers a position reads: its rows end to end."""
-        each = self.rows.shape[1] if self.rows is not None else self.steps.shape[1] * 2 * self.steps.shape[2]
+        each = self.rows.shape[1] if self.rows is not None else self.steps.shape[1] * RUN
         return self.heads * each
 
 
@@ -82,13 +112,13 @@ def said(arrays, numbers=None) -> Table | None:
     kept = arrays if numbers is None else numbers
     if under + "rows" in kept.keys():
         return Table(layer, size, per, end, taps, by, sizes, starts, rows=kept[under + "rows"])
-    way = next((way for way in IN_FOUR_BITS if under + way in kept.keys()), None)
+    way = next((way for way in AS_IT_LIES if under + way in kept.keys()), None)
     if way is None or under + "m" not in kept.keys():
-        raise ValueError("its table is kept neither multiplied out nor 4 bits a weight (the file's '….table.rows', or '….table.steps' or '….table.even' with '….table.m'): "
-                         "it was written by a later program")
+        raise ValueError(f"its table is kept neither multiplied out nor in a way known here (the file's '….table.rows', or one of {', '.join(f'….table.{each}' for each in AS_IT_LIES)} "
+                         "with '….table.m'): it was written by a later program")
     steps, by_run = kept[under + way], kept[under + "m"]
-    if steps.ndim != 3 or steps.shape[2] != 16 or by_run.shape != steps.shape[:2]:
-        raise ValueError(f"a table kept 4 bits a weight of shape {steps.shape} with multipliers of shape {by_run.shape}: rows x runs x 16 bytes and rows x runs are what is known")
+    if steps.ndim != 3 or steps.shape[2] != AS_IT_LIES[way].wide or by_run.shape != steps.shape[:2]:
+        raise ValueError(f"a table kept as '{way}' of shape {steps.shape} with multipliers of shape {by_run.shape}: rows x runs x {AS_IT_LIES[way].wide} bytes and rows x runs are what is known")
     return Table(layer, size, per, end, taps, by, sizes, starts, steps=steps, by_run=by_run, way=way)
 
 
@@ -145,20 +175,19 @@ def told_ahead(mapped, rows) -> None:
 
 def numbers(table: Table, rows) -> np.ndarray:
     """The rows numbered ``rows`` (positions x heads) as whole numbers on the table's grid, a position's end to
-    end: positions x ``wide``, 16-bit. From a table kept 4 bits a weight, a weight is the number its 4 bits name
-    times the run's whole number, over a power of two (``IN_FOUR_BITS``), rounded to the nearest (halves upward),
-    as every shift of the model is."""
+    end: positions x ``wide``, 16-bit. From a table kept as it lay in its file, a weight is the number its bits
+    name times the run's whole number, over a power of two (``AS_IT_LIES``), rounded to the nearest (halves
+    upward), as every shift of the model is."""
     rows = np.asarray(rows, dtype=np.int64)
     if table.rows is not None:
         return np.asarray(table.rows[rows], dtype=np.int16).reshape(len(rows), -1)
     order = np.sort(rows, axis=None)  # read in the order they lie: from a mapped file that is the order of the disk
     for mapped in (table.steps, table.by_run):
         told_ahead(mapped, order)
-    packed = np.asarray(table.steps[order]).astype(np.int64)  # asked x runs x 16
+    lying = AS_IT_LIES[table.way]
+    small = lying.small(np.asarray(table.steps[order]).astype(np.int64))  # asked x runs x 32
     by = np.asarray(table.by_run[order]).astype(np.int64)  # asked x runs
-    sixteen, over = IN_FOUR_BITS[table.way]
-    steps = sixteen[np.concatenate([packed & 15, packed >> 4], -1)]
-    made = ((steps * by[..., None] + (1 << over - 1)) >> over).reshape(len(order), -1)
+    made = ((small * by[..., None] + (1 << lying.over - 1)) >> lying.over).reshape(len(order), -1)
     return made[np.searchsorted(order, rows.reshape(-1))].astype(np.int16).reshape(len(rows), -1)
 
 

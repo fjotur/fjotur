@@ -82,17 +82,19 @@ def test_blocks_of_three_bits_and_of_four_less_eight_are_read(tmp_path):
     # a table of that 4-bit kind lies in the file as one of the other does, and says which it is
     steps, scales, way = file.steps("four.weight")
     assert way == "even" and steps.shape == (6, 4, 16) and not steps.flags.owndata and file.steps("three.weight") is None
-    even = runs.TABLE_IN_FOUR_BITS["even"][0].astype(np.float64)[np.concatenate([steps & 15, steps >> 4], -1)] * scales.astype(np.float64)[:, :, None]
+    even = (np.concatenate([steps & 15, steps >> 4], -1).astype(np.float64) - 8) * scales.astype(np.float64)[:, :, None]
+    assert np.array_equal(runs.TABLE_AS_IT_LIES["even"].small(steps), np.concatenate([steps & 15, steps >> 4], -1).astype(np.int64) - 8)
     assert np.array_equal(even.reshape(6, 128), file.plain("four.weight"))
     # every small number of six bits goes into its bytes and comes back
     q = rng.integers(-32, 32, (5, 16, 16)).astype(np.int8)
     assert np.array_equal(runs.six_bits(runs.six_bits_packed(q)), q)
 
 
-def test_blocks_of_five_bits_less_sixteen_are_read_and_are_no_table_as_they_lie(tmp_path):
+def test_blocks_of_five_bits_less_sixteen_are_read_and_are_a_table_as_they_lie(tmp_path):
     """5 bits less 16 in runs of 32, a run's fifth bits in four bytes before its sixteen of low halves: read as the
     format's arithmetic makes them and kept as the kind of 8 bits, like the 4 bits less 8. Some rows alone are
-    read as the whole is. A large table kept so is none a model's file keeps as it lies: the reader says none."""
+    read as the whole is. A table kept so lies in the file as a model's file keeps it: a run's 20 bytes, its
+    scale apart, by the name "five"."""
     rng = np.random.default_rng(11)
     five = [a_run_q5_0(rng) for _ in range(24)]
     file = gguf.File(a_file(tmp_path / "a.gguf", {"five.weight": (6, (6, 128), b"".join(run for run, _, _ in five))}))
@@ -103,7 +105,12 @@ def test_blocks_of_five_bits_less_sixteen_are_read_and_are_no_table_as_they_lie(
     assert np.array_equal(file.plain("five.weight"), np.concatenate([weights for _, weights, _ in five]).reshape(6, 128))
     assert np.array_equal(file.blocks("five.weight").rows(slice(1, 5)).plain(), file.plain("five.weight")[1:5])
     assert np.array_equal(file.rows("five.weight", np.array([4, 0])), file.plain("five.weight")[[4, 0]])
-    assert file.steps("five.weight") is None
+    lying, scales, way = file.steps("five.weight")
+    assert way == "five" and lying.shape == (6, 4, 20) and lying.dtype == np.uint8 and not lying.flags.owndata and scales.shape == (6, 4) and scales.dtype == np.dtype("<f2")
+    small = runs.TABLE_AS_IT_LIES["five"].small(lying)
+    assert small.shape == (6, 4, 32) and np.array_equal(small.reshape(-1), np.concatenate([q for _, _, q in five]))
+    assert np.array_equal((small * scales.astype(np.float64)[:, :, None]).reshape(6, 128), file.plain("five.weight"))
+    assert {way: (lying.wide, lying.over) for way, lying in runs.TABLE_AS_IT_LIES.items()} == {"steps": (16, 8), "even": (16, 4), "five": (20, 4)}
     # (one weight alone in a run, at each place: its fifth bit and its low four land where the format puts them)
     for at in (0, 7, 15, 16, 23, 31):
         packed = np.zeros((1, 20), dtype=np.uint8)
