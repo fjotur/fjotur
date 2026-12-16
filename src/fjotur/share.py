@@ -119,7 +119,10 @@ class Share:
         theirs = sum(size for ref, size in real["loaded"].items() if ref not in mine)
         return {**real, "loaded": {ref: size for ref, size in real["loaded"].items() if ref in mine},
                 "free_memory_bytes": real["free_memory_bytes"] - kept,
-                "device_room_bytes": None if own is None else own - theirs - kept}
+                "device_room_bytes": None if own is None else own - theirs - kept,
+                # each length's room, less what the other models hold or count on, as the room for any length is
+                "device_room_by_context": {weights: {length: room - theirs - kept for length, room in said.items()}
+                                           for weights, said in (real.get("device_room_by_context") or {}).items()} or None}
 
     def __getattr__(self, attribute):
         return getattr(self._agent, attribute)

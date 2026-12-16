@@ -396,3 +396,20 @@ def test_how_much_slower_a_device_is_after_waiting_is_kept_and_read_back():
     timing = {device: t for (device, _), (t, _) in again.timings.items()}
     assert timing["card"].after_wait == ((20.0, 1.0), (40.0, 6.2)) and timing["cpu"].after_wait == ()
     assert "after_wait" not in dumps(Capabilities(timings={k: v for k, v in cap.timings.items() if k[0] == "cpu"}))
+
+
+def test_a_device_that_says_its_room_by_length_is_given_the_room_for_the_context_a_request_may_fill():
+    from fjotur.assemble import own_room
+
+    live = {"free_memory_bytes": 60, "loaded": {WHOLE: 40}, "device_room_bytes": 70,
+            "device_room_by_context": {"m": {"2048": 90, "4096": 50, "8192": 0}}}
+    assert own_room(live, "m", 2048) == 90 and own_room(live, "m", 3000) == 50 and own_room(live, "m", 8192) == 0
+    assert own_room(live, "m", 16384) == 0  # longer than any length it names: no room
+    assert own_room(live, "other", 2048) == 70  # a model it was never opened with: its room for any
+    assert own_room({**live, "device_room_by_context": None}, "m", 2048) == 70  # a unit from before 2026-12-16
+    agents = devices()
+    agents["a"]._engine.rooms_by_length = {"m": {2048: 10**6, 8192: 0}}
+    short = plan_from(described(), WHOLE, agents, "a", HelpTheWaiting(), min_gain=0.99, context_tokens=2048)
+    assert "a" in {s.device for s in short.serving.plan.chosen.stages}
+    longer = plan_from(described(), WHOLE, agents, "a", HelpTheWaiting(), min_gain=0.99, context_tokens=8192)
+    assert {s.device for s in longer.serving.plan.chosen.stages} == {"b"}  # no room on a for a request this long

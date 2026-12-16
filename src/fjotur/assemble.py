@@ -51,6 +51,17 @@ def lent_of(live: Mapping) -> int:
     return live["free_memory_bytes"] + sum(live["loaded"].values())
 
 
+def own_room(live: Mapping, weights: str | None = None, context: int | None = None) -> int | None:
+    """What a device says it can hold at all, for ``weights`` read ``context`` positions at a time where it says so by
+    length (``device_room_by_context``: the smallest length it names that is no shorter; none such, nothing), else
+    whatever the model (``device_room_bytes``); None where it says neither."""
+    by_length = (live.get("device_room_by_context") or {}).get(weights) if weights is not None and context is not None else None
+    if by_length:
+        enough = [int(length) for length in by_length if int(length) >= context]
+        return by_length[str(min(enough))] if enough else 0
+    return live.get("device_room_bytes")  # not sent by a unit from before 2026-12-04
+
+
 def room_of(live: Mapping) -> int:
     """What a device could give a model if its table were replaced: what is lent (``lent_of``), and no more than
     the device says it can hold at all, where it says (a card the desktop also uses has less of its own than the
@@ -127,7 +138,7 @@ def plan_from(
             too_short.append((why, held.positions))
             continue
         live = agents[name].live()
-        facts.append(cap.device_facts(name, model, lent_of(live), live.get("device_room_bytes")))
+        facts.append(cap.device_facts(name, model, lent_of(live), own_room(live, model.weights, context)))
         rely(f"layer timing of {name}", cap.timings[(name, key)][1])
     if not facts:
         if too_short:
