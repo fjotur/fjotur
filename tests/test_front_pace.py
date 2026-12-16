@@ -213,6 +213,9 @@ def test_a_kept_job_is_taken_back_the_least_the_models_devices_say_and_the_promp
     _as_if(pool, "m", takes_back=False, given_back=64, goes_back=64)
     assert pool._goes_back() == 64 and pool._kept() == 8  # ... and each as its prompt was read, and two beginnings in common
     assert pool._common() == 2 and pool._common(0) == 0
+    pool._keep_common = 0
+    assert pool._kept() == 6 and pool._common() == 0  # told to keep none in common
+    pool._keep_common = 2
     pool._keep = 0
     assert pool._goes_back() is None and pool._kept() == 0  # (nothing kept: nothing to say of it)
     pool._keep = 3

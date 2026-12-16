@@ -215,6 +215,7 @@ class Pool:
         peers: bool = False,
         link_gbps: float = 1.0,
         keep: int | None = 0,
+        keep_common: int = KEEP_COMMON,
         read_in: int = 0,
         guesser: tuple[str, int] | None = None,
         carry_wait: float = 60.0,
@@ -246,6 +247,7 @@ class Pool:
         # Answered conversations kept, so that the next turn does not read again what came before. None: as many as
         # fit, up to ``KEEP_MOST``, never at the cost of the layout (``_keep_for``); what was chosen is ``_keep``.
         self._auto_keep, self._keep = keep is None, (0 if keep is None else keep)
+        self._keep_common = keep_common  # beginnings new conversations share, kept besides (``_common``)
         self.kept_why: str | None = None  # why fewer than ``KEEP_MOST`` are kept, where they are chosen
         self._opened_keep = self._keep  # what the queue that stands was opened with
         self._read_in = read_in  # positions a pass for a long prompt, where every device of the line reads in pieces exactly
@@ -988,7 +990,7 @@ class Pool:
         """How many beginnings new conversations have in common the main line keeps: ``KEEP_COMMON`` where it keeps
         conversations and its jobs cannot be taken back any number of tokens, as ``JobQueue`` keeps them; else none."""
         keep = self._keep if keep is None else keep
-        return KEEP_COMMON if keep > 0 and self._goes_back(keep) is not None else 0
+        return self._keep_common if keep > 0 and self._goes_back(keep) is not None else 0
 
     def _keep_for(self, measured, agents: dict, busy: dict, placement: dict) -> tuple[int, str | None]:
         """How many answered conversations to keep, where it is chosen: the most up to ``KEEP_MOST`` with which the
@@ -2028,6 +2030,10 @@ def main(argv: list[str] | None = None) -> None:
                         help="how fast data moves between devices; not measured here (0.12 was measured on one wireless network)")
     parser.add_argument("--keep", type=int, default=None,
                         help="how many answered conversations stay remembered, so the next turn is not read again (default: as many as fit beside the model, up to %d; 0: none)" % KEEP_MOST)
+    parser.add_argument("--keep-common", type=int, default=KEEP_COMMON, metavar="N",
+                        help="how many beginnings that new conversations share are kept besides the conversations, where "
+                             "conversations are kept on a line whose jobs cannot be taken back any number of tokens "
+                             "(default %d; 0: none)" % KEEP_COMMON)
     parser.add_argument("--request-log", type=pathlib.Path, metavar="FOLDER",
                         help="write a line for each request asked of the entry into a file a day in this folder: when, "
                              "the model, which way it came in, how it ended and how many tokens; nothing of what was "
@@ -2221,7 +2227,7 @@ def main(argv: list[str] | None = None) -> None:
             pools[weights] = Pool(
                 weights, layers, prompts, coordinator="front", rule=HelpTheWaiting(patience=args.copy_patience or None, give_margin=args.give_batch or None),
                 when=lambda: time.strftime("%Y-%m-%d %H:%M"), probe=args.probe, compute_dtype=dtypes[weights], peers=not args.whole_only,
-                link_gbps=args.link_gbps, keep=args.keep, read_in=args.read_in, context_tokens=context_of(weights), carry_wait=args.carry_wait, busy_after=args.busy_after, book=book,
+                link_gbps=args.link_gbps, keep=args.keep, keep_common=args.keep_common, read_in=args.read_in, context_tokens=context_of(weights), carry_wait=args.carry_wait, busy_after=args.busy_after, book=book,
                 direct=point.direct_of, idle_after=None if args.idle_after < 0 else args.idle_after,
                 check_share=args.check_share,
                 check_rate=Earned(args.check_share, args.check_trust_after) if args.check_trust_after else None,  # each model its own counts
