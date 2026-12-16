@@ -127,6 +127,8 @@ KEPT_FEW = 4
 # 1.0, and 0.6 with 64 jobs sharing a pass. (Since then a layer's small steps have been made one step each and
 # its passes hold about half of that: the share is the most that is said, and has not been set again.)
 FOR_PASSES = (3, 10)
+# The lengths of text a card remembers what a read of takes, of the models that have been on it (``Card.room_bytes``).
+READ_UP_TO = tuple(2 ** n for n in range(11, 18))
 # That share is what is said where no model is on the card yet, and the most that is said for any. A model that is
 # opened on it says what its own passes will come to (``OnCard.passes_to_come``): three tenths of a card kept for
 # the passes of a mixture of small experts was layers the card could have held.
@@ -328,6 +330,7 @@ class Card:
     beside = 0  # bytes this process holds beside what PyTorch counts, for the passes it keeps, as far as was seen
     beside_most = 0  # the most the card has taken beside PyTorch's count for the passes kept on it
     passes_said = 0  # the most a model opened on it has said its passes come to (0: none has been opened)
+    reads_said: dict = {}  # a length of text -> the most a model opened on it has said a read of it takes (``_hears``, which makes it anew); none: nothing has been opened
     _beside_seen = None  # bytes the driver counted beside PyTorch's when last looked
 
     def __init__(self, device: str = "cuda", kept=..., recordings: int = 4 << 30, fused: bool | None = None, weights: str | None = None,
@@ -406,11 +409,28 @@ class Card:
         self.others = max(self.others, self.unshown)
         return total - self.others - (held if settled else used)
 
-    def room_bytes(self) -> int | None:
+    def _hears(self, models=None) -> None:
+        """What the models on this card say of their passes is kept, to be said when they are gone: what the passes
+        they keep come to, and what a read of each of ``READ_UP_TO`` positions takes at the least (of a model that
+        reads no text so long, its longest)."""
+        models = list(self.__dict__.get("models", ())) if models is None else models
+        self.passes_said = max([self.passes_said, *(model.passes_to_come() for model in models)])
+        if models:
+            self.reads_said = {length: max([self.reads_said.get(length, 0), *(model.reading_takes(length) for model in models)]) for length in READ_UP_TO}
+
+    def room_bytes(self, positions: int | None = None) -> int | None:
         """The most this process can hold here of weights and what jobs remember: the card's own memory, less what
         others use of it, less what is never taken (``LEFT_FREE``), less what its passes take. By what was last
         found: the card is not asked now, so this never waits for what it computes. None where nothing has been
         told (not a card).
+
+        ``positions``: where jobs are to read texts of so many positions. What is said for the passes is then no
+        less than the most any one pass of such a read takes to make (``OnCard.reading_takes``, of the models
+        that have been opened on it; of a length between two of ``READ_UP_TO``, the longer's): the passes that
+        are kept give way to the one being made, but that one the read cannot do without, and where it is more
+        than the share said for the passes, a card filled by the figure below turns every such read away. Unlike
+        that figure, this one falls where a pass is found to take more to make than this core's sum had said: a
+        layout made before then asks for memory the card has not, and its jobs are told so.
 
         It is what a layout is made by, once, before anything is put on the card, and it is not to fall as the
         card is used: a layout made by a larger figure goes on asking for memory the card no longer has. So:
@@ -437,9 +457,11 @@ class Card:
         first = self.others if self.others_first is None else self.others_first
         others = max(first, self.others - self.beside)
         said = self.memory_bytes * FOR_PASSES[0] // FOR_PASSES[1]
-        self.passes_said = max([self.passes_said, *(model.passes_to_come() for model in self.__dict__.get("models", ()))])
+        self._hears()
         if self.passes_said:
             said = min(said, self.passes_said)
+        if positions is not None and self.reads_said:
+            said = max(said, self.reads_said[next((length for length in READ_UP_TO if length >= positions), READ_UP_TO[-1])])
         return max(self.memory_bytes - others - LEFT_FREE - said - max(self.beside_most - BESIDE_A_PASS * KEPT, 0), 0)
 
     def beside_now(self) -> int | None:
@@ -590,7 +612,7 @@ class Card:
         lying = self.stored(beside) if self.stored is not None and beside is not None else None
         model = self._opened(arrays, lying)
         self.__dict__.setdefault("models", weakref.WeakSet()).add(model)  # the models on this card: what it says of its room goes by their passes
-        self.passes_said = max(self.passes_said, model.passes_to_come())  # ... and by those of the ones that have been on it
+        self._hears([model])  # ... and by those of the ones that have been on it
         return model
 
     def guessing(self, arrays, model, numbers, beside=None):
@@ -607,7 +629,7 @@ class Card:
         lying = self.stored(beside) if self.stored is not None and beside is not None else None
         layer = self._opened(arrays, lying, tables=(model, numbers))
         model.guessed_by = weakref.ref(layer)
-        self.passes_said = max(self.passes_said, model.passes_to_come())
+        self._hears([model])
         return layer
 
     def _opened(self, arrays, lying, tables=None):
@@ -2193,6 +2215,24 @@ class OnCard:
         # reads, in passes of its own, kept beside the model's (they do not give way to one another).
         layer = self.guessed_by() if self.guessed_by is not None else None
         return sum(self._takes(name) for name in names) + BESIDE_A_PASS * KEPT + (layer.passes_to_come() if layer is not None else 0)
+
+    def reading_takes(self, positions: int) -> int:
+        """Bytes of the card one job cannot do without, beside the weights and what it remembers, to read a text
+        of ``positions`` (longer than the model reads: its longest) and write after it: the most any one of that
+        read's passes takes to make (``_to_make``) of the pass of ``AT_ONCE`` positions that looks back over all
+        the job then remembers, and the pass of one that does; and what the card takes beside every recording
+        it keeps (``BESIDE_A_PASS``, for ``KEPT``). The passes that are kept give way to one that is being made
+        (``_has_room_for``), so it is the largest of them and not what they all come to (``passes_to_come``,
+        which is what a card that keeps every one of them has taken). It does not depend on how many of the
+        model's layers are here. With the model's layer for guessing, that layer's too: its passes are made
+        beside the model's."""
+        size, memory = min(positions, self.positions), LOOKS_OVER[0]
+        while memory < size:  # (what a job remembers in grows so: ``Memory.hold``)
+            memory = min(2 * memory, self.positions)
+        looks = self._looks_over(memory) if self.lies is not None else memory
+        most = max(self._to_make(self._of_one(0, self.layers, True, memory, count, looks)) for count in (min(AT_ONCE, memory), 1))
+        layer = self.guessed_by() if self.guessed_by is not None else None
+        return most + BESIDE_A_PASS * KEPT + (layer.reading_takes(positions) if layer is not None else 0)
 
     def _takes(self, name: tuple) -> int:
         """Bytes the pass of this name holds once it is kept. What it held when it was made, where it has been (a

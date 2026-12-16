@@ -3670,6 +3670,52 @@ def test_what_a_card_can_hold_is_its_own_memory_less_what_others_use_what_is_nev
     assert Processor((2, 3), laid=None).room_bytes() is None
 
 
+def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_of_them_makes(exported):
+    """What a card says for its passes is a share of it, or what the passes its model keeps come to where that is
+    less. A read of a long text cannot do without the one largest pass it makes, whatever is kept: asked its
+    room for texts of a length, the card says no less for its passes than that. So a small card says less room
+    for long texts than for short ones, and none where the pass alone is more than it has; a large one says
+    the same for every length. What a read takes is the core's sum for the pass of as many positions as are
+    computed at once looking back over all the job then remembers (or the pass of one, where that is more),
+    raised as passes of its kind have been found to take more to make, with what the card takes beside its
+    recordings; of a text longer than the model reads, as of its longest; and it is still said when the model
+    is gone."""
+    import gc
+
+    gib, mib = 1 << 30, 1 << 20
+    core = card.Card("cpu", kept=card.computed_again)
+    core.memory_bytes, core.others, core.others_first = 12 * gib, gib, gib
+    assert core.room_bytes(8192) == core.room_bytes() == 11 * gib - card.LEFT_FREE - for_passes(12 * gib)  # no model has said anything
+    model = core.open(exported[AS_USED])
+    size, beside = model.positions, card.BESIDE_A_PASS * card.KEPT
+
+    def read_of(positions):
+        memory = card.LOOKS_OVER[0]
+        while memory < min(positions, size):
+            memory = min(2 * memory, size)
+        return max(model._said(model._of_one(0, model.layers, True, memory, count, memory)) for count in (min(card.AT_ONCE, memory), 1)) + beside
+
+    assert [model.reading_takes(n) for n in (1, 64, 65, size, size + 1, 1 << 17)] == [read_of(n) for n in (1, 64, 65, size, size, size)]
+    assert model.reading_takes(size) > model.reading_takes(64) > beside and model.reading_takes(size) < model.passes_to_come()
+    assert core.reads_said == {length: read_of(length) for length in card.READ_UP_TO}
+    for_all = core.room_bytes()
+    assert for_all == 11 * gib - card.LEFT_FREE - model.passes_to_come()
+    assert all(core.room_bytes(length) == for_all for length in (1, 2048, 8192, 1 << 17, 1 << 20))  # the passes kept are said for already, and hold the largest
+    # A model found to take far more to make a pass than its sum says (as one computed by the library's steps did): a read is past the share.
+    model.over["layers"] = (1.0, 1.5 * for_passes(12 * gib) / model._said(model._of_one(0, model.layers, True, size, min(card.AT_ONCE, size), size)))
+    takes = model.reading_takes(size)
+    assert takes > for_passes(12 * gib) > model.passes_to_come() and core.room_bytes() == for_all  # (what is kept gives way: the figure for no length does not fall)
+    assert core.room_bytes(size) == core.room_bytes(1 << 17) == 11 * gib - card.LEFT_FREE - takes < for_all
+    assert core.room_bytes(1) == 11 * gib - card.LEFT_FREE - core.reads_said[card.READ_UP_TO[0]]
+    core.memory_bytes = 4 * gib  # a card the pass alone is too much for: nothing can be put on it for such texts, though the share leaves some
+    assert takes > 3 * gib and core.room_bytes(size) == 0 < core.room_bytes()
+    core.memory_bytes = 12 * gib
+    said = dict(core.reads_said)
+    del model
+    gc.collect()
+    assert not core.models and core.reads_said == said and core.room_bytes(size) == 11 * gib - card.LEFT_FREE - takes
+
+
 class ToldBeside(card.Card):
     """A card that is told what the driver counts beside PyTorch's (where there is none to ask)."""
 
