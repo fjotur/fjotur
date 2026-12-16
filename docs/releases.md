@@ -69,6 +69,8 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ### Unreleased
 
+- The front can compute one of the models it serves in another precision on every device (`--compute-dtype WEIGHTS=float32`, or float16 or bfloat16), the same weights set against their own engine's precision. (checked on a real machine)
+
 ### v1.9.0 (2026-12-17)
 
 Only the minor version is raised: settings and APIs were added (a unit's `hours`; the batch contract, now 1.3: batches' own token, `GET /api/models`, what a waiting batch lacks, `thought_out`; `kept`, `kept_why`, `context_asked` and `context_back_at` in `pool.json`), nothing existing was removed or changed, and `interface` is still 1. The front now keeps answered conversations by default, with no `--keep`. Changes users see:

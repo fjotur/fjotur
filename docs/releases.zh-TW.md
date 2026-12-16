@@ -69,6 +69,8 @@ release 的工作在 GitHub 上要等主人按核准才跑(`environment: release
 
 ### 待發
 
+- 前台可以讓它服務的某個模型在每台裝置上都換一種精度算(`--compute-dtype WEIGHTS=float32`,也可以是 float16 或 bfloat16),用同一份權重跟引擎原本的精度對照。(真機驗過)
+
 ### v1.9.0(2026-12-17)
 
 只升次版號：加了設定與 API(單位的 `hours`;批次合約升到 1.3:批次自己的權杖、`GET /api/models`、等待中的批次說還缺什麼、`thought_out`;`pool.json` 的 `kept`、`kept_why`、`context_asked`、`context_back_at`),沒有拿掉或改變現有的,`interface` 還是 1。前台現在預設就留住答完的對話，不用再加 `--keep`。給使用者看的變化:
