@@ -15,7 +15,7 @@ from fjotur.job.__main__ import main
 from fjotur.job.here import MacTools
 from fjotur.job.run import Lend, Runner
 from fjotur.job.spec import Refused, read
-from fjotur.job.store import Desk, Folder
+from fjotur.job.store import Desk, Folder, now_utc
 
 NOW = datetime.datetime(2026, 11, 30, 3, 0, tzinfo=datetime.timezone.utc)
 
@@ -443,10 +443,49 @@ def test_a_job_starts_here_only_into_the_room_the_host_says_and_is_stopped_uncou
     runner.step()
     assert lines[-1] == "MEMORY STOPPED 8 none"  # nothing runs here now
     memory.take(json.dumps({"seq": 6, "room_gib": 4, "take_new": True}))
+    for _ in range(5):
+        runner.step()
+        time.sleep(0.05)
+    state = folder.state("owner", "roomy")
+    assert state["state"] == "queued" and state["waiting"].startswith("to start again from ")  # not at once: it waits
+    runner.clock = lambda: now_utc() + datetime.timedelta(seconds=301)
     state = drive(runner, folder, "owner", "roomy", until=("running",))
     assert len(state["attempts"]) == 2  # started again; the stop did not count against it
     desk.cancel("owner", "roomy")
     drive(runner, folder, "owner", "roomy")
+
+
+def test_a_job_stopped_for_memory_waits_longer_each_time_and_is_not_started_again_after_the_fourth_stop(place):
+    from fjotur.job.host_memory import HostMemory
+    from fjotur.job.run import MEMORY_WAITS_S, MOST_MEMORY_STOPS
+
+    folder, desk, runner, tools, tmp = place
+    ahead = [0.0]
+    runner.clock = lambda: now_utc() + datetime.timedelta(seconds=ahead[0])
+    runner.memory = memory = HostMemory()
+    seq = iter(range(1, 100))
+    memory.take(json.dumps({"seq": next(seq), "room_gib": 4, "take_new": True}))
+    desk.submit("owner", job("big", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 1, "max_minutes": 5}))
+    waits = []
+    for stop in range(1, MOST_MEMORY_STOPS + 1):
+        drive(runner, folder, "owner", "big", until=("running",))
+        memory.take(json.dumps({"seq": next(seq), "room_gib": 0, "take_new": False, "why": "x", "stop": {"id": stop, "all": False}}))
+        state = drive(runner, folder, "owner", "big", until=("queued", "failed"))
+        if state["state"] == "failed":
+            break
+        memory.take(json.dumps({"seq": next(seq), "room_gib": 4, "take_new": True}))
+        after = datetime.datetime.fromisoformat(state["not_before"])
+        waits.append(round((after - runner.clock()).total_seconds() / 60))
+        ahead[0] += 30
+        for _ in range(3):
+            runner.step()
+            time.sleep(0.05)
+        assert folder.state("owner", "big")["state"] == "queued"  # half a minute on, it still waits
+        ahead[0] = (after - now_utc()).total_seconds() + 1
+    assert waits == [round(w / 60) for w in MEMORY_WAITS_S]
+    assert state["state"] == "failed" and state["reason"] == "memory"
+    assert state["detail"].startswith(f"stopped {MOST_MEMORY_STOPS} times because the machine it ran on needed its memory back")
+    assert len(state["attempts"]) == MOST_MEMORY_STOPS
 
 
 def test_a_job_starts_here_only_where_its_threads_fit_beside_other_work(place):

@@ -39,6 +39,10 @@ from .spec import NAME, Command, Refused, Source, read
 from .store import Clock, Folder, now_utc, read_json, write_whole
 
 MOST_INTERRUPTED = 3  # attempts ended by a runner stopping or a unit lost before the job is failed as device_lost
+# A job stopped because its machine needed the memory back waits this long before it may start again, a longer wait
+# after each stop (the last repeated): started again at once it was only stopped again, as often as every minute.
+MEMORY_WAITS_S = (300.0, 600.0, 1200.0)
+MOST_MEMORY_STOPS = 4  # stops for memory after which the job is not started again by itself: the machine cannot hold it now
 
 
 ENDED = ("done", "failed", "cancelled")  # a job in one of these is not looked at again
@@ -261,9 +265,28 @@ class Runner:
                       "external), so it is not run again unasked: look at what it did, then hand it in again if it should run")
         elif interrupted >= MOST_INTERRUPTED:
             self._end(caller, key, "failed", "device_lost", f"stopped or lost {interrupted} times before it could finish")
+        elif (memory := [a for a in attempts if a.get("end") == "memory"]) and len(memory) >= MOST_MEMORY_STOPS:
+            held = [a["peak_memory_gib"] for a in memory if a.get("peak_memory_gib") is not None]
+            self._end(caller, key, "failed", "memory",
+                      f"stopped {len(memory)} times because the machine it ran on needed its memory back"
+                      + (f", while it held {min(held):.1f} to {max(held):.1f} GiB" if held else "")
+                      + ": that machine cannot hold it at this time; hand it in again later, or where there is more memory")
         else:
             why = STOPPED_PART_WAY.get(attempts[-1].get("end") if attempts else None, "the last attempt was stopped with the runner")
-            self._write(caller, key, state="queued", waiting=f"to start again: {why}")
+            if attempts and attempts[-1].get("end") == "memory":
+                wait = MEMORY_WAITS_S[min(len(memory), len(MEMORY_WAITS_S)) - 1]
+                after = self.clock() + datetime.timedelta(seconds=wait)
+                self._write(caller, key, state="queued", not_before=after.isoformat(),
+                            waiting=f"to start again from {after.isoformat(timespec='seconds')}: {why}")
+            else:
+                self._write(caller, key, state="queued", waiting=f"to start again: {why}")
+
+    def _not_yet(self, state: dict) -> str | None:
+        """When a job last stopped for memory may start again, while that is still to come."""
+        attempts, after = state.get("attempts") or [], state.get("not_before")
+        if not after or not attempts or attempts[-1].get("end") != "memory":
+            return None  # handed in again since, or stopped for another reason: it waits for nothing
+        return after if datetime.datetime.fromisoformat(after) > self.clock() else None
 
     # -- requests -----------------------------------------------------------------------------------------------------
 
@@ -368,10 +391,10 @@ class Runner:
     def _next(self, unit=None, held: str | None = None):
         """The first queued job that can start now here (``unit`` None) or on that unit. With ``held`` (no job starts
         for now): None, once each queued job says what it waits for, one that would start now that it is held."""
-        queued = sorted(((s.get("received", ""), c, k) for c, k, s in self._states() if s.get("state") == "queued"))
+        queued = sorted(((s.get("received", ""), c, k, self._not_yet(s)) for c, k, s in self._states() if s.get("state") == "queued"))
         taken = {(a.caller, a.key) for a in self._running()}
-        for _, caller, key in queued:
-            if (caller, key) in taken:
+        for _, caller, key, not_yet in queued:
+            if (caller, key) in taken or not_yet:
                 continue
             handed = read_json(self.folder.job(caller, key) / "job.json")
             job = read(handed["handed"], self.clock() - datetime.timedelta(days=36500))  # the deadline is looked at below
