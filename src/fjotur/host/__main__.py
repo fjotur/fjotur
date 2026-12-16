@@ -494,7 +494,23 @@ def main(argv=None) -> None:
         for worker in planned.workers:
             if worker not in whole_workers:  # back to what it runs, should this machine's role have changed
                 supervisor.set_command(worker.device, launch(worker, sys.executable), "this machine's role runs it")
+        switching = set()
+        for name in sorted({name for worker in whole_workers for name in names_of(worker) if keeper.staged(name)}):
+            # Its new version has come: the units reading the earlier one stop, it takes its place, and they start again
+            # (below, in this same look when it could be switched). Only that moment is lost, not the whole download.
+            readers = [worker for worker in whole_workers if name in names_of(worker)]
+            for worker in readers:
+                supervisor.set_command(worker.device, None, f"switching {name} to its new version")
+            try:
+                if any(supervisor.pid_of(worker.device) is not None for worker in readers):
+                    raise OSError("a unit reading it has not stopped yet")
+                keeper.switch(name)
+            except OSError as error:  # tried again at the next look
+                print(f"NOT SWITCHED {name} yet: {error}", flush=True)
+                switching.update(worker.device for worker in readers)
         for worker in whole_workers:
+            if worker.device in switching:
+                continue
             names = names_of(worker)
             ready = [name for name in names if keeper.ready(name, catalog.WHOLE)]
             missing = [name for name in names if name not in ready]

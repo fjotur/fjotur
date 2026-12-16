@@ -148,3 +148,41 @@ def test_a_worker_with_nothing_to_offer_waits_and_starts_with_its_new_command():
     sup.set_command("x.card", ["serve"], "changed")  # held stays held
     sup.step()
     assert sup.snapshot()["x.card"]["state"] == "held" and started[-1][-1] == "o/n"
+
+
+def test_a_model_pinned_anew_is_downloaded_beside_the_earlier_one_which_is_offered_until_it_is_switched(tmp_path):
+    from fjotur.host.keep import staged_of
+
+    earlier = tmp_path / "whole" / "o--m.npz"
+    earlier.parent.mkdir(parents=True)
+    earlier.write_bytes(b"an earlier version")
+    earlier.with_name("o--m.npz.verified").write_text(json.dumps({"size": 18, "sha256": "0" * 64}))
+    keeper, said = _keeper(tmp_path, Files({"m.npz": WHOLE}))
+    keeper.want("o/m", catalog.WHOLE)
+    assert keeper.ready("o/m", catalog.WHOLE) and not keeper.staged("o/m")  # the earlier one is offered meanwhile
+    _until(keeper, lambda: keeper.staged("o/m"))
+    assert keeper.staged("o/m") and keeper.ready("o/m", catalog.WHOLE)
+    assert earlier.read_bytes() == b"an earlier version"  # untouched while a unit may read it
+    assert staged_of(earlier).read_bytes() == WHOLE
+    keeper.switch("o/m")
+    assert earlier.read_bytes() == WHOLE and not staged_of(earlier).exists() and not keeper.staged("o/m")
+    assert keeper.snapshot()["o/m"]["whole"]["state"] == "ready" and any(line.startswith("SWITCHED o/m") for line in said)
+    again, _ = _keeper(tmp_path, Files({}))  # the mark beside it is the new one's
+    again.want("o/m", catalog.WHOLE)
+    assert again.snapshot()["o/m"]["whole"]["state"] == "ready"
+
+
+def test_a_new_version_that_came_before_the_host_stopped_is_switched_when_it_starts_again(tmp_path):
+    from fjotur.host.keep import staged_of
+
+    earlier = tmp_path / "whole" / "o--m.npz"
+    earlier.parent.mkdir(parents=True)
+    earlier.write_bytes(b"an earlier version")
+    earlier.with_name("o--m.npz.verified").write_text(json.dumps({"size": 18, "sha256": "0" * 64}))
+    staged_of(earlier).write_bytes(WHOLE)
+    staged_of(earlier).with_name("o--m.npz.next.verified").write_text(json.dumps({"size": len(WHOLE), "sha256": hashlib.sha256(WHOLE).hexdigest()}))
+    keeper, _ = _keeper(tmp_path, Files({}))
+    keeper.want("o/m", catalog.WHOLE)
+    assert keeper.staged("o/m") and keeper.ready("o/m", catalog.WHOLE)
+    keeper.switch("o/m")
+    assert earlier.read_bytes() == WHOLE and keeper.snapshot()["o/m"]["whole"]["state"] == "ready"

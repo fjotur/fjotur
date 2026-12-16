@@ -5,10 +5,18 @@ What is wanted is a model and a role (``catalog.FRONT``, ``catalog.WHOLE``): the
 whole-number unit its whole-number file (and its layer for guessing, ``catalog.GUESSING``, when one is pinned). A model this version of the app has not pinned is said as such and never
 downloaded by name. A download that fails is tried again later, waiting longer each time; one that has no room is
 tried again when the disk may have more.
+
+A whole-number file (or layer for guessing) pinned anew while an earlier one is here, whole, is downloaded beside it
+(``staged_of``) and the earlier one is offered meanwhile: a unit maps its file while it runs (on Windows it cannot be
+replaced then), so the new one takes the earlier one's place only once the units that read it are stopped
+(``switch``), and they start again on it at once. Only that moment is lost, not the whole download.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import os
+import pathlib
 import threading
 import time
 from typing import Callable, Mapping
@@ -17,6 +25,17 @@ from ..models import catalog
 from ..models.fetch import FetchError, Mismatch, NoRoom, Stopped, fetch, verified
 
 FIRST_WAIT_S, LONGEST_WAIT_S = 30.0, 1800.0
+SWITCHED = (catalog.WHOLE, catalog.GUESSING)  # the roles whose files a running unit holds: a new one is put beside it
+
+
+def staged_of(into: pathlib.Path) -> pathlib.Path:
+    """Where a new version of the file at ``into`` is downloaded while the earlier one is still read."""
+    return into.with_name(into.name + ".next")
+
+
+def _earlier_here(into: pathlib.Path) -> bool:
+    """Is a file that was once whole here (its mark beside it), of whatever version?"""
+    return into.exists() and into.with_name(into.name + ".verified").exists()
 
 
 class Keeper:
@@ -41,13 +60,40 @@ class Keeper:
                 wanted = catalog.needs(model, role, self._shelf, self._sources_of)
                 whole = all(verified(w.into, w.file) for w in wanted)
                 total = sum(w.file.size for w in wanted)
-                self._state[(name, role)] = {"state": "ready" if whole else "waiting", "done_bytes": total if whole else 0,
-                                             "total_bytes": total, "error": None, "next_try": 0.0, "tries": 0}
+                # An earlier version whole here is offered until the new one has come and taken its place.
+                earlier = not whole and role in SWITCHED and all(_earlier_here(w.into) for w in wanted)
+                staged = earlier and all(verified(staged_of(w.into), w.file) for w in wanted)
+                self._state[(name, role)] = {"state": "ready" if whole else "staged" if staged else "waiting",
+                                             "done_bytes": total if whole or staged else 0, "total_bytes": total, "error": None,
+                                             "next_try": 0.0, "tries": 0, "earlier": earlier}
         self._woken.set()
 
     def ready(self, name: str, role: str) -> bool:
+        """Whether a file of this model is here to be read: the pinned one, or an earlier one while that comes."""
         with self._lock:
-            return self._state.get((name, role), {}).get("state") == "ready"
+            state = self._state.get((name, role), {})
+            return state.get("state") == "ready" or bool(state.get("earlier"))
+
+    def staged(self, name: str) -> bool:
+        """Whether a new version of this model's files has come and waits for the units reading the earlier one to stop."""
+        with self._lock:
+            return any(state.get("state") == "staged" for (n, _), state in self._state.items() if n == name)
+
+    def switch(self, name: str) -> None:
+        """Put the new version of this model's files that came in the earlier one's place: only once no unit reads them
+        (on Windows a file a process maps cannot be replaced, and raises here: tried again later)."""
+        model = self._models[name]
+        for (n, role), state in list(self._state.items()):
+            if n != name or state.get("state") != "staged":
+                continue
+            for w in catalog.needs(model, role, self._shelf, self._sources_of):
+                staged = staged_of(w.into)
+                mark, staged_mark = (path.with_name(path.name + ".verified") for path in (w.into, staged))
+                mark.unlink(missing_ok=True)  # never a mark beside a file it is not of, should the next step fail
+                os.replace(staged, w.into)
+                os.replace(staged_mark, mark)
+            self._set((n, role), state="ready", earlier=False)
+            self._say(f"SWITCHED {name} for the {role} to its new version")
 
     def where(self, name: str, role: str):
         """The folder (the front's text files) or file (a whole-number model) of a model kept here."""
@@ -110,6 +156,10 @@ class Keeper:
     def _get(self, name: str, role: str) -> None:
         key, model = (name, role), self._models[name]
         wanted = catalog.needs(model, role, self._shelf, self._sources_of)
+        with self._lock:
+            earlier = self._state[key].get("earlier")
+        if earlier:  # beside the earlier one, which is read meanwhile
+            wanted = [dataclasses.replace(w, into=staged_of(w.into)) for w in wanted]
         self._set(key, state="downloading", error=None)
         self._say(f"DOWNLOADING {name} for the {role}: {sum(w.file.size for w in wanted) / 2**30:.2f} GiB in {len(wanted)} files")
         done_before = 0
@@ -134,8 +184,8 @@ class Keeper:
                 state.update(state="failed", error=str(e), next_try=self._clock() + wait, no_room=isinstance(e, NoRoom))
             self._say(f"DOWNLOAD FAILED {name} for the {role}: {e}; trying again in {wait:g} s")
             return
-        self._set(key, state="ready", done_bytes=done_before, tries=0, no_room=False)
-        self._say(f"DOWNLOADED {name} for the {role}: verified")
+        self._set(key, state="staged" if earlier else "ready", done_bytes=done_before, tries=0, no_room=False)
+        self._say(f"DOWNLOADED {name} for the {role}: verified" + (", to take the earlier version's place" if earlier else ""))
 
 
 def with_weights(args, weights) -> tuple[str, ...]:
