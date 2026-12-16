@@ -46,8 +46,8 @@ Fjotur 把你手邊已經有的機器，例如一台 Mac 和一台裝了 NVIDIA 
 | Apple 晶片的 Mac | 支援 |
 | 有 NVIDIA 顯示卡的 Windows | 支援：顯示卡與旁邊的處理器都能用 |
 | 沒有 NVIDIA 顯示卡的 Windows | 用處理器跑。每次發版都會在一台沒有顯示卡的乾淨 Windows 上安裝，用最小的模型建立池子、回答一個問題 |
-| 有 NVIDIA 顯示卡的 Linux | 支援：顯示卡與旁邊的處理器都能用。在 x86_64 的 Ubuntu 24.04 加 Tesla T4 上試過，接進一個由 Windows 主控的池子 |
-| 沒有顯示卡的 Linux，或 Arm 的 Linux | 用處理器跑。每次發版都會在兩台沒有顯示卡的乾淨 Ubuntu 24.04 上安裝，x86_64 與 Arm 各一台，各自用最小的模型建立池子、回答一個問題 |
+| 有 NVIDIA 顯示卡的 Linux | 下一版（1.9）起；1.8 在 Linux 上跑不起來。支援：顯示卡與旁邊的處理器都能用。在 x86_64 的 Ubuntu 24.04 加 Tesla T4 上試過，接進一個由 Windows 主控的池子 |
+| 沒有顯示卡的 Linux，或 Arm 的 Linux | 下一版（1.9）起。用處理器跑。每次發版都會在兩台沒有顯示卡的乾淨 Ubuntu 24.04 上安裝，x86_64 與 Arm 各一台，各自用最小的模型建立池子、回答一個問題 |
 | AMD 或 Intel 的顯示卡 | 還不行 |
 
 2026-12-15 量的：這個版本附的 Qwen4-35B-A3B 3-bit 檔案，一次一個請求，每次都是新的提示，取三次的中位數。這個模型會先思考再回答，所以出現第一個思考的 token 時，就算讀完提示。
@@ -185,8 +185,8 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
 - **取樣**：temperature、seed、`top_k`、`top_p`、`presence_penalty` 與 `frequency_penalty`。Fjotur 版本比驅動者舊的裝置，會拒絕用到後面四個的請求。
 - **速度**取決於你的機器和它們之間的連線。文件裡的數字是在少數幾台機器上量的，不是普遍的結果。
 - **只用你自己的機器**。池子是給你擁有或信任的機器用的；借給陌生人或向陌生人借，不在這個儲存庫的範圍內。指令工作也一樣，只接受你自己專案的程式，也只在你自己的機器上執行；它們不是用來跑別人工作的管道。
-- **系統**：在 Apple 晶片的 macOS、有 NVIDIA 顯示卡的 Windows、有 NVIDIA 顯示卡的 Ubuntu 24.04，以及沒有顯示卡的 Ubuntu 24.04（x86_64 與 Arm）上測試過。在 Linux 上，Fjotur 裝成你自己的背景服務，不用 `sudo`，重開機後會自己起來。
-- **Linux 桌機**：沒有螢幕的 Linux 機器會一直出借。在 GNOME，以及 X11 上的 KDE，Fjotur 看得出你正在打字或移動游標，會讓出；Wayland 上的 KDE 還看不出來，Wayland 上也看不到全螢幕的視窗，這些情況會一直出借，直到你暫停它。在跑 GNOME 46 和 KDE Plasma 5.27 的虛擬機上試過，還沒在有人實際使用的 Linux 桌機上試過。
+- **系統**：在 Apple 晶片的 macOS、有 NVIDIA 顯示卡的 Windows、有 NVIDIA 顯示卡的 Ubuntu 24.04，以及沒有顯示卡的 Ubuntu 24.04（x86_64 與 Arm）上測試過（Linux 從下一版 1.9 起）。在 Linux 上，Fjotur 裝成你自己的背景服務，不用 `sudo`，重開機後會自己起來。
+- **Linux 桌機**（下一版 1.9 起）：沒有螢幕的 Linux 機器會一直出借。在 GNOME，以及 X11 上的 KDE，Fjotur 看得出你正在打字或移動游標，會讓出；Wayland 上的 KDE 還看不出來，Wayland 上也看不到全螢幕的視窗，這些情況會一直出借，直到你暫停它。在跑 GNOME 46 和 KDE Plasma 5.27 的虛擬機上試過，還沒在有人實際使用的 Linux 桌機上試過。
 - **NVIDIA 驅動程式**：安裝程式會讀顯示卡的驅動程式支援哪個 CUDA（`nvidia-smi`，右上角）。13.2 以上會裝為 CUDA 13.2 建置的 PyTorch 2.15.0，已在實體顯示卡上檢查過；12.6 到 13.1 會裝為 CUDA 12.6 建置的 PyTorch 2.14.1，還沒在實體顯示卡上檢查；更舊的驅動程式會讓安裝停下，請你先更新驅動程式。
 - **在家以外**：從家裡以外連到池子，目前需要 Tailscale。
 

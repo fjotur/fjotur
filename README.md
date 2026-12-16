@@ -62,8 +62,8 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 | Mac with Apple silicon | Supported |
 | Windows with an NVIDIA card | Supported: the card, and the processor beside it |
 | Windows without an NVIDIA card | Runs on the processor. Every release is installed on a clean Windows machine with no card, which makes a pool of the smallest model and answers a question |
-| Linux with an NVIDIA card | Supported: the card, and the processor beside it. Checked on Ubuntu 24.04 with a Tesla T4 on x86_64, in a pool driven from Windows |
-| Linux without a card, or on Arm | Runs on the processor. Every release is installed on two clean Ubuntu 24.04 machines with no card, one x86_64 and one Arm, which each make a pool of the smallest model and answer a question |
+| Linux with an NVIDIA card | From the next release (1.9); 1.8 does not run on Linux. Supported: the card, and the processor beside it. Checked on Ubuntu 24.04 with a Tesla T4 on x86_64, in a pool driven from Windows |
+| Linux without a card, or on Arm | From the next release (1.9). Runs on the processor. Every release is installed on two clean Ubuntu 24.04 machines with no card, one x86_64 and one Arm, which each make a pool of the smallest model and answer a question |
 | AMD or Intel graphics cards | Not yet |
 
 Measured on 2026-12-15 with Qwen4-35B-A3B, the 3-bit file this release serves: one request at a time, a new prompt
@@ -258,13 +258,13 @@ Not yet: other model families, and machines of people you don't know.
 - **Your own machines only.** Pools are for machines you own or trust; lending to and borrowing from strangers is not
   part of this repository. Command jobs, too, take programs only from your own projects and run them only on your own
   machines; they are not a way to run other people's work.
-- **Systems:** tested on macOS with Apple silicon, on Windows with NVIDIA cards, on Ubuntu 24.04 with an NVIDIA
-  card, and on Ubuntu 24.04 without a card, on x86_64 and on Arm. On Linux, Fjotur runs as your own background service,
-  with no `sudo`, and comes back after a restart.
-- **Linux desktops:** a Linux machine without a screen always lends. On GNOME, and on KDE under X11, Fjotur sees
-  when you are typing or moving the pointer and steps aside; on KDE under Wayland it can't yet tell, and on Wayland it
-  can't see a full-screen window, so there it keeps lending until you pause it. Checked in virtual machines running
-  GNOME 46 and KDE Plasma 5.27, not yet on a Linux desktop someone sits at.
+- **Systems:** tested on macOS with Apple silicon, on Windows with NVIDIA cards, on Ubuntu 24.04 with an NVIDIA card,
+  and on Ubuntu 24.04 without a card, on x86_64 and on Arm (Linux from the next release, 1.9). On Linux, Fjotur runs as
+  your own background service, with no `sudo`, and comes back after a restart.
+- **Linux desktops (from the next release, 1.9):** a Linux machine without a screen always lends. On GNOME, and on KDE
+  under X11, Fjotur sees when you are typing or moving the pointer and steps aside; on KDE under Wayland it can't yet
+  tell, and on Wayland it can't see a full-screen window, so there it keeps lending until you pause it. Checked in
+  virtual machines running GNOME 46 and KDE Plasma 5.27, not yet on a Linux desktop someone sits at.
 - **NVIDIA drivers:** the installer reads which CUDA the card's driver runs (`nvidia-smi`, top right). 13.2 or newer
   gets PyTorch 2.15.0 built for CUDA 13.2, checked on a real card; 12.6 to 13.1 gets PyTorch 2.14.1 built for CUDA 12.6,
   not yet checked on a real card; older drivers stop the install with a request to update the driver first.
