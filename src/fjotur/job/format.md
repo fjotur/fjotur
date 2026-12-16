@@ -121,7 +121,7 @@ equivalence: distribution   # distribution | quality(單位契約的兩級等價
 | `environment` | 照 `uv.lock` 建不出環境 |
 | `exit` | 指令以非 0 結束 |
 | `timeout` | 超過 `max_minutes` |
-| `memory` | 超過 `memory_gib`,而這台要回記憶體時被停掉 |
+| `memory` | 超過 `memory_gib`,而這台要回記憶體時被停掉;或是就算沒超過 `memory_gib`,也因為機器要回記憶體被停了四次(說明裡會寫每次它用了多少):那台機器這段時間放不下它 |
 | `output_too_large` | 輸出超過 `max_bytes` |
 | `device_lost` | 裝置中途離開,而且重做也失敗了(會先自動重做) |
 | `refused` | 這個呼叫的人不能交這種工作 |
