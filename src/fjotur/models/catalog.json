@@ -585,11 +585,58 @@
     "revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7"
    },
    "whole": {
+    "measured": {
+     "answer_positions": 1316,
+     "answer_same": 1178,
+     "apart": 0.1433112347941731,
+     "original": {
+      "files": {
+       "model-00001-of-00033.safetensors": 3840087952,
+       "model-00002-of-00033.safetensors": 3840087968,
+       "model-00003-of-00033.safetensors": 3840087968,
+       "model-00004-of-00033.safetensors": 3840087968,
+       "model-00005-of-00033.safetensors": 3840087968,
+       "model-00006-of-00033.safetensors": 3840087968,
+       "model-00007-of-00033.safetensors": 3840087968,
+       "model-00008-of-00033.safetensors": 3840087968,
+       "model-00009-of-00033.safetensors": 3840087976,
+       "model-00010-of-00033.safetensors": 3840087976,
+       "model-00011-of-00033.safetensors": 3657863056,
+       "model-00012-of-00033.safetensors": 3758097088,
+       "model-00013-of-00033.safetensors": 3221226048,
+       "model-00014-of-00033.safetensors": 3221226048,
+       "model-00015-of-00033.safetensors": 3221226048,
+       "model-00016-of-00033.safetensors": 3221226048,
+       "model-00017-of-00033.safetensors": 3221291720,
+       "model-00018-of-00033.safetensors": 3221226048,
+       "model-00019-of-00033.safetensors": 3238003400,
+       "model-00020-of-00033.safetensors": 3223389032,
+       "model-00021-of-00033.safetensors": 3225420512,
+       "model-00022-of-00033.safetensors": 3221226048,
+       "model-00023-of-00033.safetensors": 3221242576,
+       "model-00024-of-00033.safetensors": 3221226048,
+       "model-00025-of-00033.safetensors": 3222274752,
+       "model-00026-of-00033.safetensors": 3221226048,
+       "model-00027-of-00033.safetensors": 3292529656,
+       "model-00028-of-00033.safetensors": 3223323344,
+       "model-00029-of-00033.safetensors": 3221291736,
+       "model-00030-of-00033.safetensors": 3221242576,
+       "model-00031-of-00033.safetensors": 3990681344,
+       "model-00032-of-00033.safetensors": 3983571640,
+       "model-00033-of-00033.safetensors": 1775812056
+      },
+      "weights": "the original's own files"
+     },
+     "positions": 1802,
+     "same": 1562,
+     "texts": 8,
+     "texts_sha256": "a67dc8f337fa27d5040e7d6d8cadfb402944ba7e172011315fd4060d40fee0db"
+    },
     "path": "Qwen--Qwen4-35B-A3B.npz",
     "repo": "fjotur/Qwen4-35B-A3B-integer",
-    "revision": "6f8319910b254783cb8cf9753e902ca9aec8b829",
-    "sha256": "8dfd5e9d1779d7d3ece66006539e1036ba81abb639a54fa45ba76666ec125708",
-    "size": 30394870646
+    "revision": "137dc766bf32428679950fe7f1f74b1aece7b0af",
+    "sha256": "9a00bfbdd76da8d2528e3971806eb9c8720d7d1d1541bbcdb5ca13ac7588c7d6",
+    "size": 30410599286
    }
   }
  }
