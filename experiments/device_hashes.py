@@ -3,7 +3,7 @@ and ways of cutting the model between them, against each other to the bit. Run i
 with ``=`` are to be the same everywhere, whatever computed which layers.
 
     python experiments/device_hashes.py MODEL.npz --texts FILE [--read short] [--long long] [--cuts 2,11,20,29]
-        [--card 29:40 [--card-device cuda]] [--threads 8,8] [--write 48] [--drawn 0.7,5] [--pieces 512] [--kept FILE.json]
+        [--card 29:40 [--card-device cuda] [--card-untried]] [--threads 8,8] [--write 48] [--drawn 0.7,5] [--pieces 512] [--kept FILE.json]
 
 ``--texts``: texts as tokens (name -> tokens, or under a key "texts"). ``--cuts``: the layers the model is cut
 before; each part is a job of its own and hands the stream to the next, as parts on different machines do, and the
@@ -102,6 +102,7 @@ def main():
     parser.add_argument("--cuts", default="")
     parser.add_argument("--card", default=None)
     parser.add_argument("--card-device", default="cuda")
+    parser.add_argument("--card-untried", action="store_true", help="compute on a maker's cards that have not been checked yet (``makers.TRIED``): what this is for")
     parser.add_argument("--threads", default="8,8")
     parser.add_argument("--write", type=int, default=48)
     parser.add_argument("--drawn", default="0.7,5")
@@ -138,8 +139,11 @@ def main():
     parts = parts_of(models[False].layers, [int(n) for n in args.cuts.split(",") if n], card)
     cores = [processor]
     if card:
+        import torch
+
+        from fjotur.engines import makers
         from fjotur.engines.whole.card import Card  # (PyTorch, only where a card is asked for)
-        cores.append(Card(args.card_device))
+        cores.append(Card(args.card_device, maker=makers.for_device(args.card_device, torch, untried=args.card_untried)))
         models[True] = cores[-1].open(arrays, mapped_from=args.model)
     for first, last, on_card in parts:
         for piece in [*(["table"] if first == 0 else []), *range(first, last), *(["scores"] if last == models[False].layers else [])]:
