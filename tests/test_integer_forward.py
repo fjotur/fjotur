@@ -3804,6 +3804,98 @@ def test_the_cards_kernel_sums_positions_against_runs_as_the_reference_does(expo
                     assert np.array_equal(got, want), (kind.name, short, positions, limit)
 
 
+def several_at_once(from_, most):
+    """The card's kernels with those for several positions at once before them (``card_several``), and where their
+    tensors lie: on a card where there is one, else their text compiled for this processor."""
+    from fjotur.engines.whole import card_several
+
+    if torch.cuda.is_available():
+        from fjotur.engines import makers
+
+        own, device = cards_kernels()
+        several = card_several.SeveralAtOnce.here(own, torch, torch.device(device), makers.Nvidia(torch), from_, most)
+        assert isinstance(several, card_several.SeveralAtOnce), "the card's compiler turned the kernels away"
+        return several, device
+    import kernels_on_a_processor
+
+    return kernels_on_a_processor.several_here(torch, from_, most), "cpu"
+
+
+@pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
+@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+def test_the_cards_kernel_for_several_positions_at_once_gives_what_a_position_at_a_time_gives(exported_in_runs, number):
+    """The card's kernel that reads a row's weights once for a few positions (on a card where there is one, else
+    its text run on this processor), for every count of positions it takes at once: passes of one position fewer
+    than that, of just that many, of one more, and of twice that and three (so a last few that are not full, and
+    more than one full), each position unlike the others; rows at their most, a product with a bias and one
+    without, with and without a limit. What it gives is the reference's product, and the numbers the kernel for a
+    position at a time gives."""
+    from fjotur.engines.whole import card_fused, card_several
+
+    kind = runs.KINDS[number]
+    made = np.random.default_rng(73)
+    arrays, replaced = products_at_their_most(exported_in_runs, kind, made)
+    reference = integer_spec.Reference(arrays)
+    own, device = cards_kernels()
+    model = cards_core("on a card, step by step" if device == "cuda" else "step by step").open(arrays)
+    model.hold(0)
+    for most in card_several.SIZES:
+        several, _ = several_at_once(2, most)
+        for short, (rows, cols, f_in, f_out) in replaced.items():
+            held = its_first_rows(model.kept[0][short], ROWS_TRIED)
+            for positions in sorted({max(2, most - 1), most, most + 1, 2 * most + 3}):
+                x = made.integers(-32767, 32768, (positions, cols))
+                x[0], x[-1, ::3] = 32767 * np.where(np.arange(cols) % 2, -1, 1), 0  # the first at its most, the last unlike any
+                x[1, cols // 2:] //= 5  # and a position whose later super-blocks are unlike its first
+                values, steps, offs = given_to_the_kernel(model, x, device)
+                for limit in (None, integer_spec.TOP):
+                    with torch.no_grad():
+                        want = reference.product(torch.from_numpy(x), 0, short, int(arrays[f_in + ".f"][0]), f_out, limit).numpy()[:, :ROWS_TRIED]
+                    top = card_fused.FREE if limit is None else limit
+                    got = several.runs_ended(held, values, steps, offs, top)
+                    assert got.shape == (positions, ROWS_TRIED) and np.array_equal(got.cpu().numpy(), want), (kind.name, most, short, positions, limit)
+                    assert torch.equal(got, own.runs_ended(held, values, steps, offs, top)), (kind.name, most, short, positions, limit)
+
+
+@pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
+def test_the_cards_kernel_for_several_positions_takes_only_the_passes_it_is_for(exported_in_runs):
+    """Fewer positions than it is told to begin at, and positions each against a matrix of its own (a layer's
+    experts), go to the kernel for a position at a time, as does everything else the card's kernels give; a pass
+    of as many positions as it begins at is its own. Sizes it has no kernel for are turned away."""
+    from fjotur.engines.whole import card_fused, card_several
+
+    made = np.random.default_rng(79)
+    arrays, replaced = products_at_their_most(exported_in_runs, runs.KINDS[0], made)
+    own, device = cards_kernels()
+    model = cards_core("on a card, step by step" if device == "cuda" else "step by step").open(arrays)
+    model.hold(0)
+    several, _ = several_at_once(3, 4)
+    asked, started = [], several.started
+
+    class Told:
+        def __getattr__(self, name):
+            return getattr(own, name)
+
+        def runs_ended(self, held, values, steps, offs, limit, which=None):
+            asked.append((values.shape[0], which is not None))
+            return own.runs_ended(held, values, steps, offs, limit, which)
+
+    told = card_several.SeveralAtOnce(Told(), started, torch, device, 3, 4)
+    (rows, cols, _, _), = [replaced["down"]]
+    held = its_first_rows(model.kept[0]["down"], ROWS_TRIED)
+    for positions in (1, 2, 3, 6):
+        given = given_to_the_kernel(model, made.integers(-32767, 32768, (positions, cols)), device)
+        assert torch.equal(told.runs_ended(held, *given, card_fused.FREE), own.runs_ended(held, *given, card_fused.FREE)), positions
+    assert asked == [(1, False), (2, False)]
+    assert told.narrowed == own.narrowed and told.at == own.at  # (what it has not is the kernels' own)
+    assert [card_several.size_for(positions, 8) for positions in (2, 3, 4, 7, 8, 9, 4096)] == [2, 2, 4, 4, 8, 8, 8]
+    assert [card_several.size_for(4096, most) for most in card_several.SIZES] == list(card_several.SIZES)
+    assert card_several.blocks_for(9, 20, 4) == (3 * 20 * 32 + 255) // 256
+    for from_, most in ((1, 8), (2, 3), (2, 32)):
+        with pytest.raises(ValueError, match="at once"):
+            card_several.SeveralAtOnce(own, started, torch, device, from_, most)
+
+
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
 @pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
 def test_the_cards_kernel_sums_each_position_against_runs_of_its_own(exported_in_runs, number):

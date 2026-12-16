@@ -31,7 +31,9 @@ import warnings
 
 from .forward import ROUNDING
 
-SOURCE = "typedef long long whole;\nstruct rounds {\n" + ROUNDING.read_text().replace("ROUNDS", "static __device__") + "};\n" + r'''
+# What every kernel's text begins with: the whole number, and the steps that round as every core carries them.
+BEGINNING = "typedef long long whole;\nstruct rounds {\n" + ROUNDING.read_text().replace("ROUNDS", "static __device__") + "};\n"
+SOURCE = BEGINNING + r'''
 /* ``weights``: runs x rows x quads of four bytes. ``values``: the position's, runs x quads of four bytes.
    ``steps``: what each run's values were divided by. ``out``: rows. Numbers that are not addresses come as 32-bit
    ones (that is how they are handed over), so a limit, which may be past 32 bits, comes by its address. */

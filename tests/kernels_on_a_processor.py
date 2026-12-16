@@ -25,7 +25,7 @@ import pathlib
 import subprocess
 import tempfile
 
-from fjotur.engines.whole import card_own, forward
+from fjotur.engines.whole import card_own, card_several, forward
 
 BEFORE = r"""
 #if !defined(REAL_THREADS) && !defined(_WIN32)
@@ -225,13 +225,25 @@ extern "C" void matrix_kept_here(const whole* k, const whole* q, const whole* v,
 """
 
 
+def _several_after() -> str:
+    """What calls each of ``card_several``'s kernels a block of threads at a time."""
+    one = r"""
+extern "C" void runs_of_SEVERAL_here(const int* small, const signed char* scale, const short* less, const int* block_scale, const int* block_less, const int* values,
+                                     const whole* steps, const whole* offs, const whole* bias, const whole* by, const whole* top, whole* out,
+                                     int kind, int positions, int rows, int super_blocks, int biased, int blocks, int threads) {
+    in_blocks(blocks, threads, [=] { runs_of_SEVERAL(small, scale, less, block_scale, block_less, values, steps, offs, bias, by, top, out, kind, positions, rows, super_blocks, biased); });
+}
+"""
+    return "".join(one.replace("SEVERAL", str(size)) for size in card_several.SIZES)
+
+
 TURNS = ("in one thread", "real threads")  # how a block's threads take turns; the first only where the system has contexts
 
 
-def built(folder: pathlib.Path, turns: str = TURNS[0]) -> ctypes.CDLL:
-    """The kernels' text with what stands in for the card around it, compiled into ``folder``."""
+def built(folder: pathlib.Path, turns: str = TURNS[0], text: str | None = None) -> ctypes.CDLL:
+    """The kernels' text (``card_own``'s, if no other is given) with what stands in for the card around it, compiled into ``folder``."""
     compiler, _, system, suffix = forward.compiling()
-    (folder / "kernels.cpp").write_text(BEFORE + card_own.SOURCE + AFTER)
+    (folder / "kernels.cpp").write_text(BEFORE + (card_own.SOURCE + AFTER if text is None else text))
     plus = [*compiler[:-1], "c++"]  # the same compiler, taking C++
     out = folder / f"kernels{suffix}"
     how = {"in one thread": ["-Wno-deprecated-declarations"], "real threads": ["-DREAL_THREADS"]}[turns]
@@ -243,6 +255,25 @@ def built(folder: pathlib.Path, turns: str = TURNS[0]) -> ctypes.CDLL:
 def here(t, turns: str = TURNS[0]) -> OnAProcessor:
     """The kernels built once for this run of the tests, for tensors of ``t`` (PyTorch)."""
     return OnAProcessor(built(pathlib.Path(tempfile.mkdtemp(prefix="kernels_")), turns), t)
+
+
+@functools.cache
+def several_here(t, from_: int = 2, most: int = 8, turns: str = TURNS[0]):
+    """``here`` with the kernels for several positions at once before it (``card_several.SeveralAtOnce``), their
+    text built by itself as a card builds it, and run on this processor. Three places past what a kernel may
+    write are looked at after each call."""
+    lib = built(pathlib.Path(tempfile.mkdtemp(prefix="kernels_")), turns, card_several.SOURCE + _several_after())
+    own = here(t, turns)
+
+    def started(size, tensors, numbers, blocks):
+        *before, out = [tensor.contiguous() for tensor in tensors]
+        assert all(tensor.device.type == "cpu" for tensor in tensors)
+        guarded = t.full((out.numel() + 3,), -7, dtype=t.int64)
+        getattr(lib, f"runs_of_{size}_here")(*(ctypes.c_void_p(tensor.data_ptr()) for tensor in (*before, guarded)), *numbers, blocks, card_several.BLOCK)
+        assert (guarded[out.numel():] == -7).all(), "the kernel wrote past its rows"
+        out.copy_(guarded[:out.numel()].reshape(out.shape))
+
+    return card_several.SeveralAtOnce(own, started, t, "cpu", from_, most)
 
 
 class OnAProcessor:

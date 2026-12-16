@@ -1988,7 +1988,52 @@ three shapes at 16 positions and more):
   (`--own-sums`) and as on 2026-12-15. A token took 5.5 to 6.0 milliseconds against 7.4 to 8.1 (medians 5.79 and 7.87:
   1.36 times as fast). By kind of step, milliseconds a token, old then new: the experts 2.61 and 1.63, q and o 1.19
   and 0.72, k and v 0.94 and 0.56, the two products between streams 0.65 and 0.48; looking back (1.36 and 1.38) and
-  the rest do not change, and are now nearly half the time. A pool's reading through a front has not been timed.
+  the rest do not change, and are now nearly half the time.
+- **Through a front, in the pool as it serves** (the mini and the PC, the PC on the new way; 2026-12-16 09:37 to 09:39,
+  timed by the session that runs the machines, the middle of three new conversations each, the mini's load 1.3 to
+  2.4): 522 tokens read in 4.43 seconds to the first piece written (118 a second), 1,975 in 11.84 (167 a second),
+  3,922 in 23.08 (170 a second); 65 to 70 milliseconds between pieces written. No call of the same kind was timed
+  before the change (2026-12-15's 5.75 seconds was 480 tokens added after 2,984 kept), so this is not set against one.
+
+## Graphics card: weights kept in runs, a row read once for several positions (2026-12-16)
+
+**What it was.** The card's kernel for weights kept in runs (`runs_ended` in `card_own.py`, 2026-12-03) gives the
+32 threads that work together one row against one position. A pass of 256 positions therefore reads every row 256
+times, and reading its weights is nearly all a product costs a card: this is the 2026-12-04 figure, the first 20
+layers of the 27B model reading 4,064 tokens in 43 to 44 seconds, 0.54 milliseconds a position a layer, close to
+the 0.43 the card takes to read a layer's weights (about 200 MB, at the 466 GB a second it reads its memory) once.
+
+**What is written.** `card_several.py`: the 32 threads take one row against a few positions at once (2, 4, 8 or
+16; a kernel for each count, the count in its text so that the positions' sums stay in registers). A super-block's
+small numbers are read and unpacked once and summed against each position's values. Within a position the sums are
+taken in the same order as before, so the numbers are the same. All five kinds of run are written. A pass of one
+position, and positions each summed against a matrix of its own (a layer's experts), stay with the kernel for a
+position at a time. The kernels' text is compiled by itself and not with the card's other kernels (which are all
+compiled from one text), so a line a card's compiler turns away costs this path alone; where they cannot be made
+the sums go as they went.
+
+**What is checked** (the mini, the kernels' text compiled for a processor by `tests/kernels_on_a_processor.py`):
+every kind, every count of positions at once, passes of one position fewer than the count, just the count, one
+more, and twice the count and three, rows with every number at its most, with a bias and without, with a limit
+and without: each gives the reference's product, and the numbers the kernel for a position at a time gives.
+
+**Not done.** It has not run on a card: no time is known, and the card's own compiler has not seen the text. The
+core uses it only when handed it (`SeveralAtOnce`, standing before the card's own kernels); the serving program
+does not hand it. A whole model cannot go this way on a machine without a card, since the core that calls these
+kernels is made by the card's compiler. `experiments/card_several_positions.py` is what measures it where the
+card is: passes as a unit runs them and a long read by the kernels as they are, every product of the layers held
+by each kernel alone at each width (with whether they gave the same), and the passes again by the new kernel, with
+hashes of what the part leaves held against each other; what the kernels as they are give is written before the
+new one first runs. What to expect is a guess until then: a pass's values are a few
+megabytes and stay in the card's cache while a layer's weights do not, so reading the weights once for eight
+positions should take most of a wide pass's cost away.
+
+**Which models it is for.** Only the core made of the card's own kernels calls either kernel, and only for weights
+kept in runs. Of the files on the mini (read 2026-12-16): the 27B model's is such a file (every layer laid out
+alike, no window, weights in runs). The Gemma 4 31B file is not: its weights are whole 8-bit matrices, its layers
+are of two layouts (a window of 1,024 positions in some) and in later forms, so the card computes it by the
+library's steps, whose product already reads the weights once for a pass. Nothing here changes what Gemma takes
+on a card; where its time goes there has not been measured.
 
 ## Still unknown
 
