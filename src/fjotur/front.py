@@ -165,6 +165,10 @@ CONTEXTS_TRIED = (8192, 16384, 32768, 65536, 131072)
 HOURS_NOTICE_S = 600.0  # a device lent in its hours that closes within this takes no new request that would need it
 # Answered conversations a pool keeps when it is not told how many: as many as fit beside the layout, up to these.
 KEEP_MOST = 4
+# Beginnings new conversations have in common kept besides, where conversations are kept on a line whose jobs cannot be
+# taken back any number of tokens (``JobQueue``'s ``keep_common``): two, as the tools that open most conversations here
+# each begin their own way (Claude Code's 1,116 tokens, Codex's 1,579); with one, each takes the other's place.
+KEEP_COMMON = 2
 
 
 class Pool:
@@ -715,7 +719,7 @@ class Pool:
                         # (The queue opened here is only for its assigning; it starts nothing, and rows a device was
                         # given a moment ago are not loaded again.)
                         try:
-                            open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted)
+                            open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), keep_common=self._common(), admitted=made.admitted)
                             line = [(agents[name], ref) for name, ref in line_of(made.serving.plan)]
                             self._passes[standing] = time_checking(line, self._prompts[0], clock=self._clock)
                         except Exception:
@@ -767,7 +771,7 @@ class Pool:
                                         pass
                         return made
                 try:
-                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted,
+                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), keep_common=self._common(), admitted=made.admitted,
                                        yields=self._carry_wait > 0,  # its readers (``Carried``) put a job that stepped aside in again
                                        read_in=self._read_in if made.reads_in_pieces else 0)
                     self.no_seat = {}
@@ -777,7 +781,7 @@ class Pool:
                     # Perhaps only the seats for checking did not fit: the layout as it was planned, without them.
                     made = replace(made, serving=replace(made.serving, table={
                         name: tuple(slot for slot in rows if not slot.name.endswith(CHECKS)) for name, rows in made.serving.table.items()}))
-                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted,
+                    queue = open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), keep_common=self._common(), admitted=made.admitted,
                                        yields=self._carry_wait > 0,  # its readers (``Carried``) put a job that stepped aside in again
                                        read_in=self._read_in if made.reads_in_pieces else 0)
                     self.no_seat = {name: str(error) or type(error).__name__ for name in made.serving.helpers}
@@ -954,7 +958,7 @@ class Pool:
             self._measure_later = True
         elif standing not in self._drafting:
             try:
-                open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), admitted=made.admitted)
+                open_queue(made.serving, agents, made.rule, keep=self._keep, goes_back=self._goes_back(), keep_common=self._common(), admitted=made.admitted)
                 line = DraftingLine([(agents[name], ref) for name, ref in line_of(made.serving.plan)])
                 counts = tuple(range(made.serving.draft_most + 1))
                 self._drafting[standing] = (time_checking(line, self._prompts[0], counts=counts, clock=self._clock),
@@ -975,9 +979,16 @@ class Pool:
 
     def _kept(self, keep: int | None = None) -> int:
         """How many jobs' memory the main line holds besides its seats: the answered conversations it keeps (``keep``,
-        else what is kept now), and, where the prompt as it was read is kept too, as many again (``JobQueue``)."""
+        else what is kept now), and, where the prompt as it was read is kept too, as many again, and the beginnings
+        new conversations have in common (``JobQueue``)."""
         keep = self._keep if keep is None else keep
-        return keep * (1 if self._goes_back(keep) is None else 2)
+        return keep * (1 if self._goes_back(keep) is None else 2) + self._common(keep)
+
+    def _common(self, keep: int | None = None) -> int:
+        """How many beginnings new conversations have in common the main line keeps: ``KEEP_COMMON`` where it keeps
+        conversations and its jobs cannot be taken back any number of tokens, as ``JobQueue`` keeps them; else none."""
+        keep = self._keep if keep is None else keep
+        return KEEP_COMMON if keep > 0 and self._goes_back(keep) is not None else 0
 
     def _keep_for(self, measured, agents: dict, busy: dict, placement: dict) -> tuple[int, str | None]:
         """How many answered conversations to keep, where it is chosen: the most up to ``KEEP_MOST`` with which the
@@ -1052,7 +1063,7 @@ class Pool:
             trial = plan(None)
             if trial.serving.guesser is None or trial.serving.guesser_apart:
                 return None  # no room beside the line
-            open_queue(trial.serving, agents, trial.rule, keep=self._keep, goes_back=self._goes_back(), admitted=trial.admitted)
+            open_queue(trial.serving, agents, trial.rule, keep=self._keep, goes_back=self._goes_back(), keep_common=self._common(), admitted=trial.admitted)
             line = [(agents[name], ref) for name, ref in line_of(trial.serving.plan)]
             costs = time_guessing(line, (agents[home], trial.serving.guesser[1]), self._prompts, clock=self._clock)
         except Exception:

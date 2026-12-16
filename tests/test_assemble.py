@@ -293,3 +293,15 @@ def test_on_a_line_cut_over_two_devices_the_guesser_goes_where_fewer_of_the_laye
     assert len(stages) == 2 and serving.guesser_apart
     fewest = min(stages, key=lambda stage: (stage.layers, stage.device)).device
     assert serving.guesser == (fewest, ChunkRef("small")) and serving.table[fewest][-1].name == "small (guesses)"
+
+
+def test_the_beginnings_new_conversations_share_are_kept_only_where_conversations_are_and_jobs_go_back_a_number():
+    serving = plan_serving(MODEL, [DeviceFacts("a", 25 / 0.9, 1.0), DeviceFacts("b", 25 / 0.9, 2.0)], LINKS, "a")
+
+    def common(**options):
+        agents = {name: DeviceAgent(name, FakeEngine(), 1000) for name in "ab"}
+        return open_queue(serving, agents, HelpTheWaiting(), **options)._keep_common
+
+    assert common(keep=4, goes_back=0, keep_common=2) == 2
+    assert common(keep=0, goes_back=0, keep_common=2) == 0  # no conversation kept: nothing in common to keep either
+    assert common(keep=4, goes_back=None, keep_common=2) == 0  # a job goes back any number: a kept one serves as it is

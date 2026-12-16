@@ -386,6 +386,7 @@ def within(pass_ms: Mapping[int, float], back: int | None) -> dict[int, float]:
 def open_queue(
     serving: Serving, agents: Mapping[str, object], rule: Dispatch, ask_every: float = 30.0, keep: int = 0,
     admitted: Collection[frozenset] = (), yields: bool = False, read_in: int = 0, goes_back: int | None = None,
+    keep_common: int = 0,
 ) -> JobQueue:
     """Assign every device its rows and return the queue that feeds them.
 
@@ -398,7 +399,9 @@ def open_queue(
     a helper that computes differently from the main line and is not among
     them is refused by the queue. ``read_in``: the queue's, for a main line
     that reads in pieces exactly (``Assembled.reads_in_pieces``). ``goes_back``: how many tokens the model's jobs
-    at rest can be taken back (None: any number), which a kept job is used by (``JobQueue``).
+    at rest can be taken back (None: any number), which a kept job is used by (``JobQueue``). ``keep_common``: how many
+    beginnings that new conversations have in common the main line keeps besides (``JobQueue``; none where nothing is
+    kept or jobs can be taken back any number).
     """
     missing = sorted(set(serving.table) - set(agents))
     if missing:
@@ -415,7 +418,7 @@ def open_queue(
     guesser = None if serving.guesser is None else (agents[serving.guesser[0]], serving.guesser[1])
     return JobQueue(rule, main, serving.main_seats, helpers, ask_every, guesser=guesser, keep=keep, admitted=admitted,
                     guesser_apart=serving.guesser_apart, slower=serving.helper_slower, yields=yields, read_in=read_in,
-                    goes_back=goes_back, drafts=serving.draft_costs)
+                    goes_back=goes_back, drafts=serving.draft_costs, keep_common=keep_common)
 
 
 def update_helpers(queue: JobQueue, serving: Serving, agents: Mapping[str, object], admitted: Collection[frozenset] = ()) -> None:

@@ -211,7 +211,8 @@ def test_a_kept_job_is_taken_back_the_least_the_models_devices_say_and_the_promp
     pool._keep = 3
     assert pool._goes_back() is None and pool._kept() == 3  # any number: only the answered jobs
     _as_if(pool, "m", takes_back=False, given_back=64, goes_back=64)
-    assert pool._goes_back() == 64 and pool._kept() == 6  # ... and each as its prompt was read
+    assert pool._goes_back() == 64 and pool._kept() == 8  # ... and each as its prompt was read, and two beginnings in common
+    assert pool._common() == 2 and pool._common(0) == 0
     pool._keep = 0
     assert pool._goes_back() is None and pool._kept() == 0  # (nothing kept: nothing to say of it)
     pool._keep = 3
@@ -221,7 +222,7 @@ def test_a_kept_job_is_taken_back_the_least_the_models_devices_say_and_the_promp
     pool._cap.models[("another", key[1])] = (replace(facts, goes_back=7), source)
     assert pool._goes_back() == 7  # the least of the devices that hold it
     pool._cap.models[("another", key[1])] = (replace(facts, goes_back=None), source)  # a layer keeps a matrix there
-    assert pool._goes_back() == 0 and pool._kept() == 6
+    assert pool._goes_back() == 0 and pool._kept() == 8
 
 
 def test_nothing_is_guessed_on_a_main_line_that_takes_back_none_of_a_passs_guesses():
