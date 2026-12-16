@@ -239,10 +239,10 @@ def work(folder: Folder, args, environ) -> int:
     for needed in ("machine", "threads"):
         if getattr(args, needed) is None:
             raise SystemExit(f"work needs --{needed.replace('_', '-')}")
-    from .host_memory import HostMemory
+    from .host_memory import FIRST_WORD, HostMemory
 
     say = lambda line: print(line, flush=True)  # noqa: E731
-    memory = HostMemory()
+    memory = HostMemory(first_word=os.environ.get(FIRST_WORD) == "1")
     ended = ending_on_input_or_signal(memory)
     units = None
     if args.meet_at:  # as the job service, a coordinator of the pool, with this run's secret from the host

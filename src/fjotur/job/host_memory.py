@@ -2,9 +2,10 @@
 
 The room is what command jobs here may hold together, beyond what they hold already; ``take_new`` false: none starts
 now; a stop asks for one job here (the newest worth stopping) or all of them to be stopped, by an id, answered with
-``MEMORY STOPPED <id> <attempt|none>`` once its processes are gone. For ``QUIET_S`` after this process starts, no
-job starts until the host has said how much memory is free (just started, it says so within seconds); a host that has
-said nothing by then is one from before this, and nothing here changes. Once it has, a host that has gone quiet for ``QUIET_S`` by this process's own clock
+``MEMORY STOPPED <id> <attempt|none>`` once its processes are gone. Started by a host that says it will speak
+(``FIRST_WORD``), no job starts for ``QUIET_S`` until it has said how much memory is free (it does within seconds):
+the system's free memory alone would let a job in that the host stops at its first look. Otherwise, before the host
+has said anything nothing here changes. Once it has, a host that has gone quiet for ``QUIET_S`` by this process's own clock
 lets no new job start.
 """
 
@@ -15,12 +16,13 @@ import threading
 import time
 from collections.abc import Callable
 
+FIRST_WORD = "FJOTUR_MEMORY_FROM_HOST"  # in a job service's environment, from its host: wait for its first word
 QUIET_S = 120.0  # a host that ends closes the input, which ends this; this is for one stuck in a long round
 
 
 class HostMemory:
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
-        self.clock = clock
+    def __init__(self, clock: Callable[[], float] = time.monotonic, first_word: bool = False):
+        self.clock, self.first_word = clock, first_word
         self._lock = threading.Lock()
         self._word: dict | None = None
         self._heard_at: float | None = None
@@ -62,7 +64,7 @@ class HostMemory:
         """Why no new job starts here now, or None."""
         with self._lock:
             if self._word is None:
-                if self.clock() - self._born <= QUIET_S:
+                if self.first_word and self.clock() - self._born <= QUIET_S:
                     return "waiting for this machine's host to say how much memory is free"
                 return None
             if self.quiet():

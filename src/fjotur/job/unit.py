@@ -13,6 +13,7 @@ back. The attempts it is on then are stopped and reported as yielded, so that th
 from __future__ import annotations
 
 import datetime
+import os
 import pathlib
 import secrets
 import queue
@@ -64,9 +65,9 @@ class ProgramUnit:
         self.part_bytes, self.free_disk = part_bytes, free_disk
         self.execution = Execution(tools, folder / "cache")
         self.ending = threading.Event()  # standard input ended: stop
-        from .host_memory import HostMemory
+        from .host_memory import FIRST_WORD, HostMemory
 
-        self.memory = HostMemory()  # what this machine's host says of its memory, from the lines on standard input
+        self.memory = HostMemory(first_word=os.environ.get(FIRST_WORD) == "1")  # what this machine's host says of its memory, from the lines on standard input
         self._memory_stops: dict[int, set[str]] = {}  # a stop's id -> the attempts it stops that have not ended yet
         # id -> {"id", "stop": Event, "why": str, "mail": Queue, "gone": Event, "returning": bool, "holding": GiB, "worker"}
         self.attempts: dict[str, dict] = {}

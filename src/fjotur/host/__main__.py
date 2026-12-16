@@ -282,6 +282,7 @@ def main(argv=None) -> None:
     if not planned.workers and not planned.front and not planned.jobs:
         raise SystemExit("nothing to run: no front, no worker and no command jobs")
     env = {**os.environ, **secrets_for(settings, os.environ), **PYTHON_UTF8}
+    env["FJOTUR_MEMORY_FROM_HOST"] = "1"  # its job services wait for its first word on memory (``job.host_memory``)
     ended = threading.Event()
     for signal_number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signal_number, lambda *_: ended.set())
