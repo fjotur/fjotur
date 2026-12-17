@@ -40,12 +40,13 @@ import runs  # noqa: E402
 
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}  # a value's kind by its number in the file
 STRING, ARRAY = 8, 9
-KINDS = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 8: "Q8_0", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 20: "IQ4_NL", 30: "BF16"}  # a tensor's kind by its number, of those read here
+KINDS = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 8: "Q8_0", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 20: "IQ4_NL", 30: "BF16", 42: "Q2_0",
+         142: "PQ2_0", 143: "PTQ1_0"}  # a tensor's kind by its number, of those read here
 NAMED = {3: "Q4_1", 7: "Q5_1", 9: "Q8_1", 10: "Q2_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 21: "IQ3_S", 22: "IQ2_S",
          23: "IQ4_XS", 29: "IQ1_M", 39: "MXFP4"}  # kinds not read here, for saying which
 # weights a block, bytes a block
 SIZES = {"F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "Q8_0": (32, 34), "Q4_K": (256, 144), "Q5_K": (256, 176), "Q6_K": (256, 210), "IQ4_NL": (32, 18),
-         "Q3_K": (256, 110), "Q4_0": (32, 18), "Q5_0": (32, 22)}
+         "Q3_K": (256, 110), "Q4_0": (32, 18), "Q5_0": (32, 22), "Q2_0": (64, 18), "PQ2_0": (128, 34), "PTQ1_0": (128, 28)}
 
 
 def floating(kind, data):
@@ -178,7 +179,25 @@ def q5_0(data, shape):
     return Blocks(runs.KINDS[3], shape, runs.five_bits_from_the_middle(blocks[:, 2:]).view(np.uint8).reshape(-1, 32), halves(blocks[:, :2]), None, None, None)
 
 
-READERS = {"Q3_K": q3_k, "Q4_0": q4_0, "Q5_0": q5_0, "Q8_0": q8_0, "Q4_K": with_offsets(runs.KINDS[0], 144), "Q5_K": with_offsets(runs.KINDS[1], 176), "Q6_K": q6_k, "IQ4_NL": iq4_nl}
+def two_bits(run):
+    def read(data, shape):
+        blocks = data.reshape(-1, 2 + run // 4)
+        return Blocks(runs.IN_TWO_BITS[run], shape, blocks[:, 2:], halves(blocks[:, :2]), None, None, None)
+    return read
+
+
+def ptq1_0(data, shape):
+    """(Kept as the kind of 2 bits in runs of 128, which holds the same weights. A run's scale comes after its
+    weights here.)"""
+    blocks = data.reshape(-1, 28)
+    return Blocks(runs.IN_TWO_BITS[128], shape, runs.of_three_as_two_bits(blocks[:, :26]), halves(blocks[:, 26:]), None, None, None)
+
+
+READERS = {"Q3_K": q3_k, "Q4_0": q4_0, "Q5_0": q5_0, "Q8_0": q8_0, "Q4_K": with_offsets(runs.KINDS[0], 144), "Q5_K": with_offsets(runs.KINDS[1], 176), "Q6_K": q6_k, "IQ4_NL": iq4_nl,
+           "Q2_0": two_bits(64), "PQ2_0": two_bits(128), "PTQ1_0": ptq1_0}
+
+
+TURNED = "prism.hadamard."  # what a file says of itself begins so where its matrices are kept times signs and a mixing of their columns (a Hadamard matrix)
 
 
 AS_A_TABLE = {"IQ4_NL": "steps", "Q4_0": "even", "Q5_0": "five"}  # the kinds a large table can be kept in as it lies, and what such a table is called (``runs.TABLE_AS_IT_LIES``)
@@ -187,7 +206,7 @@ AS_A_TABLE = {"IQ4_NL": "steps", "Q4_0": "even", "Q5_0": "five"}  # the kinds a 
 def columns_a_block(kind):
     """The columns a super-block of a kind of tensor takes (the file's name for the kind)."""
     return {"Q8_0": runs.KINDS[3], "Q4_K": runs.KINDS[0], "Q5_K": runs.KINDS[1], "Q6_K": runs.KINDS[2], "IQ4_NL": runs.IN_STEPS, "Q3_K": runs.KINDS[4],
-            "Q4_0": runs.KINDS[3], "Q5_0": runs.KINDS[3]}[kind].columns
+            "Q4_0": runs.KINDS[3], "Q5_0": runs.KINDS[3], "Q2_0": runs.IN_TWO_BITS[64], "PQ2_0": runs.IN_TWO_BITS[128], "PTQ1_0": runs.IN_TWO_BITS[128]}[kind].columns
 
 
 class File:
@@ -447,6 +466,10 @@ class AsItsOriginal:
         self.taken = {}  # the original's name -> (the rows, the columns) of the file's tensor it is (None: all of them, as they lie)
         self.joined = {}  # the original's name -> the file's tensors that are its rows, one after another
         self.told = {}  # the original's name -> whole numbers the file says of itself and the original keeps as a tensor
+        turned = sorted(key for key in file.said if key.startswith(TURNED))
+        if turned:
+            raise ValueError(f"{file.path.name} says its matrices are kept turned (its '{turned[0]}' and {len(turned) - 1} more): each is the model's times signs and a mixing "
+                             "of its columns, so what is read from it is not the model's weights. Turning them back is not done here")
         kind_of_model = file.said.get("general.architecture")
         self.two_kinds, mixture, several = kind_of_model in (TWO_KINDS, MIXTURE, SEVERAL), kind_of_model in (MIXTURE, SEVERAL), kind_of_model == SEVERAL
         by_head = {}

@@ -13,7 +13,8 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "reference"))
 import gguf  # noqa: E402
 
-NUMBER = {"F32": 0, "Q4_0": 2, "Q5_0": 6, "Q8_0": 8, "Q3_K": 11, "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "IQ4_NL": 20, "BF16": 30}  # a kind's number in a file
+NUMBER = {"F32": 0, "Q4_0": 2, "Q5_0": 6, "Q8_0": 8, "Q3_K": 11, "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "IQ4_NL": 20, "BF16": 30, "Q2_0": 42, "PQ2_0": 142,
+          "PTQ1_0": 143}  # a kind's number in a file
 
 
 def half(value):
@@ -228,8 +229,52 @@ def as_q5_0(matrix):
     return out
 
 
-COLUMNS = {"Q8_0": 32, "Q4_0": 32, "Q5_0": 32, "IQ4_NL": 32}  # the columns a block of a kind takes, where not 256
-PACKED = {"Q8_0": as_q8_0, "Q4_K": as_q4_k, "Q5_K": as_q5_k, "Q6_K": as_q6_k, "IQ4_NL": as_iq4_nl, "Q3_K": as_q3_k, "Q4_0": as_q4_0, "Q5_0": as_q5_0}
+def one_of_three(run):
+    """A run of weights as -1, 0 and 1 and the scale they are times: the largest of the run, either way (a weight
+    nearer nothing than half of it is nothing)."""
+    scale = float(np.float16(max(float(np.abs(run).max()), 1e-6)))
+    return np.clip(np.rint(run / scale), -1, 1).astype(np.int64), scale
+
+
+def as_two_bits(run):
+    """Runs of ``run`` weights (64 or 128), each a scale (16-bit floating point) and then 2 bits a weight, four to a
+    byte, the lowest two bits the first: each what its bits say less 1, times the scale."""
+    def packed(matrix):
+        out = b""
+        for weights in np.asarray(matrix, dtype=np.float64).reshape(-1, run):
+            small, scale = one_of_three(weights)
+            out += half(scale) + bytes(sum(int(two) << 2 * place for place, two in enumerate(four)) for four in (small + 1).reshape(-1, 4))
+        return out
+    return packed
+
+
+def where_of_three(at):
+    """Where the weight numbered ``at`` of a run of 128, each one of three, is kept: which of the run's 26 bytes,
+    and which of the byte's numbers (the first the most significant)."""
+    if at < 80:
+        return at % 16, at // 16
+    if at < 120:
+        return 16 + (at - 80) % 8, (at - 80) // 8
+    return 24 + (at - 120) % 2, (at - 120) // 2
+
+
+def as_ptq1_0(matrix):
+    """Runs of 128 weights, each one of three: 26 bytes of them and then the run's scale (16-bit floating point).
+    A byte is five numbers of 0, 1 and 2 as one number in threes (the last two bytes four, as if a fifth were
+    0), times 256 over 243 rounded up. (Which weight is which byte's which number: ``where_of_three``.)"""
+    out = b""
+    for weights in np.asarray(matrix, dtype=np.float64).reshape(-1, 128):
+        small, scale = one_of_three(weights)
+        numbers = np.zeros((26, 5), dtype=np.int64)
+        for at, one in enumerate(small + 1):
+            numbers[where_of_three(at)] = one
+        out += bytes((int(sum(int(n) * 3 ** (4 - place) for place, n in enumerate(five))) * 256 + 242) // 243 for five in numbers) + half(scale)
+    return out
+
+
+COLUMNS = {"Q8_0": 32, "Q4_0": 32, "Q5_0": 32, "IQ4_NL": 32, "Q2_0": 64, "PQ2_0": 128, "PTQ1_0": 128}  # the columns a block of a kind takes, where not 256
+PACKED = {"Q8_0": as_q8_0, "Q4_K": as_q4_k, "Q5_K": as_q5_k, "Q6_K": as_q6_k, "IQ4_NL": as_iq4_nl, "Q3_K": as_q3_k, "Q4_0": as_q4_0, "Q5_0": as_q5_0,
+          "Q2_0": as_two_bits(64), "PQ2_0": as_two_bits(128), "PTQ1_0": as_ptq1_0}
 
 
 def kept_as(kind, value):

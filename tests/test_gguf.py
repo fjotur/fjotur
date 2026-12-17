@@ -18,7 +18,7 @@ torch = pytest.importorskip("torch")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "reference"))
 import gguf  # noqa: E402
 import runs  # noqa: E402
-from gguf_files import a_block_q3_k, a_block_q4_k, a_block_q5_k, a_block_q6_k, a_file, a_run_q4_0, a_run_q5_0, a_gguf_of, a_gguf_of_two_kinds, block_q4_k, half, text  # noqa: E402
+from gguf_files import PACKED, a_block_q3_k, a_block_q4_k, a_block_q5_k, a_block_q6_k, a_file, a_run_q4_0, a_run_q5_0, a_gguf_of, a_gguf_of_two_kinds, block_q4_k, half, text  # noqa: E402
 
 
 def test_each_kind_of_block_is_read_as_the_numbers_it_was_written_from(tmp_path):
@@ -57,6 +57,59 @@ def test_each_kind_of_block_is_read_as_the_numbers_it_was_written_from(tmp_path)
     assert np.array_equal(file.plain("gain.weight"), plain.astype(np.float64)) and file.plain("halves.weight").tolist() == [[1.5, -0.25], [8.0, 0.0]]
     with pytest.raises(ValueError, match="floating point"):
         file.blocks("gain.weight")
+
+
+def test_weights_that_are_each_one_of_three_are_read_the_same_from_the_three_ways_a_file_packs_them(tmp_path):
+    """2 bits a weight less 1 in runs of 64 or of 128, and five weights to a byte in runs of 128: one matrix of
+    weights that are -1, 0 and 1 times a run's scale is the same weights read from each, and the closer packing
+    is kept as the 2 bits are, byte for byte. Some rows alone are read as the whole is."""
+    rng = np.random.default_rng(42)
+    small = rng.integers(-1, 2, size=(6, 2, 128))
+    small[:, :, 0], small[:, :, 64], small[2, 1, 64:] = 1, -1, 0  # (every run of 64 has a weight at its scale, but one that is all nothing)
+    scales = rng.integers(1, 2000, size=(6, 2, 1)).astype(np.float16).astype(np.float64) / 4096
+    matrix = (small * scales).reshape(6, 256)
+    numbers = {"two.weight": 42, "wide.weight": 142, "three.weight": 143}
+    kinds = {"two.weight": "Q2_0", "wide.weight": "PQ2_0", "three.weight": "PTQ1_0"}
+    file = gguf.File(a_file(tmp_path / "a.gguf", {name: (numbers[name], (6, 256), PACKED[kinds[name]](matrix)) for name in numbers}))
+    assert {name: (kind, shape, size) for name, (kind, shape, _, size) in file.tensors.items()} == {
+        "two.weight": ("Q2_0", (6, 256), 24 * 18), "wide.weight": ("PQ2_0", (6, 256), 12 * 34), "three.weight": ("PTQ1_0", (6, 256), 12 * 28)}
+    for name in numbers:
+        assert np.array_equal(file.plain(name), matrix), name
+        assert np.array_equal(file.blocks(name).rows(slice(1, 5)).plain(), matrix[1:5]) and np.array_equal(file.rows(name, np.array([4, 0])), matrix[[4, 0]]), name
+    two, wide, three = (file.blocks(name) for name in numbers)
+    assert two.kind is runs.IN_TWO_BITS[64] and two.run == 64 and two.small.shape == (24, 16) and two.d.shape == (24,)
+    assert wide.kind is three.kind is runs.IN_TWO_BITS[128] and wide.small.shape == three.small.shape == (12, 32) and wide.scale is None and wide.offset is None
+    assert np.array_equal(three.small, wide.small) and np.array_equal(three.d, wide.d) and np.array_equal(wide.d, scales.reshape(-1))
+    assert np.array_equal(wide.q, small.reshape(-1, 128)) and [gguf.columns_a_block(kind) for kind in kinds.values()] == [64, 128, 128]
+    assert [(kind.run, kind.runs, kind.most, kind.size) for kind in runs.IN_TWO_BITS.values()] == [(64, 1, 2, 16), (128, 1, 2, 32)] and not set(runs.IN_TWO_BITS.values()) & set(runs.KINDS)
+    # (bytes worked out by hand from the format: 2 bits say 0, 1, 2, 3 from a byte's lowest, each less 1; the fourth is 2, which a file of three has none of)
+    by_hand = gguf.READERS["Q2_0"](np.frombuffer(half(0.5) + bytes([0b11100100]) + bytes([0b01010101] * 15), dtype=np.uint8), (1, 64))
+    assert by_hand.plain().reshape(-1).tolist() == [-0.5, 0.0, 0.5, 1.0] + [0.0] * 60
+    # (a byte of five: their number in threes, the first the most significant, times 256 over 243 rounded up. Five of
+    # nothing are 121, the byte 128; four of nothing in the last two bytes are 120, the byte 127. One weight is put
+    # at +1 or -1 in each stretch of the 26 bytes: the weight it is by where the format reads it)
+    nothing = bytes([128] * 24 + [127] * 2)
+    for byte, value, at, weight in ((3, 213, 3, 1), (3, 127, 4 * 16 + 3, -1), (16 + 5, 137, 80 + 2 * 8 + 5, 1), (24 + 1, 130, 120 + 3 * 2 + 1, 1)):
+        packed = bytearray(nothing)
+        packed[byte] = value
+        want = np.zeros(128)
+        want[at] = weight * 0.25
+        assert np.array_equal(gguf.READERS["PTQ1_0"](np.frombuffer(bytes(packed) + half(0.25), dtype=np.uint8), (1, 128)).plain().reshape(-1), want), (byte, value)
+    with pytest.raises(ValueError, match="not whole blocks of 128"):
+        gguf.File(a_file(tmp_path / "short.gguf", {"three.weight": (143, (1, 64), bytes(14))}))
+
+
+def test_a_file_whose_matrices_are_kept_turned_is_not_read_as_a_model(tmp_path):
+    """A file may keep every matrix times signs and a mixing of its columns, and say so of itself: its tensors are
+    read as they lie, but as a model's weights they would be wrong ones, and it is refused in words."""
+    said = [("general.architecture", 8, text("qwen35")), ("prism.hadamard.version", 4, struct.pack("<I", 1)), ("prism.hadamard.block_size", 4, struct.pack("<I", 1024))]
+    matrix = np.ones((2, 128))
+    file = gguf.File(a_file(tmp_path / "a.gguf", {"blk.0.ffn_gate.weight": (142, (2, 128), PACKED["PQ2_0"](matrix))}, said=said))
+    assert np.array_equal(file.plain("blk.0.ffn_gate.weight"), matrix) and gguf.TURNED == "prism.hadamard."
+    with pytest.raises(ValueError, match=r"a\.gguf says its matrices are kept turned \(its 'prism.hadamard.block_size' and 1 more\)"):
+        gguf.AsItsOriginal(file, {})
+    with pytest.raises(ValueError, match="kept turned"):
+        gguf.AsItsOriginal(gguf.InParts([tmp_path / "a.gguf"]), {})
 
 
 def test_blocks_of_three_bits_and_of_four_less_eight_are_read(tmp_path):
