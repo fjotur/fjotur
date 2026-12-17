@@ -267,8 +267,10 @@ typedef struct {
     const int8_t *signs;        /* the sign each column takes before the mixing */
     int dot8;                   /* the way few are done: sum 8-bit numbers against 8-bit numbers sixteen at a time, where the processor can */
     int pairs;                  /* and sum two rows against two positions at a time, where the processor can */
-    double *spent;              /* if given: seconds added up by kind of step, nine numbers (q o, k v, gate up, down, scores, attention, the whole call,
-                                   the chosen experts where each has a thread, the products that mix several streams) */
+    double *spent;              /* if given: seconds added up by kind of step, thirteen numbers (q o, k v, gate up, down, scores, attention, the whole call,
+                                   the chosen experts where each has a thread, the products that mix several streams, the heads of the layers
+                                   that keep a matrix, choosing which positions are looked at, and of that choosing the sorting and the
+                                   scoring: the last two are the seconds of all the threads together, the others the clock's) */
     int64_t *done;                 /* if given: products counted by the way they were done (in the order of ``ways``) */
     const way_t *below;         /* if given: in a call of fewer positions than ``from``, though of ``from_below`` or more, a product marked for
                                    a way goes this one instead. It takes the weights as that way has them laid, which whoever loads sees to. */
@@ -420,6 +422,13 @@ static inline int16_t *values_of(const state_t *s, int64_t slot) { return s->val
 
 static inline double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 #define TIMED(slot, what) do { double began_ = m->spent ? now() : 0; what; if (m->spent) m->spent[slot] += now() - began_; } while (0)
+/* Seconds added to a slot by several threads at once: the seconds of all of them together, not of the clock. */
+static pthread_mutex_t spent_by_several = PTHREAD_MUTEX_INITIALIZER;
+static void spent_more(const model_t *m, int slot, double seconds) {
+    pthread_mutex_lock(&spent_by_several);
+    m->spent[slot] += seconds;
+    pthread_mutex_unlock(&spent_by_several);
+}
 
 /* What rounds, written once: ``shift``, ``clamp``, ``summed``, and what a row's normalising, attention's weights
    and a run's narrowing go by. The card's kernels are given the same text. */
@@ -3827,6 +3836,7 @@ static void small_looks(const pass_t *c, int64_t part, int64_t parts) {
         const int16_t *keys = s->chose + c->slot * (s->room / group) * wide, *q = c->small_q + j * queries * wide;
         /* One whole number a group: its score, and under that its number counted down. No two are alike, so
            the largest are the same groups however they are found. (A score is below 2^26.) */
+        const double scoring = m->spent ? now() : 0;
         for (int64_t g = 0; g < whole; g++) {
             int64_t score = 0;
             for (int64_t h = 0; h < queries; h++) {
@@ -3835,7 +3845,9 @@ static void small_looks(const pass_t *c, int64_t part, int64_t parts) {
             }
             order[g] = score * GROUPS_MOST + (GROUPS_MOST - 1 - g);
         }
+        const double sorting = m->spent ? now() : 0;
         qsort(order, (size_t)whole, sizeof(int64_t), larger_first);
+        if (m->spent) { const double sorted = now(); spent_more(m, 11, sorted - sorting); spent_more(m, 12, sorting - scoring); }
         int32_t *looks = c->looks + j * (m->budget + group);
         int64_t n = 0;
         for (int64_t i = 0; i < taken; i++) {
@@ -3867,7 +3879,7 @@ static void gated_mixes(pass_t *c, int64_t count, int64_t looked) {
         TIMED(1, product2(m, &y->choose_q, &y->choose_k, &g));
         each_position(c, count, small_queries);
         small_keys(c, count);
-        each_position(c, count, small_looks);
+        TIMED(10, each_position(c, count, small_looks));
     }
     c->needs = needs_of(m, &y->o, 0, count);
     c->finish = 2 * count > m->threads;
@@ -4126,7 +4138,7 @@ static void matrix_mixes(pass_t *c, int64_t count, int64_t looked) {
     TIMED(1, product2(m, &x->write, &x->fade, &g));
     each_position(c, count, matrix_before);
     /* what a head's matrix costs a position: its numbers gone over three times, each about a weight summed */
-    TIMED(5, each_unit(c, (c->each ? count : 1) * heads, 1, count * heads * m->key_wide * m->wide * 3, matrix_heads));
+    TIMED(9, each_unit(c, (c->each ? count : 1) * heads, 1, count * heads * m->key_wide * m->wide * 3, matrix_heads));
     matrix_remembers(c);
     c->needs = needs_of(m, &y->o, 0, count);
     each_position(c, count, matrix_after);
