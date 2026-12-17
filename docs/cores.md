@@ -33,7 +33,7 @@ The question: the whole-number engine now has two cores, one for the processor a
 | Device | How the exact sum is computed |
 |---|---|
 | Any processor | Plain C (when there are no vector instructions) |
-| Arm processor | An instruction doing 16 8-bit products at once; with a matrix unit (M4), 8 positions and up use the matrix unit, and weights stored in blocks also go to the matrix unit from 24 positions up |
+| Arm processor | An instruction doing 16 8-bit products at once; with a matrix unit (M4), 8 positions and up use the matrix unit, and weights stored in blocks also go to the matrix unit from 24 positions up (3-bit ones from 12) |
 | x86 processor | An instruction working on 32 bytes at once; weights stored in blocks, from 2 positions up, are laid out with a block's run to each lane of a vector |
 | NVIDIA graphics card | 1 position uses its own small kernel; more use the vendor library's 8-bit multiplication, handed to the core from outside (`Card(products=…)`) |
 
@@ -2259,6 +2259,53 @@ time to go over the places three times has not been set beside going over them o
 read 65,536 positions in under 618 seconds). The ten layers are 4.95 GiB on the card by the core's own count;
 the driver's figures gave 5.1 to 5.5, and what others were taken to use rose from 1.20 to 1.55 GiB in the same
 runs, so the difference is most likely what the process takes beside its tensors.
+
+## Processor core: a 3-bit run's scale goes into its weights (2026-12-16)
+
+**What it was.** The matrix unit's way for weights kept in runs reads a square out of the unit at the end of every
+run of weights and ends it on the processor's own vectors (a multiplication by the position's step, one by the
+row's scale for the run into 64 bits). Timed part by part (`experiments/time_runs_ways.py --parts`, 8 threads, 512
+positions), two thirds of the way's time is that ending and a third the unit's own squares; unpacking 3-bit weights
+is 2%. What the ending waits for is reading what the unit has only just written (see "The end of each run on
+the matrix unit"). Weights kept 3 bits each lie in runs of 16 columns, the other kinds mostly in runs of 32, so they
+were read out twice as often, and that was why they ran at 0.76 million million products a second where 8-bit
+weights ran at 1.05.
+
+**What is written.** A 3-bit small number is -4..3 and, in a file of such weights, a run's scale is 6-bit
+(-32..31). Their product is within -124..128, and with its sign turned within -128..124, which 8 bits hold. So
+where every scale of a group of 64 rows is within that range, each run's scale (with the other sign) is multiplied
+into its small numbers as the rows are laid out; the unit then takes a whole run of values, 32 columns, at a stay,
+half as much is read out and ended, and what is left of a row's scale for those columns is the super-block's, with
+the other sign too. A run's sum is at most 128 x 127 x 32 and, times the step (at most 259), stays within 32 bits
+as before. A group of rows with a larger scale goes as it did, and the choice is made for each group as it is laid
+out, from the scales it reads anyway: nothing is looked at when a model is loaded, and neither the file nor the
+engine's interface changes. Which kinds can go this way is in the table of kinds (`runs_kinds`).
+
+Such weights are also taken by the unit's way from half as many positions as the others (12, where the others'
+number is 24): laying a group of rows out is paid back sooner when half as much is read out. On one thread
+against the own sums, 3-bit weights of 512 x 2048 and 2048 x 512: level at 8 positions, 1.2 times as fast at 10,
+1.3 at 12, 1.5 to 1.7 at 16, 1.8 to 2 at 24; 4-bit weights, which cannot go this way, are level at 16 to 20.
+
+**Checked.** Two tests: scales at both ends of what fits and one past each end, in every row of a group and in
+one, groups that fold beside groups that do not, a last group of fewer than 64 rows, every sum against the
+reference's; and a call of 12 positions going by the unit's way, one of 11 by the own sums, another kind only
+from 24. Seventeen wrong lines were put in one at a time; sixteen were caught, and the one that was not makes
+nothing fold, which gives the same sums more slowly. With the sign wrong, a test of a whole model whose file keeps
+its experts in 3 bits fails too.
+
+**Timed** (Mac mini, M4 Pro; Qwen4-35B-A3B, all 40 layers, pieces of 512 tokens, a new prompt; other sessions
+were using the machine, load 4 to 9 in both runs):
+
+| Tokens | Before | After |
+|---|---|---|
+| 8,192 | 54.1 s | 49.2 s |
+| 16,384 | 105.8 s | 97.9 s |
+| 32,768 | 208.8 s | 193.7 s |
+| 65,536 | 419.2 s | 391.3 s |
+
+Every one of the 128 pieces gives the hash it gave before. The experts take 1.42 milliseconds a token where they
+took 1.83 (83% of their products are 3-bit); the products that were not changed took 1.25 in both runs. Only the
+matrix unit's way is changed: an x86 processor and a card compute as they did.
 
 ## Still unknown
 
