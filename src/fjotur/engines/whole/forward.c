@@ -1793,6 +1793,17 @@ static void unit_runs_ended(const int32_t *got, int64_t runs, int64_t a_step, co
 
 typedef struct { const product_t *p; const int8_t *laid; const int32_t *steps, *offs; int64_t n; int64_t *out; int64_t step; atomic_long *next; int64_t some; } unit_runs_t;
 
+/* Built with RUNS_TIMED only to say where this way's time goes (``experiments/time_runs_ways.py --parts``): the
+   seconds of all the threads together laying out a block's weights, in the unit's squares, ending the runs, and
+   adding the bias and shifting; and the clock's seconds laying out the values before the threads start. */
+#ifdef RUNS_TIMED
+double runs_spent[5];
+static pthread_mutex_t runs_spent_lock = PTHREAD_MUTEX_INITIALIZER;
+#define RUNS_PART(slot, what) do { const double began_ = now(); what; mine[slot] += now() - began_; } while (0)
+#else
+#define RUNS_PART(slot, what) what
+#endif
+
 static void unit_runs_rows(void *given, int64_t part, int64_t parts) {
     const unit_runs_t *u = given;
     const product_t *p = u->p;
@@ -1805,19 +1816,25 @@ static void unit_runs_rows(void *given, int64_t part, int64_t parts) {
     int32_t *block_less = kept->less ? malloc(sizeof(int32_t) * (size_t)(all / most) * 64) : 0;  /* (a kind with offsets: a super-block is what a stay takes) */
     int32_t *got = malloc(sizeof(int32_t) * RUNS_LOTS * (size_t)most * 1024);
     int64_t *total = malloc(sizeof(int64_t) * RUNS_LOTS * 16 * 64);
+#ifdef RUNS_TIMED
+    double mine[4] = {0, 0, 0, 0};
+#endif
     (void)part; (void)parts;
     for (int64_t first; (first = atomic_fetch_add(u->next, u->some)) < blocks; )  /* see TAKING */
         for (int64_t b = first; b < first + u->some && b < blocks; b++) {
             const int64_t o0 = b * 64, rows = o0 + 64 < p->outs ? 64 : p->outs - o0;
-            runs_laid(kept, o0, rows, cols, w, by, less, block_less);
+            RUNS_PART(0, runs_laid(kept, o0, rows, cols, w, by, less, block_less));
             for (int64_t j0 = 0; j0 < u->n; j0 += 16 * RUNS_LOTS) {
                 const int64_t here = j0 + 16 * RUNS_LOTS < u->n ? 16 * RUNS_LOTS : u->n - j0;
                 for (int64_t r0 = 0; r0 < all; r0 += most) {
                     const int64_t runs = r0 + most < all ? most : all - r0, g0 = r0 / a_step;
-                    unit_runs_squares(w, u->laid + j0 / 16 * quads * 64, quads * 64, r0 * length / 4, length / 4, runs, (here + 15) / 16, got);
-                    unit_runs_ended(got, runs, a_step, u->steps + j0 * groups + g0, u->offs ? u->offs + j0 * groups + g0 : 0, groups,
-                                    by + r0 * 64, less ? less + r0 * 64 : 0, less ? block_less + r0 / most * 64 : 0, here, total, r0 == 0);
+                    RUNS_PART(1, unit_runs_squares(w, u->laid + j0 / 16 * quads * 64, quads * 64, r0 * length / 4, length / 4, runs, (here + 15) / 16, got));
+                    RUNS_PART(2, unit_runs_ended(got, runs, a_step, u->steps + j0 * groups + g0, u->offs ? u->offs + j0 * groups + g0 : 0, groups,
+                                                 by + r0 * 64, less ? less + r0 * 64 : 0, less ? block_less + r0 / most * 64 : 0, here, total, r0 == 0));
                 }
+#ifdef RUNS_TIMED
+                const double last = now();
+#endif
                 for (int64_t j = 0; j < here; j++) {  /* the bias, then the shift: SRSHL by a negative count rounds halves upward, as ``shift`` does */
                     const int64_t *sum = total + j * 64;
                     int64_t *to = u->out + (j0 + j) * u->step + o0;
@@ -1828,8 +1845,16 @@ static void unit_runs_rows(void *given, int64_t part, int64_t parts) {
                     }
                     for (; k < rows; k++) to[k] = finish8(p, o0 + k, sum[k]);
                 }
+#ifdef RUNS_TIMED
+                mine[3] += now() - last;
+#endif
             }
         }
+#ifdef RUNS_TIMED
+    pthread_mutex_lock(&runs_spent_lock);
+    for (int i = 0; i < 4; i++) runs_spent[i] += mine[i];
+    pthread_mutex_unlock(&runs_spent_lock);
+#endif
     free(w); free(by); free(less); free(block_less); free(got); free(total);
 }
 
@@ -1847,8 +1872,14 @@ static void sums_unit_runs(const model_t *m, const product_t *p, const product_t
     const int64_t groups = p->cols / RUNS_OF_VALUES;
     int8_t *laid = room_for(g->room, 0, (size_t)((g->n + 15) / 16) * (p->cols / 4) * 64);
     int32_t *offs = with_offsets(p) || with_offsets(p2) ? room_for(g->room, 1, sizeof(int32_t) * (size_t)(g->n * groups)) : 0;
+#ifdef RUNS_TIMED
+    const double laying = now();
+#endif
     lay_unit8(m, g->high, g->n, p->cols, laid);
     if (offs) runs_offsets(g, p->cols, offs);
+#ifdef RUNS_TIMED
+    runs_spent[4] += now() - laying;
+#endif
     product_unit_runs(m, p, laid, g->steps, offs, g->n, g->out, g->step);
     if (p2) product_unit_runs(m, p2, laid, g->steps, offs, g->n, g->out2, g->step2);
 }
