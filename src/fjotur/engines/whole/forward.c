@@ -360,6 +360,7 @@ struct way {
     int (*takes)(int64_t run);                 /* can it be used here, for a model whose values are in runs of this many columns? */
     int (*needs)(const model_t *);          /* what it wants prepared of each position's values besides the narrowing; or 0: nothing */
     void (*sums)(const model_t *, const product_t *, const product_t *, const given_t *);
+    int sooner;                             /* it takes weights whose runs' scales go into their small numbers (``runs_kind_t.folds``) from half as many positions */
 };
 
 /* The largest whole number a run's values can have been divided by: a 16-bit value over 127, rounded up, is at
@@ -889,8 +890,13 @@ static void rows8(const product_t *p, const sums_t *s, int64_t *out, int64_t ste
         super-block is 32 bytes of low pairs, the pair p of byte i being number i of the half's p-th 32 (two
         runs); that number's top bit is bit p (first half) or 4 + p (second) of top byte i; a number is its
         three bits less 4 */
-typedef struct { int32_t run, runs, size; } runs_kind_t;   /* columns to a run, runs to a super-block, bytes of a super-block's small numbers */
-static const runs_kind_t runs_kinds[] = {{32, 8, 128}, {32, 8, 160}, {16, 16, 192}, {32, 1, 32}, {16, 16, 96}};
+/* Columns to a run, runs to a super-block, bytes of a super-block's small numbers; and ``folds``: in a kind with
+   two runs of 16 to a run of values, a scale a run and no offsets, how far below nothing its small numbers go (4:
+   they are -4..3), for a way that multiplies a run's scale into its small numbers where that fits 8 bits (see
+   ``runs_laid``); 0 in the other kinds. (The 6-bit kind is built alike, but its scales would have to be within
+   -4..3, and the files there are have 8-bit ones.) */
+typedef struct { int32_t run, runs, size, folds; } runs_kind_t;
+static const runs_kind_t runs_kinds[] = {{32, 8, 128, 0}, {32, 8, 160, 0}, {16, 16, 192, 0}, {32, 1, 32, 0}, {16, 16, 96, 4}};
 #define RUNS_KINDS ((int64_t)(sizeof(runs_kinds) / sizeof(runs_kinds[0])))
 int64_t runs_known(void) { return RUNS_KINDS; }   /* for whoever loads a model: the kinds this build computes are the first so many */
 #define RUNS_OF_VALUES 32                          /* such weights are summed against values narrowed in runs of this many columns */
@@ -1692,18 +1698,43 @@ static int needs_own(const model_t *m) { return m->pairs ? PAIRED : 0; }
    and the shift end them into what the product gives.
 
    A run's sum of small numbers against values, times the step, fits 32 bits in every kind (128 * 127 * 32 * 259
-   at most); a row's scale for a run (D * sc) does too, being what a weight multiplied out is made of. */
+   at most); a row's scale for a run (D * sc) does too, being what a weight multiplied out is made of.
+
+   Where a run of weights is 16 columns, two squares are read out and ended for every run of values, and reading
+   out what the unit has just written is what this way waits for most. So where the scales are small enough (as
+   those of a file of 3-bit weights are, being 6-bit there), a group of rows has each run's scale multiplied into
+   its small numbers as they are laid out: the unit then takes a whole run of values at a stay, half as much is
+   read out and ended, and what is left of a row's scale is D alone. The sums are the same ones: sc is only
+   taken before the columns are added up instead of after. */
 #define RUNS_TOGETHER 256  /* columns whose runs' squares one stay in the unit reads out: a super-block of a kind, or as many columns of the kind whose runs are their own */
 #define RUNS_LOTS 8        /* lots of 16 positions a group of rows goes against at a time (timed with 1, 2, 4 and 8: 4.35, 3.28, 3.26 and 3.08 s) */
+
+/* Whether each of ``count`` scales is within low..high. */
+static int scales_within(const int8_t *s, int64_t count, int low, int high) {
+    const int8x16_t least = vdupq_n_s8((int8_t)low), most = vdupq_n_s8((int8_t)high);
+    int64_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const int8x16_t v = vld1q_s8(s + i);
+        if (vmaxvq_u8(vorrq_u8(vcltq_s8(v, least), vcgtq_s8(v, most)))) return 0;
+    }
+    for (; i < count; i++) if (s[i] < low || s[i] > high) return 0;
+    return 1;
+}
 
 /* Rows o0 up to o0 + 64 of weights kept in runs (``rows`` of them there are; the rest hold nothing), for the
    unit: ``w`` as its 8-bit sums take weights (four groups of 16 rows after one another, each for every 4 columns
    the 16 rows' 4 numbers side by side); for each run, the 64 rows' scales multiplied out (``by``: D * sc); and in
    a kind with offsets, for each run the 64 rows' offsets (``less``: m) and for each super-block the 64 rows'
-   scales for those (``block_less``: Dm). */
-static void runs_laid(const runs_t *p, int64_t o0, int64_t rows, int64_t cols, int8_t *w, int32_t *by, int32_t *less, int32_t *block_less) {
-    const int kind = p->kind;
+   scales for those (``block_less``: Dm).
+
+   In a kind that folds, where every scale of these rows is within -128 / folds .. 127 / folds, the scales go
+   into the small numbers and 1 is given: ``w`` then holds -sc * q, and ``by`` for each run of values (two runs
+   of weights) the 64 rows' -D. The sign is turned because sc * q is within -127 .. 128 (128 being the least
+   scale times the least small number), which 8 bits hold the other way round. */
+static int runs_laid(const runs_t *p, int64_t o0, int64_t rows, int64_t cols, int8_t *w, int32_t *by, int32_t *less, int32_t *block_less) {
+    const int kind = p->kind, folds = runs_kinds[kind].folds;
     const int64_t wide = columns_a_block(kind), blocks = cols / wide, runs = runs_kinds[kind].runs, size = runs_kinds[kind].size, quads = cols / 4;
+    const int folded = folds && scales_within(p->scale + o0 * blocks * runs, rows * blocks * runs, -128 / folds, 127 / folds);
     int8_t u[64][256];
     const int8_t *of[4][16];
     for (int64_t i = 0; i < 64; i++) of[i / 16][i % 16] = i < rows ? u[i] : 0;
@@ -1712,6 +1743,17 @@ static void runs_laid(const runs_t *p, int64_t o0, int64_t rows, int64_t cols, i
             const int64_t at = (o0 + i) * blocks + b;
             if (i < rows) unpack(kind, p->small + at * size, u[i]);
             const int64_t D = i < rows ? p->block_scale[at] : 0;
+            if (folded) {
+                for (int64_t r = 0; r < runs; r += 2) {  /* (a kind that folds has runs of 16: one of the processor's vectors each) */
+                    if (i < rows) {
+                        const int8_t *sc = p->scale + at * runs + r;
+                        vst1q_s8(u[i] + r * 16, vmulq_s8(vld1q_s8(u[i] + r * 16), vdupq_n_s8((int8_t)-sc[0])));
+                        vst1q_s8(u[i] + r * 16 + 16, vmulq_s8(vld1q_s8(u[i] + r * 16 + 16), vdupq_n_s8((int8_t)-sc[1])));
+                    }
+                    by[(b * runs + r) / 2 * 64 + i] = (int32_t)-D;
+                }
+                continue;
+            }
             for (int64_t r = 0; r < runs; r++) {
                 by[(b * runs + r) * 64 + i] = (int32_t)(D * (i < rows && p->scale ? p->scale[at * runs + r] : 1));
                 if (less) less[(b * runs + r) * 64 + i] = i < rows ? p->less[at * runs + r] : 0;
@@ -1720,6 +1762,7 @@ static void runs_laid(const runs_t *p, int64_t o0, int64_t rows, int64_t cols, i
         }
         for (int64_t t = 0; t < 4; t++) side_by_side(of[t], 0, wide / 4, w + (t * quads + b * (wide / 4)) * 64);
     }
+    return folded;
 }
 
 /* One stay in the unit: for each of ``lots`` lots of 16 positions and each of ``runs`` runs of weights (``each``
@@ -1808,13 +1851,13 @@ static void unit_runs_rows(void *given, int64_t part, int64_t parts) {
     const unit_runs_t *u = given;
     const product_t *p = u->p;
     const runs_t *kept = p->runs;
-    const int64_t cols = p->cols, quads = cols / 4, groups = cols / RUNS_OF_VALUES, length = runs_kinds[kept->kind].run, a_step = RUNS_OF_VALUES / length;
-    const int64_t all = cols / length, most = RUNS_TOGETHER / length, blocks = (p->outs + 63) / 64;
-    /* this thread's own: 64 rows' weights laid out, their scales and offsets, what a stay reads out, and the sums that wait */
+    const int64_t cols = p->cols, quads = cols / 4, groups = cols / RUNS_OF_VALUES, own = runs_kinds[kept->kind].run, blocks = (p->outs + 63) / 64;
+    /* this thread's own: 64 rows' weights laid out, their scales and offsets, what a stay reads out, and the sums that wait
+       (room for the kind's own runs: rows whose scales went into their small numbers have half as many) */
     int8_t *w = malloc((size_t)cols * 64);
-    int32_t *by = malloc(sizeof(int32_t) * (size_t)all * 64), *less = kept->less ? malloc(sizeof(int32_t) * (size_t)all * 64) : 0;
-    int32_t *block_less = kept->less ? malloc(sizeof(int32_t) * (size_t)(all / most) * 64) : 0;  /* (a kind with offsets: a super-block is what a stay takes) */
-    int32_t *got = malloc(sizeof(int32_t) * RUNS_LOTS * (size_t)most * 1024);
+    int32_t *by = malloc(sizeof(int32_t) * (size_t)(cols / own) * 64), *less = kept->less ? malloc(sizeof(int32_t) * (size_t)(cols / own) * 64) : 0;
+    int32_t *block_less = kept->less ? malloc(sizeof(int32_t) * (size_t)(cols / RUNS_TOGETHER) * 64) : 0;  /* (a kind with offsets: a super-block is what a stay takes) */
+    int32_t *got = malloc(sizeof(int32_t) * RUNS_LOTS * (size_t)(RUNS_TOGETHER / own) * 1024);
     int64_t *total = malloc(sizeof(int64_t) * RUNS_LOTS * 16 * 64);
 #ifdef RUNS_TIMED
     double mine[4] = {0, 0, 0, 0};
@@ -1823,7 +1866,9 @@ static void unit_runs_rows(void *given, int64_t part, int64_t parts) {
     for (int64_t first; (first = atomic_fetch_add(u->next, u->some)) < blocks; )  /* see TAKING */
         for (int64_t b = first; b < first + u->some && b < blocks; b++) {
             const int64_t o0 = b * 64, rows = o0 + 64 < p->outs ? 64 : p->outs - o0;
-            RUNS_PART(0, runs_laid(kept, o0, rows, cols, w, by, less, block_less));
+            int folded = 0;
+            RUNS_PART(0, folded = runs_laid(kept, o0, rows, cols, w, by, less, block_less));
+            const int64_t length = folded ? RUNS_OF_VALUES : own, a_step = RUNS_OF_VALUES / length, all = cols / length, most = RUNS_TOGETHER / length;
             for (int64_t j0 = 0; j0 < u->n; j0 += 16 * RUNS_LOTS) {
                 const int64_t here = j0 + 16 * RUNS_LOTS < u->n ? 16 * RUNS_LOTS : u->n - j0;
                 for (int64_t r0 = 0; r0 < all; r0 += most) {
@@ -2136,7 +2181,7 @@ static const way_t ways[] = {
 #endif
 #ifdef UNIT8
     {"unit, 8-bit", takes_unit8, 0, sums_unit8},
-    {"unit, in runs", takes_unit_runs, 0, sums_unit_runs},  /* of products whose weights are kept in runs, and of no others */
+    {"unit, in runs", takes_unit_runs, 0, sums_unit_runs, 1},  /* of products whose weights are kept in runs, and of no others */
 #endif
 #ifdef EIGHTS
     {"lanes, in runs", takes_lanes, 0, sums_lanes},  /* of products whose weights are kept in runs, and of no others */
@@ -2156,9 +2201,14 @@ int64_t matrix_unit_bits(void) { return 64 * unit_lanes(); }
 int64_t matrix_unit_bits(void) { return 0; }
 #endif
 
+static inline int folds(const product_t *p) { return p && p->runs && runs_kinds[p->runs->kind].folds; }
+/* (Weights whose scales go into their small numbers are read out of the unit half as often, and so pay the laying
+   out of a group of rows back in fewer positions. Timed on an M4 Pro, one thread, 3-bit weights of 512 x 2048 and
+   2048 x 512 against the own sums: level at 8 positions, 1.2 times as fast at 10, 1.3 at 12, 1.5 to 1.7 at 16,
+   1.8 to 2 at 24; 4-bit weights, which do not fold, are level at 16 to 20.) */
 static inline const way_t *way_of(const model_t *m, const product_t *p, const product_t *p2, int64_t n) {
     if (!p->many || (p2 && p2->many != p->many)) return &ways[0];
-    if (n >= m->from) return p->many;
+    if (n >= m->from || (p->many->sooner && 2 * n >= m->from && (folds(p) || folds(p2)))) return p->many;
     return m->below && n >= m->from_below ? m->below : &ways[0];
 }
 /* What has to be prepared of each position's values for this product (or these two) in a call of n positions. */

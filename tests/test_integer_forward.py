@@ -3460,6 +3460,95 @@ def test_a_product_kept_in_runs_is_summed_as_the_reference_does_whatever_its_sha
     assert int(np.abs(want).max()) > 2**20
 
 
+def runs_whose_scales_fold(kind, rows, columns, made, beyond=None):
+    """A matrix kept in runs whose every scale is small enough to be multiplied into its run's small numbers within
+    8 bits (-128 // most .. 127 // most; a file of 3-bit weights has such scales). Of every eight rows: one with
+    the least scale and the least small number everywhere (their product, 128, is the one 8 bits hold only with
+    its sign turned), one with the least scale and the largest small number, one with the largest scale and the
+    least small number, one with the largest of both, one whose runs of even number and one whose runs of odd
+    number have the least scale, and two of any numbers. ``beyond`` (a row, a scale): that row has that scale in
+    its runs of odd number and the least small number everywhere, for a scale just past what fits."""
+    low, high = -128 // kind.most, 127 // kind.most
+    count = rows * columns // kind.columns
+    row_of = np.arange(count) // (columns // kind.columns)
+    small = made.integers(0, 256, (count, kind.size)).astype(np.uint8)
+    scale = made.integers(low, high + 1, (count, kind.runs))
+    for some, byte, of_all in ((0, 0, low), (1, 255, low), (2, 0, high), (3, 255, high)):
+        small[row_of % 8 == some], scale[row_of % 8 == some] = byte, of_all
+    scale[row_of % 8 == 4, 0::2], scale[row_of % 8 == 5, 1::2] = low, low
+    if beyond:
+        small[row_of == beyond[0]], scale[row_of == beyond[0], 1::2] = 0, beyond[1]
+    d = np.where(row_of % 2, -1.0, 1.0) * np.where(row_of % 8 < 4, 1.0, made.integers(1, 2048, count) / 4096)
+    return runs.arrays_of(kind, small, d, None, scale, None, rows)
+
+
+FOLDING = [number for number, kind in enumerate(runs.KINDS) if kind.scaled and not kind.offsets and kind.run < runs.VALUES_RUN]
+
+
+@pytest.mark.parametrize("number", FOLDING, ids=[runs.KINDS[number].name.split(":")[0] for number in FOLDING])
+def test_a_product_whose_scales_go_into_its_small_numbers_is_summed_as_the_reference_does(lib, number):
+    """Where a group of 64 rows has only small scales, a way may multiply each run's scale into its small numbers
+    and take two runs of weights as one (the matrix unit's way does). Scales and small numbers at the ends of what
+    fits, in every row of a group and in some; a row with one scale just past either end, in a group between two
+    that have none, in the last rows of a matrix, and in a matrix's only group; groups of fewer than 64 rows,
+    positions that fill no lot of 16. By the own sums and by every way there is here for such weights."""
+    kind = runs.KINDS[number]
+    low, high = -128 // kind.most, 127 // kind.most
+    assert kind.small(np.zeros((1, kind.size), dtype=np.uint8)).min() == -kind.most and low * -kind.most == 128
+    for_runs = [(way, handle) for way, handle in engine.ways_here(lib, runs.VALUES_RUN) if way.runs]
+    made = np.random.default_rng(61 + number)
+    shapes = [(1, 256, None), (17, 512, None), (64, 256, None), (65, 768, None), (130, 256, None), (200, 512, None)]
+    shapes += [(130, 256, (70, low - 1)), (130, 256, (70, high + 1)), (200, 512, (199, high + 1)), (64, 256, (0, low - 1)), (64, 512, (63, high + 1))]
+    for rows, cols, beyond in shapes:
+        parts = runs_whose_scales_fold(kind, rows, cols, made, beyond)
+        scales = parts["run.scale"]
+        assert (scales.min(), scales.max()) == (min(low, beyond[1]), max(high, beyond[1])) if beyond else scales.min() >= low and scales.max() <= high
+        weights = runs.weights_of({f"m.{what}": value for what, value in parts.items()}, "m")
+        by = made.integers(-3, 24, rows).astype(np.int32)
+        for positions in (1, 16, 17, 128, 129, 200):
+            x = made.integers(-32767, 32768, (positions, cols))
+            x[0], x[-1] = 32767, -32767 * np.where(np.arange(cols) % 2, -1, 1)
+            want = sums_the_reference_takes(weights, x, by)
+            for way, handle in [(None, None)] + for_runs:
+                for threads in THREADS:
+                    mine = a_product_kept_in_runs_alone(lib, number, parts, by, x, handle, threads)
+                    assert np.array_equal(mine, want), (kind.name, rows, cols, beyond, positions, way.name if way else "own", threads)
+    assert int(np.abs(want).max()) > 2**20
+
+
+def test_weights_whose_scales_fold_go_the_matrix_units_way_from_half_as_many_positions(lib):
+    """The matrix unit's way reads such weights out half as often, and is taken for them from half as many
+    positions as for the others: a call of that many goes by the way, a call of one fewer by the own sums; weights
+    of a kind that does not fold go by the way only from the model's own number. The sums are the reference's on
+    either side."""
+    unit = [(way, handle) for way, handle in engine.ways_here(lib, runs.VALUES_RUN) if way.name == "unit, in runs"]
+    if not unit:
+        pytest.skip("no matrix unit here")
+    (way, handle), names, made = unit[0], core.way_names(lib), np.random.default_rng(71)
+    rows, cols, from_ = 70, 512, way.from_
+    by = made.integers(8, 20, rows).astype(np.int32)
+
+    def went(number, parts, positions):
+        at = lambda what: parts[what].ctypes.data if what in parts else None  # noqa: E731
+        kept = core.Runs(number, at("small"), at("run.scale"), at("run.less"), at("block.scale"), at("block.less"))
+        product = core.Product(None, by.ctypes.data, None, rows, cols, None, handle, None, ctypes.addressof(kept))
+        done = np.zeros(len(names), dtype=np.int64)
+        model = core.Model(threads=1, threads_one=1, least=0, from_=from_, block=8, run=runs.VALUES_RUN, dot8=1, done=done.ctypes.data)
+        x = np.ascontiguousarray(made.integers(-32767, 32768, (positions, cols)), dtype=np.int16)
+        out = np.zeros((positions, rows), dtype=np.int64)
+        lib.sums_alone(ctypes.byref(model), ctypes.byref(product), x.ctypes.data, positions, out.ctypes.data)
+        weights = runs.weights_of({f"m.{what}": value for what, value in parts.items()}, "m")
+        assert np.array_equal(out, sums_the_reference_takes(weights, x, by)), (number, positions)
+        return [name for name, count in zip(names, done) if count]
+
+    assert from_ >= 4 and from_ % 2 == 0
+    folding, other = runs.KINDS.index(next(kind for kind in runs.KINDS if kind.most == 4)), 0
+    small = runs_whose_scales_fold(runs.KINDS[folding], rows, cols, made)
+    assert [went(folding, small, positions) for positions in (from_ // 2 - 1, from_ // 2, from_ - 1, from_)] == [["own"], [way.name], [way.name], [way.name]]
+    plain = runs_at_their_most(runs.KINDS[other], rows, cols, made)
+    assert [went(other, plain, positions) for positions in (from_ // 2, from_ - 1, from_)] == [["own"], ["own"], [way.name]]
+
+
 def test_every_step_of_a_model_kept_in_runs_without_vector_instructions(exported_in_runs):
     plain = engine.build(plain=True)
     model = loaded(exported_in_runs, plain, None)
