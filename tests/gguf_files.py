@@ -248,6 +248,18 @@ def as_two_bits(run):
     return packed
 
 
+def as_two_bits_in_pairs(matrix):
+    """Runs of 64 weights, 2 bits each, made of weights with a scale to every 128: every two runs that follow
+    each other have the one scale, also where one of them is all nothing. As a file made from such weights has
+    them."""
+    out = b""
+    for weights in np.asarray(matrix, dtype=np.float64).reshape(-1, 128):
+        small, scale = one_of_three(weights)
+        for half_of in (small[:64], small[64:]):
+            out += half(scale) + bytes(sum(int(two) << 2 * place for place, two in enumerate(four)) for four in (half_of + 1).reshape(-1, 4))
+    return out
+
+
 def where_of_three(at):
     """Where the weight numbered ``at`` of a run of 128, each one of three, is kept: which of the run's 26 bytes,
     and which of the byte's numbers (the first the most significant)."""
@@ -274,7 +286,7 @@ def as_ptq1_0(matrix):
 
 COLUMNS = {"Q8_0": 32, "Q4_0": 32, "Q5_0": 32, "IQ4_NL": 32, "Q2_0": 64, "PQ2_0": 128, "PTQ1_0": 128}  # the columns a block of a kind takes, where not 256
 PACKED = {"Q8_0": as_q8_0, "Q4_K": as_q4_k, "Q5_K": as_q5_k, "Q6_K": as_q6_k, "IQ4_NL": as_iq4_nl, "Q3_K": as_q3_k, "Q4_0": as_q4_0, "Q5_0": as_q5_0,
-          "Q2_0": as_two_bits(64), "PQ2_0": as_two_bits(128), "PTQ1_0": as_ptq1_0}
+          "Q2_0": as_two_bits(64), "PQ2_0": as_two_bits(128), "PTQ1_0": as_ptq1_0, "Q2_0 in pairs": as_two_bits_in_pairs}
 
 
 def kept_as(kind, value):
@@ -341,7 +353,8 @@ def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=No
     with one more block after the model's layers, as a file has for guessing at tokens to come (the first layer's
     tensors again and one that no layer has), said to be so (``True``) or not said (``"unsaid"``). ``turned``: as
     a file that keeps its matrices turned (``kept_turned``; ``kinds`` must have every tensor 32-bit floating
-    point)."""
+    point); a third of ``turned``, a function of a tensor's name, says how each is then packed (the name of a
+    kind, or ``None`` for 32-bit floating point: the weights are then what that packing keeps of them)."""
     import json
 
     from safetensors.torch import load_file
@@ -359,9 +372,9 @@ def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=No
         if beyond is True:
             about += [(f"{kind_of_model}.block_count", 4, struct.pack("<I", layers + 1)), (f"{kind_of_model}.nextn_predict_layers", 4, struct.pack("<I", 1))]
     if turned:  # (a block of columns, a random generator): those such a file keeps turned kept so
-        block, rng = turned
+        block, rng, *packed = turned
         heads = (config["linear_value_head_dim"], config["linear_num_key_heads"], config["linear_num_value_heads"] // config["linear_num_key_heads"])
-        tensors, signs, names, table = kept_turned(tensors, block, heads, rng)
+        tensors, signs, names, table = kept_turned(tensors, block, heads, rng, *packed)
         about += said_of_turning(names, table, signs, block)
         about += [(f"{kind_of_model}.ssm.time_step_rank", 4, struct.pack("<I", config["linear_num_value_heads"])), (f"{kind_of_model}.ssm.group_count", 4, struct.pack("<I", config["linear_num_key_heads"]))]
     return a_file(path, tensors, said=about)
@@ -405,12 +418,14 @@ def said_of_turning(names, table, signs, block, said=()):
     return [("prism.hadamard." + key, *entry) for key, entry in about.items() if entry is not None]
 
 
-def kept_turned(tensors, block, heads, rng):
+def kept_turned(tensors, block, heads, rng, packing=lambda name: None):
     """A file's tensors (name -> (kind's number, shape, bytes), the matrices 32-bit floating point) with the
     matrices such a file keeps turned kept so, the signs by width, and the names turned (the layers' and the
     scores'; the table's). A matrix kept turned is such that what it gives, summed against numbers put through
     ``before_a_matrix``, is what the matrix itself gives summed against the numbers: held to that here, on numbers
-    of its own. ``heads``: of the one matrix whose columns are in another order."""
+    of its own. ``heads``: of the one matrix whose columns are in another order. ``packing``: by a tensor's name,
+    the kind a turned matrix is then packed in (what the file keeps is then that packing's weights), or ``None``
+    for 32-bit floating point."""
     signs, names, table, out = {}, [], [], dict(tensors)
     for name, (kind, shape, packed) in tensors.items():
         part = name.split(".")[-2] if name.startswith("blk.") else name.removesuffix(".weight")
@@ -426,7 +441,7 @@ def kept_turned(tensors, block, heads, rng):
             assert np.allclose(sign @ (mixing @ turned[3]), matrix[3], atol=1e-12)
         else:
             assert np.allclose(turned @ (mixing @ (sign @ (order @ against))), matrix @ against, atol=1e-10), name
-        out[name] = (kind, shape, turned.astype("<f4").tobytes())
+        out[name] = (kind, shape, turned.astype("<f4").tobytes()) if packing(name) is None else (NUMBER[packing(name).split()[0]], shape, PACKED[packing(name)](turned))
         (table if name == "token_embd.weight" else names).append(name)
     return out, signs, names, table
 

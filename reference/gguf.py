@@ -179,22 +179,34 @@ def q5_0(data, shape):
     return Blocks(runs.KINDS[3], shape, runs.five_bits_from_the_middle(blocks[:, 2:]).view(np.uint8).reshape(-1, 32), halves(blocks[:, :2]), None, None, None)
 
 
-def two_bits(run):
-    def read(data, shape):
-        blocks = data.reshape(-1, 2 + run // 4)
-        return Blocks(runs.IN_TWO_BITS[run], shape, blocks[:, 2:], halves(blocks[:, :2]), None, None, None)
-    return read
+TWO_BITS = runs.KINDS[5]
+
+
+def pq2_0(data, shape):
+    blocks = data.reshape(-1, 34)
+    return Blocks(TWO_BITS, shape, blocks[:, 2:], halves(blocks[:, :2]), None, None, None)
+
+
+def q2_0(data, shape):
+    """(A scale to every 64 weights. Where every two of a row's that follow each other are the same scale, which
+    is how a file made of weights with a scale to every 128 has them, it is kept as the kind of 128, the same
+    weights; else as it is, which no core sums.)"""
+    blocks = data.reshape(-1, 18)
+    d = halves(blocks[:, :2])
+    if shape[-1] % 128 == 0 and np.array_equal(d[::2], d[1::2]):
+        return Blocks(TWO_BITS, shape, np.ascontiguousarray(blocks[:, 2:]).reshape(-1, 32), d[::2], None, None, None)
+    return Blocks(runs.IN_TWO_BITS_OF_64, shape, blocks[:, 2:], d, None, None, None)
 
 
 def ptq1_0(data, shape):
-    """(Kept as the kind of 2 bits in runs of 128, which holds the same weights. A run's scale comes after its
-    weights here.)"""
+    """(Kept as the kind of 2 bits a weight, which holds the same weights. A run's scale comes after its weights
+    here.)"""
     blocks = data.reshape(-1, 28)
-    return Blocks(runs.IN_TWO_BITS[128], shape, runs.of_three_as_two_bits(blocks[:, :26]), halves(blocks[:, 26:]), None, None, None)
+    return Blocks(TWO_BITS, shape, runs.of_three_as_two_bits(blocks[:, :26]), halves(blocks[:, 26:]), None, None, None)
 
 
 READERS = {"Q3_K": q3_k, "Q4_0": q4_0, "Q5_0": q5_0, "Q8_0": q8_0, "Q4_K": with_offsets(runs.KINDS[0], 144), "Q5_K": with_offsets(runs.KINDS[1], 176), "Q6_K": q6_k, "IQ4_NL": iq4_nl,
-           "Q2_0": two_bits(64), "PQ2_0": two_bits(128), "PTQ1_0": ptq1_0}
+           "Q2_0": q2_0, "PQ2_0": pq2_0, "PTQ1_0": ptq1_0}
 
 
 TURNED = "prism.hadamard."  # what a file says of itself begins so where its matrices are kept times signs and a mixing of their columns (a Hadamard matrix)
@@ -206,13 +218,15 @@ AS_A_TABLE = {"IQ4_NL": "steps", "Q4_0": "even", "Q5_0": "five"}  # the kinds a 
 def columns_a_block(kind):
     """The columns a super-block of a kind of tensor takes (the file's name for the kind)."""
     return {"Q8_0": runs.KINDS[3], "Q4_K": runs.KINDS[0], "Q5_K": runs.KINDS[1], "Q6_K": runs.KINDS[2], "IQ4_NL": runs.IN_STEPS, "Q3_K": runs.KINDS[4],
-            "Q4_0": runs.KINDS[3], "Q5_0": runs.KINDS[3], "Q2_0": runs.IN_TWO_BITS[64], "PQ2_0": runs.IN_TWO_BITS[128], "PTQ1_0": runs.IN_TWO_BITS[128]}[kind].columns
+            "Q4_0": runs.KINDS[3], "Q5_0": runs.KINDS[3], "Q2_0": runs.IN_TWO_BITS_OF_64, "PQ2_0": TWO_BITS, "PTQ1_0": TWO_BITS}[kind].columns
 
 
 class File:
     """A GGUF file opened: ``said`` (what it says of itself, by key; a long list as its length only, but what it
     says of how its matrices are turned, which is whole) and
     ``tensors`` (name -> kind, shape with rows first, where its bytes start, how many bytes)."""
+
+    turning = None  # how its matrices are kept turned (``Turning``): read as it lies, a file is not asked that (``TurnedBack``)
 
     def __init__(self, path, long=64):
         self.path = pathlib.Path(path)
@@ -326,6 +340,8 @@ class InParts:
     that say how many they are of, or how many tensors there are in all, are held to it: a part left out would be
     a model with tensors missing, and some models are read whichever tensors they have."""
 
+    turning = None  # (as ``File``)
+
     def __init__(self, paths, long=64):
         self.parts = [File(path, long) for path in paths]
         self.path = self.parts[0].path
@@ -423,6 +439,15 @@ GUESSINGS_OWN = {"enorm": "pre_fc_norm_embedding", "hnorm": "pre_fc_norm_hidden"
 ENTERING = ("fc_embedding", "fc_hidden")  # the columns a token's row is summed by, then the columns one of the streams is
 
 
+@dataclasses.dataclass(frozen=True)
+class Turning:
+    """How a file keeps its matrices turned: every ``block`` columns mixed (a Hadamard matrix over the root of
+    ``block``), each column with a sign first, +1 or -1: ``signs``, by how many columns a matrix has."""
+
+    block: int
+    signs: dict
+
+
 TURNED_BACK = "turned back"  # the kind ``TurnedBack`` says a tensor is of where it gives the tensor turned back: 64-bit floating point, made from what the file keeps
 
 
@@ -461,7 +486,10 @@ class TurnedBack:
     them the other way round); its columns are put in the file's order.
 
     The tensors turned back are said to be of the kind ``TURNED_BACK``: their runs of small whole numbers are not
-    the model's weights, and are not given as its."""
+    the model's weights, and are not given as its (``blocks``). They are given as what they are (``kept``) to
+    whoever computes as the file's own program does, turning what a matrix is summed against (``turning`` says
+    how) and leaving the matrix as it lies; ``rows_turned`` names the tensors whose rows are what is turned (a
+    table: a row read from it is mixed and then given the signs)."""
 
     def __init__(self, file):
         self.file, self.path = file, file.path
@@ -480,8 +508,9 @@ class TurnedBack:
             raise ValueError(f"{self.path.name} keeps its matrices turned with {len(values)} signs for matrices of {widths} columns (blocks of {self.block}): "
                              "not a sign of +1 or -1 a column for each of those widths, each whole blocks")
         self.signs = {wide: values[sum(widths[:at]):sum(widths[:at + 1])].astype(np.float64) for at, wide in enumerate(widths)}
+        self.turning = Turning(self.block, {wide: signs.astype(np.int8) for wide, signs in self.signs.items()})
         names, table = list(said.get("weight_names", [])), list(said.get("inverse_weight_names", []))
-        self.turned = set(names) | set(table)
+        self.turned, self.rows_turned = set(names) | set(table), frozenset(table)
         if len(self.turned) != len(names) + len(table) or not self.turned <= file.tensors.keys():
             raise ValueError(f"{self.path.name} names matrices it keeps turned twice, or that it does not have: {sorted((self.turned - file.tensors.keys()) or self.turned)[0]}")
         for name in sorted(self.turned):
@@ -531,6 +560,12 @@ class TurnedBack:
         if name in self.turned:
             raise ValueError(f"{name} is kept turned: its runs of small whole numbers are not the model's weights")
         return self.file.blocks(name)
+
+    def kept(self, name):
+        """A tensor kept turned as the runs of small whole numbers the file has (not the model's weights: what the
+        file's own program sums turned values against, in the order of columns it was turned in); None for a
+        tensor that is not kept turned, or not in runs."""
+        return self.file.blocks(name) if name in self.turned and self.file.tensors[name][0] in READERS else None
 
     def steps(self, name):
         return None if name in self.turned else self.file.steps(name)
@@ -585,6 +620,7 @@ class AsItsOriginal:
 
     def __init__(self, file, said, heads_put_back=True):
         self.file, self.names, self.shapes = file, {}, {}
+        self.turning = file.turning  # how the file keeps matrices turned (``Turning``; ``turned`` gives one as it is kept), or None
         self.heads_out = 0
         self.taken = {}  # the original's name -> (the rows, the columns) of the file's tensor it is (None: all of them, as they lie)
         self.joined = {}  # the original's name -> the file's tensors that are its rows, one after another
@@ -639,7 +675,7 @@ class AsItsOriginal:
         if own is not None and layers is not None and own != int(layers):
             raise ValueError(f"{file.path.name}: {blocks} blocks, the last {guessing} for guessing at tokens to come, leave {own} layers where the original says {layers}")
         self.beyond = []
-        by_heads_columns = set()  # the originals whose columns are taken by head of values: given as they lie where one layer's cannot be put back
+        by_heads_columns = self.by_heads = set()  # the originals whose columns are taken by head of values: given as they lie where one layer's cannot be put back
         for name, (kind, shape, _, _) in file.tensors.items():
             past = own is not None and name.startswith("blk.") and name.split(".")[1].isdigit() and int(name.split(".")[1]) >= own
             if past:
@@ -765,6 +801,28 @@ class AsItsOriginal:
         if rows is not None:
             blocks = blocks.rows(rows)
         return blocks if columns is None else blocks.columns(columns)
+
+    def turned(self, name):
+        """A tensor the file keeps turned, as it is kept: its runs of small whole numbers (the rows the original has,
+        in its order), and whether it is the tensor's rows that are turned (a table's) and not what it is summed
+        against. For whoever turns the values (``turning``) and sums them against the matrix as it lies. None
+        where the file does not keep the tensor turned in runs a model's sums are taken by, or not whole.
+
+        The matrix whose columns go by head of values was turned in the original's order of heads, whatever order
+        the file has: it is given, as it lies, where the model gives that matrix its heads in the original's order
+        (``heads_out`` 0), and not where it gives them in the file's (it is then read turned back, like any
+        number)."""
+        if self.turning is None or name not in self.names or name in self.joined:
+            return None
+        blocks = self.file.kept(self.names[name])
+        rows, columns = self.taken.get(name, (None, None))
+        if name in self.by_heads:
+            if self.heads_out:
+                return None
+            columns = None
+        if blocks is None or blocks.kind not in runs.KINDS or columns is not None:
+            return None
+        return (blocks if rows is None else blocks.rows(rows)), self.names[name] in self.file.rows_turned
 
 
 def main():

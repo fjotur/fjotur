@@ -1047,7 +1047,7 @@ def test_what_was_written_costs_a_token_its_penalties():
     assert drawn == {2, 3}  # the best few are the best after the penalties
 
 
-def a_model_with_layers_of_two_kinds(directory, tied=False, kinds=None, value_heads=4, experts=0, as_given_out=False, value_wide=24, inner=(24, 40)):
+def a_model_with_layers_of_two_kinds(directory, tied=False, kinds=None, value_heads=4, experts=0, as_given_out=False, value_wide=24, inner=(24, 40), width=64, feeds=96):
     """A small random model of the kind whose layers are of two kinds (three that keep a matrix to one of
     attention with a gate, or as ``kinds`` says layer by layer), made and saved by the library; skipped where the
     library is not there or has no such model. Every gain and every number a head keeps for itself is moved off
@@ -1055,10 +1055,10 @@ def a_model_with_layers_of_two_kinds(directory, tied=False, kinds=None, value_he
     position goes through), in place of one feed-forward step. ``as_given_out``: saved with a layer's experts
     all in two arrays, as such models are given out (the library, saving one, names every expert on its own)."""
     transformers = pytest.importorskip("transformers")
-    feed = dict(moe_intermediate_size=inner[0], shared_expert_intermediate_size=inner[1], num_experts=experts, num_experts_per_tok=2) if experts else dict(intermediate_size=96)
+    feed = dict(moe_intermediate_size=inner[0], shared_expert_intermediate_size=inner[1], num_experts=experts, num_experts_per_tok=2) if experts else dict(intermediate_size=feeds)
     try:
         config = transformers.AutoConfig.for_model(
-            "qwen3_5_moe_text" if experts else "qwen3_5_text", vocab_size=VOCAB, hidden_size=64, num_hidden_layers=len(kinds) if kinds else 8, num_attention_heads=4,
+            "qwen3_5_moe_text" if experts else "qwen3_5_text", vocab_size=VOCAB, hidden_size=width, num_hidden_layers=len(kinds) if kinds else 8, num_attention_heads=4,
             num_key_value_heads=2, head_dim=32, linear_num_key_heads=2, linear_num_value_heads=value_heads, linear_key_head_dim=16, linear_value_head_dim=value_wide,
             linear_conv_kernel_dim=4, tie_word_embeddings=tied, max_position_embeddings=512, **feed, **({"layer_types": kinds} if kinds else {}))
     except (KeyError, ValueError):
@@ -3250,6 +3250,10 @@ import gguf  # noqa: E402
 import runs  # noqa: E402
 from gguf_files import a_gguf_of, a_gguf_of_two_kinds  # noqa: E402
 
+# The kinds of runs the cores sum by: all but the last (2 bits a weight, each what its bits say less 1), which so
+# far only the reference sums by; a core given a matrix of it refuses the model.
+SUMMED = runs.KINDS[:5]
+
 # which kind of block each matrix of the small model is written in: every kind among a layer's (the token table and
 # the scores' own are said with the model: with offsets where a token's row is read from it, and without)
 IN_RUNS = {"q_proj.weight": "Q4_K", "k_proj.weight": "Q5_K", "v_proj.weight": "Q6_K", "o_proj.weight": "Q8_0", "gate_proj.weight": "Q4_K", "up_proj.weight": "Q6_K",
@@ -3287,7 +3291,7 @@ def runs_at_their_most(kind, rows, columns, made):
     return runs.arrays_of(kind, small, d, -d if kind.offsets else None, scale, offset, rows)
 
 
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_the_core_multiplies_a_row_out_as_the_reference_does(either, number):
     """A token's row of a table kept in runs is its weights multiplied out: every kind, with and without a scale
     a run and offsets, numbers at their most."""
@@ -3306,16 +3310,19 @@ def test_the_core_multiplies_a_row_out_as_the_reference_does(either, number):
 
 def test_the_cores_kinds_of_runs_are_the_references():
     """The kinds are said three times (the reference, the loader, the C side) and are to be the same ones."""
+    from fjotur.engines.whole import card
     from fjotur.engines.whole import runs as of_the_core
 
     assert of_the_core.KINDS == tuple((kind.run, kind.runs, kind.size, kind.scaled, kind.offsets) for kind in runs.KINDS)
     assert [of_the_core.parts_of(number) for number in range(len(runs.KINDS))] == [runs.parts_of(kind) for kind in runs.KINDS]
-    assert of_the_core.PARTS == runs.PARTS and of_the_core.VALUES_RUN == runs.VALUES_RUN and core.build().runs_known() == len(runs.KINDS)
+    assert of_the_core.PARTS == runs.PARTS and of_the_core.VALUES_RUN == runs.VALUES_RUN
+    # (the cores sum by the first so many; the last kind, 2 bits a weight, is the reference's alone so far, and a model that has it is refused)
+    assert core.build().runs_known() == card.RUNS_SUMMED == len(SUMMED) == len(runs.KINDS) - 1
 
 
 def test_the_core_unpacks_small_numbers_as_the_reference_does(either):
     made = np.random.default_rng(31)
-    for number, kind in enumerate(runs.KINDS):
+    for number, kind in enumerate(SUMMED):
         blocks = np.concatenate([made.integers(0, 256, (40, kind.size)), np.zeros((1, kind.size)), np.full((1, kind.size), 255), np.full((1, kind.size), 127), np.full((1, kind.size), 128)]).astype(np.uint8)
         want = kind.small(blocks).reshape(len(blocks), -1)
         for block, theirs in zip(blocks, want):
@@ -3397,7 +3404,7 @@ def a_product_kept_in_runs_alone(lib, number, parts, by, x, handle, threads):
     return out
 
 
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_a_product_kept_in_runs_is_summed_as_the_reference_does_whatever_its_shape(lib, number):
     """A way that takes rows in groups of 64, positions in lots of 16 and several lots at a time, and columns 256
     at a time has some left over at every end: rows that fill no group, positions that fill no lot, and (in the
@@ -3428,7 +3435,7 @@ def test_every_step_of_a_model_kept_in_runs_without_vector_instructions(exported
     assert not [what for what, same in results if not same]
 
 
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_the_cores_sums_of_runs_at_the_most_every_number_can_be(exported_in_runs, either, number):
     """One product's matrix put in place of the model's, of a kind at a time: rows whose every scale, small number
     and offset is the largest its array can hold (``runs_at_their_most``), rows of any numbers, against values at
@@ -3492,6 +3499,12 @@ def test_what_does_not_compute_weights_kept_in_runs_says_so(exported_in_runs, tm
             opened({**arrays, "1.up.runs": np.array([len(runs.KINDS)])})
         with pytest.raises(ValueError, match="are not those of a matrix kept in runs of the kind it says"):
             opened({key: value for key, value in arrays.items() if key != "0.q.run.less"})
+        # a kind only the reference sums by so far, and values turned before the sums: neither is summed as something else
+        two_bits = runs_at_their_most(runs.KINDS[len(SUMMED)], arrays["1.up.f"].shape[0], 256, np.random.default_rng(3))
+        with pytest.raises(ValueError, match=r"1\.up is kept in runs of a kind this core does not sum by yet \(the file's '1\.up\.runs' says 5\)"):
+            opened({**{key: value for key, value in arrays.items() if not key.startswith("1.up.")}, **{f"1.up.{what}": value for what, value in two_bits.items()}})
+        with pytest.raises(ValueError, match="its sums take values turned first.*no core here computes that yet"):
+            opened({**arrays, "values.turned": np.array([64]), "turned.widths": np.array([256]), "turned.signs": np.ones(256, dtype=np.int8)})
     with pytest.raises(ValueError, match="of a kind this does not know"):
         integer_spec.Reference({**arrays, "1.up.runs": np.array([len(runs.KINDS)])})
     with pytest.raises(ValueError, match="computes 8-bit weights a row only"):
@@ -3550,6 +3563,134 @@ def test_layers_of_two_kinds_kept_in_runs_are_the_references(tmp_path, lib, pool
         assert {how for how, count in model.tally().items() if count} == set(model.goes.values())
 
 
+def test_values_are_turned_by_sums_and_differences_as_the_mixing_matrix_gives_them():
+    """What a matrix kept turned is summed against: the values times their signs, every block of columns times the
+    matrix of +1 and -1 (taken by sums and differences of halves: the same numbers), over the block's root,
+    halves upward. Worked by hand for a block of four; any numbers for larger blocks, against the matrix itself.
+    A block whose root is not a shift, and columns that are not whole blocks, are refused. A value past 16 bits,
+    where a block's columns all pull one way, is cut off there and counted."""
+    made = torch.Generator().manual_seed(4)
+    for block in (2, 4, 16, 64, 1024):
+        x = torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (3, 2 * block if block < 1024 else block), generator=made)
+        want = integer_spec.mixed(x, block, torch.ones(x.shape[1], dtype=torch.int64)).to(torch.int64)
+        assert torch.equal(integer_spec.mixed_whole(x, block), want) and int(want.abs().max()) > integer_spec.TOP
+        if block > 2 and block != 1024:
+            signs = torch.randint(0, 2, (x.shape[1],), generator=made) * 2 - 1
+            root = math.isqrt(block)
+            by_hand = torch.tensor([[(int(n) * 2 + root) // (2 * root) for n in row] for row in integer_spec.mixed(x, block, signs).to(torch.int64).tolist()])
+            assert torch.equal(integer_spec.turned(x, block, signs), by_hand)
+    signs = torch.tensor([1, -1, 1, 1])
+    assert integer_spec.turned(torch.tensor([[1, 2, 3, 4]]), 4, signs).tolist() == [[3, 1, -4, 2]]  # (1, -2, 3, 4: sums 6, 2, -8, 4, halved)
+    assert integer_spec.turned(torch.tensor([[1, 0, 0, 0], [-1, 0, 0, 0], [0, 3, 0, 0]]), 4, signs).tolist() == [[1, 1, 1, 1], [0, 0, 0, 0], [-1, 2, -1, 2]]  # (halves upward)
+    for block in (2, 8, 32, 12, 0):
+        with pytest.raises(ValueError, match="only blocks of a power of four"):
+            integer_spec.turned(torch.zeros(1, 96, dtype=torch.int64), block, torch.ones(96, dtype=torch.int64))
+    with pytest.raises(ValueError, match="96 columns are not mixed in blocks of 64"):
+        integer_spec.turned(torch.zeros(1, 96, dtype=torch.int64), 64, torch.ones(96, dtype=torch.int64))
+
+    class Counting:
+        a, seen = {"m.turned": torch.tensor([1])}, []
+
+        def counted(self, kind, value, limit):
+            self.seen.append((kind, int((value.abs() >= limit).sum()), limit))
+
+    values, most, asked = integer_spec.TurnedWhereKeptSo(4, {4: signs}), integer_spec.TOP, Counting()
+    one_way = torch.tensor([[most, -most, most, most], [5, 0, 0, 0]])
+    assert values.of(asked, one_way, "m").tolist() == [[most, 0, 0, 0], [3, 3, 3, 3]] and asked.seen == [("turned", 1, most)]
+    assert values.of(asked, one_way, "another") is one_way and len(asked.seen) == 1  # (a matrix not said to be kept turned takes the values as they come)
+    with pytest.raises(ValueError, match="values of 8 columns are to be turned, and the file has signs for \\[4\\] columns only"):
+        values.of(asked, torch.zeros(1, 8, dtype=torch.int64), "m")
+    assert values.of_rows(torch.tensor([[1, 2, 3, 4]]))[0].tolist() == [[10, 2, -4, 0]] and values.of_rows(torch.tensor([[1, 2, 3, 4]]))[1] == 1  # (mixed, then the signs; finer by the root's bit)
+
+
+def packed_in_two_bits(name):
+    """How the small model kept turned has each matrix packed: the three ways a file packs weights that are each one
+    of three, a layer each; and one matrix with a scale to every 64 that its neighbour does not share."""
+    if name == "blk.0.ffn_up.weight":
+        return "Q2_0"
+    return {"blk.1.": "PTQ1_0", "blk.2.": "Q2_0 in pairs"}.get(name[:6], "PQ2_0")
+
+
+@pytest.mark.parametrize("put_back", [True, False], ids=["the heads in the original's order", "the heads in the file's order"])
+def test_a_model_kept_turned_in_two_bits_is_written_as_its_file_keeps_it(tmp_path, put_back):
+    """A model whose file keeps every matrix turned (times signs and a mixing of its columns) with weights that are
+    each one of three: the whole-number model has each such matrix as the file's own 2 bits a weight, said to be
+    kept turned, and its sums take the values turned the same way; a row read from the table is turned back. The
+    scores are near those of the model the file is (its matrices turned back, in floating point), and nowhere
+    near them with the turning left out, the table's rows left as they lie, or other signs.
+
+    A matrix the file keeps in floating point is turned as the others are and kept 8 bits a weight, so that
+    every sum of a value takes the value turned; so is one whose 2 bits have a scale to every 64 columns that are
+    not the same two by two. The matrix that takes its columns by head of values was turned in the original's
+    order of heads: it is kept as it lies where the model gives it its heads in that order, and turned again
+    from its numbers, 8 bits a weight, where the model gives them in the file's."""
+    a_model_with_layers_of_two_kinds(tmp_path, value_heads=4, value_wide=32, width=128, feeds=256, kinds=["linear_attention"] * 3 + ["full_attention"])
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    a_gguf_of_two_kinds(tmp_path, tmp_path / "turned.gguf", kinds={"": "F32"}, turned=(64, np.random.default_rng(5), packed_in_two_bits))
+    lying = gguf.File(tmp_path / "turned.gguf")
+    source = gguf.AsItsOriginal(gguf.opened(tmp_path / "turned.gguf"), said, heads_put_back=put_back)
+    assert source.turning.block == 64 and sorted(source.turning.signs) == [128, 256] and source.heads_out == (0 if put_back else 1)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        arrays = integer_spec.whole_numbers(integer_model.Model(source), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
+    # what the file says of the turning, as the model's own arrays
+    assert arrays["values.turned"].tolist() == [64] and arrays["turned.widths"].tolist() == [128, 256] and arrays["turned.signs"].dtype == np.int8 and "values.mix" not in arrays
+    widths, values = lying.said["prism.hadamard.sign_widths"], np.array(lying.said["prism.hadamard.sign_values"])
+    theirs = {wide: values[sum(widths[:at]):sum(widths[:at + 1])] for at, wide in enumerate(widths)}
+    assert np.array_equal(arrays["turned.signs"], np.concatenate([theirs[128], theirs[256]])) and set(np.unique(arrays["turned.signs"]).tolist()) == {-1, 1}
+    # every matrix is said to be kept turned; those of 2 bits are the file's bytes as they lie (the rows the original has), the rest 8 bits a weight
+    kinds = {key[:-len(".runs")]: int(value[0]) for key, value in arrays.items() if key.endswith(".runs")}
+    assert all(f"{name}.turned" in arrays and arrays[f"{name}.turned"].tolist() == [1] for name in kinds) and not [key for key in arrays if key.endswith(".w") and "taps" not in key]
+    in_bytes = {f"{layer}.{short}" for layer in range(3) for short in ("write", "fade")} | {"0.up"} | (set() if put_back else {f"{layer}.o" for layer in range(3)})
+    assert {name for name, kind in kinds.items() if kind == 3} == in_bytes and {kind for name, kind in kinds.items() if name not in in_bytes} == {5}
+    assert {"embed", "head", "0.q", "0.k", "0.v", "0.z", "0.gate", "0.down", "3.q", "3.k", "3.v", "3.let", "3.o", "3.up"} <= kinds.keys() and len(kinds) == 40
+    keys = 2 * 16
+    for name, mine, rows in (("1.o", "blk.1.ssm_out.weight", slice(None)), ("2.o", "blk.2.ssm_out.weight", slice(None)), ("0.o", "blk.0.ssm_out.weight", slice(None)),
+                             ("0.q", "blk.0.attn_qkv.weight", slice(0, keys)), ("1.k", "blk.1.attn_qkv.weight", slice(keys, 2 * keys)), ("3.down", "blk.3.ffn_down.weight", slice(None)),
+                             ("2.gate", "blk.2.ffn_gate.weight", slice(None)), ("embed", "token_embd.weight", slice(None)), ("head", "output.weight", slice(None))):
+        if kinds[name] == 5:
+            kept = lying.blocks(mine)
+            assert kept.kind is runs.KINDS[5] and np.array_equal(arrays[f"{name}.small"], kept.small.reshape(kept.shape[0], -1)[rows]), name
+    assert (kinds["0.o"], kinds["1.o"], kinds["2.o"]) == ((5, 5, 5) if put_back else (3, 3, 3)) and arrays["kept"].tolist()[4:] == ([] if put_back else [1])
+    assert lying.blocks("blk.0.ffn_up.weight").kind is runs.IN_TWO_BITS_OF_64 and source.turned("layers.0.mlp.up_proj.weight") is None
+    # the scores: near the model the file is, and far from it once the turning is not what the file's is
+    text, how = LONG[:120], integer_model.How("as the library computes it")
+    reference = integer_spec.Reference(arrays)
+    reference.cut = {}
+    with torch.no_grad():
+        original = integer_model.Model(source).forward(text, how, at=list(range(len(text))))
+        scores = reference.forward(text, at=list(range(len(text)))).double() / 2.0 ** integer_spec.LOGIT
+    apart = lambda got: float((got - original).pow(2).mean().sqrt())  # noqa: E731
+    assert float(original.std()) > 0.2 and apart(scores) < 0.035 and float((scores.argmax(-1) == original.argmax(-1)).double().mean()) > 0.85
+    assert reference.cut["turned"][0] == 0 and reference.cut["turned"][1] > 100_000  # (counted at every sum; none past 16 bits on this text)
+    signs = arrays["turned.signs"].copy()
+    signs[5] = -signs[5]
+    for what, changed in (("the turning left out", {key: value for key, value in arrays.items() if not key.endswith(".turned") or key in ("values.turned", "embed.turned")}),
+                          ("the table's rows as they lie", {key: value for key, value in arrays.items() if key != "embed.turned"}),
+                          ("one matrix's turning left out", {key: value for key, value in arrays.items() if key != "1.v.turned"}),
+                          ("one column's sign the other", {**arrays, "turned.signs": signs})):
+        with torch.no_grad():
+            got = integer_spec.Reference(changed).forward(text, at=list(range(len(text)))).double() / 2.0 ** integer_spec.LOGIT
+        assert apart(got) > 2 * apart(scores), what
+    # a file that says of the turning what is not known is refused in words
+    for wrong, why in (({"values.turned": np.array([32])}, "only blocks of a power of four"),
+                       ({"turned.signs": np.where(np.arange(384) == 7, 0, arrays["turned.signs"])}, "not \\+1 or -1 a column for each width"),
+                       ({"turned.widths": np.array([128, 250])}, "not \\+1 or -1 a column for each width"),
+                       ({"turned.widths": np.array([384])}, "values of 128 columns are to be turned, and the file has signs for \\[384\\] columns only"),
+                       ({"values.mix": np.array([32]), "mix.signs": np.ones(256, dtype=np.int8)}, "mixed"),
+                       ({"0.q.turned": np.array([2])}, "'0.q.turned' is not a matrix of the file said to be kept turned the one way known"),
+                       ({"0.nothing.turned": np.array([1])}, "'0.nothing.turned' is not a matrix of the file")):
+        with pytest.raises(ValueError, match=why), torch.no_grad():
+            integer_spec.Reference({**arrays, **wrong}).forward(text[:8])
+    with pytest.raises(ValueError, match="'0.down.turned' says a matrix is kept turned, in a file that does not say how values are turned"):
+        integer_spec.Reference({key: value for key, value in arrays.items() if key != "values.turned"})
+    with pytest.raises(ValueError, match="the table of tokens is kept turned, and the scores have no weights of their own"):
+        integer_spec.Reference({key: value for key, value in arrays.items() if not key.startswith("head.")})
+    # (the weights are turned by what a file's are, not by a mixing of this program's choosing as well)
+    with pytest.raises(ValueError, match="its values are not mixed another way as well"), torch.no_grad():
+        integer_spec.whole_numbers(integer_model.Model(source), [tokens(40, 3)], run=32, mix=32)
+
+
 # (where there is a card: recorded, with and without its runs of small steps made one kernel each and its own kernels; and step by step)
 ON_A_CARD = ["recorded", "recorded, separate steps", "recorded, no kernel of its own", "on a card, step by step"] if torch.cuda.is_available() else []
 
@@ -3594,7 +3735,7 @@ def test_a_model_kept_in_runs_is_the_references_on_a_cards_core(exported_in_runs
         assert np.array_equal(row[-1], reference.forward(texts[3])[0].numpy()), how
 
 
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_a_cards_sums_of_runs_at_the_most_every_number_can_be(exported_in_runs, number):
     """As for the processor's core: one product's matrix put in place of the model's, rows whose every number is
     the largest its array can hold among rows of any numbers, against values at their largest; some rows at a
@@ -3769,7 +3910,7 @@ def test_the_cards_kernel_narrows_values_as_it_is_written_down():
 
 
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])  # the scores are not what is tried
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_the_cards_kernel_sums_positions_against_runs_as_the_reference_does(exported_in_runs, number):
     """The card's own kernel for the sums against weights kept in runs (on a card where there is one, else its
     text run on this processor): one position and several, rows whose every number is the largest its array can
@@ -3822,7 +3963,7 @@ def several_at_once(from_, most):
 
 
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_the_cards_kernel_for_several_positions_at_once_gives_what_a_position_at_a_time_gives(exported_in_runs, number):
     """The card's kernel that reads a row's weights once for a few positions (on a card where there is one, else
     its text run on this processor), for every count of positions it takes at once: passes of one position fewer
@@ -3907,7 +4048,7 @@ def test_the_cards_kernel_for_several_positions_takes_only_the_passes_it_is_for(
 
 
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_the_cards_kernel_sums_each_position_against_runs_of_its_own(exported_in_runs, number):
     """The same kernel told which of several matrices kept one under another each position is summed against (a
     layer's experts): every kind, one position and several, the last matrix among them, rows of two super-blocks
@@ -4122,7 +4263,7 @@ def test_a_mixture_of_experts_kept_in_runs_is_the_references_on_a_cards_core(tmp
         assert held[short]["runs"]["small"].numel() == packed and held[short]["rows"] == arrays[f"0.e0.{short}.small"].shape[0], short
 
 
-@pytest.mark.parametrize("number", range(len(runs.KINDS)), ids=[kind.name.split(":")[0] for kind in runs.KINDS])
+@pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
 def test_a_card_sums_each_position_against_a_matrix_of_its_own_kept_in_runs(exported_in_runs, number):
     """The same of matrices kept in runs, every kind: several as one product, their rows still packed, rows whose
     every number is the largest its array can hold among them, against values at their largest."""

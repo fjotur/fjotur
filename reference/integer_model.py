@@ -1165,6 +1165,11 @@ class Folded:
     def blocks(self, name):
         return None  # read as numbers: a tensor changed here is no longer the runs the file kept
 
+    turning = None  # (and for the same reason none is given as its file keeps it turned)
+
+    def turned(self, name):
+        return None
+
 
 class StepsNormedBack:
     """Gemma 4's family: every layer attention with every head normalised (``NormedAttention``) and a feed-forward
@@ -1290,6 +1295,7 @@ class Files:
     which half of a larger model it belongs to), and the tensors themselves when asked for (``read``)."""
 
     heads_out = 0  # the last matrix of a layer that keeps one has its columns in the model's own order of heads (``ORDERS``)
+    turning = None  # its matrices are not kept turned (``gguf.Turning``: a file that keeps them so says how)
 
     def __init__(self, directory):
         from safetensors import safe_open
@@ -1317,6 +1323,10 @@ class Files:
 
     def blocks(self, name):
         """A tensor as runs of small whole numbers with a scale each, where the files keep it so: these never do."""
+        return None
+
+    def turned(self, name):
+        """A tensor as its file keeps it turned (``gguf.AsItsOriginal.turned``): these never do."""
         return None
 
 

@@ -50,6 +50,7 @@ from .stored import where_they_lie
 
 TOP, STREAM, LIMIT = 2**15 - 1, 2**23 - 1, 2**24
 NARROW = 127
+RUNS_SUMMED = 5  # the kinds of runs (``runs.KINDS``, the first so many) this core has kernels for: a matrix of a later kind is refused, not summed as another
 MADE = 2**31 - 1  # what a step makes is cut off at, where it is normalised before it is added to the stream
 # Columns of a head whose scores are summed in one product of halves: half a number is at most 255, so a sum over
 # this many columns is at most 258 x 255 x 255 = 16,776,450, under 2^24, and one column more would pass it.
@@ -1574,7 +1575,7 @@ class OnCard:
         # (each of a score's four sums of halves is taken in floating point, of ``SCORED`` columns at most: ``_attend``)
         normed = "kinds" in keys and by_grids.NORMED in [int(kind) for kind in arrays["kinds"]]
         # The matrices kept in runs of small whole numbers (name -> kind; ``runs``): they stay packed on the card
-        self.in_runs = by_runs.refuse_unless_computed(arrays, self.run, self.mix)
+        self.in_runs = by_runs.refuse_unless_computed(arrays, self.run, self.mix, RUNS_SUMMED)
         self.shapes = shapes_with_runs(arrays, self.in_runs)
         if tables:
             self.shapes["embed.w"] = (int(tables[0].vocab), self.width)

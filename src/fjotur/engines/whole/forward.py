@@ -1417,9 +1417,7 @@ class Whole(Passes):
         self.run = run_of(a)  # the sums take 8-bit values, scaled per run of this many columns (a model without them is refused there)
         self.mix = int(a["values.mix"][0]) if "values.mix" in a else 0  # and they are mixed in blocks of this many columns first
         # The matrices kept in runs of small whole numbers (name -> kind): done by this program's own sums, whatever the way
-        self.in_runs = by_runs.refuse_unless_computed(a, self.run, self.mix)
-        if any(kind >= lib.runs_known() for kind in self.in_runs.values()):
-            raise ValueError("its weights are kept in runs of a kind this build does not compute (the file's '….runs')")
+        self.in_runs = by_runs.refuse_unless_computed(a, self.run, self.mix, lib.runs_known())
         # the scores are taken against the token table itself, unless they have weights of their own
         self.tied = bool(tables[0].tied) if tables else "head.w" not in a and "head" not in self.in_runs
         self.f = {key: np.asarray(a[key]).astype(np.int64) for key in a.keys() if key.endswith(".f") and not key[0].isdigit() and key not in ("embed.f", "head.f")}

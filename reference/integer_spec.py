@@ -37,6 +37,16 @@ weights are mixed the same way when the model is written, with the division by B
 step that much larger; B is at most 256, so that a mixed value stays below 2^24. The final scores then have weights of their own ("head.w"), apart from the table the
 tokens are read from.
 
+A model made from a file that keeps its matrices turned says so instead ("values.turned": the block B; a sign for
+every column of the matrices of each width, "turned.widths" and "turned.signs"). Such a file's matrices are the
+model's times the signs and the mixing over the root of B, and they are kept as the file has them, in runs of small
+whole numbers (``runs``), each said to be kept turned ("NAME.turned"); the sum of such a matrix takes the values
+turned (``turned``): signs, mixing, and that over the root of B (a power of four, so the root is a shift), rounded.
+That is 16 bits again, since the mixing over its root keeps a position's length, so a run's step and every width
+after it are what they were: turned values are narrowed like any others. A row read from a table kept turned
+("embed.turned") is mixed and given the signs, on a grid finer by the root's bits; the scores then have weights of
+their own. Nothing of this is chosen when a model is written: the block and the signs are the file's.
+
 A layer whose feed-forward step is a mixture of experts ("moe": how many experts, how many a position goes
 through, how their weights are made by its number in ``MIXINGS``, and whether there is an expert every position
 goes through as well) is written with a router and each expert's gate, up and down
@@ -183,11 +193,35 @@ class Written:
     Where the source keeps its matrices in runs (its token table is: the sums are then against values in runs of
     32 columns, not mixed), a matrix it keeps in floating point is written in runs too, of 8 bits a weight
     (``in_runs_of_bytes``), if its rows are whole runs: such a source keeps in floating point the matrices it
-    would not have rounded far."""
+    would not have rounded far.
+
+    Where the source keeps its matrices turned (``turning``: each is the model's times signs and a mixing of its
+    columns, and its runs of small whole numbers are of that), a matrix is written as the source keeps it, and
+    said to be kept turned ("turned"): its sums are taken against values turned the same way (``turned``), which
+    comes to the model's own. A matrix such a source keeps in floating point, of a width it has signs for, is
+    turned likewise before it is written, so that every sum of a value takes the value turned, and it is narrowed
+    once. The table is written as it is kept too: a row read from it is turned back."""
 
     def __init__(self, model, mix, signs):
         self.model, self.mix, self.signs = model, mix, signs
-        self.source_in_runs = not mix and model.source.blocks("embed_tokens.weight") is not None
+        self.turning = model.source.turning
+        if mix and self.turning is not None:
+            raise ValueError("the source keeps its matrices turned, a mixing of its own: its values are not mixed another way as well")
+        self.source_in_runs = not mix and (self.turning is not None or model.source.blocks("embed_tokens.weight") is not None)
+
+    def said(self):
+        """What a model's file says of how its values are turned, where they are."""
+        if self.turning is None:
+            return {}
+        widths = sorted(self.turning.signs)
+        return {"values.turned": np.array([self.turning.block]), "turned.widths": np.array(widths), "turned.signs": np.concatenate([self.turning.signs[wide] for wide in widths]).astype(np.int8)}
+
+    def kept_turned(self, value):
+        """A matrix of plain numbers as a source that keeps its matrices turned would keep it: its columns times
+        their signs and mixed, over the root of the block. Summed against turned values it gives what the matrix
+        gives against the values."""
+        turning = self.turning
+        return mixed(value.to(F), turning.block, torch.from_numpy(turning.signs[value.shape[-1]])) / math.sqrt(turning.block)
 
     def for_mixed(self, value):
         """The weights that give the same sums against mixed values: mixed the same way, over the block's size."""
@@ -200,12 +234,18 @@ class Written:
     def named(self, name, by=1.0, against_mixed=True, rows=None):
         """One of the model's own matrices (or the ``rows`` of it: a slice, or the rows' numbers), times ``by``;
         ``against_mixed``: whether its sums are taken against mixed values."""
+        kept = self.model.source.turned(name) if self.turning is not None else None
+        if kept is not None and kept[1] != against_mixed:  # (its rows are turned and it is read by rows, or its columns are and it is summed by)
+            blocks = kept[0] if rows is None else kept[0].rows(rows)
+            return {**runs.arrays_of(blocks.kind, blocks.small, blocks.d, blocks.less, blocks.scale, blocks.offset, blocks.shape[0], by), "turned": np.array([1])}
         blocks = self.model.source.blocks(name)
         if blocks is None:
             value = self.model.raw[name]
             if rows is not None:
                 value = value[torch.as_tensor(rows) if isinstance(rows, np.ndarray) else rows]
             if self.source_in_runs and value.ndim == 2 and value.shape[1] % runs.KINDS[3].run == 0:
+                if self.turning is not None and against_mixed and value.shape[1] in self.turning.signs:
+                    return {**in_runs_of_bytes(self.kept_turned(value * by)), "turned": np.array([1])}
                 return in_runs_of_bytes(value * by)
 
             def made(part):
@@ -381,6 +421,7 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True, out=None):
         put(out, "embed", weights.named("embed_tokens.weight", 1.0 if model.embed_by is None else model.embed_by, against_mixed=False))
     if mix:
         out["values.mix"], out["mix.signs"] = np.array([mix]), signs.numpy()
+    out.update(weights.said())
     # the scores' own weights: the table mixed, or a table of their own, or the table without what a token's row is multiplied by
     if tables and (mix or model.head_name != "embed_tokens.weight" or model.embed_by is not None or model.scores_over is not None):
         put(out, "head", weights.named(model.head_name, 1.0 if model.scores_over is None else 1 / model.scores_over))
@@ -579,6 +620,42 @@ def mixed(x, block, signs):
         raise SystemExit(f"{cols} columns do not divide into blocks of {block}")
     turned = (x.to(F) * signs[:cols].to(F)).reshape(*x.shape[:-1], cols // block, block) @ mixing(block)
     return turned.reshape(x.shape)
+
+
+def mixed_whole(x, block):
+    """``x`` (64-bit whole numbers) with every block of ``block`` columns times ``mixing``, taken by sums and
+    differences of halves, a block's two halves, then each half's, down to pairs: the numbers the matrix gives,
+    without it (a block of 1,024 columns is a million of its numbers to every block)."""
+    cols = x.shape[-1]
+    if block < 1 or block & (block - 1) or cols % block:
+        raise ValueError(f"{cols} columns are not mixed in blocks of {block}: blocks of a power of two, a whole number of them")
+    out, half = x.reshape(-1, block), 1
+    while half < block:
+        pairs = out.reshape(-1, block // (2 * half), 2, half)
+        out = torch.stack([pairs[:, :, 0] + pairs[:, :, 1], pairs[:, :, 0] - pairs[:, :, 1]], 2).reshape(-1, block)
+        half *= 2
+    return out.reshape(x.shape)
+
+
+def root_of(block):
+    """How many bits the root of ``block`` is a shift by: a block is a power of four, so that its root is a power of two."""
+    bits = block.bit_length() - 1
+    if block < 4 or block != 1 << bits or bits % 2:
+        raise ValueError(f"values turned in blocks of {block} columns: only blocks of a power of four, whose root is a shift, are computed")
+    return bits // 2
+
+
+def turned(x, block, signs):
+    """What a matrix kept turned is summed against, of the values ``x`` (whole numbers within 16 bits): every
+    column times its sign, every block of ``block`` columns mixed (``mixed_whole``), and that over the root of
+    ``block``, rounded to the nearest, halves upward.
+
+    Mixing over the root keeps a row's length, so what comes out is of the size of what went in and is taken as
+    16-bit values again, on the grid the values were on: nothing after it is wider than it was. One number can
+    still be past 16 bits, where a block's columns nearly all pull the way of one of the mixing's rows; whoever
+    asks cuts it off at the limit, and counts it."""
+    root = root_of(block)
+    return shift(mixed_whole(x * signs, block), root)
 
 
 def shift(n, by):
@@ -1992,6 +2069,73 @@ def one_of(forms, arrays, key, what):
 At = collections.namedtuple("At", "heads head kv_heads turned table window v_from_k")
 
 
+class AsTheyCome:
+    """What a matrix's sum takes of the values given it: the values as they come. (And so for a token's row.)"""
+
+    def of(self, ref, x, name):
+        return x
+
+    def of_rows(self, rows):
+        return rows, 0
+
+
+class MixedFirst(AsTheyCome):
+    """Every sum takes the values mixed (``mixed``): the weights were mixed the same way when the model was written."""
+
+    def __init__(self, block, signs):
+        self.block, self.signs = block, signs
+
+    def of(self, ref, x, name):
+        return mixed(x, self.block, self.signs).to(torch.int64)
+
+
+class TurnedWhereKeptSo(AsTheyCome):
+    """A matrix whose file says it is kept turned ("NAME.turned") has its sum take the values turned (``turned``:
+    signs, mixing, and 16 bits again, cut off there and counted); any other the values as they come. A table kept
+    turned ("embed.turned") has a row read from it mixed and given the signs, on a grid finer by the root's bits.
+    ``signs``: by how many columns a matrix has."""
+
+    def __init__(self, block, signs):
+        self.block, self.signs, self.finer = block, signs, root_of(block)
+
+    def signs_of(self, cols):
+        if cols not in self.signs:
+            raise ValueError(f"values of {cols} columns are to be turned, and the file has signs for {sorted(self.signs)} columns only: it is not a model's")
+        return self.signs[cols]
+
+    def of(self, ref, x, name):
+        if name + ".turned" not in ref.a:
+            return x
+        out = turned(x, self.block, self.signs_of(x.shape[-1]))
+        ref.counted("turned", out, TOP)
+        return out.clamp(-TOP, TOP)
+
+    def of_rows(self, rows):
+        return mixed_whole(rows, self.block) * self.signs_of(rows.shape[-1]), self.finer
+
+
+def values_of(arrays, in_runs):
+    """How a model's sums take their values, by what its file says: as they come, mixed ("values.mix") or turned
+    where a matrix is kept so ("values.turned": the block; "turned.widths" and "turned.signs": a sign for every
+    column of the matrices of each width, one width after another). A file that says what is not known is refused."""
+    mix = int(arrays["values.mix"][0]) if "values.mix" in arrays else 0
+    marked = sorted(key for key in arrays if key.endswith(".turned") and key != "values.turned")
+    if "values.turned" not in arrays:
+        if marked:
+            raise ValueError(f"'{marked[0]}' says a matrix is kept turned, in a file that does not say how values are turned ('values.turned'): it is not a model's")
+        return MixedFirst(mix, torch.from_numpy(np.asarray(arrays["mix.signs"])).to(torch.int64)) if mix else AsTheyCome()
+    if mix:
+        raise ValueError("a file that says its values are both mixed ('values.mix') and turned ('values.turned'): it is not a model's")
+    block = int(arrays["values.turned"][0])
+    widths, signs = [int(wide) for wide in arrays["turned.widths"]], torch.from_numpy(np.asarray(arrays["turned.signs"])).to(torch.int64)
+    if len(signs) != sum(widths) or len(set(widths)) != len(widths) or any(wide % block for wide in widths) or not bool(((signs == 1) | (signs == -1)).all()):
+        raise ValueError(f"values turned in blocks of {block} with {len(signs)} signs for matrices of {widths} columns: not +1 or -1 a column for each width, each whole blocks")
+    for key in marked:
+        if int(arrays[key][0]) != 1 or (key != "embed.turned" and key[:-len(".turned")] not in in_runs and key[:-len("turned")] + "w" not in arrays):
+            raise ValueError(f"'{key}' is not a matrix of the file said to be kept turned the one way known: the file was written by a later program")
+    return TurnedWhereKeptSo(block, {wide: signs[sum(widths[:at]):sum(widths[:at + 1])] for at, wide in enumerate(widths)})
+
+
 class Reference:
     """The exported model computed plainly. Every value is a 64-bit integer."""
 
@@ -2015,7 +2159,7 @@ class Reference:
             tokens = np.asarray(tokens)
             if "embed.w" in arrays:
                 return torch.from_numpy(np.asarray(arrays["embed.w"])[tokens]).to(torch.int64)
-            theirs = {key: arrays[key] if key == "embed.runs" else np.asarray(arrays[key])[tokens] for key in arrays if key.startswith("embed.")}
+            theirs = {key: arrays[key] if key == "embed.runs" else np.asarray(arrays[key])[tokens] for key in arrays if key.startswith("embed.") and key != "embed.turned"}
             return torch.from_numpy(runs.weights_of(theirs, "embed")).to(torch.int64)
 
         self.of_tokens = of_tokens
@@ -2078,6 +2222,7 @@ class Reference:
         self.run = int(arrays["values.run"][0])
         # With a block size, the values are mixed a block of columns at a time before that; the scores have weights of their own then.
         self.mix = int(arrays["values.mix"][0]) if "values.mix" in arrays else 0
+        self.values = values_of(arrays, in_runs)  # what a sum takes of the values given it: as they come, mixed, or turned where a matrix is kept so
         if in_runs and (self.mix or self.run != runs.VALUES_RUN):
             raise ValueError(f"{in_runs[0]} is kept in runs of small whole numbers: such weights are summed against values in runs of {runs.VALUES_RUN} columns, not mixed. "
                              f"This file says runs of {self.run}" + (f", mixed in blocks of {self.mix}" if self.mix else ""))
@@ -2085,6 +2230,9 @@ class Reference:
             if runs.columns_of(arrays, name) > runs.EXACT_COLUMNS:
                 raise ValueError(f"{name} has rows of {runs.columns_of(arrays, name)} weights of 24 bits: past {runs.EXACT_COLUMNS} a row's sum is not exact as it is taken here")
         self.head_key = "head" if "head.w" in self.w else "embed"  # the scores have weights of their own where the values are mixed, or the model has a table for them
+        self.rows_turned = "embed.turned" in arrays  # a row read from the table is turned back as it is read (``TurnedWhereKeptSo``)
+        if self.rows_turned and self.head_key == "embed":
+            raise ValueError("the table of tokens is kept turned, and the scores have no weights of their own: sums are not taken against a table kept so")
         self.cap = torch.from_numpy(np.asarray(arrays["cap"]).astype(np.int64)) if "cap" in arrays else None  # what scores are bent to, where the model bends them (``bent``)
         # The feed-forward step of every layer: a mixture of experts where the file says so ("moe"), else dense.
         if "moe" in arrays:
@@ -2102,8 +2250,7 @@ class Reference:
         return value
 
     def sum_of(self, x, key):
-        if self.mix:
-            x = mixed(x, self.mix, self.a["mix.signs"]).to(torch.int64)
+        x = self.values.of(self, x, key[:-len(".w")])
         narrow, step = narrowed(x, self.run)
         x = narrow * step
         out = (x.to(F) @ self.w[key].T).to(torch.int64)
@@ -2260,7 +2407,8 @@ class Reference:
 
     def rows(self, tokens, f):
         """The tokens' rows of the table, on the grid ``f``."""
-        return shift(self.of_tokens(tokens), (self.a["embed.f"][tokens] - f)[:, None]).clamp(-self.most, self.most)
+        read, finer = self.values.of_rows(self.of_tokens(tokens)) if self.rows_turned else (self.of_tokens(tokens), 0)
+        return shift(read, (self.a["embed.f"][tokens] + finer - f)[:, None]).clamp(-self.most, self.most)
 
     def a_layer(self, h, layer, mixing):
         """A layer's two steps on the streams as they come to it: the streams after it. ``mixing`` gives what the

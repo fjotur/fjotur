@@ -61,27 +61,37 @@ def test_each_kind_of_block_is_read_as_the_numbers_it_was_written_from(tmp_path)
 
 def test_weights_that_are_each_one_of_three_are_read_the_same_from_the_three_ways_a_file_packs_them(tmp_path):
     """2 bits a weight less 1 in runs of 64 or of 128, and five weights to a byte in runs of 128: one matrix of
-    weights that are -1, 0 and 1 times a run's scale is the same weights read from each, and the closer packing
-    is kept as the 2 bits are, byte for byte. Some rows alone are read as the whole is."""
+    weights that are -1, 0 and 1 times a run's scale is the same weights read from each, and all three are kept as
+    one kind, byte for byte: 2 bits a weight in super-blocks of 128. (Runs of 64 are, where every two that follow
+    each other have one scale; where two differ they are kept as they are, a kind no core sums.) Some rows alone
+    are read as the whole is."""
     rng = np.random.default_rng(42)
     small = rng.integers(-1, 2, size=(6, 2, 128))
-    small[:, :, 0], small[:, :, 64], small[2, 1, 64:] = 1, -1, 0  # (every run of 64 has a weight at its scale, but one that is all nothing)
+    small[:, :, 0], small[:, :, 64] = 1, -1  # (every run of 64 has a weight at its scale)
     scales = rng.integers(1, 2000, size=(6, 2, 1)).astype(np.float16).astype(np.float64) / 4096
     matrix = (small * scales).reshape(6, 256)
-    numbers = {"two.weight": 42, "wide.weight": 142, "three.weight": 143}
-    kinds = {"two.weight": "Q2_0", "wide.weight": "PQ2_0", "three.weight": "PTQ1_0"}
-    file = gguf.File(a_file(tmp_path / "a.gguf", {name: (numbers[name], (6, 256), PACKED[kinds[name]](matrix)) for name in numbers}))
+    apart = matrix.copy()
+    apart[2, 192:] = 0  # (a run of 64 that is all nothing: its scale is its own, not its neighbour's)
+    numbers = {"two.weight": 42, "wide.weight": 142, "three.weight": 143, "apart.weight": 42}
+    kinds = {"two.weight": "Q2_0", "wide.weight": "PQ2_0", "three.weight": "PTQ1_0", "apart.weight": "Q2_0"}
+    file = gguf.File(a_file(tmp_path / "a.gguf", {name: (numbers[name], (6, 256), PACKED[kinds[name]](apart if name == "apart.weight" else matrix)) for name in numbers}))
     assert {name: (kind, shape, size) for name, (kind, shape, _, size) in file.tensors.items()} == {
-        "two.weight": ("Q2_0", (6, 256), 24 * 18), "wide.weight": ("PQ2_0", (6, 256), 12 * 34), "three.weight": ("PTQ1_0", (6, 256), 12 * 28)}
+        "two.weight": ("Q2_0", (6, 256), 24 * 18), "wide.weight": ("PQ2_0", (6, 256), 12 * 34), "three.weight": ("PTQ1_0", (6, 256), 12 * 28), "apart.weight": ("Q2_0", (6, 256), 24 * 18)}
     for name in numbers:
-        assert np.array_equal(file.plain(name), matrix), name
-        assert np.array_equal(file.blocks(name).rows(slice(1, 5)).plain(), matrix[1:5]) and np.array_equal(file.rows(name, np.array([4, 0])), matrix[[4, 0]]), name
-    two, wide, three = (file.blocks(name) for name in numbers)
-    assert two.kind is runs.IN_TWO_BITS[64] and two.run == 64 and two.small.shape == (24, 16) and two.d.shape == (24,)
-    assert wide.kind is three.kind is runs.IN_TWO_BITS[128] and wide.small.shape == three.small.shape == (12, 32) and wide.scale is None and wide.offset is None
-    assert np.array_equal(three.small, wide.small) and np.array_equal(three.d, wide.d) and np.array_equal(wide.d, scales.reshape(-1))
-    assert np.array_equal(wide.q, small.reshape(-1, 128)) and [gguf.columns_a_block(kind) for kind in kinds.values()] == [64, 128, 128]
-    assert [(kind.run, kind.runs, kind.most, kind.size) for kind in runs.IN_TWO_BITS.values()] == [(64, 1, 2, 16), (128, 1, 2, 32)] and not set(runs.IN_TWO_BITS.values()) & set(runs.KINDS)
+        want = apart if name == "apart.weight" else matrix
+        assert np.array_equal(file.plain(name), want), name
+        assert np.array_equal(file.blocks(name).rows(slice(1, 5)).plain(), want[1:5]) and np.array_equal(file.rows(name, np.array([4, 0])), want[[4, 0]]), name
+    two, wide, three, left = (file.blocks(name) for name in numbers)
+    kind = runs.KINDS[5]
+    assert two.kind is wide.kind is three.kind is kind and (kind.run, kind.runs, kind.most, kind.size, kind.scaled, kind.offsets) == (32, 4, 2, 32, False, False)
+    assert two.small.shape == wide.small.shape == three.small.shape == (12, 32) and wide.scale is None and wide.offset is None
+    assert all(np.array_equal(other.small, wide.small) and np.array_equal(other.d, wide.d) for other in (two, three)) and np.array_equal(wide.d, scales.reshape(-1))
+    assert np.array_equal(wide.q.reshape(-1, 128), small.reshape(-1, 128)) and wide.q.shape == (48, 32)
+    assert [gguf.columns_a_block(kind) for kind in kinds.values()] == [64, 128, 128, 64]
+    assert left.kind is runs.IN_TWO_BITS_OF_64 and left.kind not in runs.KINDS and left.small.shape == (24, 16) and left.d.shape == (24,) and left.d[11] != left.d[10]
+    # (an odd number of runs of 64 to a row is kept as it is too: its runs are not super-blocks of 128)
+    odd = gguf.File(a_file(tmp_path / "odd.gguf", {"odd.weight": (42, (2, 192), PACKED["Q2_0"](matrix[:2, :192]))}))
+    assert odd.blocks("odd.weight").kind is runs.IN_TWO_BITS_OF_64 and np.array_equal(odd.plain("odd.weight"), matrix[:2, :192])
     # (bytes worked out by hand from the format: 2 bits say 0, 1, 2, 3 from a byte's lowest, each less 1; the fourth is 2, which a file of three has none of)
     by_hand = gguf.READERS["Q2_0"](np.frombuffer(half(0.5) + bytes([0b11100100]) + bytes([0b01010101] * 15), dtype=np.uint8), (1, 64))
     assert by_hand.plain().reshape(-1).tolist() == [-0.5, 0.0, 0.5, 1.0] + [0.0] * 60
@@ -439,7 +449,7 @@ def test_weights_kept_in_runs_at_the_most_every_number_can_be(kind):
     count = rows * per_row
     for sign in (1.0, -1.0):
         # every small number the largest there is (all its bits set; in the kind of a byte each, 127), and in the kinds that go below nothing the least
-        for byte in {0: (255,), 1: (255,), 2: (255, 0), 3: (127, 128), 4: (255, 0)}[runs.KINDS.index(kind)]:
+        for byte in {0: (255,), 1: (255,), 2: (255, 0), 3: (127, 128), 4: (255, 0), 5: (255, 0)}[runs.KINDS.index(kind)]:
             small = np.full((count, kind.size), byte, dtype=np.uint8)
             scale = np.full((count, kind.runs), -128 if byte != 127 else 127, dtype=np.int64) if kind.scaled else None
             offset = np.full((count, kind.runs), 255, dtype=np.int64) if kind.offsets else None

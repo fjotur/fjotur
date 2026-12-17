@@ -79,6 +79,11 @@ class AsAModel:
     def blocks(self, name):
         return self.source.blocks(self.theirs[name])
 
+    turning = None  # (a file that keeps its matrices turned gives this layer's turned back, as numbers)
+
+    def turned(self, name):
+        return None
+
 
 @dataclasses.dataclass
 class Read:

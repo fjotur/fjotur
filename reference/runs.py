@@ -25,7 +25,9 @@ are to hold for those. A scale that no run of its super-block uses, or an
 offset scale whose runs' offsets are all nothing, is written as nothing, so that no number of a file is left without a limit.
 
 The values such weights are summed against are 8-bit in runs of 32 columns ("values.run"), and are not mixed
-first: mixing would make every weight of a block of columns out of all of them.
+first: mixing would make every weight of a block of columns out of all of them. (A file that keeps its matrices
+mixed already, with what they are summed against to be mixed the same way, is another matter: its runs are kept as
+they are and the values turned as the file says, ``integer_spec.turned``.)
 
 A kind says how many bits a small number has, how long a run is, how many runs make a super-block, whether runs
 have offsets, and how a super-block's small numbers are packed into bytes (``Kind.small`` unpacks them). The
@@ -129,6 +131,13 @@ def five_bits_less_sixteen(packed):
     return (halves(packed[..., 4:]) | (fifth << 4)) - 16
 
 
+def two_bits_less_one(packed):
+    """Super-blocks x bytes, a byte four small numbers of 2 bits (its lowest two bits the first), each what its
+    bits say less 1 (-1, 0, 1 or 2): super-blocks x runs of 32 x 32."""
+    two = (np.ascontiguousarray(packed)[..., None] >> np.arange(0, 8, 2, dtype=np.uint8)) & 3
+    return (two.astype(np.int8) - 1).reshape(len(packed), -1, 32)
+
+
 @dataclasses.dataclass(frozen=True)
 class Kind:
     name: str  # in words, for saying which
@@ -152,6 +161,7 @@ KINDS = (
     Kind("6 bits a weight: super-blocks of 16 runs of 16", 16, 16, 32, True, False, 192, six_bits),
     Kind("8 bits a weight: runs of 32, each with a scale of its own", 32, 1, 128, False, False, 32, a_byte_each),
     Kind("3 bits a weight: super-blocks of 16 runs of 16", 16, 16, 4, True, False, 96, three_bits),
+    Kind("2 bits a weight, each what its bits say less 1: super-blocks of 4 runs of 32", 32, 4, 2, False, False, 32, two_bits_less_one),
 )
 
 # One more kind is read but never summed in runs by a core: a table that is read a few rows at a time (and
@@ -193,16 +203,11 @@ TABLE_AS_IT_LIES = {
 IN_STEPS = Kind("4 bits a weight, each one of sixteen fixed steps: runs of 32, each with a scale of its own", 32, 1, 127, False, False, 16, one_of_sixteen)
 
 
-# Two more are read and not yet summed in runs by a core: 2 bits a weight, each what its 2 bits say less 1 (-1, 0,
-# 1 or 2; a byte holds four, its lowest two bits the first), in runs of 64 or of 128, each with a scale of its
-# own. A file whose weights are only -1, 0 and 1 is kept so, or more closely (below).
-def two_bits_less_one(packed):
-    two = (np.ascontiguousarray(packed)[..., None] >> np.arange(0, 8, 2, dtype=np.uint8)) & 3
-    return (two.astype(np.int8) - 1).reshape(len(packed), 1, -1)
-
-
-IN_TWO_BITS = {run: Kind(f"2 bits a weight, each what its bits say less 1: runs of {run}, each with a scale of its own", run, 1, 2, False, False, run // 4, two_bits_less_one)
-               for run in (64, 128)}
+# One more is read and never summed in runs by a core: the 2 bits a weight of the last kind above with a scale to
+# every 64 weights, where a file has two scales that differ in what would be one super-block of 128. (A file
+# whose weights are only -1, 0 and 1 is kept 2 bits a weight, or more closely: below.)
+IN_TWO_BITS_OF_64 = Kind("2 bits a weight, each what its bits say less 1: runs of 64, each with a scale of its own", 64, 1, 2, False, False, 16,
+                         lambda packed: two_bits_less_one(packed).reshape(len(packed), 1, 64))
 
 # The five numbers a byte holds where each is one of three (0, 1 or 2), the first the most significant: the byte is
 # their number in threes (0 to 242) times 256 over 243, rounded up, so each comes off the top as the byte is
@@ -212,7 +217,7 @@ OF_THREE = np.array([[(byte * 3**place % 256 * 3) >> 8 for place in range(5)] fo
 
 def of_three_as_two_bits(packed):
     """Runs of 128 weights, each one of three, as their file packs them into 26 bytes (runs x 26), packed 2 bits a
-    weight instead (runs x 32, what ``two_bits_less_one`` reads): the same weights. Of the 26 bytes, the first
+    weight instead (runs x 32, as the kind of 2 bits a weight has them): the same weights. Of the 26 bytes, the first
     sixteen hold the run's first 80 weights (a byte's first number is one of the first sixteen weights, its second
     one of the next sixteen, and so on), the next eight the 40 after them the same way, and the last two the last
     eight, four to a byte."""

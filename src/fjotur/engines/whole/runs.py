@@ -11,7 +11,8 @@ from __future__ import annotations
 PARTS = ("runs", "small", "run.scale", "run.less", "block.scale", "block.less")  # what follows a matrix's name ("runs": its kind's number)
 # by a kind's number: columns to a run, runs to a super-block, bytes a super-block's small numbers are packed into,
 # whether a run has a scale of its own, whether it has an offset (and its super-block a scale for those)
-KINDS = ((32, 8, 128, True, True), (32, 8, 160, True, True), (16, 16, 192, True, False), (32, 1, 32, False, False), (16, 16, 96, True, False))
+KINDS = ((32, 8, 128, True, True), (32, 8, 160, True, True), (16, 16, 192, True, False), (32, 1, 32, False, False), (16, 16, 96, True, False),
+         (32, 4, 32, False, False))
 VALUES_RUN = 32  # such weights are summed against values narrowed in runs of this many columns, not mixed
 
 
@@ -44,12 +45,18 @@ def shape(shapes, kind: int, name: str) -> tuple[int, int]:
     return rows[0], blocks * run * runs
 
 
-def refuse_unless_computed(arrays, run: int, mix: int) -> dict[str, int]:
-    """Every matrix kept in runs with its kind's number; a model no core here computes is refused in words."""
+def refuse_unless_computed(arrays, run: int, mix: int, summed: int) -> dict[str, int]:
+    """Every matrix kept in runs with its kind's number; a model no core here computes is refused in words.
+    ``summed``: how many of the kinds, the first so many, the core that asks sums by."""
     found = {name: int(arrays[name + ".runs"][0]) for name in names(arrays)}
     later = sorted(name for name, kind in found.items() if not 0 <= kind < len(KINDS))
     if later:
         raise ValueError(f"{later[0]} is kept in runs of a kind this program does not know (the file's '{later[0]}.runs'): it was written by a later one")
+    if "values.turned" in arrays.keys():
+        raise ValueError("its sums take values turned first, every block of columns mixed after a sign each (the file's 'values.turned'): no core here computes that yet")
+    beyond = sorted(name for name, kind in found.items() if kind >= summed)
+    if beyond:
+        raise ValueError(f"{beyond[0]} is kept in runs of a kind this core does not sum by yet (the file's '{beyond[0]}.runs' says {found[beyond[0]]})")
     if found and (run != VALUES_RUN or mix):
         raise ValueError(f"its weights are kept in runs of small whole numbers, which are summed against values in runs of {VALUES_RUN} columns, not mixed: "
                          f"this file says runs of {run}" + (f", mixed in blocks of {mix}" if mix else ""))
