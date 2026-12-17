@@ -54,7 +54,7 @@ def original(args, room):
     if args.config is None:
         raise SystemExit("--gguf goes with --config: a GGUF file's own account of its model is not what is read")
     said = json.loads(args.config.read_text(encoding="utf-8"))
-    source = gguf.InParts(args.gguf) if len(args.gguf) > 1 else gguf.File(args.gguf[0])
+    source = gguf.opened(args.gguf)
     return before.Model(gguf.AsItsOriginal(source, said), room=room)
 
 

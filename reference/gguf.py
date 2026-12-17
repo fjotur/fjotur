@@ -210,7 +210,8 @@ def columns_a_block(kind):
 
 
 class File:
-    """A GGUF file opened: ``said`` (what it says of itself, by key; a long list as its length only) and
+    """A GGUF file opened: ``said`` (what it says of itself, by key; a long list as its length only, but what it
+    says of how its matrices are turned, which is whole) and
     ``tensors`` (name -> kind, shape with rows first, where its bytes start, how many bytes)."""
 
     def __init__(self, path, long=64):
@@ -227,7 +228,7 @@ class File:
         self.said = {}
         for _ in range(said):
             key, kind = self._string(), self._take("<I")[0]
-            self.said[key] = self._value(kind, long)
+            self.said[key] = self._value(kind, None if key.startswith(TURNED) else long)  # (how its matrices are turned is needed whole: a sign a column)
         found = []
         for _ in range(count):
             name, dimensions = self._string(), self._take("<I")[0]
@@ -265,11 +266,11 @@ class File:
             return self._string()
         if kind == ARRAY:
             of, length = self._take("<IQ")
-            if of in SCALARS and length > long:  # a long list of numbers: stepped over
+            if of in SCALARS and long is not None and length > long:  # a long list of numbers: stepped over
                 self.at += struct.calcsize(SCALARS[of]) * length
                 return length
             values = [self._value(of, long) for _ in range(length)]
-            return values if length <= long else length
+            return values if long is None or length <= long else length
         raise ValueError(f"{self.path.name}: a value of kind {kind}, which the format does not have")
 
     def blocks(self, name):
@@ -422,6 +423,128 @@ GUESSINGS_OWN = {"enorm": "pre_fc_norm_embedding", "hnorm": "pre_fc_norm_hidden"
 ENTERING = ("fc_embedding", "fc_hidden")  # the columns a token's row is summed by, then the columns one of the streams is
 
 
+TURNED_BACK = "turned back"  # the kind ``TurnedBack`` says a tensor is of where it gives the tensor turned back: 64-bit floating point, made from what the file keeps
+
+
+def mixed_in_blocks(values, block):
+    """Rows of numbers (rows x columns, 64-bit floating point; changed where they lie), every ``block`` columns of
+    a row times the Hadamard matrix of that size over the square root of ``block``: the matrix that is +1 where
+    the numbers of a row and a column share an even count of bits and -1 elsewhere (its own inverse once it is
+    divided so, and the same read by rows or by columns). ``block``: a power of two."""
+    rows, wide = values.shape
+    for start in range(0, rows, 1024):  # (a stretch of rows at a time: what is held beside the rows stays small)
+        some = values[start:start + 1024]
+        span = 1
+        while span < block:
+            pairs = some.reshape(len(some), wide // (2 * span), 2, span)
+            first = pairs[:, :, 0].copy()
+            pairs[:, :, 0] += pairs[:, :, 1]
+            pairs[:, :, 1] = first - pairs[:, :, 1]
+            span *= 2
+    values /= np.sqrt(block)
+    return values
+
+
+class TurnedBack:
+    """A file whose matrices are kept turned, as a file that keeps the same model plainly: asked for as ``File``
+    is, and read as a model's (``AsItsOriginal``) like one.
+
+    Such a file keeps, of a matrix W it names, W times signs (+1 or -1 a column, the same for every matrix of that
+    many columns) times a Hadamard matrix mixing every ``block`` columns; whoever computes with the file gives
+    what the matrix is summed against the signs and the mixing first, which comes to the same product. Here the
+    matrix itself is turned back, what is kept times the mixing and then the signs: 64-bit floating point, and
+    exact where what is kept is small whole numbers times a scale. The table a token's row is read from is kept
+    the same way, and so are a row's numbers turned back as they are read.
+
+    One matrix of a layer that keeps a matrix, the one the layer's memory leaves through, is kept turned in
+    another order of its columns than the file's own (by head of values and then head of keys, where the file has
+    them the other way round); its columns are put in the file's order.
+
+    The tensors turned back are said to be of the kind ``TURNED_BACK``: their runs of small whole numbers are not
+    the model's weights, and are not given as its."""
+
+    def __init__(self, file):
+        self.file, self.path = file, file.path
+        said = {key.removeprefix(TURNED): value for key, value in file.said.items() if key.startswith(TURNED)}
+        as_read = {"version": 1, "transform": "normalized-sylvester-walsh-hadamard", "axis": "input-last-dimension", "sign_mode": "explicit"}
+        for key, value in as_read.items():
+            if said.get(key) != value:
+                raise ValueError(f"{self.path.name} keeps its matrices turned with '{TURNED}{key}' {said.get(key)!r}: only {value!r} is turned back here")
+        if said.get("tied_output"):
+            raise ValueError(f"{self.path.name} keeps its matrices turned and reads its scores from the table of tokens ('{TURNED}tied_output'), which is not turned back here")
+        self.block = int(said.get("block_size", 0))
+        if self.block < 2 or self.block & (self.block - 1):
+            raise ValueError(f"{self.path.name} keeps its matrices turned in blocks of {self.block} columns, which is not a power of two")
+        widths, values = [int(wide) for wide in said.get("sign_widths", [])], np.asarray(said.get("sign_values", []), dtype=np.int64)
+        if sum(widths) != len(values) or len(set(widths)) != len(widths) or any(wide % self.block for wide in widths) or not np.isin(values, (-1, 1)).all():
+            raise ValueError(f"{self.path.name} keeps its matrices turned with {len(values)} signs for matrices of {widths} columns (blocks of {self.block}): "
+                             "not a sign of +1 or -1 a column for each of those widths, each whole blocks")
+        self.signs = {wide: values[sum(widths[:at]):sum(widths[:at + 1])].astype(np.float64) for at, wide in enumerate(widths)}
+        names, table = list(said.get("weight_names", [])), list(said.get("inverse_weight_names", []))
+        self.turned = set(names) | set(table)
+        if len(self.turned) != len(names) + len(table) or not self.turned <= file.tensors.keys():
+            raise ValueError(f"{self.path.name} names matrices it keeps turned twice, or that it does not have: {sorted((self.turned - file.tensors.keys()) or self.turned)[0]}")
+        for name in sorted(self.turned):
+            if file.tensors[name][1][-1] not in self.signs:
+                raise ValueError(f"{self.path.name} keeps {name} turned, a matrix of {file.tensors[name][1][-1]} columns, and has signs only for {widths}")
+        plain = sorted(name for name, (kind, *_) in file.tensors.items() if kind in READERS and name not in self.turned)
+        if plain:
+            raise ValueError(f"{self.path.name} keeps its matrices turned but does not say so of {plain[0]}, kept in runs of small whole numbers like them: "
+                             "whether it is turned is not known")
+        # The one matrix whose columns are turned in another order: by head of values (of which there are several
+        # to a head of keys) and then by head of keys, where the file has the heads of keys within each of the
+        # several. Column d of the head the file has at k + keys * r was turned as column d of head r + several * k.
+        self.order = {}
+        through = sorted(name for name in names if ".ssm_out." in name)
+        if through:
+            if not said.get("gdn_v_grouped"):
+                raise ValueError(f"{self.path.name} keeps {through[0]} turned in the file's own order of its columns ('{TURNED}gdn_v_grouped' is not set), which is not turned back here")
+            model = file.said.get("general.architecture")
+            heads, keys = (int(file.said.get(f"{model}.ssm.{key}") or 0) for key in ("time_step_rank", "group_count"))
+            for name in through:
+                wide = file.tensors[name][1][-1]
+                if keys <= 0 or heads <= 0 or heads % keys or wide % heads:
+                    raise ValueError(f"{self.path.name} keeps {name} turned by head, and says {heads} heads of values to {keys} of keys for its {wide} columns")
+                each, several = wide // heads, heads // keys
+                d, k, r = np.meshgrid(np.arange(each), np.arange(keys), np.arange(several), indexing="ij")
+                order = np.empty(wide, dtype=np.int64)
+                order[(d + each * (k + keys * r)).reshape(-1)] = (d + each * (r + several * k)).reshape(-1)
+                self.order[name] = order
+        self.said = {key: value for key, value in file.said.items() if not key.startswith(TURNED)}
+        self.tensors = {name: ((TURNED_BACK if name in self.turned else kind), shape, start, size) for name, (kind, shape, start, size) in file.tensors.items()}
+
+    def _back(self, name, rows):
+        """Rows of a matrix kept turned (some of its rows, every column), turned back."""
+        rows = mixed_in_blocks(np.ascontiguousarray(rows, dtype=np.float64), self.block)
+        rows *= self.signs[rows.shape[1]]
+        return rows[:, self.order[name]] if name in self.order else rows
+
+    def plain(self, name):
+        value = self.file.plain(name)
+        return self._back(name, value.reshape(-1, value.shape[-1])).reshape(value.shape) if name in self.turned else value
+
+    def rows(self, name, which):
+        value = self.file.rows(name, which)
+        return self._back(name, value) if name in self.turned else value
+
+    def blocks(self, name):
+        if name in self.turned:
+            raise ValueError(f"{name} is kept turned: its runs of small whole numbers are not the model's weights")
+        return self.file.blocks(name)
+
+    def steps(self, name):
+        return None if name in self.turned else self.file.steps(name)
+
+
+def opened(paths):
+    """A model's GGUF file, or the several it is given out in (their paths), as what the model is read from:
+    turned back where the file keeps its matrices turned."""
+    paths = [pathlib.Path(path) for path in ([paths] if isinstance(paths, (str, pathlib.Path)) else paths)]
+    file = InParts(paths) if len(paths) > 1 else File(paths[0])
+    return TurnedBack(file) if any(key.startswith(TURNED) for key in file.said) else file
+
+
+
 class AsItsOriginal:
     """A GGUF file's tensors under the names the original model's own files give them: a source of a model's
     tensors for ``integer_model.Model``, in place of the original's files.
@@ -469,7 +592,7 @@ class AsItsOriginal:
         turned = sorted(key for key in file.said if key.startswith(TURNED))
         if turned:
             raise ValueError(f"{file.path.name} says its matrices are kept turned (its '{turned[0]}' and {len(turned) - 1} more): each is the model's times signs and a mixing "
-                             "of its columns, so what is read from it is not the model's weights. Turning them back is not done here")
+                             "of its columns, so what is read from it is not the model's weights. Open it with ``opened``, which turns them back")
         kind_of_model = file.said.get("general.architecture")
         self.two_kinds, mixture, several = kind_of_model in (TWO_KINDS, MIXTURE, SEVERAL), kind_of_model in (MIXTURE, SEVERAL), kind_of_model == SEVERAL
         by_head = {}

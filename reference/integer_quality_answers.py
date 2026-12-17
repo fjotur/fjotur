@@ -376,7 +376,7 @@ def measure(args):
 
     original = plain = None
     if not args.whole_only:
-        source = gguf.InParts(args.gguf) if len(args.gguf) > 1 else gguf.File(args.gguf[0])
+        source = gguf.opened(args.gguf)
         original, plain = before.Model(gguf.AsItsOriginal(source, json.loads(args.config.read_text(encoding="utf-8"))), room=int(args.room_gib * 2**30)), before.How("as the library computes it")
 
     def read_together(texts, froms):

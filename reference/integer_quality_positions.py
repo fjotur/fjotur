@@ -215,7 +215,7 @@ def a_gguf_files(args):
     import gguf
 
     said = json.loads(args.config.read_text(encoding="utf-8"))
-    source = gguf.InParts(args.gguf) if len(args.gguf) > 1 else gguf.File(args.gguf[0])
+    source = gguf.opened(args.gguf)
     return before.Model(gguf.AsItsOriginal(source, said), room=int(args.room_gib * 2**30)), {"weights": "a GGUF file's", "files": {file.name: file.stat().st_size for file in args.gguf}}
 
 

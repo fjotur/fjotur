@@ -18,7 +18,7 @@ torch = pytest.importorskip("torch")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "reference"))
 import gguf  # noqa: E402
 import runs  # noqa: E402
-from gguf_files import PACKED, a_block_q3_k, a_block_q4_k, a_block_q5_k, a_block_q6_k, a_file, a_run_q4_0, a_run_q5_0, a_gguf_of, a_gguf_of_two_kinds, block_q4_k, half, text  # noqa: E402
+from gguf_files import PACKED, before_a_matrix, said_of_turning, a_block_q3_k, a_block_q4_k, a_block_q5_k, a_block_q6_k, a_file, a_run_q4_0, a_run_q5_0, a_gguf_of, a_gguf_of_two_kinds, block_q4_k, half, text  # noqa: E402
 
 
 def test_each_kind_of_block_is_read_as_the_numbers_it_was_written_from(tmp_path):
@@ -99,17 +99,145 @@ def test_weights_that_are_each_one_of_three_are_read_the_same_from_the_three_way
         gguf.File(a_file(tmp_path / "short.gguf", {"three.weight": (143, (1, 64), bytes(14))}))
 
 
-def test_a_file_whose_matrices_are_kept_turned_is_not_read_as_a_model(tmp_path):
-    """A file may keep every matrix times signs and a mixing of its columns, and say so of itself: its tensors are
-    read as they lie, but as a model's weights they would be wrong ones, and it is refused in words."""
-    said = [("general.architecture", 8, text("qwen35")), ("prism.hadamard.version", 4, struct.pack("<I", 1)), ("prism.hadamard.block_size", 4, struct.pack("<I", 1024))]
-    matrix = np.ones((2, 128))
-    file = gguf.File(a_file(tmp_path / "a.gguf", {"blk.0.ffn_gate.weight": (142, (2, 128), PACKED["PQ2_0"](matrix))}, said=said))
-    assert np.array_equal(file.plain("blk.0.ffn_gate.weight"), matrix) and gguf.TURNED == "prism.hadamard."
-    with pytest.raises(ValueError, match=r"a\.gguf says its matrices are kept turned \(its 'prism.hadamard.block_size' and 1 more\)"):
-        gguf.AsItsOriginal(file, {})
+def one_of_three_turned(rng, shape):
+    """A matrix as a file keeps one turned: -1, 0 and 1 times a scale every 128 columns (exact in 16 bits)."""
+    small = rng.integers(-1, 2, size=(shape[0], shape[1] // 128, 128))
+    small[:, :, 0] = 1
+    return (small * (rng.integers(1, 2000, size=(shape[0], shape[1] // 128, 1)).astype(np.float64) / 4096)).reshape(shape)
+
+
+def a_file_kept_turned(path, rng, block=64, said=(), more=None, about=()):
+    """A file of four matrices kept turned, each one of three a weight: one of a layer, the one whose columns are
+    in another order (six heads of values of 64 to two of keys), the scores' and the table. With them: the
+    matrices as they lie, the signs by width, and what each is once turned back, as llama.cpp computes with it:
+    what is kept, times the mixing, the signs and the order its columns are given in (``before_a_matrix``)."""
+    lying = {"blk.0.ffn_gate.weight": one_of_three_turned(rng, (4, 256)), "blk.0.ssm_out.weight": one_of_three_turned(rng, (4, 384)),
+             "output.weight": one_of_three_turned(rng, (8, 256)), "token_embd.weight": one_of_three_turned(rng, (8, 256))}
+    signs = {256: rng.choice([-1, 1], size=256), 384: rng.choice([-1, 1], size=384)}
+    back = {}
+    for name, kept in lying.items():
+        order, sign, mixing = before_a_matrix(kept.shape[1], block, signs[kept.shape[1]], (64, 2, 3) if "ssm_out" in name else None)
+        back[name] = kept @ mixing @ sign @ order
+    tensors = {name: (142, kept.shape, PACKED["PQ2_0"](kept)) for name, kept in lying.items()}
+    tensors.update(more or {})
+    heads = [("general.architecture", 8, text("qwen35")), ("qwen35.ssm.time_step_rank", 4, struct.pack("<I", 6)), ("qwen35.ssm.group_count", 4, struct.pack("<I", 2))]
+    names = [name for name in lying if name != "token_embd.weight"]
+    a_file(path, tensors, said=[*heads, *said_of_turning(names, ["token_embd.weight"], signs, block, said), *about])
+    return lying, signs, back
+
+
+def test_matrices_a_file_keeps_turned_are_turned_back_to_the_number(tmp_path):
+    """A file may keep a matrix times signs and a mixing of every so many of its columns, and say so: whoever
+    computes with it gives what the matrix is summed against the signs and then the mixing. Opened here, the
+    matrix read is what that comes to, to the last bit: each of -1, 0 and 1 times a scale, mixed and signed, is
+    exact in 64 bits. The table's rows are mixed and then signed as they are read; the one matrix turned in
+    another order of its columns has them back in the file's; some rows alone are read as the whole is. Its runs
+    of small whole numbers are not given as the model's."""
+    rng = np.random.default_rng(64)
+    lying, signs, back = a_file_kept_turned(tmp_path / "a.gguf", rng, more={"blk.0.ssm_alpha.weight": (0, (2, 3), np.arange(6, dtype="<f4").tobytes())})
+    file = gguf.opened(tmp_path / "a.gguf")
+    assert isinstance(file, gguf.TurnedBack) and file.block == 64 and file.path.name == "a.gguf" and not any(key.startswith(gguf.TURNED) for key in file.said)
+    assert file.said["general.architecture"] == "qwen35" and {wide: sign.tolist() for wide, sign in file.signs.items()} == {wide: sign.tolist() for wide, sign in signs.items()}
+    assert {name: (kind, shape) for name, (kind, shape, _, _) in file.tensors.items()} == {
+        **{name: (gguf.TURNED_BACK, kept.shape) for name, kept in lying.items()}, "blk.0.ssm_alpha.weight": ("F32", (2, 3))}
+    for name, kept in lying.items():
+        assert np.array_equal(file.file.plain(name), kept) and not np.array_equal(kept, back[name]), name
+        assert np.array_equal(file.plain(name), back[name]), name  # (to the bit)
+        assert np.array_equal(file.rows(name, np.array([3, 0])), back[name][[3, 0]]) and np.array_equal(file.rows(name, slice(1, 3)), back[name][1:3]), name
+        assert file.steps(name) is None
+        with pytest.raises(ValueError, match="kept turned: its runs of small whole numbers are not the model's weights"):
+            file.blocks(name)
+    # (said from the side of whoever computes: numbers summed against the matrix read are the numbers, put in the other order, signed and mixed, summed against what is kept)
+    against = rng.integers(-50, 50, size=384).astype(np.float64)
+    order, sign, mixing = before_a_matrix(384, 64, signs[384], (64, 2, 3))
+    assert np.array_equal(file.plain("blk.0.ssm_out.weight") @ against, lying["blk.0.ssm_out.weight"] @ (mixing @ (sign @ (order @ against))))
+    assert not np.array_equal(order, np.eye(384)) and np.array_equal(order @ np.arange(384.0), np.arange(384).reshape(3, 2, 64).transpose(1, 0, 2).reshape(-1))
+    # (a row of the table: mixed, then signed)
+    _, sign, mixing = before_a_matrix(256, 64, signs[256])
+    assert np.array_equal(file.rows("token_embd.weight", np.array([5]))[0], sign @ (mixing @ lying["token_embd.weight"][5]))
+    assert np.array_equal(file.plain("blk.0.ssm_alpha.weight"), np.arange(6.0).reshape(2, 3)) and file.blocks is not None
+    # (the mixing itself, at the size real files use: every 1,024 columns, over 32)
+    values = rng.integers(-3, 4, size=(3, 2048)).astype(np.float64)
+    assert np.array_equal(gguf.mixed_in_blocks(values.copy(), 1024), values @ before_a_matrix(2048, 1024, np.ones(2048))[2])
+    assert np.array_equal(gguf.mixed_in_blocks(gguf.mixed_in_blocks(values.copy(), 1024), 1024), values)
+    many = rng.integers(-3, 4, size=(1030, 32)).astype(np.float64)  # (more rows than are mixed at a time)
+    assert np.array_equal(gguf.mixed_in_blocks(many.copy(), 16), many @ before_a_matrix(32, 16, np.ones(32))[2])
+    # (a table kept turned 4 bits a weight, which a file that keeps it plainly gives as it lies: not as it lies here)
+    four = {"token_embd.weight": (2, (8, 256), PACKED["Q4_0"](rng.standard_normal((8, 256))))}
+    a_file_kept_turned(tmp_path / "four.gguf", rng, more=four)
+    table = gguf.opened(tmp_path / "four.gguf")
+    assert table.file.steps("token_embd.weight") is not None and table.steps("token_embd.weight") is None
+    assert np.array_equal(table.rows("token_embd.weight", np.array([2])), gguf.mixed_in_blocks(table.file.rows("token_embd.weight", np.array([2])), 64) * table.signs[256])
+    # (opened as any other: one file as it is, several as one)
+    plain = a_file(tmp_path / "plain.gguf", {"gain.weight": (0, (2,), np.ones(2, dtype="<f4").tobytes())})
+    assert type(gguf.opened(plain)) is gguf.File and type(gguf.opened([plain])) is gguf.File and type(gguf.opened(str(plain))) is gguf.File
+    other = a_file(tmp_path / "other.gguf", {"more.weight": (0, (2,), np.ones(2, dtype="<f4").tobytes())})
+    assert type(gguf.opened([plain, other])) is gguf.InParts and set(gguf.opened([plain, other]).tensors) == {"gain.weight", "more.weight"}
+
+
+@pytest.mark.parametrize("said, more, about, refused", [
+    ({"version": (4, struct.pack("<I", 2))}, None, (), "'prism.hadamard.version' 2: only 1 is turned back here"),
+    ({"transform": (8, text("another"))}, None, (), "'prism.hadamard.transform' 'another'"),
+    ({"axis": (8, text("output"))}, None, (), "'prism.hadamard.axis' 'output'"),
+    ({"sign_mode": (8, text("identity"))}, None, (), "'prism.hadamard.sign_mode' 'identity': only 'explicit'"),
+    ({"sign_mode": None}, None, (), "'prism.hadamard.sign_mode' None"),
+    ({"tied_output": (7, struct.pack("<?", True))}, None, (), "reads its scores from the table of tokens"),
+    ({"block_size": (4, struct.pack("<I", 48))}, None, (), "blocks of 48 columns, which is not a power of two"),
+    ({"block_size": (4, struct.pack("<I", 512))}, None, (), r"640 signs for matrices of \[256, 384\] columns \(blocks of 512\)"),
+    ({"sign_widths": (9, struct.pack("<IQ", 5, 1) + struct.pack("<i", 256))}, None, (), r"640 signs for matrices of \[256\] columns"),
+    ({"sign_values": (9, struct.pack("<IQ", 5, 640) + struct.pack("<640i", *([1] * 639 + [0])))}, None, (), "not a sign of \\+1 or -1 a column"),
+    ({"inverse_weight_names": (9, struct.pack("<IQ", 8, 1) + text("output.weight"))}, None, (), "names matrices it keeps turned twice, or that it does not have: "),
+    ({"inverse_weight_names": (9, struct.pack("<IQ", 8, 1) + text("absent.weight"))}, None, (), "that it does not have: absent.weight"),
+    ({}, {"blk.1.ffn_up.weight": (142, (2, 128), PACKED["PQ2_0"](np.ones((2, 128))))}, (), "does not say so of blk.1.ffn_up.weight"),
+    ({"inverse_weight_names": (9, struct.pack("<IQ", 8, 0))}, None, (), "does not say so of token_embd.weight"),
+    ({"gdn_v_grouped": (7, struct.pack("<?", False))}, None, (), "blk.0.ssm_out.weight turned in the file's own order of its columns"),
+    ({"gdn_v_grouped": None}, None, (), "blk.0.ssm_out.weight turned in the file's own order of its columns"),
+    ({}, None, [("qwen35.ssm.time_step_rank", 4, struct.pack("<I", 5))], "says 5 heads of values to 2 of keys for its 384 columns"),
+])
+def test_a_file_kept_turned_some_other_way_is_refused_in_words(tmp_path, said, more, about, refused):
+    """What is turned back is what was read at its source and checked: one version of one mixing, along a
+    matrix's columns, with a sign a column said by the file; every matrix kept in runs named, each once. A file
+    that says otherwise is refused, saying what it says."""
+    a_file_kept_turned(tmp_path / "a.gguf", np.random.default_rng(1), said=said, more=more, about=about)
+    with pytest.raises(ValueError, match=refused):
+        gguf.opened(tmp_path / "a.gguf")
+
+
+def test_a_file_whose_matrices_are_kept_turned_is_not_read_as_a_model_until_they_are_turned_back(tmp_path):
+    """A file that keeps every matrix times signs and a mixing of its columns is read tensor by tensor as it
+    lies, but as a model's weights those would be wrong ones: given as it lies, it is refused in words. Opened
+    the way a model's file is, it is the model: every tensor the one a file that keeps the model plainly has (to
+    what 32 bits of the turned matrix lose), the heads in the original's order or the file's as asked, the scores
+    the same. No matrix of it is given in runs of small whole numbers, nor a table as it lies."""
+    from test_integer_forward import a_model_with_layers_of_two_kinds
+
+    a_model_with_layers_of_two_kinds(tmp_path)  # (four heads of values to two of keys: the file's order of them is not the original's)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    floating = {"": "F32"}
+    plainly = gguf.File(a_gguf_of_two_kinds(tmp_path, tmp_path / "plain.gguf", kinds=floating))
+    a_gguf_of_two_kinds(tmp_path, tmp_path / "turned.gguf", kinds=floating, turned=(16, np.random.default_rng(5)))
+    lying = gguf.File(tmp_path / "turned.gguf")
+    assert lying.said["prism.hadamard.sign_widths"] == [64, 96, 128] and len(lying.said["prism.hadamard.sign_values"]) == 288 and len(lying.said["prism.hadamard.weight_names"]) == 51
+    assert float(np.abs(lying.plain("blk.0.ssm_out.weight") - plainly.plain("blk.0.ssm_out.weight")).max()) > 0.01
+    with pytest.raises(ValueError, match=r"turned\.gguf says its matrices are kept turned \(its 'prism.hadamard.axis' and 9 more\).*Open it with ``opened``"):
+        gguf.AsItsOriginal(lying, said)
     with pytest.raises(ValueError, match="kept turned"):
-        gguf.AsItsOriginal(gguf.InParts([tmp_path / "a.gguf"]), {})
+        gguf.AsItsOriginal(gguf.InParts([tmp_path / "turned.gguf"]), said)
+    file = gguf.opened(tmp_path / "turned.gguf")
+    assert isinstance(file, gguf.TurnedBack) and file.order.keys() == {name for name in file.tensors if ".ssm_out." in name} and len(file.turned) == len(lying.said["prism.hadamard.weight_names"]) + 1
+    assert file.tensors.keys() == plainly.tensors.keys()
+    for name in file.tensors:
+        assert float(np.abs(file.plain(name) - plainly.plain(name)).max()) < 2e-6, name
+    for put_back in (True, False):
+        theirs, want = gguf.AsItsOriginal(file, said, heads_put_back=put_back), gguf.AsItsOriginal(plainly, said, heads_put_back=put_back)
+        assert theirs.names == want.names and theirs.shapes == want.shapes and theirs.taken.keys() == want.taken.keys()
+        for name in theirs.names:
+            assert float((theirs.read(name) - want.read(name)).abs().max()) < 2e-6, (name, put_back)
+            assert theirs.blocks(name) is None and theirs.steps(name) is None, name
+    how = integer_model.How("as the library computes it")
+    with torch.no_grad():
+        original, got = (integer_model.Model(source).forward(SHORT, how, at=list(range(len(SHORT)))) for source in (tmp_path, gguf.AsItsOriginal(file, said)))
+    assert float(original.std()) > 0.05 and float((got - original).abs().max()) < 1e-4
 
 
 def test_blocks_of_three_bits_and_of_four_less_eight_are_read(tmp_path):

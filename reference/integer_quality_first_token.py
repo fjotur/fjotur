@@ -267,7 +267,7 @@ def measure(args) -> None:
     print(f"the whole numbers read {len(prompts)} prompts ({sum(map(len, prompts))} tokens) in {time.time() - began:.0f} s", flush=True)
     whole_top, letters = [likeliest(logs) for logs in whole], the_letters(tasks["pieces"])
 
-    source = gguf.InParts(args.gguf) if len(args.gguf) > 1 else gguf.File(args.gguf[0])
+    source = gguf.opened(args.gguf)
     original, plain = before.Model(gguf.AsItsOriginal(source, json.loads(args.config.read_text(encoding="utf-8"))), room=int(args.room_gib * 2**30)), before.How("as the library computes it")
     kept = {name: [None] * len(prompts) for name in ("whole_top", "whole_logs", "float_top", "float_logs", "float_at_whole_top", "whole_at_float_top",
                                                      "float_letters", "whole_letters")}

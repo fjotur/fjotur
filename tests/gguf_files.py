@@ -331,7 +331,7 @@ def a_gguf_of_a_gemma(directory, path, kinds=None):
     return a_file(path, tensors, said=[("general.architecture", 8, text(gguf.GEMMA))])
 
 
-def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=None):
+def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=None, turned=None):
     """A small model with layers of two kinds written as a GGUF file the way llama.cpp writes one: its names, the
     gains with the one the original leaves out, a head's fading as what multiplies it, the weights over positions
     without their middle dimension; where several heads of values share a head of keys, the heads of values in
@@ -339,7 +339,9 @@ def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=No
     values; matrices in blocks (as ``a_gguf_of``), the rest 32-bit floating point. ``two_in_one``: a layer's
     matrices that such a file may keep as one are kept so (the second's rows after the first's). ``beyond``:
     with one more block after the model's layers, as a file has for guessing at tokens to come (the first layer's
-    tensors again and one that no layer has), said to be so (``True``) or not said (``"unsaid"``)."""
+    tensors again and one that no layer has), said to be so (``True``) or not said (``"unsaid"``). ``turned``: as
+    a file that keeps its matrices turned (``kept_turned``; ``kinds`` must have every tensor 32-bit floating
+    point)."""
     import json
 
     from safetensors.torch import load_file
@@ -356,7 +358,77 @@ def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=No
         tensors[f"blk.{layers}.nextn.eh_proj.weight"] = (NUMBER["F32"], (4, 8), np.ones((4, 8), dtype="<f4").tobytes())
         if beyond is True:
             about += [(f"{kind_of_model}.block_count", 4, struct.pack("<I", layers + 1)), (f"{kind_of_model}.nextn_predict_layers", 4, struct.pack("<I", 1))]
+    if turned:  # (a block of columns, a random generator): those such a file keeps turned kept so
+        block, rng = turned
+        heads = (config["linear_value_head_dim"], config["linear_num_key_heads"], config["linear_num_value_heads"] // config["linear_num_key_heads"])
+        tensors, signs, names, table = kept_turned(tensors, block, heads, rng)
+        about += said_of_turning(names, table, signs, block)
+        about += [(f"{kind_of_model}.ssm.time_step_rank", 4, struct.pack("<I", config["linear_num_value_heads"])), (f"{kind_of_model}.ssm.group_count", 4, struct.pack("<I", config["linear_num_key_heads"]))]
     return a_file(path, tensors, said=about)
+
+
+def hadamard(block):
+    """The matrix a file's matrices are mixed by, as llama.cpp makes it: +1 where the numbers of the row and the
+    column share an even count of bits, -1 elsewhere, over the square root of the block."""
+    return np.array([[-1.0 if bin(row & column).count("1") % 2 else 1.0 for column in range(block)] for row in range(block)]) / np.sqrt(block)
+
+
+def before_a_matrix(wide, block, signs, heads=None):
+    """What llama.cpp does to what a matrix kept turned is summed against, as three matrices to multiply it by in
+    turn (``wide`` numbers): its columns put in another order (``heads``: (a head's width, the heads of keys, the
+    heads of values to each): number d of the head at k + keys * r goes to d of the head at r + several * k; else
+    left as they are), a sign each, and every ``block`` of them mixed."""
+    order = np.eye(wide)
+    if heads:
+        each, keys, several = heads
+        order = np.zeros((wide, wide))
+        for d in range(each):
+            for k in range(keys):
+                for r in range(several):
+                    order[d + each * (r + several * k), d + each * (k + keys * r)] = 1.0
+    return order, np.diag(np.asarray(signs, dtype=np.float64)), np.kron(np.eye(wide // block), hadamard(block))
+
+
+TURNED_PARTS = ("attn_q", "attn_k", "attn_v", "attn_qkv", "attn_gate", "attn_output", "ffn_gate", "ffn_up", "ffn_down", "ssm_out")  # a layer's matrices a file keeps turned
+
+
+def said_of_turning(names, table, signs, block, said=()):
+    """What a file says of itself where it keeps matrices turned (``names``; ``table``: those that are read by
+    rows), as ``a_file`` takes it. ``said``: keys said otherwise, or (None) left out."""
+    listed = lambda of, items: struct.pack("<IQ", of, len(items)) + b"".join(items)  # noqa: E731
+    about = {"version": (4, struct.pack("<I", 1)), "block_size": (4, struct.pack("<I", block)), "transform": (8, text("normalized-sylvester-walsh-hadamard")),
+             "axis": (8, text("input-last-dimension")), "sign_mode": (8, text("explicit")), "weight_names": (9, listed(8, [text(name) for name in names])),
+             "sign_widths": (9, listed(5, [struct.pack("<i", wide) for wide in signs])),
+             "sign_values": (9, listed(5, [struct.pack("<i", int(sign)) for wide in signs for sign in signs[wide]])),
+             "inverse_weight_names": (9, listed(8, [text(name) for name in table])), "gdn_v_grouped": (7, struct.pack("<?", True))}
+    about.update(dict(said))
+    return [("prism.hadamard." + key, *entry) for key, entry in about.items() if entry is not None]
+
+
+def kept_turned(tensors, block, heads, rng):
+    """A file's tensors (name -> (kind's number, shape, bytes), the matrices 32-bit floating point) with the
+    matrices such a file keeps turned kept so, the signs by width, and the names turned (the layers' and the
+    scores'; the table's). A matrix kept turned is such that what it gives, summed against numbers put through
+    ``before_a_matrix``, is what the matrix itself gives summed against the numbers: held to that here, on numbers
+    of its own. ``heads``: of the one matrix whose columns are in another order."""
+    signs, names, table, out = {}, [], [], dict(tensors)
+    for name, (kind, shape, packed) in tensors.items():
+        part = name.split(".")[-2] if name.startswith("blk.") else name.removesuffix(".weight")
+        if not (part in TURNED_PARTS or name in ("output.weight", "token_embd.weight")):
+            continue
+        assert kind == NUMBER["F32"] and len(shape) == 2, name
+        matrix, wide = np.frombuffer(packed, dtype="<f4").astype(np.float64).reshape(shape), shape[1]
+        signs.setdefault(wide, rng.choice([-1, 1], size=wide))
+        order, sign, mixing = before_a_matrix(wide, block, signs[wide], heads if part == "ssm_out" else None)
+        turned = matrix @ order.T @ sign @ mixing
+        against = rng.standard_normal(wide)
+        if name == "token_embd.weight":  # a row read from the table is mixed and then given its signs
+            assert np.allclose(sign @ (mixing @ turned[3]), matrix[3], atol=1e-12)
+        else:
+            assert np.allclose(turned @ (mixing @ (sign @ (order @ against))), matrix @ against, atol=1e-10), name
+        out[name] = (kind, shape, turned.astype("<f4").tobytes())
+        (table if name == "token_embd.weight" else names).append(name)
+    return out, signs, names, table
 
 
 def tensors_of_two_kinds(held, config, kinds=None, two_in_one=False):
