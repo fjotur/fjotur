@@ -95,9 +95,10 @@ answer was written.
 | The Mac mini's processor alone, lending 30 GiB | | | | 64,071 in 473 s | 125,071 in 967 s |
 
 The last row was measured on 2026-12-16 without thinking, timed to the end of a one-line answer, so its time also
-holds writing about 20 tokens. When the Mac mini lends 18 GiB, the card takes only 7 of the 40 layers: layers are
-placed for writing, where the Mac mini's processor is the faster, while in reading a long prompt the card is; so the
-card speeds up a 64K prompt by less than it could.
+holds writing about 20 tokens. When the Mac mini lends 18 GiB, the card takes only 7 of the 40 layers, though it has
+room for more: layers are placed for writing, where the Mac mini's processor is the faster. A long prompt is read
+piece after piece by both at the same time, so the machine with the most layers sets the time; a more even split
+would read a 64K prompt sooner.
 
 ## Same text, measured
 
