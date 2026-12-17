@@ -51,6 +51,8 @@ class LayerTiming:
     draft_state_bytes: int = 0  # what that layer remembers per position read, per job (``Engine.guessing_bytes``)
     draft_job_bytes: int = 0  # and per job however long its text
     after_wait: tuple = ()  # (ms idle before a pass, how many times slower that pass is), as measured here (``time_layers``)
+    read_ms_per_position: float | None = None  # one position of a prompt read ``READ_PIECE`` a pass, in one layer; None: not measured
+    read_ms_per_pass: float = 0.0  # and what such a pass costs whatever the layers
 
 
 # Idle gaps a pass is timed after, besides none: a device that slows down while it waits (a card whose driver lowers its
@@ -58,6 +60,13 @@ class LayerTiming:
 WAITS_MS = (20.0, 40.0, 60.0)
 WAIT_REPEATS = 4
 
+
+# Reading a prompt: the probes read this many positions a pass (the front's ``READ_IN``), from none read before, a few
+# times. Reading deeper into a long prompt costs a little more a position (on the 2026-12-17 figures, 12% more on a
+# card over the first 32K positions, and a processor's time a position nearly flat from 35K to 125K), which this
+# leaves out: what it is for is weighing devices against each other, and both are short of it alike.
+READ_PIECE = 512
+READ_REPEATS = 3
 
 TRUSTED_PROBE_LAYERS = 12  # the shallowest probe whose timing was found to hold (``time_layers``)
 
@@ -182,11 +191,30 @@ def time_layers(
         scored = agent.scored_tokens(scorer)
         drafts = agent.guesses_itself(scorer)
         draft_state_bytes, draft_job_bytes = agent.guessing_bytes(scorer) if drafts else (0, 0)
+        # Reading: the same probes read a piece of a prompt, each time from nothing read. A device with no room for
+        # what reading so many positions at once takes says so, and is weighed by writing alone.
+        piece = [1000 + i % 1000 for i in range(READ_PIECE)]
+        try:
+            for round_ in range(1 + READ_REPEATS):
+                for name, chunk in (("read_one", one), ("read_many", many)):
+                    agent.rewind(chunk, job, 0)
+                    kwargs = given(piece)
+                    took, _ = timed(chunk, **kwargs)
+                    if round_:
+                        samples.setdefault(name, []).append(took)
+        except (EngineError, AgentError) as error:
+            samples["read_not_timed"] = [str(error)[:300]]
+            samples.pop("read_one", None), samples.pop("read_many", None)
     finally:
         agent.assign(before)  # also forgets the probe job, whose chunks leave with the slot
     if machine_state:
         conditions.append(machine_state())
     fastest_one, fastest_many = min(samples["one_layer"]), min(samples["many_layers"])
+    read_per_position = read_per_pass = None
+    if samples.get("read_one") and samples.get("read_many"):
+        read_one, read_many = min(samples["read_one"]), min(samples["read_many"])
+        read_per_position = max(read_many - read_one, 0.0) / (layers - 1) / READ_PIECE
+        read_per_pass = max(read_one - read_per_position * READ_PIECE, 0.0)
     per_layer = max(fastest_many - fastest_one, 0.0) / (layers - 1)
     per_pass = max(fastest_one - per_layer, 0.0)
     return LayerTiming(
@@ -212,6 +240,8 @@ def time_layers(
         draft_state_bytes=draft_state_bytes,
         draft_job_bytes=draft_job_bytes,
         after_wait=tuple((gap, round(max(ms / fastest_many, 1.0), 3)) for gap, ms in sorted(waited.items())) if fastest_many > 0 else (),
+        read_ms_per_position=read_per_position,
+        read_ms_per_pass=read_per_pass or 0.0,
     )
 
 
@@ -370,7 +400,8 @@ def time_concurrency(
 
 def device_facts(name: str, free_bytes: int, timing: LayerTiming) -> DeviceFacts:
     """What placement needs to know about a device, from a timing of it."""
-    return DeviceFacts(name, free_bytes, timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, after_wait=timing.after_wait)
+    return DeviceFacts(name, free_bytes, timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, after_wait=timing.after_wait,
+                       read_ms_per_position=timing.read_ms_per_position, read_ms_per_pass=timing.read_ms_per_pass)
 
 
 def model_facts(
@@ -470,7 +501,8 @@ def survey(
     model = model_facts(agent, weights, total_layers, timing, **{
         key: layer_options[key] for key in ("quantization", "compute_dtype", "version") if key in layer_options
     })
-    cap.put_timing(agent.name, model, Timing(timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, timing.after_wait), source())
+    cap.put_timing(agent.name, model, Timing(timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, timing.after_wait,
+                                                     timing.read_ms_per_position, timing.read_ms_per_pass), source())
     whole = ChunkRef(weights, Part.whole(), model.quantization, model.compute_dtype, model.version)
     known, now = cap.profiles.get((agent.name, model_key(whole))), tuple(agent.numerics(whole))
     # A tolerance test already recorded is kept, unless the device no longer computes as it did then.

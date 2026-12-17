@@ -330,7 +330,9 @@ def scaled(cap: Capabilities, factors: Mapping[str, float]) -> Capabilities:
     for (device, key), (timing, source) in cap.timings.items():
         if device in factors:
             f = factors[device]
-            out.timings[(device, key)] = (Timing(timing.ms_per_layer * f, timing.ms_per_pass, timing.ms_to_score * f, timing.after_wait), source)
+            out.timings[(device, key)] = (Timing(timing.ms_per_layer * f, timing.ms_per_pass, timing.ms_to_score * f, timing.after_wait,
+                                                 None if timing.read_ms_per_position is None else timing.read_ms_per_position * f,
+                                                 timing.read_ms_per_pass), source)
     for key, (curve, source) in cap.curves.items():
         if key[0] in factors:
             f = factors[key[0]]

@@ -466,3 +466,46 @@ def test_a_pass_after_idle_is_timed_too_and_how_many_times_slower_it_is_said():
     assert dict(timing.after_wait) == {20.0: 1.0, 40.0: 3.0, 60.0: 3.0}
     assert round(timing.ms_per_layer, 6) == 2.0  # what it costs while kept busy is not moved by it
     assert device_facts("x", 1000, timing).slower_after(50.0) == 3.0
+
+
+def test_reading_a_piece_of_a_prompt_is_timed_too_a_position_in_a_layer_and_a_pass():
+    clock, seen = Clock(), {}
+
+    def by_positions(ref, call):  # 2 ms a layer for a token written; read many at once, 0.05 ms a position in a layer
+        key = next((k for k in engine.history if k[0] == ref and k[1] == "measure"), None)
+        now = len(engine.history[key]) if key else 0
+        before = seen.get(ref, 0)
+        positions = (now - before if now > before else now) if key else 1  # (a job taken back to none starts again)
+        seen[ref] = now
+        if positions > 1:
+            return (5 + 0.05 * positions * layers_of(ref)) / 1000
+        return plain(ref, call)
+
+    engine = FakeEngine(clock=clock, cost=by_positions)
+    agent = DeviceAgent("x", engine, 1000)
+    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    assert timing.read_ms_per_position == approx(0.05) and timing.read_ms_per_pass == approx(5.0)
+    assert round(timing.ms_per_layer, 6) == 2.0  # writing is timed as before
+    facts = device_facts("x", 1000, timing)
+    assert facts.read_ms_per_position == approx(0.05)
+
+
+def test_a_device_with_no_room_to_read_a_piece_is_timed_for_writing_and_says_why_reading_was_not():
+    from fjotur.engine import NoRoom
+
+    def no_room_for_many(ref, call):
+        return plain(ref, call)
+
+    agent, engine, clock = device(no_room_for_many)
+    real_run = engine.run
+
+    def run(ref, job, **kwargs):
+        tokens = kwargs.get("tokens")
+        if tokens is not None and len(tokens) > 16:
+            raise NoRoom("no room to read so many at once")
+        return real_run(ref, job, **kwargs)
+
+    engine.run = run
+    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    assert timing.read_ms_per_position is None and "no room" in timing.samples["read_not_timed"][0]
+    assert round(timing.ms_per_layer, 6) == 2.0

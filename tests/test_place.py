@@ -6,7 +6,7 @@ from fake_engine import FakeEngine
 from fjotur.agent import DeviceAgent
 from fjotur.contract import ChunkRef
 from fjotur.coordinate import generate
-from fjotur.place import DeviceFacts, Link, ModelFacts, NoPlacement, line_of, plan_line, plan_serving
+from fjotur.place import DeviceFacts, Link, ModelFacts, NoPlacement, Request, line_of, plan_line, plan_serving
 
 GB = 10**9
 
@@ -346,3 +346,50 @@ def test_how_much_slower_after_a_wait_runs_straight_between_the_points_measured(
     assert device.slower_after(30.0) == pytest.approx(1.5) and device.slower_after(50.0) == pytest.approx(4.0)
     assert device.slower_after(500.0) == 6.0
     assert DeviceFacts("c", GB, ms_per_layer=1.0).slower_after(500.0) == 1.0
+
+
+def test_a_long_prompt_is_read_sooner_split_evenly_though_writing_wants_the_layers_on_the_faster_writer():
+    # As on 2026-12-17: the Mac mini writes faster a layer than the card and reads about as fast, and it has room for
+    # more than half the layers. Weighed by writing, the card gets what the mini has no room for; weighed by a long
+    # prompt read in overlapping pieces, the layers are split about evenly.
+    devices = [DeviceFacts("a", 18 * GB, ms_per_layer=0.6, read_ms_per_position=0.30),
+               DeviceFacts("b", 12 * GB, ms_per_layer=1.0, read_ms_per_position=0.27)]
+    by_writing = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a")
+    by_reading = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a",
+                           weigh=Request(prompt=65536, written=1024))
+    assert shape(by_writing)[0][0] == "a" and shape(by_writing)[0][1] > 30
+    a_layers = dict(shape(by_reading))["a"]
+    assert 18 <= a_layers <= 22
+    assert by_reading.chosen.ms_per_token > by_writing.chosen.ms_per_token  # writing pays for it
+
+
+def test_reading_is_left_out_of_every_layout_where_a_device_has_not_measured_it():
+    devices = [DeviceFacts("a", 18 * GB, ms_per_layer=0.6, read_ms_per_position=0.30),
+               DeviceFacts("b", 9 * GB, ms_per_layer=1.0)]
+    plain = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a")
+    weighed = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a", weigh=Request(prompt=65536, written=1024))
+    assert shape(weighed) == shape(plain)
+    assert weighed.chosen.weighed == pytest.approx(1024 * weighed.chosen.ms_per_token)
+
+
+def test_pieces_read_down_a_line_take_the_first_through_every_stage_then_one_every_slowest_stage():
+    request = Request(prompt=4096, written=0, piece=512)  # 8 pieces
+    assert request.reading_ms([10.0, 1.0, 30.0]) == pytest.approx(41.0 + 7 * 30.0)
+    assert Request(prompt=0, written=5).reading_ms([10.0]) == 0.0
+    assert Request(prompt=513, written=0).reading_ms([10.0]) == pytest.approx(20.0)
+
+
+def test_without_a_weighing_every_plan_is_chosen_by_writing_as_before():
+    devices = [DeviceFacts("a", 18 * GB, ms_per_layer=0.6, read_ms_per_position=0.30),
+               DeviceFacts("b", 9 * GB, ms_per_layer=1.0, read_ms_per_position=0.27)]
+    plan = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a")
+    assert plan.chosen.weighed is None and plan.chosen.cost == plan.chosen.ms_per_token
+
+
+def test_whether_to_cut_at_all_is_still_weighed_by_writing_only_where_to_cut_by_the_request():
+    # The faster writer holds the whole model: it stays whole there, though reading a long prompt over both would be
+    # sooner, since a whole model may write for several jobs a pass and a cut line for one.
+    devices = [DeviceFacts("a", 40 * GB, ms_per_layer=0.6, read_ms_per_position=0.30),
+               DeviceFacts("b", 12 * GB, ms_per_layer=1.0, read_ms_per_position=0.27)]
+    plan = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a", weigh=Request(prompt=65536, written=1024))
+    assert shape(plan) == [("a", 40)]

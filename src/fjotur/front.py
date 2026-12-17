@@ -100,7 +100,7 @@ from .dispatch import Dispatch, GuessCosts, HelpTheWaiting
 from .jobs import Busy, JobQueue, LineLost, NoRoomHere, Reading, Yielded
 from .measure import TRUSTED_PROBE_LAYERS, measure_sharing, survey, time_checking, time_drafting, time_guessing
 from .pace import STRETCH_S, LineWatch, Slowdowns, busy_otherwise, scaled
-from .place import KeepShare, Link, NoPlacement, Stage, WithinBudget, line_of
+from .place import KeepShare, Link, NoPlacement, Request, Stage, WithinBudget, line_of
 from .place import _needs as needs
 from .share import Book
 from .tolerance import Within, why_not
@@ -120,6 +120,11 @@ LOCAL = Link(gbps=10.0, round_trip_ms=0.2)
 # Positions a pass when a long prompt is read in pieces: a whole number of a card's passes (256 positions at most),
 # and enough that the extra trips along the line cost little (8 for a 4,000-token prompt).
 READ_IN = 512
+# Where a line is cut is weighed by one request: a new prompt of half the context the pool is laid out for, read
+# ``READ_IN`` a pass, and an answer of this many tokens (a model that thinks first writes some hundreds before it
+# answers). Half the context: what a pool laid out for long prompts is there for, short of filling it. Whether to cut
+# at all is still weighed by writing (``place.plan_line``).
+WEIGHED_WRITTEN = 1024
 
 
 def batches_at(port: int, key: bytes):
@@ -562,6 +567,13 @@ class Pool:
         if cut is not None:
             cut()
 
+    def _request(self, placement: dict) -> Request | None:
+        """The request where a line is cut is weighed by (``WEIGHED_WRITTEN``); None where prompts are read in one pass,
+        which does not overlap down a line."""
+        if not self._read_in:
+            return None
+        return Request(prompt=placement.get("context_tokens", 2048) // 2, written=WEIGHED_WRITTEN, piece=self._read_in)
+
     def _weigh(self, measured, agents: dict, small, busy: dict, placement: dict, pass_ms=None, draft_ms=None,
                keep: int | None = None) -> Assembled:
         """A layout of this model over ``agents`` by ``placement``: weighed, nothing loaded or assigned."""
@@ -580,7 +592,7 @@ class Pool:
             try:
                 made = plan_from(measured, self._ref, agents, self._coordinator, self._rule,
                                  most_devices=most, guesser=small, pass_ms=pass_ms, draft_ms=draft_ms, cut_every=every,
-                                 narrow_above=MOST_WAYS, kept=self._kept(keep), **busy, **placement)
+                                 narrow_above=MOST_WAYS, kept=self._kept(keep), weigh=self._request(placement), **busy, **placement)
             except NoPlacement:
                 if fits is not None:
                     break

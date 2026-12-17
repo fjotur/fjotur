@@ -69,6 +69,8 @@ class Timing:
     ms_per_pass: float = 0.0
     ms_to_score: float = 0.0
     after_wait: tuple = ()
+    read_ms_per_position: float | None = None  # ``measure.LayerTiming.read_ms_per_position``: None where not measured
+    read_ms_per_pass: float = 0.0
 
 
 def model_key(ref: ChunkRef | ModelFacts) -> tuple[str, str, str, str]:
@@ -125,7 +127,8 @@ class Capabilities:
         timing, _ = self.timings[(device, model_key(model))]
         held, _ = self.models[(device, model_key(model))]
         return DeviceFacts(device, free_bytes, timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, held, holds_bytes,
-                           after_wait=timing.after_wait)
+                           after_wait=timing.after_wait, read_ms_per_position=timing.read_ms_per_position,
+                           read_ms_per_pass=timing.read_ms_per_pass)
 
 
 # -- the file format
@@ -171,6 +174,8 @@ def dumps(cap: Capabilities) -> str:
         "timings": [
             {"device": device, "model": list(key), "ms_per_layer": t.ms_per_layer, "ms_per_pass": t.ms_per_pass,
              "ms_to_score": t.ms_to_score, **({"after_wait": [list(point) for point in t.after_wait]} if t.after_wait else {}),
+             **({"read_ms_per_position": t.read_ms_per_position, "read_ms_per_pass": t.read_ms_per_pass}
+                if t.read_ms_per_position is not None else {}),
              "source": _source(source)}
             for (device, key), (t, source) in sorted(cap.timings.items())
         ],
@@ -216,7 +221,8 @@ def loads(text: str) -> Capabilities:
             cap.models[(device, model_key(model))] = (model, source)
         for entry in data["timings"]:
             timing = Timing(entry["ms_per_layer"], entry["ms_per_pass"], entry["ms_to_score"],
-                            tuple((float(gap), float(times)) for gap, times in entry.get("after_wait", ())))
+                            tuple((float(gap), float(times)) for gap, times in entry.get("after_wait", ())),
+                            entry.get("read_ms_per_position"), entry.get("read_ms_per_pass", 0.0))
             cap.timings[(entry["device"], tuple(entry["model"]))] = (timing, Source(**entry["source"]))
         for entry in data["curves"]:
             chunk = _unref(entry["chunk"])

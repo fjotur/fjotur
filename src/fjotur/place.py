@@ -57,6 +57,12 @@ class DeviceFacts:
         then), as measured there, in order. A card whose driver lowers its
         clocks while it waits (docs/card-clocks.md) computes its part of a
         line more slowly the longer the rest of the line takes each token.
+    read_ms_per_position: time one position of a prompt spends in one layer
+        here when the prompt is read many positions a pass; None where it was
+        not measured. Not ``ms_per_layer`` over again: a pass of many
+        positions reads each weight once for all of them, so a device can be
+        the slower to write and as fast or faster to read.
+    read_ms_per_pass: what such a pass costs here whatever the layers.
     """
 
     name: str
@@ -67,6 +73,8 @@ class DeviceFacts:
     model: ModelFacts | None = None
     holds_bytes: int | None = None
     after_wait: tuple = ()
+    read_ms_per_position: float | None = None
+    read_ms_per_pass: float = 0.0
 
     def slower_after(self, idle_ms: float) -> float:
         """How many times slower a pass is here after ``idle_ms`` idle: between the points measured, a straight line
@@ -279,8 +287,16 @@ class Stage:
 
 @dataclass(frozen=True)
 class Layout:
+    """``ms_per_token``: what a written token is predicted to take on it. ``weighed``: what it was chosen by, the
+    same unless it was weighed by a ``Request``."""
+
     stages: tuple[Stage, ...]
     ms_per_token: float
+    weighed: float | None = None
+
+    @property
+    def cost(self) -> float:
+        return self.ms_per_token if self.weighed is None else self.weighed
 
     @property
     def whole(self) -> bool:
@@ -370,6 +386,25 @@ def missing_room(devices: Sequence[DeviceFacts], links: Mapping[frozenset, Link]
 TOKEN_BYTES = 8  # a token id on the wire, give or take
 
 
+@dataclass(frozen=True)
+class Request:
+    """A layout weighed by how long one request takes on it: reading a new prompt of ``prompt`` positions, ``piece``
+    at a time, then writing ``written`` tokens. Over several devices the pieces overlap down the line (a device takes
+    the next piece while the one after it reads the last: ``coordinate._read_overlapping``), so the slowest stage
+    sets the pace and a more even split reads sooner, where writing, one token through the whole line at a time,
+    favours putting the layers on the device faster at that."""
+
+    prompt: int
+    written: int
+    piece: int = 512
+
+    def reading_ms(self, steps: Sequence[float]) -> float:
+        """Reading the prompt through ``steps``, what each stage and each crossing takes for one piece, in line
+        order: the first piece through all of them, then a piece every slowest step."""
+        pieces = -(-self.prompt // self.piece)
+        return 0.0 if pieces == 0 else sum(steps) + (pieces - 1) * max(steps)
+
+
 def plan_line(
     model: ModelFacts,
     devices: Sequence[DeviceFacts],
@@ -387,6 +422,7 @@ def plan_line(
     most_devices: int | None = None,
     cut_every: int = 1,
     narrow_above: int | None = None,
+    weigh: Request | None = None,
 ) -> Plan:
     """Choose how to lay ``model`` out.
 
@@ -430,6 +466,15 @@ def plan_line(
     ``kept`` is how many jobs the line goes on remembering besides the
     ``concurrency`` it writes at once (answered jobs kept for the next turn
     of a conversation): memory is weighed for both, seats for the first.
+
+    ``weigh``: where to cut is weighed by how long such a request takes on
+    each way of cutting (``Request``), not by what a written token takes
+    alone; whether to cut at all is still weighed by writing, as a line cut
+    over several devices writes for one job a pass and a whole model may
+    write for several. Only where every device's reading was measured:
+    otherwise reading is left out of every layout alike, as it would be
+    counted on some and not on others, and the cuts are weighed by writing
+    ``weigh.written`` tokens.
     """
     remembered = concurrency + kept  # jobs whose memory the line holds at once
     def hop(a: str, b: str, payload: int) -> float:
@@ -441,6 +486,7 @@ def plan_line(
         return link.one_way_ms(payload)
 
     free = {d.name: _usable(d, headroom) for d in devices}  # what may be filled on each
+    reads = weigh is not None and all(d.read_ms_per_position is not None for d in devices)
     held_as = {d.name: d.model or model for d in devices}
 
     def fits(stages: tuple[Stage, ...]) -> bool:
@@ -471,6 +517,22 @@ def plan_line(
         return total + sum(part * (by_name[stage.device].slower_after(total - part) - 1.0)
                            for stage, part in zip(stages, busy) if by_name[stage.device].after_wait)
 
+    def weighed(stages: tuple[Stage, ...], by_name: Mapping[str, DeviceFacts], writing: float) -> float | None:
+        """What ``weigh`` makes of a layout whose written token takes ``writing``; None without ``weigh``."""
+        if weigh is None:
+            return None
+        total = weigh.written * writing
+        if not reads:
+            return total
+        steps = []
+        for at, stage in enumerate(stages):
+            if at:
+                before = stages[at - 1].device
+                steps.append(hop(before, stage.device, held_as[before].hidden_bytes * weigh.piece))
+            device = by_name[stage.device]
+            steps.append(device.read_ms_per_pass + stage.layers * device.read_ms_per_position * weigh.piece)
+        return total + weigh.reading_ms(steps)
+
     def staged(order, cuts) -> tuple[Stage, ...]:
         edges = (0, *cuts, model.layers)
         return tuple(Stage(d, a, b) for d, a, b in zip(order, edges, edges[1:]))
@@ -494,13 +556,18 @@ def plan_line(
             held_as[name].layer_bytes + (held_as[name].state_bytes * context_tokens + held_as[name].job_bytes) * remembered, 1))) for name in free}
         least = max(1, min_layers) if count > 1 else 1
         best: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {(0, 0): (0.0, ())}  # (devices taken, layers placed) -> time, which
-        for name in sorted(free, key=lambda n: (by_name[n].ms_per_layer, n)):  # fastest first: each is taken once, or not
+        def per_layer(d: DeviceFacts) -> float:
+            if weigh is None:
+                return d.ms_per_layer
+            return weigh.written * d.ms_per_layer + (weigh.prompt * d.read_ms_per_position if reads else 0.0)
+
+        for name in sorted(free, key=lambda n: (per_layer(by_name[n]), n)):  # fastest first: each is taken once, or not
             for (taken, placed), (time_, which) in list(best.items()):
                 layers = min(room[name], model.layers - placed)
                 if taken == count or layers < least:
                     continue
                 reached = (taken + 1, placed + layers)
-                spent = time_ + by_name[name].ms_per_pass + layers * by_name[name].ms_per_layer
+                spent = time_ + by_name[name].ms_per_pass + layers * per_layer(by_name[name])
                 if reached not in best or spent < best[reached][0]:
                     best[reached] = (spent, (*which, name))
         found = best.get((count, model.layers))
@@ -532,18 +599,21 @@ def plan_line(
     def decide(facts: Sequence[DeviceFacts], among: Sequence[tuple[Stage, ...]]) -> tuple[Layout, Layout | None, Layout | None]:
         """The choice these timings lead to, the best single device, and the best cut."""
         by_name = {d.name: d for d in facts}
-        layouts = [Layout(stages, cost(stages, by_name)) for stages in among]
+        layouts = [Layout(stages, writing, weighed(stages, by_name, writing))
+                   for stages in among for writing in (cost(stages, by_name),)]
 
-        def best(candidates: list[Layout]) -> Layout | None:
-            return min(candidates, key=lambda l: (l.ms_per_token, len(l.stages)), default=None)
+        def best(candidates: list[Layout], by=lambda l: l.ms_per_token) -> Layout | None:
+            return min(candidates, key=lambda l: (by(l), len(l.stages)), default=None)
 
+        # Whether to cut at all is weighed by writing, whatever ``weigh`` says; where to cut, by ``weigh``.
         single = best([l for l in layouts if l.whole])
         cut = best([l for l in layouts if not l.whole])
+        where = best([l for l in layouts if not l.whole], by=lambda l: l.cost)
         if single is None:
-            return cut, None, cut
+            return where, None, cut
         if cut is None or cut.ms_per_token > (1 - min_gain) * single.ms_per_token:
             return single, single, cut
-        return cut, single, cut
+        return where, single, cut
 
     chosen, single, cut = decide(devices, feasible)
     if cut_every > 1 and not chosen.whole:
@@ -551,8 +621,8 @@ def plan_line(
         order, coarse = [s.device for s in chosen.stages], [s.last_layer for s in chosen.stages[:-1]]
         nearby = [stages for moves in product(range(1 - cut_every, cut_every), repeat=len(coarse))
                   if allowed(stages := staged(order, [at + by for at, by in zip(coarse, moves)]))]
-        finer = decide(devices, nearby)[2]
-        if finer is not None and finer.ms_per_token < chosen.ms_per_token:
+        finer = decide(devices, nearby)[0]
+        if finer is not None and finer.cost < chosen.cost:  # (the cut weighed by ``weigh``, where it is given)
             chosen = finer
     # Would the choice between cutting and not cutting change if each device's
     # timings were off by the stated error, in whichever direction hurts?
@@ -571,7 +641,9 @@ def plan_line(
         for signs in product((1 - timing_error, 1 + timing_error), repeat=len(varied)):
             factor = dict(zip(varied, signs))
             shaken = [replace(d, ms_per_layer=d.ms_per_layer * factor[d.name], ms_per_pass=d.ms_per_pass * factor[d.name],
-                              ms_to_score=d.ms_to_score * factor[d.name]) if d.name in factor else d for d in devices]
+                              ms_to_score=d.ms_to_score * factor[d.name],
+                              read_ms_per_position=None if d.read_ms_per_position is None else d.read_ms_per_position * factor[d.name],
+                              read_ms_per_pass=d.read_ms_per_pass * factor[d.name]) if d.name in factor else d for d in devices]
             if decide(shaken, close)[0].whole != chosen.whole:
                 fragile = True
                 break
