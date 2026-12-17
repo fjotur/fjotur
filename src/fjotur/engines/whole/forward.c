@@ -269,8 +269,8 @@ typedef struct {
     int pairs;                  /* and sum two rows against two positions at a time, where the processor can */
     double *spent;              /* if given: seconds added up by kind of step, thirteen numbers (q o, k v, gate up, down, scores, attention, the whole call,
                                    the chosen experts where each has a thread, the products that mix several streams, the heads of the layers
-                                   that keep a matrix, choosing which positions are looked at, and of that choosing the sorting and the
-                                   scoring: the last two are the seconds of all the threads together, the others the clock's) */
+                                   that keep a matrix, choosing which positions are looked at, and of that choosing finding the best groups
+                                   and the scoring: the last two are the seconds of all the threads together, the others the clock's) */
     int64_t *done;                 /* if given: products counted by the way they were done (in the order of ``ways``) */
     const way_t *below;         /* if given: in a call of fewer positions than ``from``, though of ``from_below`` or more, a product marked for
                                    a way goes this one instead. It takes the weights as that way has them laid, which whoever loads sees to. */
@@ -3820,6 +3820,30 @@ static void small_keys(const pass_t *c, int64_t count) {
     free(unit); free(whole);
 }
 static int larger_first(const void *a, const void *b) { const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b; return x < y ? 1 : x > y ? -1 : 0; }
+/* The ``most`` largest of ``n`` whole numbers put first, the largest of them first: what sorting them all leaves
+   there, without sorting the rest. A long text has many times as many groups as a position looks at, and the
+   order of those it does not look at is nothing to it. (The numbers are parted about one of them until the
+   ``most`` largest lie before the others; only those are then sorted.) */
+static void largest_first(int64_t *v, int64_t n, int64_t most) {
+    if (most > n) most = n;
+    for (int64_t low = 0, high = n - 1; low < high;) {
+        const int64_t a = v[low], b = v[low + (high - low) / 2], c = v[high];
+        const int64_t about = a > b ? (b > c ? b : a > c ? c : a) : (a > c ? a : b > c ? c : b);  /* the middle one of three */
+        int64_t i = low, j = high;
+        while (i <= j) {
+            while (v[i] > about) i++;
+            while (v[j] < about) j--;
+            if (i <= j) { const int64_t held = v[i]; v[i] = v[j]; v[j] = held; i++; j--; }
+        }
+        /* low..j are no smaller than ``about``, i..high no larger, and what lies between them is ``about`` */
+        if (most <= j) high = j;  /* (j at most - 1: the first ``most`` are the largest already) */
+        else if (most - 1 >= i) low = i;
+        else break;
+    }
+    /* (the order among them changes no sum of what is looked at; they are sorted so that what a position looks
+       at is listed as it always was) */
+    qsort(v, (size_t)most, sizeof(int64_t), larger_first);
+}
 /* Which positions each position looks at. */
 static void small_looks(const pass_t *c, int64_t part, int64_t parts) {
     const model_t *m = c->m;
@@ -3846,7 +3870,7 @@ static void small_looks(const pass_t *c, int64_t part, int64_t parts) {
             order[g] = score * GROUPS_MOST + (GROUPS_MOST - 1 - g);
         }
         const double sorting = m->spent ? now() : 0;
-        qsort(order, (size_t)whole, sizeof(int64_t), larger_first);
+        largest_first(order, whole, taken);
         if (m->spent) { const double sorted = now(); spent_more(m, 11, sorted - sorting); spent_more(m, 12, sorting - scoring); }
         int32_t *looks = c->looks + j * (m->budget + group);
         int64_t n = 0;

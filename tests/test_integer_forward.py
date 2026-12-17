@@ -1596,6 +1596,38 @@ def gives_back_with_its_layers_let_go(model, text, read, **part_of):
     assert np.array_equal(read(job, 7, 10), read(never, 7, 10))
 
 
+def test_a_text_of_many_times_the_groups_looked_at_is_the_references(exported_choosing, lib, pool):
+    """A text with fifty times as many groups as a position looks at: the processor's core finds the best groups
+    without sorting them all, and gives the reference's scores at every position, read whole and in pieces. So it
+    does where every group scores alike, and the earliest groups are the ones looked at."""
+    arrays = exported_choosing
+    budget, group = int(arrays["chosen"][0]), int(arrays["chosen"][1])
+    text = its_text(800, 9, ends=(8, 61, 300))
+    assert len(text) // group >= 50 * (budget // group)
+    alike = dict(arrays)
+    alike["3.choose.q.gain"] = np.zeros_like(arrays["3.choose.q.gain"])
+    wants = []
+    for name, numbers in (("as it is", arrays), ("every group scored alike", alike)):
+        reference, model = integer_spec.Reference(numbers), loaded(numbers, lib, pool)
+        reference.seen = []
+        with torch.no_grad():
+            want = reference.forward(text, at=list(range(len(text)))).numpy()
+        seen = dict(reference.seen)["3 seen"]
+        assert int(seen.sum(1).max()) == budget + group - 1, name
+        if name == "as it is":  # (the groups looked at are not simply the latest or the earliest: finding them is what is tried)
+            last = seen[-1].nonzero().flatten().tolist()
+            assert last[:budget] != list(range(budget)) and last[:budget] != list(range(len(text) - 3 - budget, len(text) - 3)), last
+        else:
+            assert seen[-1].nonzero().flatten().tolist()[:budget] == list(range(budget))
+        wants.append(want)
+        assert np.array_equal(model.read(text, wanted=len(text), scores=True)[1], want), name
+        job = core.Job(model, 1024)
+        cuts = (0, 5, 6, 30, 67, 301, 302, 640, 800)
+        pieces = [model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True)[1] for start, stop in zip(cuts, cuts[1:])]
+        assert np.array_equal(np.concatenate(pieces), want), name
+    assert not np.array_equal(wants[0][40:], wants[1][40:])
+
+
 def test_a_model_whose_attention_chooses_is_the_references_past_what_it_always_looks_at(exported_choosing, lib, pool):
     """On the processor's core a text several times as long as such a model's attention always looks at gives the
     reference's scores at every position: read whole, a token at a time, in pieces cut in the middle of a group,
