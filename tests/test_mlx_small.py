@@ -334,3 +334,30 @@ def test_the_best_of_a_row_as_wide_as_a_real_model_s_is_the_first_of_equals(kind
         left[places[0]] = False
         among = mx.where(mx.array(left), rows, mx.array(-float("inf"), dtype=kind))
         assert int(mx.argmax(among[1], axis=-1)) == places[1] and mx.argmax(among, axis=-1).tolist() == [9, places[1], places[1]]
+
+
+
+def test_the_memory_mlx_keeps_to_hand_out_again_stays_within_what_the_engine_is_given(tmp_path):
+    """Conversations of different lengths, one after another, each forgotten when it ends: what MLX keeps of the
+    memory they used is none where the engine is given none to keep, and some where it is left as it is; and the
+    process has its own limit back when the engine is closed."""
+    import mlx.core as mx
+
+    ref = ChunkRef(made(tmp_path / "qwen2", QWEN2, "qwen2"))
+    before = mx.set_cache_limit(123 << 20)
+    try:
+        kept = {}
+        for given in (None, 0):
+            engine = MlxEngine(cache_bytes=given)
+            engine.load(ref)
+            for at in range(3):
+                assert len(list(engine.generate(ref, f"job{at}", PROMPT * (at + 1), 24))) == 24
+                engine.drop(ref, f"job{at}")
+            kept[given] = engine._on_worker(mx.get_cache_memory)
+            engine.unload(ref)
+            engine.close()
+            assert mx.set_cache_limit(123 << 20) == 123 << 20, given  # (as it was before the engine)
+        assert kept[0] == 0 < kept[None]
+        assert MlxEngine.__init__.__defaults__[-1] == 1 << 30
+    finally:
+        mx.set_cache_limit(before)

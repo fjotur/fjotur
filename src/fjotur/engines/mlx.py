@@ -201,13 +201,30 @@ def _own_stream() -> None:
     threading.current_thread().mlx_stream.__enter__()
 
 
+def _cache_limit(most: int) -> int:
+    """Set the most memory MLX keeps for handing out again; what it was before."""
+    import mlx.core as mx
+
+    return mx.set_cache_limit(most)
+
+
 class MlxEngine:
     chooses_within = True  # ``run`` takes ``allowed`` and chooses among those tokens
 
-    def __init__(self, gather_seconds: float = 0.002, stay_warm: float = 0.0) -> None:
+    def __init__(self, gather_seconds: float = 0.002, stay_warm: float = 0.0, cache_bytes: int | None = 1 << 30) -> None:
         """``gather_seconds``: a shared pass waits for the jobs of the previous
         one for as long as they keep asking, until none has asked for so long
         (``Gathering``).
+
+        ``cache_bytes``: the most memory MLX keeps, of what it has stopped
+        using, to hand out again without asking the system. Left to itself
+        it keeps all of it: a job's arrays grow with every token, each a
+        size no later one asks for, so what is kept grew by 0.2 GiB a
+        conversation on a 1.5B model while what was in use stayed the
+        same, and none came back before the model was unloaded. With 1 GiB
+        or a quarter of one, writing was as fast (66 to 68 tokens a
+        second either way). It is one number for the whole process, put
+        back when the engine is closed; None leaves it as it is.
 
         ``stay_warm`` is for how many seconds after a computation ends the
         graphics chip is kept busy with a trifle while nothing else computes
@@ -217,6 +234,7 @@ class MlxEngine:
         devices) is idle that long between every two passes. It costs
         power, so it is off unless asked for."""
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-engine")  # loading and sizes
+        self._cache_before = None if cache_bytes is None else self._worker.submit(_cache_limit, cache_bytes).result()
         self._lanes: dict[str, ThreadPoolExecutor] = {}  # lane name -> its one thread
         self._lanes_of: dict[ChunkRef, tuple[str, ...]] = {}  # chunks not named here are in the lane ""
         self._gate = _Gate()
@@ -248,6 +266,8 @@ class MlxEngine:
 
     def close(self) -> None:
         self._closed.set()
+        if self._cache_before is not None:
+            self._worker.submit(_cache_limit, self._cache_before).result()
         self._worker.shutdown()
         for lane in self._lanes.values():
             lane.shutdown()
