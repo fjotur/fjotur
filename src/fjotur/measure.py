@@ -203,7 +203,7 @@ def time_layers(
                     if round_:
                         samples.setdefault(name, []).append(took)
         except (EngineError, AgentError) as error:
-            samples["read_not_timed"] = [str(error)[:300]]
+            samples["read_not_timed"] = [str(error)]  # whole: a card's refusal says the figures it weighed
             samples.pop("read_one", None), samples.pop("read_many", None)
     finally:
         agent.assign(before)  # also forgets the probe job, whose chunks leave with the slot
