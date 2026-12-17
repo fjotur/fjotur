@@ -125,6 +125,15 @@ def test_card_license_and_file_go_up_in_one_commit_to_a_private_repository(tmp_p
     assert dict(target.committed)["LICENSE"] == APACHE.encode()
 
 
+def test_a_second_file_of_a_model_goes_up_to_a_repository_named_apart(tmp_path):
+    path, size, sha = whole(tmp_path)
+    target = Target()
+    repo, _ = upload.upload(target, Source(tmp_path), "o/m", REV, path, org="g", size=size, sha256=sha, run=1024,
+                            mix=0, workdir=tmp_path, repo_name="m-integer-4bit")
+    assert repo == "g/m-integer-4bit" and target.made == ["g/m-integer-4bit"]
+    assert upload.repository("g", "o/m") == "g/m-integer"
+
+
 def test_an_original_under_another_license_is_not_uploaded(tmp_path):
     path, size, sha = whole(tmp_path)
     target = Target()

@@ -5,7 +5,8 @@
     ... --whole FILE.npz --card-only (--measured REPORT.json | --not-measured) [--message TEXT]
         [--made-of REPO --made-of-revision <commit> --made-of-file NAME.gguf]
 
-The repository is ``<org>/<model>-integer`` and holds three files in one commit: a model card, the original model's
+The repository is ``<org>/<model>-integer`` (``--name`` another, for a second file of the same model that is to go up
+apart from the first, such as one made of a file with more bits) and holds three files in one commit: a model card, the original model's
 LICENSE (unchanged) and the file. It is made private; making it public is a separate step, taken when the project goes
 public, and does not change the commit. Only a model whose original is under a license in ``LICENSES`` (Apache 2.0, MIT)
 is uploaded: the license is read from the original repository at the pinned commit, not assumed. After the upload the sha256 Hugging Face reports is checked
@@ -215,15 +216,20 @@ def original_license(source, original: str, revision: str,
     return path, theirs, license
 
 
+def repository(org: str, original: str, name: str | None = None) -> str:
+    """Where a whole-number file of ``original`` goes up: ``<org>/<model>-integer``, or ``<org>/<name>``."""
+    return f"{org}/{name or original.split('/')[1] + '-integer'}"
+
+
 def upload(target, source, original: str, revision: str, whole: pathlib.Path, *, org: str, size: int, sha256: str,
            run: int, mix: int, workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           known: Sequence[str] = (), standard: pathlib.Path | None = None) -> tuple[str, str]:
+           known: Sequence[str] = (), standard: pathlib.Path | None = None, repo_name: str | None = None) -> tuple[str, str]:
     """Make the private repository, put card, license and file in it in one commit, check the hash it reports.
     ``source`` reads the original; ``target`` writes to ``org`` (``HuggingFace`` below, or a stand-in); ``standard``
-    is the license's text for an original that keeps no license file (``original_license``). Returns the repository
-    and the commit."""
+    is the license's text for an original that keeps no license file (``original_license``); ``repo_name``, the repository's
+    name under ``org`` where it is not ``<model>-integer``. Returns the repository and the commit."""
     license_file, theirs, license = original_license(source, original, revision, standard)
-    repo = f"{org}/{original.split('/')[1]}-integer"
+    repo = repository(org, original, repo_name)
     readme = workdir / "README.md"
     readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known, theirs, license),
                       encoding="utf-8")
@@ -239,12 +245,12 @@ def upload(target, source, original: str, revision: str, whole: pathlib.Path, *,
 
 def recard(target, source, original: str, revision: str, path: str, *, org: str, size: int, sha256: str, run: int, mix: int,
            workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           known: Sequence[str] = (), message: str = "Model card written again") -> tuple[str, str]:
+           known: Sequence[str] = (), message: str = "Model card written again", repo_name: str | None = None) -> tuple[str, str]:
     """Write the card again in a repository already made, for example once the file has been measured against the
     original: one commit with ``README.md`` only (``message`` says why), then check the file there still has the hash
     the catalog pins. Whose text ``LICENSE`` there is, the card says by whether ``source`` has the original's own.
     Returns the repository and the commit."""
-    repo = f"{org}/{original.split('/')[1]}-integer"
+    repo = repository(org, original, repo_name)
     readme = workdir / "README.md"
     license = accepted(source.license(original, revision), original, "its card")
     theirs = source.download(original, "LICENSE", revision) is not None
@@ -300,6 +306,7 @@ def main(argv=None) -> None:
     parser.add_argument("--revision", required=True, help="the original's commit the file was made from")
     parser.add_argument("--whole", type=pathlib.Path, required=True, help="the whole-number model's file")
     parser.add_argument("--org", default="fjotur")
+    parser.add_argument("--name", help="the repository's name under --org, where it is not <model>-integer (a second file of the model, kept apart)")
     parser.add_argument("--card-only", action="store_true",
                         help="the repository already holds the file: write only the card again")
     parser.add_argument("--message", default="Model card written again", help="with --card-only: what the commit says")
@@ -332,13 +339,13 @@ def main(argv=None) -> None:
         with tempfile.TemporaryDirectory() as workdir:
             repo, commit = recard(HuggingFace(), HuggingFace(token=False), args.original, args.revision, args.whole.name, org=args.org,
                                   size=size, sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of,
-                                  measured=measured, known=args.known, message=args.message)
+                                  measured=measured, known=args.known, message=args.message, repo_name=args.name)
         print(f"wrote the card of {repo} at {commit}; {args.whole.name} is unchanged; pin --whole-revision {commit}")
         return
     with tempfile.TemporaryDirectory() as workdir:
         repo, commit = upload(HuggingFace(), HuggingFace(token=False), args.original, args.revision, args.whole, org=args.org, size=size,
                               sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured,
-                              known=args.known, standard=args.license_text)
+                              known=args.known, standard=args.license_text, repo_name=args.name)
     print(f"uploaded {args.whole.name} to {repo} at {commit} (private); pin it with --whole-repo {repo} "
           f"--whole-revision {commit} --measured {args.measured}")
 
