@@ -2294,7 +2294,7 @@ nothing fold, which gives the same sums more slowly. With the sign wrong, a test
 its experts in 3 bits fails too.
 
 **Timed** (Mac mini, M4 Pro; Qwen4-35B-A3B, all 40 layers, pieces of 512 tokens, a new prompt; other sessions
-were using the machine, load 4 to 9 in both runs):
+were using the machine, load 7 to 10 in the run before and 4 to 9 in the one after):
 
 | Tokens | Before | After |
 |---|---|---|
