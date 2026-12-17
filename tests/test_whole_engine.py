@@ -2559,8 +2559,24 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
     alone, shared = whole._room_to_work(0, whole.layers, start), whole._room_to_work(0, whole.layers, start, coming=1)
     assert shared > alone
     core.total = sum(mine.nbytes for mine in whole.jobs) + card.LEFT_FREE + remembered + shared - 1
-    with pytest.raises(MemoryError, match="no memory of its own left for another job"):
+    with pytest.raises(MemoryError, match="no memory of its own left for another job") as refused:
         whole.job(256)
+    # ... and the refusal says what was weighed: what the job would remember, the room kept for passes and what each
+    # of them is reckoned at, what is never taken, what is free, and what this model holds here
+    megabytes, (of_one, _, together, _) = card.megabytes, whole._passes_wanted(0, whole.layers, start, coming=1)[0]
+    assert megabytes(1 << 20) == "1.0 MiB" and megabytes(3 * (1 << 30) + (1 << 19)) == "3,072.5 MiB"
+    for figure in (f"would remember {megabytes(remembered)}", f"{megabytes(shared)} more is kept free for its passes", f"{megabytes(card.LEFT_FREE)} never taken",
+                   f"{megabytes(core.free())} is free", f"{of_one[4]} positions over {of_one[5]} places: {megabytes(whole._to_make(of_one))}, reckoned",
+                   f"{together[2]} jobs' layers over {together[3]} places: {megabytes(whole._to_make(together))}, reckoned", f"the scores of {together[2]}: ", f"holds {megabytes(sum(whole.held(piece) for piece in whole.kept))} of weights here",
+                   f"its jobs remember {megabytes(sum(mine.nbytes for mine in whole.jobs))}", "passes that are kept hold 0.0 MiB"):
+        assert figure in str(refused.value), (figure, str(refused.value))
+    assert "of the card's" not in str(refused.value)  # (this card has not told its memory)
+    # a card that tells its memory: the whole of it, what this process holds of it in all, and what others use
+    core.memory_bytes, core.others = 12 << 30, 1 << 30
+    with pytest.raises(MemoryError, match="no memory of its own left for another job") as refused:
+        whole.job(256)
+    assert str(refused.value).endswith(f"; of the card's {megabytes(12 << 30)} this process holds {megabytes(core.maker.held(core.device))} in all and others use {megabytes(1 << 30)}")
+    core.memory_bytes = core.others = None
     core.total += 1
     assert whole.job(256) in whole.jobs
 

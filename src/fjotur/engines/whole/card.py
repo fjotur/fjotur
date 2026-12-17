@@ -50,6 +50,13 @@ from .stored import where_they_lie
 
 TOP, STREAM, LIMIT = 2**15 - 1, 2**23 - 1, 2**24
 NARROW = 127
+
+
+def megabytes(count) -> str:
+    """So many bytes, for a person to read: in MiB, to a tenth."""
+    return f"{count / 2**20:,.1f} MiB"
+
+
 RUNS_SUMMED = 5  # the kinds of runs (``runs.KINDS``, the first so many) this core has kernels for: a matrix of a later kind is refused, not summed as another
 MADE = 2**31 - 1  # what a step makes is cut off at, where it is normalised before it is added to the stream
 # Columns of a head whose scores are summed in one product of halves: half a number is at most 255, so a sum over
@@ -2222,11 +2229,45 @@ class OnCard:
         size = min(room, LOOKS_OVER[0])  # what a job starts with (``Memory``): it too is given only where room is left for passes
         looking = sum(self.kinds[n] != by_grids.MATRIX for n in range(first, last))
         for_choosing = looking * ((room // self.chooses[1] + 1) * self.chooses[3] * 2 + self.chooses[3] * 8) if self.chooses else 0  # (the groups' keys and a sum: made once, for all it may read)
-        if not self._has_room_for(first, last, size, self.remembers(first, last, size) + for_choosing, coming=1):
-            raise MemoryError("the card has no memory of its own left for another job")
+        remembered = self.remembers(first, last, size) + for_choosing
+        if not self._has_room_for(first, last, size, remembered, coming=1):
+            raise MemoryError("the card has no memory of its own left for another job: " + self._short_of(first, last, size, remembered, coming=1))
         made = Memory(self, room, first, last, reads_tokens, gives_scores)
         self.jobs.add(made)
         return made
+
+    def _short_of(self, first: int, last: int, size: int, remembered: int, coming: int = 0) -> str:
+        """What a job was turned away for, in figures (those ``_has_room_for`` weighed): whoever reads the refusal
+        sees what took the card's room. What the job would remember; each pass room is kept for, and whether
+        that is what the pass holds, what it took when it was last made, or this core's sum for one never made
+        (raised by as much as the worst made so far was over its sum); and of the card's memory, what this
+        process holds and for what, and what others use. The parts the card told come to the whole of it, so
+        that memory nothing here accounts for shows as the difference."""
+        def of(name):
+            if name[0] == "scores":
+                called = f"the scores of {name[1]}"
+            elif name[0] == "together":
+                called = f"{name[2]} jobs' layers over {name[3]} places"
+            else:
+                called = f"{name[4]} positions over {name[5]} places"
+            if name in self.recorded:
+                return f"{called}: kept, {megabytes(self.recorded[name]['bytes'])}"
+            if name in self.took:
+                return f"{called}: {megabytes(self._to_make(name))}, as making it took"
+            over = self.over.get("scores" if name[0] == "scores" else "layers", (1.0, 1.0))[1]
+            return f"{called}: {megabytes(self._to_make(name))}, reckoned" + (f" at {over:.2f} times this core's sum" if over > 1.0 else "")
+
+        wanted, choosing = self._passes_wanted(first, last, size, coming)
+        card, free = self.card, self.card.free(settled=True)
+        said = (f"it would remember {megabytes(remembered)}, and {megabytes(self._room_to_work(first, last, size, coming))} more is kept free for its passes "
+                f"({'; '.join(of(name) for name in wanted)}; choosing tokens: {megabytes(choosing)}) beside the {megabytes(LEFT_FREE)} never taken, "
+                f"where {megabytes(free)} is free. This model holds {megabytes(sum(self.held(piece) for piece in self.kept))} of weights here, "
+                f"its jobs remember {megabytes(sum(job.nbytes for job in self.jobs))} and its passes that are kept hold "
+                f"{megabytes(sum(held['bytes'] for held in self.recorded.values()))}")
+        if card.memory_bytes is not None:  # (a card that tells its memory: what this process holds of it in all, and others)
+            said += (f"; of the card's {megabytes(card.memory_bytes)} this process holds {megabytes(card.maker.held(card.device))} in all"
+                     f" and others use {megabytes(card.others or 0)}")
+        return said
 
     def _room_to_work(self, first: int, last: int, size: int, coming: int = 0) -> int:
         """Bytes that what jobs remember leaves free on the card, for passes to work in. A job of layers ``first``

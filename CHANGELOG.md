@@ -9,6 +9,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ## Unreleased
 
+- A graphics card that turns a job away for lack of memory says the figures it weighed: what the job would remember, the room kept free for each of its passes and whether that was measured or reckoned, what is free, and of the card's memory what this process holds and what others use. Before, it said only that no memory was left. (checked by tests only)
 - A graphics card that loads half the model to be timed and then has no memory left for the job that times it is timed 12 layers deep and taken into the pool, as a card that cannot load half the model already was. Before, the pool turned the whole card away ("COULD NOT TAKE ...: measure: the card has no memory of its own left for another job") unless it was started with `--probe 12`. (checked by tests only)
 - A Mac serving a model with the MLX engine no longer takes more and more memory with every conversation: what MLX keeps to reuse is held to 1 GiB (it grew by 0.2 GiB a conversation on a 1.5B model, and one long run reached 32 GiB on a model of 8), and writing is as fast. (checked on a real machine)
 - A model whose GGUF file keeps its large per-layer vocabulary table 5 bits a weight (Q5_0, as many community Q4_K_M files do) can be made into an integer file: the table stays as it lies in the GGUF file and is read a few rows at a time. Every machine serving such a file needs this version or later; an earlier one says the file was written by a later program. (checked by tests only)
