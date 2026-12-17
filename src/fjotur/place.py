@@ -467,14 +467,14 @@ def plan_line(
     ``concurrency`` it writes at once (answered jobs kept for the next turn
     of a conversation): memory is weighed for both, seats for the first.
 
-    ``weigh``: where to cut is weighed by how long such a request takes on
-    each way of cutting (``Request``), not by what a written token takes
-    alone; whether to cut at all is still weighed by writing, as a line cut
-    over several devices writes for one job a pass and a whole model may
-    write for several. Only where every device's reading was measured:
-    otherwise reading is left out of every layout alike, as it would be
-    counted on some and not on others, and the cuts are weighed by writing
-    ``weigh.written`` tokens.
+    ``weigh``: layouts, cut or whole, are weighed by how long such a request
+    takes on them (``Request``), not by what a written token takes alone: for
+    a short prompt that is mostly writing, for a long one mostly reading. What
+    it leaves out: a whole model may write for several jobs a pass, a line cut
+    over several devices for one. Only where every device's reading was
+    measured: otherwise reading is left out of every layout alike, as it
+    would be counted on some and not on others, and they are weighed by
+    writing ``weigh.written`` tokens.
     """
     remembered = concurrency + kept  # jobs whose memory the line holds at once
     def hop(a: str, b: str, payload: int) -> float:
@@ -605,15 +605,13 @@ def plan_line(
         def best(candidates: list[Layout], by=lambda l: l.ms_per_token) -> Layout | None:
             return min(candidates, key=lambda l: (by(l), len(l.stages)), default=None)
 
-        # Whether to cut at all is weighed by writing, whatever ``weigh`` says; where to cut, by ``weigh``.
-        single = best([l for l in layouts if l.whole])
-        cut = best([l for l in layouts if not l.whole])
-        where = best([l for l in layouts if not l.whole], by=lambda l: l.cost)
+        single = best([l for l in layouts if l.whole], by=lambda l: l.cost)
+        cut = best([l for l in layouts if not l.whole], by=lambda l: l.cost)
         if single is None:
-            return where, None, cut
-        if cut is None or cut.ms_per_token > (1 - min_gain) * single.ms_per_token:
+            return cut, None, cut
+        if cut is None or cut.cost > (1 - min_gain) * single.cost:
             return single, single, cut
-        return where, single, cut
+        return cut, single, cut
 
     chosen, single, cut = decide(devices, feasible)
     if cut_every > 1 and not chosen.whole:
@@ -622,7 +620,7 @@ def plan_line(
         nearby = [stages for moves in product(range(1 - cut_every, cut_every), repeat=len(coarse))
                   if allowed(stages := staged(order, [at + by for at, by in zip(coarse, moves)]))]
         finer = decide(devices, nearby)[0]
-        if finer is not None and finer.cost < chosen.cost:  # (the cut weighed by ``weigh``, where it is given)
+        if finer is not None and finer.cost < chosen.cost:
             chosen = finer
     # Would the choice between cutting and not cutting change if each device's
     # timings were off by the stated error, in whichever direction hurts?
@@ -632,9 +630,14 @@ def plan_line(
     # the work with each device: minutes with twelve.)
     by_name = {d.name: d for d in devices}
     spread = (1 + timing_error) / (1 - timing_error)
+    def cost_of(stages: tuple[Stage, ...]) -> float:
+        writing = cost(stages, by_name)
+        found = weighed(stages, by_name, writing)
+        return writing if found is None else found
+
     close = [stages for stages in feasible
              if any(leader is not None and (len(stages) == 1) == leader.whole
-                    and cost(stages, by_name) <= spread * leader.ms_per_token for leader in (single, cut))]
+                    and cost_of(stages) <= spread * leader.cost for leader in (single, cut))]
     varied = sorted({stage.device for stages in close for stage in stages})
     fragile = len(close) * 2 ** len(varied) > MOST_WEIGHED  # too much to try: said to be fragile rather than assumed not to be
     if not fragile:

@@ -386,10 +386,12 @@ def test_without_a_weighing_every_plan_is_chosen_by_writing_as_before():
     assert plan.chosen.weighed is None and plan.chosen.cost == plan.chosen.ms_per_token
 
 
-def test_whether_to_cut_at_all_is_still_weighed_by_writing_only_where_to_cut_by_the_request():
-    # The faster writer holds the whole model: it stays whole there, though reading a long prompt over both would be
-    # sooner, since a whole model may write for several jobs a pass and a cut line for one.
+def test_whether_to_cut_at_all_is_weighed_by_the_request_too_a_short_prompt_by_writing_a_long_one_by_reading():
+    # The faster writer holds the whole model. For a short prompt it stays whole there; for a long one the model is
+    # cut over both, which read it at once.
     devices = [DeviceFacts("a", 40 * GB, ms_per_layer=0.6, read_ms_per_position=0.30),
                DeviceFacts("b", 12 * GB, ms_per_layer=1.0, read_ms_per_position=0.27)]
-    plan = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a", weigh=Request(prompt=65536, written=1024))
-    assert shape(plan) == [("a", 40)]
+    short = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a", weigh=Request(prompt=1024, written=500))
+    long = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a", weigh=Request(prompt=65536, written=500))
+    assert shape(short) == [("a", 40)]
+    assert len(shape(long)) == 2 and long.chosen.cost < long.single.cost

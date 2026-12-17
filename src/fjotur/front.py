@@ -120,11 +120,10 @@ LOCAL = Link(gbps=10.0, round_trip_ms=0.2)
 # Positions a pass when a long prompt is read in pieces: a whole number of a card's passes (256 positions at most),
 # and enough that the extra trips along the line cost little (8 for a 4,000-token prompt).
 READ_IN = 512
-# Where a line is cut is weighed by one request: a new prompt of half the context the pool is laid out for, read
-# ``READ_IN`` a pass, and an answer of this many tokens (a model that thinks first writes some hundreds before it
-# answers). Half the context: what a pool laid out for long prompts is there for, short of filling it. Whether to cut
-# at all is still weighed by writing (``place.plan_line``).
-WEIGHED_WRITTEN = 1024
+# A layout is weighed by one typical request: a new prompt of half the context the pool is laid out for, read
+# ``READ_IN`` a pass, and an answer of this many tokens (as most coding tools ask). Half the context: what a pool laid
+# out for long prompts is there for, short of filling it. A short context weighs mostly writing, a long one reading.
+WEIGHED_WRITTEN = 500
 
 
 def batches_at(port: int, key: bytes):
@@ -568,8 +567,8 @@ class Pool:
             cut()
 
     def _request(self, placement: dict) -> Request | None:
-        """The request where a line is cut is weighed by (``WEIGHED_WRITTEN``); None where prompts are read in one pass,
-        which does not overlap down a line."""
+        """The request a layout is weighed by (``WEIGHED_WRITTEN``); None where prompts are read in one pass, which does
+        not overlap down a line."""
         if not self._read_in:
             return None
         return Request(prompt=placement.get("context_tokens", 2048) // 2, written=WEIGHED_WRITTEN, piece=self._read_in)
