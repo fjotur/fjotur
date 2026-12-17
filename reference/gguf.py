@@ -216,9 +216,12 @@ AS_A_TABLE = {"IQ4_NL": "steps", "Q4_0": "even", "Q5_0": "five"}  # the kinds a 
 
 
 def columns_a_block(kind):
-    """The columns a super-block of a kind of tensor takes (the file's name for the kind)."""
+    """The columns a super-block of a kind of tensor takes (the file's name for the kind), as the tensor is given
+    here: of 2 bits a weight with a scale to every 64 that is 128, since such a tensor is given in super-blocks
+    of 128 wherever its scales allow (``q2_0``), and whoever asks whether columns can change places a super-block
+    at a time is to be told no where it might not be so."""
     return {"Q8_0": runs.KINDS[3], "Q4_K": runs.KINDS[0], "Q5_K": runs.KINDS[1], "Q6_K": runs.KINDS[2], "IQ4_NL": runs.IN_STEPS, "Q3_K": runs.KINDS[4],
-            "Q4_0": runs.KINDS[3], "Q5_0": runs.KINDS[3], "Q2_0": runs.IN_TWO_BITS_OF_64, "PQ2_0": TWO_BITS, "PTQ1_0": TWO_BITS}[kind].columns
+            "Q4_0": runs.KINDS[3], "Q5_0": runs.KINDS[3], "Q2_0": TWO_BITS, "PQ2_0": TWO_BITS, "PTQ1_0": TWO_BITS}[kind].columns
 
 
 class File:

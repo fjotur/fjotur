@@ -20,7 +20,8 @@ import integer_spec_large  # noqa: E402
 import written_as_they_come  # noqa: E402
 from test_gemma4 import a_gemma4  # noqa: E402
 from test_gemma4_whole import asking_softly, tokens as of_a_gemma  # noqa: E402
-from test_integer_forward import a_model_with_layers_of_two_kinds, random_mixture, random_weights, tokens  # noqa: E402
+from gguf_files import a_gguf_of_two_kinds  # noqa: E402
+from test_integer_forward import a_model_with_layers_of_two_kinds, packed_in_two_bits, random_mixture, random_weights, tokens  # noqa: E402
 
 from fjotur.engines.whole import holds, stored  # noqa: E402
 
@@ -238,3 +239,31 @@ def test_a_large_model_written_with_smaller_arrays_going_into_the_file_as_they_c
     with np.load(tmp_path / "late.npz") as one, np.load(tmp_path / "early.npz") as other:
         assert one.files != other.files and set(one.files) == set(other.files) and all(np.array_equal(one[key], other[key]) for key in one.files)
 
+
+def test_a_large_model_whose_file_keeps_it_turned_is_written_as_a_small_one_is(tmp_path, monkeypatch, capsys):
+    """The program that writes a model too large to hold whole, given a GGUF file that keeps its matrices turned
+    with 2 bits a weight: its arrays are those ``whole_numbers`` gives of the same file (the file's own bytes,
+    said to be kept turned, and what the file says of the turning). The turning is the file's, so a mixing of
+    this program's own is not put on top of it: asked for one (as it is unless told otherwise), the run stops
+    in words and leaves no file."""
+    import gguf
+
+    a_model_with_layers_of_two_kinds(tmp_path, value_heads=4, value_wide=32, width=128, feeds=256, kinds=["linear_attention"] * 3 + ["full_attention"])
+    a_gguf_of_two_kinds(tmp_path, tmp_path / "turned.gguf", kinds={"": "F32"}, turned=(64, np.random.default_rng(5), packed_in_two_bits))
+    texts = [tokens(150, seed) for seed in range(10, 16)]
+    (tmp_path / "texts.json").write_text(json.dumps({"calibration": texts, "short": tokens(9, 3)}), encoding="utf-8")
+    shared = ["integer_spec_large.py", "--gguf", str(tmp_path / "turned.gguf"), "--config", str(tmp_path / "config.json"), "--texts", str(tmp_path / "texts.json"), "--run", "32", "--step", "write"]
+    monkeypatch.setattr(sys, "argv", [*shared, "--mix", "0", "--out", str(tmp_path / "large.npz")])
+    integer_spec_large.main()
+    capsys.readouterr()
+    source = gguf.AsItsOriginal(gguf.opened(tmp_path / "turned.gguf"), json.loads((tmp_path / "config.json").read_text(encoding="utf-8")))
+    torch.manual_seed(0)
+    with torch.no_grad():
+        want = integer_spec.whole_numbers(integer_model.Model(source), texts, run=32)[0]
+    with np.load(tmp_path / "large.npz") as got:
+        assert set(got.files) == set(want) and not [key for key in want if not np.array_equal(got[key], want[key])]
+        assert got["values.turned"].tolist() == [64] and int(got["0.q.runs"][0]) == 5 and got["0.q.turned"].tolist() == [1] and got["embed.turned"].tolist() == [1]
+    monkeypatch.setattr(sys, "argv", [*shared, "--out", str(tmp_path / "mixed.npz")])
+    with pytest.raises(ValueError, match="the source keeps its matrices turned, a mixing of its own"):
+        integer_spec_large.main()
+    assert not (tmp_path / "mixed.npz").exists()

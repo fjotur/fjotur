@@ -87,7 +87,7 @@ def test_weights_that_are_each_one_of_three_are_read_the_same_from_the_three_way
     assert two.small.shape == wide.small.shape == three.small.shape == (12, 32) and wide.scale is None and wide.offset is None
     assert all(np.array_equal(other.small, wide.small) and np.array_equal(other.d, wide.d) for other in (two, three)) and np.array_equal(wide.d, scales.reshape(-1))
     assert np.array_equal(wide.q.reshape(-1, 128), small.reshape(-1, 128)) and wide.q.shape == (48, 32)
-    assert [gguf.columns_a_block(kind) for kind in kinds.values()] == [64, 128, 128, 64]
+    assert [gguf.columns_a_block(kind) for kind in kinds.values()] == [128, 128, 128, 128]  # (also of runs of 64: they are given as super-blocks of 128 where they can be)
     assert left.kind is runs.IN_TWO_BITS_OF_64 and left.kind not in runs.KINDS and left.small.shape == (24, 16) and left.d.shape == (24,) and left.d[11] != left.d[10]
     # (an odd number of runs of 64 to a row is kept as it is too: its runs are not super-blocks of 128)
     odd = gguf.File(a_file(tmp_path / "odd.gguf", {"odd.weight": (42, (2, 192), PACKED["Q2_0"](matrix[:2, :192]))}))
