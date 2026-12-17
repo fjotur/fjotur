@@ -124,3 +124,16 @@ def test_pinning_writes_the_layer_beside_the_whole_number_file_and_keeps_how_con
     with pytest.raises(SystemExit, match="--guessing-repo needs --guessing-revision"):
         pin.main(["o/m", "--revision", "a" * 40, "--layers", "2", "--whole", str(whole), "--catalog", str(pinned),
                   "--guessing", str(layer), "--guessing-repo", "o/m-whole"])
+
+
+def test_a_second_file_of_a_model_is_pinned_under_a_name_of_its_own_and_the_first_stays(tmp_path, monkeypatch):
+    monkeypatch.setattr(pin, "original_files", lambda repo, revision: {})
+    whole, pinned = tmp_path / "m.npz", tmp_path / "catalog.json"
+    whole.write_bytes(WHOLE)
+    first = {"layers": 2, "chat_format": "qwen4", "context": 8192, "original": {"repo": "o/m", "revision": "a" * 40, "files": {}}}
+    pinned.write_text(json.dumps({"models": {"o/m": first}}))
+    pin.main(["o/m", "--revision", "a" * 40, "--layers", "2", "--whole", str(whole), "--catalog", str(pinned), "--as", "o/m-4bit"])
+    models = json.loads(pinned.read_text())["models"]
+    assert models["o/m"] == first
+    assert models["o/m-4bit"]["original"]["repo"] == "o/m" and "whole" in models["o/m-4bit"]
+    assert catalog.parse(pinned.read_text())["o/m-4bit"].original == catalog.Origin("o/m", "a" * 40)

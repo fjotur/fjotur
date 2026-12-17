@@ -2,12 +2,17 @@
 
     python -m fjotur.models.pin Qwen/Qwen2.5-1.5B-Instruct --revision <commit> --layers 28 \
         [--whole FILE.npz [--whole-repo REPO --whole-revision COMMIT --whole-path PATH] [--measured REPORT.json]
-         [--guessing FILE.guessing.npz [--guessing-repo REPO --guessing-revision COMMIT --guessing-path PATH]]] [--catalog PATH]
+         [--guessing FILE.guessing.npz [--guessing-repo REPO --guessing-revision COMMIT --guessing-path PATH]]] [--as NAME]
+        [--catalog PATH]
 
 Sizes and the sha256 of large files come from the site's API (they are kept in Git LFS, which hashes them); a small
 file is downloaded once and hashed here. A revision must be a commit, never a branch: a branch moves. How the model's
 conversations are written (``chat_format``) and how long a request may be in a new pool (``context``), set by hand,
 are kept from the entry pinned before.
+
+``--as``: the name the entry is listed under, which the front and its users ask for, where it is not the original's
+repository: a second whole-number file of the same model (one made of a file with more bits, say) is listed beside the
+first under a name of its own, and the first stays as it is.
 
 ``--measured``: what ``reference/integer_quality_positions.py`` wrote (its ``--out``) of this whole-number file set
 against the original. It is kept with the file's pin and is of that file alone: a report of a file with another sha256
@@ -101,6 +106,7 @@ def main(argv=None) -> None:
     parser.add_argument("--guessing-repo")
     parser.add_argument("--guessing-revision")
     parser.add_argument("--guessing-path")
+    parser.add_argument("--as", dest="named", help="the name the entry is listed under, where it is not the original's repository (a second file of the same model)")
     parser.add_argument("--catalog", type=pathlib.Path, default=pathlib.Path(__file__).with_name("catalog.json"))
     args = parser.parse_args(argv)
     if (args.guessing or args.measured) and not args.whole:
@@ -111,15 +117,16 @@ def main(argv=None) -> None:
         entry["whole"] = _file(args.whole, args.whole_path, args.whole_repo, args.whole_revision, "--whole")
     if args.guessing:
         entry["guessing"] = _file(args.guessing, args.guessing_path, args.guessing_repo, args.guessing_revision, "--guessing")
-    before = catalog["models"].get(args.repo, {})
+    name = args.named or args.repo
+    before = catalog["models"].get(name, {})
     entry |= {key: before[key] for key in KEPT if key in before}
     if args.measured:
         entry["whole"]["measured"] = measured_of(args.measured, entry["whole"]["sha256"]).as_entry()
     elif args.whole and before.get("whole", {}).get("sha256") == entry["whole"]["sha256"] and "measured" in before["whole"]:
         entry["whole"]["measured"] = before["whole"]["measured"]  # (the same file: what was measured of it still is)
-    catalog["models"][args.repo] = entry
+    catalog["models"][name] = entry
     args.catalog.write_text(json.dumps(catalog, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"pinned {args.repo} at {args.revision[:12]}: {len(entry['original']['files'])} files"
+    print(f"pinned {name}" + (f" (of {args.repo})" if name != args.repo else "") + f" at {args.revision[:12]}: {len(entry['original']['files'])} files"
           + (f", whole-number file {entry['whole']['sha256'][:12]}" + ("" if "measured" in entry["whole"] else " (not measured against the original)") if args.whole else "")
           + (f", layer for guessing {entry['guessing']['sha256'][:12]}" if args.guessing else ""))
 
