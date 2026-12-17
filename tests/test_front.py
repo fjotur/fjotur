@@ -1838,14 +1838,31 @@ class CardOutOfRoom(FakeEngine):
         return super().load(ref)
 
 
-@pytest.mark.parametrize("how", ["refused before loading", "runs out while loading"])
+class CardWithNoRoomForAJob(FakeEngine):
+    """Loads a chunk and then has none of the card's own memory left for a job to read with it: as a card does that
+    was lent nearly all it has, on a probe deep enough to fill what it was lent."""
+
+    def __init__(self, too_big, **kwargs):
+        super().__init__(**kwargs)
+        self.too_big = too_big
+
+    def run(self, ref, job, **kwargs):
+        from fjotur.engine import NoRoom
+
+        if ref == self.too_big:
+            raise NoRoom(f"{job}: the card has no memory of its own left for another job")
+        return super().run(ref, job, **kwargs)
+
+
+@pytest.mark.parametrize("how", ["refused before loading", "runs out while loading", "loads and has no room for the job that times it"])
 def test_a_device_that_will_not_load_half_the_model_to_be_timed_is_timed_shallower_and_taken(how):
     from fjotur.contract import Part
     from fjotur.measure import TRUSTED_PROBE_LAYERS
 
     half = ChunkRef("m", Part(0, 20, reads_tokens=True, gives_scores=False))
     point = MeetingPoint(SECRET)
-    engine = FakeEngine(sizes={half: 10**9}) if how == "refused before loading" else CardOutOfRoom(half)
+    engine = {"refused before loading": lambda: FakeEngine(sizes={half: 10**9}), "runs out while loading": lambda: CardOutOfRoom(half),
+              "loads and has no room for the job that times it": lambda: CardWithNoRoomForAJob(half)}[how]()
     agent = DeviceAgent("a", engine, 10**6)  # half the model's 40 layers: more than it lends
     server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
     try:

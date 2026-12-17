@@ -473,20 +473,21 @@ class Pool:
                 try:
                     try:
                         survey(self._cap, agent, self._weights, self._layers, self._prompts, when=self._when(), curves=(), **options)
-                    except AgentError as error:
+                    except (AgentError, NoRoom) as error:
                         # Half the model, the probe's own depth, may be more than a device lends that would still hold
-                        # its share of a line: it is timed again as shallow as a timing is still to be trusted.
+                        # its share of a line: it is timed again as shallow as a timing is still to be trusted. (The
+                        # device may load that much and then have no room for the job that times it: ``NoRoom``.)
                         shallow = TRUSTED_PROBE_LAYERS
                         if self._probe is not None or self._layers // 2 <= shallow:
                             raise
                         try:
                             survey(self._cap, agent, self._weights, self._layers, self._prompts, when=self._when(), curves=(),
                                    **{**options, "layers": shallow})
-                        except AgentError as again:
+                        except (AgentError, NoRoom) as again:
                             raise AgentError(f"{again} (timed {shallow} layers deep, after half the model: {error}; "
                                              "--probe sets how deep)") from None
                         self.probed[name] = f"timed {shallow} layers deep, as half the model would not load: {error}"
-                except AgentError as error:
+                except (AgentError, NoRoom) as error:
                     # It will not hold the model. A device too small for it (a phone) can still hold the guesser
                     # and write ahead for a line that is elsewhere, so it is turned away only if it holds neither.
                     if self._guesser is None:
