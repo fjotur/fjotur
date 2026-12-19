@@ -1628,6 +1628,22 @@ class _OfOneJobWhereItLies:
         heads = self.model.kv_heads
         return looks.repeat(heads, 1), last.repeat(heads)
 
+    def placed(self, number):
+        """Each position's place in its text (-1: it only fills the pass out), and whether it is real."""
+        where = self.choosing(number)
+        return where["place"], where["real"]
+
+    def group_keys(self, number, small, gain, by) -> None:
+        """The positions' small keys joined to their groups where each job remembers them, in the ``number``-th of
+        the pass's layers that look back."""
+        model, where = self.model, self.choosing(number)
+        model.lies.group_keys(small, where["sum_at"], where["keys_at"], where["begins"], where["more"], where["start"], gain, model.always["cos"], model.always["sin"],
+                              model.chooses[1], model.turned, by)
+
+    def groups_scored(self, number, q, whole, groups, by):
+        """The whole number each position orders its job's groups by, positions x ``groups``."""
+        return self.model.lies.groups_scored(q, self.choosing(number)["keys_of"], whole, groups, by, self.model.GROUPS_BITS)
+
 
 class _OfSeveralJobsWhereTheyLie:
     """The positions of a pass as one of each of several jobs, each job's memory read and written where it lies,
@@ -1673,6 +1689,8 @@ class _OfSeveralJobsWhereTheyLie:
     def listed(self, looks, last):
         heads = self.model.kv_heads
         return looks.repeat_interleave(heads, 0), last.repeat_interleave(heads)
+
+    placed, group_keys, groups_scored = _OfOneJobWhereItLies.placed, _OfOneJobWhereItLies.group_keys, _OfOneJobWhereItLies.groups_scored
 
 
 class _TableOfOneJob:
@@ -2929,14 +2947,18 @@ class OnCard:
         if self.lies is None:
             at = self.at[layer]
             keys, values = rows.remember(number, k, v, at)
+            # (of the places a position's attention chose, where it chooses: every place the pass looks over is
+            # gone through, the others hidden, which gives what going through the chosen alone does)
+            hidden = rows.hiding(at) if looks is None else rows.hiding_but(at, *looks)
             # A layer with many places before it takes them a stretch at a time (the library's steps: a core
             # whose own kernels attend takes them as they are handed over).
             if self.in_stretches and at_a_time(rows.before(at)) < rows.before(at):
-                return self._attend_in_stretches(q, keys, values, layer, rows.hiding(at), at_a_time(rows.before(at)))
-            return self._attend(q, keys.long(), values.long(), layer, rows.hiding(at))
+                return self._attend_in_stretches(q, keys, values, layer, hidden, at_a_time(rows.before(at)))
+            return self._attend(q, keys.long(), values.long(), layer, hidden)
         rows.write(number, k, v)
         key_at, value_at, last, row = rows.where(number)
         if looks is not None:
+            looks = rows.listed(looks[0].to(self.card.t.int32), looks[1])
             return self.lies.looked_back(q, key_at, value_at, looks[1], self.always["exp_32"], row, *self._shifts(layer), looks=looks[0])
         return self.lies.looked_back(q, key_at, value_at, last, self.always["exp_32"], row, *self._shifts(layer))
 
@@ -2954,24 +2976,21 @@ class OnCard:
         """In a layer that looks only at positions chosen for it: the positions' small keys joined to their groups
         where each job remembers them (every pass, so that the groups' keys are there when a text grows past what
         is always looked at); and, in a pass that looks over more places than that, which places each position
-        looks at and the last of them that counts, as the kernel that looks back takes them. None in a pass no
-        position of which chooses. The steps are the reference's (``integer_spec.Choosing``)."""
-        t, a = self.card.t, self.always
+        looks at and the last of them that counts (a position that only fills the pass out: its first). None in a
+        pass no position of which chooses. The steps are the reference's (``integer_spec.Choosing``)."""
+        t = self.card.t
         budget, group, queries, wide = self.chooses
-        where = rows.choosing(number)
-        small = self._product_of(x, held["choose.k"])
-        self.lies.group_keys(small, where["sum_at"], where["keys_at"], where["begins"], where["more"], where["start"], held["choose.k.gain"], a["cos"], a["sin"],
-                             group, self.turned, of.by_gain_ck)
+        rows.group_keys(number, self._product_of(x, held["choose.k"]), held["choose.k.gain"], of.by_gain_ck)
         row = rows.looks_over
         if row <= budget:
             return None
         q = self._length_one(self._product_of(x, held["choose.q"]).reshape(n, queries, wide), held["choose.q.gain"], of.by_gain_cq)
         cos, sin = rows.cos[:, None, :], rows.sin[:, None, :]  # (a position's small queries are all turned as the position is)
         q = self._small_turned(q, cos, sin)
-        place = where["place"]
+        place, real = rows.placed(number)
         whole = t.div(place + 1, group, rounding_mode="floor")  # the groups whole once each position is read (none, for one that only fills the pass out)
         groups = max(self.positions // group, budget // group)
-        order = self.lies.groups_scored(q, where["keys_of"], whole, groups, of.by_choose, self.GROUPS_BITS)
+        order = rows.groups_scored(number, q, whole, groups, of.by_choose)
         best = t.topk(order, budget // group, dim=1).indices  # (no two alike: the same groups however they are found)
         each = t.arange(row, device=place.device)
         chosen = (best[:, :, None] * group + each[None, None, :group]).reshape(n, budget)
@@ -2979,7 +2998,7 @@ class OnCard:
         chooses = (whole * group > budget)[:, None]
         looks = t.where(chooses, listed, each[None, :].expand(n, row))
         last = t.where(chooses[:, 0], budget + place - whole * group, t.clamp(place, min=0, max=row - 1))
-        return rows.listed(looks.to(t.int32), t.where(where["real"], last, last * 0))
+        return looks, t.where(real, last, last * 0)
 
     def _check_written(self) -> None:
         """What writes keys and values where it is told, against writing them plainly: into memory of two sizes
