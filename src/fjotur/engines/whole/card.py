@@ -1527,6 +1527,23 @@ class _OfOneJobWhereItLies:
         return {"tail_at": tails.expand(self.n), "first": self.each * 0, "place": self.text, "matrix_at": matrices, "share_at": shares, "coarser_at": coarseness,
                 "tails": tails, "begins": self.start * 0, "more": self.count, "start": self.start}
 
+    def summed_back(self, number, entering, held):
+        """Every column of the positions' queries, keys and values summed with the same column of the positions
+        before it in its job's text, in the ``number``-th of the pass's layers that keep a matrix."""
+        where = self.keeping(number)
+        return self.model.lies.summed_back(entering, where["tail_at"], where["first"], where["place"], held["taps"], held["by_taps"])
+
+    def matrix_kept(self, number, k, q, value, written, keeps, finer_read):
+        """What each position reads of its job's matrices in that layer, the matrices changed by the positions in order."""
+        where = self.keeping(number)
+        return self.model.lies.matrix_kept(k, q, value, written, keeps, where["matrix_at"], where["share_at"], where["coarser_at"], where["begins"], where["more"],
+                                           where["start"], finer_read)
+
+    def tail_kept(self, number, entering):
+        """Each job's last positions of that layer remembered, for the positions that come after them."""
+        where = self.keeping(number)
+        self.model.lies.tail_kept(entering, where["tails"], where["begins"], where["more"], where["start"], self.model.matrices[4])
+
     def choosing(self, number):
         """For the ``number``-th of the pass's layers that look back, what choosing is told: for the job, where its
         groups' keys and the sum of its group not yet whole lie, where its positions begin, how many are real and
@@ -1559,6 +1576,7 @@ class _OfSeveralJobsWhereTheyLie:
         self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
 
     asking, back, turning = _OfSeveralJobs.asking, _OfSeveralJobs.back, _turning
+    summed_back, matrix_kept, tail_kept = _OfOneJobWhereItLies.summed_back, _OfOneJobWhereItLies.matrix_kept, _OfOneJobWhereItLies.tail_kept
 
     def write(self, number, k, v):
         m = self.model
@@ -3003,7 +3021,7 @@ class OnCard:
             number = gone[of.kind == by_grids.MATRIX]
             gone[of.kind == by_grids.MATRIX] += 1
             if of.kind == by_grids.MATRIX:
-                mixed = self._matrix_kept(x, held, of.matrix, rows.keeping(number), n)
+                mixed = self._matrix_kept(x, held, of.matrix, rows, number, n)
                 h = self._joined(h, of.stream_in, self._product_of(self._narrowed(mixed), held["o"], None), back, layer, "attn")
                 h = self._fed_forward(h, held, of, layer)
                 continue
@@ -3227,12 +3245,12 @@ class OnCard:
         return self._shift(total, mixed.joined)
 
 
-    def _matrix_kept(self, x, held, own, where, n):
+    def _matrix_kept(self, x, held, own, rows, number, n):
         """What a layer that keeps a matrix gives the product that leaves it, positions x the values' widths together.
-        ``x``: the positions' values, narrowed; ``own``: the layer's shifts (``shifts.OfMatrix``); ``where``: whose
-        the positions are and where their jobs' matrices and last positions lie (``keeping`` of the pass's rows).
+        ``x``: the positions' values, narrowed; ``own``: the layer's shifts (``shifts.OfMatrix``); ``rows``: whose
+        the positions are, with what their jobs remember; ``number``: which of the pass's layers that keep a matrix.
         The steps are the reference's (``integer_spec.Matrix``); those that go position by position in a job's
-        own order are the card's kernels, which read and write what the job remembers where it lies."""
+        own order are the rows' (``summed_back``, ``matrix_kept``, ``tail_kept``), which read and write what the jobs remember."""
         t, a, sigmoid = self.card.t, self.always, self.always["sigmoid"]
         key_heads, heads, key_wide, wide, taps = self.matrices
         keys = key_heads * key_wide
@@ -3242,14 +3260,13 @@ class OnCard:
 
         entering = t.cat([self._product_of(x, held[short]) for short in "qkv"], 1)
         gate, write, fade = (self._product_of(x, held[short]) for short in ("z", "write", "fade"))
-        summed = self.lies.summed_back(entering, where["tail_at"], where["first"], where["place"], held["taps"], held["by_taps"])
+        summed = rows.summed_back(number, entering, held)
         q, k = (self._length_one(self._shift(times_sigmoid(summed[:, which * keys:(which + 1) * keys], own.to_table[which]), 16).reshape(n, key_heads, key_wide), 1, 0)
                 for which in (0, 1))
         value = t.clamp(self._shift(times_sigmoid(summed[:, 2 * keys:], own.to_table[2]), own.by_value), -STREAM, STREAM).reshape(n, heads, wide)
         keeps = a["keep"][t.clamp(a["soft"][fade + TOP] + held["fade.A"], SLOWEST, FASTEST) - SLOWEST]
-        read = self.lies.matrix_kept(k, q, value, sigmoid[write + TOP], keeps, where["matrix_at"], where["share_at"], where["coarser_at"], where["begins"],
-                                     where["more"], where["start"], own.finer_read)
-        self.lies.tail_kept(entering, where["tails"], where["begins"], where["more"], where["start"], taps)
+        read = rows.matrix_kept(number, k, q, value, sigmoid[write + TOP], keeps, own.finer_read)
+        rows.tail_kept(number, entering)
         # the gate through the curve (the number times its sigmoid); or through the sigmoid alone, whose 16 bits multiply what was read
         gate = (sigmoid[gate + TOP] if own.gate_alone else self._shift(times_sigmoid(gate, own.gate_to_table), 16)).reshape(n, heads, wide)
         given = t.clamp(self._shift(self._read_to_length_one(read, held["floor"]) * held["read.gain"] * gate, own.by_given), -TOP, TOP)
