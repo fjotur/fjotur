@@ -16,6 +16,7 @@ import time
 from typing import Callable
 
 from .. import snapshot
+from .no_pool import HEADROOM
 from .page import PageError
 
 STALE_S = 45.0  # a member's copy of the pool this old is the last known, not the current one (its host asks every 15 s)
@@ -423,10 +424,6 @@ class HostActions:
         self._restart(f"the pool serves {name} now")
         return {"models": served + [name], "restarting": True}
 
-    # What one request is counted to take beside a model's weights, where a switch weighs whether the pool would hold a
-    # model it has not laid out (``serve``): the front weighs the real layout once the model is loaded.
-    ONE_REQUEST_GIB = 1.0
-
     def serve(self, given: dict) -> dict:
         """Serve ``model`` only, in place of the model or models served now (``PUT /api/serve``): checked first (in this
         version's catalog, nothing being answered or batched, its file here where this machine lends a unit, the pool's
@@ -457,7 +454,9 @@ class HostActions:
                             download=f"POST /api/models/{name}/download")
         lent = sum(unit.get("memory_bytes") or 0 for machine in (pool.get("machines") or {}).values()
                    for unit in (machine.get("units") or {}).values() if unit.get("does", "model") == "model") / 2**30
-        needs = (whole.get("size") or 0) / 2**30 + self.ONE_REQUEST_GIB
+        # weighed as the page weighs it (``no_pool.HEADROOM``): the weights over what placement fills of what is lent;
+        # the front weighs the real layout once the model is loaded
+        needs = (whole.get("size") or 0) / 2**30 / HEADROOM
         if needs > lent:
             raise PageError("does_not_fit", f"{name} needs some {needs:.1f} GiB and the pool's machines lend {lent:.1f} GiB", 409,
                             needs_gib=round(needs, 1), lent_gib=round(lent, 1), short_gib=round(needs - lent, 1))

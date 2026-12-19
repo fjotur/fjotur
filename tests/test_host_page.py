@@ -876,10 +876,17 @@ def test_a_pool_switches_to_another_model_only_once_nothing_is_answered_its_file
     with pytest.raises(PageError) as refused:
         actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
     assert refused.value.code == "not_downloaded" and refused.value.more["download"] == "POST /api/models/Qwen/Qwen2.5-0.5B-Instruct/download"
-    _serving_pool(tmp_path, file_bytes=1000, lent_gib=0.5)  # the units lend less than the weights and one request
+    size_was = actions._catalog
+    (tmp_path / "big").mkdir()
+    big, _, _ = serving_actions(tmp_path / "big", [], size=int(0.9 * 2**30))  # 0.9 GiB of weights: 1 GiB lent to hold them
+    actions._catalog = big._catalog
+    with open(tmp_path / "whole" / "small.npz", "wb") as f:
+        f.truncate(int(0.9 * 2**30))
+    _serving_pool(tmp_path, lent_gib=0.5)  # the units lend less than the weights over what placement fills of them
     with pytest.raises(PageError) as refused:
         actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
-    assert refused.value.code == "does_not_fit" and refused.value.more["short_gib"] == 0.5 and refused.value.more["lent_gib"] == 0.5
+    assert refused.value.code == "does_not_fit" and refused.value.more == {"needs_gib": 1.0, "lent_gib": 0.5, "short_gib": 0.5}
+    actions._catalog = size_was
     assert restarts == [] and actions.status()["serve_change"] is None  # nothing changed by a refusal
 
     _serving_pool(tmp_path, file_bytes=1000)

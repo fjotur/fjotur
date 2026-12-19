@@ -72,6 +72,24 @@ def test_each_role_gets_its_own_files_and_is_ready_only_when_they_are_verified(t
     assert again.ready("o/m", catalog.WHOLE)
 
 
+def test_a_model_no_longer_kept_whose_files_are_whole_here_is_said_ready_for_the_page_to_offer_again(tmp_path):
+    source = Files({"config.json": TEXT, "m.npz": WHOLE})
+    keeper, _ = _keeper(tmp_path, source)
+    keeper.want("o/m", catalog.FRONT)
+    keeper.want("o/m", catalog.WHOLE)
+    _until(keeper, lambda: keeper.ready("o/m", catalog.FRONT) and keeper.ready("o/m", catalog.WHOLE))
+    assert keeper.on_disk() == {}  # kept: said by the snapshot
+    other = Keeper({**_catalog(), "o/n": _catalog()["o/m"]}, catalog.Shelf(tmp_path), lambda origin: [source], lambda folder: 10 * 2**30)
+    assert other.on_disk() == {}  # nothing kept yet: which roles this machine keeps is not known
+    other.want("o/n", catalog.FRONT)
+    other.want("o/n", catalog.WHOLE)
+    found = other.on_disk()
+    assert list(found) == ["o/m"] and set(found["o/m"]) == {"front", "whole"}
+    assert found["o/m"]["whole"] == {"state": "ready", "done_bytes": len(WHOLE), "total_bytes": len(WHOLE), "error": None, "earlier": False}
+    (tmp_path / "whole" / "o--m.npz.verified").unlink()  # not whole any more: not offered
+    assert other.on_disk() == {}
+
+
 def test_a_failed_download_is_said_and_tried_again_later(tmp_path):
     now = [0.0]
     source = Files({"m.npz": WHOLE}, fail=99)

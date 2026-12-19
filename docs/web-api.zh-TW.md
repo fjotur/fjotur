@@ -102,7 +102,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 | `unknown_model` | 404 | 這一版的清單沒有這個模型。`available`:清單裡有的名稱 |
 | `busy` | 409 | 有請求正在回答，或有批次在跑、在排隊。`requests`:還開著的請求數;`batches`:在跑或排隊的批次 id;等它們結束再試 |
 | `not_downloaded` | 409 | 驅動自己有借出單位，卻還沒下載這個模型的檔。`download`:`POST /api/models/<name>/download`,下載完再試;其他機器在換過去以後會自己下載，跟現在一樣 |
-| `does_not_fit` | 409 | 池子裡各台現在借出的放不下這個模型。`needs_gib`:模型的權重加一個請求;`lent_gib`:這裡的單位加起來借出多少;`short_gib`:差多少。這是載入前照清單的大小算的，所以過了這關的模型還是可能排不進去：見下面的 `went_back` |
+| `does_not_fit` | 409 | 池子裡各台現在借出的放不下這個模型。`needs_gib`:模型的權重除以單位放模型時會用的九成，跟 `/api/catalog` 估一台機器放不放得下的算法一樣;`lent_gib`:這裡的單位加起來借出多少;`short_gib`:差多少。這是載入前照清單的大小算的，所以過了這關的模型還是可能排不進去：見下面的 `went_back` |
 | `not_driver` | 409 | 這台不是驅動;`driver`:驅動的名字 |
 
 接受時回 202 `{"model": "google/gemma-4-31B-it", "was": "Qwen/Qwen4-35B-A3B", "restarting": true}`。主機把模型寫進設定的 `[front]`(`model` 和 `layers`;主人替別的模型選過的 `--context-of` 會留著，等那個模型再被服務時用),然後重開前台;模型載入的那幾分鐘，聊天沒有模型可用，跟主機剛啟動時一樣。要換的模型如果已經是唯一在服務的，回 200 `{"model": …, "was": …, "restarting": false}`,什麼都不改。

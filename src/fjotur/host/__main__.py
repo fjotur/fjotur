@@ -453,7 +453,7 @@ def main(argv=None) -> None:
         """This machine as the pool's page shows it: its models, its disk, each unit's state and what it waits for, and
         (for the device catalog) its system and what each unit runs on, and whether it reaches the pool by wire."""
         processes = supervisor.snapshot()
-        return {"models": keeper.snapshot(), "disk_free_bytes": _free_of(shelf.root), "paused": pause_file.exists(),
+        return {"models": {**keeper.on_disk(), **keeper.snapshot()}, "disk_free_bytes": _free_of(shelf.root), "paused": pause_file.exists(),
                 **versions(),
                 "os": os_here, "hardware": hardware, **({"network": {"kind": link[0]}} if link[0] else {}),
                 "held": yielding.why if yielding is not None and yielding.held else None,
@@ -652,7 +652,7 @@ def main(argv=None) -> None:
                           "active_seconds": settings.yield_active_s, "away_minutes": settings.yield_away_s / 60,
                           "memory": lending_memory.status() if lending_memory is not None else None},
                 "page": page.server.url if page is not None and page.server is not None else None,
-                "models": {**keeper.snapshot(), **{name: {"pool": {"state": "different", "error": why}} for name, why in differs.items()}},
+                "models": {**keeper.on_disk(), **keeper.snapshot(), **{name: {"pool": {"state": "different", "error": why}} for name, why in differs.items()}},
                 "models_folder": str(shelf.root), "whole_folder": str(shelf.whole_folder()),
                 "disk_free_bytes": _free_of(shelf.root),
                 # The driver says of itself what the other machines say over the meeting point, which it has no

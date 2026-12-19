@@ -126,6 +126,31 @@ class Keeper:
                     found[name][catalog.WHOLE]["guessing"] = {k: v for k, v in state.items() if k not in ("next_try", "tries")}
             return found
 
+    def on_disk(self) -> dict:
+        """The models this version pins that are not kept now, but whose files for every role this machine keeps models
+        for are here whole (a model served before, switched away from): said as ``snapshot`` says a ready one, for the
+        page to offer it again without a download."""
+        with self._lock:
+            roles = sorted({role for _, role in self._wanted if role != catalog.GUESSING})
+            kept = {name for name, _ in self._wanted}
+        found: dict = {}
+        for name, model in self._models.items():
+            if name in kept or not roles:
+                continue
+            states = {}
+            for role in roles:
+                try:
+                    wanted = catalog.needs(model, role, self._shelf, self._sources_of)
+                except ValueError:  # this model has no file for that role
+                    break
+                if not wanted or not all(verified(w.into, w.file) for w in wanted):
+                    break
+                total = sum(w.file.size for w in wanted)
+                states[role] = {"state": "ready", "done_bytes": total, "total_bytes": total, "error": None, "earlier": False}
+            else:
+                found[name] = states
+        return found
+
     def stop(self) -> None:
         self._stopped.set()
         self._woken.set()
