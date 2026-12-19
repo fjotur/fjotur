@@ -2798,11 +2798,17 @@ def test_a_layer_of_either_new_kind_takes_the_room_worked_out_beforehand(exporte
         assert model.room_for(0) != model.room_for(3)
 
 
-def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_kinds, tmp_path, lib, pool):
-    """A model laid out beforehand as one file does not take such a model, and a card's core without the card's own
-    kernels does not have jobs of one share a pass (it says they share with none, and why if asked to): in words."""
+def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_kinds, tmp_path, lib, pool, monkeypatch):
+    """A model laid out beforehand as one file does not take such a model. A card's core without the card's own
+    kernels does not either, as long as that is not switched on; switched on, it does not have jobs of one share a
+    pass (it says they share with none, and why if asked to). Each in words."""
     from fjotur.engines.whole import card, image
 
+    assert card.Card.matrix_without_kernels is False  # (not before it has run on a real card)
+    for kept in (None, card.computed_again):
+        with pytest.raises(ValueError, match="by the card's own kernels.*not switched on"):
+            card.Card("cpu", kept=kept).open(exported_two_kinds)
+    monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
     model = card.Card("cpu", kept=None).open(exported_two_kinds)
     jobs = [model.job(64) for _ in range(2)]
     assert model.fits_together(jobs[0], 2) == 1
@@ -2819,8 +2825,17 @@ WHERE_IT_LIES = ["memory where it lies", "memory where it lies, step by step"] +
 KEEPING_A_MATRIX = WHERE_IT_LIES + ["step by step", "passes kept", "weights as bytes"] + (["recorded, no kernel of its own"] if torch.cuda.is_available() else [])
 
 
+@pytest.fixture
+def without_kernels_too(monkeypatch):
+    """A card's core takes a model with layers that keep a matrix without the card's own kernels as well: switched on
+    for the test (``Card.matrix_without_kernels``), as it is not anywhere before it has run on a real card."""
+    from fjotur.engines.whole import card
+
+    monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
+
+
 @pytest.mark.parametrize("how", KEEPING_A_MATRIX)
-def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_two_kinds, lib, pool, how):
+def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_two_kinds, lib, pool, how, without_kernels_too):
     """A card's core computes both kinds of layer, by the card's own kernels or without them: a text read in calls of
     several sizes, jobs sharing passes after texts of their own, and a job read in two parts of the model give
     the reference's scores. What a job remembers is the processor's core's to the byte at every count of tokens
@@ -4029,7 +4044,7 @@ def test_a_cards_sums_of_runs_at_the_most_every_number_can_be(exported_in_runs, 
 
 
 @pytest.mark.parametrize("how", ["step by step", "memory where it lies"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
-def test_layers_of_two_kinds_kept_in_runs_are_the_references_on_a_cards_core(tmp_path, how):
+def test_layers_of_two_kinds_kept_in_runs_are_the_references_on_a_cards_core(tmp_path, how, without_kernels_too):
     a_model_with_layers_of_two_kinds(tmp_path, value_heads=2)
     said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     source = gguf.AsItsOriginal(gguf.File(a_gguf_of_two_kinds(tmp_path, tmp_path / "model.gguf")), said)
@@ -4081,7 +4096,7 @@ def test_layers_whose_last_matrix_takes_its_heads_in_the_files_order_are_the_ref
 
 
 @pytest.mark.parametrize("how", KEEPING_A_MATRIX)
-def test_layers_whose_last_matrix_takes_its_heads_in_the_files_order_are_the_references_on_a_cards_core(tmp_path, how):
+def test_layers_whose_last_matrix_takes_its_heads_in_the_files_order_are_the_references_on_a_cards_core(tmp_path, how, without_kernels_too):
     """... and a card's core gives them so, each way it can go: a text read in calls of several sizes gives the
     reference's scores, and they are not the scores of the same arrays with the order left unsaid."""
     arrays = two_kinds_with_the_last_matrix_as_it_lies(tmp_path)

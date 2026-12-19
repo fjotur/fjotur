@@ -626,6 +626,13 @@ class Card:
     # processor standing in for the card; it is said once the step has run on a real card.
     computes_table = False
 
+    # A layer that keeps a matrix, where the card's own kernels are not there (a maker that compiles none, or a card
+    # on which they could not be made): this core computes it by the library's operations (``card_matrix``), a job
+    # at a time and far slower, with the processor's core's numbers in every test on a processor standing in for
+    # the card. It is not switched on before it has run on a real card: until then such a model is refused there,
+    # as it was, and no device is measured and offered for it at a speed nobody has seen.
+    matrix_without_kernels = False
+
     def open(self, arrays, beside=None, mapped_from=None):
         """``beside``: the file the numbers are in; a card keeps nothing of its own next to it, and takes the
         model's weights from where they lie in it. ``mapped_from``: the same file, as a processor's core takes it.
@@ -1888,6 +1895,9 @@ class OnCard:
         # another, in many steps each) and which is so far a job at a time, in passes that are not recorded.
         if keeping and self.lies is not None and not hasattr(self.lies, "matrix_kept"):
             raise ValueError("it has layers that keep a matrix (the file's 'kinds'), and what reads the jobs' memory where it lies here has no step for those")
+        if keeping and self.lies is None and not self.card.matrix_without_kernels:
+            raise ValueError("it has layers that keep a matrix (the file's 'kinds'): a card's core computes those by the card's own kernels, reading what a job "
+                             "remembers where it lies, and they are not there (without them it is not switched on: ``Card.matrix_without_kernels``)")
         self.matrix_alone = bool(keeping) and self.lies is None
         if keeping and self.lies is not None and self.matrices[3] > 1024:
             raise ValueError(f"its matrices are {self.matrices[3]} numbers wide: the card's kernel takes a thread to each, 1024 at most")
