@@ -1,7 +1,7 @@
 // What the pages show, worked out from what the host reports. No I/O and no React here: given this machine's status,
 // the driver's pool view (or null on a member), the catalog and the time, it returns plain objects the pages draw.
 // Fields the host does not report yet come out null, and the pages leave them out.
-import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, JobsNow, HeldFor, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan, Setup } from "./host";
+import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, JobsNow, HeldFor, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan, Setup, ServeChange } from "./host";
 
 export const STALE_SECONDS = 45; // a machine that has not reported for longer is shown as last known
 
@@ -65,6 +65,8 @@ export interface ModelView {
   warmth: WarmthView | null;
   thinking: "optional" | "always" | null;
   measuring: { etaS: number | null } | null;
+  // The pool is being switched to this model, or could not be and serves the one before again.
+  switching: { state: "loading" } | { state: "went_back"; to: string; why: string | null } | null;
   context: number | null;
   kept: number | null; // answered conversations kept now
   // The lengths that may be chosen, shortest first: how many requests each serves at once and how many answered
@@ -343,7 +345,7 @@ export function shortOf(missing: PlacedModel["missing"]): ModelView["short"] {
 }
 
 // The catalog's models, with where each is and whether it runs now.
-export function models(catalog: Catalog | null, list: MachineView[], pool: Pool | null): ModelView[] {
+export function models(catalog: Catalog | null, list: MachineView[], pool: Pool | null, change: ServeChange | null = null): ModelView[] {
   return Object.entries(catalog?.models || {}).map(([name, m]) => {
     const where = list.map((mc) => ({ machine: mc.name, ...(mc.models[name] || modelState(undefined)) }));
     const placed = pool?.models?.[name];
@@ -362,6 +364,8 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
       warmth: warmthView(placed?.warmth, Date.now() / 1000),
       thinking: placed?.thinking ?? null,
       measuring: placed?.measuring ? { etaS: placed.measuring.eta_s ?? null } : null,
+      switching: change?.to !== name || change.state === "served" ? null
+        : change.state === "loading" ? { state: "loading" } : { state: "went_back", to: change.from, why: change.why },
       context: placed?.context ?? null,
       kept: placed?.kept ?? null,
       contexts: Object.entries(placed?.contexts || {}).map(([tokens, c]) => ({
@@ -375,6 +379,14 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
       })).sort((a, b) => a.tokens - b.tokens),
     };
   });
+}
+
+// Why the host did not switch the model, as a line of the page's words; null for what any change may be refused with.
+export function serveRefused(code: string, data: Record<string, unknown>, model: string): { key: string; vars?: Record<string, unknown> } | null {
+  if (code === "busy") return { key: "serve.busy" };
+  if (code === "not_downloaded") return { key: "serve.notDownloaded", vars: { model: shortName(model) } };
+  if (code === "does_not_fit") return { key: "serve.noFit", vars: { model: shortName(model), more: gib(Number(data.short_gib) * 2 ** 30) } };
+  return null;
 }
 
 export interface Summary {

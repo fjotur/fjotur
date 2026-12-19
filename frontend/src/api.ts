@@ -62,6 +62,8 @@ export interface Api {
   invite(name: string): Promise<{ invite: string; expires_at: number }>;
   downloadModel(name: string): Promise<unknown>;
   removeModel(name: string): Promise<unknown>;
+  // Serve this model in place of what the pool serves now; refused, with nothing changed, while there is work or it does not fit.
+  serveModel(name: string): Promise<{ model: string; was: string; restarting: boolean }>;
   setContext(model: string, tokens: number): Promise<{ model: string; tokens: number; restarting: boolean }>;
   newKey(): Promise<Endpoint>;
   leave(purge?: boolean): Promise<unknown>;
@@ -140,6 +142,7 @@ export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl
     invite: (name) => call("POST", "/api/invite", { name }),
     downloadModel: (name) => call("POST", `/api/models/${encodeURIComponent(name)}/download`),
     removeModel: (name) => call("DELETE", `/api/models/${encodeURIComponent(name)}`),
+    serveModel: (name) => call("PUT", "/api/serve", { model: name }),
     setContext: (model, tokens) => call("PUT", "/api/context", { model, tokens }),
     newKey: () => call("POST", "/api/endpoint/key"),
     leave: (purge = false) => call("POST", "/api/leave", { purge }),
@@ -346,6 +349,22 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
     },
     downloadModel: async () => ({}),
     removeModel: async () => ({}),
+    // The model is served six seconds after it is asked for; one larger than what is lent is refused, as the host does.
+    serveModel: async (name) => {
+      const was = Object.keys(pool.models || {}).find((n) => !pool.models![n].why_not) ?? "";
+      const size = catalog.models?.[name]?.whole?.size ?? 0;
+      const lent = 28 * 2 ** 30;
+      if (size > lent) throw new ApiError("does_not_fit", "does not fit", { short_gib: (size - lent) / 2 ** 30 }, 409);
+      const placed = pool.models![was];
+      delete pool.models![was];
+      const change = { to: name, from: was, at: clock(), why: null };
+      status.serve_change = { ...change, state: "loading" };
+      setTimeout(() => {
+        pool.models![name] = placed;
+        status.serve_change = { ...change, state: "served" };
+      }, 6000);
+      return { model: name, was, restarting: true };
+    },
     // A length that fits is taken at once; one that does not is refused and the one before is kept, as the front does.
     setContext: async (model, tokens) => {
       const placed = pool.models?.[model];

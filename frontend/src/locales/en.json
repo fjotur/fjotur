@@ -445,5 +445,12 @@
   "ctx.short": "{{size}} · {{more}} short",
   "ctx.noFit": "{{size}} · does not fit",
   "ctx.reconnect": "Coding tools already connected: run fjotur connect <tool> --write again",
-  "ctx.fileMost": "{{size}} · the model file holds {{most}}"
+  "ctx.fileMost": "{{size}} · the model file holds {{most}}",
+  "serve.run": "Run",
+  "serve.loading": "Switching",
+  "serve.wentBack": "Couldn't run; back to {{model}}",
+  "serve.confirm": "Run {{model}} instead of {{was}}? Chat is unavailable for a few minutes while it loads.",
+  "serve.busy": "The pool still has work. Switch models once it's done.",
+  "serve.notDownloaded": "Download {{model}} on this machine first.",
+  "serve.noFit": "{{model}} needs {{more}} more lent to fit."
 }

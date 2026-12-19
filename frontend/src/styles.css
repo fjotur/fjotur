@@ -171,7 +171,7 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .layer-scale { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 4px; display: flex; justify-content: space-between; line-height: 1.2; }
 .dot.loaded { background: var(--muted); }
 
-.model { display: grid; grid-template-columns: 40px minmax(160px, 1fr) minmax(0, 2fr) 176px 136px; gap: 20px; align-items: center; min-height: 48px; }
+.model { display: grid; grid-template-columns: 40px minmax(160px, 1fr) minmax(0, 2fr) 160px 208px; gap: 20px; align-items: center; min-height: 48px; }
 .model .kind, .page > section .kind { width: 40px; height: 40px; border-radius: 12px; background: var(--soft); display: grid; place-items: center; color: var(--ink); flex: none; }
 .model.running .kind, .kind.computing { color: var(--accent); }
 .model.absent .kind, .kind.paused, .kind.yielded { color: var(--faint); }
@@ -186,9 +186,9 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 8px; background: var(--fill); }
 .bar .fill.key { background: var(--accent); }
 .bar .mark { position: absolute; top: -8px; bottom: -8px; width: 1px; background: var(--faint); }
-.actions { display: flex; justify-content: flex-end; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
 .hover-actions .actions { visibility: hidden; }
-.hover-actions:hover .actions, .hover-actions:focus-within .actions { visibility: visible; }
+.hover-actions:hover .actions, .hover-actions:focus-within .actions, .actions .shown { visibility: visible; }
 @media (hover: none) { .hover-actions .actions { visibility: visible; } }
 
 .links { display: flex; flex-wrap: wrap; gap: 16px 48px; font-size: 14px; }
@@ -273,6 +273,11 @@ ol { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 
 .split { flex-direction: row; flex-wrap: wrap; gap: 64px 96px; align-items: flex-start; }
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .check input { width: 20px; height: 20px; accent-color: var(--accent); }
+
+@media (max-width: 1000px) {
+  .model { grid-template-columns: 40px minmax(0, 1fr) 160px 208px; } /* no room left for the size bar */
+  .model .bar { display: none; }
+}
 
 @media (max-width: 720px) {
   .top, .page { padding-left: 24px; padding-right: 24px; }

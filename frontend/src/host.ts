@@ -81,6 +81,15 @@ export interface NetworkLink {
   round_trip_ms?: number;
 }
 
+// The last switch of the model the pool serves (docs/web-api.md, PUT /api/serve); kept until the next one.
+export interface ServeChange {
+  to: string;
+  from: string;
+  state: "loading" | "served" | "went_back"; // went_back: it could not be served, so the one before is served again
+  at: number;
+  why: string | null; // what the front said, in English
+}
+
 export interface Status {
   at: number;
   age_s?: number; // how many seconds ago the host wrote it
@@ -95,6 +104,7 @@ export interface Status {
   models?: Record<string, ModelRoles>;
   disk_free_bytes?: number;
   network?: NetworkLink;
+  serve_change?: ServeChange | null; // on the driver
   pool_network?: "home network" | "tailnet"; // on the driver: how the pool's machines reach it
 }
 

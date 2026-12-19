@@ -445,5 +445,12 @@
   "ctx.short": "{{size}} · 還差 {{more}}",
   "ctx.noFit": "{{size}} · 放不下",
   "ctx.reconnect": "已經連上的寫程式工具，請重新執行一次 fjotur connect <工具> --write",
-  "ctx.fileMost": "{{size}} · 模型檔最多 {{most}}"
+  "ctx.fileMost": "{{size}} · 模型檔最多 {{most}}",
+  "serve.run": "執行",
+  "serve.loading": "切換中",
+  "serve.wentBack": "跑不起來，已換回 {{model}}",
+  "serve.confirm": "要停掉 {{was}}，改成執行 {{model}} 嗎？載入的幾分鐘內不能對話。",
+  "serve.busy": "運算池還有工作在跑，等做完再換模型。",
+  "serve.notDownloaded": "請先在這台下載 {{model}}。",
+  "serve.noFit": "還要再提供 {{more}}，才放得下 {{model}}。"
 }

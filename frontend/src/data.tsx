@@ -56,7 +56,7 @@ export function usePoolView() {
   const now = Date.now() / 1000;
   const realPool = pool.data && !isNoPool(pool.data) ? pool.data : null;
   const list = view.withGivenNames(view.machines(status.data ?? null, realPool, now), given, now);
-  const modelList = view.models(catalog.data ?? null, list, realPool);
+  const modelList = view.models(catalog.data ?? null, list, realPool, status.data?.serve_change ?? null);
   return {
     status: status.data ?? null,
     error: status.error || pool.error || catalog.error,
@@ -78,17 +78,20 @@ export function usePoolView() {
 }
 
 // Run a change, then read the reports again so the screen shows its effect. A change the host answers with
-// `restarting` says so until the host is back; one the host has not built yet, or one that fails, says why.
+// `restarting` says so until the host is back; one the host has not built yet, or one that fails, says why. `says`: the
+// line for a refusal only this change can meet.
 export function useAct() {
   const client = useQueryClient();
   const { setNotice } = useNotice();
-  return async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+  return async <T,>(fn: () => Promise<T>, says?: (e: ApiError) => Notice | null): Promise<T | null> => {
     try {
       const result = await fn();
       setNotice((result as { restarting?: boolean } | null)?.restarting ? { key: "restarting", since: Date.now() / 1000 } : null);
       return result;
     } catch (e) {
-      if (e instanceof ApiError && e.code === "not_built") setNotice({ key: "leaveInTerminal" });
+      const said = e instanceof ApiError ? says?.(e) : null;
+      if (said) setNotice(said);
+      else if (e instanceof ApiError && e.code === "not_built") setNotice({ key: "leaveInTerminal" });
       else if (e instanceof ApiError && e.code === "not_driver") setNotice({ key: "onDriver", vars: { driver: String(e.data.driver || "") || "?" } });
       else if (e instanceof ApiError && (e.code === "not_allowed" || e.code === "refused")) setNotice({ key: "notAllowed" });
       else if (e instanceof ApiError && e.code === "unreachable") setNotice({ key: "unreachable" });

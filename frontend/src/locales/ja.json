@@ -445,5 +445,12 @@
   "ctx.short": "{{size}} · あと {{more}}",
   "ctx.noFit": "{{size}} · 収まりません",
   "ctx.reconnect": "接続済みのコーディングツールは fjotur connect <ツール> --write をもう一度実行してください",
-  "ctx.fileMost": "{{size}} · モデルファイルは最大 {{most}}"
+  "ctx.fileMost": "{{size}} · モデルファイルは最大 {{most}}",
+  "serve.run": "実行",
+  "serve.loading": "切り替え中",
+  "serve.wentBack": "実行できず、{{model}} に戻しました",
+  "serve.confirm": "{{was}} を止めて {{model}} を実行しますか？読み込みの数分間はチャットを使えません。",
+  "serve.busy": "プールで処理が続いています。終わってからモデルを切り替えてください。",
+  "serve.notDownloaded": "先にこのデバイスで {{model}} をダウンロードしてください。",
+  "serve.noFit": "{{model}} を載せるには、あと {{more}} の提供が必要です。"
 }

@@ -500,3 +500,19 @@ describe("downloadPace", () => {
     expect([m.doneBytes, m.totalBytes, m.pct]).toEqual([40, 70, 57]);
   });
 });
+
+describe("switching the model the pool runs", () => {
+  const of = (state: "loading" | "served" | "went_back") =>
+    view.models(catalog, view.machines(status, pool, NOW), pool, { to: "m72", from: "m14", state, at: NOW, why: state === "went_back" ? "does not fit" : null });
+  test("only the model switched to says so, and nothing once it is served", () => {
+    expect(of("loading").map((m) => m.switching)).toEqual([null, { state: "loading" }]);
+    expect(of("went_back").map((m) => m.switching)).toEqual([null, { state: "went_back", to: "m14", why: "does not fit" }]);
+    expect(of("served").map((m) => m.switching)).toEqual([null, null]);
+  });
+  test("a refusal says what to do; one any change may meet is left to the page", () => {
+    expect(view.serveRefused("does_not_fit", { short_gib: 12 }, "google/gemma-4-31B-it")?.vars?.more).toBe("12 GB");
+    expect(view.serveRefused("busy", {}, "m72")?.key).toBe("serve.busy");
+    expect(view.serveRefused("not_downloaded", {}, "m72")?.key).toBe("serve.notDownloaded");
+    expect(view.serveRefused("not_driver", {}, "m72")).toBeNull();
+  });
+});
