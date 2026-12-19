@@ -2810,6 +2810,12 @@ def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_
             card.Card("cpu", kept=kept).open(exported_two_kinds)
     monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
     model = card.Card("cpu", kept=None).open(exported_two_kinds)
+    # what a pass holds of a job's matrices while the library's operations change them is in what the core says a pass takes
+    name, (_, heads, key_wide, wide, _) = model._of_one(0, model.layers, True, 512, 64, 512), model.matrices
+    model.matrix_alone = False
+    with_kernels = model._said(name)
+    model.matrix_alone = True
+    assert model._said(name) - with_kernels == card.MATRIX_BY_LIBRARY * heads * wide * key_wide > 0
     jobs = [model.job(64) for _ in range(2)]
     assert model.fits_together(jobs[0], 2) == 1
     with pytest.raises(ValueError, match="do not share a pass on a core without the card's own kernels"):

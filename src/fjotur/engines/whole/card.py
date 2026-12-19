@@ -170,6 +170,11 @@ HELD = {True: (52, 128, 4, 40, None), False: (196, 196, 8, 84, 160 << 20)}  # (N
 # long the text. About what a layer that looks at its last 1,024 positions has before it at once.
 STRETCH = 1024
 STREAMS_HOLD = 12  # bytes a pass holds for each number of a position's several streams beside what any pass holds, about (one model on one card)
+# Bytes a pass holds for each number of a job's matrices in a layer that keeps a matrix, where the layer's steps are the
+# library's operations (``card_matrix``): the matrices as 64-bit numbers, several times over while a position changes
+# them. By the device's own count after every operation, at a real model's sizes (32 heads of 128 x 128): 5.0 to 5.6
+# times, on a Mac's graphics processor; what an operation holds while it works is not in that, so more is said.
+MATRIX_BY_LIBRARY = 8 * 8
 SLOWEST, FASTEST = -22 * 2**11, 4 * 2**11  # the logarithms of a rate the table of what a matrix keeps goes from and to, in 2^-11 (the spec's)
 ALL_OR_NONE = "a layer that keeps a matrix does not keep it as it stood at each token, so all of them or none"
 OR_OF_SUCH_A_PASS = " (or those of a pass read to be taken back)"
@@ -2549,8 +2554,9 @@ class OnCard:
         gathered = 0 if self.lies is not None else remembered * jobs * kept
         key_heads, heads, key_wide, wide, _ = self.matrices  # (where layers keep a matrix: a position's sums, values and what it reads, several times over)
         several = STREAMS_HOLD * positions * self.stream_width if self.streams > 1 else 0  # (the streams normalised, narrowed, and a weight for every number of each)
+        by_library = MATRIX_BY_LIBRARY * jobs * heads * wide * key_wide if self.matrix_alone else 0  # (a job's matrices of one layer, while a position changes them)
         return ((HOLDS_AT_LEAST if at_least is None else at_least) + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered + as_they_lie
-                + 40 * positions * (key_heads * key_wide + heads * wide) + several)
+                + 40 * positions * (key_heads * key_wide + heads * wide) + several + by_library)
 
     def passes_to_come(self) -> int:
         """Bytes this model's passes come to on the card once a job has read the longest text the model can, a
