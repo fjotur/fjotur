@@ -42,6 +42,7 @@ import weakref
 import numpy as np
 
 from .. import makers
+from . import card_matrix
 from . import chance as by_chance
 from . import runs as by_runs
 from . import shifts as by_grids
@@ -1371,15 +1372,16 @@ class _OfOneJob:
     """The positions of a pass as one job's: one after another in its text, all remembered in the same memory.
     ``kept``: each layer's keys and values, written at the real positions' places (what is not real goes to the
     one place more); ``start``: how many tokens were read before; ``count``: how many of the ``n`` positions
-    are real; ``looks_over``: how many places attention looks over."""
+    are real; ``looks_over``: how many places attention looks over; ``matrices``: what the job's layers that
+    keep a matrix remember (every such layer's matrices, shares, coarseness and last positions: ``Memory.matrices``)."""
 
-    def __init__(self, model, kept, start, count, n, looks_over):
+    def __init__(self, model, kept, start, count, n, looks_over, matrices=()):
         t, a = model.card.t, model.always
-        self.model, self.kept, self.n, self.looks_over = model, kept, n, looks_over
+        self.model, self.kept, self.n, self.looks_over, self.matrices, self.start, self.count = model, kept, n, looks_over, matrices, start, count
+        each = t.arange(n, device=start.device)
+        self.stand = at = start + each  # the positions' places in the text
+        self.real = each < count
         if kept:
-            each = t.arange(n, device=start.device)
-            self.stand = at = start + each  # the positions' places in the text
-            self.real = each < count
             self.seen = seen = t.clamp(at, max=model.positions - 1)
             self.cos, self.sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, seen), a["sin"].index_select(0, seen)))
             # A position looks at the places up to its own (one that is not real, at whatever there is).
@@ -1426,6 +1428,28 @@ class _OfOneJob:
     def back(self, mixed, at):
         """What attention gives, as positions x the layer's heads' widths together."""
         return mixed.reshape(at.heads, self.n, at.head).swapaxes(0, 1).reshape(self.n, at.across)
+
+    # The steps of a layer that keeps a matrix which go position by position, of the job's own memory as it is: by
+    # the library's operations (``card_matrix``), and what the job remembers afterwards written back into it.
+    def summed_back(self, number, entering, held):
+        """Every column of the positions' queries, keys and values summed with the same column of the positions
+        before it in the job's text, in the ``number``-th of the job's layers that keep a matrix."""
+        own = self.stand * 0  # (every position is the one job's, whose positions of the pass begin at the first)
+        return card_matrix.summed_back(self.model.card.t, entering, self.matrices[3][number][None], own, own, self.stand, held["taps"], held["by_taps"], STREAM)
+
+    def matrix_kept(self, number, k, q, value, written, keeps, finer_read):
+        """What each position reads of the job's matrices in that layer, the matrices changed by the positions in order."""
+        mine = [kept[number] for kept in self.matrices[:3]]
+        read, *after = card_matrix.matrix_kept(self.model.card.t, k, q, value, written, keeps, *(each[None] for each in mine), self.start * 0, self.count, self.start,
+                                               finer_read, turns=self.n)
+        for each, now in zip(mine, after):
+            each.copy_(now[0])
+        return read
+
+    def tail_kept(self, number, entering):
+        """The job's last positions of that layer remembered, for the positions that come after them."""
+        tails = self.matrices[3][number]
+        tails.copy_(card_matrix.tail_kept(self.model.card.t, entering, tails[None], self.start * 0, self.count, self.start)[0])
 
 
 class _OfSeveralJobs:
@@ -1859,10 +1883,13 @@ class OnCard:
             self._check_written()
             if self.chooses:
                 self._check_choosing()
-        if keeping and not hasattr(self.lies, "matrix_kept"):
-            raise ValueError("it has layers that keep a matrix (the file's 'kinds'): a card's core computes those by the card's own kernels, reading what a job "
-                             "remembers where it lies, and they are not there")
-        if keeping and self.matrices[3] > 1024:
+        # Layers that keep a matrix: by the card's own kernels where jobs' memory is read where it lies, and by the
+        # library's operations (``card_matrix``) where it is not, which is slower by far (a position after
+        # another, in many steps each) and which is so far a job at a time, in passes that are not recorded.
+        if keeping and self.lies is not None and not hasattr(self.lies, "matrix_kept"):
+            raise ValueError("it has layers that keep a matrix (the file's 'kinds'), and what reads the jobs' memory where it lies here has no step for those")
+        self.matrix_alone = bool(keeping) and self.lies is None
+        if keeping and self.lies is not None and self.matrices[3] > 1024:
             raise ValueError(f"its matrices are {self.matrices[3]} numbers wide: the card's kernel takes a thread to each, 1024 at most")
         self.nowhere: dict = {}  # a part of the model -> memory nobody reads, for the positions that only fill a pass out
         self.jobs = weakref.WeakSet()  # the jobs there are: how many may come to share a pass is what room is kept for one
@@ -3487,7 +3514,8 @@ class OnCard:
         ``left``, those scores and then the stream the last layer left at each of the ``n``."""
         t, device = self.card.t, self.card.device
         with t.inference_mode():
-            plain = self.card.kept is None
+            # (a job's layers that keep a matrix, computed by the library's operations: in a pass of its own that is not recorded, so far)
+            plain = self.card.kept is None or (self.matrix_alone and bool(job.keeping))
             if plain or job.first == job.last:  # a part with no layer remembers nothing: there is nothing to play back on
                 self.seats.back_to(job)  # it may sit among jobs that share passes
                 start, count = t.tensor([job.read], device=device), t.tensor([n], device=device)
@@ -3496,7 +3524,7 @@ class OnCard:
                                                 start, count, n, self._looks_over(job.read + n), t.from_numpy(self._lying_kept([job])).to(device),
                                                 t.from_numpy(self._lying_chosen([job])).to(device))
                 else:
-                    rows = _OfOneJob(self, job.kept, start, count, n, job.read + n)
+                    rows = _OfOneJob(self, job.kept, start, count, n, job.read + n, job.matrices)
                 table = _TableOfOneJob(t, t.from_numpy(self._rows(job.table_last, given)).to(device), job.table_tail, start, count) if job.reads_table else None
                 h = self.through(job.first, job.last, job.reads_tokens, t.from_numpy(given).to(device), rows, table)
             else:
@@ -3557,6 +3585,8 @@ class OnCard:
     def fits_together(self, job: Memory, wanted: int = 0) -> int:
         """How many jobs like this one a pass can be shared by: as many as the largest pass, or (where they have
         to sit side by side for it) as may sit. ``wanted``: how many are asking."""
+        if self.matrix_alone and job.keeping:  # (its matrices are not gathered out of places side by side, so far: each job a pass of its own)
+            return 1
         return TOGETHER[-1] if self.lies is not None else min(TOGETHER[-1], self.seated(job, wanted))
 
     @property
@@ -3589,6 +3619,9 @@ class OnCard:
         shares a pass with. ``chance``: for each job, the temperature and seed its token is drawn by (on the
         card: ``Card.drawn``), or None where it takes the best. The jobs are of the whole model; where a pass
         gathers what they remember out of places side by side, they are brought to one size of memory for it."""
+        if self.matrix_alone and jobs[0].keeping:
+            raise ValueError("jobs whose layers keep a matrix do not share a pass on a core without the card's own kernels, so far: each a pass of its own "
+                             "(``fits_together`` says one)")
         t, device, first = self.card.t, self.card.device, jobs[0]
         count, in_place = len(jobs), self.lies is not None
         if count < 2 or count > TOGETHER[-1] or len({id(job) for job in jobs}) != count:

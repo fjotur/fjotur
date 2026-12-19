@@ -2799,24 +2799,29 @@ def test_a_layer_of_either_new_kind_takes_the_room_worked_out_beforehand(exporte
 
 
 def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_kinds, tmp_path, lib, pool):
-    """A card's core without the card's own kernels, and a model laid out beforehand as one file, do not take such a
-    model: each refuses it in words."""
+    """A model laid out beforehand as one file does not take such a model, and a card's core without the card's own
+    kernels does not have jobs of one share a pass (it says they share with none, and why if asked to): in words."""
     from fjotur.engines.whole import card, image
 
-    for kept in (None, card.computed_again):
-        with pytest.raises(ValueError, match="by the card's own kernels"):
-            card.Card("cpu", kept=kept).open(exported_two_kinds)
+    model = card.Card("cpu", kept=None).open(exported_two_kinds)
+    jobs = [model.job(64) for _ in range(2)]
+    assert model.fits_together(jobs[0], 2) == 1
+    with pytest.raises(ValueError, match="do not share a pass on a core without the card's own kernels"):
+        model.together(jobs, [5, 6])
     with pytest.raises(ValueError, match="is not written as one file yet"):
         image.write(loaded(exported_two_kinds, lib, pool), tmp_path / "kept.img")
 
 
 # (on a card: with its own kernels, which a card that keeps its small steps separate does not have)
 WHERE_IT_LIES = ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else [])
+# The ways a card's core computes a layer that keeps a matrix: by the card's own kernels, which read a job's memory where
+# it lies; and without them, by the library's operations of the job's memory as it is.
+KEEPING_A_MATRIX = WHERE_IT_LIES + ["step by step", "passes kept", "weights as bytes"] + (["recorded, no kernel of its own"] if torch.cuda.is_available() else [])
 
 
-@pytest.mark.parametrize("how", WHERE_IT_LIES)
+@pytest.mark.parametrize("how", KEEPING_A_MATRIX)
 def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_two_kinds, lib, pool, how):
-    """A card's core computes both kinds of layer, where it has the card's own kernels: a text read in calls of
+    """A card's core computes both kinds of layer, by the card's own kernels or without them: a text read in calls of
     several sizes, jobs sharing passes after texts of their own, and a job read in two parts of the model give
     the reference's scores. What a job remembers is the processor's core's to the byte at every count of tokens
     read, so a job goes from one core to the other and reads on; and tokens are taken back all or none."""
@@ -2857,8 +2862,13 @@ def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_
     jobs = [model.job(64) for _ in texts]
     for one, text in zip(jobs, texts):
         model.part(one, tokens=text[:-3], wanted=0) if len(text) > 3 else None
+    shared = model.fits_together(jobs[0], len(jobs)) > 1  # (without the card's own kernels such jobs share with none, so far: each a pass of its own)
+    assert shared == (how in WHERE_IT_LIES)
     for back in (3, 2, 1):
-        _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+        if shared:
+            _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
+        else:
+            rows = [model.part(one, tokens=[text[-back]], scores=True)[1][0] for one, text in zip(jobs, texts)]
         for text, row in zip(texts, rows):
             assert np.array_equal(row, scores(text[:len(text) - back + 1])), (how, len(text), back)
     # a job read in two parts of the model, in two calls: the second part starts after layers of both kinds
@@ -2898,7 +2908,7 @@ def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_
         assert all(np.array_equal(mine, theirs) for mine, theirs in zip(job.layer(layer), again.layer(layer), strict=True)), (how, layer)
 
 
-@pytest.mark.parametrize("how", WHERE_IT_LIES)
+@pytest.mark.parametrize("how", WHERE_IT_LIES)  # (it has jobs share passes, which such jobs do not without the card's own kernels, so far)
 def test_a_cards_core_gives_back_the_last_positions_of_a_pass_read_for_that(exported_two_kinds, lib, pool, how):
     """A job on a card's core whose layers keep a matrix gives back the last positions of a pass read for that, as
     one on the processor's core does: in every number it remembers and in what it reads next it is the job that
@@ -4026,10 +4036,6 @@ def test_layers_of_two_kinds_kept_in_runs_are_the_references_on_a_cards_core(tmp
     torch.manual_seed(0)
     with torch.no_grad():
         arrays = integer_spec.whole_numbers(integer_model.Model(source), [tokens(150, seed) for seed in range(10, 16)], run=32)[0]
-    if how == "step by step":  # (a card without its own kernels does not take layers that keep a matrix, kept in runs or not)
-        with pytest.raises(ValueError, match="by the card's own kernels"):
-            cards_core(how).open(arrays)
-        return
     reference = integer_spec.Reference(arrays)
     model = cards_core(how).open(arrays)
     for piece in [*range(model.layers), "table", "scores"]:
@@ -4074,7 +4080,7 @@ def test_layers_whose_last_matrix_takes_its_heads_in_the_files_order_are_the_ref
             loaded({**arrays, "kept": np.array(said)}, lib, pool)
 
 
-@pytest.mark.parametrize("how", WHERE_IT_LIES)
+@pytest.mark.parametrize("how", KEEPING_A_MATRIX)
 def test_layers_whose_last_matrix_takes_its_heads_in_the_files_order_are_the_references_on_a_cards_core(tmp_path, how):
     """... and a card's core gives them so, each way it can go: a text read in calls of several sizes gives the
     reference's scores, and they are not the scores of the same arrays with the order left unsaid."""
