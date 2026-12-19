@@ -2349,7 +2349,9 @@ class OnCard:
         size = min(room, LOOKS_OVER[0])  # what a job starts with (``Memory``): it too is given only where room is left for passes
         looking = sum(self.kinds[n] != by_grids.MATRIX for n in range(first, last))
         for_choosing = looking * ((room // self.chooses[1] + 1) * self.chooses[3] * 2 + self.chooses[3] * 8) if self.chooses else 0  # (the groups' keys and a sum: made once, for all it may read)
-        remembered = self.remembers(first, last, size) + for_choosing
+        before = self.table_before  # (what a table gave the last positions, where the part has the layer it is read before: made once too)
+        of_table = before[1] * self.stream_width * 2 if before is not None and first <= before[0] < last else 0
+        remembered = self.remembers(first, last, size) + for_choosing + of_table
         if not self._has_room_for(first, last, size, remembered, coming=1):
             raise MemoryError("the card has no memory of its own left for another job: " + self._short_of(first, last, size, remembered, coming=1))
         made = Memory(self, room, first, last, reads_tokens, gives_scores)
