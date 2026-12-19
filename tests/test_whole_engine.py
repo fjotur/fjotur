@@ -4612,6 +4612,8 @@ def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on
         want = reference.forward(text, at=list(range(len(text)))).numpy().astype(np.float32) / 4096.0
     locate = lambda weights: tmp_path / "chooses.npz"  # noqa: E731
     on_card = WholeEngine(locate, choosing(kept, monkeypatch), room=128)
+    listed, as_it_is = [], card._hidden_but  # how long a list of the places a position looks at is, where there are no kernels to take it
+    monkeypatch.setattr(card, "_hidden_but", lambda t, looks, *more: listed.append(looks.shape[1]) or as_it_is(t, looks, *more))
     processor = WholeEngine(locate, Processor((2, 2), laid=None), room=128)
     try:
         front, last = ChunkRef("chooses", Part(0, 2, reads_tokens=True, gives_scores=False)), ChunkRef("chooses", Part(2, None, reads_tokens=False, gives_scores=True))
@@ -4639,6 +4641,8 @@ def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on
         with pytest.raises(CannotTakeBack):
             on_card.run(last, "half", hidden=cut(0, 1), rewind=2)
         assert on_card.tokens_read(last, "half") == 90
+        # a list is of the places chosen and the group not yet whole, however long the text
+        assert (max(listed) == 16 + 4 and len(listed) > 50) if kept.startswith("no kernels") else not listed, (max(listed, default=0), len(listed))
     finally:
         on_card.close()
         processor.close()

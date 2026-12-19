@@ -3082,7 +3082,9 @@ class OnCard:
         t = self.card.t
         budget, group, queries, wide = self.chooses
         rows.group_keys(number, self._product_of(x, held["choose.k"]), held["choose.k.gain"], of.by_gain_ck)
-        row = rows.looks_over
+        # (no list is longer than the chosen and the group not yet whole: rows that read memory where it lies look
+        # over no more; those that gather it look over the whole text, of which the list names as many)
+        row = self._looks_over(rows.looks_over)
         if row <= budget:
             return None
         q = self._length_one(self._product_of(x, held["choose.q"]).reshape(n, queries, wide), held["choose.q.gain"], of.by_gain_cq)
