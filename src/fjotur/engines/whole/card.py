@@ -3250,12 +3250,15 @@ class OnCard:
     def _signed_root(self, n):
         """The root of a whole number, with its sign, as the reference takes it (``integer_spec.signed_root``): of the
         top 22 bits of what is under the root (an even number of bits dropped, half as many put back), set right
-        by comparing."""
+        by comparing. Floating point of 32 bits holds 22 bits exactly and its root is below 2^11, where a device's
+        root that is a few last places off is at most one whole number off, which the comparing sets right: so
+        the root is the same on a card without floating point of 64 bits, and on one whose root is not rounded
+        as another's."""
         t = self.card.t
         size = n.abs()
         dropped = sum((size >= 2 ** (22 + 2 * pair)).long() for pair in range(20))  # pairs of bits
         cut = size >> (2 * dropped)
-        root = t.floor(t.sqrt(cut.double())).long()
+        root = t.floor(t.sqrt(cut.float())).long()
         root = t.where(root * root > cut, root - 1, root)
         root = t.where((root + 1) * (root + 1) <= cut, root + 1, root)
         return (root << dropped) * t.sign(n)

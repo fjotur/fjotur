@@ -5180,6 +5180,34 @@ def test_the_root_with_its_sign_is_the_references_on_a_cards_core(exported_with_
     values = [0, 1, 2, 3, *edges, *squares, *(int(n) for n in generator.integers(1, 2**60, size=500)), *(int(n) for n in generator.integers(1, 2**24, size=500))]
     values = torch.tensor([n for n in values if n < 2**61] + [-n for n in values if n < 2**61])
     assert torch.equal(model._signed_root(values), integer_spec.signed_root(values))
+    # every number a root is taken of once the bits are dropped: the core takes it in floating point of 32 bits
+    # (a card need not have 64), which is the same for each of them
+    every = torch.arange(1 << 22)
+    assert torch.equal(model._signed_root(every), integer_spec.signed_root(every))
+
+    class LastPlacesOff:
+        """The library, with a root some last places off either way, as a device's may be."""
+
+        def __init__(self, places):
+            self.places = places
+
+        def __getattr__(self, name):
+            return getattr(torch, name)
+
+        def sqrt(self, x):
+            root = torch.sqrt(x)
+            for _ in range(abs(self.places)):
+                root = torch.nextafter(root, torch.full_like(root, float("inf") if self.places > 0 else 0.0))
+            return root
+
+    theirs = model.card.t
+    try:
+        for places in (-3, 3):
+            model.card.t = LastPlacesOff(places)
+            assert torch.equal(model._signed_root(every), integer_spec.signed_root(every)), places
+            assert torch.equal(model._signed_root(values), integer_spec.signed_root(values)), places
+    finally:
+        model.card.t = theirs
 
 
 def test_a_normalisation_with_a_number_under_its_root_is_the_references(exported_several_streams, lib):
