@@ -104,3 +104,21 @@ def test_the_processors_own_graphics_is_told_apart():
     nvidia = makers.Nvidia(t)
     assert not nvidia.integrated(0) and nvidia.integrated(1)
     assert not makers.Plain(t).integrated(0)
+
+
+def test_amds_passes_are_not_recorded_while_its_products_keep_one_workspace(monkeypatch):
+    t = a_pytorch(cuda=None, hip="7.2")
+    t.cuda = types.SimpleNamespace(CUDAGraph=lambda: "a recording")
+    amd = makers.Amd(t)
+    assert amd.new_recording() == "a recording"
+    monkeypatch.setenv("TORCH_CUBLAS_WORKSPACE_CACHE", "1")
+    with pytest.raises(ValueError, match="TORCH_CUBLAS_WORKSPACE_CACHE"):
+        amd.new_recording()
+    assert makers.Nvidia(t).new_recording() == "a recording"
+
+
+def test_intels_own_graphics_is_told_apart():
+    t = a_pytorch()
+    t.xpu = types.SimpleNamespace(get_device_properties=lambda n: types.SimpleNamespace(is_integrated_gpu=n == 0))
+    intel = makers.Intel(t)
+    assert intel.integrated(0) and not intel.integrated(1)

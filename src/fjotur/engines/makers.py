@@ -203,6 +203,14 @@ class Amd(Nvidia):
             raise ValueError("products on this card are set to round to fewer bits than 32-bit floating point holds (HIPBLASLT_ALLOW_TF32): "
                              "the sums would not be exact")
 
+    def new_recording(self):
+        # A model keeps several recorded passes on one stream, and PyTorch's notes for ROCm say a workspace kept
+        # between products must not be used then: each pass would write over the scratch of the others.
+        if os.environ.get("TORCH_CUBLAS_WORKSPACE_CACHE", "0") not in ("", "0"):
+            raise ValueError("passes are not recorded on this card while its products keep one workspace between them "
+                             "(TORCH_CUBLAS_WORKSPACE_CACHE): the passes recorded on one stream would share it")
+        return super().new_recording()
+
     def byte_products(self):
         return None
 
@@ -260,6 +268,9 @@ class Intel(Maker):
 
     def capability(self, number: int) -> list[int]:
         return []  # (``torch.xpu`` tells a card's features by name, not as a version)
+
+    def integrated(self, number: int) -> bool:
+        return bool(getattr(self.t.xpu.get_device_properties(number), "is_integrated_gpu", False))
 
 
 # Makers whose cards have given, on a real one, what the processor's core gives: on the systems named (None: on
