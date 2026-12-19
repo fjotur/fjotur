@@ -149,23 +149,29 @@ static inline int __dp4a(int a, int b, int sum) {
     return sum;
 }
 
-/* A thread takes the number of the thread ``far`` after it among the 32 it works with (its own, past the last). */
+/* A thread takes the number of the thread ``far`` after it among those it works with (its own, past the last).
+   LANES: how many work together. 32 on the cards the kernels were written on; another maker's may be 64, and then a
+   thread can be handed the number of one in the next 32. The kernels go by 32s whichever it is: a row's 32 threads
+   only ever use what was handed on among themselves. */
+#ifndef LANES
+#define LANES 32
+#endif
 static long long handed[1024];
 template <typename T> static inline T __shfl_down_sync(unsigned, T value, int far) {
     const unsigned lane = threadIdx.x;
     handed[lane] = (long long)value;
     the_block.wait();
-    const T got = (T)handed[lane % 32 + far < 32 ? lane + far : lane];
+    const T got = (T)handed[lane % LANES + far < LANES ? lane + far : lane];
     the_block.wait();
     return got;
 }
 
-/* A thread takes the number of the thread whose place among the 32 differs from its own in the bits of ``far``. */
+/* A thread takes the number of the thread whose place among those it works with differs from its own in the bits of ``far``. */
 template <typename T> static inline T __shfl_xor_sync(unsigned, T value, int far) {
     const unsigned lane = threadIdx.x;
     handed[lane] = (long long)value;
     the_block.wait();
-    const T got = (T)handed[lane - lane % 32 + ((lane % 32) ^ (unsigned)far)];
+    const T got = (T)handed[lane - lane % LANES + ((lane % LANES) ^ (unsigned)far)];
     the_block.wait();
     return got;
 }
@@ -240,21 +246,28 @@ extern "C" void runs_of_SEVERAL_here(const int* small, const signed char* scale,
 TURNS = ("in one thread", "real threads")  # how a block's threads take turns; the first only where the system has contexts
 
 
-def built(folder: pathlib.Path, turns: str = TURNS[0], text: str | None = None) -> ctypes.CDLL:
-    """The kernels' text (``card_own``'s, if no other is given) with what stands in for the card around it, compiled into ``folder``."""
+LANES = 32  # threads that work together on the card stood in for (``BEFORE``)
+
+
+def built(folder: pathlib.Path, turns: str = TURNS[0], text: str | None = None, lanes: int | None = None, checked: bool = False) -> ctypes.CDLL:
+    """The kernels' text (``card_own``'s, if no other is given) with what stands in for the card around it, compiled into ``folder``.
+    ``lanes``: threads that work together (``LANES`` if not said). ``checked``: what the language leaves undefined (a sum past
+    what its type holds, a shift it does not define) is written to the error stream when it happens: two compilers may
+    make two things of it."""
     compiler, _, system, suffix = forward.compiling()
     (folder / "kernels.cpp").write_text(BEFORE + (card_own.SOURCE + AFTER if text is None else text))
     plus = [*compiler[:-1], "c++"]  # the same compiler, taking C++
     out = folder / f"kernels{suffix}"
     how = {"in one thread": ["-Wno-deprecated-declarations"], "real threads": ["-DREAL_THREADS"]}[turns]
-    subprocess.run([*plus, "-std=c++17", "-O1", "-shared", "-pthread", *how, "-o", str(out), str(folder / "kernels.cpp"), *system], check=True)
+    more = [f"-DLANES={LANES if lanes is None else lanes}", *(["-fsanitize=undefined", "-fno-omit-frame-pointer"] if checked else [])]
+    subprocess.run([*plus, "-std=c++17", "-O1", "-shared", "-pthread", *how, *more, "-o", str(out), str(folder / "kernels.cpp"), *system], check=True)
     return ctypes.CDLL(str(out))
 
 
 @functools.cache
-def here(t, turns: str = TURNS[0]) -> OnAProcessor:
+def here(t, turns: str = TURNS[0], lanes: int | None = None, checked: bool = False) -> OnAProcessor:
     """The kernels built once for this run of the tests, for tensors of ``t`` (PyTorch)."""
-    return OnAProcessor(built(pathlib.Path(tempfile.mkdtemp(prefix="kernels_")), turns), t)
+    return OnAProcessor(built(pathlib.Path(tempfile.mkdtemp(prefix="kernels_")), turns, lanes=lanes, checked=checked), t)
 
 
 @functools.cache

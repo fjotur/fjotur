@@ -4259,6 +4259,30 @@ def test_a_cards_kernels_give_the_same_whichever_way_their_threads_take_turns(ex
     assert all(torch.equal(mine, theirs) for mine, theirs in zip(one[0], integer_spec.a_position_at_a_time(k, q, v, written, keeps, 5)))
 
 
+def test_a_cards_kernels_give_the_same_on_a_card_whose_threads_work_together_in_64s(exported_in_runs):
+    """The kernels were written on cards where 32 threads work together, and take a row among 32. Another maker's
+    card may have 64 work together, so that a thread can be handed a number from the next row's threads: the sums
+    against runs are the same there, since a row's threads only use what was handed on among themselves. (Where
+    only 16 work together the sums are others: so this would see a kernel that went by more than its own 32.)"""
+    import kernels_on_a_processor
+
+    from fjotur.engines.whole import card_fused
+
+    by_32, by_64, by_16 = (kernels_on_a_processor.here(torch, lanes=lanes) for lanes in (32, 64, 16))
+    made = np.random.default_rng(67)
+    arrays, replaced = products_at_their_most(exported_in_runs, runs.KINDS[0], made)
+    model = cards_core("step by step").open(arrays)
+    model.hold(0)
+    differs = False
+    for short, (rows, cols, _, _) in replaced.items():
+        held = its_first_rows(model.kept[0][short], 9)
+        given = given_to_the_kernel(model, made.integers(-32767, 32768, (2, cols)), "cpu")
+        one, other, few = (own.runs_ended(held, *given, card_fused.FREE) for own in (by_32, by_64, by_16))
+        assert torch.equal(one, other) and bool(one.any()), short
+        differs = differs or not torch.equal(one, few)
+    assert differs
+
+
 def test_a_model_with_a_longer_table_of_turnings_is_the_same_model(tmp_path, lib, pool):
     """How long a text a model's table of turnings is for changes nothing else of the model: written for more
     positions, every other array is the same and the shorter table is the start of the longer; a file already
