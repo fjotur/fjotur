@@ -93,6 +93,29 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 `PUT /api/context`(帶本機權杖，只在驅動上):body `{"model": "Qwen/Qwen3.5-4B", "tokens": 32768}`,是這個模型一個請求最多能用幾個位置(提示加上回答),只能是 2048、4096、8192、16384、32768、65536、131072 其中之一。回 `{"model": …, "tokens": 32768, "restarting": false}`。它會以 `--context-of MODEL=TOKENS` 寫進設定的 `[front] args`,並告訴正在跑的前台;前台不重開、也不重新載入任何東西，直接把這個模型重排。只有沒有前台可以告訴時，主機才會重開(`"restarting": true`)。有沒有生效，看池子的狀態：每個模型有 `context`(現在照多少位置服務)和 `contexts`(8192 到 131072 每一檔，在現在這些裝置上放不放得下:`{"fits": true, "seats": 2, "devices": [...]}` 或 `{"fits": false, "why": "..."}`,排版算得出缺什麼時另有 `missing`)。放不下的長度前台會拒絕，並保留原本的長度。2026-12-16 起每個模型還有 `context_asked`(選的長度)和 `context_back_at`:如果因為只在時段內借出的機器已經收回、或十分鐘內要收回，使得 `context` 比選的短，這裡是又能照 `context_asked` 服務的時間(從 epoch 起算的秒數),否則是 null;這段期間比 `context` 長的請求會馬上被拒，並附上這個時間。池子沒服務這個模型回 404 `unknown_model`;其他數字回 400 `bad_request`;不是驅動回 409 `not_driver`。
 
+## 換池子服務的模型(2026-12-20 定的約定，還沒做)
+
+`PUT /api/serve`(帶本機權杖，只在驅動上):body `{"model": "google/gemma-4-31B-it"}`,名稱要是這一版清單裡有的(`GET /api/catalog`)。池子之後只服務這一個模型，取代現在服務的那一個或幾個;這裡不提供同時服務兩個。主機會先檢查，任何一項不過就什麼都不改，現在的模型照常跑:
+
+| 拒絕的代碼 | 狀態碼 | 什麼時候，body 多帶什麼 |
+| --- | --- | --- |
+| `unknown_model` | 404 | 這一版的清單沒有這個模型。`available`:清單裡有的名稱 |
+| `busy` | 409 | 有請求正在回答，或有批次在跑、在排隊。`requests`:還開著的請求數;`batches`:在跑或排隊的批次 id;等它們結束再試 |
+| `not_downloaded` | 409 | 驅動自己有借出單位，卻還沒下載這個模型的檔。`download`:`POST /api/models/<name>/download`,下載完再試;其他機器在換過去以後會自己下載，跟現在一樣 |
+| `does_not_fit` | 409 | 池子裡各台現在借出的放不下這個模型。`needs_gib`:模型的權重加一個請求;`lent_gib`:這裡的單位加起來借出多少;`short_gib`:差多少。這是載入前照清單的大小算的，所以過了這關的模型還是可能排不進去：見下面的 `went_back` |
+| `not_driver` | 409 | 這台不是驅動;`driver`:驅動的名字 |
+
+接受時回 202 `{"model": "google/gemma-4-31B-it", "was": "Qwen/Qwen4-35B-A3B", "restarting": true}`。主機把模型寫進設定的 `[front]`(`model` 和 `layers`;主人替別的模型選過的 `--context-of` 會留著，等那個模型再被服務時用),然後重開前台;模型載入的那幾分鐘，聊天沒有模型可用，跟主機剛啟動時一樣。要換的模型如果已經是唯一在服務的，回 200 `{"model": …, "was": …, "restarting": false}`,什麼都不改。
+
+換的進度在 `GET /api/status` 的 `serve_change`,留到下一次換為止:
+
+```json
+{"to": "google/gemma-4-31B-it", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
+```
+
+- `state`:`loading`(前台已為新模型重開)、`served`(已經排好、開始接請求),或 `went_back`(排不進去：主機把原本的模型寫回去，並為它重開前台;`why` 是前台說的原因，例如「does not fit however it is cut」,照前台寫的英文)。前台說它服務不了這個模型、30 分鐘內沒排好，或是試的時候結束了三次，主機就會退回去。
+- 主人沒替它選過長度的模型，照池子的規則自己挑，跟其他模型一樣(host.md)。
+
 ## 機器圖鑑的報告
 
 `POST /api/catalog/report`(帶本機權杖,body `{}`):用池子跑一次標準測試,回要分享的報告。命令列 `fjotur catalog` 做同一件事、印出同一份 JSON。跑的時間是一題的時間(1.5B 幾秒,14B 在處理器上約一分鐘);請求在測試跑完才回來,網頁等它時顯示進行中。什麼都不會送出去,分享由使用者自己貼到 GitHub。

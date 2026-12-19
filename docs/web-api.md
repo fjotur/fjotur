@@ -93,6 +93,29 @@ The design is in [idle.md](idle.md). `models.<model>.warmth` in `pool.json`:
 
 `PUT /api/context` (with the local token, only on the driver): body `{"model": "Qwen/Qwen3.5-4B", "tokens": 32768}`, the positions one request to that model may fill, the prompt and the answer together: one of 2048, 4096, 8192, 16384, 32768, 65536, 131072. Returns `{"model": …, "tokens": 32768, "restarting": false}`. It is written into `[front] args` as `--context-of MODEL=TOKENS` and told to the running front, which lays that model out again without restarting and without loading anything again; only when there is no front to tell does the host restart (`"restarting": true`). Whether it took is in the pool's view: each model there has `context`, what it is served for now, and `contexts`, for each of 8192 to 131072 whether it would fit on the devices here now (`{"fits": true, "seats": 2, "devices": [...]}` or `{"fits": false, "why": "..."}`, with `missing` where placement works out what would make it fit). A context that does not fit is refused by the front, which keeps the one before. Since 2026-12-16 each model also has `context_asked`, the context chosen, and `context_back_at`: where `context` is less than that because a machine lent only in its hours is closed or closes within ten minutes, the time it is served for `context_asked` again (seconds since the epoch), else null; a request longer than `context` meanwhile is refused at once with that time. A model not served returns 404 `unknown_model`; another number returns 400 `bad_request`; not the driver returns 409 `not_driver`.
 
+## Switching the model the pool serves (contract of 2026-12-20; not built yet)
+
+`PUT /api/serve` (with the local token, only on the driver): body `{"model": "google/gemma-4-31B-it"}`, a name the catalog of this version has (`GET /api/catalog`). The pool then serves that model only, in place of the one or ones it serves now; serving two at once is not offered here. The host checks first and changes nothing when a check fails, the model served now going on as it was:
+
+| Refused with | Status | When, and what the body adds |
+| --- | --- | --- |
+| `unknown_model` | 404 | This version's catalog has no such model. `available`: the names it has |
+| `busy` | 409 | A request is being answered or a batch is running or queued. `requests`: how many requests are open; `batches`: the ids of the batches running or queued; try again once they end |
+| `not_downloaded` | 409 | The driver lends a unit and has not downloaded the model's file yet. `download`: `POST /api/models/<name>/download`, then try again once it is downloaded; other machines download it themselves after the switch, as they do now |
+| `does_not_fit` | 409 | What the pool's machines lend now cannot hold the model. `needs_gib`: the model's weights and one request; `lent_gib`: what the units here lend together; `short_gib`: the difference. It is weighed from the catalog's sizes, before the model is loaded, so a model that passes may still not be laid out: see `went_back` below |
+| `not_driver` | 409 | This machine is not the driver; `driver`: the driver's name |
+
+Accepted, it returns 202 `{"model": "google/gemma-4-31B-it", "was": "Qwen/Qwen4-35B-A3B", "restarting": true}`. The host writes the model into the settings' `[front]` (`model` and `layers`; a `--context-of` the owner chose for another model stays, for when it is served again) and starts the front again; for the minutes the model takes to load, the chat has no model, as when the host starts. A model already the only one served returns 200 `{"model": …, "was": …, "restarting": false}` and changes nothing.
+
+How it goes is in `GET /api/status`, as `serve_change`, until the next switch:
+
+```json
+{"to": "google/gemma-4-31B-it", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
+```
+
+- `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it). The host goes back when the front says it cannot serve the model, or has not laid it out within 30 minutes, or ends three times while trying.
+- A model the owner chose no context for gets one chosen by the pool, as any model does (host.md).
+
 ## The machine catalog report
 
 `POST /api/catalog/report` (with the local token, body `{}`): runs one standard test on the pool and returns the report to share. The command line `fjotur catalog` does the same thing and prints the same JSON. It takes as long as one question (a few seconds for 1.5B, about a minute for 14B on a processor); the request comes back only when the test has finished, and the web page shows it as in progress while it waits. Nothing is sent anywhere; sharing is done by the user pasting it into GitHub.
