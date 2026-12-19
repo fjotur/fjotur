@@ -150,6 +150,10 @@ class Desk:
             out["trial_of"] = (out.get("metadata") or {}).get("trial_of")
         return out
 
+    def open_batches(self) -> list[str]:
+        """Every caller's batches running or waiting for their start (the model they need must not be taken away)."""
+        return self._ledger.open_batches()
+
     def listed(self, caller: str) -> list[dict]:
         return [self.progress(caller, batch) for batch in self._ledger.batches(caller)]
 

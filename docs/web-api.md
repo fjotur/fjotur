@@ -113,7 +113,7 @@ How it goes is in `GET /api/status`, as `serve_change`, until the next switch:
 {"to": "google/gemma-4-31B-it", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
 ```
 
-- `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it). The host goes back when the front says it cannot serve the model, or has not laid it out within 30 minutes, or ends three times while trying.
+- `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it). The host goes back when the front has said for 5 minutes that it cannot serve the model with no layout since (a layout tried before every machine has come back may fail and then stand), or has not laid it out within 30 minutes, or the host itself has started three times more while it loads.
 - A model the owner chose no context for gets one chosen by the pool, as any model does (host.md).
 
 ## The machine catalog report

@@ -103,6 +103,7 @@ class HostActions:
         self.memory = None  # how this machine lends its memory now (``memory.Lending``), set by whoever starts it
         self.command_batches = None  # command jobs handed in together (``job.batches.CommandBatches``), where they are run
         self.job_desk = None  # the job service's desk here (``job.store.Desk``): every command job running or queued
+        self.serve_change = None  # where switching the model served stands (``serving.ServeChange``), on the driver
         self.openai_batches = None  # the same batches as the OpenAI batch API has them (``batch.openai.OpenAIBatches``)
         self.path, self.settings, self._catalog, self.pause_file = settings_path, settings, catalog_text, pause_file
         self.yielding, self._restart, self._invite, self._clock = yielding, restart, invite, clock
@@ -141,7 +142,8 @@ class HostActions:
         found, age = snapshot.read(self.path.parent / "status.json", self._clock)
         pool = self.settings.pool
         return {**(found or {}), "age_s": age,
-                **({"pool_network": "home network" if pool.home_network else "tailnet"} if pool is not None else {})}
+                **({"pool_network": "home network" if pool.home_network else "tailnet"} if pool is not None else {}),
+                **({"serve_change": self.serve_change.public()} if self.serve_change is not None else {})}
 
     def _driver(self) -> None:
         if self.settings.front is None:
@@ -420,6 +422,71 @@ class HostActions:
         self._set_models(models + [(name, int(known[name]["layers"]))])
         self._restart(f"the pool serves {name} now")
         return {"models": served + [name], "restarting": True}
+
+    # What one request is counted to take beside a model's weights, where a switch weighs whether the pool would hold a
+    # model it has not laid out (``serve``): the front weighs the real layout once the model is loaded.
+    ONE_REQUEST_GIB = 1.0
+
+    def serve(self, given: dict) -> dict:
+        """Serve ``model`` only, in place of the model or models served now (``PUT /api/serve``): checked first (in this
+        version's catalog, nothing being answered or batched, its file here where this machine lends a unit, the pool's
+        machines lending enough), written into the settings' ``[front]``, and the host started again for the front to
+        lay it out; ``serve_change`` follows it, and goes back to the model before where it cannot be laid out."""
+        self._driver()
+        given = self._checked(given, {"model": str})
+        name = given.get("model")
+        if not name:
+            raise PageError("bad_request", "model: the name of the model to serve, as the catalog has it")
+        known = self.catalog()["models"]
+        if name not in known:
+            raise PageError("unknown_model", f"this version of the app has no model {name}", 404, available=sorted(known))
+        models = self._models()
+        was = models[0][0]
+        if [m for m, _ in models] == [name]:
+            return {"model": name, "was": was, "restarting": False}
+        pool, _ = snapshot.read(self.path.parent / "pool.json", self._clock)
+        pool = pool or {}
+        working = sum(1 for m in (pool.get("models") or {}).values() if m.get("working"))
+        batches = self.batches.open_batches() if self.batches is not None else []
+        if working or batches:
+            raise PageError("busy", "a request is being answered or a batch runs or waits: the model it needs stays until they end",
+                            409, requests=working, batches=batches)
+        whole = known[name].get("whole") or {}
+        if self.settings.units and not self._whole_here(whole):
+            raise PageError("not_downloaded", f"{name} is not downloaded to this machine yet", 409,
+                            download=f"POST /api/models/{name}/download")
+        lent = sum(unit.get("memory_bytes") or 0 for machine in (pool.get("machines") or {}).values()
+                   for unit in (machine.get("units") or {}).values() if unit.get("does", "model") == "model") / 2**30
+        needs = (whole.get("size") or 0) / 2**30 + self.ONE_REQUEST_GIB
+        if needs > lent:
+            raise PageError("does_not_fit", f"{name} needs some {needs:.1f} GiB and the pool's machines lend {lent:.1f} GiB", 409,
+                            needs_gib=round(needs, 1), lent_gib=round(lent, 1), short_gib=round(needs - lent, 1))
+        front = self._front()
+        before = {"model": front.model, "layers": front.layers, "args": list(front.args)}
+        if self.serve_change is not None:
+            self.serve_change.begin(name, was, before)
+        self._set_models([(name, int(known[name]["layers"]))])
+        self._restart(f"the pool serves {name} in place of {was}")
+        return {"model": name, "was": was, "restarting": True}
+
+    def _whole_here(self, whole: dict) -> bool:
+        """Whether the model's whole-number file is in this machine's folder for them, whole (by its size)."""
+        found, _ = snapshot.read(self.path.parent / "status.json", self._clock)
+        folder = (found or {}).get("whole_folder")
+        if not folder or not whole.get("path"):
+            return False
+        path = pathlib.Path(folder) / whole["path"]
+        return path.is_file() and (whole.get("size") is None or path.stat().st_size == whole["size"])
+
+    def go_back(self, why: str) -> bool:
+        """The switch could not be laid out: the ``[front]`` it had before written back, and the host started again."""
+        before = self.serve_change.went_back(why) if self.serve_change is not None else None
+        if not before:
+            return False
+        self._write(set_in_section(self.path.read_text(encoding="utf-8"), "[front]",
+                                   {"model": before["model"], "layers": before["layers"], "args": before["args"]}))
+        self._restart(f"back to {before['model']}: {why}")
+        return True
 
     IDLE_CHOICES = (0, 1, 5, 15, 30, 60)
 

@@ -368,8 +368,15 @@ def main(argv=None) -> None:
                         lambda: _dt.datetime.now().astimezone(), working.busy, say=lambda line: print(line, flush=True))
     if lending_memory is not None:
         lending_memory.part_time = frozenset(schedule.hours)
+    # Switching the model served (``PUT /api/serve``), followed across this host's starts: on the driver only.
+    from .serving import ServeChange
+
+    serve_change = ServeChange(settings_path.parent / "serve_change.json", time.time) if planned.front else None
     supervisor.heard = (lambda worker, line: (working.heard(worker, line), lending_memory.heard(worker, line))) \
         if lending_memory is not None else working.heard
+    if serve_change is not None:
+        heard_before = supervisor.heard
+        supervisor.heard = lambda worker, line: (heard_before(worker, line), serve_change.heard(worker, line))
 
     def held_for_hours() -> tuple[frozenset[str], str]:
         held = schedule.look()
@@ -668,6 +675,7 @@ def main(argv=None) -> None:
             restart_for.append(why)
             threading.Timer(0.5, ended.set).start()  # after the page has had its answer
 
+    actions = None  # what the page may do here (``HostActions``), once made
     page = None  # an OpenWhenFree: the page's server once its port is free
     try:
         from .actions import HostActions
@@ -686,6 +694,9 @@ def main(argv=None) -> None:
                               lendable={u.name: u for u in propose(stock)},
                               catalog_text=lambda: resources.files(model_catalog.__package__).joinpath("catalog.json").read_text(encoding="utf-8"))
         actions.memory = lending_memory
+        actions.serve_change = serve_change
+        if serve_change is not None and (why := serve_change.started()):
+            actions.go_back(why)
         if planned.jobs:  # command jobs handed in together, as the page sees them, read from the job service's folder
             from ..job.batches import CommandBatches
             from ..job.store import Folder as JobFolder
@@ -765,6 +776,8 @@ def main(argv=None) -> None:
             page.look()  # its port taken when the host started: tried again
         place_models()
         write_status()
+        if serve_change is not None and actions is not None and (why := serve_change.overdue()):
+            actions.go_back(why)
         if front_watch is not None:
             front = supervisor.workers["front"]
             if front.process is None or front.started_at != watched.get("started_at"):  # started (again) since it was last looked at

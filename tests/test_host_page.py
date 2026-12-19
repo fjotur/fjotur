@@ -1,5 +1,6 @@
 import http.client
 import json
+import pathlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -822,3 +823,108 @@ def test_the_models_list_names_only_the_served_models_and_how_loaded_each_is_and
     assert actions.models() == {"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": "warm"}]}
     (tmp_path / "pool.json").unlink()
     assert actions.models() == {"models": [{"id": "Qwen/Qwen2.5-1.5B-Instruct", "state": None}]}  # before the front said
+
+
+def _serving_pool(tmp_path, *, working=False, lent_gib=12.0, file_bytes=None):
+    """The pool's view and this machine's status as a switch reads them: a model answering or not, the machines' units
+    lending ``lent_gib`` together, and the 0.5B file in the whole-number folder (``file_bytes``: None, none there)."""
+    whole = tmp_path / "whole"
+    whole.mkdir(exist_ok=True)
+    if file_bytes is not None:
+        (whole / "small.npz").write_bytes(b"x" * file_bytes)
+    (tmp_path / "status.json").write_text(json.dumps({"whole_folder": str(whole)}))
+    (tmp_path / "pool.json").write_text(json.dumps({
+        "models": {"Qwen/Qwen2.5-1.5B-Instruct": {"working": working}},
+        "machines": {"mini": {"units": {"mini.cpu": {"does": "model", "memory_bytes": int(lent_gib * 2**30)},
+                                        "mini.commands": {"does": "commands", "memory_bytes": 2**40}}}}}))
+
+
+def serving_actions(tmp_path, restarts, size=1000):
+    from fjotur.host.serving import ServeChange
+
+    actions, path = actions_on(tmp_path, restarts)
+    catalog = json.dumps({"models": {"Qwen/Qwen2.5-0.5B-Instruct": {"layers": 24, "whole": {"path": "small.npz", "size": size}},
+                                     "Qwen/Qwen2.5-1.5B-Instruct": {"layers": 28}}})
+    actions._catalog = lambda: catalog
+    clock = [1000.0]
+    actions.serve_change = ServeChange(tmp_path / "serve_change.json", lambda: clock[0])
+    return actions, path, clock
+
+
+def test_a_pool_switches_to_another_model_only_once_nothing_is_answered_its_file_is_here_and_its_machines_hold_it(tmp_path):
+    restarts = []
+    actions, path, clock = serving_actions(tmp_path, restarts)
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "o/none"})
+    assert refused.value.code == "unknown_model" and refused.value.status == 404 and "Qwen/Qwen2.5-0.5B-Instruct" in refused.value.more["available"]
+    _serving_pool(tmp_path, working=True, file_bytes=1000)
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
+    assert refused.value.code == "busy" and refused.value.more == {"requests": 1, "batches": []}
+
+    class Batches:
+        def open_batches(self):
+            return ["batch_1"]
+
+    actions.batches = Batches()
+    _serving_pool(tmp_path, file_bytes=1000)
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
+    assert refused.value.code == "busy" and refused.value.more == {"requests": 0, "batches": ["batch_1"]}
+    actions.batches = None
+    _serving_pool(tmp_path, file_bytes=999)  # not whole: not downloaded yet
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
+    assert refused.value.code == "not_downloaded" and refused.value.more["download"] == "POST /api/models/Qwen/Qwen2.5-0.5B-Instruct/download"
+    _serving_pool(tmp_path, file_bytes=1000, lent_gib=0.5)  # the units lend less than the weights and one request
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
+    assert refused.value.code == "does_not_fit" and refused.value.more["short_gib"] == 0.5 and refused.value.more["lent_gib"] == 0.5
+    assert restarts == [] and actions.status()["serve_change"] is None  # nothing changed by a refusal
+
+    _serving_pool(tmp_path, file_bytes=1000)
+    assert actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"}) == {"model": "Qwen/Qwen2.5-0.5B-Instruct", "was": "Qwen/Qwen2.5-1.5B-Instruct", "restarting": True}
+    front = read_settings(path.read_text()).front
+    assert (front.model, front.layers, front.args) == ("Qwen/Qwen2.5-0.5B-Instruct", 24, ("--anyone",)) and len(restarts) == 1
+    assert actions.status()["serve_change"] == {"to": "Qwen/Qwen2.5-0.5B-Instruct", "from": "Qwen/Qwen2.5-1.5B-Instruct",
+                                                "state": "loading", "at": 1000.0, "why": None}
+    assert actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})["restarting"] is False and len(restarts) == 1
+    actions.serve_change.heard("front", "PLACED 24 layers on mini.cpu")
+    assert actions.status()["serve_change"]["state"] == "served" and actions.go_back("too late") is False
+
+
+def test_a_switch_the_front_cannot_lay_out_goes_back_to_the_model_before():
+    import tempfile
+
+    restarts = []
+    with tempfile.TemporaryDirectory() as folder:
+        tmp_path = pathlib.Path(folder)
+        actions, path, clock = serving_actions(tmp_path, restarts)
+        _serving_pool(tmp_path, file_bytes=1000)
+        before = path.read_text()
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
+        change = actions.serve_change
+        assert change.started() is None  # the host started again for it
+        change.heard("front", "CANNOT SERVE: does not fit however it is cut")  # a layout before every machine came
+        clock[0] += 200
+        assert change.overdue() is None
+        change.heard("front", "PLACED 20 layers on mini.cpu, then 4 layers on pc.card")
+        assert change.public()["state"] == "served"
+
+        actions.serve_change.begin("Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct",
+                                   {"model": "Qwen/Qwen2.5-1.5B-Instruct", "layers": 28, "args": ["--anyone"]})
+        change.heard("front", "CANNOT SERVE: does not fit however it is cut")
+        clock[0] += 301
+        why = change.overdue()
+        assert why == "does not fit however it is cut" and actions.go_back(why)
+        front = read_settings(path.read_text()).front
+        assert (front.model, front.layers, front.args) == ("Qwen/Qwen2.5-1.5B-Instruct", 28, ("--anyone",))
+        assert change.public()["state"] == "went_back" and change.public()["why"] == why and restarts[-1].startswith("back to Qwen/Qwen2.5-1.5B-Instruct")
+        assert change.overdue() is None and actions.go_back("again") is False  # gone back once
+
+        change.begin("b", "a", {"model": "a", "layers": 1, "args": []})
+        clock[0] += 1801  # not laid out at all within half an hour
+        assert "within 30 minutes" in change.overdue()
+        change.begin("b", "a", {"model": "a", "layers": 1, "args": []})
+        said = [change.started() for _ in range(4)]
+        assert said[:3] == [None, None, None] and said[3] == "the host started 3 times without the front laying b out"

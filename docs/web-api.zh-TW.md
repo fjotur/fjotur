@@ -113,7 +113,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 {"to": "google/gemma-4-31B-it", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
 ```
 
-- `state`:`loading`(前台已為新模型重開)、`served`(已經排好、開始接請求),或 `went_back`(排不進去：主機把原本的模型寫回去，並為它重開前台;`why` 是前台說的原因，例如「does not fit however it is cut」,照前台寫的英文)。前台說它服務不了這個模型、30 分鐘內沒排好，或是試的時候結束了三次，主機就會退回去。
+- `state`:`loading`(前台已為新模型重開)、`served`(已經排好、開始接請求),或 `went_back`(排不進去：主機把原本的模型寫回去，並為它重開前台;`why` 是前台說的原因，例如「does not fit however it is cut」,照前台寫的英文)。前台說它服務不了這個模型、而且之後 5 分鐘都沒排好(還沒等到每台機器回來就先排，可能先失敗、之後才排得進去),或是 30 分鐘內一直沒排好，或是載入時主機自己又啟動了三次，主機就會退回去。
 - 主人沒替它選過長度的模型，照池子的規則自己挑，跟其他模型一樣(host.md)。
 
 ## 機器圖鑑的報告

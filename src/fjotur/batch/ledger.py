@@ -440,6 +440,10 @@ class Ledger:
                 "plan": row["plan"], "approval": row["approval"], "weights": row["weights"],
                 "continued_by": self._continued_by(caller, batch)}
 
+    def open_batches(self) -> list[str]:
+        """Every caller's batches running or waiting for their start, oldest first."""
+        return [r["id"] for r in self._read("SELECT id FROM batches WHERE state = 'open' ORDER BY created_at")]
+
     def batches(self, caller: str) -> list[str]:
         return [r["id"] for r in self._read("SELECT id FROM batches WHERE caller = ? ORDER BY created_at DESC", (caller,))]
 
