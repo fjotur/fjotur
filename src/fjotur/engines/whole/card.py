@@ -175,12 +175,13 @@ STREAMS_HOLD = 12  # bytes a pass holds for each number of a position's several 
 # them. By the device's own count after every operation, at a real model's sizes (32 heads of 128 x 128): 5.0 to 5.6
 # times, on a Mac's graphics processor; what an operation holds while it works is not in that, so more is said.
 MATRIX_BY_LIBRARY = 8 * 8
-# Bytes a pass holds where the places attention looks at are chosen by the library's operations (``card_chosen``),
-# for each of a position's small queries and each group there is before it: the four products of the halves of
-# the queries and the groups' keys in floating point and as whole numbers, their sum, and that shifted, limited
-# and summed (reckoned, not measured on any card); and for each number of a job's groups' keys, where several
-# jobs' are put one under another for a pass they share: the keys and their halves as floating point.
-CHOOSING_BY_LIBRARY, KEYS_SIDE_BY_SIDE = 4 * (4 + 8) + 3 * 8, 2 + 2 * 4
+# Bytes a pass holds where the places attention looks at are chosen by the library's operations (``card_chosen``):
+# for each of a position's small queries and each group there is before it, the products of the halves, their sum,
+# and that shifted, limited and summed; and for each number of the groups' keys (one job's, or every job's of a
+# pass they share, put one under another), its halves in floating point and what they are made by. As measured on
+# a Mac's graphics processor at Qwen4's sizes (2026-12-19: 30 to 32 of the first, 12 to 13 of the second; a
+# position alone is nearly all the second), and not yet on any card.
+CHOOSING_BY_LIBRARY, KEYS_BY_LIBRARY = 36, 14
 SLOWEST, FASTEST = -22 * 2**11, 4 * 2**11  # the logarithms of a rate the table of what a matrix keeps goes from and to, in 2^-11 (the spec's)
 ALL_OR_NONE = "a layer that keeps a matrix does not keep it as it stood at each token, so all of them or none"
 OR_OF_SUCH_A_PASS = " (or those of a pass read to be taken back)"
@@ -2706,7 +2707,7 @@ class OnCard:
         by_library = MATRIX_BY_LIBRARY * jobs * heads * wide * key_wide if self.matrix_alone else 0  # (a job's matrices of one layer, while a position changes them)
         if self.chooses_alone:  # (the groups scored for every position: as many groups as the places looked over make)
             _, group, queries, small = self.chooses
-            by_library += (CHOOSING_BY_LIBRARY * positions * queries + (KEYS_SIDE_BY_SIDE * jobs * small if name[0] == "together" else 0)) * (looks_over // group)
+            by_library += (CHOOSING_BY_LIBRARY * positions * queries + KEYS_BY_LIBRARY * jobs * small) * (looks_over // group)
         return ((HOLDS_AT_LEAST if at_least is None else at_least) + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered + as_they_lie
                 + 40 * positions * (key_heads * key_wide + heads * wide) + several + by_library)
 

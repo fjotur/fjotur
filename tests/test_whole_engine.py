@@ -4660,7 +4660,9 @@ def test_a_cards_core_without_its_own_kernels_does_not_choose_before_that_is_swi
         model.chooses_alone = False
         with_kernels = model._said(name)
         model.chooses_alone = True
-        assert model._said(name) - with_kernels == (card.CHOOSING_BY_LIBRARY * positions * 4 + card.KEYS_SIDE_BY_SIDE * jobs * 32) * (512 // group) > 0
+        assert model._said(name) - with_kernels == (card.CHOOSING_BY_LIBRARY * positions * 4 + card.KEYS_BY_LIBRARY * max(jobs, 1) * 32) * (512 // group) > 0
+    # (of a position alone, nearly all of it is the groups' keys, however few its queries)
+    assert card.KEYS_BY_LIBRARY * 32 > card.CHOOSING_BY_LIBRARY * 4
 
 
 @pytest.mark.parametrize("kept", ["passes kept", "no kernels, passes kept", "no kernels, step by step", "no kernels, a stretch at a time"])
