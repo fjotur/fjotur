@@ -1,0 +1,31 @@
+# A larger change, talked over before anyone writes it (CONTRIBUTING.md, "Small changes and large ones").
+name: Proposal
+description: Suggest a larger change before you write it / 動手寫之前，先提出比較大的修改
+title: "Proposal: "
+labels: ["proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Small fixes can come straight as a pull request. For anything larger, describe it here and wait for a
+        maintainer's answer before you start. You may write in English or Traditional Chinese.
+        小的修正可以直接送 pull request;比較大的修改，請先在這裡說明，等維護者回覆再動手。英文或繁體中文都可以。
+  - type: textarea
+    id: what
+    attributes:
+      label: What you want to change / 想改什麼
+      description: What it does for someone using Fjotur. / 它讓使用 Fjotur 的人能做到什麼。
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How you would do it / 打算怎麼做
+      description: Which parts of the code it touches, and how it keeps the same text on every kind of hardware, if it touches the engine. / 會動到程式的哪些部分;動到引擎的話，怎麼在每種硬體上維持一樣的字。
+    validations:
+      required: true
+  - type: textarea
+    id: already
+    attributes:
+      label: What already exists / 已經有的東西
+      description: Code you have written, elsewhere or for this, and its license. / 你已經寫好的程式(在別處或為了這個),以及它的授權。
