@@ -1187,8 +1187,9 @@ def test_a_model_that_reads_a_table_through_the_engine(exported_with_a_table, tm
     """A model that adds to its streams what it reads from a table by its tokens, through the engine: on the
     processor's core a prompt read in several passes and tokens read one at a time after it give the reference's
     scores (the job remembers the last tokens and what the table's step keeps); the engine says before which layer
-    the table is read and that it computes it. An engine on a card's core says it does not, holds the layers after
-    that one, and gives the same scores from the streams the processor's hands it; the layer itself it refuses."""
+    the table is read and that it computes it. An engine on a card's core gives the same scores: of the whole
+    model, read in passes and a token at a time, and of the layers after that one from the streams the processor's
+    hands it. It does not yet say to a pool that it computes the step (that waits for a run on a real card)."""
     np.savez(tmp_path / "with_a_table.npz", **exported_with_a_table)
     reference, text = integer_spec.Reference(exported_with_a_table), its_text(40, 71, ends=(5, 22))
     whole, first, rest = ChunkRef("with a table", WHOLE), ChunkRef("with a table", Part(0, 2, reads_tokens=True, gives_scores=False)), ChunkRef("with a table", Part(2, None, reads_tokens=False, gives_scores=True))
@@ -1209,8 +1210,10 @@ def test_a_model_that_reads_a_table_through_the_engine(exported_with_a_table, tm
             hidden = engine.run(first, "cut", tokens=text[start:end]).hidden
             got.append(scores(on_card.run(rest, "cut", hidden=hidden, last=end - start, with_scores=True)))
         assert np.array_equal(np.concatenate(got), want)
-        with pytest.raises(EngineError, match="a card's core does not compute that step yet"):
-            on_card.load(whole)
+        on_card.load(whole)
+        got = [scores(on_card.run(whole, "a", tokens=text[start:end], last=end - start, with_scores=True)) for start, end in ((0, 7), (7, 30))]
+        got += [scores(on_card.run(whole, "a", tokens=[token], with_scores=True)) for token in text[30:]]
+        assert np.array_equal(np.concatenate(got), want)
     finally:
         engine.close()
         on_card.close()
@@ -1219,7 +1222,8 @@ def test_a_model_that_reads_a_table_through_the_engine(exported_with_a_table, tm
 def test_a_job_on_a_model_with_a_table_moves_to_another_engine_with_what_the_table_step_keeps(exported_with_a_table, tmp_path):  # noqa: F811
     """Read part way on one engine, its state across the wire to another, the rest read there: the reference's scores.
     The table step's own (the last positions it read, the last tokens) goes with the layer before it; a state
-    without it is refused, not taken as if the job began there."""
+    without it is refused, not taken as if the job began there. Between a processor's core and a card's likewise,
+    either way: what each keeps of that step is the other's, to the byte."""
     import dataclasses
 
     from fjotur import wire
@@ -1241,6 +1245,21 @@ def test_a_job_on_a_model_with_a_table_moves_to_another_engine_with_what_the_tab
         assert np.array_equal(np.concatenate(got), want[23:])
         with pytest.raises(EngineError, match="lacks what layer 1 keeps for the table step"):
             there.import_state(whole, "c", dataclasses.replace(state, tables={}))
+        on_card = WholeEngine(locate_in(tmp_path), CORES["card, recorded" if torch.cuda.is_available() else "card, memory where it lies"](), room=128)
+        try:
+            on_card.load(whole)
+            on_card.import_state(whole, "from a processor", moved)  # read on a card from where a processor's core stood
+            got = [scores(on_card.run(whole, "from a processor", tokens=text[23:31], last=8, with_scores=True))]
+            assert np.array_equal(got[0], want[23:31])
+            back = wire.decode(wire.encode({"state": on_card.export_state(whole, "from a processor")}))["state"]
+            assert back.tables[1].last.dtype == "int64" and back.tables[1].tail.dtype == state.tables[1].tail.dtype and back.tables[1].tail.shape == state.tables[1].tail.shape
+            there.import_state(whole, "from a card", back)  # ... and on the processor's from where the card's stood
+            got = [scores(there.run(whole, "from a card", tokens=[token], with_scores=True)) for token in text[31:]]
+            assert np.array_equal(np.concatenate(got), want[31:])
+            with pytest.raises(EngineError, match="lacks what layer 1 keeps for the table step"):
+                on_card.import_state(whole, "c", dataclasses.replace(state, tables={}))
+        finally:
+            on_card.close()
     finally:
         here.close()
         there.close()
@@ -2355,12 +2374,12 @@ def test_a_pass_the_card_had_no_memory_for_is_not_tried_again_until_it_has_more(
         whole = engine._models[key].whole
         through, tried = whole.through, []
 
-        def no_more_than_eight(first, last, reads_tokens, given, rows):
+        def no_more_than_eight(first, last, reads_tokens, given, rows, *by_table):
             if isinstance(rows, card._OfSeveralJobs):  # a pass several jobs share
                 tried.append(len(given))
                 if len(given) > 8:
                     raise torch.OutOfMemoryError("no memory for a pass of so many")
-            return through(first, last, reads_tokens, given, rows)
+            return through(first, last, reads_tokens, given, rows, *by_table)
 
         whole.through = no_more_than_eight
         want = written_alone(alone, ref, MANY[:24], 6)

@@ -45,10 +45,12 @@ from .. import makers
 from . import chance as by_chance
 from . import runs as by_runs
 from . import shifts as by_grids
-from .forward import run_of, shapes_with_runs
+from . import table as by_tokens
+from .forward import run_of, shapes_with_runs, table_mapped
 from .stored import where_they_lie
 
 TOP, STREAM, LIMIT = 2**15 - 1, 2**23 - 1, 2**24
+TABLE_KINDS = ("key", "asked", "again")  # what is brought to length one in the step of a table read by the tokens, in the file's order
 NARROW = 127
 
 
@@ -618,13 +620,19 @@ class Card:
             tokens += t.searchsorted(running, t.tensor(at, dtype=t.int64, device=self.device).unsqueeze(1), right=True).squeeze(1).tolist()
         return tokens
 
-    computes_table = False  # what a model reads from a table by its tokens: not computed on a card yet (the layer it is read before is a processor's)
+    # What a model reads from a table by its tokens: this core computes that step (``OnCard._table_step``), but does
+    # not say so to whoever lays a model out yet. Its numbers are the processor's core's in every test, on a
+    # processor standing in for the card; it is said once the step has run on a real card.
+    computes_table = False
 
     def open(self, arrays, beside=None, mapped_from=None):
         """``beside``: the file the numbers are in; a card keeps nothing of its own next to it, and takes the
-        model's weights from where they lie in it. (``mapped_from``: as a processor's core takes it; nothing here.)"""
+        model's weights from where they lie in it. ``mapped_from``: the same file, as a processor's core takes it.
+        A table read by the tokens, kept as the file has it, stays in the file: the rows a pass reads are found
+        and read there by the machine (``forward.table_mapped``), and go to the card with the tokens."""
         lying = self.stored(beside) if self.stored is not None and beside is not None else None
         model = self._opened(arrays, lying)
+        model.table_numbers = table_mapped(arrays, beside if mapped_from is None else mapped_from)
         self.__dict__.setdefault("models", weakref.WeakSet()).add(model)  # the models on this card: what it says of its room goes by their passes
         self.passes_said = max(self.passes_said, model.passes_to_come())  # ... and by those of the ones that have been on it
         return model
@@ -721,6 +729,22 @@ class Memory:
         # (``OnCard.chooses``): the key of every group of positions read whole (room for as many as the job may read
         # make), and the small keys of the group not yet whole, added up. Made once, and kept as it stands only.
         self.chosen = self._made_for_choosing()
+        # A part with the layer a table is read before, as ``forward.Job`` has it: what the table's step added at the
+        # last positions, brought to length one (so many positions x the stream's width, the earliest first; on the
+        # card, and kept as it stands only), and the last tokens read, by which the next positions' rows are found
+        # (in the machine's own memory: the rows are found there).
+        reads = model.table_before
+        self.reads_table = reads is not None and first <= reads[0] < last
+        self.table_tail = self.table_last = self._last_through = None
+        if self.reads_table:
+            if not reads_tokens:
+                raise ValueError(f"a part from layer {first} with the layer a table is read before ({reads[0]}): the rows are found by the tokens, so such a part reads them (it starts the model)")
+            t = model.card.t
+            self.table_at, self._no_token = reads[0], reads[3]
+            with t.inference_mode(False):
+                self.table_tail = t.zeros((reads[1], model.stream_width), dtype=t.int16, device=model.card.device)
+            self.table_last = np.full(reads[2], reads[3], dtype=np.int64)
+            self._last_through, self._last_from = self.table_last.copy(), 0  # the last tokens before the last part read, then that part's; and where it began
         self.reads_to = None  # (a job brought here without those keys reads no further than this: ``forward.Job.reads_to``)
         # The earliest position it has of each layer that looks at its last positions only, where that is not the
         # first of all: such a layer's places are written over as the job reads on (``writes_to``), and a job
@@ -744,8 +768,21 @@ class Memory:
     def _stands_only(self) -> list:
         """What it remembers that stands only as it is: a pass changes it where it lies, and how it stood before is
         in it no more. Every matrix with its share, its coarseness and its last positions; and, where positions
-        are chosen, the keys of each layer's group not yet whole, added up."""
-        return [*self.matrices, *self.chosen[1:]]
+        are chosen, the keys of each layer's group not yet whole, added up; and what a table gave the last positions."""
+        return [*self.matrices, *self.chosen[1:], *([self.table_tail] if self.reads_table else [])]
+
+    def last_at(self, read: int):
+        """The last tokens as they were when the job had read ``read`` tokens: a position of the last part it read
+        (or where that began), or none at all."""
+        if not read:
+            return np.full(len(self.table_last), self._no_token, dtype=np.int64)
+        through = self._last_through[:len(self.table_last) + read - self._last_from]
+        return through[-len(self.table_last):].copy()
+
+    def read_on(self, last_before, tokens, began: int) -> None:
+        """A part over ``tokens`` went through, from ``began`` tokens read, the last tokens before it ``last_before``."""
+        self._last_through, self._last_from = np.concatenate([last_before, np.asarray(tokens, dtype=np.int64)]), began
+        self.table_last[:] = self._last_through[-len(self.table_last):]
 
     def most_to_take_back(self) -> int:
         """Bytes of the card's memory the job comes to spend on giving positions back, over what it remembers before
@@ -890,6 +927,7 @@ class Memory:
     def nbytes(self) -> int:
         """Bytes of the card's memory what it remembers takes, wherever it lies."""
         return (self._bytes_for(self.size) + sum(kept.numel() * kept.element_size() for kept in self.chosen)
+                + (self.table_tail.numel() * self.table_tail.element_size() if self.reads_table else 0)
                 + (self.most_to_take_back() if self._stood is not None else 0))
 
     def take_back(self, tokens: int) -> None:
@@ -910,9 +948,14 @@ class Memory:
                 back.at = back.start
         elif self.keeping and 0 < keep < self.read:
             raise ValueError(f"cannot take back {tokens} of the {self.read} tokens read: {ALL_OR_NONE}{OR_OF_SUCH_A_PASS}")
+        elif self.reads_table and 0 < keep < self.read:
+            raise ValueError(f"cannot take back {tokens} of the {self.read} tokens read: what a table gave the last positions is kept as it stands only, "
+                             f"so all of them or none{OR_OF_SUCH_A_PASS}")
         elif self.chosen and 0 < keep < self.read:
             raise ValueError(f"cannot take back {tokens} of the {self.read} tokens read: the keys positions are chosen by are kept as they stand only, "
                              f"so all of them or none{OR_OF_SUCH_A_PASS}")
+        if self.reads_table:  # the last tokens as they were at that position (nothing read: none before the next)
+            self.table_last[:] = self.last_at(keep)
         self.read = keep
         if not self.read:
             self.stands_at_nothing()
@@ -921,6 +964,8 @@ class Memory:
         """It has read nothing (any more), and begins again: the keys its positions are chosen by are made from the
         first position on, and every position it reads from here on is kept, whatever it was brought here without."""
         self.read, self.reads_to, self.oldest = 0, None, {}
+        if self.reads_table:  # (what the table gave the last positions counts for nothing at the first: ``OnCard._table_step``)
+            self.table_last[:] = self._no_token
 
     def goes_back_to(self) -> int:
         """As ``forward.Job.goes_back_to``: the earliest position, short of the first, that the job can be taken back
@@ -946,6 +991,8 @@ class Memory:
 
     def stands_at(self, read: int) -> None:
         self.read, self.back = read, None  # (it stands there, and nothing of a pass here gives positions back)
+        if self.reads_table:
+            self._last_through, self._last_from = self.table_last.copy(), read
 
     def a_position_takes(self) -> int:
         """As ``forward.Job.a_position_takes``: bytes it remembers of each position read."""
@@ -963,8 +1010,8 @@ class Memory:
         written over when a position is read again. What stands only as it is (a group's keys added up, where
         positions are chosen) is copied, with what the last pass kept to give positions back by: the mark's own
         copies, on the card, since the job's are written over by its next pass read for that."""
-        if self.keeping:
-            raise ValueError("a job of layers that look back is marked: where one keeps a matrix, what stands only as it is would be copied whole")
+        if self.keeping or self.reads_table:
+            raise ValueError("a job of layers that look back is marked: where one keeps a matrix, or a table is read, what stands only as it is would be copied whole")
         back = self.back
         return (self.read, self.reads_to, [kept.clone() for kept in self._stands_only()],
                 None if back is None else (back.start, back.first, back.end, back.given.copy(), back.at, [kept.clone() for kept in self._stood]),
@@ -1032,8 +1079,9 @@ class Memory:
         leaves when divided by the places there are."""
         self.model.reads_what_it_owes(self)
         self.model.seats.back_to(self)
+        of_table = [self.table_tail.cpu().numpy(), self.table_last.copy()] if self.reads_table and number == self.table_at else []  # (after the layer's own: what the table's step remembers)
         if number in self.keeping:
-            return [kept[self.keeping[number]].cpu().numpy() for kept in self.matrices]
+            return [kept[self.keeping[number]].cpu().numpy() for kept in self.matrices] + of_table
         chosen_by = []  # (after its keys and values, as the processor's core gives them: the groups' keys, and the sum of the group not yet whole)
         if self.chosen:
             groups, filling = self.chosen
@@ -1041,7 +1089,7 @@ class Memory:
         oldest, t = self.oldest.get(number, 0), self.model.card.t
         keys, values = self.kept[self.looking[number]]
         still = t.arange(oldest, self.read, device=keys.device) % (keys.shape[1] - 1)
-        return [kept.index_select(1, still).permute(1, 0, 2).reshape(self.read - oldest, -1).cpu().numpy() for kept in (keys, values)] + chosen_by
+        return [kept.index_select(1, still).permute(1, 0, 2).reshape(self.read - oldest, -1).cpu().numpy() for kept in (keys, values)] + chosen_by + of_table
 
     def put(self, number: int, *given) -> None:
         """Take what a layer remembered elsewhere (as ``layer`` gives it, and then how many tokens had been read). Of
@@ -1049,6 +1097,10 @@ class Memory:
         at, or more, up to every position read."""
         *given, read = given
         t, model = self.model.card.t, self.model
+        if self.reads_table and number == self.table_at:
+            *given, tail, last = given
+            self.table_tail.copy_(t.from_numpy(np.ascontiguousarray(tail, dtype=np.int16).reshape(tuple(self.table_tail.shape)).copy()).to(model.card.device))
+            self.table_last[:] = np.asarray(last, dtype=np.int64)
         if number in self.keeping:
             for kept, mine in zip(self.matrices, given, strict=True):
                 kept[self.keeping[number]] = t.from_numpy(np.array(mine)).reshape(kept.shape[1:]).to(kept.dtype).to(model.card.device)
@@ -1535,6 +1587,50 @@ class _OfSeveralJobsWhereTheyLie:
         return looks.repeat_interleave(heads, 0), last.repeat_interleave(heads)
 
 
+class _TableOfOneJob:
+    """What a pass of one job reads from the table and what it remembers of that step. ``read``: its positions'
+    rows (as many as the pass is made for, by the table's width); ``tail``: what the step added at the job's last
+    positions, brought to length one (the earliest first), which this pass writes anew; ``start``: how many
+    tokens the job read before (none: the tail counts for nothing); ``count``: how many of the positions are real."""
+
+    def __init__(self, t, read, tail, start, count) -> None:
+        self.t, self.read, self.tail, self.start, self.count = t, read, tail, start, count
+
+    def over(self, again) -> None:
+        """``again``: what the step added at each of the pass's positions, brought to length one."""
+        self.reach, self.n = self.tail.shape[0], again.shape[0]
+        self.all = self.t.cat([self.tail.long() * (self.start > 0), again])  # the positions before the pass, then its own
+
+    def before(self, back: int):
+        """... at the position ``back`` before each of the pass's."""
+        return self.all[self.reach - back:self.reach - back + self.n]
+
+    def remember(self) -> None:
+        """The last real positions' are what the job remembers for its next pass."""
+        if self.reach:
+            last = self.count + self.t.arange(self.reach, device=self.all.device)
+            self.tail.copy_(self.all.index_select(0, last).to(self.tail.dtype))
+
+
+class _TableOfSeveralJobs:
+    """The same for a pass of one position of each of several jobs: ``tail`` is jobs x positions back x the stream's
+    width, and ``start`` how many tokens each had read."""
+
+    def __init__(self, t, read, tail, start) -> None:
+        self.t, self.read, self.tail, self.start = t, read, tail, start
+
+    def over(self, again) -> None:
+        self.reach = self.tail.shape[1]
+        self.all = self.t.cat([self.tail.long() * (self.start > 0)[:, None, None], again[:, None, :]], 1)
+
+    def before(self, back: int):
+        return self.all[:, self.reach - back]
+
+    def remember(self) -> None:
+        if self.reach:
+            self.tail.copy_(self.all[:, 1:].to(self.tail.dtype))
+
+
 class OnCard:
     """A model's numbers on the card, a piece at a time: a layer (its number), the token table ("table"), or
     what turns the stream into scores ("scores").
@@ -1610,9 +1706,14 @@ class OnCard:
         self.enters = by_grids.entering_said(arrays)  # of a layer for guessing at tokens to come: the shifts of what enters it (None: a model)
         if tables and (self.enters is None or tables[0].width != self.width or tables[0].run != self.run or tables[0].mix != self.mix):
             raise ValueError("its file does not say what enters it ('enter.kind'), or it is not of a model laid out as this one is: no layer for guessing of this model")
-        # What the model reads from a table by its tokens, before one of its layers (the layer, and the rest as the
-        # processor's core says it): not computed here yet, so that layer is refused where it is to be held.
-        self.table_before = None if self.shifts.table is None else (self.shifts.table.layer,)
+        # What the model reads from a table by its tokens, before one of its layers, as the processor's core says it:
+        # the layer, how many positions back that step's sums reach (which a job of that layer remembers), how
+        # many tokens before a position's own its rows are found by, and the end-of-text token; and how many
+        # numbers a position reads. The rows are found and read by the machine (``_rows``): a pass is given them.
+        self.table_before, self.table_wide, self.table_numbers, self._by_tokens = None, 0, None, None
+        if self.shifts.table is not None:
+            at, size, _, end, taps = (int(n) for n in arrays["table"])
+            self.table_before, self.table_wide = (at, (taps - 1) * size, size - 1, end), int(self.shapes[f"{at}.table.key.w"][1])
         # A dense step with the experts beside it: the experts are then read and weighted that step's own way, and a
         # position has in one at a time the inner numbers of the dense step or of every expert it goes through.
         self.beside = self.shifts.layers[0].beside is not None
@@ -1974,8 +2075,6 @@ class OnCard:
     def hold(self, piece) -> None:
         if piece in self.kept:
             return
-        if self.table_before is not None and piece == self.table_before[0]:
-            raise ValueError(f"layer {piece} is the one this model reads a table by its tokens before: a card's core does not compute that step yet, so that layer is a processor's")
         if piece == "entering" and (self.enters is None or not self.tables):
             raise ValueError("nothing enters a model as a layer for guessing: its file says none of it, or it was not opened as one")
         free, room = self.card.free(settled=True), self.room_for(piece)
@@ -2035,7 +2134,23 @@ class OnCard:
                 held["by_taps"] = self.whole(np.asarray(self.a[f"{n}.taps.f"]).astype(np.int64) + np.repeat(own.by_taps, (key_heads * key_wide,) * 2 + (heads * wide,)))
                 held["floor"] = tuple(int(number) for number in self.a[f"{n}.read.floor"])
             held.update(self._mixings_held(piece, at_once))
+            if self.table_before is not None and n == self.table_before[0]:
+                held["table"] = self._table_held(n, at_once)
             self.kept[piece] = held
+
+    def _table_held(self, n: int, at_once: bool) -> dict:
+        """What is read from a table before layer ``n``, on the card: the two products a position's rows go
+        through; each stream's gains for its key, for the stream it is asked with and for what was added; what
+        stands under each of those three roots (None: nothing); each column's weights over positions (bytes) and
+        its shift."""
+        own, under = self.shifts.table, f"{n}.table"
+        floors = self.a[under + ".floor"] if under + ".floor" in self.a.keys() else np.zeros((3, 2))
+        return {"key": self._product(under + ".key", own.products["key"], False, at_once), "value": self._product(under + ".value", own.products["value"], False, at_once),
+                **{kind + ".gain": self.whole(np.asarray(self.a[f"{under}.{kind}.G"]).reshape(self.streams, self.width)) for kind in TABLE_KINDS},
+                "floors": {kind: tuple(int(number) for number in row) if int(row[0]) else None for kind, row in zip(TABLE_KINDS, floors)},
+                "taps": self._there(np.ascontiguousarray(self.a[under + ".taps.w"], dtype=np.int8)),
+                "by_taps": self.whole(np.asarray(self.a[under + ".taps.f"]).astype(np.int64) + own.by_taps),
+                "root": int(self.a[under + ".root"][0]), "taps_count": int(self.a["table"][4]), "apart": int(self.a["table"][1])}
 
     def _products(self, layer: int) -> list:
         """The products of a layer that every position goes through, by name; whether each has a bias; and what is
@@ -2157,6 +2272,8 @@ class OnCard:
             products = [] if self.tables else [(self.head_key,)]
         else:  # (a layer's experts' matrices go to the card as one)
             products = [(f"{piece}.{short}",) for short, _, _ in self._products(piece)] + [names for _, names, _, _ in self._experts(piece)]
+            if self.table_before is not None and piece == self.table_before[0]:
+                products += [(f"{piece}.table.key",), (f"{piece}.table.value",)]
         products += [(name,) for _, name, _ in self._mixings(piece)]
         # (a matrix kept in runs is not laid out again)
         return max((0 if names[0] in self.in_runs else sum(int(np.prod(self.shapes[name + ".w"])) for name in names) for names in products), default=0)
@@ -2194,6 +2311,9 @@ class OnCard:
         if self.kinds[piece] == by_grids.MATRIX:
             columns, taps = self.shapes[f"{piece}.taps.w"]
             more += columns * taps + 8 * columns
+        if self.table_before is not None and piece == self.table_before[0]:  # three sets of gains, the weights over positions and their shifts, the two products
+            columns, taps = self.shapes[f"{piece}.table.taps.w"]
+            more += 3 * 8 * self.stream_width + columns * taps + 8 * columns + product(f"{piece}.table.key", False) + product(f"{piece}.table.value", False)
         if self.shared:
             more += 8 * self.shapes[f"{piece}.shared.curve"][0]
         more += sum(product(names, bias) for _, names, bias, _ in self._experts(piece))
@@ -2853,12 +2973,13 @@ class OnCard:
             made.hold(AT_ONCE)
         return self.nowhere[first, last]
 
-    def through(self, first, last, reads_tokens, given, rows):
+    def through(self, first, last, reads_tokens, given, rows, by_table=None):
         """Layers ``first`` to ``last`` over a pass's positions. ``given``: the tokens, or the stream (positions x
         width), of as many positions as the pass is made for; ``rows``: whose the positions are and where they
         remember (``_OfOneJob``, ``_OfSeveralJobs``): only attention and the turning by position differ by
-        that. Gives the stream the layers leave. Nothing here is made on the processor or sized by what is
-        read, so a card can record it."""
+        that. ``by_table``: where the part has the layer a table is read before, what the positions read from it
+        and what the jobs remember of that step (``_TableOfOneJob``, ``_TableOfSeveralJobs``). Gives the stream
+        the layers leave. Nothing here is made on the processor or sized by what is read, so a card can record it."""
         t, a = self.card.t, self.always
         n = given.shape[0]
         if reads_tokens:
@@ -2873,6 +2994,8 @@ class OnCard:
         for layer in range(first, last):
             held = self.kept[layer]
             of = self.shifts.layers[layer]
+            if self.table_before is not None and layer == self.table_before[0]:
+                h = self._table_step(h, held["table"], by_table)
             # what the layer's first half reads, narrowed once for the products that take it (and, of several streams, how much of what it makes goes back to each)
             x, back = self._read(h, held, "first", 2 * layer) if self.streams > 1 else (self._narrowed(self._reads(h, "attn", layer)), None)
             number = gone[of.kind == by_grids.MATRIX]
@@ -2907,6 +3030,45 @@ class OnCard:
             h = self._joined(h, of.stream_in, self._product_of(self._narrowed(mixed), held["o"], None), back, layer, "attn")
             h = self._fed_forward(h, held, of, layer)
         return h
+
+    def _signed_root(self, n):
+        """The root of a whole number, with its sign, as the reference takes it (``integer_spec.signed_root``): of the
+        top 22 bits of what is under the root (an even number of bits dropped, half as many put back), set right
+        by comparing."""
+        t = self.card.t
+        size = n.abs()
+        dropped = sum((size >= 2 ** (22 + 2 * pair)).long() for pair in range(20))  # pairs of bits
+        cut = size >> (2 * dropped)
+        root = t.floor(t.sqrt(cut.double())).long()
+        root = t.where(root * root > cut, root - 1, root)
+        root = t.where((root + 1) * (root + 1) <= cut, root + 1, root)
+        return (root << dropped) * t.sign(n)
+
+    def _table_step(self, h, held, table):
+        """The streams with what the table adds, before the layer it is read before: the reference's steps
+        (``integer_spec.Table``), as the processor's core takes them (``table_step``). The positions' rows through
+        two products, a key for every stream and a value for all; each stream, and its key, brought to length one
+        with its gains; the root, with its sign, of their sum of products says through the sigmoid's table how
+        much of the value that stream is given; and what was given, brought to length one again, is summed with
+        the same of the positions before, through the curve. Both are added to the stream."""
+        t, sigmoid, of, width, streams = self.card.t, self.always["sigmoid"], self.shifts.table, self.width, self.streams
+        n, floors = h.shape[0], held["floors"]
+        narrowed = self._narrowed(table.read)
+        keys, value = self._product_of(narrowed, held["key"]), self._product_of(narrowed, held["value"])
+
+        def each_normed(rows, kind):  # each stream's, with that stream's gains
+            return t.cat([self._norm(rows[:, s * width:(s + 1) * width], held[kind + ".gain"][s], of.bare[kind], of.by[kind], floors[kind]) for s in range(streams)], 1)
+
+        told = (each_normed(keys, "key") * each_normed(h, "asked")).reshape(n, streams, width).sum(dim=-1)
+        share = sigmoid[t.clamp(self._signed_root(self._shift(told * held["root"], of.told)), -TOP, TOP) + TOP]
+        added = t.clamp(self._shift(share[:, :, None] * value[:, None, :], of.added), -TOP, TOP).reshape(n, streams * width)
+        table.over(each_normed(added, "again"))
+        taps, weights = held["taps_count"], held["taps"].long()
+        summed = sum(table.before((taps - 1 - tap) * held["apart"]) * weights[:, tap] for tap in range(taps))
+        summed = t.clamp(self._shift(summed, held["by_taps"]), -TOP, TOP)
+        curved = self._shift(summed * sigmoid[t.clamp(self._shift(summed, of.to_table), -TOP, TOP) + TOP], 16)
+        table.remember()
+        return t.clamp(h + self._shift(added, of.to_stream[0]) + self._shift(curved, of.to_stream[1]), -STREAM, STREAM)
 
     def _fed_forward(self, h, held, of, layer):
         """The stream after a layer's second half: what its feed-forward step makes of the positions (by one gate,
@@ -3129,6 +3291,14 @@ class OnCard:
 
     # -- one pass of a job
 
+    def _rows(self, last, tokens):
+        """What tokens read from the model's table, positions x the table's width: found by those tokens and the
+        ``last`` ones read before them, and read where the table lies (in the machine's memory, or in its file),
+        as ``forward.Whole._rows``. As whole numbers a pass takes."""
+        if self._by_tokens is None:  # (its numbers as they were given when the model was opened: mapped from its file, or the arrays' own)
+            self._by_tokens = by_tokens.said(self.a, self.table_numbers)
+        return np.ascontiguousarray(by_tokens.read(self._by_tokens, np.asarray(tokens, dtype=np.int64), last), dtype=np.int64)
+
     def reads_what_it_owes(self, job: Memory) -> None:
         """Bring ``job`` through the positions it kept of a pass it gave some back of (``Memory.owed``), where its
         memory stands only as it is: read again, in a pass of their own. Its next pass does that with the positions
@@ -3143,6 +3313,8 @@ class OnCard:
             raise ValueError(f"the job kept {len(owed)} positions of a pass it gave some back of, and they are read again before its memory is looked at: "
                              f"the model's pieces {missing} are not held")
         job.read -= len(owed)
+        if job.reads_table:  # (the last tokens as they were before the first of them: each pass then reads on from its own)
+            job.table_last[:] = job.last_at(job.read)
         try:
             for start in range(0, len(owed), AT_ONCE):
                 some = owed[start:start + AT_ONCE]
@@ -3190,7 +3362,7 @@ class OnCard:
             raise ValueError("the stream is given beside the scores where the part ends the model: any other part gives it alone")
         job.past_what_it_reads(n)
         job.hold(job.read + n)
-        stands_only = bool(job.keeping or job.chosen)
+        stands_only = bool(job.keeping or job.chosen or job.reads_table)
         to_give = min(to_take_back, n) if stands_only and to_take_back > 0 else 0  # the last of these it may be asked to give back
         if to_give > MOST_TAKEN_BACK:
             to_give = 0
@@ -3206,6 +3378,9 @@ class OnCard:
         if ahead:
             given, n = np.concatenate([again, given]), ahead + n
             job.read -= ahead
+            if job.reads_table:
+                job.table_last[:] = job.last_at(job.read)
+        last_before = job.table_last.copy() if job.reads_table else None  # the last tokens before the first position read here
         copied = job.back is not None and job.back.at == job.back.start == job.read  # the copy it has is of how it stands now
         job.back = None  # it reads on: nothing of the pass before is given back any more
         began_at, made, self.rode = self.card.clock(), self.made, None
@@ -3252,10 +3427,13 @@ class OnCard:
             self._forget_recordings()
             raise MemoryError("the card has no memory left for this pass" + (
                 "; the job's matrices are no longer what they were: it stands at nothing read" if job.keeping else
+                "; what a table gave the job's last positions is no longer what it was: it stands at nothing read" if job.reads_table else
                 "; the keys the job's positions are chosen by are no longer what they were: it stands at nothing read" if stands_only else
                 "; what its layers that look at their last positions only kept before these is written over: it stands at nothing read" if written_over else "")) from None
         if kept_from is not None:
             job.back = _Back(began + kept_from, job.read - to_give, job.read, given[kept_from:].copy())
+        if job.reads_table:
+            job.read_on(last_before, given, began)
         if not ends:
             gives = out.to(t.int32).cpu().numpy()[ahead:]
         elif drawn is not None and not scores:
@@ -3300,9 +3478,12 @@ class OnCard:
                                                 t.from_numpy(self._lying_chosen([job])).to(device))
                 else:
                     rows = _OfOneJob(self, job.kept, start, count, n, job.read + n)
-                h = self.through(job.first, job.last, job.reads_tokens, t.from_numpy(given).to(device), rows)
+                table = _TableOfOneJob(t, t.from_numpy(self._rows(job.table_last, given)).to(device), job.table_tail, start, count) if job.reads_table else None
+                h = self.through(job.first, job.last, job.reads_tokens, t.from_numpy(given).to(device), rows, table)
             else:
                 h = self._through_played_back(job, given, n)
+            if job.reads_table:  # these are the last tokens it read: the next pass's rows are found by them
+                job.table_last[:] = np.concatenate([job.table_last, given])[len(given):]
             if left:
                 streams = h[:n].clone()  # (its own: the next pass plays over what this one left)
                 h = streams[n - wanted:]
@@ -3449,6 +3630,24 @@ class OnCard:
             raise MemoryError(refusal)
         filled = {"given": np.zeros(size, dtype=np.int64), "start": np.zeros(size, dtype=np.int64)}
         filled["given"][:count], filled["start"][:count] = given, [job.read for job in jobs]
+        tabled = first.reads_table  # (jobs of the whole model: all of them read the table, or none)
+        if tabled:  # what each job's token reads from the table, by the last tokens that job read
+            filled["read"] = np.zeros((size, self.table_wide), dtype=np.int64)
+            for at, job in enumerate(jobs):
+                filled["read"][at] = self._rows(job.table_last, given[at:at + 1])[0]
+        # ... and what the step remembers for each, side by side for the pass (on the card), which writes it anew
+        tails = lambda: {"tail": t.zeros((size, *first.table_tail.shape), dtype=t.int16, device=device)} if tabled else {}  # noqa: E731
+        table_on = lambda held: _TableOfSeveralJobs(t, held["read"], held["tail"], held["start"]) if tabled else None  # noqa: E731
+
+        def played(held, play):
+            """The pass on what it is given, each job's remembered of the table's step brought to it and back."""
+            if not tabled:
+                return play()
+            held["tail"][:count] = t.stack([job.table_tail for job in jobs])
+            out = play()
+            for at, job in enumerate(jobs):
+                job.table_tail.copy_(held["tail"][at])
+            return out
         if in_place:
             nowhere = self._nowhere(0, self.layers)
             for job in jobs:
@@ -3472,18 +3671,18 @@ class OnCard:
         try:
             with t.inference_mode():
                 if self.card.kept is None:
-                    now = {**{name: t.from_numpy(value).to(device) for name, value in filled.items()}, "count": t.tensor([count], device=device)}
-                    out = self.scores_of(self.through(0, self.layers, True, now["given"], rows_on(now))[:count])
+                    now = {**{name: t.from_numpy(value).to(device) for name, value in filled.items()}, "count": t.tensor([count], device=device), **tails()}
+                    out = self.scores_of(played(now, lambda: self.through(0, self.layers, True, now["given"], rows_on(now), table_on(now)))[:count])
                 else:
                     held = self._kept(
                         this,
                         lambda: {**{name: t.zeros(value.shape, dtype=t.int64, device=device) for name, value in filled.items()}, **blank(),
-                                 "count": t.zeros(1, dtype=t.int64, device=device)},
-                        lambda held: self.through(0, self.layers, True, held["given"], rows_on(held)))
+                                 "count": t.zeros(1, dtype=t.int64, device=device), **tails()},
+                        lambda held: self.through(0, self.layers, True, held["given"], rows_on(held), table_on(held)))
                     for name, value in filled.items():
                         held[name].copy_(t.from_numpy(value).to(device))
                     held["count"].fill_(count)
-                    out = self._scores_played_back(held["play"]()[:count].clone())
+                    out = self._scores_played_back(played(held, held["play"])[:count].clone())
                 # the first of equals, as the reference takes it
                 chosen = t.where(out == out.amax(dim=-1, keepdim=True), t.arange(self.vocab, device=device), self.vocab).amin(dim=-1).cpu().tolist()
                 drawing = [at for at, how in enumerate(chance or ()) if how]
@@ -3497,12 +3696,14 @@ class OnCard:
             free = self.card.free()
             if free is not None:
                 self.short_at[this] = max(self.short_at.get(this, 0), free)
-            lost = [job for job in jobs if job.keeping or job.chosen]  # (what stands only as it is may have been changed in some layers and not in others: see ``part``)
+            lost = [job for job in jobs if job.keeping or job.chosen or job.reads_table]  # (what stands only as it is may have been changed in some layers and not in others: see ``part``)
             for job in lost:
                 job.stands_at_nothing()
             raise MemoryError("the card has no memory left for this pass" + (
                 "; what the jobs remember that stands only as it is is no longer what it was: they stand at nothing read" if lost else "")) from None
-        for job in jobs:
+        for at, job in enumerate(jobs):
+            if tabled:
+                job.read_on(job.table_last.copy(), given[at:at + 1], job.read)
             job.read += 1
         return (chosen, rows) if scores else chosen
 
@@ -3592,8 +3793,12 @@ class OnCard:
         if self.lies is not None:
             looks_over = self._looks_over(looks_over)
         size = self._size_of(n, lambda size: self._of_one(job.first, job.last, job.reads_tokens, job.size, size, looks_over))
+        # (a part with the layer a table is read before: the rows its positions read, and what the step remembers, which the pass writes anew)
+        of_table = lambda: {"read": t.zeros((size, self.table_wide), dtype=t.int64, device=device),  # noqa: E731
+                            "tail": t.zeros_like(job.table_tail)} if job.reads_table else {}
         blank = lambda: {"given": t.zeros((size,) if job.reads_tokens else (size, self.stream_width), dtype=t.int64, device=device),  # noqa: E731
-                         "start": t.zeros(1, dtype=t.int64, device=device), "count": t.zeros(1, dtype=t.int64, device=device)}
+                         "start": t.zeros(1, dtype=t.int64, device=device), "count": t.zeros(1, dtype=t.int64, device=device), **of_table()}
+        table = lambda held: _TableOfOneJob(t, held["read"], held["tail"], held["start"], held["count"]) if "tail" in held else None  # noqa: E731
         if self.lies is not None:
             lying = lambda memory: t.from_numpy(self._lying([memory], job.first, job.last)).to(device)  # noqa: E731
             lying_kept = lambda memory: t.from_numpy(self._lying_kept([memory])).to(device)  # noqa: E731
@@ -3606,7 +3811,7 @@ class OnCard:
                          "chosen_at": lying_chosen(nowhere)},
                 lambda held: self.through(job.first, job.last, job.reads_tokens, held["given"],
                                           _OfOneJobWhereItLies(self, held["at"], held["room"], held["start"], held["count"], size, looks_over, held["kept_at"],
-                                                               held["chosen_at"])),
+                                                               held["chosen_at"]), table(held)),
                 few=1 < size < FILLED_TO)
             self.seats.back_to(job)
             held["at"].copy_(lying(job))
@@ -3618,7 +3823,8 @@ class OnCard:
             held = self._kept(
                 self._of_one(job.first, job.last, job.reads_tokens, job.size, size, looks_over), blank,
                 # keeping it runs it: of no real position, so all it writes goes to the place more
-                lambda held: self.through(job.first, job.last, job.reads_tokens, held["given"], _OfOneJob(self, seat, held["start"], held["count"], size, looks_over)),
+                lambda held: self.through(job.first, job.last, job.reads_tokens, held["given"], _OfOneJob(self, seat, held["start"], held["count"], size, looks_over),
+                                          table(held)),
                 few=1 < size < FILLED_TO)
         if size < FILLED_TO:
             self.making_takes = held["made_in"]
@@ -3626,7 +3832,14 @@ class OnCard:
         held["given"][:n] = t.from_numpy(given).to(device)
         held["start"].fill_(job.read)
         held["count"].fill_(n)
-        return held["play"]()
+        if not job.reads_table:
+            return held["play"]()
+        held["read"].zero_()
+        held["read"][:n] = t.from_numpy(self._rows(job.table_last, given)).to(device)
+        held["tail"].copy_(job.table_tail)
+        out = held["play"]()
+        job.table_tail.copy_(held["tail"])
+        return out
 
     def _size_of(self, n: int, named) -> int:
         """The size of the kept pass that reads ``n`` positions of one job: one; the first of ``A_FEW`` that holds

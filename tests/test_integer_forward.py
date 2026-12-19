@@ -4907,24 +4907,106 @@ def test_a_table_is_read_from_the_models_file_where_it_lies(exported_with_a_tabl
 
 
 @pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
-def test_a_cards_core_takes_the_layers_after_the_table_and_refuses_that_one(exported_with_a_table, how, lib, pool):
-    """A model that reads a table by its tokens, on a card's core: the model is opened, the layer the table is read
-    before is refused in words where it is to be held (a card's core does not compute that step yet), and the
-    layers after it, given the streams a processor's core leaves, give the reference's scores."""
+def test_what_is_read_from_a_table_is_the_references_on_a_cards_core(exported_with_a_table, how, lib, pool):
+    """A model that adds to its streams what it reads from a table by its tokens, on a card's core, which computes
+    that step where it is given the layer: a text read at once, one token at a time and in calls shorter and longer than the step's sums reach
+    gives the reference's scores, and the part with that layer leaves the reference's streams. What a job of that
+    layer remembers (what the last positions added, and the last tokens read) is the processor's core's to the
+    byte, and a job goes on exactly from a card to a processor and back, and to another job on the card, in the
+    middle of a text. Jobs sharing a pass each read their own rows. What the last positions added is kept as it
+    stands only: taken back all or none, or of a pass read for that. The layers after the table's, given the
+    streams a processor's core leaves, give the reference's scores too. Such a part starts the model, and the
+    layer's piece takes the room worked out for it."""
     arrays = exported_with_a_table
+    reference = integer_spec.Reference(arrays)
     model, before = cards_core(how).open(arrays), loaded(arrays, lib, pool)
-    assert model.table_before == (1,) and not model.card.computes_table and core.Processor.computes_table
-    with pytest.raises(ValueError, match="layer 1 is the one this model reads a table by its tokens before: a card's core does not compute that step yet"):
-        model.hold(1)
-    for piece in (2, 3, "scores"):
+    assert (model.table_before, model.table_wide) == (before.table_before, before.table_wide) == ((1, 9, 2, 7), 64)
+    assert core.Processor.computes_table and not model.card.computes_table  # (a card does not say so to a pool before the step has run on a real one)
+    for piece in ("table", 0, 1, 2, 3, "scores"):
         model.hold(piece)
+    assert model.held(1) == model.room_for(1) > model.room_for(0) == model.held(0)
     text = its_text(40, 31, ends=(6, 7, 25))
+    reference.seen = []
     with torch.no_grad():
-        want = integer_spec.Reference(arrays).forward(text, at=list(range(len(text)))).numpy()
+        want = reference.forward(text, at=list(range(len(text)))).numpy()
+    streams, reference.seen = dict(reference.seen), None
+    of_all = lambda job, start, stop, **asked: model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True, **asked)[1]  # noqa: E731
+    # at once; a token at a time; and in calls shorter and longer than the nine positions the step's sums reach
+    whole = model.job(64)
+    assert (whole.reads_table, tuple(whole.table_tail.shape), whole.table_last.tolist()) == (True, (9, 256), [7, 7])
+    assert whole.nbytes - model.job(64, 0, 1, gives_scores=False).nbytes >= 9 * 256 * 2
+    assert np.array_equal(of_all(whole, 0, len(text)), want), how
+    for calls in ([(at, at + 1) for at in range(len(text))], ((0, 3), (3, 4), (4, 6), (6, 17), (17, 40)), ((0, 12), (12, 40))):
+        job = model.job(64)
+        assert np.array_equal(np.concatenate([of_all(job, start, stop) for start, stop in calls]), want), (how, calls[:2])
+    # in two parts: the one with the table's layer leaves the reference's streams, and remembers what the processor's does
+    first, theirs, rest, got = model.job(64, 0, 2, gives_scores=False), before.job(64, 0, 2, gives_scores=False), model.job(64, 2, 4, reads_tokens=False), []
+    for start, end in ((0, 5), (5, 6), (6, 17), (17, 40)):
+        if start == 6:  # ... which goes to another job on the card, with the last tokens read
+            handed = model.job(64, 0, 2, gives_scores=False)
+            for layer in (0, 1):
+                handed.put(layer, *[numbers.copy() for numbers in first.layer(layer)], first.read)
+            handed.stands_at(first.read)
+            first = handed
+        if start == 17:  # ... and to a processor's core, and from there to the card again
+            for to, of in ((before.job(64, 0, 2, gives_scores=False), first), (model.job(64, 0, 2, gives_scores=False), None)):
+                of = of or first
+                for layer in (0, 1):
+                    to.put(layer, *[np.array(numbers) for numbers in of.layer(layer)], of.read)
+                to.stands_at(of.read)
+                first = to
+            assert first.model is model
+        between = model.part(first, tokens=text[start:end])
+        assert np.array_equal(between, streams["1 stream"].numpy()[start:end]), (how, start)
+        assert np.array_equal(between, before.part(theirs, tokens=text[start:end])), (how, start)
+        mine, its = first.layer(1), theirs.layer(1)
+        assert len(mine) == len(its) == len(first.layer(0)) + 2 and mine[-1].tolist() == text[end - 2:end] and mine[-2].shape == (9, 256)
+        assert all(a.dtype == b.dtype and np.array_equal(a, b) for a, b in zip(mine, its)), (how, start)
+        got += list(model.part(rest, hidden=between, wanted=end - start, scores=True)[1])
+    assert np.array_equal(np.stack(got), want), how
+    with pytest.raises(ValueError, match="such a part reads them"):
+        model.job(64, 1, 3, reads_tokens=False)
+    # the layers after the table's, given the streams a processor's core leaves
     first, rest, got = before.job(64, 0, 2, gives_scores=False), model.job(64, 2, 4, reads_tokens=False), []
     for start, end in ((0, 3), (3, 4), (4, 40)):
         got += list(model.part(rest, hidden=before.part(first, tokens=text[start:end]), wanted=end - start, scores=True)[1])
     assert np.array_equal(np.stack(got), want), how
+    # jobs sharing passes, each after a text of its own, each reading its own rows
+    texts = [its_text(length, 60 + length, ends=(2,)) for length in (8, 12, 15, 33, 4, 5, 6)]
+    jobs = [model.job(64) for _ in texts]
+    for job, mine in zip(jobs, texts):
+        model.part(job, tokens=mine[:-3])
+    for back in (3, 2, 1):
+        _, scores = model.together(jobs, [mine[-back] for mine in texts], scores=True)
+        with torch.no_grad():
+            for mine, row in zip(texts, scores):
+                assert np.array_equal(row, reference.forward(mine[:len(mine) - back + 1])[0].numpy()), (how, len(mine), back)
+    assert jobs[3].table_last.tolist() == texts[3][-2:]
+    with pytest.raises(ValueError, match="cannot take back 1 of the 33 tokens read"):
+        jobs[3].take_back(1)  # (what the last positions added is not kept as it stood at each token, nor is a matrix)
+    with pytest.raises(ValueError, match="or a table is read"):
+        jobs[3].marked()
+    # ... unless the pass was read to be taken back: fewer positions than the table's sums reach and more
+    for count, more in ((4, 5), (3, 12), (0, 3), (9, 20)):
+        gives_back_what_was_read_to_be_taken_back(lambda: model.job(64), of_all, count, more)
+        gives_back_what_was_read_to_be_taken_back(lambda: model.job(64, 0, 2, gives_scores=False), lambda job, start, stop, **asked: model.part(
+            job, tokens=text[start:stop], **asked), count, more)
+    gives_back_what_was_read_to_be_taken_back(lambda: model.job(64), of_all, 2, 3, reads_first=True)
+    jobs[3].take_back(jobs[3].read)
+    assert jobs[3].table_last.tolist() == [7, 7]
+    assert np.array_equal(of_all(jobs[3], 0, len(text)), want), how  # (all taken back: it reads another text as a new job does)
+
+
+def test_the_root_with_its_sign_is_the_references_on_a_cards_core(exported_with_a_table):
+    """The root that keeps the sign, as a card's core takes it: the reference's for nothing, small numbers, every
+    size where the bits dropped change, and numbers of either sign up to 2^60."""
+    model = cards_core("memory where it lies, step by step").open(exported_with_a_table)
+    generator = np.random.default_rng(8)
+    edges = [n for pair in range(20) for n in (2 ** (22 + 2 * pair) - 1, 2 ** (22 + 2 * pair), 2 ** (22 + 2 * pair) + 1)]
+    squares = [n * n + more for n in (1, 2, 3, 1000, 2047, 2048, 4095, 1 << 20) for more in (-1, 0, 1)]
+    values = [0, 1, 2, 3, *edges, *squares, *(int(n) for n in generator.integers(1, 2**60, size=500)), *(int(n) for n in generator.integers(1, 2**24, size=500))]
+    values = torch.tensor([n for n in values if n < 2**61] + [-n for n in values if n < 2**61])
+    assert torch.equal(model._signed_root(values), integer_spec.signed_root(values))
 
 
 def test_a_normalisation_with_a_number_under_its_root_is_the_references(exported_several_streams, lib):

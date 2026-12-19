@@ -423,7 +423,7 @@ def test_whether_a_device_reads_a_prompt_in_pieces_exactly_is_said_with_its_timi
 
 
 def test_on_a_device_that_does_not_compute_a_table_step_the_probes_begin_after_it():
-    """A card's core holds no layer up to and with the one before a table step: it is timed on the layers after it,
+    """A device whose engine does not compute a table step holds no layer up to and with the one before it: it is timed on the layers after it,
     fed what the token table gives, and says the same per layer and per pass."""
     agent, engine, clock = device(plain)
     engine.table, engine.tables = 1, False

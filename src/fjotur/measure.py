@@ -113,7 +113,7 @@ def time_layers(
         return ChunkRef(weights, part, quantization, compute_dtype, version)
 
     scorer = ref(Part(total_layers, None, reads_tokens=False, gives_scores=True))
-    # A model that reads a table by its tokens, on a device that does not compute that step (a card's core): the
+    # A model that reads a table by its tokens, on a device whose engine does not compute that step (a floating point engine): the
     # layers up to and with the one before it are not held here, so the probes begin after it, fed what the token
     # table alone gives (a chunk of no layers).
     before_table = agent.table_before(scorer)
