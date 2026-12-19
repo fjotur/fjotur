@@ -2828,11 +2828,13 @@ KEEPING_A_MATRIX = WHERE_IT_LIES + ["step by step", "passes kept", "weights as b
 
 @pytest.fixture
 def without_kernels_too(monkeypatch):
-    """A card's core takes a model with layers that keep a matrix without the card's own kernels as well: switched on
-    for the test (``Card.matrix_without_kernels``), as it is not anywhere before it has run on a real card."""
+    """A card's core takes a model with layers that keep a matrix without the card's own kernels as well, and chooses
+    the places a model's attention looks at: switched on for the test (``Card.matrix_without_kernels``,
+    ``Card.choosing_without_kernels``), as neither is anywhere before it has run on a real card."""
     from fjotur.engines.whole import card
 
     monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
+    monkeypatch.setattr(card.Card, "choosing_without_kernels", True)
 
 
 @pytest.mark.parametrize("how", KEEPING_A_MATRIX)
@@ -3068,8 +3070,8 @@ def test_a_cards_core_gives_back_the_last_positions_of_a_pass_read_for_that(expo
     as_the_processors(job, "begun again")
 
 
-@pytest.mark.parametrize("how", WHERE_IT_LIES)
-def test_a_cards_core_gives_back_positions_where_its_attention_chooses(exported_choosing, lib, pool, how):
+@pytest.mark.parametrize("how", KEEPING_A_MATRIX)
+def test_a_cards_core_gives_back_positions_where_its_attention_chooses(exported_choosing, lib, pool, how, without_kernels_too):
     """So where a job's layers choose the positions they look at: the keys of a group not yet whole, added up, stand
     only as they are, and are put back as the matrices are. A job of a layer that keeps a matrix and the one that
     chooses, and one of the layer that chooses alone, give back positions within a group and across groups, and

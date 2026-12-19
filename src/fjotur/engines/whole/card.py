@@ -42,7 +42,7 @@ import weakref
 import numpy as np
 
 from .. import makers
-from . import card_matrix
+from . import card_chosen, card_matrix
 from . import chance as by_chance
 from . import runs as by_runs
 from . import shifts as by_grids
@@ -175,6 +175,12 @@ STREAMS_HOLD = 12  # bytes a pass holds for each number of a position's several 
 # them. By the device's own count after every operation, at a real model's sizes (32 heads of 128 x 128): 5.0 to 5.6
 # times, on a Mac's graphics processor; what an operation holds while it works is not in that, so more is said.
 MATRIX_BY_LIBRARY = 8 * 8
+# Bytes a pass holds where the places attention looks at are chosen by the library's operations (``card_chosen``),
+# for each of a position's small queries and each group there is before it: the products of the queries and the
+# groups' keys as floating point of 64 bits, shifted, limited and summed (four of them at a time, reckoned, not
+# measured on any card); and for each number of a job's groups' keys, where several jobs' are put one under another
+# for a pass they share: the keys and those as floating point.
+CHOOSING_BY_LIBRARY, KEYS_SIDE_BY_SIDE = 4 * 8, 2 + 8
 SLOWEST, FASTEST = -22 * 2**11, 4 * 2**11  # the logarithms of a rate the table of what a matrix keeps goes from and to, in 2^-11 (the spec's)
 ALL_OR_NONE = "a layer that keeps a matrix does not keep it as it stood at each token, so all of them or none"
 OR_OF_SUCH_A_PASS = " (or those of a pass read to be taken back)"
@@ -637,6 +643,13 @@ class Card:
     # the card. It is not switched on before it has run on a real card: until then such a model is refused there,
     # as it was, and no device is measured and offered for it at a speed nobody has seen.
     matrix_without_kernels = False
+
+    # A model whose attention chooses the places it looks at, where the card's own kernels are not there: this core
+    # keeps the groups' keys and scores the groups by the library's operations (``card_chosen``), and looks back
+    # over every place of a text with the others hidden, which is the same numbers and slower the longer the text.
+    # Like the above it is not switched on before it has run on a real card: until then a text ends there where
+    # choosing would begin, as it did.
+    choosing_without_kernels = False
 
     def open(self, arrays, beside=None, mapped_from=None):
         """``beside``: the file the numbers are in; a card keeps nothing of its own next to it, and takes the
@@ -1380,16 +1393,37 @@ def _has_them(over: int, places: int) -> None:
         raise ValueError(f"a pass looks over {over} places of a layer that has {places}")
 
 
+def _key_of(model, gain, by):
+    """What makes a group's key of the sum of its positions' small keys, for ``card_chosen.group_keys``: the sum
+    brought to length one, with the gains, turned as the group's first position is."""
+    t, a = model.card.t, model.always
+
+    def made(summed, firsts):
+        at = t.clamp(firsts, max=model.positions - 1)
+        cos, sin = (t.cat([turn, turn], -1) for turn in (a["cos"].index_select(0, at), a["sin"].index_select(0, at)))
+        return model._small_turned(model._length_one(summed, gain, by), cos, sin)
+    return made
+
+
+def _hidden_but(t, looks, last, places: int):
+    """Positions x ``places``, true where a position does not look: everywhere but at the places listed for it
+    (``looks``, positions x some) up to the ``last`` of them that counts."""
+    counts = t.arange(looks.shape[1], device=looks.device)[None, :] <= last[:, None]
+    hidden = t.ones((looks.shape[0], places + 1), dtype=t.bool, device=looks.device)
+    return hidden.scatter(1, t.where(counts, looks, t.full_like(looks, places)), False)[:, :places]  # (what does not count: the one place more)
+
+
 class _OfOneJob:
     """The positions of a pass as one job's: one after another in its text, all remembered in the same memory.
     ``kept``: each layer's keys and values, written at the real positions' places (what is not real goes to the
     one place more); ``start``: how many tokens were read before; ``count``: how many of the ``n`` positions
     are real; ``looks_over``: how many places attention looks over; ``matrices``: what the job's layers that
-    keep a matrix remember (every such layer's matrices, shares, coarseness and last positions: ``Memory.matrices``)."""
+    keep a matrix remember (every such layer's matrices, shares, coarseness and last positions: ``Memory.matrices``);
+    ``chosen``: what it remembers for choosing the places its attention looks at (``Memory.chosen``)."""
 
-    def __init__(self, model, kept, start, count, n, looks_over, matrices=()):
+    def __init__(self, model, kept, start, count, n, looks_over, matrices=(), chosen=()):
         t, a = model.card.t, model.always
-        self.model, self.kept, self.n, self.looks_over, self.matrices, self.start, self.count = model, kept, n, looks_over, matrices, start, count
+        self.model, self.kept, self.n, self.looks_over, self.matrices, self.start, self.count, self.chosen = model, kept, n, looks_over, matrices, start, count, chosen
         each = t.arange(n, device=start.device)
         self.stand = at = start + each  # the positions' places in the text
         self.real = each < count
@@ -1424,6 +1458,32 @@ class _OfOneJob:
     def before(self, at) -> int:
         """How many places a layer of these sizes has before it in this pass."""
         return self.looked_at[at.window][1].shape[-1]
+
+    # The steps by which attention chooses its places, of the job's own memory as it is: by the library's
+    # operations (``card_chosen``), and what the job remembers afterwards written back into it.
+    def placed(self, number):
+        """Each position's place in its text (-1: it only fills the pass out), and whether it is real."""
+        return self.model.card.t.where(self.real, self.stand, self.stand * 0 - 1), self.real
+
+    def group_keys(self, number, small, gain, by) -> None:
+        """The positions' small keys joined to their groups in the job's memory of the ``number``-th layer that looks back."""
+        model, (keys, sums), group = self.model, self.chosen, self.model.chooses[1]
+        stood = int(self.start) // group  # the group it stands in: only the groups from there on can be made whole in this pass
+        mine = keys[number, stood:stood + card_chosen.slots(self.n, group)]
+        summed, made = card_chosen.group_keys(model.card.t, small, sums[number][None], mine[None], self.start * 0, self.count, self.start, group, _key_of(model, gain, by))
+        sums[number].copy_(summed[0])
+        mine.copy_(made[0])
+
+    def groups_scored(self, number, q, whole, groups, by):
+        """The whole number each position orders the job's groups by: of as many groups as any of the positions has
+        whole (no fewer than are chosen), which are all that count."""
+        model = self.model
+        groups = min(groups, max(int(whole.max()), model.chooses[0] // model.chooses[1]))
+        return card_chosen.groups_scored(model.card.t, q, self.chosen[0][number, :groups], whole, by, model.GROUPS_BITS, STREAM, model._shift)
+
+    def hiding_but(self, at, looks, last):
+        """As ``hiding``, of positions that look only at the places listed for them."""
+        return _hidden_but(self.model.card.t, looks, last, self.before(at))
 
     def remember(self, number, k, v, at):
         """Write them, and give what attention in a layer of these sizes looks over, as it is remembered (16
@@ -1470,11 +1530,12 @@ class _OfSeveralJobs:
     ``kept``: each layer's keys and values for every job sitting together (jobs and one more x remembered heads
     x places x head); ``seat``: which of them each position is of; ``start``: how many tokens each has read.
     ``matrices``: for each job, in the positions' order, what its layers that keep a matrix remember
-    (``Memory.matrices``); fewer than the positions where the last of them are not real."""
+    (``Memory.matrices``); fewer than the positions where the last of them are not real. ``chosen``: likewise,
+    what each remembers for choosing the places its attention looks at (``Memory.chosen``)."""
 
-    def __init__(self, model, kept, seat, start, count, n, looks_over, matrices=()):
+    def __init__(self, model, kept, seat, start, count, n, looks_over, matrices=(), chosen=()):
         t, a = model.card.t, model.always
-        self.model, self.kept, self.n, self.looks_over, self.matrices, self.count = model, kept, n, looks_over, matrices, count
+        self.model, self.kept, self.n, self.looks_over, self.matrices, self.count, self.chosen = model, kept, n, looks_over, matrices, count, chosen
         self.real = real = t.arange(n, device=start.device) < count
         self.seat = t.where(real, seat, seat * 0 + (kept[0][0].shape[0] - 1))  # what is not real: the one more, at its place more
         self.start = start
@@ -1520,6 +1581,36 @@ class _OfSeveralJobs:
 
     def back(self, mixed, at):
         return mixed.reshape(self.n, at.across)
+
+    # The steps by which attention chooses its places: each job's own memory, by the library's operations
+    # (``card_chosen``). A job has one position here, so the one group it stands in.
+    def placed(self, number):
+        return self.model.card.t.where(self.real, self.start, self.start * 0 - 1), self.real
+
+    def group_keys(self, number, small, gain, by) -> None:
+        model, t, group = self.model, self.model.card.t, self.model.chooses[1]
+        stood = [int(read) // group for read in self.start[:len(self.chosen)].tolist()]
+        mine = [keys[number, at:at + 1] for (keys, _), at in zip(self.chosen, stood)]  # (the group a job stands in is the only one its position can make whole)
+        spare = self.n - len(self.chosen)
+        sums = t.stack([sums[number] for _, sums in self.chosen])
+        each = t.arange(self.n, device=small.device)
+        summed, made = card_chosen.group_keys(
+            t, small, t.cat([sums, sums.new_zeros((spare, sums.shape[1]))]), t.cat([t.stack(mine), mine[0].new_zeros((spare, *mine[0].shape))]), each, self.real.to(t.int64),
+            self.start, group, _key_of(model, gain, by))
+        for at, ((_, sums), kept) in enumerate(zip(self.chosen, mine)):
+            sums[number].copy_(summed[at])
+            kept.copy_(made[at])
+
+    def groups_scored(self, number, q, whole, groups, by):
+        model, t = self.model, self.model.card.t
+        groups = min(groups, max(int(whole.max()), model.chooses[0] // model.chooses[1]))
+        keys = t.stack([keys[number, :groups] for keys, _ in self.chosen])
+        keys = t.cat([keys, keys.new_zeros((self.n - len(self.chosen), *keys.shape[1:]))])
+        return card_chosen.groups_scored(t, q, keys, whole, by, model.GROUPS_BITS, STREAM, model._shift)
+
+    def hiding_but(self, at, looks, last):
+        hidden = _hidden_but(self.model.card.t, looks, last, self.before(at))
+        return hidden.repeat_interleave(at.kv_heads, 0).reshape(self.n * at.kv_heads, 1, 1, hidden.shape[1])
 
     # The steps of a layer that keeps a matrix which go position by position: each job's own memory of the layer
     # one under another for the pass, by the library's operations (``card_matrix``), and written back into each.
@@ -1798,7 +1889,9 @@ class OnCard:
         self.first_forms = in_the_first_forms(arrays)  # (what a pass holds goes by it: ``_said``)
         every_place = self.alike and not any(layer.window for layer in self.at) and not normed and max(at.head for at in self.at) <= SCORED
         said, own = by_grids.chosen_said(arrays), card.own if card.own is not None and card.own is not ... and every_place else None
-        self.chooses = said[:4] if said is not None and said[4] and hasattr(own, "remembered") and hasattr(own, "group_keys") else None
+        plainly = every_place and not hasattr(card.own, "remembered") and card.choosing_without_kernels  # (by the library's operations: ``card_chosen``)
+        self.chooses = said[:4] if said is not None and said[4] and (plainly or (hasattr(own, "remembered") and hasattr(own, "group_keys"))) else None
+        self.chooses_alone = plainly and self.chooses is not None
         if self.chooses and not self.turned <= self.chooses[3] <= 1024:
             raise ValueError(f"positions are chosen by keys {self.chooses[3]} wide, where {self.turned} columns are turned by the position and the card's kernel takes 1024 at most")
         self.vocab, self.positions = self.shapes["embed.w"][0], by_grids.positions_said(arrays, self.shapes["cos"][0], chooses=self.chooses is not None)
@@ -2607,6 +2700,9 @@ class OnCard:
         key_heads, heads, key_wide, wide, _ = self.matrices  # (where layers keep a matrix: a position's sums, values and what it reads, several times over)
         several = STREAMS_HOLD * positions * self.stream_width if self.streams > 1 else 0  # (the streams normalised, narrowed, and a weight for every number of each)
         by_library = MATRIX_BY_LIBRARY * jobs * heads * wide * key_wide if self.matrix_alone else 0  # (a job's matrices of one layer, while a position changes them)
+        if self.chooses_alone:  # (the groups scored for every position: as many groups as the places looked over make)
+            _, group, queries, small = self.chooses
+            by_library += (CHOOSING_BY_LIBRARY * positions * queries + (KEYS_SIDE_BY_SIDE * jobs * small if name[0] == "together" else 0)) * (looks_over // group)
         return ((HOLDS_AT_LEAST if at_least is None else at_least) + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered + as_they_lie
                 + 40 * positions * (key_heads * key_wide + heads * wide) + several + by_library)
 
@@ -3584,7 +3680,7 @@ class OnCard:
         t, device = self.card.t, self.card.device
         with t.inference_mode():
             # (a job's layers that keep a matrix, computed by the library's operations: in a pass of its own that is not recorded, so far)
-            plain = self.card.kept is None or (self.matrix_alone and bool(job.keeping))
+            plain = self.card.kept is None or (self.matrix_alone and bool(job.keeping)) or (self.chooses_alone and bool(job.chosen))
             if plain or job.first == job.last:  # a part with no layer remembers nothing: there is nothing to play back on
                 self.seats.back_to(job)  # it may sit among jobs that share passes
                 start, count = t.tensor([job.read], device=device), t.tensor([n], device=device)
@@ -3593,7 +3689,7 @@ class OnCard:
                                                 start, count, n, self._looks_over(job.read + n), t.from_numpy(self._lying_kept([job])).to(device),
                                                 t.from_numpy(self._lying_chosen([job])).to(device))
                 else:
-                    rows = _OfOneJob(self, job.kept, start, count, n, job.read + n, job.matrices)
+                    rows = _OfOneJob(self, job.kept, start, count, n, job.read + n, job.matrices, job.chosen)
                 table = _TableOfOneJob(t, t.from_numpy(self._rows(job.table_last, given)).to(device), job.table_tail, start, count) if job.reads_table else None
                 h = self.through(job.first, job.last, job.reads_tokens, t.from_numpy(given).to(device), rows, table)
             else:
@@ -3688,7 +3784,7 @@ class OnCard:
         gathers what they remember out of places side by side, they are brought to one size of memory for it."""
         t, device, first = self.card.t, self.card.device, jobs[0]
         # (jobs whose layers keep a matrix, computed by the library's operations: in a pass that is not recorded, so far)
-        plain = self.card.kept is None or (self.matrix_alone and bool(first.keeping))
+        plain = self.card.kept is None or (self.matrix_alone and bool(first.keeping)) or (self.chooses_alone and bool(first.chosen))
         count, in_place = len(jobs), self.lies is not None
         if count < 2 or count > TOGETHER[-1] or len({id(job) for job in jobs}) != count:
             raise ValueError(f"a pass is shared by 2 to {TOGETHER[-1]} jobs")
@@ -3784,7 +3880,7 @@ class OnCard:
             filled["seat"][:count] = seats
             blank = dict  # keeping it runs it: of no real position, so all it writes goes to the one more's place more
             rows_on = lambda held: _OfSeveralJobs(self, kept, held["seat"], held["start"], held["count"], size, looks_over,  # noqa: E731
-                                                  [job.matrices for job in jobs] if self.matrix_alone else ())
+                                                  [job.matrices for job in jobs] if self.matrix_alone else (), [job.chosen for job in jobs] if self.chooses_alone else ())
         for job in jobs:
             job.back = None  # they read on, and a pass that is shared keeps nothing to give its position back by
         try:

@@ -11,9 +11,16 @@ keys, whole numbers added up in any order, and a group's score is of that key al
 from __future__ import annotations
 
 
+def slots(positions: int, group: int) -> int:
+    """How many groups a job's ``positions`` of one pass can lie in, from the one it stands in on."""
+    return (positions + group - 1) // group + 1
+
+
 def group_keys(t, small, sums, keys, begins, more, start, group: int, key_of):
     """The positions' small keys joined to their groups: what each job remembers afterwards, the sum of the group
-    it stands in (jobs x a key's width) and its groups' keys (jobs x groups x a key's width, of the kind they were).
+    it stands in (jobs x a key's width) and its groups' keys (of the kind they were). ``keys``: jobs x groups x a
+    key's width, each job's from the group it stands in as the pass begins on (``start`` // ``group``), as many
+    as its positions can lie in (``slots``; fewer where its memory ends before that).
 
     ``small``: positions x a key's width. A job's ``more`` positions of this pass begin at ``begins``, after the
     ``start`` it had read; a job with none keeps what it had. A position that is a group's first begins the sum
@@ -28,19 +35,21 @@ def group_keys(t, small, sums, keys, begins, more, start, group: int, key_of):
     turn = t.arange(most, device=small.device)[None, :]
     has = turn < more[:, None]
     first = t.div(start, group, rounding_mode="floor")  # the group each job stands in as the pass begins
-    slots = (most + group - 1) // group + 1  # groups a job's positions of the pass can lie in
+    lie_in = slots(most, group)
     slot = t.where(has, t.div(start[:, None] + turn, group, rounding_mode="floor") - first[:, None], t.zeros_like(turn))
     read = t.where(has[:, :, None], small[t.clamp(begins[:, None] + turn, max=small.shape[0] - 1)], t.zeros_like(sums[:, None, :]))
-    summed = t.zeros((jobs, slots, wide), dtype=sums.dtype, device=sums.device).scatter_add(1, slot[:, :, None].expand(jobs, most, wide), read)
+    summed = t.zeros((jobs, lie_in, wide), dtype=sums.dtype, device=sums.device).scatter_add(1, slot[:, :, None].expand(jobs, most, wide), read)
     goes_on = ((start % group != 0) & (more > 0))[:, None]  # the group it stood in had positions read before the pass
     summed = t.cat([summed[:, :1] + t.where(goes_on, sums, t.zeros_like(sums))[:, None, :], summed[:, 1:]], 1)
-    number = first[:, None] + t.arange(slots, device=small.device)[None, :]
+    within = t.arange(lie_in, device=small.device)
+    number = first[:, None] + within[None, :]
     end = start + more
     whole = (number + 1) * group <= end[:, None]  # (none of a job that has no position in the pass: the group it stands in ends past where it stands)
-    made = key_of(summed.reshape(jobs * slots, wide), (number * group).reshape(jobs * slots)).reshape(jobs, slots, wide).to(keys.dtype)
-    # (a group that is not made whole is written as it stood; one past what a job has room for, into the last, likewise)
-    to = t.clamp(number, max=keys.shape[1] - 1)[:, :, None].expand(jobs, slots, wide)
-    kept = keys.scatter(1, to, t.where(whole[:, :, None], made, keys.gather(1, to)))
+    made = key_of(summed.reshape(jobs * lie_in, wide), (number * group).reshape(jobs * lie_in)).reshape(jobs, lie_in, wide).to(keys.dtype)
+    # (a group that is not made whole stays as it stood; one past what is handed over cannot be whole: a job's
+    # memory has a group for every position it has room for)
+    have = min(lie_in, keys.shape[1])
+    kept = t.cat([t.where(whole[:, :have, None], made[:, :have], keys[:, :have]), keys[:, have:]], 1)
     last = (t.div(t.clamp(end - 1, min=0), group, rounding_mode="floor") - first)[:, None, None].expand(jobs, 1, wide)
     return t.where((more > 0)[:, None], summed.gather(1, last)[:, 0], sums), kept
 

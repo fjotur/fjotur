@@ -3822,7 +3822,7 @@ def test_a_pass_of_a_model_in_later_forms_is_said_to_hold_what_such_passes_held_
     # (a quarter as many heads to remember, twice as wide) among fifty that look at their last 1,024.
     assert [card.looked_over(1024, 256, places) for places in (256, 1024, 2048, 131072)] == [256, 1024, 1279, 1279] and card.looked_over(1024, 1, 4096) == 1024
     layers = [types.SimpleNamespace(window=0, kept=2048, heads=32)] + [types.SimpleNamespace(window=1024, kept=4096, heads=32)] * 5
-    gemma = types.SimpleNamespace(at=layers, first_forms=False, lies=None, fed=inner, experts=(), matrices=(0, 0, 0, 0, 0), streams=1, stream_width=5376, vocab=262144,
+    gemma = types.SimpleNamespace(at=layers, first_forms=False, lies=None, matrix_alone=False, chooses_alone=False, fed=inner, experts=(), matrices=(0, 0, 0, 0, 0), streams=1, stream_width=5376, vocab=262144,
                                   in_stretches=True)
     now = lambda places: card.OnCard._said(gemma, (30, 40, False, places, positions, places)) // mib  # noqa: E731
     assert [now(places) for places in (256, 512, 1024)] == [said(places) // mib for places in (256, 512, 1024)]  # (as measured: nothing is beyond what they see)
@@ -4586,9 +4586,19 @@ def test_a_job_of_a_model_that_chooses_is_handed_on_with_what_it_chooses_by(expo
         processor.close()
 
 
-@pytest.mark.parametrize("kept", ["passes kept", "step by step"])
-def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on(exported_choosing, tmp_path, kept):  # noqa: F811
-    """A card's core with its own kernels (on a card where there is one; else their text run on this processor), holding the layers after the one a
+def choosing(kept: str, monkeypatch, **said):
+    """A card's core that chooses the places its attention looks at: by its own kernels; or without them, by the
+    library's operations, which is switched on for the test (it is not anywhere before it has run on a real card)."""
+    if kept.startswith("no kernels"):
+        monkeypatch.setattr(card.Card, "choosing_without_kernels", True)
+        monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
+        return card.Card("cpu", kept=card.computed_again if kept.endswith("passes kept") else None, **said)
+    return with_its_own_kernels(**said, **({} if kept == "passes kept" else {"kept": None}))
+
+
+@pytest.mark.parametrize("kept", ["passes kept", "step by step", "no kernels, passes kept", "no kernels, step by step"])
+def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on(exported_choosing, tmp_path, kept, monkeypatch):  # noqa: F811
+    """A card's core with its own kernels (on a card where there is one; else their text run on this processor) and one without them, holding the layers after the one a
     table is read before: a text several times as long as such a model always looks at gives the reference's
     scores at every position, read whole, in pieces cut in the middle of a group, and a position at a time. What
     its job remembers is what the processor's core remembers, to the byte: handed from either to the other in
@@ -4599,7 +4609,7 @@ def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on
     with torch.no_grad():
         want = reference.forward(text, at=list(range(len(text)))).numpy().astype(np.float32) / 4096.0
     locate = lambda weights: tmp_path / "chooses.npz"  # noqa: E731
-    on_card = WholeEngine(locate, with_its_own_kernels(**({} if kept == "passes kept" else {"kept": None})), room=128)
+    on_card = WholeEngine(locate, choosing(kept, monkeypatch), room=128)
     processor = WholeEngine(locate, Processor((2, 2), laid=None), room=128)
     try:
         front, last = ChunkRef("chooses", Part(0, 2, reads_tokens=True, gives_scores=False)), ChunkRef("chooses", Part(2, None, reads_tokens=False, gives_scores=True))
@@ -4632,9 +4642,29 @@ def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on
         processor.close()
 
 
-def test_a_cards_core_chooses_for_jobs_that_share_passes(tmp_path):
+def test_a_cards_core_without_its_own_kernels_does_not_choose_before_that_is_switched_on(exported_choosing, monkeypatch):  # noqa: F811
+    """Where the card's own kernels are not there, a text ends where choosing would begin, as it did: the library's
+    operations for it are not switched on before they have run on a real card."""
+    budget, group = (int(n) for n in exported_choosing["chosen"][:2])
+    assert card.Card.choosing_without_kernels is False
+    monkeypatch.setattr(card.Card, "matrix_without_kernels", True)  # (whatever else the model has: this is of choosing alone)
+    model = card.Card("cpu", kept=None).open(exported_choosing)
+    assert model.chooses is None and model.positions == budget + group - 1 == 19 and not model.job(64).chosen
+    monkeypatch.setattr(card.Card, "choosing_without_kernels", True)
+    model = card.Card("cpu", kept=None).open(exported_choosing)
+    assert model.chooses == (budget, group, 4, 32) and model.positions == 2048 and len(model.job(64).chosen) == 2
+    # what scoring the groups holds is in what the core says a pass takes: of one job's positions, and of several jobs'
+    for name, positions, jobs in ((model._of_one(0, model.layers, True, 512, 64, 512), 64, 0), (model._of_several(512, 16, 512), 16, 16)):
+        model.chooses_alone = False
+        with_kernels = model._said(name)
+        model.chooses_alone = True
+        assert model._said(name) - with_kernels == (card.CHOOSING_BY_LIBRARY * positions * 4 + card.KEYS_SIDE_BY_SIDE * jobs * 32) * (512 // group) > 0
+
+
+@pytest.mark.parametrize("kept", ["passes kept", "no kernels, passes kept", "no kernels, step by step"])
+def test_a_cards_core_chooses_for_jobs_that_share_passes(tmp_path, kept, monkeypatch):
     """The model of several streams without its table, its attention looking at 16 chosen positions, whole on a
-    card's core (its own kernels, on a card where there is one): jobs of different lengths written a token at a
+    card's core (its own kernels, on a card where there is one; and without them): jobs of different lengths written a token at a
     time in passes they share, each past what is always looked at, write what each writes alone and what the
     reference chooses."""
     from test_integer_forward import with_several_streams_and_no_table
@@ -4647,7 +4677,7 @@ def test_a_cards_core_chooses_for_jobs_that_share_passes(tmp_path):
     assert "choose.f" in arrays and "table" not in arrays and arrays["chosen"].tolist()[:2] == [16, 4]
     np.savez(tmp_path / "chooses.npz", **arrays)
     reference = integer_spec.Reference(arrays)
-    engine, ref = WholeEngine(lambda weights: tmp_path / "chooses.npz", with_its_own_kernels(), room=96, guesses=None), ChunkRef("chooses")
+    engine, ref = WholeEngine(lambda weights: tmp_path / "chooses.npz", choosing(kept, monkeypatch), room=96, guesses=None), ChunkRef("chooses")
     try:
         engine.load(ref)
         assert engine.positions(ref) == 2048
@@ -4695,10 +4725,20 @@ def test_the_librarys_operations_keep_each_groups_key_and_score_the_groups_as_th
             one = integer_spec.shift(reference.bare(summed, integer_spec.UNIT, lifted=True, wide=True) * gain, by).clamp(-integer_spec.TOP, integer_spec.TOP)
             return reference.turn(one, len(summed), firsts.clamp(max=len(cos) - 1))
 
-        now, kept = card_chosen.group_keys(torch, small, torch.stack([each[:wide] for each in sums]), torch.stack(keys), begins, torch.tensor(reads), torch.tensor(began), group, key_of)
-        for each, mine, summed, made in zip(sums, keys, now, kept):
+        # each job's keys from the group it stands in on, as many as a pass's positions can lie in; a job whose
+        # memory ends before that has fewer, filled out here so that the jobs' lie side by side
+        lie_in = card_chosen.slots(max(reads), group)
+        mine = [kept[start // group:start // group + lie_in] for kept, start in zip(keys, began)]
+        assert sorted({len(each) for each in mine}) == [lie_in - 1, lie_in]
+        side_by_side = torch.stack([torch.cat([each, torch.full((lie_in - len(each), wide), -7, dtype=each.dtype)]) for each in mine])
+        now, kept = card_chosen.group_keys(torch, small, torch.stack([each[:wide] for each in sums]), side_by_side, begins, torch.tensor(reads), torch.tensor(began), group, key_of)
+        last = len(sums) - 1  # (and that job alone, with what it has: the same)
+        alone = card_chosen.group_keys(torch, small, sums[last][None, :wide], mine[last][None], begins[last:], torch.tensor(reads[last:]), torch.tensor(began[last:]), group, key_of)
+        assert len(mine[last]) < lie_in and torch.equal(alone[0][0], now[last]) and torch.equal(alone[1][0], kept[last][:len(mine[last])])
+        for each, own, summed, made in zip(sums, mine, now, kept):
+            assert bool((made[len(own):] == -7).all())
             each[:wide] = summed
-            mine.copy_(made)
+            own.copy_(made[:len(own)])
 
     choosing_keeps_each_groups_key_and_scores_the_groups_as_the_reference_does(
         arrays, group_keys, lambda q, kept, whose, full, groups, by, bits: card_chosen.groups_scored(
@@ -4726,13 +4766,14 @@ def choosing_keeps_each_groups_key_and_scores_the_groups_as_the_reference_does(a
         one = integer_spec.shift(unit * gain, integer_spec.UNIT + gain_f - f["choose_k"]).clamp(-integer_spec.TOP, integer_spec.TOP)
         return reference.turn(one, len(sums), (first_group + torch.arange(len(sums))) * group)
 
-    texts = [torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (count, wide), generator=made) for count in (17, 7, 9, 16)]
+    texts = [torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (count, wide), generator=made) for count in (17, 7, 9, 20)]
     texts[0][8:12] = integer_spec.TOP  # (a group at its limits)
     texts[1][:4] = torch.randint(-3, 4, (4, wide), generator=made)  # (and one of numbers next to nothing)
     # How many tokens each job had read: the first two positions of a group, none, one (that job has no position in
-    # the pass), and two groups whole. They read to a group's first position, to one short of its last, and to its last.
+    # the pass), and three groups whole. They read to a group's first position, to one short of its last, and to the
+    # last position the job has memory for.
     assert group == 4
-    began = (6, 0, 9, 8)
+    began = (6, 0, 9, 12)
     reads = (11, 7, 0, 8)
     sums = [torch.full((wide + 2,), -5, dtype=torch.int64) for _ in texts]
     keys = [torch.full((6, wide), -5, dtype=torch.int16) for _ in texts]
