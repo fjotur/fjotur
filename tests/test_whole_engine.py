@@ -4670,13 +4670,47 @@ def test_a_cards_core_chooses_for_jobs_that_share_passes(tmp_path):
 
 
 def test_the_cards_kernels_for_choosing_keep_each_groups_key_and_score_the_groups_as_the_reference_does(own_on_a_processor, exported_choosing):  # noqa: F811
-    """``card_own``'s ``group_keys``, its own text run a block of threads at a time: jobs whose positions begin in
-    the middle of a group, at its start and not at all, their memory lying apart; every group made whole gets the
-    key the reference makes of the same small keys (their sum brought to length one, with gains, turned as the
-    group's first position is), the sum of the group not yet whole is left for the next pass, and nothing else is
-    written. And ``groups_scored``: the whole number each position orders its job's groups by, for positions with
-    no group whole, some, and all."""
+    """``card_own``'s ``group_keys``, its own text run a block of threads at a time, where the jobs' memory lies
+    apart; and its ``groups_scored``."""
+    own = own_on_a_processor
+    choosing_keeps_each_groups_key_and_scores_the_groups_as_the_reference_does(
+        exported_choosing,
+        lambda small, sums, keys, begins, reads, began, group, gain, cos, sin, turned, by: own.group_keys(
+            small, torch.tensor([each.data_ptr() for each in sums]), torch.tensor([kept.data_ptr() for kept in keys]), begins, torch.tensor(reads), torch.tensor(began),
+            gain, cos, sin, group, turned, by),
+        lambda q, kept, whose, full, groups, by, bits: own.groups_scored(q, torch.tensor([kept[job].data_ptr() for job in whose]), full, groups, by, bits))
+
+
+def test_the_librarys_operations_keep_each_groups_key_and_score_the_groups_as_the_reference_does(exported_choosing):  # noqa: F811
+    """``card_chosen``'s two steps, of the jobs' memories side by side: the same cases as the kernels'. (The key a
+    whole group's sum is made into is handed to it; here that is the reference's own.)"""
+    from fjotur.engines.whole import card_chosen
+
     arrays = exported_choosing
+    reference = integer_spec.Reference(arrays)
+    wide = int(arrays["chosen"][3])
+
+    def group_keys(small, sums, keys, begins, reads, began, group, gain, cos, sin, turned, by):
+        def key_of(summed, firsts):
+            one = integer_spec.shift(reference.bare(summed, integer_spec.UNIT, lifted=True, wide=True) * gain, by).clamp(-integer_spec.TOP, integer_spec.TOP)
+            return reference.turn(one, len(summed), firsts.clamp(max=len(cos) - 1))
+
+        now, kept = card_chosen.group_keys(torch, small, torch.stack([each[:wide] for each in sums]), torch.stack(keys), begins, torch.tensor(reads), torch.tensor(began), group, key_of)
+        for each, mine, summed, made in zip(sums, keys, now, kept):
+            each[:wide] = summed
+            mine.copy_(made)
+
+    choosing_keeps_each_groups_key_and_scores_the_groups_as_the_reference_does(
+        arrays, group_keys, lambda q, kept, whose, full, groups, by, bits: card_chosen.groups_scored(
+            torch, q, torch.stack([kept[job] for job in whose]), full, by, bits, integer_spec.STREAM, integer_spec.shift))
+
+
+def choosing_keeps_each_groups_key_and_scores_the_groups_as_the_reference_does(arrays, group_keys, groups_scored):
+    """Jobs whose positions begin in the middle of a group, at its start and not at all: every group made whole
+    gets the key the reference makes of the same small keys (their sum brought to length one, with gains, turned
+    as the group's first position is), the sum of the group not yet whole is left for the next pass, and nothing
+    else is written. And the whole number each position orders its job's groups by, for positions with no group
+    whole, some, and all."""
     reference = integer_spec.Reference(arrays)
     budget, group, queries, wide = (int(n) for n in arrays["chosen"])
     turned, made = int(arrays["head"][1]), torch.Generator().manual_seed(21)
@@ -4692,15 +4726,18 @@ def test_the_cards_kernels_for_choosing_keep_each_groups_key_and_score_the_group
         one = integer_spec.shift(unit * gain, integer_spec.UNIT + gain_f - f["choose_k"]).clamp(-integer_spec.TOP, integer_spec.TOP)
         return reference.turn(one, len(sums), (first_group + torch.arange(len(sums))) * group)
 
-    texts = [torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (count, wide), generator=made) for count in (17, 5, 9)]
+    texts = [torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (count, wide), generator=made) for count in (17, 7, 9, 16)]
     texts[0][8:12] = integer_spec.TOP  # (a group at its limits)
     texts[1][:4] = torch.randint(-3, 4, (4, wide), generator=made)  # (and one of numbers next to nothing)
-    began = (6, 0, 9)  # how many tokens each job had read: the first two positions of a group, none, one; the last job has no position in the pass
-    reads = (11, 5, 0)
+    # How many tokens each job had read: the first two positions of a group, none, one (that job has no position in
+    # the pass), and two groups whole. They read to a group's first position, to one short of its last, and to its last.
+    assert group == 4
+    began = (6, 0, 9, 8)
+    reads = (11, 7, 0, 8)
     sums = [torch.full((wide + 2,), -5, dtype=torch.int64) for _ in texts]
     keys = [torch.full((6, wide), -5, dtype=torch.int16) for _ in texts]
-    for own, text, start in zip(sums, texts, began):
-        own[:wide] = text[start - start % group:start].sum(0)  # what the positions of its group read before the pass left
+    for own, text, start in zip(sums, texts, began):  # what the pass before left: the sum of the group it stands in, or of the one it made whole last
+        own[:wide] = text[start - start % group:start].sum(0) if start % group else text[max(start - group, 0):start].sum(0)
     want_sums, want_keys = [own.clone() for own in sums], [kept.clone() for kept in keys]
     for job, (text, start, count) in enumerate(zip(texts, began, reads)):
         end = start + count
@@ -4710,24 +4747,25 @@ def test_the_cards_kernels_for_choosing_keep_each_groups_key_and_score_the_group
         if count:
             want_sums[job][:wide] = text[end - end % group:end].sum(0) if end % group else text[end - group:end].sum(0)
     small = torch.cat([text[start:start + count] for text, start, count in zip(texts, began, reads)] + [torch.full((3, wide), 9999)])  # (and positions that only fill the pass out)
-    begins = torch.tensor([0, reads[0], reads[0] + reads[1]])
-    own_on_a_processor.group_keys(small, torch.tensor([own.data_ptr() for own in sums]), torch.tensor([kept.data_ptr() for kept in keys]), begins,
-                                  torch.tensor(reads), torch.tensor(began), gain, cos, sin, group, turned, by)
+    begins = torch.tensor([0, reads[0], reads[0] + reads[1], reads[0] + reads[1]])
+    group_keys(small, sums, keys, begins, reads, began, group, gain, cos, sin, turned, by)
     assert all(torch.equal(got, want) for got, want in zip(keys, want_keys)) and all(torch.equal(got, want) for got, want in zip(sums, want_sums))
-    assert int((want_keys[0] != -5).any(1).sum()) == 3 and int((want_keys[1] != -5).any(1).sum()) == 1 and not bool((want_keys[2] != -5).any())
+    assert [int((kept != -5).any(1).sum()) for kept in want_keys] == [3, 1, 0, 2] and bool(sums[3][:wide].any())
     # the groups scored
     groups, by_choose, bits = 7, 9, 18
     q = torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (6, queries, wide), generator=made)
     kept = [torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (groups, wide), generator=made, dtype=torch.int16) for _ in range(2)]
     kept[0][2] = kept[0][4]  # (two groups alike: scored alike, the earlier first)
     q[3] = 0  # (a position whose every group scores nothing)
+    q[5], kept[1][1] = integer_spec.TOP, integer_spec.TOP  # (and one whose queries each score a group as high as a score goes)
     whose, full = [0, 1, 0, 1, 0, 1], torch.tensor([0, 1, 5, 7, 7, 3])
-    order = own_on_a_processor.groups_scored(q, torch.tensor([kept[job].data_ptr() for job in whose]), full, groups, by_choose, bits)
+    order = groups_scored(q, kept, whose, full, groups, by_choose, bits)
     for p, job in enumerate(whose):
         each = integer_spec.shift(q[p] @ kept[job].long().T, by_choose).clamp(-integer_spec.STREAM, integer_spec.STREAM).clamp(min=0).sum(0)
         want = torch.where(torch.arange(groups) < full[p], each * 2**bits + (2**bits - 1 - torch.arange(groups)), torch.full((groups,), -1))
         assert torch.equal(order[p], want), p
     assert order[2, 2] > order[2, 4] and (order[2, 2] >> bits) == (order[2, 4] >> bits) and order[3].tolist() == [2**bits - 1 - g for g in range(groups)]
+    assert int(order[5, 1] >> bits) == queries * integer_spec.STREAM
 
 
 @pytest.mark.parametrize("piece", [1, 3, 7, 16])
