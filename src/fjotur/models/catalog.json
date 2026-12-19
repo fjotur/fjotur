@@ -938,6 +938,75 @@
     "size": 38162705234
    }
   },
+  "google/gemma-4-31B-it": {
+   "context": 8192,
+   "layers": 60,
+   "original": {
+    "files": {
+     "chat_template.jinja": {
+      "sha256": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
+      "size": 18683
+     },
+     "config.json": {
+      "sha256": "e967dd38bc5cfd38bd09a995a7bf4a754075df2b46aba68f7fbb5a791e6d8dd1",
+      "size": 4621
+     },
+     "generation_config.json": {
+      "sha256": "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de",
+      "size": 208
+     },
+     "model-00001-of-00002.safetensors": {
+      "sha256": "eeef8791537bc04f110967c513149e037d2a9ae97d49add7291ebfa62806bbfa",
+      "size": 49784788364
+     },
+     "model-00002-of-00002.safetensors": {
+      "sha256": "018912220f559f7025d60333e0996183cd538aa77ad6f4988a89ce47be681f10",
+      "size": 12761549884
+     },
+     "model.safetensors.index.json": {
+      "sha256": "d4aff3b976d69c123a29d1c085d7ba4de1ac3f4ca1726a7f81e1b11462a64ea2",
+      "size": 120246
+     },
+     "processor_config.json": {
+      "sha256": "32bdf45d2ad4cc29a0822ddd157a182de76644f0419a6228d151495256e9813c",
+      "size": 1689
+     },
+     "tokenizer.json": {
+      "sha256": "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+      "size": 32169626
+     },
+     "tokenizer_config.json": {
+      "sha256": "9f4fec4b1dc6ecddf8f4a92e9caea5971c0e67d81309f3f9066a2bee8c362633",
+      "size": 3082
+     }
+    },
+    "repo": "google/gemma-4-31B-it",
+    "revision": "842da3794eaa0b77d5f08bae87a17459d91ff475"
+   },
+   "whole": {
+    "measured": {
+     "answer_positions": 1358,
+     "answer_same": 1337,
+     "apart": 0.009108860181918118,
+     "original": {
+      "files": {
+       "model-00001-of-00002.safetensors": 49784788364,
+       "model-00002-of-00002.safetensors": 12761549884
+      },
+      "weights": "the original's own files"
+     },
+     "positions": 1762,
+     "same": 1707,
+     "texts": 8,
+     "texts_sha256": "7a22ad1eb3b724bd5e91899a456a2a0f58d72b9ef7d78327f368c50086b21c20"
+    },
+    "path": "google--gemma-4-31B-it.npz",
+    "repo": "fjotur/gemma-4-31B-it-integer",
+    "revision": "98f7791df5a9876184ca48574ce654fea8bd79ca",
+    "sha256": "8f0edd333bc34ff01e162505f92a4cf91f999d73f67a1ecf9fc7a52de8f977e4",
+    "size": 32276494262
+   }
+  },
   "ornith-ai/Ornith-1.5-35B-A3B": {
    "context": 8192,
    "layers": 40,
