@@ -3,6 +3,7 @@ import type { CatalogReport } from "./host";
 
 // Where shared reports go. Null while the catalog has no terms (what is kept, by whom, for what, how it is removed):
 // a public issue would tie a GitHub account to its machines with no consent first, so the page offers copying only.
+// Setting it also takes .github/ISSUE_TEMPLATE/device-catalog.yml into publish.txt: the public repo has no form until then.
 export const CATALOG_ISSUES: string | null = null;
 
 // Browsers and GitHub turn away much longer addresses; past this the report is offered for copying instead.
