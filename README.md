@@ -111,6 +111,7 @@ its scores and of the saved state (— means not recorded):
 | Qwen4-35B-A3B | same | same | same (layers 2 to 39 on the card, in four parts; the rest on the x86 processor) | not supported yet |
 | Ornith-1.5-35B-A3B | not checked yet | not checked yet | not checked yet | — |
 | Qwen3.8-27B | not checked yet | not checked yet | not checked yet | — |
+| Gemma-4-31B | not checked yet | not checked yet | not checked yet | — |
 | Qwen3.5 4B | same | — | — | — |
 | Qwen2.5 0.5B | same | same | same | same |
 | Qwen2.5 1.5B | same | same | same | — |
@@ -160,6 +161,8 @@ measured for any model.
 
 Qwen3.6-35B-A3B, made from a community 4-bit file and read the same way against its original weights, is the original's at 95.9% of 1,718 positions over eight conversations, and at 96.1% of the 1,332 positions in the answers. Ornith-1.5-35B-A3B, made from its publisher's 4-bit file, is at 89.2% and 92.6%; that 4-bit file, computed in floating point, is itself at 88.7% and 91.7%, so its gap is the file's, not the whole numbers'. On both, the scores after a short text matched the definition bit for bit on the M4 Pro processor.
 
+Gemma-4-31B, made from its original weights and read the same way, is the original's at 96.9% of 1,762 positions over eight conversations, and at 98.5% of the 1,358 positions in the answers; the scores after a short text matched the definition bit for bit on the M4 Pro processor.
+
 ## Models
 
 | Model | Kind | Split across machines | Same text on every kind of device |
@@ -167,6 +170,7 @@ Qwen3.6-35B-A3B, made from a community 4-bit file and read the same way against 
 | Qwen3.6-35B-A3B | mixture of experts, 40 layers | yes: served with 28 layers on a Mac mini's processor and 12 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
 | Qwen4-35B-A3B | mixture of experts, 40 layers | yes | yes, on the three kinds in the table above |
 | Ornith-1.5-35B-A3B (trained from Qwen3.6-35B-A3B) | mixture of experts, 40 layers | yes: served with 35 layers on a Mac mini's processor and 5 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
+| Gemma-4-31B | dense, windowed and full attention, 60 layers | not checked yet: its file (30.06 GiB) is larger than one Mac mini lends, so it is to be served from a Mac mini and a graphics card together | not checked yet |
 | Qwen3.8-27B | linear and full attention, 64 layers | yes: served with 45 layers on a Mac mini's processor and 19 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
 | Qwen3.5 4B (the default where 7 GiB or more is lent) | linear and full attention, 32 layers | between two units on one machine (7 and 25 layers), with the same text; across two machines not checked yet | yes, on the M4 Pro processor and an NVIDIA T4 |
 | Qwen2.5 0.5B Instruct | dense, 24 layers | yes | yes |
