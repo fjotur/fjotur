@@ -3245,6 +3245,9 @@ def test_the_librarys_operations_change_the_matrices_of_jobs_that_have_other_num
             each.append(value[starts[job]:])
     read, kept, share, coarse = card_matrix.matrix_kept(torch, *(torch.cat(each) for each in given), held, shares, coarser, torch.tensor(begins), torch.tensor(counts),
                                                         torch.tensor(starts), finer_read)
+    # a pass of a fixed shape turns as often as a job may have positions, which is more than any of these has
+    longer = card_matrix.matrix_kept(torch, *(torch.cat(each) for each in given), held, shares, coarser, torch.tensor(begins), torch.tensor(counts), torch.tensor(starts), finer_read, turns=7)
+    assert all(torch.equal(mine, theirs) for mine, theirs in zip(longer, (read, kept, share, coarse)))
     for job, (each, count, start) in enumerate(zip(texts, counts, starts)):
         if not count:
             assert torch.equal(kept[job], held[job]) and torch.equal(share[job], shares[job]) and torch.equal(coarse[job], coarser[job])
