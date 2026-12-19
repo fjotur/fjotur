@@ -27,6 +27,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "referen
 import integer_engine_typed as typed  # noqa: E402
 import integer_forward as engine  # noqa: E402
 from fjotur.engines.whole import forward as core  # noqa: E402
+from fjotur.engines.whole import card_matrix  # noqa: E402
 import integer_model  # noqa: E402
 import integer_spec  # noqa: E402
 
@@ -3129,15 +3130,33 @@ def kernels_matrix(own, device, k, q, v, written, keeps, finer_read, calls=(None
     return [(torch.cat(read[job]), kept[job].transpose(1, 2).long().cpu(), share[job].cpu(), coarser[job].cpu()) for job in range(jobs)]
 
 
-def test_the_cards_kernel_changes_a_matrix_as_the_reference_does():
-    """The card's own kernel for a head's matrix, its text compiled for this processor (a thread to a value's
-    column, as on a card): against the reference on what a text of a small model does not bring, as the
-    processor's core is set against it; in one call and several, and two jobs in one call."""
-    own, device = cards_kernels()
+def librarys_matrix(k, q, v, written, keeps, finer_read, calls=(None,), began=None, jobs=1):
+    """``integer_spec.a_position_at_a_time`` as the library's operations compute it of jobs' memories side by side
+    (``card_matrix.matrix_kept``): as ``kernels_matrix`` has the card's kernel compute it."""
+    count, heads, wide = v.shape
+    kept = torch.full((jobs, heads, wide, k.shape[-1]), 123, dtype=torch.int32)  # what a job that has read nothing holds does not matter
+    share, coarser, start = torch.full((jobs, heads), 77), torch.full((jobs, heads), 5), 0
+    if began is not None:  # from where a text left them (and as if a token had been read, so that nothing is started anew)
+        kept, share, coarser, start = began[0].transpose(1, 2).to(torch.int32).expand(jobs, -1, -1, -1), began[1].expand(jobs, -1), began[2].expand(jobs, -1), 1
+    read = [[] for _ in range(jobs)]
+    ends = [count if end is None else end for end in calls]
+    for first, end in zip([0, *ends], ends):
+        some = end - first
+        given = [torch.cat([value[first:end]] * jobs) for value in (k, q, v, written, keeps)]
+        out, kept, share, coarser = card_matrix.matrix_kept(torch, *given, kept, share, coarser, torch.arange(0, jobs * some, some), torch.tensor([some] * jobs),
+                                                            torch.tensor([start + first] * jobs), finer_read)
+        for job in range(jobs):
+            read[job].append(out[job * some:(job + 1) * some])
+    return [(torch.cat(read[job]), kept[job].transpose(1, 2).long(), share[job], coarser[job]) for job in range(jobs)]
 
+
+def a_matrix_changes_as_the_reference_does(through):
+    """``through``: what computes a text's positions as ``integer_spec.a_position_at_a_time`` does, in so many calls
+    and of so many jobs (``kernels_matrix``, ``librarys_matrix``). Against the reference on what a text of a small
+    model does not bring, as the processor's core is set against it; in one call and several, and jobs in one call."""
     def same(k, q, v, written, keeps, finer_read, calls=(None,), began=None, jobs=1):
         want = integer_spec.a_position_at_a_time(k, q, v, written, keeps, finer_read, began=began)
-        return all(torch.equal(mine, theirs) for got in kernels_matrix(own, device, k, q, v, written, keeps, finer_read, calls, began, jobs) for mine, theirs in zip(got, want)), want
+        return all(torch.equal(mine, theirs) for got in through(k, q, v, written, keeps, finer_read, calls, began, jobs) for mine, theirs in zip(got, want)), want
 
     torch.manual_seed(2)
     count, heads, wide, key_wide = 40, 3, 4, 8
@@ -3170,14 +3189,121 @@ def test_the_cards_kernel_changes_a_matrix_as_the_reference_does():
     began = (torch.randint(-(2**29), 2**29, (1, key_wide, 3), generator=generator), torch.tensor([2**31]), torch.tensor([2]))
     alike, want = same(k[:1], k[:1], huge[:1] // 1000, torch.zeros(1, 1, dtype=torch.long), torch.full((1, 1), 2**30), -4, (None,), began)
     assert alike and int(want[3][0]) == 1 and int(want[2][0]) == 2**31
+    # one position that writes so much that the matrix is halved four times for it (the most there can be: what is
+    # written is under 2^32): the largest values, all of each written, against a share just over a half
+    most = 0
+    for _ in range(8):
+        k = torch.randint(-32767, 32768, (1, 1, key_wide), generator=generator)
+        began = (torch.randint(-(2**30), 2**30, (1, key_wide, 3), generator=generator), torch.tensor([2**31]), torch.tensor([0]))
+        v = torch.randint(0, 2, (1, 1, 3), generator=generator) * 2 * integer_spec.STREAM - integer_spec.STREAM
+        alike, want = same(k, k, v, torch.full((1, 1), 2**16), torch.full((1, 1), 2**30 + 1), -4, (None,), began)
+        assert alike
+        most = max(most, int(want[3][0]))
+    assert most == 4
+
+
+def test_the_cards_kernel_changes_a_matrix_as_the_reference_does():
+    """The card's own kernel for a head's matrix, its text compiled for this processor (a thread to a value's
+    column, as on a card)."""
+    own, device = cards_kernels()
+    a_matrix_changes_as_the_reference_does(lambda *given: kernels_matrix(own, device, *given))
+
+
+def test_the_librarys_operations_change_a_matrix_as_the_reference_does():
+    """What a device with no kernels of the card's own computes a head's matrix by."""
+    a_matrix_changes_as_the_reference_does(librarys_matrix)
+
+
+def test_the_librarys_operations_change_the_matrices_of_jobs_that_have_other_numbers_of_positions_in_a_pass():
+    """Jobs in one pass, by the library's operations: one with several positions, one with fewer that had read some
+    before, one new with a single position (what it held does not matter), and one that only fills the pass out
+    (it keeps what it had). Each as the reference has its own text, alone."""
+    generator = torch.Generator().manual_seed(11)
+    heads, key_heads, wide, key_wide, finer_read = 4, 2, 3, 8, -2
+    counts, starts = [5, 2, 1, 0], [3, 4, 0, 0]  # (the last has read nothing and reads nothing here: not begun anew either)
+    texts = []
+    for count, start in zip(counts, starts):
+        k = torch.randint(-32767, 32768, (start + count, key_heads, key_wide), generator=generator)
+        q = torch.randint(-32767, 32768, (start + count, key_heads, key_wide), generator=generator)
+        v = torch.randint(-integer_spec.STREAM, integer_spec.STREAM + 1, (start + count, heads, wide), generator=generator)
+        written = torch.randint(0, 2**16 + 1, (start + count, heads), generator=generator)
+        keeps = torch.randint(2**29, 2**31, (start + count, heads), generator=generator)
+        texts.append((k, q, v, written, keeps))
+    of_all = lambda each, upto=None: (each[0].repeat_interleave(heads // key_heads, 1)[:upto], each[1].repeat_interleave(heads // key_heads, 1)[:upto], *(value[:upto] for value in each[2:]))  # noqa: E731
+    began = [integer_spec.a_position_at_a_time(*of_all(each, start), finer_read)[1:] if start else None for each, start in zip(texts, starts)]
+    held = torch.randint(-(2**20), 2**20, (4, heads, wide, key_wide), generator=generator).to(torch.int32)
+    shares, coarser = torch.full((4, heads), 2**30 + 5), torch.full((4, heads), 2)
+    for job, left in enumerate(began):
+        if left is not None:
+            held[job], shares[job], coarser[job] = left[0].transpose(1, 2), left[1], left[2]
+    # the jobs' positions of the pass lie one job after another, but not in the jobs' order
+    order = [2, 0, 3, 1]
+    begins, given = [0] * 4, [[] for _ in range(5)]
+    for job in order:
+        begins[job] = len(torch.cat(given[2])) if given[2] else 0
+        for each, value in zip(given, texts[job]):
+            each.append(value[starts[job]:])
+    read, kept, share, coarse = card_matrix.matrix_kept(torch, *(torch.cat(each) for each in given), held, shares, coarser, torch.tensor(begins), torch.tensor(counts),
+                                                        torch.tensor(starts), finer_read)
+    for job, (each, count, start) in enumerate(zip(texts, counts, starts)):
+        if not count:
+            assert torch.equal(kept[job], held[job]) and torch.equal(share[job], shares[job]) and torch.equal(coarse[job], coarser[job])
+            continue
+        want = integer_spec.a_position_at_a_time(*of_all(each), finer_read)
+        assert torch.equal(read[begins[job]:begins[job] + count], want[0][start:]), job
+        assert torch.equal(kept[job].transpose(1, 2).long(), want[1]) and torch.equal(share[job], want[2]) and torch.equal(coarse[job], want[3]), job
+
+
+class LastOnesWhereTheyLie:
+    """What jobs remember of their last positions, read and written where it lies by the card's kernels."""
+
+    def __init__(self, own, device, jobs, filled, taps, columns, weights, by) -> None:
+        self.own, self.taps, self.weights, self.by = own, taps, weights, by
+        self.tails = [torch.full((taps - 1, columns), filled, dtype=torch.int16, device=device) for _ in range(jobs)]
+        self.at = torch.tensor([tail.data_ptr() for tail in self.tails], dtype=torch.int64, device=device)
+
+    def summed(self, entering, job, first, place):
+        return self.own.summed_back(entering, self.at[job].contiguous(), first, place, self.weights, self.by)
+
+    def keep(self, entering, begins, more, start):
+        self.own.tail_kept(entering, self.at, begins, more, start, self.taps)
+
+    def tail(self, job):
+        return self.tails[job]
+
+
+class LastOnesSideBySide:
+    """The same of jobs' memories side by side, by the library's operations (``card_matrix``)."""
+
+    def __init__(self, jobs, filled, taps, columns, weights, by) -> None:
+        self.weights, self.by, self.tails = weights, by, torch.full((jobs, taps - 1, columns), filled, dtype=torch.int16)
+
+    def summed(self, entering, job, first, place):
+        return card_matrix.summed_back(torch, entering, self.tails, job, first, place, self.weights, self.by, integer_spec.STREAM)
+
+    def keep(self, entering, begins, more, start):
+        self.tails = card_matrix.tail_kept(torch, entering, self.tails, begins, more, start)
+
+    def tail(self, job):
+        return self.tails[job]
 
 
 def test_the_cards_kernels_sum_a_column_over_positions_and_remember_the_last_ones():
-    """The card's own kernels for the positions before (their text, on this processor): each column summed with
-    the same column of the three positions before it, read in calls shorter and longer than that, of one job and
-    of two jobs each a position at a time; and what a job remembers afterwards is its last three positions,
-    nothing where the text did not reach back that far, whatever its memory held before."""
+    """The card's own kernels for the positions before (their text, on this processor)."""
     own, device = cards_kernels()
+    columns_are_summed_over_positions_and_the_last_ones_remembered(device, lambda *of: LastOnesWhereTheyLie(own, device, *of))
+
+
+def test_the_librarys_operations_sum_a_column_over_positions_and_remember_the_last_ones():
+    """What a device with no kernels of the card's own computes them by."""
+    columns_are_summed_over_positions_and_the_last_ones_remembered("cpu", LastOnesSideBySide)
+
+
+def columns_are_summed_over_positions_and_the_last_ones_remembered(device, remembering):
+    """Each column summed with the same column of the three positions before it, read in calls shorter and longer
+    than that, of one job and of two jobs each a position at a time; and what a job remembers afterwards is its
+    last three positions, nothing where the text did not reach back that far, whatever its memory held before.
+    ``remembering``: what holds so many jobs' last positions, filled with a number, and sums and keeps by them."""
     generator = torch.Generator().manual_seed(8)
     count, columns, taps = 23, 10, 4
     entering = torch.randint(-32767, 32768, (count, columns), generator=generator)
@@ -3187,28 +3313,26 @@ def test_the_cards_kernels_sum_a_column_over_positions_and_remember_the_last_one
     before = torch.cat([torch.zeros(taps - 1, columns, dtype=torch.int64), entering])
     want = integer_spec.shift(sum(before[j:j + count] * weights[:, j].long() for j in range(taps)), by).clamp(-integer_spec.STREAM, integer_spec.STREAM)
     numbers = lambda value: torch.as_tensor(value, dtype=torch.int64, device=device)  # noqa: E731
-    at = lambda tensor: numbers([tensor.data_ptr()])  # noqa: E731
     weights, by = weights.to(device), by.to(device)
     for sizes in ([count], [1, 1, 1, 1, 2, 5, 12], [2, 21], [3, 20], [4, 19]):
-        tail, got, start = torch.full((taps - 1, columns), 99, dtype=torch.int16, device=device), [], 0
+        memory, got, start = remembering(1, 99, taps, columns, weights, by), [], 0
         for size in sizes:
             mine = entering[start:start + size].contiguous().to(device)
-            got.append(own.summed_back(mine, at(tail).expand(size), numbers([0] * size), numbers(range(start, start + size)), weights, by).cpu())
-            own.tail_kept(mine, at(tail), numbers([0]), numbers([size]), numbers([start]), taps)
+            got.append(memory.summed(mine, numbers([0] * size), numbers([0] * size), numbers(range(start, start + size))).cpu())
+            memory.keep(mine, numbers([0]), numbers([size]), numbers([start]))
             start += size
-            assert torch.equal(tail.long().cpu(), before[start:start + taps - 1]), (sizes, start)
+            assert torch.equal(memory.tail(0).long().cpu(), before[start:start + taps - 1]), (sizes, start)
         assert torch.equal(torch.cat(got), want), sizes
     # two jobs a position at a time in the same calls (the second one position behind), and a third that only fills the pass out
-    tails, got = [torch.full((taps - 1, columns), -5, dtype=torch.int16, device=device) for _ in range(3)], [[], []]
-    where = numbers([tail.data_ptr() for tail in tails])
+    memory, got = remembering(3, -5, taps, columns, weights, by), [[], []]
     for step in range(count - 1):
         mine = torch.stack([entering[step + 1], entering[step], entering[0]]).to(device)
         start = numbers([step + 1, step, 0])
-        out = own.summed_back(mine, where, numbers(range(3)), start, weights, by).cpu()
-        own.tail_kept(mine, where, numbers(range(3)), numbers([1, 1, 0]), start, taps)
+        out = memory.summed(mine, numbers(range(3)), numbers(range(3)), start).cpu()
+        memory.keep(mine, numbers(range(3)), numbers([1, 1, 0]), start)
         got[0].append(out[0])
         got[1].append(out[1])
-    assert torch.equal(torch.stack(got[1]), want[:count - 1]) and torch.equal(torch.stack(got[0])[3:], want[4:]) and bool((tails[2] == -5).all())
+    assert torch.equal(torch.stack(got[1]), want[:count - 1]) and torch.equal(torch.stack(got[0])[3:], want[4:]) and bool((memory.tail(2) == -5).all())
 
 
 def test_matrices_whose_heads_do_not_go_into_one_another_are_refused_by_both_cores(exported_two_kinds, lib, pool):
