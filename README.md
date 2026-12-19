@@ -152,8 +152,11 @@ eight conversations, and at 89.5% of the 1,316 positions in the answers. The com
 from, computed in floating point, is itself at 86.8% and 89.4%, so nearly all of that gap is the 3-bit file's; against
 that file, the whole-number model is the same at 94.4% of the answer positions. Against the same 4-bit weights computed in floating
 point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
-loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). Long
-answers have not been measured for any model.
+loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). A 4-bit
+file of it is also listed, as Qwen4-35B-A3B-4bit (35.5 GiB in place of 28.4): made from a community 4-bit file, it
+is the original's at 89.5% of the 1,802 positions and at 92.5% of the 1,316 in the answers, against the 3-bit file's
+89.5% there, and on one Mac mini it needs 26 GiB lent where the 3-bit file needs 20. Long answers have not been
+measured for any model.
 
 Qwen3.6-35B-A3B, made from a community 4-bit file and read the same way against its original weights, is the original's at 95.9% of 1,718 positions over eight conversations, and at 96.1% of the 1,332 positions in the answers. Ornith-1.5-35B-A3B, made from its publisher's 4-bit file, is at 89.2% and 92.6%; that 4-bit file, computed in floating point, is itself at 88.7% and 91.7%, so its gap is the file's, not the whole numbers'. On both, the scores after a short text matched the definition bit for bit on the M4 Pro processor.
 
