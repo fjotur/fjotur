@@ -57,6 +57,7 @@ export interface ModelView {
   downloading: (ModelOnMachine & { machine: string }) | null;
   failed: (ModelOnMachine & { machine: string }) | null;
   running: boolean;
+  onlyServed: boolean; // what the pool serves and nothing else, laid out or not: there is nothing to switch to it
   whyNot: string | null;
   // What would make it fit: the machine that has the least to add, or else one more machine, rounded up to half a GB.
   short: { machine: string; bytes: number } | { machine: null; bytes: number } | null;
@@ -357,6 +358,7 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
       downloading: where.find((w) => w.state === "downloading") || null,
       failed: where.find((w) => w.state === "failed") || null,
       running: !placed?.measuring && isRunning(placed),
+      onlyServed: placed !== undefined && Object.keys(pool?.models || {}).length === 1,
       whyNot: placed?.measuring ? null : placed?.why_not || null,
       short: placed?.measuring || isRunning(placed) ? null : shortOf(placed?.missing),
       devices: placed?.devices || [],

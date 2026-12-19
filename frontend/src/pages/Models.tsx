@@ -73,7 +73,7 @@ export function Models() {
                 {canChange ? (own && m.ready.includes(own.name)
                   ? <button className="small-button" onClick={() => act(() => api.removeModel(m.name))}><Icon of={Trash2} />{t("remove")}</button>
                   : <button className={`small-button${m.ready.length ? "" : " primary"}`} onClick={() => act(() => api.downloadModel(m.name))}><Icon of={Download} />{t("download")}</button>) : null}
-                {canChange && m.ready.length && !m.running && !m.measuring
+                {canChange && m.ready.length && !m.running && !m.measuring && !m.onlyServed
                   ? <button className="small-button shown" disabled={switching} onClick={() => run(m.name)}><Icon of={Play} />{t("serve.run")}</button> : null}
               </div>
             </div>

@@ -509,6 +509,12 @@ describe("switching the model the pool runs", () => {
     expect(of("went_back").map((m) => m.switching)).toEqual([null, { state: "went_back", to: "m14", why: "does not fit" }]);
     expect(of("served").map((m) => m.switching)).toEqual([null, null]);
   });
+  test("the one model served is not offered again, laid out or not; one of two served is", () => {
+    const short = { models: { m14: { why_not: "does not fit" } }, machines: {} } as Pool;
+    const two = { models: { m14: { why_not: "does not fit" }, m72: {} }, machines: {} } as Pool;
+    expect(view.models(catalog, [], short).map((m) => m.onlyServed)).toEqual([true, false]);
+    expect(view.models(catalog, [], two).map((m) => m.onlyServed)).toEqual([false, false]);
+  });
   test("a refusal says what to do; one any change may meet is left to the page", () => {
     expect(view.serveRefused("does_not_fit", { short_gib: 12 }, "google/gemma-4-31B-it")?.vars?.more).toBe("12 GB");
     expect(view.serveRefused("busy", {}, "m72")?.key).toBe("serve.busy");
