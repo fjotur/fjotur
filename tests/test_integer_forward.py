@@ -2800,8 +2800,7 @@ def test_a_layer_of_either_new_kind_takes_the_room_worked_out_beforehand(exporte
 
 def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_kinds, tmp_path, lib, pool, monkeypatch):
     """A model laid out beforehand as one file does not take such a model. A card's core without the card's own
-    kernels does not either, as long as that is not switched on; switched on, it does not have jobs of one share a
-    pass (it says they share with none, and why if asked to). Each in words."""
+    kernels does not either, as long as that is not switched on. Each in words."""
     from fjotur.engines.whole import card, image
 
     assert card.Card.matrix_without_kernels is False  # (not before it has run on a real card)
@@ -2816,10 +2815,6 @@ def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_
     with_kernels = model._said(name)
     model.matrix_alone = True
     assert model._said(name) - with_kernels == card.MATRIX_BY_LIBRARY * heads * wide * key_wide > 0
-    jobs = [model.job(64) for _ in range(2)]
-    assert model.fits_together(jobs[0], 2) == 1
-    with pytest.raises(ValueError, match="do not share a pass on a core without the card's own kernels"):
-        model.together(jobs, [5, 6])
     with pytest.raises(ValueError, match="is not written as one file yet"):
         image.write(loaded(exported_two_kinds, lib, pool), tmp_path / "kept.img")
 
@@ -2883,13 +2878,9 @@ def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_
     jobs = [model.job(64) for _ in texts]
     for one, text in zip(jobs, texts):
         model.part(one, tokens=text[:-3], wanted=0) if len(text) > 3 else None
-    shared = model.fits_together(jobs[0], len(jobs)) > 1  # (without the card's own kernels such jobs share with none, so far: each a pass of its own)
-    assert shared == (how in WHERE_IT_LIES)
+    assert model.fits_together(jobs[0], len(jobs)) >= len(jobs)
     for back in (3, 2, 1):
-        if shared:
-            _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
-        else:
-            rows = [model.part(one, tokens=[text[-back]], scores=True)[1][0] for one, text in zip(jobs, texts)]
+        _, rows = model.together(jobs, [text[-back] for text in texts], scores=True)
         for text, row in zip(texts, rows):
             assert np.array_equal(row, scores(text[:len(text) - back + 1])), (how, len(text), back)
     # a job read in two parts of the model, in two calls: the second part starts after layers of both kinds
@@ -3042,10 +3033,7 @@ def test_a_cards_core_gives_back_the_last_positions_of_a_pass_read_for_that(expo
             each.take_back(kept)
         ends = [job.read, long.read]
         del passes[:]
-        if how in WHERE_IT_LIES:
-            rows = model.together([job, long], [text[end] for end in ends], scores=True)[1]
-        else:  # (without the card's own kernels such jobs share with none, so far: each reads what it owes and its next in a pass of its own)
-            rows = [model.part(each, tokens=[text[end]], scores=True)[1][0] for each, end in zip((job, long), ends)]
+        rows = model.together([job, long], [text[end] for end in ends], scores=True)[1]
         assert all(np.array_equal(row, want[end]) for row, end in zip(rows, ends)) and len(passes) == 2 and job.back is None and long.back is None
         with pytest.raises(ValueError, match="all of them or none"):
             job.take_back(1)
