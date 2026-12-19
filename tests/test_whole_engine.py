@@ -4592,11 +4592,13 @@ def choosing(kept: str, monkeypatch, **said):
     if kept.startswith("no kernels"):
         monkeypatch.setattr(card.Card, "choosing_without_kernels", True)
         monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
+        if kept.endswith("a stretch at a time"):  # (as a long text's places are gone through: here, any more than 32)
+            monkeypatch.setattr(card, "STRETCH", 16)
         return card.Card("cpu", kept=card.computed_again if kept.endswith("passes kept") else None, **said)
     return with_its_own_kernels(**said, **({} if kept == "passes kept" else {"kept": None}))
 
 
-@pytest.mark.parametrize("kept", ["passes kept", "step by step", "no kernels, passes kept", "no kernels, step by step"])
+@pytest.mark.parametrize("kept", ["passes kept", "step by step", "no kernels, passes kept", "no kernels, step by step", "no kernels, a stretch at a time"])
 def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on(exported_choosing, tmp_path, kept, monkeypatch):  # noqa: F811
     """A card's core with its own kernels (on a card where there is one; else their text run on this processor) and one without them, holding the layers after the one a
     table is read before: a text several times as long as such a model always looks at gives the reference's
@@ -4661,7 +4663,7 @@ def test_a_cards_core_without_its_own_kernels_does_not_choose_before_that_is_swi
         assert model._said(name) - with_kernels == (card.CHOOSING_BY_LIBRARY * positions * 4 + card.KEYS_SIDE_BY_SIDE * jobs * 32) * (512 // group) > 0
 
 
-@pytest.mark.parametrize("kept", ["passes kept", "no kernels, passes kept", "no kernels, step by step"])
+@pytest.mark.parametrize("kept", ["passes kept", "no kernels, passes kept", "no kernels, step by step", "no kernels, a stretch at a time"])
 def test_a_cards_core_chooses_for_jobs_that_share_passes(tmp_path, kept, monkeypatch):
     """The model of several streams without its table, its attention looking at 16 chosen positions, whole on a
     card's core (its own kernels, on a card where there is one; and without them): jobs of different lengths written a token at a
@@ -4742,7 +4744,8 @@ def test_the_librarys_operations_keep_each_groups_key_and_score_the_groups_as_th
 
     choosing_keeps_each_groups_key_and_scores_the_groups_as_the_reference_does(
         arrays, group_keys, lambda q, kept, whose, full, groups, by, bits: card_chosen.groups_scored(
-            torch, q, torch.stack([kept[job] for job in whose]), full, by, bits, integer_spec.STREAM, integer_spec.shift))
+            torch, q, torch.stack([kept[job] for job in whose]), full, by, bits, integer_spec.STREAM, integer_spec.shift,
+            lambda q, keys: (q[:, :, None, :].long() * keys[:, None, :, :].long()).sum(-1)))  # (in whole numbers; a card's core says how it sums them exactly)
 
 
 def choosing_keeps_each_groups_key_and_scores_the_groups_as_the_reference_does(arrays, group_keys, groups_scored):

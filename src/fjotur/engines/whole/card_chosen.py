@@ -54,7 +54,7 @@ def group_keys(t, small, sums, keys, begins, more, start, group: int, key_of):
     return t.where((more > 0)[:, None], summed.gather(1, last)[:, 0], sums), kept
 
 
-def groups_scored(t, q, keys, whole, by, bits: int, limit: int, shift):
+def groups_scored(t, q, keys, whole, by, bits: int, limit: int, shift, products):
     """The whole number each position orders its job's groups by, positions x groups: a group's score with its
     number under it, so that of groups scored alike the earlier is the larger, and no two are alike; -1 for a
     group that is not whole yet.
@@ -63,10 +63,10 @@ def groups_scored(t, q, keys, whole, by, bits: int, limit: int, shift):
     groups x a key's width where the positions are one job's, else positions x groups x a key's width;
     ``whole``: how many of its job's groups are whole once each position is read. A group's score is the sum
     over a position's queries of what each makes of the group's key, shifted by ``by`` (``shift``), within
-    ``limit`` and not below nothing. The products are summed in floating point of 64 bits, which holds them
-    exactly: a product is below 2^30 and a key has no more than 1,024 numbers."""
+    ``limit`` and not below nothing. ``products``: every one of the queries against every one of the keys, the
+    sums of their numbers' products to the last unit, positions x queries x groups (a card need not have floating
+    point of 64 bits, which would hold them: the caller says how they are summed exactly there)."""
     groups = keys.shape[-2]
-    products = t.matmul(q.double(), keys.double().transpose(-1, -2)).long()  # positions x queries x groups
-    each = t.clamp(shift(products, by), -limit, limit).clamp(min=0).sum(dim=1)
+    each = t.clamp(shift(products(q, keys), by), -limit, limit).clamp(min=0).sum(dim=1)
     number = t.arange(groups, device=q.device)
     return t.where(number[None, :] < whole[:, None], each * (1 << bits) + ((1 << bits) - 1 - number), t.full_like(each, -1))

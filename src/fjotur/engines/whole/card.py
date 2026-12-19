@@ -176,11 +176,11 @@ STREAMS_HOLD = 12  # bytes a pass holds for each number of a position's several 
 # times, on a Mac's graphics processor; what an operation holds while it works is not in that, so more is said.
 MATRIX_BY_LIBRARY = 8 * 8
 # Bytes a pass holds where the places attention looks at are chosen by the library's operations (``card_chosen``),
-# for each of a position's small queries and each group there is before it: the products of the queries and the
-# groups' keys as floating point of 64 bits, shifted, limited and summed (four of them at a time, reckoned, not
-# measured on any card); and for each number of a job's groups' keys, where several jobs' are put one under another
-# for a pass they share: the keys and those as floating point.
-CHOOSING_BY_LIBRARY, KEYS_SIDE_BY_SIDE = 4 * 8, 2 + 8
+# for each of a position's small queries and each group there is before it: the four products of the halves of
+# the queries and the groups' keys in floating point and as whole numbers, their sum, and that shifted, limited
+# and summed (reckoned, not measured on any card); and for each number of a job's groups' keys, where several
+# jobs' are put one under another for a pass they share: the keys and their halves as floating point.
+CHOOSING_BY_LIBRARY, KEYS_SIDE_BY_SIDE = 4 * (4 + 8) + 3 * 8, 2 + 2 * 4
 SLOWEST, FASTEST = -22 * 2**11, 4 * 2**11  # the logarithms of a rate the table of what a matrix keeps goes from and to, in 2^-11 (the spec's)
 ALL_OR_NONE = "a layer that keeps a matrix does not keep it as it stood at each token, so all of them or none"
 OR_OF_SUCH_A_PASS = " (or those of a pass read to be taken back)"
@@ -1408,6 +1408,7 @@ def _key_of(model, gain, by):
 def _hidden_but(t, looks, last, places: int):
     """Positions x ``places``, true where a position does not look: everywhere but at the places listed for it
     (``looks``, positions x some) up to the ``last`` of them that counts."""
+    looks = looks[:, :int(last.max()) + 1]  # (a list is as long as the text; what counts of it, a few more than are chosen)
     counts = t.arange(looks.shape[1], device=looks.device)[None, :] <= last[:, None]
     hidden = t.ones((looks.shape[0], places + 1), dtype=t.bool, device=looks.device)
     return hidden.scatter(1, t.where(counts, looks, t.full_like(looks, places)), False)[:, :places]  # (what does not count: the one place more)
@@ -1479,7 +1480,9 @@ class _OfOneJob:
         whole (no fewer than are chosen), which are all that count."""
         model = self.model
         groups = min(groups, max(int(whole.max()), model.chooses[0] // model.chooses[1]))
-        return card_chosen.groups_scored(model.card.t, q, self.chosen[0][number, :groups], whole, by, model.GROUPS_BITS, STREAM, model._shift)
+        # (queries and keys are of 16 bits, as a head's are: their products are summed as a head's scores are)
+        return card_chosen.groups_scored(model.card.t, q, self.chosen[0][number, :groups], whole, by, model.GROUPS_BITS, STREAM, model._shift,
+                                         lambda q, keys: model._asked_of(q[None], keys[None])[0])
 
     def hiding_but(self, at, looks, last):
         """As ``hiding``, of positions that look only at the places listed for them."""
@@ -1606,7 +1609,7 @@ class _OfSeveralJobs:
         groups = min(groups, max(int(whole.max()), model.chooses[0] // model.chooses[1]))
         keys = t.stack([keys[number, :groups] for keys, _ in self.chosen])
         keys = t.cat([keys, keys.new_zeros((self.n - len(self.chosen), *keys.shape[1:]))])
-        return card_chosen.groups_scored(t, q, keys, whole, by, model.GROUPS_BITS, STREAM, model._shift)
+        return card_chosen.groups_scored(t, q, keys, whole, by, model.GROUPS_BITS, STREAM, model._shift, lambda q, keys: model._asked_of(q[:, None], keys)[:, 0])
 
     def hiding_but(self, at, looks, last):
         hidden = _hidden_but(self.model.card.t, looks, last, self.before(at))
