@@ -4594,7 +4594,7 @@ def choosing(kept: str, monkeypatch, **said):
         monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
         if kept.endswith("a stretch at a time"):  # (as a long text's places are gone through: here, any more than 32)
             monkeypatch.setattr(card, "STRETCH", 16)
-        return card.Card("cpu", kept=card.computed_again if kept.endswith("passes kept") else None, **said)
+        return card.Card("cpu", kept=card.computed_again if kept.endswith("passes kept") else None, own=None, **said)  # (said, for a card whose maker has kernels)
     return with_its_own_kernels(**said, **({} if kept == "passes kept" else {"kept": None}))
 
 

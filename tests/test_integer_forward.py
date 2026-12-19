@@ -2282,8 +2282,10 @@ def cards_core(how):
         import kernels_on_a_processor
 
         return card.Card("cpu", kept=None if how.endswith("step by step") else card.computed_again, own=kernels_on_a_processor.here(torch))
-    return {"step by step": lambda: card.Card("cpu", kept=None), "passes kept": lambda: card.Card("cpu", kept=card.computed_again),
-            "weights as bytes": lambda: card.Card("cpu", kept=card.computed_again, weights="bytes"),
+    # (the first three are without kernels of the card's own, and said to be: run on a card whose maker has some
+    # (``experiments/other-makers/compared_in_tests.py``), a core not told would be given them)
+    return {"step by step": lambda: card.Card("cpu", kept=None, own=None), "passes kept": lambda: card.Card("cpu", kept=card.computed_again, own=None),
+            "weights as bytes": lambda: card.Card("cpu", kept=card.computed_again, weights="bytes", own=None),
             # on a card: recorded, with its runs of small steps made one kernel each and its own kernels; and without each of those
             "recorded": lambda: card.Card("cuda"), "recorded, separate steps": lambda: card.Card("cuda", fused=False),
             "recorded, no kernel of its own": lambda: card.Card("cuda", own=None), "on a card, step by step": lambda: card.Card("cuda", kept=None)}[how]()

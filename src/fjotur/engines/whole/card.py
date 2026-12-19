@@ -1607,6 +1607,7 @@ class _OfSeveralJobs:
     def groups_scored(self, number, q, whole, groups, by):
         model, t = self.model, self.model.card.t
         groups = min(groups, max(int(whole.max()), model.chooses[0] // model.chooses[1]))
+        # (jobs side by side hold memory of one size, which each has room for: every one has that many groups' keys)
         keys = t.stack([keys[number, :groups] for keys, _ in self.chosen])
         keys = t.cat([keys, keys.new_zeros((self.n - len(self.chosen), *keys.shape[1:]))])
         return card_chosen.groups_scored(t, q, keys, whole, by, model.GROUPS_BITS, STREAM, model._shift, lambda q, keys: model._asked_of(q[:, None], keys)[:, 0])
