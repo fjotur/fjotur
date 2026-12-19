@@ -2923,8 +2923,8 @@ def test_a_layer_that_keeps_a_matrix_is_the_references_on_a_cards_core(exported_
         assert all(np.array_equal(mine, theirs) for mine, theirs in zip(job.layer(layer), again.layer(layer), strict=True)), (how, layer)
 
 
-@pytest.mark.parametrize("how", WHERE_IT_LIES)  # (it has jobs share passes, which such jobs do not without the card's own kernels, so far)
-def test_a_cards_core_gives_back_the_last_positions_of_a_pass_read_for_that(exported_two_kinds, lib, pool, how):
+@pytest.mark.parametrize("how", KEEPING_A_MATRIX)
+def test_a_cards_core_gives_back_the_last_positions_of_a_pass_read_for_that(exported_two_kinds, lib, pool, how, without_kernels_too):
     """A job on a card's core whose layers keep a matrix gives back the last positions of a pass read for that, as
     one on the processor's core does: in every number it remembers and in what it reads next it is the job that
     never read them, whether its memory is looked at before it reads on or not, for the whole model and for either
@@ -3036,7 +3036,10 @@ def test_a_cards_core_gives_back_the_last_positions_of_a_pass_read_for_that(expo
             each.take_back(kept)
         ends = [job.read, long.read]
         del passes[:]
-        rows = model.together([job, long], [text[end] for end in ends], scores=True)[1]
+        if how in WHERE_IT_LIES:
+            rows = model.together([job, long], [text[end] for end in ends], scores=True)[1]
+        else:  # (without the card's own kernels such jobs share with none, so far: each reads what it owes and its next in a pass of its own)
+            rows = [model.part(each, tokens=[text[end]], scores=True)[1][0] for each, end in zip((job, long), ends)]
         assert all(np.array_equal(row, want[end]) for row, end in zip(rows, ends)) and len(passes) == 2 and job.back is None and long.back is None
         with pytest.raises(ValueError, match="all of them or none"):
             job.take_back(1)
