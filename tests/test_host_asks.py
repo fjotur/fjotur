@@ -117,6 +117,10 @@ def test_a_host_that_starts_again_marks_what_it_was_running_lost_and_forgets_old
     gate = threading.Event()
     asks = Asks(tmp_path, chunks("abc", gate=gate))
     job = asks.start("owner", {"model": "o/m", "prompt": "x"})["job_id"]
+    for _ in range(100):  # the host stops while the ask runs, not before it has begun to
+        if asks.status("owner", job, wait=0.05)["state"] == "running":
+            break
+    assert asks.status("owner", job)["state"] == "running"
     old = tmp_path / "owner" / "ask-aaaaaaaaaaaa.json"
     old.write_text(json.dumps({"job_id": "ask-aaaaaaaaaaaa", "caller": "owner", "state": "done", "created_at": time.time() - 8 * 86400}))
     again = Asks(tmp_path, chunks(""))
