@@ -3,13 +3,14 @@
 Models write calls in their own ways: Qwen2.5's (and Hermes') put a JSON object between ``<tool_call>`` and
 ``</tool_call>``; Qwen3.6's and later put ``<function=name>`` and a ``<parameter=name>`` block a parameter there
 instead (a string as it is, anything else as JSON); gpt-oss writes Harmony's channels; Gemma 4 writes ``call:name{…}`` between marks of its
-own, its arguments in a notation that is not JSON. Each way is a ``CallFormat``; the codec finds which one its
+own, its arguments in a notation that is not JSON; Muse Glimmer writes tags that are plain text, a message a call. Each way is a ``CallFormat``; the codec finds which one its
 tokenizer has (``found``), as it finds how the model marks its thinking. A model with none is not given tools: a
 request with ``tools`` is refused for it, rather than its calls given back as text.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import secrets
@@ -93,8 +94,7 @@ class FunctionTags:
     def read(self, text: str, tools: Sequence[dict] = ()) -> list[dict] | None:
         if self._CALL.sub("", text).strip():
             return None  # something besides calls after the first: not read as calls
-        types = {(t.get("function") or {}).get("name"): ((t.get("function") or {}).get("parameters") or {}).get("properties") or {}
-                 for t in tools}
+        types = _parameters_of(tools)
         calls = []
         for name, body in self._CALL.findall(text):
             name = name.strip()
@@ -103,14 +103,24 @@ class FunctionTags:
             arguments = {}
             for parameter, value in self._PARAMETER.findall(body):
                 parameter = parameter.strip()
-                kind = (types.get(name, {}).get(parameter) or {}).get("type")
-                if kind == "string" or kind is None and not _json(value)[0]:
-                    arguments[parameter] = value
-                else:
-                    ok, read = _json(value)
-                    arguments[parameter] = read if ok else value
+                arguments[parameter] = _of_type((types.get(name, {}).get(parameter) or {}).get("type"), value)
             calls.append(call_of(name, arguments))
         return calls or None
+
+
+def _parameters_of(tools: Sequence[dict]) -> dict[str, dict]:
+    """Each tool's parameters and their schemas, by the tool's name."""
+    return {(t.get("function") or {}).get("name"): ((t.get("function") or {}).get("parameters") or {}).get("properties") or {}
+            for t in tools}
+
+
+def _of_type(kind, value: str):
+    """A value written as it is where it is a string and as JSON where it is not, read by the type its schema gives
+    (``kind``; None where it gives none): as written, too, where it is not the JSON it should be."""
+    if kind == "string":
+        return value
+    ok, read = _json(value)
+    return read if ok else value
 
 
 def _json(text: str) -> tuple[bool, object]:
@@ -261,6 +271,43 @@ class BracedCalls:
             at += 1
 
 
+class AddressedCalls:
+    """Muse Glimmer's: a message to the tool (``thinking.Addressed``), its text ``<atem:function_calls>``, then
+    ``<atem:invoke name="NAME">`` with each parameter as ``<atem:parameter name="KEY">value</atem:parameter>``, then
+    ``</atem:invoke>`` and ``</atem:function_calls>``: one call a message, several calls several messages, whose texts
+    follow one another here. A string is written as it is, its spaces and line breaks its own, anything else as JSON;
+    names are escaped as in an attribute, values are not (so a value ends at the closing tag that another parameter or
+    the call's end follows). The tags are plain text to the tokenizer, not tokens of their own: found where the model's
+    template writes them. With no token of its own to open a call there is no grammar for it here: calls are read once
+    written."""
+
+    OPEN, CLOSE = "<atem:function_calls>", "</atem:function_calls>"
+    opening = OPEN
+    ends = ()
+    _CALL = re.compile(r'<atem:function_calls>\s*<atem:invoke name="([^"\n]+)">(.*?)</atem:invoke>\s*</atem:function_calls>', re.S)
+    _PARAMETER = re.compile(r'\s*<atem:parameter name="([^"\n]+)">(.*?)</atem:parameter>(?=\s*(?:<atem:parameter name="|\Z))', re.S)
+
+    @classmethod
+    def found(cls, encode: Callable[[str], Sequence[int]], decode: Callable[[Sequence[int]], str],
+              template: str = "") -> AddressedCalls | None:
+        return cls() if cls.OPEN in template and '<atem:invoke name="' in template else None
+
+    def start(self, text: str) -> int:
+        return text.find(self.OPEN)
+
+    def read(self, text: str, tools: Sequence[dict] = ()) -> list[dict] | None:
+        if self._CALL.sub("", text).strip():
+            return None  # something besides calls after the first: not read as calls
+        types, calls = _parameters_of(tools), []
+        for name, body in self._CALL.findall(text):
+            if self._PARAMETER.sub("", body).strip():
+                return None
+            name = html.unescape(name)
+            schemas, written = types.get(name, {}), [(html.unescape(key), value) for key, value in self._PARAMETER.findall(body)]
+            calls.append(call_of(name, {key: _of_type((schemas.get(key) or {}).get("type"), value) for key, value in written}))
+        return calls or None
+
+
 def _past_blanks(text: str, at: int) -> int:
     while at < len(text) and text[at].isspace():
         at += 1
@@ -268,7 +315,7 @@ def _past_blanks(text: str, at: int) -> int:
 
 
 # Tried in this order: FunctionTags uses ToolCallTags' marks too. (Gemma's marks are its own.)
-FORMATS = (HarmonyCalls, FunctionTags, ToolCallTags, BracedCalls)
+FORMATS = (HarmonyCalls, FunctionTags, ToolCallTags, BracedCalls, AddressedCalls)
 
 
 def arguments_as_objects(messages: list[dict]) -> list[dict]:

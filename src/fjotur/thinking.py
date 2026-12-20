@@ -4,7 +4,8 @@ Models mark their thinking in different ways: the Qwen and DeepSeek families
 put it between ``<think>`` and ``</think>``; gpt-oss writes messages on
 channels (harmony), its thinking on "analysis" and its answer on "final";
 Gemma 4 opens a channel with one mark, names it on that line, and closes it
-with another.
+with another; Muse Glimmer addresses each message it writes, its thinking to
+itself.
 Each way is a ``Format``; a model's codec finds the one its tokenizer has,
 and makes a ``Sorting`` for each answer, which says of every token written
 whether it is thinking, answer, or a mark that is neither.
@@ -212,6 +213,57 @@ class _Channelled:
         return None  # a mark, or part of the line that names the channel
 
 
+class Addressed:
+    """Muse Glimmer's messages: each ``<|start|>`` role `` to=`` whom ``<|message|>`` text, ended by ``<|eom|>`` where
+    the turn goes on and by ``<|eot|>`` where it is over. The prompt ends where the assistant's role has been given.
+    A message to "self" is thinking. One to "user" is the answer, and so is one to "commentary" (said to the user while
+    it goes on working). Any other is to a tool:
+    its text is a whole call in tags of its own, which is read where the answer's text is (``tool_calls.AddressedCalls``),
+    so it counts as answer here."""
+
+    MARKS = ("<|start|>", "<|message|>", "<|eom|>", "<|eot|>")
+
+    def __init__(self, marks: dict[str, int], decode: Callable[[Sequence[int]], str]) -> None:
+        self._marks, self._decode = marks, decode
+
+    @classmethod
+    def found(cls, encode: Callable[[str], Sequence[int]], decode: Callable[[Sequence[int]], str]) -> Addressed | None:
+        marks = {mark: one_token(encode, mark) for mark in cls.MARKS}
+        if any(token is None for token in marks.values()):
+            return None
+        return cls(marks, decode)
+
+    def thinks(self, prompt: Sequence[int]) -> bool:
+        return True  # it is asked how much to reason, never not to
+
+    def sorting(self, prompt: Sequence[int]) -> Sorting:
+        return _Messages(self._marks, self._decode)
+
+    def answer_after(self) -> None:
+        return None  # its answer is a message, opened by a header of several tokens
+
+
+class _Messages:
+    def __init__(self, marks: dict[str, int], decode: Callable[[Sequence[int]], str]) -> None:
+        self._by_token, self._decode = {token: mark for mark, token in marks.items()}, decode
+        self._part, self._head, self._kind = "head", [], ANSWER
+
+    def sort(self, token: int) -> str | None:
+        mark = self._by_token.get(token)
+        if mark == "<|start|>":
+            self._part, self._head = "head", []
+        elif mark == "<|message|>":
+            to = re.search(r"to=(\S+)", self._decode(self._head))
+            self._part, self._kind = "text", THINKING if to and to.group(1) == "self" else ANSWER
+        elif mark is not None:
+            self._part = "between"
+        elif self._part == "text":
+            return self._kind
+        elif self._part == "head":
+            self._head.append(token)
+        return None  # a mark, or part of a message's head (its role, and whom it is to)
+
+
 # Tried in this order: a tokenizer with harmony's marks may spell <think> too. (Gemma's marks are not harmony's:
 # ``<|channel>`` and ``<channel|>``, where harmony has ``<|channel|>``.)
-FORMATS = (Harmony, ThinkTags, ChannelMarks)
+FORMATS = (Harmony, ThinkTags, ChannelMarks, Addressed)
