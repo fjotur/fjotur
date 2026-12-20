@@ -8,6 +8,7 @@ Skipped unless PyTorch and transformers are installed; nothing is downloaded.
 import json
 import pathlib
 import shutil
+import sys
 
 import pytest
 
@@ -43,7 +44,7 @@ FAMILIES = {  # the library's class, its configuration's, and what it is made wi
         vision_config=dict(hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2, head_dim=16),
         audio_config=None)),
     "Muse Glimmer": ("MuseGlimmerForConditionalGeneration", "MuseGlimmerConfig", dict(
-        text_config=SMALL | dict(sliding_window=32, bos_token_id=1, eos_token_id=2, pad_token_id=0),
+        text_config=SMALL | dict(sliding_window=32, bos_token_id=1, eos_token_id=2, pad_token_id=0), out_hidden_size=128, projector_hidden_size=64,
         vision_config=dict(hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=2, layer_types=["full_attention"]))),
     "GLM-4.7-Flash": ("Glm4MoeLiteForCausalLM", "Glm4MoeLiteConfig", SMALL | EXPERTS | dict(
         num_key_value_heads=4, n_routed_experts=8, first_k_dense_replace=1)),
@@ -133,6 +134,20 @@ def test_the_scores_are_those_of_another_implementation_of_the_family(made, open
     assert np.abs(ours - theirs).max() < 1e-3 * ours.std() and (ours.argmax(1) == theirs.argmax(1)).all()
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float16", "bfloat16"])
+@pytest.mark.parametrize("name", ["muse_glimmer", "qwen3_5_moe"])
+def test_the_scores_are_those_another_implementation_gave_on_another_machine(name, dtype):
+    """As the test above, where mlx_lm does not run: on Linux this is the only other implementation they are set beside."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "small_originals"))
+    import compared
+
+    found = compared.said_of(*compared.read(compared.KEPT / name, "cpu", dtype))
+    assert compared.passes(found, name, dtype), found
+    with np.load(compared.KEPT / name / "scores.npz") as kept:
+        wrong = np.roll(kept["scores"], 1, axis=0)  # (the check does tell: another position's scores do not pass)
+    assert not compared.passes(compared.said_of(wrong, np.roll(wrong, -1, axis=0)), name, dtype)
+
+
 def of_equals_the(which, monkeypatch):
     """Of equal values ``Tensor.topk`` takes any, and takes others on another kind of processor. Qwen4 chooses the
     stretches of text a position looks at with it, by scores that are exactly 0 for a stretch no head is drawn to: here
@@ -140,15 +155,13 @@ def of_equals_the(which, monkeypatch):
     topk, met = torch.Tensor.topk, []
 
     def settled(self, k, dim=-1, **said):
-        got = topk(self, k, dim=dim, **said)
-        if self.dim() != 1 or len(self) <= k:
-            return got
-        over, level = ((self > got.values.min()).nonzero().flatten(), (self == got.values.min()).nonzero().flatten())
-        wanted = k - len(over)
-        if len(level) > wanted:
-            met.append(float(got.values.min()))
-        at = torch.cat([over, level[:wanted] if which == "earliest" else level[len(level) - wanted:]])
-        return type(got)((self[at], at))
+        if self.shape[dim] <= k:
+            return topk(self, k, dim=dim, **said)
+        each = self if which == "earliest" else self.flip(dim)
+        values, at = each.sort(dim=dim, descending=True, stable=True)
+        met.extend(values.select(dim, k)[values.select(dim, k) == values.select(dim, k - 1)].flatten().tolist())
+        at = at.narrow(dim, 0, k)
+        return torch.return_types.topk((values.narrow(dim, 0, k), at if which == "earliest" else self.shape[dim] - 1 - at))
 
     monkeypatch.setattr(torch.Tensor, "topk", settled)
     return met
@@ -165,7 +178,7 @@ def test_qwen4s_scores_are_the_ones_kept(opened, tmp_path, monkeypatch, dtype, w
     texts = json.loads((kept / "texts.json").read_text())
     for name, theirs in np.load(kept / "scores.npz").items():
         assert off(read(engine, ref, name, texts[name]), theirs) < within
-    assert met and not any(met)  # two of the texts have stretches level at the cut, all of them at 0
+    assert 0 in met and not any(level for level in met if level > -1e30)  # two of the texts have stretches level at the cut, all of them at 0 (from 5.27 also those out of sight, level at the lowest number)
     if dtype == "float32":  # which of them is taken does show: the last position of those texts looks elsewhere
         of_equals_the("latest", monkeypatch)
         assert off(read(engine, ref, "again", texts["21"]), np.load(kept / "scores.npz")["21"]) == pytest.approx(0.0088080, abs=1e-5)
