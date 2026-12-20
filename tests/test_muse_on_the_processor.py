@@ -2,6 +2,7 @@
 core is used (a token at a time, many in a call, several jobs in a pass, on one thread and several), handed over,
 cut in two, and with tokens taken back past a layer's window. A core that does not compute such a model says so."""
 
+import dataclasses
 import sys
 
 import pytest
@@ -209,13 +210,13 @@ def test_the_model_is_not_an_empty_one(muse, request):
 
 def test_a_core_that_does_not_compute_it_says_so(muse, tmp_path):
     """A core that does not know this kind of layer refuses the file by that, and reads it as no other kind: the
-    cores of the first forms, a card's core (which computes Gemma 4's layers, whose number this is not), and a
-    model laid out in a file to be mapped (which has no place for a gate yet)."""
-    for computes in (shifts.EARLIEST, card.COMPUTES):
+    cores of the first forms, a core that computes Gemma 4's layers and not these (whose number this is not), and
+    a model laid out in a file to be mapped (which has no place for a gate yet). A card's core computes it
+    (``test_muse_on_a_cards_core``)."""
+    gemmas_only = dataclasses.replace(card.COMPUTES, kinds=tuple(kind for kind in card.COMPUTES.kinds if kind != shifts.NORMED_LET))
+    for computes in (shifts.EARLIEST, gemmas_only):
         with pytest.raises(ValueError, match="'kinds'"):
             shifts.of(muse, computes)
-    with pytest.raises(ValueError, match="'kinds'"):
-        card.Card("cpu", kept=None).open(muse)
     np.savez(tmp_path / "muse.npz", **muse)
     core = Processor((1, 1))
     try:

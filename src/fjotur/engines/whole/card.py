@@ -78,7 +78,7 @@ ROUTED = (LIMIT - 1) // (255 * 128)
 # matrix for it), with what each step makes normalised before it is added; scores bent towards a limit before
 # they are given out (the file's "cap": ``BentThere``); and a feed-forward step that is a dense step with a mixture
 # of experts beside it (the file's "feed": ``OnCard._beside``).
-COMPUTES = dataclasses.replace(by_grids.EARLIEST, kinds=(*by_grids.EARLIEST.kinds, by_grids.NORMED), own_sizes=True, windows=(by_grids.ATTENTION, by_grids.NORMED),
+COMPUTES = dataclasses.replace(by_grids.EARLIEST, kinds=(*by_grids.EARLIEST.kinds, *by_grids.NORMED_AS), own_sizes=True, windows=(by_grids.ATTENTION, *by_grids.NORMED_AS),
                                floors=True, scales=True, values_from_keys=True, capped=True,
                                forms={**by_grids.EARLIEST.forms, "rows": (0, 1), "resid.bits": (24, 32), "inner": (0, 1), "back": (0, 1),
                                       "feed": (by_grids.DENSE_OR_MIXTURE, by_grids.BESIDE)})
@@ -1904,7 +1904,7 @@ class OnCard:
         self.at = by_grids.layouts(arrays)
         self.alike = all(at == self.at[0] for at in self.at)
         # (each of a score's four sums of halves is taken in floating point, of ``SCORED`` columns at most: ``_attend``)
-        normed = "kinds" in keys and by_grids.NORMED in [int(kind) for kind in arrays["kinds"]]
+        normed = "kinds" in keys and any(int(kind) in by_grids.NORMED_AS for kind in arrays["kinds"])
         # The matrices kept in runs of small whole numbers (name -> kind; ``runs``): they stay packed on the card
         self.in_runs = by_runs.refuse_unless_computed(arrays, self.run, self.mix, RUNS_SUMMED)
         self.shapes = shapes_with_runs(arrays, self.in_runs)
@@ -1993,6 +1993,8 @@ class OnCard:
         # Each layer's table of turnings has a row for every position and a column for every pair of the columns the
         # layer turns: one that has fewer would be read past its end on the card, with no word.
         for number, at in enumerate(self.at):
+            if not at.turned:  # (a layer that turns nothing reads no table)
+                continue
             if tuple(self.shapes["cos" + at.table]) != (self.shapes["cos"][0], at.turned // 2) or self.shapes["sin" + at.table] != self.shapes["cos" + at.table]:
                 raise ValueError(f"layer {number} turns {at.turned} columns of a head by the position, and its table of turnings (the file's 'cos{at.table}', 'sin{at.table}') "
                                  f"is not of {self.shapes['cos'][0]} positions by {at.turned // 2} pairs of columns")
@@ -2015,7 +2017,7 @@ class OnCard:
         # what a gate lets through (and a shared expert counts for, and several streams are weighted by), and under what a row of small numbers is doubled
         if self.shared or self.streams > 1 or any(kind != by_grids.ATTENTION for kind in self.kinds):
             self.always["rows_small"] = whole([2 ** (13 - i) for i in range(14)])
-            if self.shared or self.streams > 1 or any(kind in (by_grids.GATED, by_grids.MATRIX) for kind in self.kinds):
+            if self.shared or self.streams > 1 or any(of.lets or of.kind == by_grids.MATRIX for of in self.shifts.layers):
                 self.always["sigmoid"] = whole(arrays["sigmoid"])
         # Where what a step makes is normalised before it is added: each layer's gains for what its two steps make,
         # every column's shift after them, and the small number under each root with its root rounded up.
@@ -2365,8 +2367,8 @@ class OnCard:
                 held["shared.curve"] = self.whole(self.a[f"{n}.shared.curve"])
             for name in self._gains(n):
                 held[name] = self.whole(self.a[f"{n}.{name}"])
-            if self.kinds[n] == by_grids.NORMED:  # under the root of each head's query, key and value: the small number, and its root rounded up
-                held["floors"] = {short: tuple(int(number) for number in self.a[f"{n}.{short}.floor"]) for short in "qkv"}
+            if self.kinds[n] in by_grids.NORMED_AS:  # under the root of each head's query and key (and value, where it is brought to length one): the small number, and its root rounded up
+                held["floors"] = {short: tuple(int(number) for number in self.a[f"{n}.{short}.floor"]) for short in ("qkv" if self.shifts.layers[n].values_normed else "qk")}
             if self.kinds[n] == by_grids.MATRIX:  # each column's weights over positions (bytes) and its shift; the number under the root of what is read
                 own, (key_heads, heads, key_wide, wide, _) = self.shifts.layers[n].matrix, self.matrices
                 held["taps"] = self._there(np.ascontiguousarray(self.a[f"{n}.taps.w"], dtype=np.int8))
@@ -2397,8 +2399,7 @@ class OnCard:
         feed-forward step is: one gate, up and down; or a router and, where every position goes through one
         expert as well, that expert's and the row it is counted by (the other experts': ``_experts``)."""
         of = self.shifts.layers[layer]
-        more = {by_grids.ATTENTION: [], by_grids.GATED: [("let", False)], by_grids.MATRIX: [("z", False), ("write", False), ("fade", True)],
-                by_grids.NORMED: []}[self.kinds[layer]]
+        more = [("z", False), ("write", False), ("fade", True)] if self.kinds[layer] == by_grids.MATRIX else [("let", False)] if of.lets else []  # (a gate is summed beside the query)
         if self.chooses and self.kinds[layer] == by_grids.GATED:  # what its positions are chosen by: the small queries' and the small key's sums
             more = [*more, ("choose.q", False), ("choose.k", False)]
         # (a layer whose values are its keys' sums has no product for them)
@@ -2446,7 +2447,8 @@ class OnCard:
     def _gains(self, layer: int) -> tuple:
         """What a layer has in whole numbers besides its products and its curve, by name: the gains a head's query and
         key take (attention with a gate); what each head adds to its fading and the gains of what is read (a matrix kept)."""
-        gains = {by_grids.ATTENTION: (), by_grids.GATED: ("q.gain", "k.gain"), by_grids.MATRIX: ("fade.A", "read.gain"), by_grids.NORMED: ("q.gain", "k.gain")}[self.kinds[layer]]
+        kind = self.kinds[layer]
+        gains = () if kind == by_grids.ATTENTION else ("fade.A", "read.gain") if kind == by_grids.MATRIX else ("q.gain", "k.gain")  # (every kind that brings a head's query and key to length one)
         return (*gains, "choose.q.gain", "choose.k.gain") if self.chooses and self.kinds[layer] == by_grids.GATED else gains
 
     def kept_shapes(self) -> tuple:
@@ -2978,6 +2980,8 @@ class OnCard:
         """A head's first columns turned by the position (all of them, unless the file says how many: ``turned``, a
         layer's own; the model's where none is given); the rest pass as they are."""
         turned = self.turned if turned is None else turned
+        if not turned:
+            return v
         if turned == v.shape[-1]:
             return self._turn(v, cos, sin)
         return self.card.t.cat([self._turn(v[..., :turned], cos, sin), v[..., turned:]], -1)
@@ -3259,14 +3263,16 @@ class OnCard:
             v = k if at.v_from_k else self._product_of(x, held["v"])  # (a value is its key's sum where the layer has no matrix for it)
             q, k, v = q.reshape(n, at.heads, at.head), k.reshape(n, at.kv_heads, at.head), v.reshape(n, at.kv_heads, at.head)
             gated = of.kind == by_grids.GATED
-            if gated:  # each head's query and key brought to length one, with their gains; a gate summed beside them
+            if gated:  # each head's query and key brought to length one, with their gains
                 q, k = self._length_one(q, held["q.gain"], of.by_gain_q), self._length_one(k, held["k.gain"], of.by_gain_k)
-                let = self._product_of(x, held["let"])
-            if of.kind == by_grids.NORMED:
+            let = self._product_of(x, held["let"]) if of.lets else None  # a gate summed beside them, of the same values
+            if of.kind in by_grids.NORMED_AS:
                 # each head's row of each over the root of its squares and the layer's small number, a query and a
-                # key by their gains and a value by none, each rounded once onto its 16-bit grid
+                # key by their gains and a value by none (or as its sum left it, on its grid), each rounded once
+                # onto its 16-bit grid
                 under = held["floors"]
-                v = self._once_over_root(v, under["v"], None, of.by_value, TOP)
+                if of.values_normed:
+                    v = self._once_over_root(v, under["v"], None, of.by_value, TOP)
                 q = self._once_over_root(q, under["q"], held["q.gain"], of.by_gain_q, TOP)
                 k = self._once_over_root(k, under["k"], held["k.gain"], of.by_gain_k, TOP)
             cos, sin = rows.turning(at)
@@ -3274,7 +3280,7 @@ class OnCard:
             k = self._turned(k.swapaxes(0, 1), cos, sin, at.turned)
             looks = self._places_chosen(x, held, of, rows, number, n) if gated and self.chooses else None
             mixed = rows.back(self._looked_back(q, rows, number, layer, k, v.swapaxes(0, 1), looks), at)
-            if gated:  # what attention gave (still on the values' grid) times what its gate lets through, of 2^16
+            if let is not None:  # what attention gave (still on the values' grid) times what its gate lets through, of 2^16
                 mixed = t.clamp(self._shift(mixed * a["sigmoid"][let + TOP], of.by_let), -TOP, TOP)
             h = self._joined(h, of.stream_in, self._product_of(self._narrowed(mixed), held["o"], None), back, layer, "attn")
             h = self._fed_forward(h, held, of, layer)
