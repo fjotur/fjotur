@@ -19,7 +19,7 @@ being written twice.
 Fork `fjotur/fjotur`, make the change on a branch of your fork, and open the pull request against `main`.
 
 Fjotur is developed in another repository, and the public `main` is made from it, so a pull request is not merged with
-GitHub's button. A maintainer reads it, takes its commits into the development repository and runs the tests there. Your
+GitHub's button. A maintainer reads it, takes its commits into the development repository and has them tested. Your
 commits then appear on the public `main` under your name, with your sign-off and a link to the pull request, and the
 pull request is closed with those commits named. GitHub shows it as closed, not as merged.
 

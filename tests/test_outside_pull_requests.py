@@ -46,7 +46,8 @@ def repos(tmp_path, monkeypatch):
     (tools / "gitleaks").write_text("#!/bin/sh\nexit 0\n")
     (tools / "gitleaks").chmod(0o755)
     (tmp_path / "patterns.txt").write_text("a-private-name\n")
-    for name, value in {"PATH": f"{tools}:{os.environ['PATH']}", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+    (tmp_path / "gitconfig").write_text("[safe]\n\tbareRepository = explicit\n")
+    for name, value in {"PATH": f"{tools}:{os.environ['PATH']}", "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
                         "FJOTUR_PUBLIC_PATTERNS": str(tmp_path / "patterns.txt"), "FJOTUR_PUBLIC_APPROVED": os.devnull}.items():
         monkeypatch.setenv(name, value)
     private, public, clone, fork = (tmp_path / n for n in ("private", "public.git", "clone", "fork"))
@@ -124,6 +125,13 @@ def test_another_author_goes_out_only_with_the_pull_request_and_the_sign_off(rep
     assert said.returncode and "NO Pull-request LINE" in said.stderr
 
 
+def test_one_commit_of_the_final_tree_makes_up_no_sign_off(repos):
+    private, _, clone, _ = repos
+    commit(private, f"fix: x\n\nPull-request: {URL}", {"src/a.py": "a = 2\n"}, who=OUTSIDER)
+    said = sync(private, clone, "--squash", ok=False)
+    assert said.returncode and "NOT SIGNED OFF BY ITS AUTHOR" in said.stderr
+
+
 def test_a_name_kept_private_is_found_in_a_contributors_name(repos):
     private, _, clone, _ = repos
     who = ("a-private-name", OUTSIDER[1])
@@ -152,7 +160,7 @@ def test_a_pull_request_merged_in_public_stops_the_sync_until_it_is_taken_in(rep
         assert said.returncode and "DID NOT COME FROM HERE" in said.stderr and "README.md" in said.stderr
     (private / "README.md").write_text("one\n2\nthree\n")
     git(private, "commit", "-qam", "fix: taken in")
-    sync(private, clone, "--squash", PUBLIC_MAIN_TAKEN_IN=git(public, "rev-parse", "main"))
+    sync(private, clone, "--squash", PUBLIC_MAIN_TAKEN_IN=git(public, "--git-dir", str(public), "rev-parse", "main"))
     assert (clone / "README.md").read_text() == "one\n2\nthree\n" and (clone / "src/a.py").read_text() == "a = 2\n"
 
 
@@ -161,6 +169,7 @@ def test_a_pull_request_merged_in_public_stops_the_sync_until_it_is_taken_in(rep
     ({"notes/x.md": "x\n"}, None, "not a path publish.txt lets out"),
     ({"src/.claude/settings.json": "{}\n"}, None, "tools act on this file"),
     ({"src/Claude.md": "x\n"}, None, "tools act on this file"),
+    ({"src/sitecustomize.py": "x = 1\n"}, None, "tools act on this file"),
 ])
 def test_what_is_not_taken_in(repos, files, message, why):
     private, public, _, fork = repos
@@ -179,3 +188,25 @@ def test_a_link_is_not_taken_in(repos):
     git(fork, "commit", "-q", "-m", f"fix: x\n\nSigned-off-by: {OUTSIDER[0]} <{OUTSIDER[1]}>", who=OUTSIDER)
     git(fork, "push", "-q", "-f", "origin", "change:refs/pull/7/head")
     assert "a link or a submodule" in take(private, public, ok=False).stderr
+
+
+def test_a_merge_commit_is_not_taken_in(repos):
+    private, public, _, fork = repos
+    propose(fork, {"src/c.py": "c = 1\n"})
+    git(fork, "checkout", "-q", "main")
+    commit(fork, "fix: theirs", {"src/d.py": "d = 1\n"})
+    git(fork, "push", "-q", "origin", "main")
+    git(fork, "checkout", "-q", "change")
+    git(fork, "merge", "-q", "--no-edit", "main", who=OUTSIDER)
+    git(fork, "push", "-q", "-f", "origin", "change:refs/pull/7/head")
+    assert "merge commit" in take(private, public, ok=False).stderr
+
+
+def test_a_commit_that_does_not_apply_leaves_the_branch_as_it_was(repos):
+    private, public, _, fork = repos
+    propose(fork, {"src/c.py": "c = 1\n"})
+    commit(fork, f"fix: second\n\nSigned-off-by: {OUTSIDER[0]} <{OUTSIDER[1]}>", {"README.md": "one\n2\nthree\n"}, who=OUTSIDER)
+    git(fork, "push", "-q", "-f", "origin", "change:refs/pull/7/head")
+    before = commit(private, "fix: ours", {"README.md": "one\ndeux\nthree\n"})
+    assert "nothing was taken in" in take(private, public, ok=False).stderr
+    assert git(private, "rev-parse", "HEAD") == before and not git(private, "status", "--porcelain")

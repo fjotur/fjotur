@@ -12,7 +12,7 @@
 
 先 fork `fjotur/fjotur`，在你那份 fork 的分支上改，再對 `main` 開 pull request。
 
-Fjotur 在另一個 repo 裡開發，公開的 `main` 是從那裡產生的，所以 pull request 不會用 GitHub 的按鈕合併。維護者會讀過它，把裡面的 commit 帶進開發用的 repo，在那裡跑測試。之後你的 commit 會以你的名字出現在公開的 `main` 上，帶著你的簽署和這個 pull request 的連結；pull request 會關閉，並註明是哪些 commit。GitHub 上會顯示成已關閉，而不是已合併。
+Fjotur 在另一個 repo 裡開發，公開的 `main` 是從那裡產生的，所以 pull request 不會用 GitHub 的按鈕合併。維護者會讀過它，把裡面的 commit 帶進開發用的 repo，並測試過。之後你的 commit 會以你的名字出現在公開的 `main` 上，帶著你的簽署和這個 pull request 的連結；pull request 會關閉，並註明是哪些 commit。GitHub 上會顯示成已關閉，而不是已合併。
 
 ## 簽署（DCO）
 
