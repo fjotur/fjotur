@@ -220,11 +220,13 @@ def _thinks(sent, answer="391", finish="stop", written=40):
 def test_the_thinking_switch_goes_to_the_entry_and_the_thinking_comes_back_apart_from_the_answer(tmp_path):
     sent = []
     asks = Asks(tmp_path, _thinks(sent))
-    jobs = [asks.start("owner", {"model": "o/m", "prompt": "17 x 23?", **given})["job_id"]
-            for given in ({"thinking": True}, {"thinking": False}, {})]
+    jobs = [asks.start("owner", {"model": "o/m", "prompt": prompt, **given})["job_id"]
+            for prompt, given in (("17 x 23?", {"thinking": True}), ("18 x 23?", {"thinking": False}), ("19 x 23?", {}))]
     for job in jobs:
         wait_done(asks, "owner", job)
-    assert [body.get("chat_template_kwargs") for body in sent] == [{"enable_thinking": True}, {"enable_thinking": False}, None]
+    assert len(sent) == 3  # each ask runs by itself, so they come in any order: what each was sent with is told by its prompt
+    assert {body["messages"][-1]["content"]: body.get("chat_template_kwargs") for body in sent} == {
+        "17 x 23?": {"enable_thinking": True}, "18 x 23?": {"enable_thinking": False}, "19 x 23?": None}
     answer = asks.result("owner", jobs[0])
     assert answer["text"] == "391" and answer["thinking"] == "17 times 20 is 340, plus 51"
     assert asks.status("owner", jobs[0], from_char=0, from_thought=9) == {
