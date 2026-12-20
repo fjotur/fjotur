@@ -95,7 +95,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 ## 換池子服務的模型(2026-12-20 定的約定，還沒做)
 
-`PUT /api/serve`(帶本機權杖，只在驅動上):body `{"model": "google/gemma-4-31B-it"}`,名稱要是這一版清單裡有的(`GET /api/catalog`)。池子之後只服務這一個模型，取代現在服務的那一個或幾個;這裡不提供同時服務兩個。主機會先檢查，任何一項不過就什麼都不改，現在的模型照常跑:
+`PUT /api/serve`(帶本機權杖，只在驅動上):body `{"model": "Qwen/Qwen3.8-27B"}`,名稱要是這一版清單裡有的(`GET /api/catalog`)。池子之後只服務這一個模型，取代現在服務的那一個或幾個;這裡不提供同時服務兩個。主機會先檢查，任何一項不過就什麼都不改，現在的模型照常跑:
 
 | 拒絕的代碼 | 狀態碼 | 什麼時候，body 多帶什麼 |
 | --- | --- | --- |
@@ -105,12 +105,12 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 | `does_not_fit` | 409 | 池子裡各台現在借出的放不下這個模型。`needs_gib`:模型的權重除以單位放模型時會用的九成，跟 `/api/catalog` 估一台機器放不放得下的算法一樣;`lent_gib`:這裡的單位加起來借出多少;`short_gib`:差多少。這是載入前照清單的大小算的，所以過了這關的模型還是可能排不進去：見下面的 `went_back` |
 | `not_driver` | 409 | 這台不是驅動;`driver`:驅動的名字 |
 
-接受時回 202 `{"model": "google/gemma-4-31B-it", "was": "Qwen/Qwen4-35B-A3B", "restarting": true}`。主機把模型寫進設定的 `[front]`(`model` 和 `layers`;主人替別的模型選過的 `--context-of` 會留著，等那個模型再被服務時用),然後重開前台;模型載入的那幾分鐘，聊天沒有模型可用，跟主機剛啟動時一樣。要換的模型如果已經是唯一在服務的，回 200 `{"model": …, "was": …, "restarting": false}`,什麼都不改。
+接受時回 202 `{"model": "Qwen/Qwen3.8-27B", "was": "Qwen/Qwen4-35B-A3B", "restarting": true}`。主機把模型寫進設定的 `[front]`(`model` 和 `layers`;主人替別的模型選過的 `--context-of` 會留著，等那個模型再被服務時用),然後重開前台;模型載入的那幾分鐘，聊天沒有模型可用，跟主機剛啟動時一樣。要換的模型如果已經是唯一在服務的，回 200 `{"model": …, "was": …, "restarting": false}`,什麼都不改。
 
 換的進度在 `GET /api/status` 的 `serve_change`,留到下一次換為止:
 
 ```json
-{"to": "google/gemma-4-31B-it", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
+{"to": "Qwen/Qwen3.8-27B", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
 ```
 
 - `state`:`loading`(前台已為新模型重開)、`served`(已經排好、開始接請求),或 `went_back`(排不進去：主機把原本的模型寫回去，並為它重開前台;`why` 是前台說的原因，例如「does not fit however it is cut」,照前台寫的英文)。前台說它服務不了這個模型、而且之後 5 分鐘都沒排好(還沒等到每台機器回來就先排，可能先失敗、之後才排得進去),或是 30 分鐘內一直沒排好，或是載入時主機自己又啟動了三次，主機就會退回去。

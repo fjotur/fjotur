@@ -95,7 +95,7 @@ The design is in [idle.md](idle.md). `models.<model>.warmth` in `pool.json`:
 
 ## Switching the model the pool serves (contract of 2026-12-20; not built yet)
 
-`PUT /api/serve` (with the local token, only on the driver): body `{"model": "google/gemma-4-31B-it"}`, a name the catalog of this version has (`GET /api/catalog`). The pool then serves that model only, in place of the one or ones it serves now; serving two at once is not offered here. The host checks first and changes nothing when a check fails, the model served now going on as it was:
+`PUT /api/serve` (with the local token, only on the driver): body `{"model": "Qwen/Qwen3.8-27B"}`, a name the catalog of this version has (`GET /api/catalog`). The pool then serves that model only, in place of the one or ones it serves now; serving two at once is not offered here. The host checks first and changes nothing when a check fails, the model served now going on as it was:
 
 | Refused with | Status | When, and what the body adds |
 | --- | --- | --- |
@@ -105,12 +105,12 @@ The design is in [idle.md](idle.md). `models.<model>.warmth` in `pool.json`:
 | `does_not_fit` | 409 | What the pool's machines lend now cannot hold the model. `needs_gib`: the model's weights over the nine tenths of a unit that placement fills, as `/api/catalog` weighs a model for one machine; `lent_gib`: what the units here lend together; `short_gib`: the difference. It is weighed from the catalog's sizes, before the model is loaded, so a model that passes may still not be laid out: see `went_back` below |
 | `not_driver` | 409 | This machine is not the driver; `driver`: the driver's name |
 
-Accepted, it returns 202 `{"model": "google/gemma-4-31B-it", "was": "Qwen/Qwen4-35B-A3B", "restarting": true}`. The host writes the model into the settings' `[front]` (`model` and `layers`; a `--context-of` the owner chose for another model stays, for when it is served again) and starts the front again; for the minutes the model takes to load, the chat has no model, as when the host starts. A model already the only one served returns 200 `{"model": …, "was": …, "restarting": false}` and changes nothing.
+Accepted, it returns 202 `{"model": "Qwen/Qwen3.8-27B", "was": "Qwen/Qwen4-35B-A3B", "restarting": true}`. The host writes the model into the settings' `[front]` (`model` and `layers`; a `--context-of` the owner chose for another model stays, for when it is served again) and starts the front again; for the minutes the model takes to load, the chat has no model, as when the host starts. A model already the only one served returns 200 `{"model": …, "was": …, "restarting": false}` and changes nothing.
 
 How it goes is in `GET /api/status`, as `serve_change`, until the next switch:
 
 ```json
-{"to": "google/gemma-4-31B-it", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
+{"to": "Qwen/Qwen3.8-27B", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
 ```
 
 - `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it). The host goes back when the front has said for 5 minutes that it cannot serve the model with no layout since (a layout tried before every machine has come back may fail and then stand), or has not laid it out within 30 minutes, or the host itself has started three times more while it loads.
