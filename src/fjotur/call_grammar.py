@@ -21,7 +21,7 @@ from .byte_pattern import BytePattern, Unsupported
 
 _TEXT_LOUD, _JSON_LOUD, _QUOTED_LOUD = re.compile(rb"<"), re.compile(rb'[\[\]{}"]'), re.compile(rb'["\\]')
 
-GRAMMAR_VERSION = 4  # 2: a string's schema pattern is held to; 3: Gemma 4's calls too; 4: Muse Glimmer's
+GRAMMAR_VERSION = 5  # 2: a string's schema pattern is held to; 3: Gemma 4's calls too; 4: Muse Glimmer's; 5: GLM's
 
 
 class Phase(Protocol):
@@ -103,7 +103,7 @@ class Text:
     never: bytes = b"</function>"
 
     def takes(self, mark: bytes) -> bool:
-        return False
+        return mark == self.ends  # (where the closing tag is a token of the model's own)
 
     def first(self) -> bytes:
         return b""
@@ -156,7 +156,7 @@ class Number:
     last: int = 0x0A
 
     def takes(self, mark: bytes) -> bool:
-        return False
+        return mark[0] == self.last  # (a closing tag that is a token of the model's own: what follows says which)
 
     def first(self) -> str:
         return "start"
@@ -644,11 +644,86 @@ class BracedGrammar(_OfTools):
         return State(phase, phase.first(), call)
 
 
-MESSAGE, VALUE_ENDS, CALL_ENDS = b"<|message|>", b"</atem:parameter>", b"</atem:invoke>\n</atem:function_calls>"
+MESSAGE, CALL_ENDS = b"<|message|>", b"</atem:invoke>\n</atem:function_calls>"
 _NOT_TOOLS = frozenset({"self", "user", "commentary"})  # whom else Muse Glimmer writes to
 
 
-class AddressedGrammar(_OfTools):
+class _BetweenTags(_OfTools):
+    """Calls whose values stand right up against their tags (``closing``: the one a value ends at), a string as it is
+    and anything else as JSON."""
+
+    closing: bytes
+
+    def __init__(self, tools: Sequence[Mapping]):
+        super().__init__(tools)
+        for properties, _ in self.functions.values():
+            for schema in properties.values():
+                self._choices(schema or {})  # (one that cannot be written makes no grammar, now and not halfway in a call)
+
+    def _choices(self, schema: Mapping) -> tuple[bytes, ...]:
+        """A schema's ``enum`` as it is written, each with the closing tag; ``ValueError`` for a value that holds it."""
+        written = [(v if isinstance(v, str) else _json_of(v)).encode() for v in schema.get("enum") or ()]
+        if any(self.closing in v for v in written):
+            raise ValueError(f"a value that holds the tag values end with cannot be written: {schema['enum']!r}")
+        return tuple(dict.fromkeys(v + self.closing for v in written))
+
+    def _value(self, schema: Mapping, call: tuple) -> State:
+        kind, choices = schema.get("type"), self._choices(schema)
+        if choices:
+            phase: Phase = Choice(choices)
+        elif kind == "boolean":
+            phase = Choice((b"true" + self.closing, b"false" + self.closing))
+        elif kind in ("integer", "number"):
+            phase = Number(kind == "integer", self.closing[0])
+        elif kind in ("object", "array"):
+            phase = Json()
+        elif _pattern_of(schema):
+            phase = QuotedPattern(schema["pattern"], self.closing)
+        else:
+            phase = Text(self.closing, b"")  # a string, or a type this does not hold the value to
+        return State(phase, phase.first(), call)
+
+    def _unclosed(self, phase: Phase) -> bytes:
+        """What is left to write of the closing tag after what ended a value."""
+        return self.closing if isinstance(phase, Json) else self.closing[1:] if isinstance(phase, Number) else b""
+
+
+class KeyValueGrammar(_BetweenTags):
+    """``KeyValueTags``' calls (GLM) as their template writes them, nothing between the tags::
+
+        <tool_call>NAME<arg_key>NAME</arg_key><arg_value>VALUE</arg_value></tool_call>"""
+
+    closing, KEY, KEY_ENDS, CALL_ENDS = b"</arg_value>", b"<arg_key>", b"</arg_key><arg_value>", b"</tool_call>"
+
+    def begin(self, required: bool = False) -> State:
+        return _choice(tuple(n.encode() + then for n in sorted(self.functions) for then in self._next(n, frozenset())), ("function",))
+
+    def _next(self, function: str, written: frozenset) -> tuple[bytes, ...]:
+        properties, required = self.functions[function]
+        return ((self.KEY,) if set(properties) - written else ()) + ((self.CALL_ENDS,) if required <= written else ())
+
+    def follow(self, phase: Phase, at: Hashable, call: tuple) -> State:
+        stage = call[0]
+        if stage == "value":
+            function, written = call[1], call[2]
+            rest = self._unclosed(phase)
+            if rest:
+                return State(Literal(rest), 0, ("closed", function, written))
+            return _choice(self._next(function, written), ("next", function, written))
+        if stage == "closed":
+            return _choice(self._next(call[1], call[2]), ("next", call[1], call[2]))
+        if stage == "name":
+            function, parameter = call[1], at[:-len(self.KEY_ENDS)].decode()
+            return self._value(self.functions[function][0][parameter] or {}, ("value", function, call[2] | {parameter}))
+        ends = at.endswith(self.CALL_ENDS)
+        function, written = (at[:-len(self.CALL_ENDS if ends else self.KEY)].decode(), frozenset()) if stage == "function" else call[1:]
+        if ends:
+            return State(END, None, ("end", function))
+        left = sorted(p for p in self.functions[function][0] if p not in written)
+        return _choice(tuple(p.encode() + self.KEY_ENDS for p in left), ("name", function, written))
+
+
+class AddressedGrammar(_BetweenTags):
     """``AddressedCalls``' calls (Muse Glimmer) as its template writes them, from the mark that opens a message::
 
         <|start|>assistant to=NAME<|message|><atem:function_calls>
@@ -662,13 +737,12 @@ class AddressedGrammar(_OfTools):
     from there on (none such where a call is ``required``), one to a tool is a call to that tool, its parameters as
     ``FunctionGrammar`` has them."""
 
+    closing = b"</atem:parameter>"
+
     def __init__(self, tools: Sequence[Mapping]):
         super().__init__(tools)
         if _NOT_TOOLS & set(self.functions):
             raise ValueError(f"a tool named as someone else the model writes to: {sorted(_NOT_TOOLS & set(self.functions))}")
-        for properties, _ in self.functions.values():
-            for schema in properties.values():
-                self._choices(schema or {})  # (one that cannot be written makes no grammar, now and not halfway in a call)
 
     def begin(self, required: bool = False) -> State:
         return State(Literal(b"assistant to="), 0, ("head", required))
@@ -696,33 +770,8 @@ class AddressedGrammar(_OfTools):
             parameter = at[:-2].decode()
             return self._value(self.functions[function][0][parameter] or {}, ("value", function, written | {parameter}))
         if stage == "value":  # what is left of the closing tag, after what ended the value
-            rest = VALUE_ENDS if isinstance(phase, Json) else VALUE_ENDS[1:] if isinstance(phase, Number) else b""
-            return State(Literal(rest + b"\n"), 0, ("tail", function, written))
+            return State(Literal(self._unclosed(phase) + b"\n"), 0, ("tail", function, written))
         raise AssertionError(call)
-
-    @staticmethod
-    def _choices(schema: Mapping) -> tuple[bytes, ...]:
-        """A schema's ``enum`` as it is written, each with the closing tag; ``ValueError`` for a value that holds it."""
-        written = [(v if isinstance(v, str) else _json_of(v)).encode() for v in schema.get("enum") or ()]
-        if any(VALUE_ENDS in v for v in written):
-            raise ValueError(f"a value that holds the tag values end with cannot be written: {schema['enum']!r}")
-        return tuple(dict.fromkeys(v + VALUE_ENDS for v in written))
-
-    def _value(self, schema: Mapping, call: tuple) -> State:
-        kind, choices = schema.get("type"), self._choices(schema)
-        if choices:
-            phase: Phase = Choice(choices)
-        elif kind == "boolean":
-            phase = Choice((b"true" + VALUE_ENDS, b"false" + VALUE_ENDS))
-        elif kind in ("integer", "number"):
-            phase = Number(kind == "integer", VALUE_ENDS[0])
-        elif kind in ("object", "array"):
-            phase = Json()
-        elif _pattern_of(schema):
-            phase = QuotedPattern(schema["pattern"], VALUE_ENDS)
-        else:
-            phase = Text(VALUE_ENDS, b"")  # a string, or a type this does not hold the value to
-        return State(phase, phase.first(), call)
 
 
 def _choice(options: tuple[bytes, ...], call: tuple) -> State:

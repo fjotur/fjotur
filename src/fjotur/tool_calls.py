@@ -3,7 +3,8 @@
 Models write calls in their own ways: Qwen2.5's (and Hermes') put a JSON object between ``<tool_call>`` and
 ``</tool_call>``; Qwen3.6's and later put ``<function=name>`` and a ``<parameter=name>`` block a parameter there
 instead (a string as it is, anything else as JSON); gpt-oss writes Harmony's channels; Gemma 4 writes ``call:name{…}`` between marks of its
-own, its arguments in a notation that is not JSON; Muse Glimmer writes tags that are plain text, a message a call. Each way is a ``CallFormat``; the codec finds which one its
+own, its arguments in a notation that is not JSON; GLM writes
+``<tool_call>name`` and a key and a value tag a parameter; Muse Glimmer writes tags that are plain text, a message a call. Each way is a ``CallFormat``; the codec finds which one its
 tokenizer has (``found``), as it finds how the model marks its thinking. A model with none is not given tools: a
 request with ``tools`` is refused for it, rather than its calls given back as text.
 """
@@ -164,6 +165,48 @@ class ToolCallTags:
             if not isinstance(said, dict) or not isinstance(said.get("name"), str):
                 return None
             calls.append(call_of(said["name"], said.get("arguments", {})))
+        return calls or None
+
+
+class KeyValueTags:
+    """GLM's (4.5 to 4.7): ``<tool_call>NAME``, then each parameter as ``<arg_key>KEY</arg_key><arg_value>VALUE</arg_value>``,
+    then ``</tool_call>``, one after another. A string is written as it is, anything else as JSON, so a value is read by
+    the type its schema gives. Found where the call's marks are tokens of their own and the model's template writes
+    ``<arg_key>`` (what tells it from ``ToolCallTags``, whose outer marks are the same)."""
+
+    OPEN, CLOSE = "<tool_call>", "</tool_call>"
+    opening = OPEN
+    ends = ()
+    _OPENS = re.compile(r"\s*<tool_call>\s*([^<\s]+)\s*")
+    _PARAMETER = re.compile(r"<arg_key>\s*([^<]+?)\s*</arg_key>\s*<arg_value>(.*?)</arg_value>\s*(?=<arg_key>|</tool_call>)", re.S)
+
+    @classmethod
+    def found(cls, encode: Callable[[str], Sequence[int]], decode: Callable[[Sequence[int]], str],
+              template: str = "") -> KeyValueTags | None:
+        return cls() if "<arg_key>" in template and ToolCallTags.found(encode, decode) else None
+
+    def start(self, text: str) -> int:
+        return text.find(self.OPEN)
+
+    def grammar(self, tools: Sequence[dict]):
+        """What a call may be, byte by byte, once ``OPEN`` is written (``call_grammar``): what ``read`` reads back."""
+        from .call_grammar import KeyValueGrammar
+        return KeyValueGrammar(tools)
+
+    def read(self, text: str, tools: Sequence[dict] = ()) -> list[dict] | None:
+        types, calls, at = _parameters_of(tools), [], 0
+        while text[at:].strip():
+            opened = self._OPENS.match(text, at)
+            if not opened:
+                return None  # something besides calls after the first: not read as calls
+            name, at, arguments = opened.group(1), opened.end(), {}
+            while written := self._PARAMETER.match(text, at):
+                key, at = written.group(1), written.end()
+                arguments[key] = _of_type((types.get(name, {}).get(key) or {}).get("type"), written.group(2))
+            if not text.startswith(self.CLOSE, at):
+                return None
+            at += len(self.CLOSE)
+            calls.append(call_of(name, arguments))
         return calls or None
 
 
@@ -328,8 +371,8 @@ def _past_blanks(text: str, at: int) -> int:
     return at
 
 
-# Tried in this order: FunctionTags uses ToolCallTags' marks too. (Gemma's marks are its own.)
-FORMATS = (HarmonyCalls, FunctionTags, ToolCallTags, BracedCalls, AddressedCalls)
+# Tried in this order: FunctionTags and KeyValueTags use ToolCallTags' marks too. (Gemma's marks are its own.)
+FORMATS = (HarmonyCalls, FunctionTags, KeyValueTags, ToolCallTags, BracedCalls, AddressedCalls)
 
 
 def arguments_as_objects(messages: list[dict]) -> list[dict]:
