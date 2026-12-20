@@ -117,11 +117,15 @@ class Kept:
 class _AsTheyAre:
     """The weights as a way of computing that changes none of them has them: each with no grid, when asked for."""
 
-    def __init__(self, raw):
-        self.raw = raw
+    def __init__(self, raw, source):
+        self.raw, self.source = raw, source
 
     def __getitem__(self, key):
         return self.raw[key], None
+
+    def rows(self, key, which):
+        """Some rows of the token table, read by themselves: the table whole is most of a machine's memory."""
+        return self.source.rows(key, which)
 
 
 # The curve a feed-forward step puts its gate through, by the name a model's configuration gives it.
@@ -1606,7 +1610,7 @@ class Model:
         if self._made[0] == (how.weights, how.fold, how.groups):
             return self._made[1]
         if how.weights is None and not how.fold and isinstance(self.raw, Kept):  # as they are: nothing to make of them beforehand
-            return _AsTheyAre(self.raw)
+            return _AsTheyAre(self.raw, self.source)
         self._made = (None, None)
         made = {}
         for key, value in self.raw.items():
@@ -1764,7 +1768,7 @@ class Model:
         """``forward`` in steps: it stops once the tokens' rows are read and after every layer, and ends with the scores."""
         w = self.weights(how)
         positions = torch.arange(len(tokens))
-        entering = w["embed_tokens.weight"][0][tokens]
+        entering = w.rows("embed_tokens.weight", tokens) if isinstance(w, _AsTheyAre) else w["embed_tokens.weight"][0][tokens]
         h, fh = self.streams.begun(self, entering if self.embed_by is None else entering * self.embed_by, how)
         yield
         for layer in range(self.layers):

@@ -218,3 +218,33 @@ def test_a_layer_with_one_of_the_two_and_not_the_other_has_no_number(tmp_path, m
         model = integer_model.Model(tmp_path)
         with pytest.raises(NotImplementedError, match="no file has a number"):
             integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 12)], run=16, mix=0, positions=64)
+
+
+def test_a_large_token_table_is_written_some_rows_at_a_time_and_is_the_same(tmp_path, monkeypatch):
+    """From a file that keeps it in runs, the table is never read whole, by the calibration either, and every array of
+    the model is the one written with the table in one piece."""
+    import json
+
+    import gguf
+    from gguf_files import a_gguf_of_a_muse
+
+    a_muse(tmp_path, layers=4, factor=SOFTLY, cap=20.0, inner=64)
+    file, said = a_gguf_of_a_muse(tmp_path, tmp_path / "model.gguf"), json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+
+    def written(room):
+        source = gguf.AsItsOriginal(gguf.File(file), said)
+        read, whole = source.read, []
+        source.read = lambda name: whole.append(name) or read(name)
+        torch.manual_seed(0)
+        with torch.no_grad():
+            model = integer_model.Model(source, room=room)
+            return integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 14)], run=32, mix=0, positions=64, a_layer_at_a_time=True)[0], whole, model.source
+
+    at_once, _, source = written(None)
+    table = integer_spec.in_runs_of_bytes(source.read("embed_tokens.weight"))
+    monkeypatch.setattr(integer_spec, "PIECE", 8 * 32 * 10)  # ten rows of it
+    monkeypatch.setattr(gguf, "AT_ONCE", 7)
+    in_pieces, whole, _ = written(1 << 20)
+    assert "embed_tokens.weight" not in whole and "lm_head.weight" in whole
+    assert set(at_once) == set(in_pieces) and all(np.array_equal(at_once[name], in_pieces[name]) for name in at_once)
+    assert all(np.array_equal(in_pieces[f"embed.{what}"], value) for what, value in table.items())

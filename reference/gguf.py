@@ -56,6 +56,9 @@ def floating(kind, data):
     return np.frombuffer(data, dtype="<f4" if kind == "F32" else "<f2").astype(np.float64)
 
 
+AT_ONCE = 1 << 16  # blocks multiplied out at a time (``Blocks.plain``)
+
+
 @dataclasses.dataclass
 class Blocks:
     """A tensor's weights as its file has them, the parts apart (``runs``: what each is). ``kind``: the kind of
@@ -83,12 +86,17 @@ class Blocks:
         return self.kind.small(self.small).reshape(-1, self.kind.run)
 
     def plain(self):
-        """Every weight multiplied out, in the tensor's shape: exact in 64-bit floating point."""
-        out = self.kind.small(self.small).astype(np.float64) * self.d[:, None, None]
-        if self.scale is not None:
-            out *= self.scale[:, :, None]
-        if self.offset is not None:
-            out -= (self.less[:, None] * self.offset)[:, :, None]
+        """Every weight multiplied out, in the tensor's shape: exact in 64-bit floating point. (Some blocks at a
+        time: a token table so multiplied out is most of a machine's memory, and is not held there twice.)"""
+        out = np.empty((len(self.small), self.kind.columns), dtype=np.float64)
+        for first in range(0, len(out), AT_ONCE):
+            some = slice(first, first + AT_ONCE)
+            part = self.kind.small(self.small[some]).astype(np.float64) * self.d[some, None, None]
+            if self.scale is not None:
+                part *= self.scale[some, :, None]
+            if self.offset is not None:
+                part -= (self.less[some, None] * self.offset[some])[:, :, None]
+            out[some] = part.reshape(len(part), -1)
         return out.reshape(self.shape)
 
     def rows(self, which):

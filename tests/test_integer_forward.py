@@ -4619,7 +4619,7 @@ def test_several_texts_a_layer_at_a_time_are_each_texts_own_reading(tmp_path):
         # each tensor is read once for all the texts; text after text, once for every text
         read = []
         source = integer_model.Files(tmp_path)
-        counted = type("Counted", (), {"said": source.said, "shapes": source.shapes, "heads_out": source.heads_out, "read": lambda self, name: (read.append(name), source.read(name))[1], "blocks": lambda self, name: None})()
+        counted = type("Counted", (), {"said": source.said, "shapes": source.shapes, "heads_out": source.heads_out, "read": lambda self, name: (read.append(name), source.read(name))[1], "rows": lambda self, name, which: source.rows(name, which), "blocks": lambda self, name: None})()
         a_layer = 8 * sum(math.prod(shape) for name, shape in source.shapes.items() if name.startswith("layers.0."))
         assert a_layer < 1_200_000 < 8 * sum(math.prod(shape) for shape in source.shapes.values())
         model = integer_model.Model(counted, room=1_200_000)

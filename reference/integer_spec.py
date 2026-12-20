@@ -244,6 +244,9 @@ class Written:
             return {**runs.arrays_of(blocks.kind, blocks.small, blocks.d, blocks.less, blocks.scale, blocks.offset, blocks.shape[0], by), "turned": np.array([1])}
         blocks = self.model.source.blocks(name)
         if blocks is None:
+            wide = self.model.shapes[name][-1]
+            if name == "embed_tokens.weight" and rows is None and self.source_in_runs and self.turning is None and wide % runs.KINDS[3].run == 0:
+                return self.table_in_runs(name, by)
             value = self.model.raw[name]
             if rows is not None:
                 value = value[torch.as_tensor(rows) if isinstance(rows, np.ndarray) else rows]
@@ -269,6 +272,16 @@ class Written:
         if rows is not None:
             blocks = blocks.rows(rows)
         return runs.arrays_of(blocks.kind, blocks.small, blocks.d, blocks.less, blocks.scale, blocks.offset, blocks.shape[0], by)
+
+
+    def table_in_runs(self, name, by):
+        """The token table, which the source gives as plain numbers though its file keeps it in runs, in runs of 8 bits
+        a weight: some rows at a time, each read by itself. Whole, it is eight bytes a weight several times over
+        (nearly 50 GiB for 202,048 rows of 6,656); every run has a scale of its own, so the numbers are the same."""
+        count, wide = self.model.shapes[name]
+        some = max(1, PIECE // (8 * wide))
+        parts = [in_runs_of_bytes(self.model.source.rows(name, range(first, min(first + some, count))) * by) for first in range(0, count, some)]
+        return {what: parts[0][what] if what == "runs" else np.concatenate([part[what] for part in parts]) for what in parts[0]}
 
 
 PIECE = 1 << 28  # bytes of a matrix (eight bytes a weight) made whole numbers at once: of a larger one, as many rows at a time
