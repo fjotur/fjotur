@@ -26,10 +26,20 @@ def test_taking_the_rest_as_one_is_never_more_and_all_kept_is_the_distance_itsel
     assert np.abs(readings_compared.apart(tokens, logp, rest, ours)).max() < 1e-5
 
 
+def test_of_equal_scores_the_lowest_number_is_the_best_and_nats_are_over_the_positions_that_have_them():
+    scores = torch.tensor([[1.0, 5, 5, 2, 5], [3, 1, 3, 0, 3], [0, 1, 2, 3, 4]])
+    tokens, logp, rest = library_reads.kept(scores, 4)
+    assert tokens[:, 0].tolist() == [1, 0, 4] and [sorted(row) for row in tokens.tolist()] == [[1, 2, 3, 4], [0, 1, 2, 4], [1, 2, 3, 4]]
+    assert np.allclose(logp, torch.log_softmax(scores, -1).gather(-1, torch.from_numpy(tokens).long()))
+    found = readings_compared.drawn_again([(100, 98, 10, 0.02), (100, 98, 0, 0.0), (100, 98, 10, 0.02)])  # one text with none known
+    assert found["positions"] == 300 and found["nats"]["is"] == found["nats"]["low"] == found["nats"]["high"] == pytest.approx(0.002)
+    assert readings_compared.drawn_again([(100, 98, 0, 0.0)])["nats"] is None
+
+
 def test_the_bounds_are_of_whole_texts_and_the_verdict_follows_them():
     chance = np.random.default_rng(1)
-    alone = [(200, 200 * (chance.random(200) < 0.975).mean(), 200 * 0.002) for _ in range(250)]
-    together = [(200, 200.0 if chance.random() < 0.975 else 0.0, 200 * 0.002) for _ in range(250)]  # each text all alike
+    alone = [(200, 200 * (chance.random(200) < 0.975).mean(), 200, 200 * 0.002) for _ in range(250)]
+    together = [(200, 200.0 if chance.random() < 0.975 else 0.0, 200, 200 * 0.002) for _ in range(250)]  # each text all alike
     narrow, wide = readings_compared.drawn_again(alone), readings_compared.drawn_again(together)
     assert narrow["texts"] == 250 and narrow["positions"] == 50000 and narrow["same"]["high"] - narrow["same"]["low"] < 0.005 < 0.02 < wide["same"]["high"] - wide["same"]["low"]
     assert readings_compared.judged(narrow) == "passed" and readings_compared.judged(wide) == "not enough to say"
@@ -37,6 +47,41 @@ def test_the_bounds_are_of_whole_texts_and_the_verdict_follows_them():
                              ((0.98, 0.99), (0.004, 0.006), "not enough to say"), ((0.969, 0.971), (0.001, 0.002), "not enough to say")):
         found = {"same": dict(zip(("low", "high"), same)), "nats": dict(zip(("low", "high"), nats))}
         assert readings_compared.judged(found) == says
+
+
+class _Told:
+    """An engine whose scores say the whole text a job has read."""
+
+    def __init__(self):
+        self.jobs, self.read, self.most = {}, 0, 0
+
+    def run(self, ref, job, tokens, last, with_scores):
+        rows = []
+        for token in tokens:
+            self.jobs[job] = (*self.jobs.get(job, ()), token)
+            rows.append([hash(self.jobs[job]) % 9973, len(self.jobs[job])])
+        self.read, self.most = self.read + len(tokens), max(self.most, len(self.jobs))
+        return type("Out", (), {"scores": type("Scores", (), {"data": np.array(rows, dtype=np.float32).tobytes()})})
+
+    def fork(self, ref, job, as_job):
+        self.jobs[as_job] = self.jobs[job]
+
+    def drop(self, ref, job):
+        del self.jobs[job]
+
+
+def test_beginnings_read_once_give_every_text_the_rows_it_has_when_read_alone():
+    chance = np.random.default_rng(3)
+    for _ in range(40):
+        texts = [{"tokens": [int(t) for t in chance.integers(0, 2, chance.integers(1, 12))]} for _ in range(12)]  # alike often, the same at times
+        engine, rows, before = _Told(), {}, None
+        for number, first, scores in readings_compared.beginnings_once(engine, None, texts):
+            rows[number] = torch.cat([rows[before][:first], scores]) if first else scores
+            before = number
+        assert not engine.jobs and sorted(rows) == list(range(12)) and engine.read < sum(len(text["tokens"]) for text in texts)
+        for number, text in enumerate(texts):
+            alone = _Told().run(None, "a", text["tokens"], 0, True)
+            assert np.array_equal(rows[number].numpy(), np.frombuffer(alone.scores.data, dtype=np.float32).reshape(-1, 2))
 
 
 def test_a_small_model_read_by_its_original_and_by_its_whole_number_file_from_the_texts_to_the_verdict(tmp_path, monkeypatch, capsys):
@@ -59,7 +104,7 @@ def test_a_small_model_read_by_its_original_and_by_its_whole_number_file_from_th
     torch.manual_seed(0)
     with torch.no_grad():
         np.savez(tmp_path / "whole.npz", **integer_spec.whole_numbers(integer_model.Model(folder), [tokens(40, seed) for seed in range(10, 16)], run=16)[0])
-    texts = [{"name": f"{n}", "group": "a" if n % 2 else "b", "language": "other", "by": "itself" if n < 2 else "another", "tokens": tokens(30 + n, n), "answer": [10, 30 + n]} for n in range(8)]
+    texts = [{"name": f"{n}", "group": "a" if n % 2 else "b", "language": "other", "by": "itself" if n < 2 else "another", "tokens": tokens(6, 90 + n % 2) + tokens(2, n // 3) + tokens(22 + n, n), "answer": [10, 30 + n]} for n in range(8)]  # (beginnings shared, and shared further)
     (tmp_path / "texts.json").write_text(json.dumps(texts))
     (tmp_path / "others.json").write_text(json.dumps([{**text, "tokens": text["tokens"][::-1]} for text in texts]))
 
@@ -82,5 +127,7 @@ def test_a_small_model_read_by_its_original_and_by_its_whole_number_file_from_th
     in_parts = run(readings_compared, tmp_path / "texts.json", tmp_path / "reference.npz", "--model", tmp_path / "whole.npz", "--threads", "1,1", "--parts", "2", "--judged-model", "itself")
     assert in_parts.splitlines()[:4] == said.splitlines()[:4]
     assert "no verdict" in run(readings_compared, tmp_path / "texts.json", tmp_path / "library.npz", "--reading", tmp_path / "half.npz")
+    with pytest.raises(SystemExit):  # whose writing is not judged on has to be said
+        run(readings_compared, tmp_path / "texts.json", tmp_path / "library.npz", "--model", tmp_path / "whole.npz")
     with pytest.raises(SystemExit, match="other tokens"):
         run(readings_compared, tmp_path / "others.json", tmp_path / "library.npz", "--reading", tmp_path / "half.npz")
