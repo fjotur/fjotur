@@ -14,6 +14,15 @@ an interface works, or anything that takes more than a day or two to write), ope
 kind of hardware, so a change that looks simple can need a different design, and talking first keeps your work from
 being written twice.
 
+## How a pull request goes in
+
+Fork `fjotur/fjotur`, make the change on a branch of your fork, and open the pull request against `main`.
+
+Fjotur is developed in another repository, and the public `main` is made from it, so a pull request is not merged with
+GitHub's button. A maintainer reads it, takes its commits into the development repository and runs the tests there. Your
+commits then appear on the public `main` under your name, with your sign-off and a link to the pull request, and the
+pull request is closed with those commits named. GitHub shows it as closed, not as merged.
+
 ## Sign-off (DCO)
 
 Every commit carries a `Signed-off-by` line, which certifies the Developer Certificate of Origin 1.1 (the text is in
@@ -22,7 +31,7 @@ submit it under this license.
 
     git commit -s
 
-adds the line from your `user.name` and `user.email`. The sign-off is kept in the project's history for good, as the
+adds the line from your `user.name` and `user.email`. It has to carry the same address as the commit's author. The sign-off is kept in the project's history for good, as the
 certificate's point (d) says; a GitHub no-reply address is fine.
 
 ## Before you send a change
