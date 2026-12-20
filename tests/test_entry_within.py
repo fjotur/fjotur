@@ -207,3 +207,31 @@ def test_a_required_call_is_refused_where_it_cannot_be_written():
         called(entry, tool_choice={"type": "function", "function": {"name": "put"}})
     with pytest.raises(Refused, match="a call cannot be required here"):
         called(two_tools_entry(calls_within=False), tool_choice="required")
+
+
+class SpelledAsGemma(Spelled):
+    """The same with Gemma 4's call, its strings' marks special too."""
+
+    WORDS = ["call:", "set{", "mode:", "fast", "slow", "}"]
+
+    def __init__(self):
+        from fjotur.tool_calls import BracedCalls
+
+        super().__init__()
+        opens, close = (next(t for t, s in self.spellings.items() if s == mark) for mark in (b"<tool_call>", b"</tool_call>"))
+        quote = next(i for i in range(500, 1000) if i not in self.spellings)
+        self.spellings.update({opens: b"<|tool_call>", close: b"<tool_call|>", quote: b'<|"|>'})
+        self.special = self.special | {quote}
+        self.calls = BracedCalls()
+
+
+@pytest.mark.parametrize("choice_of_tool", ["auto", "required"])
+def test_gemmas_call_is_written_within_its_grammar_and_comes_back_as_a_call(choice_of_tool):
+    agent = DeviceAgent("m", Choosing(), 1000)
+    agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    entry = Entry({"m": Model(JobQueue(HelpTheWaiting(), [(agent, WHOLE)], 1), SpelledAsGemma(), 2048)}, lambda: "job-0", lambda: 0.0)
+    pieces = list(entry.submit("m", PROMPT, kind="interactive", equivalence="distribution", max_tokens=9, tools=TOOLS, tool_choice=choice_of_tool))
+    (calls,) = [p for p in pieces if isinstance(p, Calls)]
+    call = calls.calls[0]["function"]
+    assert call["name"] == "set" and json.loads(call["arguments"])["mode"] in ("fast", "slow")
+    assert entry.records[-1].calls.startswith("within") and entry.records[-1].chosen_under == 1

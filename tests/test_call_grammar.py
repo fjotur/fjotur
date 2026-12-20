@@ -129,7 +129,7 @@ def test_the_masks_are_what_trying_every_token_gives():
             if spelled is None:
                 assert not allowed(mask, t)
                 continue
-            fits = feed(g, state, spelled) is not None and not (t in special and state.phase.free)
+            fits = feed(g, state, spelled) is not None and (t not in special or state.phase.takes(spelled))
             assert allowed(mask, t) == fits, (state, spelled)
         for t in rng.sample(range(len(tokens), masks.size), 2):
             assert not allowed(mask, t)  # scored, but spelling nothing
@@ -191,7 +191,7 @@ def test_the_masks_in_a_json_value_are_what_trying_every_token_gives():
     for byte in text:
         mask = masks.allowed(g, state)
         for t, spelled in enumerate(tokens):
-            fits = spelled is not None and feed(g, state, spelled) is not None and not (t in special and state.phase.free)
+            fits = spelled is not None and feed(g, state, spelled) is not None and (t not in special or state.phase.takes(spelled))
             assert allowed(mask, t) == fits, (state, spelled)
         state = feed(g, state, bytes((byte,)))
         assert state is not None, bytes((byte,))
@@ -268,7 +268,7 @@ def test_the_masks_in_a_patterned_value_are_what_trying_every_token_gives_and_ne
         for t, spelled in enumerate(tokens):
             if spelled is None:
                 continue
-            fits = feed(g, state, spelled) is not None and not (t in special and state.phase.free)
+            fits = feed(g, state, spelled) is not None and (t not in special or state.phase.takes(spelled))
             assert allowed(mask, t) == fits, (state, spelled)
         state = feed(g, state, bytes((byte,)))
     assert ended(state)

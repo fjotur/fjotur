@@ -21,11 +21,14 @@ from .byte_pattern import BytePattern, Unsupported
 
 _TEXT_LOUD, _JSON_LOUD, _QUOTED_LOUD = re.compile(rb"<"), re.compile(rb'[\[\]{}"]'), re.compile(rb'["\\]')
 
-GRAMMAR_VERSION = 2  # 2: a string's schema pattern is held to
+GRAMMAR_VERSION = 3  # 2: a string's schema pattern is held to; 3: Gemma 4's calls too
 
 
 class Phase(Protocol):
-    free: bool  # text of the caller's own (a value): marks of the model's own (special tokens) are never written in it
+    def takes(self, mark: bytes) -> bool:
+        """Whether ``mark``, one of the model's own (a special token), may be written in it where its bytes fit: any in
+        a fixed piece of the format; in a value, text of the caller's own, none but what the format ends it with."""
+        ...
 
     def first(self) -> Hashable:
         """Where the phase begins."""
@@ -50,7 +53,9 @@ class Literal:
     """A fixed piece of the format."""
 
     text: bytes
-    free = False
+
+    def takes(self, mark: bytes) -> bool:
+        return True
 
     def first(self) -> int:
         return 0
@@ -70,7 +75,9 @@ class Choice:
     """One of a few pieces, none the start of another (each ends in what cannot be in a name: ``>`` or a new line)."""
 
     options: tuple[bytes, ...]
-    free = False
+
+    def takes(self, mark: bytes) -> bool:
+        return True
 
     def first(self) -> bytes:
         return b""
@@ -94,7 +101,9 @@ class Text:
 
     ENDS = b"</parameter>"
     NEVER = b"</function>"
-    free = True
+
+    def takes(self, mark: bytes) -> bool:
+        return False
 
     def first(self) -> bytes:
         return b""
@@ -116,33 +125,45 @@ class Text:
         return _TEXT_LOUD if at == b"" else None  # away from any closing mark, only "<" begins one
 
 
+_DIGIT, _NONZERO = frozenset(b"0123456789"), frozenset(b"123456789")
+_NUMBER_MOVES = {  # where a JSON number is -> ((the bytes that may come, where they lead), …)
+    "start": ((b"-", "sign"), (b"0", "zero"), (_NONZERO, "int")),
+    "sign": ((b"0", "zero"), (_NONZERO, "int")),
+    "zero": ((b".", "dot"), (b"eE", "e")),
+    "int": ((_DIGIT, "int"), (b".", "dot"), (b"eE", "e")),
+    "dot": ((_DIGIT, "frac"),),
+    "frac": ((_DIGIT, "frac"), (b"eE", "e")),
+    "e": ((b"+-", "esign"), (_DIGIT, "exp")),
+    "esign": ((_DIGIT, "exp"),),
+    "exp": ((_DIGIT, "exp"),),
+}
+_NUMBER_COMPLETE = frozenset({"zero", "int", "frac", "exp"})  # where what is written is a number already
+
+
+def _number(at: str, byte: int, whole: bool) -> str | None:
+    """Where a JSON number (``whole``: one with neither a fraction nor an exponent) is after one more byte of it."""
+    for allowed, then in _NUMBER_MOVES[at]:
+        if byte in allowed and not (whole and then in ("dot", "e")):
+            return then
+    return None
+
+
 @dataclass(frozen=True)
 class Number:
     """A JSON number (``integer``: whole only), ended by the new line before ``</parameter>``."""
 
     whole: bool
-    free = True
-    _DIGIT, _NONZERO = frozenset(b"0123456789"), frozenset(b"123456789")
-    _MOVES = {  # where it is -> ((the bytes that may come, where they lead), …)
-        "start": ((b"-", "sign"), (b"0", "zero"), (_NONZERO, "int")),
-        "sign": ((b"0", "zero"), (_NONZERO, "int")),
-        "zero": ((b".", "dot"), (b"eE", "e"), (b"\n", "end")),
-        "int": ((_DIGIT, "int"), (b".", "dot"), (b"eE", "e"), (b"\n", "end")),
-        "dot": ((_DIGIT, "frac"),),
-        "frac": ((_DIGIT, "frac"), (b"eE", "e"), (b"\n", "end")),
-        "e": ((b"+-", "esign"), (_DIGIT, "exp")),
-        "esign": ((_DIGIT, "exp"),),
-        "exp": ((_DIGIT, "exp"), (b"\n", "end")),
-    }
+
+    def takes(self, mark: bytes) -> bool:
+        return False
 
     def first(self) -> str:
         return "start"
 
     def step(self, at: str, byte: int) -> str | None:
-        for allowed, then in self._MOVES.get(at, ()):
-            if byte in allowed and not (self.whole and then in ("dot", "e")):
-                return then
-        return None
+        if at == "end":
+            return None
+        return "end" if byte == 0x0A and at in _NUMBER_COMPLETE else _number(at, byte, self.whole)
 
     def done(self, at: str) -> bool:
         return at == "end"
@@ -159,7 +180,9 @@ class Patterned:
     pattern, whatever request it came in."""
 
     pattern: str
-    free = True
+
+    def takes(self, mark: bytes) -> bool:
+        return False
 
     def first(self) -> tuple[frozenset | None, bytes]:
         return BytePattern.of(self.pattern).start, b""
@@ -206,8 +229,10 @@ class Json:
     shape). Where it is: the brackets open, and "" outside a string, "q" in one, "e" after a backslash in one, "x"
     once the last bracket is closed."""
 
-    free = True
     _PAIRS = {ord("}"): "{", ord("]"): "["}
+
+    def takes(self, mark: bytes) -> bool:
+        return False
 
     def first(self) -> tuple[str, str]:
         return "", ""
@@ -243,7 +268,9 @@ class Json:
 
 
 class _End:
-    free = False
+
+    def takes(self, mark: bytes) -> bool:
+        return False
 
     def first(self) -> None:
         return None
@@ -304,19 +331,9 @@ def ended(state: State) -> bool:
 TERM = b"</parameter>\n"
 
 
-class FunctionGrammar:
-    """``FunctionTags``' calls (Qwen3.6, Qwen4) as their template writes them::
-
-        <tool_call>
-        <function=NAME>
-        <parameter=NAME>
-        VALUE
-        </parameter>
-        </function>
-        </tool_call>
-
-    A function the request gave; its parameters in any order (models do not keep the schema's), each once, the
-    required ones before ``</function>``; a value by its schema's type."""
+class _OfTools:
+    """The functions a request gave, as a grammar of calls holds to them: their names, and each one's parameters with
+    their schemas and which are required."""
 
     def __init__(self, tools: Sequence[Mapping]):
         self.functions: dict[str, tuple[dict, frozenset]] = {}
@@ -339,13 +356,28 @@ class FunctionGrammar:
         # What the calls may be, whatever order the tools came in: two requests with the same have the same sets.
         self.key = json.dumps({n: [p, sorted(r)] for n, (p, r) in sorted(self.functions.items())}, sort_keys=True, default=str)
 
+
+class FunctionGrammar(_OfTools):
+    """``FunctionTags``' calls (Qwen3.6, Qwen4) as their template writes them::
+
+        <tool_call>
+        <function=NAME>
+        <parameter=NAME>
+        VALUE
+        </parameter>
+        </function>
+        </tool_call>
+
+    A function the request gave; its parameters in any order (models do not keep the schema's), each once, the
+    required ones before ``</function>``; a value by its schema's type."""
+
     def begin(self) -> State:
         return State(Literal(b"\n<function="), 0, ("open",))
 
     def follow(self, phase: Phase, at: Hashable, call: tuple) -> State:
         stage = call[0]
         if stage == "open":
-            return self._choice(tuple(n.encode() + b">\n" for n in sorted(self.functions)), ("function",))
+            return _choice(tuple(n.encode() + b">\n" for n in sorted(self.functions)), ("function",))
         if stage == "function":
             return self._parameters(at[:-2].decode(), frozenset())
         if stage == "parameters":
@@ -353,7 +385,7 @@ class FunctionGrammar:
             if at == b"<parameter=":
                 properties = self.functions[function][0]
                 left = sorted(p for p in properties if p not in written)
-                return self._choice(tuple(p.encode() + b">\n" for p in left), ("name", function, written))
+                return _choice(tuple(p.encode() + b">\n" for p in left), ("name", function, written))
             return State(END, None, ("end", function))
         if stage == "name":
             function, written = call[1], call[2]
@@ -374,12 +406,7 @@ class FunctionGrammar:
     def _parameters(self, function: str, written: frozenset) -> State:
         properties, required = self.functions[function]
         options = ((b"<parameter=",) if set(properties) - written else ()) + ((b"</function>\n</tool_call>",) if required <= written else ())
-        return self._choice(options, ("parameters", function, written))
-
-    @staticmethod
-    def _choice(options: tuple[bytes, ...], call: tuple) -> State:
-        phase = Choice(options)
-        return State(phase, phase.first(), call)
+        return _choice(options, ("parameters", function, written))
 
     @staticmethod
     def _value(schema: Mapping, call: tuple) -> State:
@@ -400,6 +427,254 @@ class FunctionGrammar:
         else:
             phase = Text()  # a string, or a type this does not hold the value to (a list of types, none said)
         return State(phase, phase.first(), call)
+
+
+QUOTE, CLOSE = b'<|"|>', b"<tool_call|>"  # Gemma 4's marks around a string, and where its call ends
+_KINDS = frozenset({"string", "integer", "number", "boolean", "null", "object", "array"})
+_WORDS = ((b"true", "boolean"), (b"false", "boolean"), (b"null", "null"))
+_IN_NO_KEY = frozenset(b"{}[],")  # what the reader takes no key with, quoted or not
+_IN_NO_BARE_KEY = frozenset(range(0x21)) | _IN_NO_KEY | frozenset(b':<"')
+_KEY_LOUD, _QUOTED_KEY_LOUD = re.compile(rb'[\x00-\x20{}\[\],:<"]'), re.compile(rb"[<{}\[\],]")
+
+
+@dataclass(frozen=True)
+class Braced:
+    """A value in Gemma 4's notation (``tool_calls.BracedCalls``): a string between two ``<|"|>``, nothing in it escaped;
+    ``{key:value,…}``, a key bare or between the same marks; ``[value,…]``; a number, ``true``, ``false``, ``null``
+    bare. Of one of ``kinds`` (JSON Schema's types; what an object or a list holds is of any), over with the byte
+    after it, one of ``ends``. Where it is: the brackets open, what is being written there, and how far that is."""
+
+    kinds: frozenset[str]
+    ends: bytes
+
+    def takes(self, mark: bytes) -> bool:
+        return mark == QUOTE
+
+    def first(self) -> tuple[str, str, Hashable]:
+        return "", "value", ""
+
+    def step(self, at: tuple[str, str, Hashable], byte: int) -> tuple[str, str, Hashable] | None:
+        stack, mode, so_far = at
+        if mode in ("value", "item"):  # ("item": a list's first, where it may also close)
+            return self._closed(stack) if mode == "item" and byte == 0x5D else self._begun(stack, byte)
+        if mode == "opening":  # a string's first mark
+            if byte != QUOTE[so_far]:
+                return None
+            return (stack, "opening", so_far + 1) if so_far + 1 < len(QUOTE) else (stack, "string", 0)
+        if mode == "string":
+            matched = _matched(QUOTE, so_far, byte)
+            return (stack, "string", matched) if matched < len(QUOTE) else (stack, "after", "")
+        if mode == "number":
+            moved = _number(so_far, byte, self._whole(stack))
+            if moved is not None:
+                return stack, "number", moved
+            return self._after(stack, byte) if so_far in _NUMBER_COMPLETE else None
+        if mode == "word":
+            longer = so_far + bytes((byte,))
+            if any(word == longer for word, _ in _WORDS):
+                return stack, "after", ""
+            return (stack, "word", longer) if any(word.startswith(longer) for word, _ in _WORDS) else None
+        if mode == "after":
+            return self._after(stack, byte)
+        if mode in ("key", "member"):  # ("member": an object's first, where it may also close)
+            if mode == "member" and byte == 0x7D:
+                return self._closed(stack)
+            if byte == QUOTE[0]:
+                return stack, "opening key", 1
+            return None if byte in _IN_NO_BARE_KEY else (stack, "bare key", "")
+        if mode == "bare key":
+            return (stack, "value", "") if byte == 0x3A else None if byte in _IN_NO_BARE_KEY else at
+        if mode == "opening key":
+            if byte != QUOTE[so_far]:
+                return None
+            return (stack, "opening key", so_far + 1) if so_far + 1 < len(QUOTE) else (stack, "quoted key", (0, False))
+        if mode == "quoted key":
+            matched, some = so_far  # (how much of the closing mark; whether the key has any text before it)
+            if byte in _IN_NO_KEY:
+                return None
+            now = _matched(QUOTE, matched, byte)
+            if now == len(QUOTE):
+                return (stack, "colon", "") if some else None
+            return stack, "quoted key", (now, some or now != matched + 1)
+        if mode == "colon":
+            return (stack, "value", "") if byte == 0x3A else None
+        return None  # over
+
+    def done(self, at: tuple[str, str, Hashable]) -> bool:
+        return at[1] == "over"
+
+    def quiet(self, at: tuple[str, str, Hashable]) -> re.Pattern | None:
+        _, mode, so_far = at
+        if mode == "string" and so_far == 0:
+            return _TEXT_LOUD
+        if mode == "bare key":
+            return _KEY_LOUD
+        return _QUOTED_KEY_LOUD if mode == "quoted key" and so_far == (0, True) else None
+
+    def _whole(self, stack: str) -> bool:
+        return not stack and "number" not in self.kinds
+
+    def _begun(self, stack: str, byte: int) -> tuple[str, str, Hashable] | None:
+        kinds = _KINDS if stack else self.kinds
+        if byte == QUOTE[0]:
+            return (stack, "opening", 1) if "string" in kinds else None
+        if byte == 0x7B:
+            return (stack + "{", "member", "") if "object" in kinds else None
+        if byte == 0x5B:
+            return (stack + "[", "item", "") if "array" in kinds else None
+        for word, kind in _WORDS:
+            if word[0] == byte and kind in kinds:
+                return stack, "word", word[:1]
+        moved = _number("start", byte, self._whole(stack)) if kinds & {"integer", "number"} else None
+        return (stack, "number", moved) if moved is not None else None
+
+    def _after(self, stack: str, byte: int) -> tuple[str, str, Hashable] | None:
+        """A value has just been written whole."""
+        if not stack:
+            return ("", "over", bytes((byte,))) if byte in self.ends else None
+        if byte == 0x2C:
+            return stack, "key" if stack[-1] == "{" else "value", ""
+        return self._closed(stack) if byte == (0x7D if stack[-1] == "{" else 0x5D) else None
+
+    @staticmethod
+    def _closed(stack: str) -> tuple[str, str, Hashable]:
+        return stack[:-1], "after", ""
+
+
+def _matched(mark: bytes, matched: int, byte: int) -> int:
+    """How much of ``mark`` has just been written, after one more byte (its first byte comes in it only there)."""
+    return matched + 1 if byte == mark[matched] else 1 if byte == mark[0] else 0
+
+
+@dataclass(frozen=True)
+class QuotedPattern:
+    """A string held to its schema's ``pattern``, from after its first ``<|"|>`` to the end of its second. Where it is:
+    where the pattern's machine is (None where no value goes on), how much of the closing mark has just been written,
+    and whether the value before that mark matches."""
+
+    pattern: str
+
+    def takes(self, mark: bytes) -> bool:
+        return mark == QUOTE
+
+    def first(self) -> tuple[frozenset | None, int, bool]:
+        return BytePattern.of(self.pattern).start, 0, False
+
+    def step(self, at: tuple[frozenset | None, int, bool], byte: int) -> tuple[frozenset | None, int, bool] | None:
+        machine, matched, whole = at
+        if matched == len(QUOTE):
+            return None  # over
+        pattern, now = BytePattern.of(self.pattern), _matched(QUOTE, matched, byte)
+        if now == 1:
+            whole = machine is not None and pattern.accepts(machine)
+        elif now == 0:
+            whole = False
+        if now == len(QUOTE):
+            return (None, now, True) if whole else None
+        moved = pattern.step(machine, byte) if machine is not None else None
+        return (moved, now, whole) if moved is not None or whole else None
+
+    def done(self, at: tuple[frozenset | None, int, bool]) -> bool:
+        return at[1] == len(QUOTE)
+
+    def quiet(self, at: tuple[frozenset | None, int, bool]) -> re.Pattern | None:
+        return _loud(BytePattern.of(self.pattern), at[0]) if at[1] == 0 else None
+
+
+class BracedGrammar(_OfTools):
+    """``BracedCalls``' calls (Gemma 4) as its template writes them: ``call:NAME{KEY:VALUE,…}<tool_call|>``, with no
+    blanks between. A function the request gave; its parameters in any order, each once, the required ones before the
+    closing brace; a value of its schema's type (of one of them, where it has several; of any, where it says none),
+    written as ``Braced`` says."""
+
+    def __init__(self, tools: Sequence[Mapping]):
+        super().__init__(tools)
+        for properties, _ in self.functions.values():
+            for schema in properties.values():
+                _choices_of(schema or {})  # (one that cannot be written is refused here, not while writing)
+
+    def begin(self) -> State:
+        return State(Literal(b"call:"), 0, ("open",))
+
+    def follow(self, phase: Phase, at: Hashable, call: tuple) -> State:
+        stage = call[0]
+        if stage == "open":
+            return _choice(tuple(n.encode() + b"{" for n in sorted(self.functions)), ("function",))
+        if stage == "function":
+            function = at[:-1].decode()
+            return self._parameter(function, frozenset(), closes=not self.functions[function][1])
+        function = call[1]
+        if stage == "close":
+            return State(END, None, ("end", function))
+        if stage == "parameter" and at != b"}":
+            return self._value(function, at[:-1].decode(), call[2])
+        if stage == "quote":
+            phase = QuotedPattern(self.functions[function][0][call[3]]["pattern"])
+            return State(phase, phase.first(), ("quoted", function, call[2]))
+        if stage == "quoted":
+            return _choice(tuple(bytes((b,)) for b in self._ends(function, call[2])), ("value", function, call[2]))
+        if stage == "value" and (at[-1] if isinstance(phase, Braced) else at[-1:]) == b",":
+            return self._parameter(function, call[2], closes=False)
+        if stage in ("parameter", "value"):  # the closing brace is written
+            return State(Literal(CLOSE), 0, ("close", function))
+        raise AssertionError(call)
+
+    def _parameter(self, function: str, written: frozenset, closes: bool) -> State:
+        left = sorted(set(self.functions[function][0]) - written)
+        return _choice((*(p.encode() + b":" for p in left), *((b"}",) if closes else ())), ("parameter", function, written))
+
+    def _ends(self, function: str, written: frozenset) -> bytes:
+        """What may come after a value: a comma where a parameter is left, the brace where none left is required."""
+        properties, required = self.functions[function]
+        return (b"," if set(properties) - written else b"") + (b"}" if required <= written else b"")
+
+    def _value(self, function: str, parameter: str, before: frozenset) -> State:
+        schema, written = self.functions[function][0][parameter] or {}, before | {parameter}
+        ends, call = self._ends(function, written), ("value", function, written)
+        choices = _choices_of(schema)
+        if choices:
+            return _choice(tuple(c + bytes((b,)) for c in choices for b in ends), call)
+        if _pattern_of(schema):  # (held to it even where the schema would take null too)
+            return State(Literal(QUOTE), 0, ("quote", function, written, parameter))
+        phase = Braced(_kinds_of(schema), ends)
+        return State(phase, phase.first(), call)
+
+
+def _choice(options: tuple[bytes, ...], call: tuple) -> State:
+    phase = Choice(options)
+    return State(phase, phase.first(), call)
+
+
+def _kinds_of(schema: Mapping) -> frozenset[str]:
+    """The types a schema lets a value have: all of them where it says none, or one that is not JSON Schema's."""
+    said = schema.get("type")
+    kinds = frozenset([said] if isinstance(said, str) else said or ())
+    if not kinds or not kinds <= _KINDS:
+        return _KINDS
+    return kinds | {"null"} if schema.get("nullable") else kinds
+
+
+def _choices_of(schema: Mapping) -> tuple[bytes, ...]:
+    """A schema's ``enum`` in Gemma's notation, each once; none where it has no ``enum``."""
+    values = list(schema.get("enum") or ())
+    if values and schema.get("nullable"):
+        values.append(None)
+    return tuple(dict.fromkeys(_braced(v) for v in values))
+
+
+def _braced(value) -> bytes:
+    """A value in Gemma's notation; ``ValueError`` for one it cannot write (a string with its own mark in it)."""
+    if isinstance(value, str):
+        if QUOTE in value.encode():
+            raise ValueError(f"a string that holds the mark strings end with cannot be written: {value!r}")
+        return QUOTE + value.encode() + QUOTE
+    if isinstance(value, Mapping):
+        if any(not k or _IN_NO_KEY & set(k.encode()) for k in value):
+            raise ValueError(f"an object's key that cannot be written: {sorted(value)!r}")
+        return b"{" + b",".join((_braced(k) if _IN_NO_BARE_KEY & set(k.encode()) else k.encode()) + b":" + _braced(v) for k, v in value.items()) + b"}"
+    if isinstance(value, (list, tuple)):
+        return b"[" + b",".join(_braced(v) for v in value) + b"]"
+    return _json_of(value).encode()
 
 
 def _pattern_of(schema: Mapping) -> bool | None:
@@ -497,8 +772,7 @@ class Masks:
             return found
         inside, leaving = bytearray((self.size + 7) // 8), []
         groups = [self._by_first[b] for b in self._by_first if phase.step(at, b) is not None]
-        if not phase.free:
-            groups.append(sorted(t for t in self.special if self.tokens[t] and phase.step(at, self.tokens[t][0]) is not None))
+        groups.append(sorted(t for t in self.special if (mark := self.tokens[t]) and phase.takes(mark) and phase.step(at, mark[0]) is not None))
         quiet = phase.quiet(at)
         for group in groups:
             for t in group:

@@ -177,6 +177,11 @@ class BracedCalls:
     def start(self, text: str) -> int:
         return text.find(self.OPEN)
 
+    def grammar(self, tools: Sequence[dict]):
+        """What a call may be, byte by byte, once ``OPEN`` is written (``call_grammar``): what ``read`` reads back."""
+        from .call_grammar import BracedGrammar
+        return BracedGrammar(tools)
+
     def read(self, text: str, tools: Sequence[dict] = ()) -> list[dict] | None:
         calls, at = [], 0
         while True:
