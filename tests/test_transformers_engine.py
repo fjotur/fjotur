@@ -20,7 +20,7 @@ import numpy as np  # noqa: E402
 
 from fjotur.agent import DeviceAgent  # noqa: E402
 from fjotur.contract import Allowed, Array, ChunkRef, Part, Sampling, Slot  # noqa: E402
-from fjotur.engine import CannotTakeBack, EngineError, NoRoom, NotOffered  # noqa: E402, NoRoom
+from fjotur.engine import CannotTakeBack, EngineError, NoRoom, NotOffered  # noqa: E402
 from fjotur.engines.transformers import TransformersEngine  # noqa: E402
 
 TOKENS = 320
@@ -224,7 +224,7 @@ def test_drawing_follows_the_seed_and_the_place_in_the_text(made, opened):
         engine.run(ref, "a", tokens=[5], sampling=Sampling(1.0, seed=1, top_k=5))
 
 
-def test_what_is_not_the_model_as_published_is_refused_and_not_put_right(made, opened, tmp_path):
+def test_what_is_not_the_model_as_published_is_refused_and_not_put_right(made, opened, tmp_path, monkeypatch):
     engine, ref = opened(made("Qwen2"))
     with pytest.raises(EngineError, match="whole model only"):
         engine.bytes_together([replace(ref, part=Part(0, 4, reads_tokens=True, gives_scores=False))])
@@ -257,6 +257,7 @@ def test_what_is_not_the_model_as_published_is_refused_and_not_put_right(made, o
             (pathlib.Path(folder) / "model.safetensors").unlink()
         with pytest.raises(EngineError, match=why):
             opened(folder)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path / "hub"))
     with pytest.raises(EngineError, match="fetch its files first"):  # nothing is fetched by being asked about
         TransformersEngine("cpu", "float32").bytes_together([ChunkRef("nobody/has-this-model")])
 
@@ -273,14 +274,16 @@ def test_a_model_in_several_files_is_held_whole_and_one_file_short_is_refused(ma
         opened(str(folder))
 
 
-def test_a_text_the_device_has_no_memory_for_is_told_as_that_with_how_far_it_had_read(made, opened, monkeypatch):
+@pytest.mark.parametrize("raised", [torch.OutOfMemoryError("CUDA out of memory"), RuntimeError("MPS backend out of memory (MPS allocated: 0 bytes)"),
+                                    RuntimeError("Invalid buffer size: 400.00 GiB")])  # (the last two as an Apple GPU says it)
+def test_a_text_the_device_has_no_memory_for_is_told_as_that_with_how_far_it_had_read(made, opened, monkeypatch, raised):
     from fjotur.front import no_room_here
 
     engine, ref = opened(made("Qwen2"))
     engine.run(ref, "long", tokens=TEXT[:10])
 
     def full(*_, **__):
-        raise torch.OutOfMemoryError("CUDA out of memory")
+        raise raised
 
     with monkeypatch.context() as short:
         short.setattr(type(engine._loaded(ref).model), "forward", full)
@@ -330,3 +333,52 @@ def test_a_device_with_it_writes_the_librarys_own_greedy_text(made, opened):
         assert engine.used_bytes() == 0
     finally:
         engine.close()
+
+
+def test_what_a_pass_cannot_do_is_refused_before_anything_of_the_job_is_touched(made, opened):
+    engine, ref = opened(made("Qwen2"))
+    right = read(engine, ref, "a", TEXT[:50])
+    state = Array((1, 64), "float32", bytes(256))
+    for why, asked in (("reads tokens", dict(hidden=state)), ("reads tokens", dict(tokens=[5], hidden=state)), ("last 2 positions", dict(tokens=[5], last=2)),
+                       ("last 0 positions", dict(tokens=[5], last=0)), ("at most", dict(tokens=[5] * 463)), ("at most", dict(tokens=[5] * 473, rewind=10)),
+                       ("only 50 were read", dict(tokens=[5], rewind=51))):
+        with pytest.raises(EngineError, match=why):
+            engine.run(ref, "a", **asked)
+        assert engine.tokens_read(ref, "a") == 50
+    again = scores(engine.run(ref, "a", tokens=TEXT[40:50], rewind=10, last=10, with_scores=True))
+    assert np.abs(again - right[40:]).max() < 1e-3 * right.std() and engine.tokens_read(ref, "a") == 50
+    assert engine.run(ref, "a", tokens=[5] * 462).read == 512  # as many as it reads, and no more
+    with pytest.raises(EngineError, match="already loaded"):
+        engine.load(ref)
+    with pytest.raises(EngineError, match="stays on this device"):
+        engine.export_state(ref, "a")
+    with pytest.raises(EngineError, match="no job from another device"):
+        engine.import_state(ref, "b", None)
+
+
+def test_allowed_tokens_the_model_rules_out_are_still_chosen_among_and_said(made, opened, monkeypatch):
+    engine, ref = opened(made("Qwen2"))
+    plain = engine._pass
+
+    def ruled_out(*given):
+        rows, memory = plain(*given)
+        rows = rows.clone()
+        rows[:, [4, 17]] = -torch.inf
+        return rows, memory
+
+    monkeypatch.setattr(engine, "_pass", ruled_out)
+    bits = np.zeros(TOKENS, dtype=np.uint8)
+    bits[[4, 17]] = 1
+    allowed = Allowed((Array((40,), "uint8", np.packbits(bits, bitorder="little").tobytes()),), (0,))
+    out = engine.run(ref, "a", tokens=TEXT, allowed=allowed)
+    assert out.tokens == (4,) and out.unmasked[0][2] == -(2**31) and out.read == 90
+
+
+def test_a_library_older_than_it_has_been_run_with_is_refused(monkeypatch):
+    for version, right in (("4.57.1", False), ("5.23.9", False), ("5.24.0", True), ("5.30.0.dev0", True), ("6.0.0", True)):
+        monkeypatch.setattr("transformers.__version__", version)
+        if right:
+            TransformersEngine("cpu", "float32").close()
+        else:
+            with pytest.raises(EngineError, match="5.24 or later"):
+                TransformersEngine("cpu", "float32")

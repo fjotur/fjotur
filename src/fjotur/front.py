@@ -250,7 +250,7 @@ class Pool:
         self._probe, self._peers, self._link_gbps, self._placement = probe, peers, link_gbps, placement
         # Answered conversations kept, so that the next turn does not read again what came before. None: as many as
         # fit, up to ``KEEP_MOST``, never at the cost of the layout (``_keep_for``); what was chosen is ``_keep``.
-        self._auto_keep, self._keep = keep is None, (0 if keep is None else keep)
+        self._asked_keep, self._keep = keep, keep or 0  # (what was asked for stands, whatever a device that was here allowed)
         self._keep_common = keep_common  # beginnings new conversations share, kept besides (``_common``)
         self.kept_why: str | None = None  # why fewer than ``KEEP_MOST`` are kept, where they are chosen
         self._opened_keep = self._keep  # what the queue that stands was opened with
@@ -292,6 +292,7 @@ class Pool:
         self.curves_said: dict[str, str] = {}  # device -> its curve as just measured, to be said with its coming
         self._ids: dict[str, str] = {}  # name -> the process that was surveyed under it
         self._refused: dict[tuple[str, str], str] = {}  # (name, process) that could not be taken -> why
+        self._refused_beside: dict[tuple[str, str], frozenset[str]] = {}  # … -> the devices here it could not be taken beside, where that was why
         self._again_at: dict[tuple[str, str], float] = {}  # those of them that could not be reached: when to try once more
         # What was measured of the devices: given (pools that share devices share it; a front started again reads it
         # back from where it was kept), or begun empty.
@@ -553,11 +554,11 @@ class Pool:
             here = sorted(set(self._told) & set(others))
         if whole_model_only(agent):
             if others:
-                raise AgentError(f"this engine runs the whole model only, alone in its pool, and the pool has {', '.join(others)} already")
+                raise NotBeside(f"this engine runs the whole model only, alone in its pool, and the pool has {', '.join(others)} already", others)
             if self._guesser is not None:
                 raise AgentError("this engine runs the whole model only, alone in its pool: start the front without a guesser")
         elif here:
-            raise AgentError(f"{here[0]}'s engine runs the whole model only, alone in its pool: no other device is taken in")
+            raise NotBeside(f"{here[0]}'s engine runs the whole model only, alone in its pool: no other device is taken in", here)
 
     def _let_go_of_strays(self, name: str, agent) -> None:
         """A device that comes in may still be writing or remembering jobs of this model that no queue here knows of:
@@ -1045,8 +1046,8 @@ class Pool:
         not more. Remembering a conversation never takes a layer off a device or a seat from a request."""
         if any(name in self._told for name in agents):
             return 0, "what a conversation takes on this engine is not known beforehand"
-        if not self._auto_keep:
-            return self._keep, None
+        if self._asked_keep is not None:
+            return self._asked_keep, None
         try:
             alone = self._weigh(measured, agents, None, busy, placement, keep=0)
         except (NotAssembled, NoPlacement):
@@ -1360,9 +1361,10 @@ class Pool:
                 self._refused = {key: why for key, why in self._refused.items() if key[0] != name}  # gone: next time it is tried anew
                 continue
             if (name, instance) in self._refused:
-                if self._clock() < self._again_at.get((name, instance), float("inf")):
+                beside = self._refused_beside.get((name, instance))
+                if not beside.isdisjoint(self.devices()) if beside else self._clock() < self._again_at.get((name, instance), float("inf")):
                     continue
-                del self._refused[(name, instance)]  # it could not be reached then; it may be reachable now
+                del self._refused[(name, instance)]  # what stood in its way has gone, or it may be reachable now
             try:
                 self.add(name, agent, instance)
                 happened.append(f"CAME {name}")
@@ -1379,6 +1381,9 @@ class Pool:
                 came = True
             except Exception as error:
                 self._refused[(name, instance)] = str(error) or type(error).__name__
+                self._refused_beside.pop((name, instance), None)
+                if isinstance(error, NotBeside):
+                    self._refused_beside[(name, instance)] = error.others
                 if isinstance(error, (TransportError, OSError)):  # not its answer but the way to it: tried again in a while
                     self._again_at[(name, instance)] = self._clock() + TRY_AGAIN
                 else:
@@ -1534,12 +1539,20 @@ STILL_WAITING_S = 2.0  # seconds between looks at the start while the devices th
 LAY_OUT_AGAIN_S = 15.0  # seconds between tries at laying out a model that is not served though devices are here
 
 
+class NotBeside(AgentError):
+    """A device cannot be taken in beside ``others``, which are here: it can be once they have gone."""
+
+    def __init__(self, why: str, others) -> None:
+        super().__init__(why)
+        self.others = frozenset(others)
+
+
 def no_room_here(error: Exception, waited: float) -> NoRoomHere:
     """What a job no device had room for is told as: the device's words without the job's name (it is no news to
     the caller), and the numbers in them, where it said them (a card's: "… to remember 4096 positions (it stands at
     2048 tokens read)")."""
     said = re.sub(r"^\S+: ", "", str(error))
-    positions, read = re.search(r"remember (\d+) positions", said), re.search(r"stands at (\d+) tokens read", said)
+    positions, read = re.search(r"remember (\d+) positions", said), re.search(r"(?:stands|stood) at (\d+) tokens read", said)
     return NoRoomHere(f"no device had room for this request within {waited:.0f} s: {said}",
                       int(positions.group(1)) if positions else None, int(read.group(1)) if read else None)
 

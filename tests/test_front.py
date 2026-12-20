@@ -2118,6 +2118,26 @@ def test_a_device_that_runs_whole_models_only_is_never_one_of_several_whichever_
         close()
 
 
+@pytest.mark.parametrize("first, second", [("card", "other"), ("other", "card")])
+def test_a_device_refused_for_what_the_pool_then_held_is_taken_once_that_has_gone(first, second):
+    """Refused beside a device, it is not tried again while that one is here, and is as soon as it is not: still
+    connected, and the same process. What was asked to be kept is kept again once the devices allow it."""
+    pool, devices, look, close = whole_pool({"card": WholeOnly(), "other": FakeEngine()}, keep=2)
+    kept = {"card": 0, "other": 2}
+    try:
+        look(first)
+        assert pool.kept == kept[first]
+        assert f"COULD NOT TAKE {second}" in " ".join(look(first, second))
+        assert not any(second in line for line in look(first, second)), "tried again though nothing had changed"
+        pool.remove(first)
+        assert f"CAME {second}" in look(second) and pool.devices() == [second]
+        assert pool.kept == kept[second]
+        assert [token for token, _ in pool.queue.submit("job", PROMPT, 5)] == alone(5)
+        assert f"COULD NOT TAKE {first}" in " ".join(look(first, second))  # and the other way round from here
+    finally:
+        close()
+
+
 def test_a_device_that_says_nothing_of_it_is_timed_as_before_and_is_not_asked():
     from fjotur.agent import AgentError
 

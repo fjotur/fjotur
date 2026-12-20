@@ -31,6 +31,7 @@ from typing import Any
 from ..contract import Allowed, Array, ChunkRef, JobState, Output, Part, Sampling
 from ..engine import CannotTakeBack, EngineError, NoRoom, allowed_fit, by_a_temperature_alone
 
+OLDEST = (5, 24)  # of the library, with which this has been run
 _BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 
 
@@ -77,7 +78,10 @@ class TransformersEngine:
     def __init__(self, device: str, dtype: str, locate: Callable[[str], pathlib.Path] = on_this_machine) -> None:
         """``locate`` turns the name of a set of weights into the directory its files are in."""
         import torch
+        import transformers
 
+        if tuple(int(part) for part in transformers.__version__.split(".")[:2]) < OLDEST:
+            raise EngineError(f"transformers {transformers.__version__} is installed; this engine needs {'.'.join(map(str, OLDEST))} or later")
         if dtype not in _BYTES:
             raise EngineError(f"number type {dtype!r} is not one of {sorted(_BYTES)}")
         self._device, self._dtype_name, self._locate = torch.device(device), dtype, locate
@@ -226,14 +230,15 @@ class TransformersEngine:
         import numpy as np
         import torch
 
-        from .whole.chance import LOGIT
-
         held = self._loaded(ref)
         if tokens is None or hidden is not None:
             raise EngineError("this engine runs the whole model: it reads tokens, not a hidden state")
         if not 1 <= last <= len(tokens):
             raise EngineError(f"asked for the last {last} positions of a pass over {len(tokens)}")
         among = self._among(ref, allowed, last)  # (refused here, where they do not fit: before anything of the job is touched)
+        most, read = self._source(ref).positions, held.jobs.get(job, _Job()).read
+        if most is not None and read - rewind + len(tokens) > most:
+            raise EngineError(f"{job}: {read - rewind + len(tokens)} positions, and this model reads {most} at most")
         self._rewind(ref, job, rewind)
         kept = held.jobs.setdefault(job, _Job())
         try:
@@ -242,9 +247,9 @@ class TransformersEngine:
                 raise EngineError(f"the scores are not numbers in {self._dtype_name}: a step of this model goes past what the type holds")
         except Exception as error:
             held.jobs.pop(job, None)  # what it remembers may be half of this pass
-            if isinstance(error, torch.OutOfMemoryError):
+            if _no_memory(error):
                 raise NoRoom(f"{job}: this device has not the memory for a text this long: to remember {kept.read + len(tokens)} "
-                             f"positions (it stands at {kept.read} tokens read)") from None
+                             f"positions (it stood at {kept.read} tokens read, and is read again from its start)") from None
             raise
         kept.memory, kept.read = memory, kept.read + len(tokens)
         rows = scores.cpu().numpy()
@@ -254,7 +259,7 @@ class TransformersEngine:
             chosen = [_best(row, some) for row, some in zip(rows, among or [None] * last)]
         unmasked = None
         if among is not None:  # what the model would have chosen, and how far the set went against it (scores in 2^-12)
-            unmasked = tuple(None if some is None else (_best(row), round(float(row.max()) * (1 << LOGIT)), round(float(row[token]) * (1 << LOGIT)))
+            unmasked = tuple(None if some is None else (_best(row), int(_whole(row.max())), int(_whole(row[token])))
                              for row, some, token in zip(rows, among, chosen))
         return Output(tokens=tuple(chosen), read=kept.read, unmasked=unmasked,
                       scores=Array(rows.shape, "float32", np.ascontiguousarray(rows).tobytes()) if with_scores else None)
@@ -393,6 +398,23 @@ def _tensors(found) -> Iterator:
         yield from _tensors(vars(found))
 
 
+def _no_memory(error: Exception) -> bool:
+    """Whether the device had no memory for it: an Apple GPU says so in its words only, with an error of no kind of its own."""
+    import torch
+
+    return isinstance(error, torch.OutOfMemoryError) or (
+        isinstance(error, RuntimeError) and any(said in str(error) for said in ("MPS backend out of memory", "Invalid buffer size")))
+
+
+def _whole(scores):
+    """Scores in steps of 2^-12, as the whole-number engine has them: one that rules a token out is the lowest there is."""
+    import numpy as np
+
+    from .whole.chance import LOGIT
+
+    return np.clip(np.rint(np.asarray(scores, dtype=np.float64) * (1 << LOGIT)), -(2**31), 2**31 - 1).astype(np.int32)
+
+
 def _best(row, some=None) -> int:
     """The token of the highest score, the lowest number among equals; among ``some`` where given."""
     return int(row.argmax()) if some is None else int(some[row[some].argmax()])
@@ -400,9 +422,6 @@ def _best(row, some=None) -> int:
 
 def _drawn(rows, sampling: Sampling, first: int, among) -> list[int]:
     """Drawn as the whole-number engine draws, from the scores rounded to 2^-12: the same scores and seed give the same token."""
-    import numpy as np
+    from .whole.chance import chosen, temperature_of
 
-    from .whole.chance import LOGIT, chosen, temperature_of
-
-    whole = np.clip(np.rint(rows.astype(np.float64) * (1 << LOGIT)), -(2**31), 2**31 - 1).astype(np.int32)
-    return chosen(whole, temperature_of(sampling.temperature), sampling.seed, range(first, first + len(rows)), allowed=among)
+    return chosen(_whole(rows), temperature_of(sampling.temperature), sampling.seed, range(first, first + len(rows)), allowed=among)

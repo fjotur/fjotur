@@ -73,7 +73,7 @@ FJOTUR_SECRET=… uv run --group mlx python -m fjotur.serve --name laptop --join
 - `--memory-gib` 是給這個系統用的記憶體上限。
 - `--stay-warm` 讓晶片在工作期間不閒下來(MLX 引擎;代價是電)。
 - 用別的引擎:`--engine torch --device cpu|mps|cuda --dtype float32|float16|bfloat16`。
-- `--engine transformers`(同樣要給 `--device` 與 `--dtype`)讓 transformers 函式庫來算模型的原廠權重,用來跟我們自己的檔比。它把整個模型放在一台裝置上,池子裡只有它,一次一個請求;事先不量速度,所以看得到的只有它寫過的回答有多快。它不會自己下載:模型的檔要先在這台機器上(`hf download <模型>`),裝的 transformers 也要認得這種模型(不認得會說),而且權重會先進機器自己的記憶體,再搬到顯示卡上。從程式庫跑:`uv run --group torch --extra front python -m fjotur.serve …`。
+- `--engine transformers`(同樣要給 `--device` 與 `--dtype`)讓 transformers 函式庫來算模型的原廠權重,用來跟我們自己的檔比。它把整個模型放在一台裝置上,池子裡只有它,一次一個請求;事先不量速度,所以看得到的只有它寫過的回答有多快。它不會自己下載:模型的檔要先在這台機器上(`hf download <模型>`),裝的 transformers 要 5.24 以上,也要認得這種模型(不認得會說),而且權重會先進機器自己的記憶體,再搬到顯示卡上。從程式庫跑:`uv run --group torch --extra front python -m fjotur.serve …`。
 - 終端機開著就是在服務,關掉就停。兩個程式都是標準輸入一結束就停,停的時候會印 `STOPPING: standard input has ended`;放到背景跑時要讓標準輸入開著(例如前面接 `tail -f /dev/null |`)。
 
 ## 問問題
