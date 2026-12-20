@@ -96,12 +96,16 @@ def test_a_file_goes_up_measured_and_a_card_is_written_again_either_way(tmp_path
     with pytest.raises(SystemExit):  # neither said: argparse refuses
         upload.main(flags)
     with pytest.raises(SystemExit, match="not of this one"):
-        upload.main([*flags, "--measured", str(a_report(tmp_path / "other.json", "e" * 64))])
+        upload.main([*flags, "--offered", "--measured", str(a_report(tmp_path / "other.json", "e" * 64))])
     with pytest.raises(SystemExit, match="goes up with what was measured"):  # a new file does not go up unmeasured
-        upload.main([*flags, "--not-measured"])
+        upload.main([*flags, "--offered", "--not-measured"])
+    with pytest.raises(SystemExit):  # whether a release offers the model is said each time
+        upload.main([*flags, "--measured", str(a_report(tmp_path / "found.json", sha))])
     assert made == []
-    upload.main([*flags, "--measured", str(a_report(tmp_path / "found.json", sha))])
-    upload.main([*flags, "--not-measured", "--card-only"])  # one already there: its card stops saying how near it is
-    upload.main([*flags, "--measured", str(tmp_path / "found.json"), "--card-only", "--message", "Model card: what was measured against the original"])
+    upload.main([*flags, "--offered", "--measured", str(a_report(tmp_path / "found.json", sha))])
+    upload.main([*flags, "--offered", "--not-measured", "--card-only"])  # one already there: its card stops saying how near it is
+    upload.main([*flags, "--offered", "--measured", str(tmp_path / "found.json"), "--card-only", "--message", "Model card: what was measured against the original"])
     assert [said["measured"] for said in made] == [pin.measured_of(tmp_path / "found.json", sha), None, pin.measured_of(tmp_path / "found.json", sha)]
+    upload.main([*flags, "--not-offered", "Not in a release yet.", "--not-measured", "--card-only"])
+    assert [said["not_offered"] for said in made] == [None, None, None, "Not in a release yet."]
     assert made[2]["message"] == "Model card: what was measured against the original" and made[0]["measured"].same == 2280

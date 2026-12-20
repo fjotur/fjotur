@@ -81,8 +81,8 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 清單的 `whole` 記 `repo` 與 `revision`(一個 commit),檔還是以路徑、大小與 sha256 認;從哪裡下載不算進清單的指紋,
 所以替檔加上來源,不會讓還沒更新的機器跟池子對不上。上傳用 `fjotur` 組織的 token,執行時下載不用任何 token。
 
-放一個新的整數模型檔:`uv run --group torch python -m fjotur.models.upload <原模型> --revision <commit> --whole <檔>`
-(`HF_TOKEN_PATH` 指到 token 檔)。它先讀原模型在那個 commit 宣告的授權,不是 Apache 2.0 或 MIT 就不上傳(Qwen2.5 的 3B 與 72B 兩種都不是);是哪一種,card 上就宣告哪一種;
+放一個新的整數模型檔:`uv run --group torch python -m fjotur.models.upload <原模型> --revision <commit> --whole <檔> --measured <報告> (--offered | --not-offered <文字>)`
+(`HF_TOKEN_PATH` 指到 token 檔)。它先讀原模型在那個 commit 宣告的授權,不是 Apache 2.0 或 MIT 就不上傳(Qwen2.5 的 3B 與 72B 兩種都不是);是哪一種,card 上就宣告哪一種。已發布的版本清單裡有這個模型時才用 `--offered`,card 會說 Fjotur 會自己下載;還沒有就用 `--not-offered` 給 card 要改寫的話;
 再開私有 repo,一個 commit 放 model card、原模型的 LICENSE 與檔,最後拿 Hugging Face 算的 sha256 對檔的。印出的 repo 與 commit
 交給 `python -m fjotur.models.pin ... --whole-repo <repo> --whole-revision <commit>`。repo 改成公開是另外一步。原模型只在 model card 上標授權、repo 裡沒有 LICENSE 檔的(例如 Google 的 Gemma 4 標的是 Apache 2.0,有些 MIT 的模型也是這樣),改放那份授權的原文(MIT 要帶上原模型寫的版權聲明),用 `--license-text <檔>` 給,card 上也會這樣寫;沒給那個檔,上傳就停下來。
 

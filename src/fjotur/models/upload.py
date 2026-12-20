@@ -1,8 +1,8 @@
 """Put a whole-number model's file on Hugging Face, in a repository of its own, so new machines can download it.
 
     uv run --group torch python -m fjotur.models.upload Qwen/Qwen2.5-1.5B-Instruct --revision <commit> \
-        --whole FILE.npz --measured REPORT.json [--org fjotur]
-    ... --whole FILE.npz --card-only (--measured REPORT.json | --not-measured) [--message TEXT]
+        --whole FILE.npz --measured REPORT.json (--offered | --not-offered TEXT) [--org fjotur]
+    ... --whole FILE.npz --card-only (--measured REPORT.json | --not-measured) (--offered | --not-offered TEXT) [--message TEXT]
         [--made-of REPO --made-of-revision <commit> --made-of-file NAME.gguf]
 
 The repository is ``<org>/<model>-integer`` (``--name`` another, for a second file of the same model that is to go up
@@ -17,6 +17,10 @@ original at every position of the same texts. The card then says what was found,
 another sha256 is refused, and a file does not go up without one. A file that went up before it was measured has its
 card written again (``--card-only``) with the report, or with ``--not-measured``: the card then says the file has
 not been measured, in place of how near the original it is.
+
+``--offered``: a released version of Fjotur has the model in its list, so the card says that Fjotur fetches the file
+itself. ``--not-offered``: none has, and the card says TEXT instead. One of them is asked for every time a card is
+written, since a file is public before the release that lists it, or without one.
 
 ``--made-of``: the file was not made of the original's own weights but of a file someone else had quantized them
 into (a GGUF). The card then names that file, its repository's commit and the sha256 Hugging Face reports for it, and
@@ -129,12 +133,13 @@ def read_with(measured: Measured) -> str:
 
 def card(original: str, revision: str, path: str, size: int, sha256: str, run: int, mix: int, made_of: MadeOf | None = None,
          measured: Measured | None = None, known: Sequence[str] = (), license_theirs: bool = True,
-         license: License = APACHE) -> str:
+         license: License = APACHE, not_offered: str | None = None) -> str:
     """The model card: what the file is, where it came from, how it was made, how near the original it was found
     (``measured``: of this very file, or None), what is known of it that those conversations do not show
     (``known``: a sentence each, as written), its license (``license_theirs``: ``LICENSE`` is the original
     repository's own file; otherwise that repository only declares the license and the file is the license's text),
-    and which license that is (``license``)."""
+    and which license that is (``license``). ``not_offered``: no released version of Fjotur has the model in its list,
+    and this is said of it, as written, where the card else says that Fjotur fetches the file itself."""
     if measured is not None and measured.sha256 != sha256:
         raise ValueError(f"what was measured is of a file with sha256 {measured.sha256[:12]}, not of this one ({sha256[:12]})")
     model = original.split("/")[1]
@@ -157,6 +162,11 @@ def card(original: str, revision: str, path: str, size: int, sha256: str, run: i
                     f"{license.name}, the license of the original model; {made_of.repo} is {made_of.license.name}.")
     file = (f"`LICENSE` is {owner}'s, copied unchanged." if license_theirs else
             f"{owner} declares it on the model's card and keeps no license file\nin its repository, so `LICENSE` here is the {license.text}'s own text.")
+    if not_offered is None:
+        seen, offered = " The measurements are in Fjotur's README.", ("You don't need to download this by hand: Fjotur fetches it itself, pinned to a commit of this repository and to the\n"
+                                                                      "sha256 below.")
+    else:
+        seen, offered = "", not_offered.strip()
     limits = "".join(f"\n\n{sentence.strip()}" for sentence in known)
     return f"""---
 license: {license.id}
@@ -172,10 +182,9 @@ tags:
 [{original}](https://huggingface.co/{original}/tree/{revision}) ({at}), converted to the integer model that
 [Fjotur](https://github.com/fjotur/fjotur) runs. Fjotur pools your own machines to run one model across
 them; its engines compute this model with whole numbers only, so for the same request they have written the same text
-on every kind of device measured so far. The measurements are in Fjotur's README.
+on every kind of device measured so far.{seen}
 
-You don't need to download this by hand: Fjotur fetches it itself, pinned to a commit of this repository and to the
-sha256 below.
+{offered}
 
 | File | Size | sha256 |
 | --- | --- | --- |
@@ -223,7 +232,8 @@ def repository(org: str, original: str, name: str | None = None) -> str:
 
 def upload(target, source, original: str, revision: str, whole: pathlib.Path, *, org: str, size: int, sha256: str,
            run: int, mix: int, workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           known: Sequence[str] = (), standard: pathlib.Path | None = None, repo_name: str | None = None) -> tuple[str, str]:
+           known: Sequence[str] = (), standard: pathlib.Path | None = None, repo_name: str | None = None,
+           not_offered: str | None = None) -> tuple[str, str]:
     """Make the private repository, put card, license and file in it in one commit, check the hash it reports.
     ``source`` reads the original; ``target`` writes to ``org`` (``HuggingFace`` below, or a stand-in); ``standard``
     is the license's text for an original that keeps no license file (``original_license``); ``repo_name``, the repository's
@@ -231,7 +241,7 @@ def upload(target, source, original: str, revision: str, whole: pathlib.Path, *,
     license_file, theirs, license = original_license(source, original, revision, standard)
     repo = repository(org, original, repo_name)
     readme = workdir / "README.md"
-    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known, theirs, license),
+    readme.write_text(card(original, revision, whole.name, size, sha256, run, mix, made_of, measured, known, theirs, license, not_offered),
                       encoding="utf-8")
     target.make_private(repo)
     commit = target.commit(repo, [("README.md", readme), ("LICENSE", license_file), (whole.name, whole)],
@@ -245,7 +255,8 @@ def upload(target, source, original: str, revision: str, whole: pathlib.Path, *,
 
 def recard(target, source, original: str, revision: str, path: str, *, org: str, size: int, sha256: str, run: int, mix: int,
            workdir: pathlib.Path, made_of: MadeOf | None = None, measured: Measured | None = None,
-           known: Sequence[str] = (), message: str = "Model card written again", repo_name: str | None = None) -> tuple[str, str]:
+           known: Sequence[str] = (), message: str = "Model card written again", repo_name: str | None = None,
+           not_offered: str | None = None) -> tuple[str, str]:
     """Write the card again in a repository already made, for example once the file has been measured against the
     original: one commit with ``README.md`` only (``message`` says why), then check the file there still has the hash
     the catalog pins. Whose text ``LICENSE`` there is, the card says by whether ``source`` has the original's own.
@@ -254,7 +265,7 @@ def recard(target, source, original: str, revision: str, path: str, *, org: str,
     readme = workdir / "README.md"
     license = accepted(source.license(original, revision), original, "its card")
     theirs = source.download(original, "LICENSE", revision) is not None
-    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known, theirs, license),
+    readme.write_text(card(original, revision, path, size, sha256, run, mix, made_of, measured, known, theirs, license, not_offered),
                       encoding="utf-8")
     commit = target.commit(repo, [("README.md", readme)], message)
     reported, reported_size = target.reported(repo, commit, path)
@@ -313,6 +324,9 @@ def main(argv=None) -> None:
     how_near = parser.add_mutually_exclusive_group(required=True)
     how_near.add_argument("--measured", type=pathlib.Path, help="what reference/integer_quality_positions.py wrote of this file set against the original (its --out)")
     how_near.add_argument("--not-measured", action="store_true", help="with --card-only: the file there has not been set against the original, and its card says so")
+    offered = parser.add_mutually_exclusive_group(required=True)
+    offered.add_argument("--offered", action="store_true", help="a released version of Fjotur has this model in its list: the card says that Fjotur fetches the file itself")
+    offered.add_argument("--not-offered", metavar="TEXT", help="no released version has it: what the card says of that instead, as written")
     parser.add_argument("--known", action="append", default=[], metavar="SENTENCE",
                         help="something known of this file that the measured conversations do not show, as the card is to say it (once for each)")
     parser.add_argument("--license-text", type=pathlib.Path,
@@ -339,13 +353,13 @@ def main(argv=None) -> None:
         with tempfile.TemporaryDirectory() as workdir:
             repo, commit = recard(HuggingFace(), HuggingFace(token=False), args.original, args.revision, args.whole.name, org=args.org,
                                   size=size, sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of,
-                                  measured=measured, known=args.known, message=args.message, repo_name=args.name)
+                                  measured=measured, known=args.known, message=args.message, repo_name=args.name, not_offered=args.not_offered)
         print(f"wrote the card of {repo} at {commit}; {args.whole.name} is unchanged; pin --whole-revision {commit}")
         return
     with tempfile.TemporaryDirectory() as workdir:
         repo, commit = upload(HuggingFace(), HuggingFace(token=False), args.original, args.revision, args.whole, org=args.org, size=size,
                               sha256=sha256, run=run, mix=mix, workdir=pathlib.Path(workdir), made_of=made_of, measured=measured,
-                              known=args.known, standard=args.license_text, repo_name=args.name)
+                              known=args.known, standard=args.license_text, repo_name=args.name, not_offered=args.not_offered)
     print(f"uploaded {args.whole.name} to {repo} at {commit} (private); pin it with --whole-repo {repo} "
           f"--whole-revision {commit} --measured {args.measured}")
 

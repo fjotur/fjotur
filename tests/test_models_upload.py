@@ -99,6 +99,19 @@ def test_a_file_made_of_someone_elses_quantized_file_says_so_on_its_card(tmp_pat
     assert "M-Q3_K_M.gguf" in dict(target.committed)["README.md"].decode()
 
 
+def test_a_model_no_release_offers_is_not_said_to_be_fetched_by_fjotur(tmp_path, monkeypatch):
+    said = "No released version of Fjotur offers this model yet."
+    plain, text = (upload.card("o/m", REV, "o--m.npz", 1, "d" * 64, 1024, 64, not_offered=each) for each in (None, f" {said} "))
+    assert "Fjotur fetches it itself" in plain and "The measurements are in Fjotur's README." in plain
+    assert "fetches" not in text and "README" not in text and f"measured so far.\n\n{said}\n\n| File |" in text
+    path, size, sha = whole(tmp_path)
+    for write, what in ((upload.upload, path), (upload.recard, path.name)):
+        target = Target()
+        monkeypatch.setattr(target, "reported", lambda repo, commit, name: (sha, size))
+        write(target, Source(tmp_path), "o/m", REV, what, org="f", size=size, sha256=sha, run=1024, mix=64, workdir=tmp_path, not_offered=said)
+        assert said in (tmp_path / "README.md").read_text(encoding="utf-8")
+
+
 def test_what_is_known_of_a_file_beyond_the_measured_conversations_is_on_its_card(tmp_path):
     known = ["Of its tokens, 54 are read otherwise than the original reads them.", "  A second thing.  "]
     text = upload.card("o/m", REV, "o--m.npz", 1, "d" * 64, 1024, 64, known=known)
