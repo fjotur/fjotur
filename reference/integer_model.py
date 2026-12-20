@@ -621,8 +621,10 @@ class Layout:
     heads of keys and values answer, a head's width, how many of a head's pairs of columns are turned by the
     position (``pairs``; as the model's files have a head, pair j is column j against column j + head/2, turned by
     the position times theta^(-j / (head/2))), how many positions a position looks at, itself among them
-    (``window``; None: every one up to itself), and whether a head's value is the key's sum as the matrix gave it
-    (``v_from_k``: the layer has no matrix for values)."""
+    (``window``; None: every one up to itself), whether a head's value is the key's sum as the matrix gave it
+    (``v_from_k``: the layer has no matrix for values), whether a head's value is brought to length one or taken as
+    its matrix gives it (``values_normed``), and whether what attention gives is multiplied, number by number, by
+    the sigmoid of a matrix's sums of what the layer reads (``gate``)."""
 
     heads: int
     head: int
@@ -631,6 +633,8 @@ class Layout:
     theta: float
     window: int | None
     v_from_k: bool
+    values_normed: bool = True
+    gate: bool = False
 
     def order(self):
         """A head's columns with the turned pairs first: then the turned part is the head's first columns, column j
@@ -675,10 +679,14 @@ def layouts_of(config):
 
 class NormedAttention:
     """Attention as Gemma 4 has it, a layer by its own numbers (``Layout``). Every head's query and key are divided
-    by the root of their mean square, with a gain, and turned by the position; a head's value is brought to length
-    one, with no gain, and is not turned; a score is the sum of a query against a key as it is (nothing divides
-    it); a position looks at the positions of its layer's window; and what attention gives goes through the last
-    matrix with no gate.
+    by the root of their mean square, with a gain, and turned by the position (where the layer turns any pair); a
+    head's value is brought to length one, with no gain, and is not turned; a score is the sum of a query against
+    a key as it is (nothing divides it); a position looks at the positions of its layer's window; and what
+    attention gives goes through the last matrix with no gate.
+
+    Muse Glimmer has the same with two of the layer's numbers the other way: a value is taken as its matrix gives
+    it, and what attention gives is multiplied by the sigmoid of a gate, a matrix's sums of what the layer reads
+    (``Layout.values_normed``, ``Layout.gate``).
 
     The library divides a value by the root of its mean square, which leaves it longer than one by the root of
     the head's width. What the last matrix makes is normalised before it is added (``OneStreamNormedBack``), so
@@ -693,7 +701,8 @@ class NormedAttention:
 
     def names(self, layer):
         name = f"layers.{layer}.self_attn."
-        return {name + f"{short}_proj.weight" for short in ("qko" if self.at.v_from_k else "qkvo")} | {name + "q_norm.weight", name + "k_norm.weight"}
+        return ({name + f"{short}_proj.weight" for short in ("qko" if self.at.v_from_k else "qkvo")} | {name + "q_norm.weight", name + "k_norm.weight"}
+                | ({name + "gate_proj.weight"} if self.at.gate else set()))
 
     def forward(self, model, layer, x, fx, how, w, positions):
         if not plainly(how):
@@ -708,7 +717,7 @@ class NormedAttention:
         v = k if at.v_from_k else model.site("v_sum", layer, model.product(x, fx, w[name + "v_proj.weight"]).reshape(count, at.kv_heads, at.head), None)[0]
         q, _ = model.site("q", layer, over_root(q) * model.gain(name + "q_norm.weight"), None)
         k, _ = model.site("k", layer, over_root(k) * model.gain(name + "k_norm.weight"), None)
-        v, _ = model.site("v", layer, over_root(v) / math.sqrt(at.head), None)
+        v, _ = model.site("v", layer, over_root(v) / math.sqrt(at.head) if at.values_normed else v, None)
         part = 2 * at.pairs
         q, k = (torch.cat([turned(y[..., :part].transpose(0, 1), positions, at.theta, False, span=at.head // 2), y[..., part:].transpose(0, 1)], -1) for y in (q, k))
         share = at.heads // at.kv_heads
@@ -716,7 +725,10 @@ class NormedAttention:
         seen = (back >= 0) if at.window is None else (back >= 0) & (back < at.window)
         scores = q @ k.repeat_interleave(share, 0).transpose(1, 2)
         mixed = torch.softmax(scores.masked_fill(~seen, -math.inf), -1) @ v.transpose(0, 1).repeat_interleave(share, 0)
-        mixed, fm = model.site("o_in", layer, mixed.transpose(0, 1).reshape(count, at.heads * at.head), None)
+        mixed = mixed.transpose(0, 1).reshape(count, at.heads * at.head)
+        if at.gate:
+            mixed = mixed * torch.sigmoid(model.site("attn_gate", layer, model.product(x, fx, w[name + "gate_proj.weight"]), None)[0])
+        mixed, fm = model.site("o_in", layer, mixed, None)
         return model.product(mixed, fm, w[name + "o_proj.weight"])
 
 
@@ -1208,6 +1220,108 @@ class StepsNormedBack:
         return OneStreamNormedBack([small / scale ** 2 for scale in source.scales], [small / layout.head for layout in source.layouts], small)
 
 
+class TakenIn:
+    """A Muse Glimmer model's tensors (from ``source``) as they are computed here, which is not as the files hold
+    them. What the model does with constants at every position is done to the weights instead, once:
+
+    - a token's row is divided by the root of its mean square as it enters the stream (``rows_normed``): the table
+      is kept with its rows so divided;
+    - a layer's four normalisations keep their gains as what they are over 1 (``over_one``: the names' endings),
+      and are given here as the gains; the last normalisation's are kept as they are;
+    - a head's query is divided by the root of its mean square, multiplied by one number for the whole model, and
+      a score is then divided by the root of a head's width; a key is divided by the root of its mean square and
+      nothing more. The model has no tensors for that: the gains attention reads here (a row to a layer for the
+      queries, one for the keys) are made of those constants, every number of a row the same;
+    - the scores are multiplied by one number before they are bent: the last normalisation's gains are kept
+      times it, which is the same product and leaves the scores' matrix as its file has it.
+
+    A tensor changed here is no longer the runs of small whole numbers its file may keep it in; every other one
+    is given as the source gives it."""
+
+    heads_out = 0
+
+    def __init__(self, source, config, layouts, rows_normed, over_one):
+        self.source, self.said, self.config, self.layouts, self.rows_normed, self.over_one = source, source.said, config, layouts, rows_normed, tuple(over_one)
+        self.made = {f"layers.{layer}.self_attn.{short}_norm.weight": torch.full((at.head,), by, dtype=F) for layer, at in enumerate(layouts)
+                     for short, by in (("q", config["qk_scale_factor"] / math.sqrt(at.head)), ("k", 1.0))}
+        held = sorted(set(self.made) & set(source.shapes))
+        if held:  # (a file that says them itself is read by what names its tensors, which decides what they mean)
+            raise ValueError(f"the model's files hold {held[0]!r}: a gain this model has as a constant of its configuration, not as a tensor")
+        self.shapes = {**source.shapes, **{name: tuple(row.shape) for name, row in self.made.items()}}
+        self.turning = source.turning
+
+    def _row_normed(self, rows):
+        return rows * torch.rsqrt((rows * rows).mean(-1, keepdim=True) + self.config["rms_norm_eps"]) if self.rows_normed else rows
+
+    def read(self, name):
+        if name in self.made:
+            return self.made[name]
+        held = self.source.read(name)
+        if name == "embed_tokens.weight":
+            return self._row_normed(held)
+        held = held + 1 if name.endswith(self.over_one) else held
+        return held * self.config["output_multiplier"] if name == "norm.weight" else held
+
+    def rows(self, name, which):
+        return self._row_normed(self.source.rows(name, which))  # (only ever a table of tokens' rows)
+
+    def blocks(self, name):
+        return None if name in self.made or name in ("embed_tokens.weight", "norm.weight") or name.endswith(self.over_one) else self.source.blocks(name)
+
+    def turned(self, name):
+        return self.source.turned(name)
+
+
+class GatedStepsNormedBack:
+    """Muse Glimmer's family: every layer attention with every head's query and key normalised, a value taken as
+    its matrix gives it and a gate of the layer's own on what attention gives (``NormedAttention`` by a layer's
+    numbers), and a dense feed-forward step; what a step makes is normalised before it is added
+    (``OneStreamNormedBack``); the model's constants are taken into the weights as they are read (``TakenIn``);
+    and the scores are bent towards a limit. Three layers of every four, counted from the last, look at their last
+    positions only and turn by the position; the fourth looks at everything and turns nothing."""
+
+    gains_over_one = False  # (as the tensors are given here: ``TakenIn`` gives the gains themselves)
+    left_out = ("vision_tower.", "vision_adapter.", "vision_projection.")  # what reads pictures, which a text never goes through
+    cap = staticmethod(lambda config: config.get("final_logit_softcapping"))
+    values_normed, gate, rows_normed = False, True, True
+    over_one = ("input_layernorm.weight", "post_attention_layernorm.weight", "pre_feedforward_layernorm.weight", "post_feedforward_layernorm.weight")
+
+    def checked(self, config):
+        if config.get("attention_bias", False):
+            raise ValueError(f"the model's configuration says attention_bias = {config['attention_bias']!r}: not computed here")
+        if config.get("hidden_activation") not in CURVES:
+            raise ValueError(f"the model's configuration says hidden_activation = {config.get('hidden_activation')!r}: not computed here")
+        how = (config.get("rope_parameters") or {}).get("rope_type", "default")
+        if how != "default":
+            raise ValueError(f"the model's configuration says rope_type = {how!r}: not computed here")
+        return config
+
+    def layouts(self, config):
+        """Each layer's numbers of attention, as the library takes them from the configuration: a layer turns
+        every pair of a head's columns or none (``layer_rope_theta``: the base of its angles, 0 for none)."""
+        config, found = self.checked(config), []
+        for layer, (kind, theta) in enumerate(zip(config["layer_types"], config["layer_rope_theta"], strict=True)):
+            if kind not in ("sliding_attention", "full_attention"):
+                raise ValueError(f"the model's configuration names a kind of layer not computed here: {kind!r}")
+            found.append(Layout(config["num_attention_heads"], head_of(config), config["num_key_value_heads"], head_of(config) // 2 if theta else 0, float(theta or 1.0),
+                                config["sliding_window"] if kind == "sliding_attention" else None, False, self.values_normed, self.gate))
+        return found
+
+    def read(self, source):
+        config = self.checked(source.said.get("text_config", source.said))
+        return TakenIn(source, config, self.layouts(config), self.rows_normed, self.over_one)
+
+    def mixers(self, config):
+        return [NormedAttention(layout) for layout in self.layouts(config)]
+
+    def feed(self, config, shapes):
+        return Dense(CURVES[config["hidden_activation"]])
+
+    def streams(self, config, source):
+        # (a value is not brought to length one here, so the number under the root of what attention makes is the model's own)
+        return OneStreamNormedBack([config["rms_norm_eps"]] * (config["num_hidden_layers"] + 1), [config["post_norm_eps"]] * config["num_hidden_layers"], config["post_norm_eps"])
+
+
 # A model's configuration names its family (``model_type``; a model that also takes pictures names the family of the
 # part that reads text, apart or at the top), and the family says what the configuration's other keys mean: two
 # families use one key for different things ("full_attention" is attention with a gate in one, attention with nothing
@@ -1217,6 +1331,7 @@ FAMILIES = {
     "qwen3_5": LayersOfTwoKinds(), "qwen3_5_text": LayersOfTwoKinds(), "qwen3_5_moe": LayersOfTwoKinds(), "qwen3_5_moe_text": LayersOfTwoKinds(),
     "qwen4_moe": LayersOfTwoKinds(), "qwen4_moe_text": LayersOfTwoKinds(),
     "gemma4": StepsNormedBack(), "gemma4_text": StepsNormedBack(),
+    "muse_glimmer": GatedStepsNormedBack(), "muse_glimmer_text": GatedStepsNormedBack(),
 }
 
 
