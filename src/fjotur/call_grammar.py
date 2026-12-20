@@ -21,7 +21,7 @@ from .byte_pattern import BytePattern, Unsupported
 
 _TEXT_LOUD, _JSON_LOUD, _QUOTED_LOUD = re.compile(rb"<"), re.compile(rb'[\[\]{}"]'), re.compile(rb'["\\]')
 
-GRAMMAR_VERSION = 3  # 2: a string's schema pattern is held to; 3: Gemma 4's calls too
+GRAMMAR_VERSION = 4  # 2: a string's schema pattern is held to; 3: Gemma 4's calls too; 4: Muse Glimmer's
 
 
 class Phase(Protocol):
@@ -96,11 +96,11 @@ class Choice:
 @dataclass(frozen=True)
 class Text:
     """A string value, as it stands: any text but the format's closing marks, which the reader would take for the end
-    (``</function>``) or for the value's end (``</parameter>``, which is how it ends here). Where it is: how much of
-    one of the marks has just been written."""
+    (``never``: ``</function>``; b"" where none is) or for the value's end (``ends``: ``</parameter>``, which is how it
+    ends here). Where it is: how much of one of the marks has just been written."""
 
-    ENDS = b"</parameter>"
-    NEVER = b"</function>"
+    ends: bytes = b"</parameter>"
+    never: bytes = b"</function>"
 
     def takes(self, mark: bytes) -> bool:
         return False
@@ -109,17 +109,17 @@ class Text:
         return b""
 
     def step(self, at: bytes, byte: int) -> bytes | None:
-        if at == self.ENDS:
+        if at == self.ends:
             return None  # over
         longer = at + bytes((byte,))
-        if longer == self.NEVER:
+        if longer == self.never:
             return None
-        if self.ENDS.startswith(longer) or self.NEVER.startswith(longer):
+        if self.ends.startswith(longer) or self.never.startswith(longer):
             return longer
         return b"<" if byte == 0x3C else b""  # the marks hold "<" only at their start
 
     def done(self, at: bytes) -> bool:
-        return at == self.ENDS
+        return at == self.ends
 
     def quiet(self, at: bytes) -> re.Pattern | None:
         return _TEXT_LOUD if at == b"" else None  # away from any closing mark, only "<" begins one
@@ -150,9 +150,10 @@ def _number(at: str, byte: int, whole: bool) -> str | None:
 
 @dataclass(frozen=True)
 class Number:
-    """A JSON number (``integer``: whole only), ended by the new line before ``</parameter>``."""
+    """A JSON number (``integer``: whole only), ended by the new line before ``</parameter>`` (``last``: the byte that ends it)."""
 
     whole: bool
+    last: int = 0x0A
 
     def takes(self, mark: bytes) -> bool:
         return False
@@ -163,7 +164,7 @@ class Number:
     def step(self, at: str, byte: int) -> str | None:
         if at == "end":
             return None
-        return "end" if byte == 0x0A and at in _NUMBER_COMPLETE else _number(at, byte, self.whole)
+        return "end" if byte == self.last and at in _NUMBER_COMPLETE else _number(at, byte, self.whole)
 
     def done(self, at: str) -> bool:
         return at == "end"
@@ -197,9 +198,9 @@ class Patterned:
         if moved is None:
             return None
         longer = mark + bytes((byte,))
-        if longer in (Text.ENDS, Text.NEVER):
+        if longer in (Text.ends, Text.never):
             return None
-        if Text.ENDS.startswith(longer) or Text.NEVER.startswith(longer):
+        if Text.ends.startswith(longer) or Text.never.startswith(longer):
             return moved, longer
         return moved, (b"<" if byte == 0x3C else b"")
 
@@ -302,8 +303,9 @@ class State:
 class Grammar(Protocol):
     key: Hashable  # the same key, the same calls allowed (what a state's set of tokens is kept under, with the state)
 
-    def begin(self) -> State:
-        """Just after the token that opens a call is chosen."""
+    def begin(self, required: bool = False) -> State:
+        """Just after the token that opens a call is chosen. ``required``: a call must follow, where that token may
+        open something else too."""
         ...
 
     def follow(self, phase: Phase, at: Hashable, call: tuple) -> State:
@@ -371,7 +373,7 @@ class FunctionGrammar(_OfTools):
     A function the request gave; its parameters in any order (models do not keep the schema's), each once, the
     required ones before ``</function>``; a value by its schema's type."""
 
-    def begin(self) -> State:
+    def begin(self, required: bool = False) -> State:
         return State(Literal(b"\n<function="), 0, ("open",))
 
     def follow(self, phase: Phase, at: Hashable, call: tuple) -> State:
@@ -548,34 +550,36 @@ def _matched(mark: bytes, matched: int, byte: int) -> int:
 
 @dataclass(frozen=True)
 class QuotedPattern:
-    """A string held to its schema's ``pattern``, from after its first ``<|"|>`` to the end of its second. Where it is:
+    """A string held to its schema's ``pattern``, up to the end of the mark that closes it (``closing``: Gemma's second
+    ``<|"|>``, or a closing tag; its first byte comes in it only at its start). Where it is:
     where the pattern's machine is (None where no value goes on), how much of the closing mark has just been written,
     and whether the value before that mark matches."""
 
     pattern: str
+    closing: bytes = QUOTE
 
     def takes(self, mark: bytes) -> bool:
-        return mark == QUOTE
+        return mark == self.closing
 
     def first(self) -> tuple[frozenset | None, int, bool]:
         return BytePattern.of(self.pattern).start, 0, False
 
     def step(self, at: tuple[frozenset | None, int, bool], byte: int) -> tuple[frozenset | None, int, bool] | None:
         machine, matched, whole = at
-        if matched == len(QUOTE):
+        if matched == len(self.closing):
             return None  # over
-        pattern, now = BytePattern.of(self.pattern), _matched(QUOTE, matched, byte)
+        pattern, now = BytePattern.of(self.pattern), _matched(self.closing, matched, byte)
         if now == 1:
             whole = machine is not None and pattern.accepts(machine)
         elif now == 0:
             whole = False
-        if now == len(QUOTE):
+        if now == len(self.closing):
             return (None, now, True) if whole else None
         moved = pattern.step(machine, byte) if machine is not None else None
         return (moved, now, whole) if moved is not None or whole else None
 
     def done(self, at: tuple[frozenset | None, int, bool]) -> bool:
-        return at[1] == len(QUOTE)
+        return at[1] == len(self.closing)
 
     def quiet(self, at: tuple[frozenset | None, int, bool]) -> re.Pattern | None:
         return _loud(BytePattern.of(self.pattern), at[0]) if at[1] == 0 else None
@@ -593,7 +597,7 @@ class BracedGrammar(_OfTools):
             for schema in properties.values():
                 _choices_of(schema or {})  # (one that cannot be written is refused here, not while writing)
 
-    def begin(self) -> State:
+    def begin(self, required: bool = False) -> State:
         return State(Literal(b"call:"), 0, ("open",))
 
     def follow(self, phase: Phase, at: Hashable, call: tuple) -> State:
@@ -637,6 +641,87 @@ class BracedGrammar(_OfTools):
         if _pattern_of(schema):  # (held to it even where the schema would take null too)
             return State(Literal(QUOTE), 0, ("quote", function, written, parameter))
         phase = Braced(_kinds_of(schema), ends)
+        return State(phase, phase.first(), call)
+
+
+MESSAGE, VALUE_ENDS, CALL_ENDS = b"<|message|>", b"</atem:parameter>", b"</atem:invoke>\n</atem:function_calls>"
+_NOT_TOOLS = frozenset({"self", "user", "commentary"})  # whom else Muse Glimmer writes to
+
+
+class AddressedGrammar(_OfTools):
+    """``AddressedCalls``' calls (Muse Glimmer) as its template writes them, from the mark that opens a message::
+
+        <|start|>assistant to=NAME<|message|><atem:function_calls>
+        <atem:invoke name="NAME">
+        <atem:parameter name="NAME">VALUE</atem:parameter>
+        </atem:invoke>
+        </atem:function_calls>
+
+    The call's own tags are plain text to its tokenizer, but a message is opened by a mark, and whom it is to says
+    whether it is a call. So the grammar holds every message's head: one to itself or to the user is the model's own
+    from there on (none such where a call is ``required``), one to a tool is a call to that tool, its parameters as
+    ``FunctionGrammar`` has them."""
+
+    def __init__(self, tools: Sequence[Mapping]):
+        super().__init__(tools)
+        if _NOT_TOOLS & set(self.functions):
+            raise ValueError(f"a tool named as someone else the model writes to: {sorted(_NOT_TOOLS & set(self.functions))}")
+        for properties, _ in self.functions.values():
+            for schema in properties.values():
+                self._choices(schema or {})  # (one that cannot be written makes no grammar, now and not halfway in a call)
+
+    def begin(self, required: bool = False) -> State:
+        return State(Literal(b"assistant to="), 0, ("head", required))
+
+    def follow(self, phase: Phase, at: Hashable, call: tuple) -> State:
+        stage = call[0]
+        if stage == "head":
+            return _choice(tuple(n.encode() + MESSAGE for n in sorted(self.functions) + ([] if call[1] else sorted(_NOT_TOOLS))), ("to",))
+        if stage == "to":
+            name = at[:-len(MESSAGE)].decode()
+            if name in _NOT_TOOLS:
+                return State(END, None, ("end", name))
+            return State(Literal(b'<atem:function_calls>\n<atem:invoke name="' + name.encode() + b'">\n'), 0, ("tail", name, frozenset()))
+        function, written = call[1], call[2] if len(call) > 2 else frozenset()
+        if stage == "tail":
+            properties, required = self.functions[function]
+            options = ((b'<atem:parameter name="',) if set(properties) - written else ()) + ((CALL_ENDS,) if required <= written else ())
+            return _choice(options, ("parameters", function, written))
+        if stage == "parameters":
+            if at == CALL_ENDS:
+                return State(END, None, ("end", function))
+            left = sorted(p for p in self.functions[function][0] if p not in written)
+            return _choice(tuple(p.encode() + b'">' for p in left), ("name", function, written))
+        if stage == "name":
+            parameter = at[:-2].decode()
+            return self._value(self.functions[function][0][parameter] or {}, ("value", function, written | {parameter}))
+        if stage == "value":  # what is left of the closing tag, after what ended the value
+            rest = VALUE_ENDS if isinstance(phase, Json) else VALUE_ENDS[1:] if isinstance(phase, Number) else b""
+            return State(Literal(rest + b"\n"), 0, ("tail", function, written))
+        raise AssertionError(call)
+
+    @staticmethod
+    def _choices(schema: Mapping) -> tuple[bytes, ...]:
+        """A schema's ``enum`` as it is written, each with the closing tag; ``ValueError`` for a value that holds it."""
+        written = [(v if isinstance(v, str) else _json_of(v)).encode() for v in schema.get("enum") or ()]
+        if any(VALUE_ENDS in v for v in written):
+            raise ValueError(f"a value that holds the tag values end with cannot be written: {schema['enum']!r}")
+        return tuple(dict.fromkeys(v + VALUE_ENDS for v in written))
+
+    def _value(self, schema: Mapping, call: tuple) -> State:
+        kind, choices = schema.get("type"), self._choices(schema)
+        if choices:
+            phase: Phase = Choice(choices)
+        elif kind == "boolean":
+            phase = Choice((b"true" + VALUE_ENDS, b"false" + VALUE_ENDS))
+        elif kind in ("integer", "number"):
+            phase = Number(kind == "integer", VALUE_ENDS[0])
+        elif kind in ("object", "array"):
+            phase = Json()
+        elif _pattern_of(schema):
+            phase = QuotedPattern(schema["pattern"], VALUE_ENDS)
+        else:
+            phase = Text(VALUE_ENDS, b"")  # a string, or a type this does not hold the value to
         return State(phase, phase.first(), call)
 
 
@@ -807,14 +892,16 @@ class CallsWithin:
     opened the thinking, ``thinks``; else just after the token that closes the thinking, one of ``closes``); where it
     chooses to end, or to open a call, while still thinking (the thinking is closed for it first: a call is written
     in the answer, not the thinking); where it would end its answer without a call; and where its thinking has run to
-    within ``reserve`` tokens of the answer's limit, so that the call has room. Without ``must`` a call opened inside
+    within ``reserve`` tokens of the answer's limit, so that the call has room. Where the answer's text is under way,
+    ``ends_text`` is written before the opening (a model whose text is a message that a mark ends). Without ``must`` a call opened inside
     the thinking is the model's own writing and stays there."""
 
     def __init__(self, grammar: Grammar, masks: Masks, opens: int, sorting=None, must: bool = False,
-                 thinks: bool = False, closes: frozenset[int] = frozenset(), reserve: int = 0):
+                 thinks: bool = False, closes: frozenset[int] = frozenset(), reserve: int = 0, ends_text: Sequence[int] = ()):
         self.grammar, self.masks, self.opens, self._sorting = grammar, masks, frozenset({opens}), sorting
         self._opening, self._must, self._thinks, self._closes = opens, must, thinks, frozenset(closes)
         self.reserve = reserve if must else 0
+        self._after_text = [*ends_text, opens]
         self._called = False
         self._before: list[int] = []  # what the answer wrote before it went on on another line
         self.chosen_under, self.against, self.most_against = 0, 0, 0
@@ -855,7 +942,7 @@ class CallsWithin:
         if where == "closed" or (where == "answering" and not answer):
             return [self._opening]  # asked again (the job started again from the start), it is again: begun, it is not
         if left <= self.reserve:  # so near the limit that the call would not fit after more: written now
-            return self._close_then_open() if where == "thinking" else [self._opening]
+            return self._close_then_open() if where == "thinking" else list(self._after_text)
         return None
 
     def instead(self, written: Sequence[int], token: int) -> list[int] | None:
@@ -867,7 +954,7 @@ class CallsWithin:
         where = self._where(answer)
         if token in self.opens:
             return self._close_then_open() if where == "thinking" else None  # opened in the answer: the model's own
-        return self._close_then_open() if where == "thinking" else [self._opening]
+        return self._close_then_open() if where == "thinking" else list(self._after_text)
 
     def carried(self, written: Sequence[int]) -> None:
         """The answer goes on on another line after ``written`` (all it wrote so far): what that line writes is read
@@ -888,8 +975,8 @@ class CallsWithin:
         answer = [*self._before, *written]
         if not written or len(answer) - 1 not in self._opened(answer):
             return None
-        self._called = True
-        return self.grammar.begin()
+        required, self._called = self.pending, True
+        return self.grammar.begin(required)
 
     def open_after(self, answer: Sequence[int]) -> bool:
         """Whether the whole answer so far ends inside a call (opened, and not complete)."""

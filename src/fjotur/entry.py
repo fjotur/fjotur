@@ -609,7 +609,9 @@ class Entry:
                 except ValueError:
                     return None
         try:
-            opens = masks.tokens.index(target.codec.calls.opening.encode())
+            calls = target.codec.calls
+            opens = masks.tokens.index((getattr(calls, "begins", None) or calls.opening).encode())
+            ends_text = [masks.tokens.index(mark.encode()) for mark in [getattr(calls, "ends_text", None)] if mark]
             grammar = grammar_of([t for t in tools if t["function"]["name"] == named] if named else tools)
         except ValueError:  # the opening is not a token of its own; a name no grammar is made for
             return None
@@ -620,7 +622,7 @@ class Entry:
             return None
         return CallsWithin(grammar, masks, opens, (lambda: sorting(prompt)) if sorting is not None else None, must=must,
                            thinks=thinking is not None and thinking.thinks(prompt), closes=closes or frozenset(),
-                           reserve=min(CALL_ROOM, max_tokens // 2))
+                           reserve=min(CALL_ROOM, max_tokens // 2), ends_text=ends_text)
 
     def thinks(self, model: str) -> str | None:
         """Whether a served model thinks before it answers: "optional" (it may be asked not to), "always", or None."""

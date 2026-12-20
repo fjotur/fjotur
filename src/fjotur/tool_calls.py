@@ -20,7 +20,9 @@ from typing import Protocol
 
 class CallFormat(Protocol):
     """A format may also have ``grammar(tools)``: what a call may be once its opening token is written, for writing it
-    within that (``call_grammar``). One without is read once written."""
+    within that (``call_grammar``). One without is read once written. Where the grammar begins at another token than
+    ``opening``, ``begins`` is its text; and ``ends_text`` is the mark that ends the answer's text where a call cannot
+    stand right after it."""
 
     opening: str  # what a call begins with: text that may be the start of it is held back until it is known
     ends: tuple[str, ...]  # marks that end an answer that calls (the writing stops there)
@@ -278,14 +280,15 @@ class AddressedCalls:
     follow one another here. A string is written as it is, its spaces and line breaks its own, anything else as JSON;
     names are escaped as in an attribute, values are not (so a value ends at the closing tag that another parameter or
     the call's end follows). The tags are plain text to the tokenizer, not tokens of their own: found where the model's
-    template writes them. With no token of its own to open a call there is no grammar for it here: calls are read once
-    written."""
+    template writes them. A call's grammar begins at the mark that opens its message (``begins``)."""
 
     OPEN, CLOSE = "<atem:function_calls>", "</atem:function_calls>"
     opening = OPEN
     ends = ()
-    _CALL = re.compile(r'<atem:function_calls>\s*<atem:invoke name="([^"\n]+)">(.*?)</atem:invoke>\s*</atem:function_calls>', re.S)
-    _PARAMETER = re.compile(r'\s*<atem:parameter name="([^"\n]+)">(.*?)</atem:parameter>(?=\s*(?:<atem:parameter name="|\Z))', re.S)
+    begins, ends_text = "<|start|>", "<|eom|>"
+    _OPENS = re.compile(r'\s*<atem:function_calls>\s*<atem:invoke name="([^"\n]+)">')
+    _PARAMETER = re.compile(r'\s*<atem:parameter name="([^"\n]+)">(.*?)</atem:parameter>(?=\s*(?:<atem:parameter name="|</atem:invoke>))', re.S)
+    _CLOSES = re.compile(r"\s*</atem:invoke>\s*</atem:function_calls>\s*")
 
     @classmethod
     def found(cls, encode: Callable[[str], Sequence[int]], decode: Callable[[Sequence[int]], str],
@@ -295,16 +298,27 @@ class AddressedCalls:
     def start(self, text: str) -> int:
         return text.find(self.OPEN)
 
+    def grammar(self, tools: Sequence[dict]):
+        """What a message may be, byte by byte, once ``begins`` is written (``call_grammar``): where it is a call, what
+        ``read`` reads back."""
+        from .call_grammar import AddressedGrammar
+        return AddressedGrammar(tools)
+
     def read(self, text: str, tools: Sequence[dict] = ()) -> list[dict] | None:
-        if self._CALL.sub("", text).strip():
-            return None  # something besides calls after the first: not read as calls
-        types, calls = _parameters_of(tools), []
-        for name, body in self._CALL.findall(text):
-            if self._PARAMETER.sub("", body).strip():
+        types, calls, at = _parameters_of(tools), [], 0
+        while at < len(text):
+            opened = self._OPENS.match(text, at)
+            if not opened:
+                return None  # something besides calls after the first: not read as calls
+            name, at, arguments = html.unescape(opened.group(1)), opened.end(), {}
+            while written := self._PARAMETER.match(text, at):
+                key, at = html.unescape(written.group(1)), written.end()
+                arguments[key] = _of_type((types.get(name, {}).get(key) or {}).get("type"), written.group(2))
+            closed = self._CLOSES.match(text, at)
+            if not closed:
                 return None
-            name = html.unescape(name)
-            schemas, written = types.get(name, {}), [(html.unescape(key), value) for key, value in self._PARAMETER.findall(body)]
-            calls.append(call_of(name, {key: _of_type((schemas.get(key) or {}).get("type"), value) for key, value in written}))
+            at = closed.end()
+            calls.append(call_of(name, arguments))
         return calls or None
 
 

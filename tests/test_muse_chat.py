@@ -50,7 +50,7 @@ def arguments_of(made):
 def test_a_message_to_itself_is_thinking_and_every_other_is_the_answer():
     format_ = Addressed.found(encode, decode)
     prompt = encode("<|start|>user<|message|>Hi<|eot|><|start|>assistant")
-    assert format_.thinks(prompt) and format_.answer_after() is None
+    assert format_.thinks(prompt) and format_.answer_after() == set(encode("<|eom|>"))
     sorting, parts = format_.sorting(prompt), {THINKING: [], ANSWER: []}
     for token in encode(" to=self<|message|>to=user? Hm.<|eom|><|start|>assistant to=commentary<|message|>I look. <|eom|>"
                         "<|start|>assistant to=user<|message|>Done, to=self.<|eot|>"):

@@ -239,8 +239,8 @@ class Addressed:
     def sorting(self, prompt: Sequence[int]) -> Sorting:
         return _Messages(self._marks, self._decode)
 
-    def answer_after(self) -> None:
-        return None  # its answer is a message, opened by a header of several tokens
+    def answer_after(self) -> frozenset[int]:
+        return frozenset({self._marks["<|eom|>"]})
 
 
 class _Messages:

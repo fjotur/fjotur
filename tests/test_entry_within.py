@@ -235,3 +235,39 @@ def test_gemmas_call_is_written_within_its_grammar_and_comes_back_as_a_call(choi
     call = calls.calls[0]["function"]
     assert call["name"] == "set" and json.loads(call["arguments"])["mode"] in ("fast", "slow")
     assert entry.records[-1].calls.startswith("within") and entry.records[-1].chosen_under == 1
+
+
+class SpelledAsMuse(Spelled):
+    """The same with Muse Glimmer's messages: the model's own first token is said in a message's head, so by itself it
+    never calls; a call is a message to the tool."""
+
+    WORDS = ["assistant to=", "set", '<atem:function_calls>\n<atem:invoke name="', '">\n', '<atem:parameter name="', "mode", '">', "fast", "slow",
+             "</atem:parameter>", "\n", "</atem:invoke>\n</atem:function_calls>"]
+
+    def __init__(self):
+        from fjotur.thinking import Addressed
+        from fjotur.tool_calls import AddressedCalls
+
+        super().__init__()
+        first = next(t for t, s in self.spellings.items() if s == b"<tool_call>")
+        close = next(t for t, s in self.spellings.items() if s == b"</tool_call>")
+        for t in (first, close):
+            del self.spellings[t]
+        marks = dict(zip(("<|start|>", "<|message|>", "<|eom|>", "<|eot|>"), (996, 997, 998, 999)))
+        self.spellings.update({t: mark.encode() for mark, t in marks.items()})
+        self.special = (self.special - {first, close}) | frozenset(marks.values())
+        self.format, self.calls = Addressed(marks, self.decode), AddressedCalls()
+
+    def sorting(self, prompt):
+        return self.format.sorting(prompt)
+
+
+def test_a_required_call_of_muses_is_a_message_to_the_tool():
+    agent = DeviceAgent("m", Choosing(), 1000)
+    agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
+    entry = Entry({"m": Model(JobQueue(HelpTheWaiting(), [(agent, WHOLE)], 1), SpelledAsMuse(), 2048)}, lambda: "job-0", lambda: 0.0)
+    pieces = list(entry.submit("m", PROMPT, kind="interactive", equivalence="distribution", max_tokens=60, tools=TOOLS, tool_choice="required"))
+    (calls,) = [p for p in pieces if isinstance(p, Calls)]
+    call = calls.calls[0]["function"]
+    assert call["name"] == "set" and json.loads(call["arguments"])["mode"] in ("fast", "slow")
+    assert entry.records[-1].calls == "within, a call required" and not "".join(p for p in pieces if isinstance(p, str)).strip()
