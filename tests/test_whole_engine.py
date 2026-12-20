@@ -2564,9 +2564,14 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
     # not with all of them gone: the job is as it was, and so is everything that was kept
     core.total = held_now + card.LEFT_FREE + each + to_make + choosing - others - 1
     forgot = whole.forgot
-    with pytest.raises(MemoryError, match=f"no memory of its own left for a job to remember {2 * start} positions"):
+    with pytest.raises(MemoryError, match=f"no memory of its own left for a job to remember {2 * start} positions: it would remember ") as grown:
         job.hold(start + 1)
     assert set(whole.recorded) == names and whole.forgot == forgot and job.size == start and job.read == 40
+    # ... and says what was weighed, as a job that comes is told: what it would remember at that size, the room kept
+    # for the passes it then needs, what is free, and what the model and its jobs hold here
+    for figure in (f"would remember {card.megabytes(each)}", f"{card.megabytes(whole._room_to_work(0, whole.layers, 2 * start))} more is kept free for its passes",
+                   f"{card.megabytes(core.free())} is free", f"its jobs remember {card.megabytes(sum(mine.nbytes for mine in whole.jobs))}", "passes that are kept hold "):
+        assert figure in str(grown.value), (figure, str(grown.value))
     # one byte short with all that is kept, and room once some of it goes
     core.total = held_now + card.LEFT_FREE + each + choosing - 1
     job.hold(start + 1)

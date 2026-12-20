@@ -944,7 +944,8 @@ class Memory:
 
         # (with room left for the passes these jobs share to work in: a card full of what jobs remember computes nothing)
         if not model._has_room_for(self.first, self.last, size, each):
-            raise MemoryError(f"the card has no memory of its own left for a job to remember {size} positions")
+            # (with what was weighed, in figures: a refusal that names none cannot be told from a card that is merely full)
+            raise MemoryError(f"the card has no memory of its own left for a job to remember {size} positions: " + model._short_of(self.first, self.last, size, each))
         lies = model.seats.where(self)  # what it remembers, where it lies now: in its own tensors or in its place
         try:
             made = self._made(size)
