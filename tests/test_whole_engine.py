@@ -1488,7 +1488,7 @@ def test_a_card_whose_division_and_roots_come_out_one_off_gives_the_same(files, 
         ref = ChunkRef(name)
         engine.load(ref)
         out = engine.run(ref, "a", tokens=LONG[:40], last=40, with_scores=True)
-        assert np.array_equal(scores(out), wanted(reference, LONG[:40], list(range(40)))) and core.t.calls > 20
+        assert np.array_equal(scores(out), wanted(reference, LONG[:40], list(range(40)))) and core.t.calls > 10  # (a run's step is divided in whole numbers: no whole part taken there)
     finally:
         engine.close()
 

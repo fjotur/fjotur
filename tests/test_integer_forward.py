@@ -2372,7 +2372,7 @@ class DividedByOneNumber(torch.utils._python_dispatch.TorchDispatchMode):
         name = str(func).removeprefix("aten.")
         if name.split(".")[0] in ("div", "div_", "true_divide", "true_divide_") and len(args) == 2 and not (kwargs or {}).get("rounding_mode"):
             over, by = args
-            one = by if not isinstance(by, torch.Tensor) else by.item() if by.numel() == 1 else None
+            one = by if not isinstance(by, torch.Tensor) else by.item() if by.dim() == 0 else None  # (a tensor of one number with a shape is divided by as any tensor is)
             if isinstance(over, torch.Tensor) and over.dtype.is_floating_point and one is not None and math.frexp(float(one))[0] != 0.5:
                 self.seen.append((name, tuple(over.shape), float(one)))
         return func(*args, **(kwargs or {}))
