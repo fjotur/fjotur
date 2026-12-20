@@ -2836,12 +2836,13 @@ def test_a_layer_of_either_new_kind_takes_the_room_worked_out_beforehand(exporte
 
 def test_what_does_not_compute_a_layer_that_keeps_a_matrix_says_so(exported_two_kinds, tmp_path, lib, pool, monkeypatch):
     """A model laid out beforehand as one file does not take such a model. A card's core without the card's own
-    kernels does not either, as long as that is not switched on. Each in words."""
+    kernels does not either, where going without them is switched off. Each in words."""
     from fjotur.engines.whole import card, image
 
-    assert card.Card.matrix_without_kernels is False  # (not before it has run on a real card)
+    assert card.Card.matrix_without_kernels is True  # (since it ran on a real card)
+    monkeypatch.setattr(card.Card, "matrix_without_kernels", False)
     for kept in (None, card.computed_again):
-        with pytest.raises(ValueError, match="by the card's own kernels.*not switched on"):
+        with pytest.raises(ValueError, match="by the card's own kernels.*switched off"):
             card.Card("cpu", kept=kept).open(exported_two_kinds)
     monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
     model = card.Card("cpu", kept=None).open(exported_two_kinds)
@@ -2865,8 +2866,8 @@ KEEPING_A_MATRIX = WHERE_IT_LIES + ["step by step", "passes kept", "weights as b
 @pytest.fixture
 def without_kernels_too(monkeypatch):
     """A card's core takes a model with layers that keep a matrix without the card's own kernels as well, and chooses
-    the places a model's attention looks at: switched on for the test (``Card.matrix_without_kernels``,
-    ``Card.choosing_without_kernels``), as neither is anywhere before it has run on a real card."""
+    the places a model's attention looks at: said for the test (``Card.matrix_without_kernels``,
+    ``Card.choosing_without_kernels``), whatever the two are set to."""
     from fjotur.engines.whole import card
 
     monkeypatch.setattr(card.Card, "matrix_without_kernels", True)

@@ -4591,7 +4591,7 @@ def test_a_job_of_a_model_that_chooses_is_handed_on_with_what_it_chooses_by(expo
 
 def choosing(kept: str, monkeypatch, **said):
     """A card's core that chooses the places its attention looks at: by its own kernels; or without them, by the
-    library's operations, which is switched on for the test (it is not anywhere before it has run on a real card)."""
+    library's operations, which is said for the test, whatever the switches are set to."""
     if kept.startswith("no kernels"):
         monkeypatch.setattr(card.Card, "choosing_without_kernels", True)
         monkeypatch.setattr(card.Card, "matrix_without_kernels", True)
@@ -4651,11 +4651,12 @@ def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on
         processor.close()
 
 
-def test_a_cards_core_without_its_own_kernels_does_not_choose_before_that_is_switched_on(exported_choosing, monkeypatch):  # noqa: F811
-    """Where the card's own kernels are not there, a text ends where choosing would begin, as it did: the library's
-    operations for it are not switched on before they have run on a real card."""
+def test_a_cards_core_without_its_own_kernels_does_not_choose_where_that_is_switched_off(exported_choosing, monkeypatch):  # noqa: F811
+    """Where the card's own kernels are not there and the library's operations for choosing are switched off, a
+    text ends where choosing would begin, as it did before they had run on a real card."""
     budget, group = (int(n) for n in exported_choosing["chosen"][:2])
-    assert card.Card.choosing_without_kernels is False
+    assert card.Card.choosing_without_kernels is True  # (since it ran on a real card)
+    monkeypatch.setattr(card.Card, "choosing_without_kernels", False)
     monkeypatch.setattr(card.Card, "matrix_without_kernels", True)  # (whatever else the model has: this is of choosing alone)
     model = card.Card("cpu", kept=None).open(exported_choosing)
     assert model.chooses is None and model.positions == budget + group - 1 == 19 and not model.job(64).chosen

@@ -636,18 +636,16 @@ class Card:
     computes_table = True  # what a model reads from a table by its tokens: this core computes that step (``OnCard._table_step``)
 
     # A layer that keeps a matrix, where the card's own kernels are not there (a maker that compiles none, or a card
-    # on which they could not be made): this core computes it by the library's operations (``card_matrix``), a job
-    # at a time and far slower, with the processor's core's numbers in every test on a processor standing in for
-    # the card. It is not switched on before it has run on a real card: until then such a model is refused there,
-    # as it was, and no device is measured and offered for it at a speed nobody has seen.
-    matrix_without_kernels = False
+    # on which they could not be made): this core computes it by the library's operations (``card_matrix``), far
+    # slower, with the processor's core's numbers. On since it ran on a real card (2026-12-20). Switched off, such
+    # a model is refused there in words, as it was before.
+    matrix_without_kernels = True
 
     # A model whose attention chooses the places it looks at, where the card's own kernels are not there: this core
     # keeps the groups' keys and scores the groups by the library's operations (``card_chosen``), and looks back
     # over every place of a text with the others hidden, which is the same numbers and slower the longer the text.
-    # Like the above it is not switched on before it has run on a real card: until then a text ends there where
-    # choosing would begin, as it did.
-    choosing_without_kernels = False
+    # On since the same day. Switched off, a text ends there where choosing would begin, as it did before.
+    choosing_without_kernels = True
 
     def open(self, arrays, beside=None, mapped_from=None):
         """``beside``: the file the numbers are in; a card keeps nothing of its own next to it, and takes the
@@ -2044,12 +2042,12 @@ class OnCard:
                 self._check_choosing()
         # Layers that keep a matrix: by the card's own kernels where jobs' memory is read where it lies, and by the
         # library's operations (``card_matrix``) where it is not, which is slower by far (a position after
-        # another, in many steps each) and which is so far a job at a time, in passes that are not recorded.
+        # another, in many steps each), in passes that are not recorded.
         if keeping and self.lies is not None and not hasattr(self.lies, "matrix_kept"):
             raise ValueError("it has layers that keep a matrix (the file's 'kinds'), and what reads the jobs' memory where it lies here has no step for those")
         if keeping and self.lies is None and not self.card.matrix_without_kernels:
             raise ValueError("it has layers that keep a matrix (the file's 'kinds'): a card's core computes those by the card's own kernels, reading what a job "
-                             "remembers where it lies, and they are not there (without them it is not switched on: ``Card.matrix_without_kernels``)")
+                             "remembers where it lies, and they are not there (going without them is switched off: ``Card.matrix_without_kernels``)")
         self.matrix_alone = bool(keeping) and self.lies is None
         if keeping and self.lies is not None and self.matrices[3] > 1024:
             raise ValueError(f"its matrices are {self.matrices[3]} numbers wide: the card's kernel takes a thread to each, 1024 at most")
