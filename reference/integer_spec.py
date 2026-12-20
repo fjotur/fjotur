@@ -140,7 +140,8 @@ PENALTY_MOST = 8  # the most a penalty for having been written is, either way, i
 MIXINGS = ("softmax of the chosen", "softmax of all, the chosen as they are")  # how a position's chosen experts are weighted, by the number a model's file says ("moe")
 SHARE = 11  # the score a shared expert is counted by is kept to 2^-11 (16 either way: its sigmoid is 0 or 1 to seven places beyond that)
 SHARED = ("gate", "up", "curve", "down_in")  # the grids of a shared expert's values, apart from the chosen experts' ("shared_gate.f" ...)
-KINDS = ("attention", "attention with a gate", "a matrix kept", "attention with every head normalised")  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds"; a file that says nothing: attention in every layer)
+KINDS = ("attention", "attention with a gate", "a matrix kept", "attention with every head normalised",
+         "attention with every head normalised, a value as its matrix gives it, through a gate of its own")  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds"; a file that says nothing: attention in every layer)
 UNIT = 15  # a row brought to length one is kept to 2^-15
 # In a layer that keeps a matrix:
 FADE = 10  # what a head's fading is made of is summed to 2^-10 (32 either way)
@@ -302,7 +303,10 @@ class Forms:
 
 
 # The forms a family's models are written in; a family not named here is written as every file so far has been.
-FORMS = {before.StepsNormedBack: Forms(inner=1, rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True)}
+FORMS = {before.StepsNormedBack: Forms(inner=1, rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True),
+         # (Muse Glimmer: the stream as Gemma 4's, which it is normalised back onto in the same way; a feed-forward
+         # step's last product on the layer's grid, the form the engines' fastest products take)
+         before.GatedStepsNormedBack: Forms(inner=0, rows=1, bits=32, past=4, a_scale_to_a_column=True, small=True, every_token=True)}
 
 
 def forms_of(model):
@@ -366,7 +370,7 @@ def turned_by(model):
     turns nothing)."""
     ways, own = [], []
     for mixer in model.mix:
-        turning = STEP_OF[type(mixer)].turning(model, mixer)
+        turning = step_of(mixer).turning(model, mixer)
         if turning:
             turning = (*turning, turning[0] // 2)[:3]
             if turning not in ways:
@@ -430,7 +434,7 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True, out=None):
         out["resid.bits"] = np.array([forms.bits])
     if forms.every_token:
         room_for_every_token(out["embed.f"], int(out["resid.f"][0]), forms.bits)
-    steps = [STEP_OF[type(mixer)] for mixer in model.mix]  # what mixes each layer's positions
+    steps = [step_of(mixer) for mixer in model.mix]  # what mixes each layer's positions
     if any(step.kind != KINDS[0] for step in steps):
         out["kinds"] = np.array([KINDS.index(step.kind) for step in steps])
     # The grids of what each kind of step works with (nothing, in a layer that has no such values). A value kept
@@ -488,10 +492,12 @@ def export(model, texts, positions=POSITIONS, mix=0, tables=True, out=None):
         out[f"{layer}.curve"] = torch.floor(model.feed.curve(gate) * 2.0 ** int(out["curve.f"][layer]) + 0.5).clamp(-TOP, TOP).to(torch.int16).numpy()  # the curve the model names, as a table
     tables, ways, own = turnings_of(model, positions)
     out.update(tables)
+    if not ways:
+        raise NotImplementedError("a model none of whose layers turns by the position is not written as whole numbers")
     part = ways[0][0]
-    if len(ways) > 1 and not all(step.kind == KINDS[3] for step in steps):  # (the other kinds of layer are all turned by the first table)
+    if len(ways) > 1 and not all(step in OWN_NUMBERS for step in steps):  # (the other kinds of layer are all turned by the first table)
         raise NotImplementedError("layers that turn by the position in more than one way are written only where every layer says its own numbers of attention")
-    if any(step.kind == KINDS[3] for step in steps):
+    if any(step in OWN_NUMBERS for step in steps):
         # A layer's own numbers of attention, where layers differ in them: heads that ask, a head's width, heads of
         # keys and values, how many of a head's first columns are turned, by which table of turnings, how many
         # positions a position looks at with itself (0: every one up to itself), whether a value is the key's sum.
@@ -1101,29 +1107,44 @@ class NormedAttention:
       "N.q.gain.f": the root of a head's width that a mean takes and a length does not is in them, and the 8
       the reference divides a score by is in the query's), a value by none; each is rounded once, onto its
       16-bit grid;
-    - a query's and a key's first columns are turned by the position, by the layer's table of turnings;
+    - a query's and a key's first columns are turned by the position, by the layer's table of turnings (a layer
+      that turns none has none turned);
     - a position looks at the positions of the layer's window (itself and so many before it, or all before it),
-      and what attention gives goes to the last product as it is."""
+      and what attention gives goes to the last product as it is.
 
-    kind, gated = KINDS[3], False
+    Muse Glimmer's layers are these with two things the other way, and a number of their own in a file for it
+    (a program that knows only the first reads no such file as the first):
+
+    - ``values_normed`` not: a value is its matrix's sum, on its 16-bit grid ("v.f"), divided by nothing;
+    - ``gate``: beside the query, the key and the value, the layer has a matrix whose sums of what the layer reads
+      ("N.let") are on the grid the sigmoid's table is read by (2^-SHARE); what attention gives, still on the
+      values' grid, is multiplied by the table's 16 bits and put on the grid of what the last product takes."""
+
     grids = {"q": "q", "k": "k", "v": "v", "o_in": "o_in", "q_sum": "q_sum", "k_sum": "k_sum"}
     wide = {}
 
+    def __init__(self, kind, values_normed, gate):
+        self.kind, self.values_normed, self.gated = kind, values_normed, gate
+
     def turning(self, model, mixer):
-        return 2 * mixer.at.pairs, mixer.at.theta, mixer.at.head // 2
+        return (2 * mixer.at.pairs, mixer.at.theta, mixer.at.head // 2) if mixer.at.pairs else None
 
     def written(self, out, model, layer, weights, back):
         at, name, small = model.mix[layer].at, f"layers.{layer}.self_attn.", model.config["rms_norm_eps"]
+        if at.v_from_k and not self.values_normed:
+            raise NotImplementedError("a value that is the key's sum as it is, not brought to length one, is not written as whole numbers")
         for short in ("q", "k", "o") + (() if at.v_from_k else ("v",)):
             put(out, f"{layer}.{short}", weights.named(name + f"{short}_proj.weight", back if short == "o" else 1.0))
+        if self.gated:
+            put(out, f"{layer}.let", weights.named(name + "gate_proj.weight", 1.0))
         out["q.f"][layer] -= 3  # a query is kept times 8: room for it
-        if not at.v_from_k:  # (a grid only the layers with a matrix for values have)
+        if self.values_normed and not at.v_from_k:  # (a grid only the layers with a matrix for values have)
             out.setdefault("v_sum.f", np.zeros(model.layers, dtype=np.int64))[layer] = model.grid("v_sum", layer, 16)
         for short, by in (("q", 8.0), ("k", 1.0)):
             gains = model.gain(name + f"{short}_norm.weight") * math.sqrt(at.head) * by
             f = math.floor(math.log2(2047 / float(gains.abs().max())))
             out[f"{layer}.{short}.gain"], out[f"{layer}.{short}.gain.f"] = torch.floor(gains * 2.0**f + 0.5).to(torch.int64).numpy(), np.array([f])
-        for short, sum_of in (("q", "q_sum"), ("k", "k_sum"), ("v", "k_sum" if at.v_from_k else "v_sum")):
+        for short, sum_of in (("q", "q_sum"), ("k", "k_sum")) + ((("v", "k_sum" if at.v_from_k else "v_sum"),) if self.values_normed else ()):
             out[f"{layer}.{short}.floor"] = np.array(small_or_nothing(small, at.head, int(out[sum_of + ".f"][layer])))
 
     def forward(self, ref, x, layer, f, count, f_out):
@@ -1136,18 +1157,41 @@ class NormedAttention:
             return onto(z, after - f[short], TOP).transpose(0, 1)
 
         k_sum = ref.product(x, layer, "k", f["g_attn"], f["k_sum"])
-        v_sum = k_sum if at.v_from_k else ref.product(x, layer, "v", f["g_attn"], int(a["v_sum.f"][layer]))
+        if self.values_normed:
+            v_sum = k_sum if at.v_from_k else ref.product(x, layer, "v", f["g_attn"], int(a["v_sum.f"][layer]))
+            v = of_length_one(v_sum, "v", at.kv_heads, gained=False)
+        else:
+            v = ref.product(x, layer, "v", f["g_attn"], f["v"]).reshape(count, at.kv_heads, at.head).transpose(0, 1)
         q = ref.note(f"{layer} q", of_length_one(ref.product(x, layer, "q", f["g_attn"], f["q_sum"]), "q", at.heads))
-        k, v = of_length_one(k_sum, "k", at.kv_heads), of_length_one(v_sum, "v", at.kv_heads, gained=False)
+        k = of_length_one(k_sum, "k", at.kv_heads)
+        let = ref.note(f"{layer} let", ref.product(x, layer, "let", f["g_attn"], SHARE)) if self.gated else None
         q, k = ref.note(f"{layer} q turned", ref.turn(q, count, by=at)), ref.turn(k, count, by=at)
         share = at.heads // at.kv_heads
-        mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["o_in"], seen_within(at.window, count))
-        mixed = ref.note(f"{layer} mixed", mixed).transpose(0, 1).reshape(count, at.heads * at.head)
+        # (through a gate: on the values' own grid until the gate, nothing lost before it)
+        mixed = ref.attend(q, k.repeat_interleave(share, 0), v.repeat_interleave(share, 0), layer, f["v"] if self.gated else f["o_in"], seen_within(at.window, count))
+        if self.gated:
+            mixed = mixed.transpose(0, 1).reshape(count, at.heads * at.head)
+            mixed = ref.note(f"{layer} mixed", shift(mixed * a["sigmoid"][let + TOP], 16 + f["v"] - f["o_in"]).clamp(-TOP, TOP))
+        else:
+            mixed = ref.note(f"{layer} mixed", mixed).transpose(0, 1).reshape(count, at.heads * at.head)
         return ref.product(mixed, layer, "o", f["o_in"], f_out, None)
 
 
-STEPS = (Attention(), GatedAttention(), Matrix(), NormedAttention())  # by a layer's number in the file
-STEP_OF = {before.Attention: STEPS[0], before.GatedAttention: STEPS[1], before.GatedDelta: STEPS[2], before.NormedAttention: STEPS[3]}  # by how the reading of the original mixes that layer's positions
+# By a layer's number in the file. The last two are one step by two numbers: whether a head's value is brought to
+# length one, and whether what attention gives goes through a gate of the layer's own.
+STEPS = (Attention(), GatedAttention(), Matrix(), NormedAttention(KINDS[3], True, False), NormedAttention(KINDS[4], False, True))
+OWN_NUMBERS = (STEPS[3], STEPS[4])  # the steps of layers that each say their own numbers of attention ("layout")
+
+
+def step_of(mixer):
+    """The step that computes a layer, by how the reading of the original mixes that layer's positions."""
+    if isinstance(mixer, before.NormedAttention):
+        for step in OWN_NUMBERS:
+            if (step.values_normed, step.gated) == (mixer.at.values_normed, mixer.at.gate):
+                return step
+        raise NotImplementedError(f"attention with every head normalised, a value {'brought to length one' if mixer.at.values_normed else 'as it is'} and "
+                                  f"{'a' if mixer.at.gate else 'no'} gate: no file has a number for such a layer")
+    return {before.Attention: STEPS[0], before.GatedAttention: STEPS[1], before.GatedDelta: STEPS[2]}[type(mixer)]
 
 
 # How many bits past the stream's limit an expert's sums may be before they are cut off. What an expert makes
@@ -2176,6 +2220,9 @@ class Reference:
             self.at = [At(self.heads, self.head, self.kv_heads, self.turned, "", 0, False)] * self.layers
         # What mixes each layer's positions: attention, in a model whose file says nothing
         self.steps = [STEPS[int(n)] for n in arrays["kinds"]] if "kinds" in arrays else [STEPS[0]] * self.layers
+        for layer, (step, at) in enumerate(zip(self.steps, self.at)):
+            if step in OWN_NUMBERS and at.v_from_k and not step.values_normed:
+                raise ValueError(f"layer {layer}'s value is said to be its key's sum, in a kind of layer that has a matrix for it: not a model's file")
         self.grids = sorted({kind for step in self.steps for kind in (*step.grids, *step.wide)} | {"g_attn", "g_mlp", "gate", "up", "curve"} | ({"down_in"} if "down_in.f" in arrays else set()))
         # where layers keep a matrix: heads of keys, heads of values, a key's width, a value's; and after them, in a
         # file that says it, the order the heads of values are given to the last product in (``before.ORDERS``)
@@ -2347,6 +2394,8 @@ class Reference:
         ``by``: the layer's own numbers (``At``), in a model whose layers differ in them."""
         by = self.at[0] if by is None else by
         part, half = by.turned, by.turned // 2
+        if not part:  # (a layer that turns nothing: Muse Glimmer's that look at everything)
+            return x
         cos, sin = self.a["cos" + by.table], self.a["sin" + by.table]
         cos, sin = (cos[:count], sin[:count]) if at is None else (cos[at], sin[at])
         cos, sin = torch.cat([cos, cos], -1), torch.cat([sin, sin], -1)

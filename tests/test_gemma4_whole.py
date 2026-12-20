@@ -263,7 +263,7 @@ def test_what_a_step_makes_is_added_through_its_gains_onto_the_streams_grid():
 
 def test_a_file_in_a_form_this_does_not_know_is_refused(written):
     _, arrays = written
-    for key, value, said in (("inner", 2, "last product"), ("rows", 2, "its gains"), ("back", 2, "added to the stream"), ("resid.bits", 28, "28 bits"), ("kinds", 4, None)):
+    for key, value, said in (("inner", 2, "last product"), ("rows", 2, "its gains"), ("back", 2, "added to the stream"), ("resid.bits", 28, "28 bits"), ("kinds", 5, None)):
         changed = {**arrays, key: np.full_like(arrays[key], value)}
         with pytest.raises((ValueError, IndexError), match=said):
             integer_spec.Reference(changed)
