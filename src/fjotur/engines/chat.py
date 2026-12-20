@@ -28,11 +28,14 @@ class TemplateWording:
     wording cannot write is."""
 
     takes_tools = True
+    takes_effort = True
 
-    def render(self, tokenizer, messages, thinking, tools=None) -> list[int]:
+    def render(self, tokenizer, messages, thinking, tools=None, effort=None) -> list[int]:
         from jinja2.exceptions import TemplateError  # (where there is a chat template, there is this)
 
         extra = {} if thinking is None else {"enable_thinking": thinking}
+        if effort is not None:
+            extra["reasoning_effort"] = effort
         if tools:
             extra["tools"] = tools
         try:
@@ -164,7 +167,8 @@ class ChatCodec:
     ``thinking.FORMATS``, or ``None``), and whether it thinks before it
     answers (``thinking``): "optional" where its chat template can turn the
     thinking off, "always" where it thinks however it is asked, and ``None``
-    otherwise. So is how it calls tools (``calls``, one of
+    otherwise; and how hard it can be asked to think (``efforts``: words,
+    least first; none where it cannot). So is how it calls tools (``calls``, one of
     ``tool_calls.FORMATS``, or ``None``: it is not given tools)."""
 
     def __init__(self, weights: str, formats=FORMATS, call_formats=CALL_FORMATS, wording: Wording | None = None) -> None:
@@ -182,6 +186,7 @@ class ChatCodec:
         encode = lambda text: self._tokenizer.encode(text, add_special_tokens=False)  # noqa: E731
         self.format: Format | None = next((found for found in (kind.found(encode, self.decode) for kind in formats) if found), None)
         self.thinking = self._thinks()
+        self.efforts = self._efforts(template)
         self.calls: CallFormat | None = next((found for found in (kind.found(encode, self.decode, template=template)
                                                                   for kind in call_formats) if found), None)
         if not self._wording.takes_tools:
@@ -204,19 +209,35 @@ class ChatCodec:
             return "optional"
         return "always" if self.format.thinks(on) else None
 
+    def _efforts(self, template: str) -> tuple[str, ...]:
+        """How hard the model may be asked to think (``reasoning_effort``), least first: of OpenAI's words, those its
+        template takes. A template that writes whatever word it is given says nothing of which the model knows: it is
+        asked the three every such model has. None where the template has no such word, or they change nothing."""
+        if self.thinking is None or not getattr(self._wording, "takes_effort", False) or "reasoning_effort" not in template:
+            return ()
+        asked, taken = [{"role": "user", "content": "?"}], {}
+        for word in ("minimal", "low", "medium", "high", "xhigh", "max", "no such effort"):
+            try:
+                taken[word] = tuple(self._render(asked, None, effort=word))
+            except ValueError:
+                continue
+        efforts = ("low", "medium", "high") if "no such effort" in taken else tuple(taken)
+        return efforts if len({taken.get(word) for word in efforts}) > 1 else ()
+
     def sorting(self, prompt: Sequence[int]) -> Sorting | None:
         """How to tell thinking from answer in what is written after ``prompt``; ``None`` for a model that does not
         mark its thinking."""
         return self.format.sorting(prompt) if self.format is not None else None
 
-    def _render(self, messages, thinking: bool | None, tools=None) -> list[int]:
-        return self._wording.render(self._tokenizer, messages, thinking, tools)
+    def _render(self, messages, thinking: bool | None, tools=None, effort: str | None = None) -> list[int]:
+        return self._wording.render(self._tokenizer, messages, thinking, tools, **({"effort": effort} if effort is not None else {}))
 
-    def encode(self, prompt, thinking: bool | None = None, tools=None) -> Sequence[int]:
+    def encode(self, prompt, thinking: bool | None = None, tools=None, effort: str | None = None) -> Sequence[int]:
         """``thinking`` False asks the template to leave the thinking out; ``None`` takes the model's own default.
-        ``tools``: the functions the model may call, written into the prompt by its template."""
+        ``tools``: the functions the model may call, written into the prompt by its template. ``effort``: how hard to
+        think, one of ``efforts``; ``None`` takes the template's own default."""
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else arguments_as_objects([dict(m) for m in prompt])
-        return self._render(messages, thinking, tools)
+        return self._render(messages, thinking, tools, effort)
 
     def decode(self, tokens: Sequence[int]) -> str:
         """The marks its template never writes (``unspoken``) spell nothing; every other token, a mark too, its text."""

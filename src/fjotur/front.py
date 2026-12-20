@@ -2444,7 +2444,9 @@ def main(argv: list[str] | None = None) -> None:
                                          "whole_bytes": pool.whole_bytes(),
                                          "pace_ms": None if pool.pace_ms() is None else round(pool.pace_ms(), 1),
                                          # whether the model thinks before it answers: "optional", "always"; left out if not
-                                         **({"thinking": codecs[weights].thinking} if codecs[weights].thinking else {})}
+                                         **({"thinking": codecs[weights].thinking} if codecs[weights].thinking else {}),
+                                         # how hard it may be asked to think (``reasoning_effort``); left out if it is not asked
+                                         **({"efforts": list(codecs[weights].efforts)} if getattr(codecs[weights], "efforts", ()) else {})}
                                for weights, pool in pools.items()},
                     # Devices counted slower than measured for now, and for how many more seconds (``pace``).
                     "slower": {name: {"factor": round(s.factor, 2), "for_s": round(s.until - time.perf_counter())}

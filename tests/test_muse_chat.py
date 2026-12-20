@@ -141,6 +141,13 @@ def test_the_real_tokenizer_has_its_ways_and_ends_where_its_settings_say(codec):
     assert codec.decode(tokens).endswith("<|start|>assistant") and tokens.count(200000) == 1 and tokens[0] == 200000
 
 
+def test_it_is_asked_how_hard_to_think_in_the_words_its_template_takes(codec):
+    assert codec.efforts == ("low", "medium", "high", "xhigh")
+    said = {effort: codec.decode(codec.encode("Hi", effort=effort)) for effort in (None, *codec.efforts)}
+    assert [f"Reasoning strength: {n}." in said[effort] for effort, n in zip(codec.efforts, (8, 32, 256, 512))] == [True] * 4
+    assert said[None] == said["xhigh"]  # (the template's own default)
+
+
 def test_the_front_gives_the_thinking_the_text_and_the_calls_of_a_turn_the_template_wrote(codec):
     made = [{"id": f"c{i}", "type": "function", "function": {"name": "get_weather", "arguments": a}} for i, a in enumerate((ARGUMENTS, {"city": "B"}))]
     turn = {"role": "assistant", "content": "Let me look.", "reasoning_content": "The tool knows.", "tool_calls": made}

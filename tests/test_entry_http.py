@@ -454,9 +454,11 @@ class Thinker(Chat):
 
         super().__init__()
         self.tags, self.thinking, self.asked = ThinkTags(self.OPEN, close, lambda token: False), thinking, []
+        self.efforts, self.hard = (), []
 
-    def encode(self, prompt, thinking=None):
+    def encode(self, prompt, thinking=None, effort=None):
         self.asked.append(thinking)
+        self.hard.append(effort)
         return [*super().encode(prompt), self.OPEN, *([self.tags.closes] if thinking is False else [])]
 
     def sorting(self, prompt):
@@ -498,6 +500,21 @@ def test_a_model_that_thinks_gives_its_thinking_apart_from_its_answer_whole_and_
         assert "".join(d.get("content", "") for d in deltas) == answer
         first_answer = next(i for i, d in enumerate(deltas) if d.get("content"))
         assert all("reasoning_content" not in d for d in deltas[first_answer:])  # all of the thinking comes first
+
+
+def test_how_hard_to_think_is_asked_only_of_a_model_that_takes_the_word():
+    written, codec = thought_and_answer()
+    codec.efforts = ("low", "high")
+    ask = {"model": "m", "messages": USER, "max_tokens": 4, "temperature": 0}
+    with serving(codec=codec) as (server, _, _):
+        assert call(server, ask)[0] == 200 and codec.hard[-1] is None
+        assert call(server, {**ask, "reasoning_effort": "low"})[0] == 200 and codec.hard[-1] == "low"
+        for bad, said in (("max", "low, high"), (3, "a word")):
+            status, _, raw = call(server, {**ask, "reasoning_effort": bad})
+            assert status == 400 and said in json.loads(raw)["error"]["message"]
+    with serving(codec=Thinker(close=written[3])) as (server, _, _):
+        status, _, raw = call(server, {**ask, "reasoning_effort": "low"})
+        assert status == 400 and "without reasoning_effort" in json.loads(raw)["error"]["message"]
 
 
 def test_the_thinking_is_turned_off_only_where_the_model_can_and_the_field_carries_nothing_else():

@@ -47,7 +47,9 @@ What the format leaves open is settled here, visibly:
   answer, in ``reasoning_content`` (as DeepSeek, vLLM and llama.cpp do).
   ``chat_template_kwargs`` (vLLM's and SGLang's field) may carry
   ``enable_thinking`` and nothing else; asking a model for what it cannot
-  do (not to think, of one that always thinks) is refused.
+  do (not to think, of one that always thinks) is refused. So is a
+  ``reasoning_effort`` (OpenAI's field: how hard to think) its template does
+  not take.
 
 A caller proves itself with ``Authorization: Bearer <key>``. The server
 listens on the loopback address unless told otherwise, and speaks plain
@@ -112,7 +114,7 @@ _DRAWN = ("top_k", "top_p", "presence_penalty", "frequency_penalty")
 MOST_PENALTY = 2
 _KNOWN = {"model", "messages", "max_tokens", "max_completion_tokens", "temperature", "seed", "stream", "kind",
           "equivalence", "chat_template_kwargs", "behind", "machines", "stop", "stream_options", "tools", "tool_choice",
-          "parallel_tool_calls"} | _HARMLESS | set(_ONLY) | set(_DRAWN)
+          "parallel_tool_calls", "reasoning_effort"} | _HARMLESS | set(_ONLY) | set(_DRAWN)
 MOST_STOPS = 4  # as OpenAI takes
 
 
@@ -461,10 +463,14 @@ class EntryServer:
             if not isinstance(request, dict) or not isinstance(request.get("model"), str) or not isinstance(request.get("messages"), list):
                 raise _Bad(400, "each request names a model and carries a list of messages")
             thinking = (request.get("chat_template_kwargs") or {}).get("enable_thinking")
+            effort = request.get("reasoning_effort")
+            if effort is not None and not isinstance(effort, str):
+                raise _Bad(400, "reasoning_effort must be a word")
             # as a completion writes them: with tool_choice none the model is not told of them
             tools = None if request.get("tool_choice") == "none" else request.get("tools")
             try:
-                tokens, context = self._entry.count(request["model"], request["messages"], thinking, tools)
+                tokens, context = self._entry.count(request["model"], request["messages"], thinking, tools,
+                                                    **({"effort": effort} if effort is not None else {}))
             except Refused as why:
                 counted.append({"error": str(why)})
                 continue
@@ -508,6 +514,9 @@ class EntryServer:
             raise _Bad(400, "machines is a list of the machines the request may go to, by name")
         if thinking is not None and not isinstance(thinking, bool):
             raise _Bad(400, "enable_thinking must be true or false")
+        effort = request.get("reasoning_effort")
+        if effort is not None and not isinstance(effort, str):
+            raise _Bad(400, "reasoning_effort must be a word")
         stops = request.get("stop")
         stops = [stops] if isinstance(stops, str) else stops
         if stops is not None and (not isinstance(stops, list) or not 0 < len(stops) <= MOST_STOPS
@@ -532,6 +541,7 @@ class EntryServer:
                     model, messages, kind=request.get("kind", self._defaults["kind"]),
                     equivalence=request.get("equivalence", self._defaults["equivalence"]), max_tokens=limit, sampling=sampling,
                     thinking=thinking, behind=behind, via=http.via, **({"machines": machines} if machines is not None else {}),
+                    **({"effort": effort} if effort is not None else {}),
                     **({"tools": tools} if tools is not None else {}),
                     **({"tool_choice": choice} if choice != "auto" else {}),
                 )

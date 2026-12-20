@@ -303,6 +303,17 @@ def _check_message(message) -> None:
         raise Refused("a message is a role and a content, both text")
 
 
+def _effort(model: str, codec, effort: str | None) -> dict:
+    """What a codec is asked so that the model thinks as hard as was said: nothing where nothing was."""
+    if effort is None:
+        return {}
+    efforts = getattr(codec, "efforts", ())
+    if effort not in efforts:
+        raise Refused(f"{model!r} takes {', '.join(efforts)} as its reasoning_effort, not {effort!r}" if efforts
+                      else f"{model!r} is not told how hard to think; send the request without reasoning_effort")
+    return {"effort": effort}
+
+
 def _check_tools(tools) -> None:
     if not isinstance(tools, Sequence) or isinstance(tools, str) or not tools or not all(
             isinstance(t, Mapping) and t.get("type") == "function" and isinstance((t.get("function") or {}).get("name"), str)
@@ -465,6 +476,7 @@ class Entry:
         max_tokens: int | None,
         sampling: Sampling = Sampling(),
         thinking: bool | None = None,
+        effort: str | None = None,
         behind: int = 0,
         machines: Collection[str] | None = None,
         tools: Sequence[Mapping] | None = None,
@@ -486,6 +498,8 @@ class Entry:
             default. Asked of a model that cannot do it, it is refused: not
             to think, of one that always thinks; to think, of one that never
             does.
+        effort: how hard to think, one of the words its codec says it takes
+            (``efforts``); any other is refused. ``None``: its own default.
         behind: for a batch request, how many more of the same batch the
             caller holds and will send after this one. The rule weighs giving
             batch work to slower devices by how much of the batch is left.
@@ -540,6 +554,7 @@ class Entry:
         if thinking is False and thinks == "always":
             raise Refused(f"{model!r} always thinks before it answers; its thinking cannot be turned off")
         asked = {"thinking": thinking} if thinks == "optional" and thinking is not None else {}
+        asked.update(_effort(model, target.codec, effort))
         shown = [t for t in tools or () if t["function"]["name"] not in unlisted]
         if shown:
             asked["tools"] = shown
@@ -658,13 +673,14 @@ class Entry:
             return max((need for name, need in self._open.values() if name == model), default=0)
 
     def count(self, model: str, prompt: str | Sequence[Mapping[str, str]], thinking: bool | None = None,
-              tools: Sequence[Mapping] | None = None) -> tuple[int, int]:
-        """How many positions ``prompt`` fills as the model would read it (its template, ``thinking`` and ``tools`` as
-        ``submit`` takes them), and how many it is served for: nothing is computed, and nothing is kept."""
+              tools: Sequence[Mapping] | None = None, effort: str | None = None) -> tuple[int, int]:
+        """How many positions ``prompt`` fills as the model would read it (its template, ``thinking``, ``tools`` and
+        ``effort`` as ``submit`` takes them), and how many it is served for: nothing is computed, and nothing is kept."""
         if model not in self._models:
             raise Refused(f"no model called {model!r} is served here")
         target = self._models[model]
         asked = {"thinking": thinking} if getattr(target.codec, "thinking", None) == "optional" and thinking is not None else {}
+        asked.update(_effort(model, target.codec, effort))
         if tools is not None:
             _check_tools(tools)
             if getattr(target.codec, "calls", None) is None:
