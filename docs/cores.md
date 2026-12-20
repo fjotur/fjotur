@@ -2341,7 +2341,18 @@ matrix unit's way is changed: an x86 processor and a card compute as they did.
 
 **On a real card** (2026-12-20; an RTX 4070 Ti on Windows, PyTorch 2.15.0+cu132). `experiments/other-makers/ops_compared.py <Qwen3.5-4B file> --device cuda --layers 2 --without-kernels` (an unpublished experiment script): the model's first 2 layers, both of which keep a matrix; 18,321 calls of 54 kinds of operation on the card, each done again on the processor from the same numbers and compared bit for bit: none differed, and the streams after 2 layers were the processor's core's on each of five paths, the first three of which computed those layers by the library's operations. The card's tests of a layer that keeps a matrix (32, with the card's own kernels and without) and of attention choosing (9, likewise), run on the card with every operation compared so (the pytest plugin `experiments/other-makers/compared_in_tests.py`, unpublished too): 7,258,586 calls of 79 kinds of operation and 3,153,527 of 93, none differing; 79 calls of `topk` gave equal numbers in another order, which PyTorch leaves open and the core does not go by. The first run found one thing in the core: CUDA's library divides floating point by one number for all as multiplying by one over it, and the last place of a quotient differed from a processor's in 14 of 18,585 calls. The step taken from it was always the same; the core now takes that step in whole numbers, and a test holds it to asking for no such division.
 
-**Not checked.** Speed, on any card: by its form (a position after another, in many operations each, no pass recorded) this path is slower by far than the kernels, most where a prompt is read; by how much is not known. No AMD or Intel card has run any of this, and the core computes nothing on their cards yet. Choosing has run on the real card only in the tests' model: Qwen4's own file has not been read past 2,051 positions this way on any card, nor more than 2 of Qwen3.5-4B's 32 layers.
+**Speed, measured on the same card (2026-12-20).** The whole of Qwen3.5-4B (32 layers), each way in a process of its own, a prompt read in one call and then 30 tokens written one a call, the best of three goes, nothing else computing on the card (`experiments/card_without_kernels_time.py`, an unpublished experiment script):
+
+| Prompt | | Read, tokens/s | Written, tokens/s |
+|---|---|---|---|
+| 200 tokens | the card's own kernels | 542.6 | 47.44 |
+| 200 tokens | without them | 13.7 | 4.16 |
+| 1,000 tokens | the card's own kernels | 536.5 | 45.24 |
+| 1,000 tokens | without them | 13.3 | 4.09 |
+
+Without the kernels a prompt takes 40 times as long to read (39.6 and 40.3) and a token 11 times as long to write (11.4 and 11.1); the tokens written are the same both ways, at both lengths. Reading goes no faster for a longer prompt on this path (13.7 and 13.3 tokens a second), as its form says: the layers that keep a matrix go a position after another, in many operations each, and no pass is recorded.
+
+**Not checked.** No AMD or Intel card has run any of this, and the core computes nothing on their cards yet, so the speeds above are one card's. Choosing has run on the real card only in the tests' model: Qwen4's own file has not been read past 2,051 positions this way on any card. Of the real models only Qwen3.5-4B has gone through the card whole this way (the runs timed above), and there only what it wrote was compared, not every operation.
 
 ## Still unknown
 
