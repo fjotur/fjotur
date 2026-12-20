@@ -152,6 +152,34 @@ def test_a_muse_whose_files_keep_its_matrices_in_runs_is(tmp_path, lib, pool):  
         assert not [what for what, same in results if not same], way.name if way else "own"
 
 
+def test_a_muse_read_from_a_gguf_file_of_4_bits_is(tmp_path, lib, pool, monkeypatch):  # noqa: F811
+    """As its makers' own file of 4 bits a weight is read: the small numbers of every matrix but the token table's go
+    into the whole-number file as they lie there, the queries' and keys' in the original's order of rows, and every
+    step is the spec's. (Wide enough for such blocks, which are 256 columns.)"""
+    import json
+
+    import test_muse
+    from gguf_files import a_gguf_of_a_muse
+
+    for name, wide in (("WIDTH", 256), ("HEADS", 8), ("HEAD", 32)):
+        monkeypatch.setattr(test_muse, name, wide)
+    a_muse(tmp_path, layers=4, factor=SOFTLY, cap=20.0, inner=512)
+    file = gguf.File(a_gguf_of_a_muse(tmp_path, tmp_path / "model.gguf", kinds={"weight": "Q4_K"}))
+    torch.manual_seed(0)
+    with torch.no_grad():
+        model = integer_model.Model(gguf.AsItsOriginal(file, json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))))
+        arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 18)], run=runs.VALUES_RUN, mix=0, positions=384)[0]
+    four = {key[:-len(".runs")] for key in arrays if key.endswith(".runs") and arrays[key].tolist() == arrays["0.q.runs"].tolist()}
+    assert four == {f"{layer}.{short}" for layer in range(4) for short in ("q", "let", "k", "v", "o", "gate", "up", "down")} | {"head"}
+    assert runs.KINDS[int(arrays["0.q.runs"][0])].columns == 256 and arrays["embed.runs"].tolist() != arrays["0.q.runs"].tolist()
+    lying, row = file.blocks("blk.2.attn_q.weight"), 3 * 32 + 16 + 5  # the fourth head's sixth row of those half a head further on ...
+    assert np.array_equal(arrays["2.q.small"].reshape(256, -1)[row], lying.small.reshape(256, -1)[3 * 32 + 2 * 5 + 1])  # ... lies beside the one it is turned with
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        results = engine.checked(loaded(arrays, lib, pool, way, handle, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
+
+
 def test_the_model_is_not_an_empty_one(muse, request):
     """Numbers that are all nothing, or all at their limit, would agree whatever the core did: the texts end in
     different tokens, a stream passes 24 bits, what a step makes is neither nothing nor all cut off, and the gates

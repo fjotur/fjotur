@@ -343,6 +343,40 @@ def a_gguf_of_a_gemma(directory, path, kinds=None):
     return a_file(path, tensors, said=[("general.architecture", 8, text(gguf.GEMMA))])
 
 
+def a_gguf_of_a_muse(directory, path, kinds=None, changed=None):
+    """A small Muse Glimmer written as a GGUF file the way its makers' is: llama.cpp's names, the part that reads
+    pictures left out, a layer's four gains with the one added that the original leaves out, the rows of a head's
+    queries and keys that are turned together one beside the other, and the two constants of attention written out for
+    every layer. ``changed``: tensors put in place of these, by the file's names. Matrices in
+    blocks (as ``a_gguf_of``), the rest 32-bit floating point."""
+    import json
+
+    import torch
+    from safetensors.torch import load_file
+
+    said = json.loads((pathlib.Path(directory) / "config.json").read_text(encoding="utf-8"))["text_config"]
+    names, parts = {theirs: mine for mine, theirs in gguf.WHOLE.items()}, {theirs: mine for mine, theirs in gguf.PARTS_OF_MUSE.items()}
+    tensors = {}
+    for key, value in load_file(pathlib.Path(directory) / "model.safetensors").items():
+        if "language_model." not in key and key != "lm_head.weight":
+            continue
+        key = key.removeprefix("model.language_model.")
+        if key in names:
+            name = names[key]
+        else:
+            _, layer, rest = key.split(".", 2)
+            name = f"blk.{layer}.{parts[rest.removesuffix('.weight')]}.weight"
+        kind = next((kind for ending, kind in (kinds or {}).items() if key.endswith(ending)), "Q8_0") if value.ndim == 2 else "F32"
+        if key.endswith(("q_proj.weight", "k_proj.weight")):
+            value = value.reshape(-1, 2, said["head_dim"] // 2, value.shape[1]).transpose(1, 2).reshape(value.shape)
+        tensors[name] = kept_as(kind, value + 1 if key.endswith("layernorm.weight") else value)
+    for layer in range(said["num_hidden_layers"]):
+        for what, by in (("attn_q_norm", said["qk_scale_factor"]), ("attn_k_norm", 1.0)):
+            tensors[f"blk.{layer}.{what}.weight"] = kept_as("F32", torch.full((said["head_dim"],), by))
+    tensors.update({name: kept_as("F32", value) for name, value in (changed or {}).items()})
+    return a_file(path, tensors, said=[("general.architecture", 8, text(gguf.MUSE))])
+
+
 def a_gguf_of_two_kinds(directory, path, kinds=None, two_in_one=False, beyond=None, turned=None):
     """A small model with layers of two kinds written as a GGUF file the way llama.cpp writes one: its names, the
     gains with the one the original leaves out, a head's fading as what multiplies it, the weights over positions

@@ -404,6 +404,22 @@ GEMMA = "gemma4"
 PARTS_OF_GEMMA = {**{name: theirs for name, theirs in PARTS.items() if not name.endswith("_norm")}, "attn_norm": "input_layernorm",
                   "post_attention_norm": "post_attention_layernorm", "ffn_norm": "pre_feedforward_layernorm", "post_ffw_norm": "post_feedforward_layernorm",
                   "attn_q_norm": "self_attn.q_norm", "attn_k_norm": "self_attn.k_norm", "layer_output_scale": "layer_scalar"}
+# ... and in a Muse Glimmer model (the file calls it "muse-glimmer"): a layer's two steps are normalised before and
+# after as a Gemma 4's are, and what attention gives goes through a gate with a matrix of its own. The four gains of a
+# layer are kept with the one added that the original leaves out; the last normalising's is kept as it is. The file
+# has two more to a layer that the original has none of: what a query is multiplied by after it is normalised, one
+# number of the original's account of itself, written out a column at a time, and ones for the keys. And the rows of
+# the queries' and the keys' matrices lie in another order: a head's columns are turned two by two, which in the file
+# are one beside the other and in the original half a head apart. (Checked against the real file of 4 bits a weight
+# its makers trained, and the original: the names, shapes and kinds of all 52 layers the same, the gains of three
+# layers within 0.03 of the original's with the one taken off, every query's number 3.87, every key's 1; and in four
+# layers, one that turns nothing among them, the queries and keys follow the original's at 0.98 and more in this
+# order of rows, and at 0.04 and less as they lie.)
+MUSE = "muse-glimmer"
+PARTS_OF_MUSE = {**{name: theirs for name, theirs in PARTS_OF_GEMMA.items() if name not in ("attn_q_norm", "attn_k_norm", "layer_output_scale")},
+                 "attn_gate": "self_attn.gate_proj"}
+TURNED_IN_PAIRS = {"attn_q": "num_attention_heads", "attn_k": "num_key_value_heads"}  # ... and how many heads the original says each has
+CONSTANTS_OF_MUSE = {"attn_q_norm": "qk_scale_factor", "attn_k_norm": None}  # the number of the original's account every column has (None: one)
 # What a file keeps that is llama.cpp's own and no tensor of the original: what each pair of columns is turned by,
 # which the original says in its account of itself.
 NOT_THE_ORIGINALS = ("rope_freqs.weight",)
@@ -422,7 +438,7 @@ KEPT_AS = {"bfloat16": "BF16", "float16": "F16", "float32": "F32", "float64": "F
 # other rows' not at all.)
 SEVERAL = "qwen4exp"
 # A layer's tensors by what the file calls its model (one of another name: ``PARTS``); what a mixture or several streams add is added to these
-PARTS_BY_MODEL = {TWO_KINDS: PARTS_OF_TWO_KINDS, MIXTURE: PARTS_OF_TWO_KINDS, SEVERAL: PARTS_OF_TWO_KINDS, GEMMA: PARTS_OF_GEMMA}
+PARTS_BY_MODEL = {TWO_KINDS: PARTS_OF_TWO_KINDS, MIXTURE: PARTS_OF_TWO_KINDS, SEVERAL: PARTS_OF_TWO_KINDS, GEMMA: PARTS_OF_GEMMA, MUSE: PARTS_OF_MUSE}
 PARTS_OF_SEVERAL_STREAMS = {
     "hc_attn_norm": "attn_hyper_connection.hc_norm", "hc_ffn_norm": "mlp_hyper_connection.hc_norm", "hc_attn_up": "attn_hyper_connection.input_mix_weight_up",
     "hc_ffn_up": "mlp_hyper_connection.input_mix_weight_up", "ple_key": "ple.key_proj", "ple_value": "ple.value_proj", "ple_norm_key": "ple.norm_key",
@@ -591,9 +607,12 @@ class AsItsOriginal:
     read. A file that has a table of its own for the scores is a model that does not take them against the
     token table, whatever the original says: the two tables are kept with different numbers of bits.
 
-    Models of attention and one feed-forward step a layer, Gemma 4 models of the same, and models with layers of
-    two kinds (as the file says which it is), named as llama.cpp names them; a tensor of another name is refused. In a file of the second
-    kind some numbers are kept changed, and are given here as the original has them: a gain of a normalising
+    Models of attention and one feed-forward step a layer, Gemma 4 and Muse Glimmer models of the same, and models
+    with layers of two kinds (as the file says which it is), named as llama.cpp names them; a tensor of another name is
+    refused. In a Muse Glimmer's file a layer's gains are kept with the one the original leaves out, and what the
+    original has as constants is written out as tensors too: those are no tensors here, and a file where one of them is
+    not the constant is refused, since the model read would not be the file's. The rows of its queries and keys are
+    given in the original's order, each row as it is. In a file with layers of two kinds some numbers are kept changed, and are given here as the original has them: a gain of a normalising
     (but for the one after a matrix is read) is kept with the one the original leaves out; what a head's fading
     is multiplied by is kept as that, where the original keeps its logarithm; and the weights a column is summed
     by over positions are kept without the original's middle dimension of one.
@@ -634,7 +653,12 @@ class AsItsOriginal:
                              "of its columns, so what is read from it is not the model's weights. Open it with ``opened``, which turns them back")
         kind_of_model = file.said.get("general.architecture")
         self.two_kinds, mixture, several = kind_of_model in (TWO_KINDS, MIXTURE, SEVERAL), kind_of_model in (MIXTURE, SEVERAL), kind_of_model == SEVERAL
-        by_head = {}
+        self.gains_with_one = kind_of_model == MUSE
+        by_head, in_pairs = {}, {}
+        if kind_of_model == MUSE:
+            config = said.get("text_config", said)
+            one_head = np.arange(int(config["head_dim"])).reshape(-1, 2).T.reshape(-1)  # where the file has each of a head's rows
+            in_pairs = {mine: (np.arange(int(config[heads]))[:, None] * len(one_head) + one_head).reshape(-1) for mine, heads in TURNED_IN_PAIRS.items()}
         if self.two_kinds:
             config = said.get("text_config", said)
             key_heads, heads, key_wide, wide = (int(config[key]) for key in ("linear_num_key_heads", "linear_num_value_heads", "linear_key_head_dim", "linear_value_head_dim"))
@@ -696,6 +720,9 @@ class AsItsOriginal:
                 self.names[table + "ngram_embedding.weight"], self.shapes[table + "ngram_embedding.weight"] = name, shape
                 continue
             first, layer, what, *last = name.split(".")
+            if kind_of_model == MUSE and what in CONSTANTS_OF_MUSE:
+                self._constant(name, CONSTANTS_OF_MUSE[what], said.get("text_config", said))
+                continue
             where = f"{GUESSING}layers.{int(layer) - own}" if past else f"layers.{layer}"
             if past and what == "nextn":
                 if last == ["eh_proj", "weight"]:  # a token's row beside a stream, summed by one matrix: the original has it as two
@@ -733,6 +760,10 @@ class AsItsOriginal:
                     self.taken[theirs] = (rows, columns)
                     if columns is not None:
                         by_heads_columns.add(theirs)
+                if what in in_pairs:
+                    if len(in_pairs[what]) != shape[0]:
+                        raise ValueError(f"{file.path.name}: {name} has {shape[0]} rows, where the original's heads have {len(in_pairs[what])}")
+                    self.taken[theirs] = (in_pairs[what], None)
                 self.names[theirs], self.shapes[theirs] = name, (mine[0], 1, mine[1]) if what in ("ssm_conv1d", "ple_conv1d") else (1, *mine) if what == "ffn_gate_inp_shexp" else mine
         for where, found in choosing.items():  # the queries' rows, then the key's: one matrix in the original
             if set(found) != {"q_proj", "k_proj"} or file.tensors[found["q_proj"]][1][1:] != file.tensors[found["k_proj"]][1][1:]:
@@ -756,6 +787,14 @@ class AsItsOriginal:
         kept = KEPT_AS.get(within.get("dtype") or said.get("dtype") or within.get("torch_dtype") or said.get("torch_dtype"))
         self.kinds = None if kept is None else dict.fromkeys(self.names, kept)
 
+    def _constant(self, name, key, config):
+        """Refuses a file whose tensor ``name`` is not the one number the original says (``key`` of its account; None:
+        one) in every column: the original has no tensor for it, so nothing here could give what the file has."""
+        by, held = 1.0 if key is None else float(config[key]), self.file.plain(name)
+        if not (np.asarray(held, dtype=np.float32) == np.float32(by)).all():
+            raise ValueError(f"{self.file.path.name}: {name} is not {by:g} in every column, as it is in the original{f' ({key})' if key else ''}: "
+                             "a model changed there is not computed here")
+
     def read(self, name):
         import torch
 
@@ -768,6 +807,8 @@ class AsItsOriginal:
         if columns is not None:
             value = value[:, columns]
         value = torch.from_numpy(np.ascontiguousarray(value))
+        if self.gains_with_one and name.endswith("layernorm.weight"):
+            return value - 1
         if self.two_kinds:
             if (name.endswith("norm.weight") and not name.endswith("linear_attn.norm.weight")) or ".ple.norm_" in name or name.startswith(GUESSING + "pre_fc_norm_"):
                 return value - 1

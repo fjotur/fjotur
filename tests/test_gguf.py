@@ -814,3 +814,68 @@ def test_a_gemma_4_is_read_from_a_gguf_file(tmp_path):
     stray = a_file(tmp_path / "stray.gguf", {"blk.0.ssm_out.weight": (0, (2, 2), np.ones((2, 2), dtype="<f4").tobytes())}, said=[("general.architecture", 8, text(gguf.GEMMA))])
     with pytest.raises(ValueError, match="blk.0.ssm_out.weight is not a tensor of a model this knows the names of"):
         gguf.AsItsOriginal(gguf.File(stray), said)
+
+
+def test_a_muse_glimmer_is_read_from_a_gguf_file(tmp_path):
+    """A GGUF file of a Muse Glimmer, named as llama.cpp has it, stands in for the model's own files: a layer's gains
+    come back without the one such a file adds, the last one as it is, the constants it writes out are no tensors of
+    the model, the matrices are given as the runs the file has, and the scores are the original's to what 8 bits lose."""
+    from gguf_files import a_gguf_of_a_muse
+    from safetensors.torch import load_file
+    from test_muse import a_muse, some_tokens
+
+    a_muse(tmp_path, inner=64, factor=1.2, cap=20.0)
+    said = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    file = gguf.File(a_gguf_of_a_muse(tmp_path, tmp_path / "model.gguf"))
+    source = gguf.AsItsOriginal(file, said)
+    held = {key.removeprefix("model.language_model."): value for key, value in load_file(tmp_path / "model.safetensors").items()
+            if "language_model." in key or key == "lm_head.weight"}
+    assert set(source.names) == set(held) and "blk.0.attn_q_norm.weight" in file.tensors
+    for name, value in held.items():
+        got = source.read(name)
+        assert tuple(got.shape) == tuple(value.shape) and (source.blocks(name) is None) == (value.ndim == 1), name
+        if value.ndim == 2:
+            assert 0 < float((got - value).norm() / value.norm()) < 0.02, name
+        else:
+            assert float((got - value).abs().max()) < 1e-6, name
+    plain, read = integer_model.How("as the library computes it"), some_tokens(40)
+    with torch.no_grad():
+        theirs, ours = integer_model.Model(tmp_path), integer_model.Model(source)
+        want, got = (model.forward(read, plain, at=list(range(len(read)))) for model in (theirs, ours))
+    assert float(want.std()) > 0.05 and float((got - want).abs().median()) < 0.1 * float(want.std())
+    assert float(torch.corrcoef(torch.stack([got.flatten(), want.flatten()]))[0, 1]) > 0.98
+
+
+@pytest.mark.parametrize("name, by", [("blk.3.attn_q_norm.weight", 1.2), ("blk.5.attn_k_norm.weight", 1.0)])
+def test_a_muse_glimmers_file_whose_constants_were_changed_is_refused(tmp_path, name, by):
+    """One column of one layer is enough: the original has no tensor that could say it, and left out it would be lost."""
+    from gguf_files import a_gguf_of_a_muse
+    from test_muse import HEAD, a_muse
+
+    a_muse(tmp_path, inner=64, factor=1.2)
+    said, off = json.loads((tmp_path / "config.json").read_text(encoding="utf-8")), torch.full((HEAD,), by)
+    off[2] += 0.01
+    with pytest.raises(ValueError, match=f"{name} is not {by:g} in every column"):
+        gguf.AsItsOriginal(gguf.File(a_gguf_of_a_muse(tmp_path, tmp_path / "changed.gguf", changed={name: off})), said)
+    stray = a_gguf_of_a_muse(tmp_path, tmp_path / "stray.gguf", changed={"blk.0.layer_output_scale.weight": torch.ones(1)})
+    with pytest.raises(ValueError, match="blk.0.layer_output_scale.weight is not a tensor of a model this knows the names of"):
+        gguf.AsItsOriginal(gguf.File(stray), said)
+
+
+def test_a_muse_glimmers_file_is_made_whole_numbers(tmp_path):
+    """Every matrix goes into the whole-number file in runs, and what comes out is the original's."""
+    integer_spec = pytest.importorskip("integer_spec")
+    from gguf_files import a_gguf_of_a_muse
+    from test_muse import a_muse, some_tokens
+
+    a_muse(tmp_path, layers=4, inner=64, factor=1.2, cap=20.0)
+    file = gguf.File(a_gguf_of_a_muse(tmp_path, tmp_path / "model.gguf"))
+    with torch.no_grad():
+        model = integer_model.Model(gguf.AsItsOriginal(file, json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))))
+        arrays = integer_spec.whole_numbers(model, [some_tokens(40, seed) for seed in range(10, 18)], run=32, mix=0, positions=64)[0]
+        in_runs = {key.removesuffix(".runs") for key in arrays if key.endswith(".runs")}
+        text = some_tokens(40, 30)
+        whole = integer_spec.Reference(arrays).forward(text, at=list(range(40))).double() / 2.0**integer_spec.LOGIT
+        theirs = torch.atanh(model.forward(text, integer_model.How("as the library computes it"), at=list(range(40))) / model.cap) * model.cap
+    assert {f"{layer}.{short}" for layer in range(4) for short in ("q", "k", "v", "o", "let", "gate", "up", "down")} | {"embed", "head"} == in_runs
+    assert float(torch.corrcoef(torch.stack([whole.flatten(), theirs.flatten()]))[0, 1]) > 0.98
