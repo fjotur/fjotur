@@ -7,7 +7,10 @@ import pytest
 
 np = pytest.importorskip("numpy")
 torch = pytest.importorskip("torch")
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "experiments"))
+EXPERIMENTS = pathlib.Path(__file__).resolve().parent.parent / "experiments"
+if not (EXPERIMENTS / "library_reads.py").exists():
+    pytest.skip("the scripts stay in the private repository", allow_module_level=True)
+sys.path.insert(0, str(EXPERIMENTS))
 
 import library_reads  # noqa: E402
 import readings_compared  # noqa: E402
