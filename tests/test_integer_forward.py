@@ -4460,6 +4460,56 @@ def test_a_cards_kernels_are_text_amds_compiler_takes_and_give_the_same_there(ex
         test_the_cards_kernel_sums_each_position_against_bytes_of_its_own(exported, name)
 
 
+def test_the_kernel_made_from_text_that_sums_byte_products_gives_the_same_as_either_makers_compiler_reads_it(tmp_path):
+    """The kernel a card makes from text for sums of byte products (``card_fused``'s ``dotted``) has the product of
+    four pairs of bytes as one word where NVIDIA's compiler reads it and written out where AMD's does. Its text,
+    compiled here both ways (no card's compiler has no stand-in for the kernels made from text), gives the sums
+    multiplied out a byte at a time, bytes of either sign and the largest among them."""
+    import subprocess
+
+    from fjotur.engines.whole import card, card_fused
+
+    piece, text = card.PIECE, card_fused.KERNELS["dotted"][2]
+    program = r"""
+#include <cstdio>
+typedef long long whole;
+#ifndef __HIPCC_RTC__
+static inline int __dp4a(int a, int b, int sum) {
+    for (int i = 0; i < 4; i++) sum += (int)(signed char)(a >> (8 * i)) * (int)(signed char)(b >> (8 * i));
+    return sum;
+}
+#endif
+""" + text + r"""
+int main() {
+    const long long runs = 3, rows = 5, positions = 4, wide = PIECE * 3;
+    static signed char w[3 * 5 * PIECE * 3], x[3 * 4 * PIECE * 3];
+    unsigned seed = 12345;
+    for (auto& one : w) { seed = seed * 1103515245u + 12345u; one = (signed char)(seed >> 16); }
+    for (auto& one : x) { seed = seed * 1103515245u + 12345u; one = (signed char)(seed >> 16); }
+    w[0] = -128; x[0] = -128; w[1] = 127; x[1] = -128;
+    long long all = 0;
+    for (long long run = 0; run < runs; run++) for (long long row = 0; row < rows; row++) for (long long position = 0; position < positions; position++) for (long long piece = 0; piece < 3; piece++) {
+        const long long got = dotted<long long>(position, run, row, piece, (long long)w, (long long)x, rows, wide, positions);
+        long long want = 0;
+        for (int i = 0; i < PIECE; i++) want += (int)w[(run * rows + row) * wide + piece * PIECE + i] * (int)x[(run * positions + position) * wide + piece * PIECE + i];
+        if (got != want) { printf("differs at %lld %lld %lld %lld: %lld, not %lld\n", run, row, position, piece, got, want); return 1; }
+        all = all * 31 + got;
+    }
+    printf("%lld\n", all);
+    return 0;
+}
+""".replace("PIECE", str(piece))
+    (tmp_path / "dotted.cpp").write_text(program)
+    compiler = [*core.compiling()[0][:-1], "c++"]
+    said = []
+    for more in ([], ["-D__HIPCC_RTC__"]):
+        subprocess.run([*compiler, "-std=c++17", "-O1", *more, "-o", str(tmp_path / "dotted"), str(tmp_path / "dotted.cpp")], check=True)
+        ran = subprocess.run([str(tmp_path / "dotted")], capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stdout
+        said.append(ran.stdout)
+    assert said[0] == said[1] and said[0].strip() not in ("", "0")
+
+
 def test_a_cards_kernels_give_the_same_on_a_card_whose_threads_work_together_in_64s(exported_in_runs):
     """The kernels were written on cards where 32 threads work together, and take a row among 32. Another maker's
     card may have 64 work together, so that a thread can be handed a number from the next row's threads: the sums
