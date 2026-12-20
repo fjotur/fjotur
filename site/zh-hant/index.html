@@ -138,10 +138,6 @@
   @keyframes appear { from { opacity: 0; transform: translateY(8px); } }
   .stage:not([data-scene="3"]) .answer div { grid-template-columns: 1fr; }
   .stage:not([data-scene="3"]) .answer span { display: none; }
-  .speed { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin: -12px 0 -16px; opacity: 0; transition: opacity .45s; }
-  .speed.on { opacity: 1; }
-  .speed svg { width: 16px; height: 16px; color: var(--accent); }
-  .speed b { color: var(--text); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .caret::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .apps { display: flex; flex-wrap: wrap; gap: 8px; opacity: 0; transform: translateY(8px); transition: opacity .45s, transform .45s; }
@@ -174,8 +170,8 @@
     .m .kind { width: 16px; height: 16px; }
     /* The pool stays on screen while the words scroll under it, so it keeps one small height in every scene: the
        answer and the apps take turns in one place, and an answer shows at most four lines, two each when two write it. */
-    .stage { grid-template-areas: "rows" "speed" "out"; }
-    .rows { grid-area: rows; } .speed { grid-area: speed; margin: 0; }
+    .stage { grid-template-areas: "rows" "out"; }
+    .rows { grid-area: rows; }
     .answer, .apps { grid-area: out; align-self: start; }
     .answer { min-height: 0; height: 92px; overflow: hidden; font-size: 14px; line-height: 21px; gap: 8px; }
     .answer p { margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
@@ -227,7 +223,7 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .cells i, .m .kind, .m, .answer div, .speed, .apps, .js .scene { transition: none; }
+    .cells i, .m .kind, .m, .answer div, .apps, .js .scene { transition: none; }
     .stage[data-scene="3"] .answer .twin { animation: none; }
     .caret::after { animation: none; }
   }
@@ -279,7 +275,6 @@
         <div class="m" data-m="b"><svg class="kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 17h18a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H2"/><path d="M2 21V3"/><path d="M7 17v3a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-3"/><circle cx="16" cy="11" r="2"/><circle cx="8" cy="11" r="2"/></svg><span class="nm">PC · NVIDIA<svg class="full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
         <div class="m" data-m="c"><svg class="kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg><span class="nm">MacBook</span><div class="cells"></div><span class="st"><i data-s="run" data-t="stRun">運算中</i><i data-s="loaded" data-t="stLoaded">已載入</i><i data-s="idle" data-t="stIdle">閒置</i><i data-s="off" data-t="stOff">離線</i><i data-s="yield" data-t="stYield">暫時不借</i></span></div>
       </div>
-      <div class="speed" id="speed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg><b id="tps">25</b><span data-t="tpsUnit">tokens/秒</span></div>
       <div class="answer">
         <div><span>Mac</span><p id="ans"></p></div>
         <div class="twin"><span>NVIDIA</span><p id="twin"></p></div>
@@ -443,18 +438,10 @@ function paintAnswer() {
   ans.classList.toggle("caret", shown > 0 && shown < chars.length);
   document.getElementById("twin").textContent = chars.join("");
 }
-// The rate the demo writes at, counted as it goes, the way the page each machine opens counts a reply.
-let began = null, from = 0;
 function type() {
   clearTimeout(timer);
   paintAnswer();
-  const speed = document.getElementById("speed");
-  if (shown < target) {
-    if (began === null) { began = performance.now(); from = shown; }
-    const secs = (performance.now() - began) / 1000;
-    if (secs > 0.25) document.getElementById("tps").textContent = Math.round((shown - from) / secs);
-    timer = setTimeout(() => { shown++; type(); }, 40);
-  } else began = null;
+  if (shown < target) timer = setTimeout(() => { shown++; type(); }, 40);
 }
 function setScene(n) {
   scene = n;
@@ -465,8 +452,6 @@ function setScene(n) {
     m.dataset.state = state;
     m.querySelectorAll(".cells i").forEach((c, i) => c.classList.toggle("on", !!part && i >= part[0] && i < part[1]));
   }
-  // The rate stays up, at what it last was, while any machine is computing: the page each machine opens keeps it the same way.
-  document.getElementById("speed").classList.toggle("on", Object.values(s).some((v) => Array.isArray(v) && v[0] === "run"));
   target = Math.round(Array.from(PAGE.answer).length * s.goal);
   if (still.matches || target < shown) shown = target;
   type();

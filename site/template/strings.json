@@ -48,8 +48,7 @@
   "stLoaded": "已載入",
   "stIdle": "閒置",
   "stOff": "離線",
-  "stYield": "暫時不借",
-  "tpsUnit": "tokens/秒"
+  "stYield": "暫時不借"
  },
  "zh-Hans": {
   "title": "把你的设备连起来，跑一台跑不动的模型。",
@@ -100,8 +99,7 @@
   "stLoaded": "已加载",
   "stIdle": "空闲",
   "stOff": "离线",
-  "stYield": "暂时不借",
-  "tpsUnit": "tokens/秒"
+  "stYield": "暂时不借"
  },
  "en": {
   "title": "Connect your devices. Run models none of them can run alone.",
@@ -152,8 +150,7 @@
   "stLoaded": "Loaded",
   "stIdle": "Idle",
   "stOff": "Offline",
-  "stYield": "Not lending",
-  "tpsUnit": "tok/s"
+  "stYield": "Not lending"
  },
  "ja": {
   "title": "手元のデバイスをつないで、一台では動かないモデルを動かす。",
@@ -204,7 +201,6 @@
   "stLoaded": "読み込み済み",
   "stIdle": "アイドル",
   "stOff": "オフライン",
-  "stYield": "今は貸し出さない",
-  "tpsUnit": "tok/秒"
+  "stYield": "今は貸し出さない"
  }
 }
