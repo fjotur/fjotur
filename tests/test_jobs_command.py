@@ -7,12 +7,13 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import time
 
 import pytest
 
 from fjotur.job.__main__ import main
-from fjotur.job.here import MacTools
+from fjotur.job.here import LinuxTools, MacTools
 from fjotur.job.run import Lend, Runner
 from fjotur.job.spec import Refused, read
 from fjotur.job.store import Desk, Folder, now_utc
@@ -20,7 +21,7 @@ from fjotur.job.store import Desk, Folder, now_utc
 NOW = datetime.datetime(2026, 11, 30, 3, 0, tzinfo=datetime.timezone.utc)
 
 
-class Tools(MacTools):
+class Tools(LinuxTools if sys.platform == "linux" else MacTools):
     """The real processes and copies; the machine's facts and letters made up."""
 
     def __init__(self, free=32.0):

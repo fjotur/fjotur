@@ -8,7 +8,7 @@ import time
 import pytest
 import secrets
 
-from fjotur.job.here import MacTools
+from fjotur.job.here import LinuxTools, MacTools
 from fjotur.job.run import Lend, Runner
 from fjotur.job.store import Desk, Folder
 from fjotur.job.unit import ProgramUnit
@@ -18,7 +18,7 @@ SECRET = b"units-test-secret"
 PART = 1000  # small, so that every file crosses in many parts
 
 
-class Here(MacTools):
+class Here(LinuxTools if sys.platform == "linux" else MacTools):
     def __init__(self, machine, platform="macos-arm64"):
         super().__init__(machine)
         self._platform, self.letters = platform, []

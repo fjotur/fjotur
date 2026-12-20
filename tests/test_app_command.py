@@ -560,6 +560,7 @@ def test_join_says_why_it_waits_in_the_owners_language(tmp_path):
 
 
 def test_the_router_says_whether_macos_keeps_a_program_off_the_local_network():
+    import errno
     import socket
 
     from fjotur.host.macos_app import local_network_blocked
@@ -572,10 +573,10 @@ def test_the_router_says_whether_macos_keeps_a_program_off_the_local_network():
             raise OSError(errno_, "said") if errno_ else socket.timeout("timed out")
         return connect
 
-    assert local_network_blocked(route, connect_failing(65))  # no route to host, even to the router
-    assert not local_network_blocked(route, connect_failing(61))  # the router refused: reached
+    assert local_network_blocked(route, connect_failing(errno.EHOSTUNREACH))  # no route to host, even to the router
+    assert not local_network_blocked(route, connect_failing(errno.ECONNREFUSED))  # the router refused: reached
     assert not local_network_blocked(route, connect_failing(None))  # it said nothing: not known to be kept off
-    assert not local_network_blocked(lambda words: "route: not in table\n", connect_failing(65))  # no router to ask
+    assert not local_network_blocked(lambda words: "route: not in table\n", connect_failing(errno.EHOSTUNREACH))  # no router to ask
 
 
 def test_a_driver_whose_meeting_point_the_host_gave_up_on_is_said_at_once_not_waited_on(tmp_path):

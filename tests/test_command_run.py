@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import time
 
 import pytest
@@ -10,10 +11,10 @@ import pytest
 from fjotur.job.command_run import main
 from fjotur.job.run import Lend, Runner
 from fjotur.job.store import Desk, Folder
-from fjotur.job.here import MacTools
+from fjotur.job.here import LinuxTools, MacTools
 
 
-class Tools(MacTools):
+class Tools(LinuxTools if sys.platform == "linux" else MacTools):
     """The real processes and copies; the machine's facts made up."""
 
     def __init__(self):

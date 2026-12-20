@@ -565,7 +565,9 @@ def test_a_meeting_point_answers_nothing_without_the_secret():
         raw.sendall(b"hello")
         raw.settimeout(2)
         try:
-            assert raw.recv(100) == b""  # closed, nothing said
+            # Closed with nothing said, or with TLS's own word that this was not TLS (an alert, 7 bytes: OpenSSL on Linux).
+            said = raw.recv(100)
+            assert said == b"" or (said[:1] == b"\x15" and len(said) == 7)
         except (ConnectionError, TimeoutError):
             pass
         raw.close()

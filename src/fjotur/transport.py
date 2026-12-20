@@ -141,6 +141,17 @@ DRAWS_NARROWED = "narrowed"  # likewise: this device draws with top_k, top_p and
 TAKES_DRAFT = "draft"  # likewise: this device's run takes draft and sure_above, and hands them and the tokens on
 
 
+def _stop_listening(listener: socket.socket) -> None:
+    """Close a listener a thread waits on in ``accept``. On Linux closing alone does not wake that thread, and the port
+    goes on taking connections until one more has come; shutting it down first does. Elsewhere closing is enough, and
+    shutting down a socket that is not connected may be refused."""
+    try:
+        listener.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    listener.close()
+
+
 class AgentServer:
     def _ops(self) -> list[str]:
         """What this device answers: every request, and choosing among allowed tokens, and drawing with more than a
@@ -230,7 +241,7 @@ class AgentServer:
     def close(self) -> None:
         self._closed = True
         if self._listener is not None:
-            self._listener.close()
+            _stop_listening(self._listener)
         if self._through is not None:
             with self._changed:
                 self._changed.notify_all()
@@ -1074,7 +1085,7 @@ class MeetingPoint:
 
     def close(self) -> None:
         self._closed = True
-        self._listener.close()
+        _stop_listening(self._listener)
         with self._came:
             links = [link for held in self._links.values() for link in held] + list(self._probe.values())
             self._links.clear()

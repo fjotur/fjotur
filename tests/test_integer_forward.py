@@ -5626,12 +5626,23 @@ def test_what_floating_point_would_write_is_found_with_the_whole_numbers_drafts_
 
         theirs = lambda text: int(source.forward(text, plain)[0].argmax())  # noqa: E731
         ours = lambda text: int(reference.forward(text, at=[len(text) - 1])[0].argmax())  # noqa: E731
-        prompts, questions = [tokens(9 + seed % 7, seed) for seed in range(31, 39)], [tokens(6 + seed % 5, seed) for seed in range(41, 47)]
+        prompts = [tokens(9 + seed % 7, seed) for seed in range(31, 39)]
         end = alone(theirs, prompts[0], ())[4]  # (a token floating point does write: an answer of its own ends early)
         expected = {"float": [alone(theirs, prompt, (end,)) for prompt in prompts], "whole": [alone(ours, prompt, (end,)) for prompt in prompts]}
         pieces = ["*B\n"[token % 3] for token in range(VOCAB)]  # (what the tokens spell here: marks, a letter and line ends)
         told = lambda answer: answers.letter_of(answers.text_of(pieces, answer), False) is not None  # noqa: E731
-        chosen = {"float": [alone(theirs, text, (end,), 12, told) for text in questions], "whole": [alone(ours, text, (end,), 12, told) for text in questions]}
+        # Six questions, with one among them whose letter is told and one whose letter never is. Floating point rounds
+        # otherwise on another processor and these weights are random, so which ones those are is found out here.
+        written = {}
+        for seed in range(41, 101):
+            written[seed] = alone(theirs, tokens(6 + seed % 5, seed), (end,), 12, told)
+            one_told = next((each for each, wrote in written.items() if told(wrote)), None)
+            never = next((each for each, wrote in written.items() if len(wrote) == 12 and not told(wrote)), None)
+            if len(written) >= 6 and None not in (one_told, never):
+                break
+        seeds = sorted([each for each in written if each not in (one_told, never)][:4] + [each for each in (one_told, never) if each is not None])
+        questions = [tokens(6 + seed % 5, seed) for seed in seeds]
+        chosen = {"float": [written[seed] for seed in seeds], "whole": [alone(ours, text, (end,), 12, told) for text in questions]}
     assert expected["float"] != expected["whole"] and len(expected["float"][0]) <= 5  # (the two write otherwise somewhere: a draft is put right)
     assert any(told(each) for each in chosen["float"]) and any(len(each) == 12 and not told(each) for each in chosen["float"])  # (a letter is told in some, and never in others)
     names = [f"task {number}" for number in range(len(prompts))]
