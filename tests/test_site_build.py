@@ -2,7 +2,10 @@
 carries its words in the HTML for readers that do not run scripts."""
 
 import importlib.util
+import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 SITE = Path(__file__).resolve().parents[1] / "site"
@@ -37,3 +40,34 @@ def test_a_language_missing_a_word_is_refused():
         assert "title" in str(e)
     else:
         raise AssertionError("a page was made with a word missing")
+
+
+def test_the_site_is_deployed_when_any_commit_since_the_last_deploy_changed_it(tmp_path):
+    """Vercel skips the build when the command exits 0. A push can carry several commits, the site's not the last."""
+    command = json.loads((SITE / "vercel.json").read_text())["ignoreCommand"]
+    site = tmp_path / "site"
+    site.mkdir()
+
+    def git(*words):
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        return subprocess.run(["git", *who, *words], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(path, text):
+        (tmp_path / path).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "--no-verify", "-m", text)
+        return git("rev-parse", "HEAD")
+
+    def code(previous, where="production"):
+        environment = {"PATH": os.environ["PATH"], "VERCEL_ENV": where, "VERCEL_GIT_PREVIOUS_SHA": previous}
+        return subprocess.run(["sh", "-c", command], cwd=site, env=environment, capture_output=True).returncode
+
+    git("init", "-q")
+    deployed = commit("site/index.html", "one")
+    changed = commit("site/index.html", "two")
+    commit("engine.py", "three")
+    assert code(deployed) == 1  # the site changed, then something else did
+    assert code(changed) == 0  # nothing of the site since the last deploy
+    assert code("") == 1  # no deploy known
+    assert code("0" * 40) == 1  # the last deploy is older than what was cloned
+    assert code(deployed, "preview") == 0
