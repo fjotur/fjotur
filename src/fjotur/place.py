@@ -287,11 +287,11 @@ class Stage:
 
 @dataclass(frozen=True)
 class Layout:
-    """``ms_per_token``: what a written token is predicted to take on it. ``weighed``: what it was chosen by, the
-    same unless it was weighed by a ``Request``."""
+    """``ms_per_token``: what a written token is predicted to take on it; None where nothing was timed (``whole_on``).
+    ``weighed``: what it was chosen by, the same unless it was weighed by a ``Request``."""
 
     stages: tuple[Stage, ...]
-    ms_per_token: float
+    ms_per_token: float | None
     weighed: float | None = None
 
     @property
@@ -322,7 +322,7 @@ class Plan:
 
     @property
     def speedup_over_single(self) -> float | None:
-        return None if self.single is None else self.single.ms_per_token / self.chosen.ms_per_token
+        return None if self.single is None or self.chosen.ms_per_token is None else self.single.ms_per_token / self.chosen.ms_per_token
 
 
 class NoPlacement(Exception):
@@ -708,6 +708,14 @@ def _chunk(model: ModelFacts, stage: Stage) -> ChunkRef:
 def line_of(plan: Plan) -> list[tuple[str, ChunkRef]]:
     """The chosen layout as (device name, chunk) pairs, in the order a token travels."""
     return [(stage.device, next(iter(plan.table[stage.device][0].chunks))) for stage in plan.chosen.stages]
+
+
+def whole_on(device: str, model: ChunkRef, layers: int, context_tokens: int) -> Serving:
+    """A model laid whole on the one device there is, which runs whole models only: nothing to weigh, so nothing was
+    timed. One seat, and no helper."""
+    layout = Layout((Stage(device, 0, layers),), None)
+    table = {device: (Slot(model.weights, 1, None, frozenset({model}), room=context_tokens),)}
+    return Serving(Plan(layout, layout, False, 1, table), 1, {}, table)
 
 
 MOST_DRAFTS = 4  # the most drafts a pass is measured and asked to check: a pass over more was not found to pay

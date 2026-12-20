@@ -360,6 +360,19 @@ class DeviceAgent:
         ``chooses_within = True``; one that does not say does not."""
         return bool(getattr(self._engine, "chooses_within", False))
 
+    def whole_model_only(self) -> bool:
+        """Whether this device's engine runs a model whole and never a part of it: an engine says so with
+        ``whole_model_only = True``; one that does not say runs parts too. Such a device is not timed layer by layer."""
+        return bool(getattr(self._engine, "whole_model_only", False))
+
+    def told_of(self, ref: ChunkRef) -> dict:
+        """What can be said of a model held whole here without loading it: the bytes it takes, the positions a job may
+        fill (None: nothing fixes it) and how many tokens it scores (None: it chooses among no allowed tokens). Only
+        from a device that runs whole models only: of any other, timing its layers says this and more."""
+        if not self.whole_model_only():
+            raise AgentError(f"{self.name} runs parts of a model too: what it holds of one is told by timing its layers")
+        return {"bytes": self._engine.bytes_together([ref]), "positions": self._engine.positions(ref), "scored": self.scored_tokens(ref)}
+
     def draws_narrowed(self) -> bool:
         """Whether this device's engine draws with more than a temperature (``Sampling.narrowed``: top_k, top_p, a
         penalty for what was written): an engine says so with ``draws_narrowed = True``; one that does not say does not."""

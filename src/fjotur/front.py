@@ -91,11 +91,11 @@ from itertools import count
 from . import snapshot
 from .app import versions
 from .agent import AgentError
-from .assemble import Assembled, NotAssembled, open_queue, plan_from, update_helpers
+from .assemble import Assembled, NotAssembled, open_queue, plan_from, update_helpers, whole_from
 from .warmth import IDLE_AFTER_S, WARM, WARMING, Warmth
 from .capability import Capabilities, Source, model_key
 from .contract import ChunkRef, Sampling, Slot
-from .coordinate import DraftingLine
+from .coordinate import DraftingLine, whole_model_only
 from .dispatch import Dispatch, GuessCosts, HelpTheWaiting
 from .jobs import Busy, JobQueue, LineLost, NoRoomHere, Reading, Yielded
 from .measure import TRUSTED_PROBE_LAYERS, measure_sharing, survey, time_checking, time_drafting, time_guessing
@@ -288,6 +288,7 @@ class Pool:
         self._seen_to.set()
         self.departures_seen_to: Callable[[float], object] = self._seen_to.wait  # waits (so many seconds at most) until it is set
         self.no_seat: dict[str, str] = {}  # helper -> why it could not be given a slot for checking
+        self._told: dict[str, dict] = {}  # device that runs whole models only -> what it says of this one (``told_of``)
         self.curves_said: dict[str, str] = {}  # device -> its curve as just measured, to be said with its coming
         self._ids: dict[str, str] = {}  # name -> the process that was surveyed under it
         self._refused: dict[tuple[str, str], str] = {}  # (name, process) that could not be taken -> why
@@ -467,10 +468,15 @@ class Pool:
                 self.without_guesser.pop(name, None)
                 self.only_guesser.pop(name, None)
             self._ids[name] = instance
+        self._whole_only_alone(name, agent)
         self._let_go_of_strays(name, agent)
+        whole_only = whole_model_only(agent)
+        told = agent.told_of(self._ref) if whole_only else None
         try:
             not_the_model = None
-            if (name, model_key(self._ref)) not in self._cap.timings and name not in self.only_guesser:
+            if whole_only:
+                pass  # no part of the model runs there: nothing to time, and no speed is made up for it
+            elif (name, model_key(self._ref)) not in self._cap.timings and name not in self.only_guesser:
                 options = {**({} if self._probe is None else {"layers": self._probe}),
                            **({"compute_dtype": self._compute_dtype} if self._compute_dtype else {})}
                 self._measuring("layers")
@@ -507,7 +513,7 @@ class Pool:
                     self.without_guesser[name] = str(error) or type(error).__name__
             if not_the_model is not None:
                 self.only_guesser[name] = str(not_the_model) or type(not_the_model).__name__
-            elif self._placement.get("batch") and "main_seats" not in self._placement and not any(
+            elif not whole_only and self._placement.get("batch") and "main_seats" not in self._placement and not any(
                     device == name and way and chunk.weights == self._weights and not budget_outgrew(curve, self._placement.get("seat_rule"))
                     for (device, chunk, way), (curve, _) in self._cap.curves.items()):
                 # How many jobs it serves at once sharing passes, found on the device (doubled until they gain nothing):
@@ -534,7 +540,24 @@ class Pool:
             if built is not None:
                 self._cap.builds[name] = built  # what was measured above, was measured of this build
             self._agents[name] = agent if self.warmth is None else self.warmth.kept(agent)
+            self._told.pop(name, None)
+            if told is not None:
+                self._told[name] = told
             self._seen.add(name)
+
+    def _whole_only_alone(self, name: str, agent) -> None:
+        """A device that runs whole models only is never one of several: whichever of them comes second is refused, so
+        that what is answered is always that engine's work, or nothing."""
+        with self._lock:
+            others = sorted(set(self._agents) - {name})
+            here = sorted(set(self._told) & set(others))
+        if whole_model_only(agent):
+            if others:
+                raise AgentError(f"this engine runs the whole model only, alone in its pool, and the pool has {', '.join(others)} already")
+            if self._guesser is not None:
+                raise AgentError("this engine runs the whole model only, alone in its pool: start the front without a guesser")
+        elif here:
+            raise AgentError(f"{here[0]}'s engine runs the whole model only, alone in its pool: no other device is taken in")
 
     def _let_go_of_strays(self, name: str, agent) -> None:
         """A device that comes in may still be writing or remembering jobs of this model that no queue here knows of:
@@ -562,6 +585,7 @@ class Pool:
         """A device is given up. Whatever still waits for an answer from it is told so at once."""
         with self._lock:
             agent = self._agents.pop(name, None)
+            self._told.pop(name, None)
         cut = getattr(agent, "cut", None)
         if cut is not None:
             cut()
@@ -576,6 +600,9 @@ class Pool:
     def _weigh(self, measured, agents: dict, small, busy: dict, placement: dict, pass_ms=None, draft_ms=None,
                keep: int | None = None) -> Assembled:
         """A layout of this model over ``agents`` by ``placement``: weighed, nothing loaded or assigned."""
+        for name in agents:
+            if name in self._told:  # (it is the only one: ``_whole_only_alone``)
+                return whole_from(self._ref, self._layers, name, agents[name], self._told[name], self._rule, placement.get("context_tokens", 2048))
         # Every way of laying a line over k of n devices is weighed, and that grows very fast
         # with both (12 devices, any number of them in the line: minutes). So lines over few
         # devices are tried first, and once one fits, one device more is allowed and no further.
@@ -635,7 +662,9 @@ class Pool:
     def try_contexts(self, tried: tuple[int, ...] = CONTEXTS_TRIED) -> dict[int, dict]:
         """For each context in ``tried``, whether this model would fit on the devices here, weighed as a layout is
         (``_weigh``, with no guesser) and nothing loaded: with how many seats on which devices, or why not and what
-        would make it fit. Weighed again only once the devices or the layout have changed."""
+        would make it fit. A context is left out where that is not known: on a device that runs whole models only,
+        which cannot say beforehand what a job takes, only what rules a context out is said. Weighed again only once
+        the devices or the layout have changed."""
         with self._lock:
             agents = dict(self._agents)
             key = (tuple(sorted(agents)), id(self.made))
@@ -650,6 +679,8 @@ class Pool:
                     placement = {**self._placement, "context_tokens": tokens}
                     keep, _ = self._keep_for(measured, agents, busy, placement)
                     made = self._weigh(measured, agents, None, busy, placement, keep=keep)
+                    if any(name in self._told for name in agents):
+                        continue
                     found[tokens] = {"fits": True, "seats": made.serving.main_seats, "kept": keep,
                                      "devices": [name for name, _ in line_of(made.serving.plan)]}
                 except (NotAssembled, NoPlacement) as error:
@@ -658,7 +689,7 @@ class Pool:
                                      **({"file_positions": positions} if positions else {})}
             self._tried_for, self._tried = key, found
             print(f"CONTEXTS of {self._weights} weighed in {self._clock() - started:.1f} s: "
-                  + ", ".join(f"{tokens}: {said['seats'] if said['fits'] else 'no'}" for tokens, said in found.items()), flush=True)
+                  + ", ".join(f"{tokens}: {'not known' if tokens not in found else found[tokens]['seats'] if found[tokens]['fits'] else 'no'}" for tokens in tried), flush=True)
             return dict(found)
 
     def stands_without(self, leaving: Collection[str]) -> bool | None:
@@ -829,6 +860,9 @@ class Pool:
     def _watch_line(self, made: Assembled, queue: JobQueue) -> None:
         """Watch the pace of a new layout's main line from now on: every token it writes for a job by itself."""
         chosen, key = made.serving.plan.chosen, model_key(self._ref)
+        if chosen.ms_per_token is None:  # never timed: there is no pace to have fallen behind
+            self._watch = None
+            return
         expected = {}
         for stage in chosen.stages:  # each device's own time per pass, as its timings predict it (no round trip in it)
             timing = self._cap.timings.get((stage.device, key))
@@ -954,7 +988,8 @@ class Pool:
         whether some one machine could hold it by itself."""
         key, context = model_key(self._ref), self._placement.get("context_tokens", 2048)
         return {name: needs(found[0], Stage("", 0, self._layers), context, 1)
-                for (name, k), found in list(self._cap.models.items()) if k == key}
+                for (name, k), found in list(self._cap.models.items()) if k == key} | {
+                    name: told["bytes"] for name, told in dict(self._told).items()}
 
     def pace_ms(self) -> float | None:
         """The time between two tokens of a job written alone, in the last stretch that counted; None before one did."""
@@ -1008,6 +1043,8 @@ class Pool:
         """How many answered conversations to keep, where it is chosen: the most up to ``KEEP_MOST`` with which the
         model is laid out as it is keeping none (the same devices, the same layers on each, no fewer seats), and why
         not more. Remembering a conversation never takes a layer off a device or a seat from a request."""
+        if any(name in self._told for name in agents):
+            return 0, "what a conversation takes on this engine is not known beforehand"
         if not self._auto_keep:
             return self._keep, None
         try:
@@ -1201,6 +1238,8 @@ class Pool:
         """What this layout counts on having on each device: the weights there, and what every seat's job and every
         job the main line keeps remember at full context."""
         serving, key = made.serving, model_key(self._ref)
+        if serving.plan.chosen.ms_per_token is None:  # only the weights: what a job takes there is not known beforehand
+            return {name: self._told[name]["bytes"] for name in serving.table if name in self._told}
         context, whole = self._placement.get("context_tokens", 2048), Stage("", 0, self._layers)
         planned: dict[str, int] = {}
         for stage in serving.plan.chosen.stages:
@@ -1389,7 +1428,8 @@ class Pool:
         a set): the model's, whichever device said it."""
         key = model_key(self._ref)
         return next((facts.scored for (_, k), (facts, _) in list(self._cap.models.items())
-                     if k == key and getattr(facts, "scored", None) is not None), None)
+                     if k == key and getattr(facts, "scored", None) is not None),
+                    next((told["scored"] for told in list(self._told.values()) if told.get("scored") is not None), None))
 
     def chooses_within(self) -> bool:
         """Whether the layout that stands now can keep an answer to a form (its main line's last device chooses

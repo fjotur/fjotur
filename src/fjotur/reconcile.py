@@ -305,7 +305,7 @@ def reconcile(
     solo = [write_ms(r) for r in solo_requests]
     predicted = serving.plan.chosen.ms_per_token
     observed = median(solo) if solo else None
-    factor = observed / predicted if solo and predicted > 0 else None
+    factor = observed / predicted if solo and predicted is not None and predicted > 0 else None  # (None: a layout nothing was timed for)
     speed = SpeedCheck(predicted, observed, len(solo), factor, factor is not None and abs(factor - 1) > speed_tolerance)
 
     # -- the guarantee: replay the arrivals through the main line alone

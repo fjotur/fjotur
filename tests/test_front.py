@@ -2044,3 +2044,113 @@ def test_a_device_lent_in_its_hours_is_left_out_at_its_close_once_no_long_reques
         for server in servers.values():
             server.close()
         point.close()
+
+
+class WholeOnly(FakeEngine):
+    """An engine that runs a model whole and never a part of it, as one that has a library compute the model does."""
+
+    whole_model_only = chooses_within = True
+    most_positions = 4096
+
+    def scored_tokens(self, ref):
+        return 64
+
+    def bytes_together(self, refs):
+        assert all(ref.part == WHOLE.part for ref in refs), "asked about a part of the model"
+        return 300 * len(set(refs))
+
+    def load(self, ref):
+        self.bytes_together([ref])
+        return super().load(ref)
+
+
+def whole_pool(engines, **options):
+    """A front's pool and devices that come to its meeting point, by name, each with that engine; how to look at them."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    devices = {name: DeviceAgent(name, engine, 1000) for name, engine in engines.items()}
+    servers = {name: AgentServer(device, SECRET, allowed_weights={"m"}, join=point.address) for name, device in devices.items()}
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", **{"context_tokens": 8, **options})
+
+    def look(*names):
+        return pool.look(lambda name: point.agent(name, wait=5) if point.came(name, ARRIVAL) else None, names)
+
+    def close():
+        for server in servers.values():
+            server.close()
+        point.close()
+
+    return pool, devices, look, close
+
+
+def test_a_device_that_runs_whole_models_only_is_given_the_whole_model_with_nothing_timed():
+    pool, devices, look, close = whole_pool({"card": WholeOnly()}, keep=None, batch=True)
+    try:
+        assert "CAME card" in look("card")
+        chosen = pool.made.serving.plan.chosen
+        assert chosen.whole and chosen.ms_per_token is None and chosen.stages[0].layers == 4
+        assert pool.made.serving.main_seats == 1 and not pool.made.serving.helpers and pool.kept == 0
+        assert not pool._cap.timings and not pool._cap.curves and not pool._cap.models
+        assert any("no speed is known" in line for line in pool.made.rests_on)
+        assert [token for token, _ in pool.queue.submit("job", PROMPT, 5)] == alone(5)
+        assert pool.planned_bytes(pool.made) == {"card": 300} == pool.whole_bytes() and pool.scored == 64 and pool.pace_ms() is None
+        assert {tokens: said["fits"] for tokens, said in pool.try_contexts((8, 4096, 8192)).items()} == {8192: False}  # whether the others fit is not known
+        assert pool.set_context(2048).serving.table["card"][0].room == 2048
+        with pytest.raises(Exception, match="4096 positions"):
+            pool.set_context(8192)
+        assert pool.context == 2048 and pool.queue is not None
+        assert not any("CANNOT" in line for line in look("card"))  # and looked at again, it stands
+    finally:
+        close()
+
+
+@pytest.mark.parametrize("first, second", [("card", "other"), ("other", "card")])
+def test_a_device_that_runs_whole_models_only_is_never_one_of_several_whichever_comes_first(first, second):
+    pool, devices, look, close = whole_pool({"card": WholeOnly(), "other": FakeEngine()})
+    try:
+        look(first)
+        told = " ".join(look(first, second))
+        assert f"COULD NOT TAKE {second}" in told and "whole model only" in told and pool.devices() == [first]
+        assert [token for token, _ in pool.queue.submit("job", PROMPT, 5)] == alone(5)
+        assert not devices[second].table and devices[first].table
+    finally:
+        close()
+
+
+def test_a_device_that_says_nothing_of_it_is_timed_as_before_and_is_not_asked():
+    from fjotur.agent import AgentError
+
+    pool, devices, look, close = whole_pool({"a": FakeEngine()})
+    try:
+        look("a")
+        assert pool.made.serving.plan.chosen.ms_per_token is not None and len(pool._cap.timings) == 1
+        with pytest.raises(AgentError, match="timing its layers"):
+            devices["a"].told_of(WHOLE)
+    finally:
+        close()
+
+
+def test_a_device_in_the_same_process_is_taken_the_same_way_and_one_asked_of_another_model_refuses():
+    from fjotur.agent import AgentError
+
+    made, queue = bring_up({"card": DeviceAgent("card", WholeOnly(), 1000)}, "m", 4, [PROMPT] * 2, coordinator="front",
+                           rule=HelpTheWaiting(), when="now", context_tokens=8)
+    assert made.serving.plan.chosen.ms_per_token is None and [token for token, _ in queue.submit("job", PROMPT, 5)] == alone(5)
+    pool, devices, look, close = whole_pool({"card": WholeOnly()})
+    try:
+        look("card")
+        with pytest.raises(AgentError, match="not allowed"):  # only what its owner lets it load, though nothing is loaded for this
+            pool._agents["card"].told_of(ChunkRef("another"))
+    finally:
+        close()
+
+
+def test_a_whole_model_that_is_larger_than_what_is_lent_is_said_to_be():
+    engine = WholeOnly()
+    engine.bytes_together = lambda refs: 2000 * len(set(refs))
+    pool, devices, look, close = whole_pool({"card": engine})
+    try:
+        assert "whole or not at all" in " ".join(look("card")) and pool.queue is None
+    finally:
+        close()

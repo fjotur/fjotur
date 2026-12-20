@@ -18,7 +18,7 @@ from .contract import ChunkRef, Part
 from .coordinate import DraftingLine
 from .dispatch import Dispatch, GuessAheadForBatch, GuessForBatch
 from .jobs import JobQueue
-from .place import KEEP_SHARE, MOST_DRAFTS, TIMING_ERROR, DraftCosts, KeepShare, NoPlacement, SeatRule, Serving, line_of, missing_room, most_jobs, plan_serving
+from .place import KEEP_SHARE, MOST_DRAFTS, TIMING_ERROR, DraftCosts, KeepShare, NoPlacement, SeatRule, Serving, line_of, missing_room, most_jobs, plan_serving, whole_on
 from .tolerance import Profile, Within, why_not
 
 
@@ -342,6 +342,21 @@ def plan_from(
     pieces = all(cap.models[(name, key)][0].pieces if (name, key) in cap.models else False
                  for name, _ in line_of(serving.plan))
     return Assembled(serving, rule, tuple(notes), frozenset(admitted), tuple(helpers_do), pieces)
+
+
+def whole_from(model: ChunkRef, layers: int, device: str, agent, told: Mapping, rule: Dispatch, context: int) -> Assembled:
+    """The layout on a device that runs whole models only, alone in its pool. It was not timed: what it says of the
+    model (``DeviceAgent.told_of``) and what is lent there are all that is gone by, and no speed is said."""
+    reads, lent = told.get("positions"), lent_of(agent.live())
+    if reads is not None and reads < context:
+        error = NotAssembled(f"{device} holds {model.weights} for {reads} positions, fewer than the {context} a request may fill here (lower the context)")
+        error.file_positions = reads
+        raise error
+    if told["bytes"] > lent:
+        raise NotAssembled(f"{device} runs {model.weights} whole or not at all: that takes {told['bytes'] / 2**30:.2f} GiB, and {lent / 2**30:.2f} are lent")
+    return Assembled(whole_on(device, model, layers, context), rule, (
+        f"{device} runs the whole model only: nothing was timed, so no speed is known",
+        "what a job remembers there is not known beforehand: one request at a time"))
 
 
 def given_back(cap: Capabilities, key: tuple, serving: Serving) -> tuple[int | None, list[str]]:

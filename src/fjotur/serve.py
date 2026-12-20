@@ -43,6 +43,14 @@ def _torch(args):
     return TorchEngine(one_card(args.device), args.dtype)
 
 
+def _transformers(args):
+    if not args.device or not args.dtype:
+        raise SystemExit("the transformers engine needs --device (cpu, mps, cuda) and --dtype (float32, float16, bfloat16)")
+    from .engines.transformers import TransformersEngine
+
+    return TransformersEngine(one_card(args.device), args.dtype)
+
+
 def one_card(device: str | None, environ=os.environ) -> str | None:
     """``cuda:<n>``: this process sees only that card (as ``nvidia-smi`` numbers them, by PCI bus) and calls it
     ``cuda``, so the engine needs no card number. Done before PyTorch is loaded, which reads these once."""
@@ -92,7 +100,7 @@ def _whole(args):
     return WholeEngine(lambda weights: directory / (weights.replace("/", "--") + ".npz"), core, room=args.context, **as_asked)
 
 
-ENGINES = {"mlx": _mlx, "torch": _torch, "whole": _whole}  # by the name given to --engine
+ENGINES = {"mlx": _mlx, "torch": _torch, "transformers": _transformers, "whole": _whole}  # by the name given to --engine
 
 
 def _engine(args):
@@ -104,7 +112,7 @@ def _engine(args):
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--name", required=True, help="what other devices call this one")
-    parser.add_argument("--engine", default="mlx", help="mlx, torch, or whole (the whole-number model, the same on every processor)")
+    parser.add_argument("--engine", default="mlx", help="mlx, torch, transformers (a model as published, whole on one device, computed by that library), or whole (the whole-number model, the same on every processor)")
     parser.add_argument("--whole-models", default=None, help="for whole: the directory holding <weights with / as -->.npz, the model's file of whole numbers")
     parser.add_argument("--context", type=int, default=2048,
                         help="for whole: positions one job may hold, the prompt and the answer together; the front's --context, "
@@ -125,8 +133,8 @@ def main(argv=None) -> None:
                              "be a pass of one position)")
     parser.add_argument("--node", type=int, default=None,
                         help="whole on the processor: the NUMA node (socket) this process and its threads keep to")
-    parser.add_argument("--device", default=None, help="for torch: what computes; for whole: the card that computes it (cuda), where the processor does not")
-    parser.add_argument("--dtype", default=None, help="for torch: the number type it computes in")
+    parser.add_argument("--device", default=None, help="for torch and transformers: what computes; for whole: the card that computes it (cuda), where the processor does not")
+    parser.add_argument("--dtype", default=None, help="for torch and transformers: the number type it computes in")
     parser.add_argument("--weights", action="append", required=True, help="weights this device may load (repeatable)")
     parser.add_argument("--memory-gib", type=float, default=8.0)
     parser.add_argument("--stay-warm", type=float, default=0.0,

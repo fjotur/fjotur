@@ -167,6 +167,13 @@ def chooses_within(line: Line) -> bool:
     return bool(getattr(agent, "can", lambda op: False)("allowed"))
 
 
+def whole_model_only(agent) -> bool:
+    """Whether a device runs models whole and never a part of one: one here says so with ``whole_model_only``, one
+    over the wire in its hello."""
+    said = getattr(agent, "whole_model_only", False)
+    return bool(said()) if callable(said) else said is True
+
+
 def draws_narrowed(line: Line) -> bool:
     """Whether the device that chooses the line's tokens (its last) draws with more than a temperature
     (``Sampling.narrowed``): one here says so with ``draws_narrowed``, one over the wire in its hello's ops."""

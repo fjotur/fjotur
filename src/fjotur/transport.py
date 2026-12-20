@@ -134,7 +134,7 @@ def _examples(value) -> list[tuple]:
 # device to say, as a list a caller checks before sending (as LSP's capabilities and SSH's ext-info do), not for the
 # caller to work out from a version number. A test keeps the list and the requests answered the same.
 DEVICE_OPS = ("generate", "run", "run_in_order", "assign", "loading", "cancel", "rewind", "stop", "tokens_read", "export_state", "import_state", "fork",
-              "give_state", "drop", "idle", "size_of", "numerics", "train_step", "evaluate", "apply_update", "table", "live",
+              "give_state", "drop", "idle", "size_of", "told_of", "numerics", "train_step", "evaluate", "apply_update", "table", "live",
               "time_layers", "time_concurrency", "settled_since")
 CHOOSES_WITHIN = "allowed"  # said beside the requests, not one of them: this device's run takes allowed (``contract.Allowed``)
 DRAWS_NARROWED = "narrowed"  # likewise: this device draws with top_k, top_p and penalties (``contract.Sampling.narrowed``)
@@ -289,6 +289,7 @@ class AgentServer:
             link = _Link(self._context.wrap_socket(raw), self._max_message)
             link.send({"hello": self._agent.name, "id": self.instance, **wire.hello_versions(), "ops": self._ops(),
                        **({"build": self.build} if self.build else {}),
+                       **({"whole_model_only": True} if getattr(self._agent, "whole_model_only", lambda: False)() else {}),
                        **({"machine": self.machine} if self.machine else {}),
                        **({"direct": sorted(self._direct)} if self._direct else {})})
         except (OSError, ssl.SSLError) as error:
@@ -443,6 +444,8 @@ class AgentServer:
             return agent.idle(args["job"], args.get("ref"), float(args.get("wait", 30.0)))
         if op == "size_of":
             return agent.size_of(args["refs"])
+        if op == "told_of":
+            return agent.told_of(args["ref"])
         if op == "numerics":
             return list(agent.numerics(args["ref"]))
         if op == "train_step":
@@ -746,7 +749,8 @@ class MeetingPoint:
                 built = hello.get("build")
                 self._said[name] = {"wire": list(wire.speaks(hello)),
                                     "ops": sorted(o for o in ops if isinstance(o, str)) if isinstance(ops, list) else None,
-                                    "build": built if isinstance(built, str) and len(built) <= 64 else None}
+                                    "build": built if isinstance(built, str) and len(built) <= 64 else None,
+                                    **({"whole_model_only": True} if hello.get("whole_model_only") is True else {})}
                 direct = hello.get("direct")
                 self._direct[name] = frozenset(d for d in direct if isinstance(d, str) and NAME.match(d)) if isinstance(direct, list) else frozenset()
                 self._links.setdefault(name, []).append(link)
@@ -1158,6 +1162,7 @@ class RemoteAgent:
         self.version = version  # of the protocol, the newest this program and the device both speak (``_bind``)
         self.ops: frozenset | None = None  # the requests the device said it answers; None: it did not say
         self.build: str | None = None  # what the device process is, as it said (``build.fingerprint``)
+        self.whole_model_only = False  # whether it said that it runs a model whole and never a part of it
         self._address = (host, port)
         self._context = _context(secret, server=False, identity=caller)
         self._timeout, self._loading_timeout, self._max_message = timeout, loading_timeout, max_message
@@ -1405,6 +1410,9 @@ class RemoteAgent:
     def size_of(self, refs: Sequence[ChunkRef]) -> int:
         return self._ask("size_of", refs=list(refs))
 
+    def told_of(self, ref: ChunkRef) -> dict:
+        return self._ask("told_of", timeout=self._loading_timeout, ref=ref)
+
     def train_step(self, chunk_id: str, ref: ChunkRef, job: str, examples) -> Update:
         return self._ask("train_step", timeout=self._loading_timeout, chunk_id=chunk_id, ref=ref, job=job,
                          examples=[list(example) for example in examples])
@@ -1601,7 +1609,8 @@ class MeetingPointClient:
     def said_by(self, name: str) -> dict:
         """What the device of that name said it speaks when it came, as the meeting point kept it."""
         found = self._look().get(name, {})
-        return {"wire": found.get("wire", [1, 1]), "ops": found.get("ops"), "build": found.get("build")}
+        return {"wire": found.get("wire", [1, 1]), "ops": found.get("ops"), "build": found.get("build"),
+                **({"whole_model_only": True} if found.get("whole_model_only") is True else {})}
 
     def connect(self, name: str) -> _Link:
         """A connection to the device of that name, put through by the meeting point, for a protocol of its own
@@ -1622,6 +1631,7 @@ def _bind(handle: RemoteAgent, said: dict) -> None:
     ops = said.get("ops")
     handle.ops = frozenset(ops) if isinstance(ops, list) else None
     handle.build = said.get("build")  # what the device process is, for keeping what was measured of it (``Pool.add``)
+    handle.whole_model_only = said.get("whole_model_only") is True
     try:
         handle.version = wire.agree((int(oldest), int(newest)), who=handle.name, us="the pool's driver")
     except wire.NoCommonVersion as error:  # every request is refused here, saying why: the device is not taken

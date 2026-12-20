@@ -73,6 +73,7 @@ FJOTUR_SECRET=… uv run --group mlx python -m fjotur.serve --name laptop --join
 - `--memory-gib` is the limit on memory given to this system.
 - `--stay-warm` keeps the chip from going idle during work (MLX engine; the cost is power).
 - To use another engine: `--engine torch --device cpu|mps|cuda --dtype float32|float16|bfloat16`.
+- `--engine transformers` (with the same `--device` and `--dtype`) has the transformers library compute a model's original weights, for setting them beside our own file of the model. It runs the whole model on one device, alone in its pool, one request at a time; nothing is timed beforehand, so the only speed shown is that of the answers it has written. It fetches nothing: the model's files have to be on the machine already (`hf download <model>`), and the transformers installed has to know the family (it says so where it does not), and the weights pass through the machine's own memory on their way to a card. From the repository: `uv run --group torch --extra front python -m fjotur.serve …`.
 - While the terminal is open it is serving, and closing it stops it. Both programs stop when standard input ends, printing `STOPPING: standard input has ended`; when running in the background, keep standard input open (for example by putting `tail -f /dev/null |` in front).
 
 ## Asking a question
