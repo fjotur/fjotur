@@ -133,8 +133,30 @@ def test_the_scores_are_those_of_another_implementation_of_the_family(made, open
     assert np.abs(ours - theirs).max() < 1e-3 * ours.std() and (ours.argmax(1) == theirs.argmax(1)).all()
 
 
+def of_equals_the(which, monkeypatch):
+    """Of equal values ``Tensor.topk`` takes any, and takes others on another kind of processor. Qwen4 chooses the
+    stretches of text a position looks at with it, by scores that are exactly 0 for a stretch no head is drawn to: here
+    the earliest or the latest of those that stand at the cut is taken, whatever the processor. Says how often."""
+    topk, met = torch.Tensor.topk, []
+
+    def settled(self, k, dim=-1, **said):
+        got = topk(self, k, dim=dim, **said)
+        if self.dim() != 1 or len(self) <= k:
+            return got
+        over, level = ((self > got.values.min()).nonzero().flatten(), (self == got.values.min()).nonzero().flatten())
+        wanted = k - len(over)
+        if len(level) > wanted:
+            met.append(float(got.values.min()))
+        at = torch.cat([over, level[:wanted] if which == "earliest" else level[len(level) - wanted:]])
+        return type(got)((self[at], at))
+
+    monkeypatch.setattr(torch.Tensor, "topk", settled)
+    return met
+
+
 @pytest.mark.parametrize("dtype, within", [("float32", 1e-5), ("float16", 0.01), ("bfloat16", 0.1)])
-def test_qwen4s_scores_are_the_ones_kept(opened, tmp_path, dtype, within):
+def test_qwen4s_scores_are_the_ones_kept(opened, tmp_path, monkeypatch, dtype, within):
+    met = of_equals_the("earliest", monkeypatch)
     kept = pathlib.Path(__file__).parent / "qwen4_small"
     shutil.copy(kept / "model.safetensors", tmp_path)
     config = json.loads((kept / "config.json").read_text()) | {"architectures": ["Qwen4ExpForCausalLM"], "model_type": "qwen4_exp_text"}
@@ -143,6 +165,10 @@ def test_qwen4s_scores_are_the_ones_kept(opened, tmp_path, dtype, within):
     texts = json.loads((kept / "texts.json").read_text())
     for name, theirs in np.load(kept / "scores.npz").items():
         assert off(read(engine, ref, name, texts[name]), theirs) < within
+    assert met and not any(met)  # two of the texts have stretches level at the cut, all of them at 0
+    if dtype == "float32":  # which of them is taken does show: the last position of those texts looks elsewhere
+        of_equals_the("latest", monkeypatch)
+        assert off(read(engine, ref, "again", texts["21"]), np.load(kept / "scores.npz")["21"]) == pytest.approx(0.0088080, abs=1e-5)
 
 
 @pytest.mark.parametrize("family", FAMILIES)
