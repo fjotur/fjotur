@@ -1706,12 +1706,15 @@ def test_weights_a_way_takes_however_few_the_positions_are_kept_once(exported): 
 def test_a_card_has_its_own_kernel_for_one_positions_sums(exported):  # noqa: F811
     """Where there is a card, one position's sums go by the kernel written by hand unless that is said not to be
     wanted: if it could not be made (it is compiled by a function PyTorch keeps private), this says so, and
-    the sums do not quietly go the slower way."""
+    the sums do not quietly go the slower way. On NVIDIA's cards the kernels for several positions at once stand
+    before it, and hand on to it what is not theirs."""
     from fjotur.engines.whole.card_own import OwnKernels
+    from fjotur.engines.whole.card_several import SeveralAtOnce
 
     core = card.Card("cuda")
     model = core.open(exported[AS_USED])
-    assert isinstance(model.own, OwnKernels) and card.Card("cuda", own=None).open(exported[AS_USED]).own is None
+    by_hand = model.own.own if isinstance(model.own, SeveralAtOnce) else model.own
+    assert isinstance(by_hand, OwnKernels) and card.Card("cuda", own=None).open(exported[AS_USED]).own is None
 
 
 @pytest.mark.parametrize("laid", [None, ...], ids=["models loaded", "models mapped"])
