@@ -220,6 +220,12 @@ class Amd(Nvidia):
                              "(TORCH_CUBLAS_WORKSPACE_CACHE): the passes recorded on one stream would share it")
         return super().new_recording()
 
+    def recording_into(self, recording):
+        # PyTorch's notes for ROCm: the library of products is to be asked for on a thread before that thread
+        # records, since making it takes memory of the card's, which a stream that is recording refuses.
+        self.t.cuda.current_blas_handle()
+        return super().recording_into(recording)
+
     def byte_products(self):
         return None
 

@@ -136,3 +136,15 @@ def test_amds_maker_says_before_a_kernels_text_what_its_compiler_has_no_word_for
     assert seen == ["the text", amd.kernel_prelude() + "the text"]
     told = amd.kernel_prelude()
     assert "#define __dp4a(" in told and "#define TOGETHER 0xffffffffull" in told and all(line.startswith("#define ") for line in told.splitlines())
+
+
+def test_amds_library_of_products_is_asked_for_before_a_pass_is_recorded_and_nvidias_is_not():
+    """Made while a pass is recorded, AMD's would take memory the recording stream refuses (PyTorch's notes for ROCm)."""
+    done = []
+    cuda = types.SimpleNamespace(current_blas_handle=lambda: done.append("the library asked for"), graph=lambda recording: done.append(f"recording into {recording}"))
+    t = types.SimpleNamespace(cuda=cuda)
+    makers.Amd(t).recording_into("a pass")
+    assert done == ["the library asked for", "recording into a pass"]
+    del done[:]
+    makers.Nvidia(t).recording_into("a pass")
+    assert done == ["recording into a pass"]
