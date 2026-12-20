@@ -65,6 +65,18 @@ describe("command jobs", () => {
     expect(mini.state).toBe("jobs");
     expect(mini.units.find((u) => u.commands)?.jobs).toEqual({ running: 1, queued: 2, usedBytes: 4 * G });
   });
+  test("on a machine with two units for models, only the one that holds layers is computing or loaded", () => {
+    const two = (working: boolean): Pool => ({
+      models: { m14: { devices: ["mini.gpu", "pc.card", "pc.cpu"], why_not: null, warmth: { state: "warm" }, working, layers: [{ device: "mini.gpu", first: 1, last: 26 }, { device: "pc.card", first: 27, last: 48 }] } },
+      machines: { pc: { reported_at: NOW, paused: false, held: null, models: {}, units: { "pc.card": { state: "running" }, "pc.cpu": { state: "running" } } } },
+    }) as Pool;
+    const rows = (p: Pool) => {
+      const pc = view.machines(status, p, NOW).find((m) => m.name === "pc")!;
+      return [pc.state, ...pc.units.map((u) => view.unitState(pc, u))];
+    };
+    expect(rows(two(true))).toEqual(["computing", "computing", "idle"]);
+    expect(rows(two(false))).toEqual(["loaded", "loaded", "idle"]);
+  });
   test("paused or yielded says so on every row", () => {
     const s: Status = { ...status, paused: true, lent: { ...status.lent, "mini.commands": { state: "running", does: "commands", jobs: { running: 1 } } } };
     const mini = view.machines(s, cold, NOW).find((m) => m.name === "mini")!;
@@ -395,13 +407,13 @@ describe("hardware and given names", () => {
   });
 
   it("numbers two of the same on one machine, and falls back to the kind", () => {
-    const u = (name: string, hardware: string | null, kind: string | null = "nvidia", commands = false) => ({ name, kind, hardware, commands, state: "running", waitingFor: null, lentBytes: null, jobs: null });
+    const u = (name: string, hardware: string | null, kind: string | null = "nvidia", commands = false) => ({ name, kind, hardware, commands, state: "running", waitingFor: null, lentBytes: null, jobs: null, computing: false, loaded: false });
     expect(view.unitLabels([u("pc.card0", "RTX 3060"), u("pc.card1", "RTX 3060"), u("pc.cpu", "Ryzen 9", "cpu")], (k) => k)).toEqual(["RTX 3060 #1", "RTX 3060 #2", "Ryzen 9"]);
     expect(view.unitLabels([u("pc.card", null)], (k) => `kind:${k}`)).toEqual(["kind:nvidia"]);
   });
 
   it("calls a unit lent to command jobs by that use, not a second processor", () => {
-    const u = (name: string, commands: boolean) => ({ name, kind: "cpu", hardware: "Intel Core i7-12700K", commands, state: "running", waitingFor: null, lentBytes: null, jobs: null });
+    const u = (name: string, commands: boolean) => ({ name, kind: "cpu", hardware: "Intel Core i7-12700K", commands, state: "running", waitingFor: null, lentBytes: null, jobs: null, computing: false, loaded: false });
     expect(view.unitLabels([u("pc.cpu", false), u("pc.programs", true)], (k) => `kind:${k}`)).toEqual(["Intel Core i7-12700K", "kind:commands"]);
   });
 

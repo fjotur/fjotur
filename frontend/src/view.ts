@@ -26,6 +26,8 @@ export interface UnitView {
   waitingFor: string | null;
   lentBytes: number | null;
   jobs: { running: number; queued: number; usedBytes: number | null } | null; // command jobs on it now; null when not said
+  computing: boolean; // holds layers of a model that is answering a request now
+  loaded: boolean; // holds layers of a loaded model, working or not
 }
 
 export interface MachineView {
@@ -148,13 +150,15 @@ export function machineState(m: { stale: boolean; paused: boolean; held: boolean
 
 // Which devices hold a loaded (or loading) model, and which of those are answering a request now. A model that is
 // placed but let go (cold) holds nothing. Loaded is not working: a model stays loaded for minutes after its last
-// request, so only the pool's own word that a request is under way counts as computing.
+// request, so only the pool's own word that a request is under way counts as computing. Where the pool says who holds
+// which layers, that is who is in use: a device the model may use but holds none of it has nothing to work on.
 function devicesInUse(pool: Pool | null): { holding: Set<string>; working: Set<string> } {
   const holding = new Set<string>();
   const working = new Set<string>();
   for (const m of Object.values(pool?.models || {})) {
     if (m.warmth?.state === "cold") continue;
-    for (const d of m.devices || []) {
+    for (const d of m.layers ? m.layers.map((r) => r.device) : m.devices || []) {
+      if (d === null) continue;
       holding.add(d);
       if (m.working) working.add(d);
     }
@@ -186,13 +190,14 @@ export function unitLabels(list: UnitView[], kindName: (kind: string) => string)
   });
 }
 
-function units(map: Record<string, Unit> | undefined, hardware: (name: string) => { kind?: string; model?: string; jobs?: JobsNow | null } = () => ({})): UnitView[] {
+function units(map: Record<string, Unit> | undefined, busy: ReturnType<typeof devicesInUse>, hardware: (name: string) => { kind?: string; model?: string; jobs?: JobsNow | null } = () => ({})): UnitView[] {
   return Object.entries(map || {}).map(([name, u]) => {
     const known = { ...hardware(name), ...(u.kind ? { kind: u.kind } : {}), ...(u.model ? { model: u.model } : {}) };
     const jobs = u.jobs ?? known.jobs ?? null;
     return {
       name, kind: known.kind ?? null, hardware: shortModel(known.model), commands: u.does === "commands", state: u.state || "running", waitingFor: u.waiting_for || null, lentBytes: u.memory_bytes ?? null,
       jobs: jobs ? { running: jobs.running || 0, queued: jobs.queued || 0, usedBytes: jobs.memory_bytes ?? null } : null,
+      computing: busy.working.has(name), loaded: busy.holding.has(name),
     };
   });
 }
@@ -210,8 +215,7 @@ type Partial = Omit<MachineView, "state" | "lentBytes" | "runningJobs">;
 function own(status: Status, pool: Pool | null, now: number): Partial {
   const report = pool?.machines?.[status.machine];
   // This machine's own report says what each unit is; the pool's copy says it too once the driver has it.
-  const list = units(status.lent, (name) => ({ ...report?.units?.[name], ...status.lendable?.[name.slice(status.machine.length + 1)] }));
-  const busy = devicesInUse(pool);
+  const list = units(status.lent, devicesInUse(pool), (name) => ({ ...report?.units?.[name], ...status.lendable?.[name.slice(status.machine.length + 1)] }));
   return {
     name: status.machine,
     label: labelOf(status.machine, report),
@@ -226,14 +230,13 @@ function own(status: Status, pool: Pool | null, now: number): Partial {
     models: modelsOn(status.models),
     diskFree: status.disk_free_bytes ?? null,
     network: status.network ?? null,
-    computing: list.some((u) => busy.working.has(u.name)),
-    loaded: list.some((u) => busy.holding.has(u.name)),
+    computing: list.some((u) => u.computing),
+    loaded: list.some((u) => u.loaded),
   };
 }
 
 function remote(name: string, report: MachineReport, pool: Pool | null, now: number): Partial {
-  const list = units(report.units);
-  const busy = devicesInUse(pool);
+  const list = units(report.units, devicesInUse(pool));
   return {
     name,
     label: labelOf(name, report),
@@ -248,8 +251,8 @@ function remote(name: string, report: MachineReport, pool: Pool | null, now: num
     models: modelsOn(report.models),
     diskFree: report.disk_free_bytes ?? null,
     network: report.network ?? null,
-    computing: list.some((u) => busy.working.has(u.name) && u.state === "running"),
-    loaded: list.some((u) => busy.holding.has(u.name) && u.state === "running"),
+    computing: list.some((u) => u.computing && u.state === "running"),
+    loaded: list.some((u) => u.loaded && u.state === "running"),
   };
 }
 
@@ -304,13 +307,13 @@ export function machines(status: Status | null, pool: Pool | null, now: number):
   });
 }
 
-// The state one row of a machine shows. A unit lent to command jobs says whether it is running one; a model's unit
-// on the same machine does not take that as its own work.
+// The state one row of a machine shows: its own work, not that of the machine's other units. A unit lent to command
+// jobs says whether it is running one; a model's unit, whether the layers it holds are being computed.
 export function unitState(m: MachineView, u: UnitView): MachineStateName {
   if (["offline", "paused", "yielded", "stalled"].includes(m.state)) return m.state;
   if (u.commands) return (u.jobs?.running ?? 0) > 0 ? "jobs" : "idle";
-  if (m.state !== "jobs") return m.state;
-  return Object.values(m.models).some((s) => s.state === "downloading") ? "downloading" : m.loaded ? "loaded" : "idle";
+  if (u.computing && m.computing) return "computing";
+  return Object.values(m.models).some((s) => s.state === "downloading") ? "downloading" : u.loaded && m.loaded ? "loaded" : "idle";
 }
 
 // A name the host has just confirmed for a machine (null: its own name again), with when, in seconds. On a member the

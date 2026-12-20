@@ -76,7 +76,7 @@ export function Overview() {
       ) : null}
       <section className="list" aria-label={t("devices")}>
         {machines.flatMap((m) => {
-          const units = m.units.length ? m.units : [{ name: m.name, kind: null, hardware: null, commands: false, state: m.state, waitingFor: null, lentBytes: null, jobs: null }];
+          const units = m.units.length ? m.units : [{ name: m.name, kind: null, hardware: null, commands: false, state: m.state, waitingFor: null, lentBytes: null, jobs: null, computing: m.computing, loaded: m.loaded }];
           const names = view.unitLabels(units, (kind) => t(`kind.${kind}`, { defaultValue: kind }));
           return units.map((u, i) => {
             // A machine that lends nothing is in the pool but has nothing to be idle or busy with.
