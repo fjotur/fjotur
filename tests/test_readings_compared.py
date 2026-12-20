@@ -1,0 +1,86 @@
+"""The sums of ``experiments/readings_compared.py`` and what ``experiments/library_reads.py`` keeps, on made-up scores."""
+
+import pathlib
+import sys
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "experiments"))
+
+import library_reads  # noqa: E402
+import readings_compared  # noqa: E402
+
+
+def test_taking_the_rest_as_one_is_never_more_and_all_kept_is_the_distance_itself():
+    made = torch.Generator().manual_seed(0)
+    ours = torch.randn(300, 500, generator=made) * 3
+    theirs = ours + torch.randn(300, 500, generator=made) * 0.3
+    whole = readings_compared.apart_whole(ours, theirs)
+    assert (whole > 0).all()
+    some, most, nearly = (readings_compared.apart(*library_reads.kept(ours, best), theirs) for best in (16, 64, 499))
+    assert (some <= whole + 1e-5).all() and (most <= whole + 1e-5).all() and (some <= most + 1e-5).all() and np.abs(nearly - whole).max() < 1e-5
+    tokens, logp, rest = library_reads.kept(ours, 16)
+    assert np.array_equal(tokens[:, 0], ours.argmax(-1).numpy()) and np.allclose(np.exp(logp).sum(-1) + np.exp(rest), 1, atol=1e-5)
+    assert np.abs(readings_compared.apart(tokens, logp, rest, ours)).max() < 1e-5
+
+
+def test_the_bounds_are_of_whole_texts_and_the_verdict_follows_them():
+    chance = np.random.default_rng(1)
+    alone = [(200, 200 * (chance.random(200) < 0.975).mean(), 200 * 0.002) for _ in range(250)]
+    together = [(200, 200.0 if chance.random() < 0.975 else 0.0, 200 * 0.002) for _ in range(250)]  # each text all alike
+    narrow, wide = readings_compared.drawn_again(alone), readings_compared.drawn_again(together)
+    assert narrow["texts"] == 250 and narrow["positions"] == 50000 and narrow["same"]["high"] - narrow["same"]["low"] < 0.005 < 0.02 < wide["same"]["high"] - wide["same"]["low"]
+    assert readings_compared.judged(narrow) == "passed" and readings_compared.judged(wide) == "not enough to say"
+    for same, nats, says in (((0.97, 0.98), (0.001, 0.005), "passed"), ((0.96, 0.9699), (0.001, 0.002), "not passed"), ((0.98, 0.99), (0.0051, 0.006), "not passed"),
+                             ((0.98, 0.99), (0.004, 0.006), "not enough to say"), ((0.969, 0.971), (0.001, 0.002), "not enough to say")):
+        found = {"same": dict(zip(("low", "high"), same)), "nats": dict(zip(("low", "high"), nats))}
+        assert readings_compared.judged(found) == says
+
+
+def test_a_small_model_read_by_its_original_and_by_its_whole_number_file_from_the_texts_to_the_verdict(tmp_path, monkeypatch, capsys):
+    """The three programs one after another: the library's reading and the reference's of the same tokens, a second
+    reading in 16 bits, and the whole-number file set against the first. Other tokens are refused."""
+    import json
+
+    transformers = pytest.importorskip("transformers", minversion="5.24")
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "reference"))
+    import integer_model
+    import integer_spec
+    from test_integer_forward import INNER, HEADS, KV_HEADS, LAYERS, VOCAB, WIDTH, random_weights, tokens
+
+    folder = tmp_path / "small"
+    folder.mkdir()
+    random_weights(folder)
+    said = json.loads((folder / "config.json").read_text())
+    (folder / "config.json").write_text(json.dumps(said | {"architectures": ["Qwen2ForCausalLM"], "vocab_size": VOCAB, "intermediate_size": INNER}))
+    assert transformers.AutoConfig.from_pretrained(folder).num_hidden_layers == LAYERS and (WIDTH % HEADS, HEADS % KV_HEADS) == (0, 0)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        np.savez(tmp_path / "whole.npz", **integer_spec.whole_numbers(integer_model.Model(folder), [tokens(40, seed) for seed in range(10, 16)], run=16)[0])
+    texts = [{"name": f"{n}", "group": "a" if n % 2 else "b", "language": "other", "by": "itself" if n < 2 else "another", "tokens": tokens(30 + n, n), "answer": [10, 30 + n]} for n in range(8)]
+    (tmp_path / "texts.json").write_text(json.dumps(texts))
+    (tmp_path / "others.json").write_text(json.dumps([{**text, "tokens": text["tokens"][::-1]} for text in texts]))
+
+    def run(program, *argv):
+        monkeypatch.setattr(sys, "argv", ["program", *map(str, argv)])
+        program.main()
+        return capsys.readouterr().out
+
+    run(library_reads, folder, tmp_path / "texts.json", tmp_path / "library.npz", "--best", 32, "--whole", 50, "--piece", 16)
+    run(library_reads, folder, tmp_path / "texts.json", tmp_path / "half.npz", "--best", 32, "--whole", 50, "--dtype", "bfloat16")
+    run(library_reads, folder, tmp_path / "texts.json", tmp_path / "reference.npz", "--best", 32, "--whole", 50, "--by", "reference")
+    ours, right = np.load(tmp_path / "library.npz"), np.load(tmp_path / "reference.npz")
+    assert len(ours["tokens"]) == sum(len(text["tokens"]) for text in texts) and len(ours["full"]) == 50
+    assert np.abs(ours["logp"] - right["logp"]).max() < 1e-3 and (ours["tokens"][:, 0] == right["tokens"][:, 0]).mean() > 0.99
+    for original in ("library", "reference"):
+        said = run(readings_compared, tmp_path / "texts.json", tmp_path / f"{original}.npz", "--model", tmp_path / "whole.npz", "--threads", "1,1", "--judged-model", "itself", "--out", tmp_path / "found.json")
+        found = json.loads((tmp_path / "found.json").read_text())
+        assert (found["judged_on"]["texts"], found["its_own"]["texts"]) == (6, 2) and found["judged_on"]["positions"] == sum(20 + n for n in range(2, 8))
+        assert found["judged_on"]["same"]["is"] > 0.8 and 0 < found["judged_on"]["nats"]["is"] < 0.05 and found["verdict"] in said
+    in_parts = run(readings_compared, tmp_path / "texts.json", tmp_path / "reference.npz", "--model", tmp_path / "whole.npz", "--threads", "1,1", "--parts", "2", "--judged-model", "itself")
+    assert in_parts.splitlines()[:4] == said.splitlines()[:4]
+    assert "no verdict" in run(readings_compared, tmp_path / "texts.json", tmp_path / "library.npz", "--reading", tmp_path / "half.npz")
+    with pytest.raises(SystemExit, match="other tokens"):
+        run(readings_compared, tmp_path / "others.json", tmp_path / "library.npz", "--reading", tmp_path / "half.npz")
