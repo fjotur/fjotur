@@ -12,9 +12,11 @@ pytest.importorskip("safetensors")
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "reference"))
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-import integer_forward as engine  # noqa: E402, I001
+import gguf  # noqa: E402, I001
+import integer_forward as engine  # noqa: E402
 import integer_model  # noqa: E402
 import integer_spec  # noqa: E402
+import runs  # noqa: E402
 from test_integer_forward import THREADS, lib, loaded, pool, ways_for  # noqa: E402, F401
 from test_muse import HEAD, VOCAB, a_muse  # noqa: E402
 from test_muse_whole import AS_FAR, SOFTLY, tokens  # noqa: E402
@@ -93,6 +95,57 @@ def test_a_muse_written_as_a_large_one_is(run, mix, tmp_path, lib, pool):  # noq
     mixed values of the stream beside the query, like any product)."""
     arrays = as_whole_numbers(tmp_path, run=run, mix=mix)
     assert int(arrays["values.run"][0]) == run and (int(arrays["values.mix"][0]) if "values.mix" in arrays else 0) == mix
+    reference = integer_spec.Reference(arrays)
+    for way, handle in ways_for(lib, arrays):
+        results = engine.checked(loaded(arrays, lib, pool, way, handle, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)
+        assert not [what for what, same in results if not same], way.name if way else "own"
+
+
+class KeptInRuns:
+    """A model's files as a source that keeps every matrix in runs of 32 small whole numbers with a scale each (as
+    a GGUF file of 8-bit blocks does), and gives them in floating point as those runs say them."""
+
+    heads_out, turning = 0, None
+
+    def __init__(self, directory):
+        self.under = integer_model.Files(directory)
+        self.said, self.shapes = self.under.said, self.under.shapes
+
+    def blocks(self, name):
+        if len(self.shapes[name]) != 2 or self.shapes[name][1] % 32:
+            return None
+        whole = self.under.read(name).numpy().reshape(-1, 32)
+        scale = np.maximum(np.abs(whole).max(1) / 127.0, 2.0**-20).astype(np.float16).astype(np.float64)  # (a half-precision number, as such a file has it)
+        return gguf.Blocks(runs.KINDS[3], self.shapes[name], np.rint(whole / scale[:, None]).clip(-127, 127).astype(np.int8).view(np.uint8), scale, None, None, None)
+
+    def read(self, name):
+        blocks = self.blocks(name)
+        if blocks is None:
+            return self.under.read(name)
+        return torch.from_numpy(blocks.small.view(np.int8).astype(np.float64) * blocks.d[:, None]).reshape(self.shapes[name])
+
+    def rows(self, name, which):
+        return self.read(name)[torch.as_tensor(which)]
+
+    def turned(self, name):
+        return None
+
+
+def test_a_muse_whose_files_keep_its_matrices_in_runs_is(tmp_path, lib, pool):  # noqa: F811
+    """As the model's own files are read (a GGUF file's blocks): every matrix the reading leaves as it is goes into
+    the whole-number file as the source's runs of small numbers, the gate's among them and the scores' own; the
+    table of tokens, whose rows the reading divides, is written in runs of its own; and every step is the
+    spec's, the query and its gate summed in one hand-out of such weights."""
+    a_muse(tmp_path, factor=SOFTLY, cap=20.0, inner=64)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        model = integer_model.Model(KeptInRuns(tmp_path))
+        assert model.source.kept_in_runs and model.source.blocks("embed_tokens.weight") is None and model.source.blocks("layers.0.self_attn.gate_proj.weight") is not None
+        arrays = integer_spec.whole_numbers(model, [tokens(40, seed) for seed in range(10, 18)], run=runs.VALUES_RUN, mix=0, positions=384)[0]
+    in_runs = {key[:-len(".runs")] for key in arrays if key.endswith(".runs")}
+    assert {f"{layer}.{short}" for layer in range(6) for short in ("q", "let", "k", "v", "o", "gate", "up", "down")} | {"embed", "head"} == in_runs
+    source = model.source.source.blocks("layers.3.self_attn.gate_proj.weight")
+    assert np.array_equal(arrays["3.let.small"], source.small.reshape(arrays["3.let.small"].shape))  # (the source's own small numbers, not ones made again)
     reference = integer_spec.Reference(arrays)
     for way, handle in ways_for(lib, arrays):
         results = engine.checked(loaded(arrays, lib, pool, way, handle, from_=1), arrays, reference, SHORT, LONG, threads=THREADS)

@@ -1268,6 +1268,13 @@ class TakenIn:
     def blocks(self, name):
         return None if name in self.made or name in ("embed_tokens.weight", "norm.weight") or name.endswith(self.over_one) else self.source.blocks(name)
 
+    @property
+    def kept_in_runs(self):
+        """Whether the files under this keep their matrices in runs of small whole numbers (the table of tokens,
+        which is given here with its rows divided, is then written in runs of its own, like any matrix such a
+        source keeps in floating point)."""
+        return self.source.blocks("embed_tokens.weight") is not None
+
     def turned(self, name):
         return self.source.turned(name)
 

@@ -208,7 +208,10 @@ class Written:
         self.turning = model.source.turning
         if mix and self.turning is not None:
             raise ValueError("the source keeps its matrices turned, a mixing of its own: its values are not mixed another way as well")
-        self.source_in_runs = not mix and (self.turning is not None or model.source.blocks("embed_tokens.weight") is not None)
+        # Whether the source keeps its matrices in runs of small whole numbers: its table of tokens is, unless the
+        # source says for itself (one that gives the table changed, no longer the file's runs, over a file kept so).
+        in_runs = getattr(model.source, "kept_in_runs", None)
+        self.source_in_runs = not mix and (self.turning is not None or (model.source.blocks("embed_tokens.weight") is not None if in_runs is None else in_runs))
 
     def said(self):
         """What a model's file says of how its values are turned, where they are."""
