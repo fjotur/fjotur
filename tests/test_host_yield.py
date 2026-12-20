@@ -141,16 +141,26 @@ name = "cpu"
 engine = "whole"
 """
     assert read_settings(text).yield_units == ()
-    s = read_settings(text + "[yield]\naway_minutes = 5\n")
+    s = read_settings(text + "[yield]\ninput = true\naway_minutes = 5\n")
     assert s.yield_units == ("card", "cpu") and s.yield_away_s == 300
-    assert read_settings(text + '[yield]\nunits = ["card"]\n').yield_units == ("card",)
+    assert read_settings(text + '[yield]\ninput = true\nunits = ["card"]\n').yield_units == ("card",)
     lends_to_jobs = text + "[commands]\nthreads = 8\nmemory_gib = 40\ncallers = [\"owner\"]\n"
-    assert read_settings(lends_to_jobs + "[yield]\n").yield_units == ("card", "cpu", "commands")  # what is lent to command jobs too
-    assert read_settings(lends_to_jobs + '[yield]\nunits = ["commands"]\n').yield_units == ("commands",)  # a driver: only its jobs
+    assert read_settings(lends_to_jobs + "[yield]\ninput = true\n").yield_units == ("card", "cpu", "commands")  # what is lent to command jobs too
+    assert read_settings(lends_to_jobs + '[yield]\ninput = true\nunits = ["commands"]\n').yield_units == ("commands",)  # a driver: only its jobs
     with pytest.raises(ValueError, match="'commands'"):
-        read_settings(text + '[yield]\nunits = ["commands"]\n')  # nothing is lent to command jobs here
+        read_settings(text + '[yield]\ninput = true\nunits = ["commands"]\n')  # nothing is lent to command jobs here
     with pytest.raises(ValueError, match="'gpu'"):
-        read_settings(text + '[yield]\nunits = ["gpu"]\n')
+        read_settings(text + '[yield]\ninput = true\nunits = ["gpu"]\n')
+
+
+def test_a_yield_table_without_input_true_holds_nothing_for_the_owners_input():
+    """As a machine just set up: input is watched only where it is written true. Settings that came to have a [yield]
+    for something else (memory kept for the owner, full screen turned off, a pool made with memory kept) stay so."""
+    text = 'machine = "m"\njoin = "h:1"\nweights = []\n[[unit]]\nname = "card"\nengine = "whole"\ndevice = "cuda"\n'
+    for table in ("[yield]\n", "[yield]\nkeep_free_gib = 8\n", "[yield]\nfull_screen = false\n", '[yield]\nunits = ["card"]\n',
+                  "[yield]\naway_minutes = 5\n", "[yield]\ninput = false\n"):
+        assert read_settings(text + table).yield_units == (), table
+    assert read_settings(text + "[yield]\ninput = true\n").yield_units == ("card",)
 
 
 def test_the_windows_task_starts_at_logon_as_the_user_and_comes_back_after_failing():

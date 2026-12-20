@@ -935,3 +935,14 @@ def test_a_switch_the_front_cannot_lay_out_goes_back_to_the_model_before():
         change.begin("b", "a", {"model": "a", "layers": 1, "args": []})
         said = [change.started() for _ in range(4)]
         assert said[:3] == [None, None, None] and said[3] == "the host started 3 times without the front laying b out"
+
+
+def test_changing_only_memory_or_full_screen_from_the_page_does_not_start_holding_for_the_owners_input(tmp_path):
+    """The page writes a [yield] for what it changes; the mouse and keyboard still hold nothing, as when set up."""
+    actions, path = actions_on(tmp_path, [])
+    actions.set_yield({"keep_free_gib": 8})
+    assert "[yield]" in path.read_text() and read_settings(path.read_text()).yield_units == ()
+    actions.set_yield({"full_screen": False})
+    assert read_settings(path.read_text()).yield_units == ()
+    actions.set_yield({"input": True})
+    assert read_settings(path.read_text()).yield_units != ()

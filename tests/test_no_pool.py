@@ -324,3 +324,10 @@ def test_a_unit_the_meeting_point_turns_away_is_said_while_the_pool_is_made_not_
     trying = {"processes": {**RUNNING, "cpu": {"state": "running", "cannot_join": "cannot reach 10.0.0.2:47311"}},
               "models": {MODEL: {"whole": {"state": "ready"}}}}
     assert creating.progress(MARKER, trying, {"models": {MODEL: {"why_not": "no device has come yet"}}})["error"] is None
+
+
+def test_a_pool_made_with_memory_kept_for_the_owner_does_not_hold_for_the_owners_input(tmp_path):
+    make_pool(tmp_path / "host.toml", machine="m", model=catalog.shipped()["Qwen/Qwen2.5-1.5B-Instruct"], address="a",
+              network="home network", keep_free_gib=8)
+    text = (tmp_path / "host.toml").read_text()
+    assert "[yield]" in text and read_settings(text).yield_units == ()

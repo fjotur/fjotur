@@ -236,8 +236,10 @@ def read_settings(text: str) -> Settings:
     # What this machine lends to command jobs ([commands]) steps aside like a unit, under the name "commands": on a
     # driver the job service goes on handing jobs to other machines, and only stops running them here.
     names = [u.name for u in units] + ([COMMANDS] if commands else [])
-    # [yield] units: what the owner's keyboard and mouse hold (without [yield], or with input = false: nothing is held for them)
-    yield_units = tuple(given_way.get("units", names)) if "yield" in data and given_way.get("input", True) else ()
+    # [yield] units: what the owner's keyboard and mouse hold, only where input = true is written. Without it nothing is
+    # held for them, as on a machine just set up: a [yield] written for something else (memory kept for the owner, full
+    # screen turned off, from the page or when a pool is made) does not start holding for every touch of the mouse.
+    yield_units = tuple(given_way.get("units", names)) if given_way.get("input", False) is True else ()
     for name in yield_units:
         if name not in names:
             raise ValueError(f"[yield] names a unit '{name}' the settings do not have")
