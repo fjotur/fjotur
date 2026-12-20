@@ -70,14 +70,17 @@ class _Told:
         del self.jobs[job]
 
 
-def test_beginnings_read_once_give_every_text_the_rows_it_has_when_read_alone():
+def test_beginnings_read_once_give_every_text_the_rows_it_has_when_read_alone(monkeypatch):
+    monkeypatch.setattr(readings_compared, "PIECE", 3)
     chance = np.random.default_rng(3)
     for _ in range(40):
         texts = [{"tokens": [int(t) for t in chance.integers(0, 2, chance.integers(1, 12))]} for _ in range(12)]  # alike often, the same at times
-        engine, rows, before = _Told(), {}, None
+        engine, rows, before, now = _Told(), {}, None, None
         for number, first, scores in readings_compared.beginnings_once(engine, None, texts):
-            rows[number] = torch.cat([rows[before][:first], scores]) if first else scores
-            before = number
+            if number != now:
+                before, now, rows[number] = now, number, rows[now][:first] if first else scores[:0]
+            assert len(rows[number]) == first and 0 < len(scores) <= 3
+            rows[number] = torch.cat([rows[number], scores])
         assert not engine.jobs and sorted(rows) == list(range(12)) and engine.read < sum(len(text["tokens"]) for text in texts)
         for number, text in enumerate(texts):
             alone = _Told().run(None, "a", text["tokens"], 0, True)
