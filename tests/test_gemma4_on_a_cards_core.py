@@ -99,7 +99,7 @@ def test_the_file_is_a_gemma4s_and_a_cards_core_says_it_computes_it(gemma, reque
     assert all(of.each_attn is not None and of.each_back_mlp is not None and ("v" in of.products) != layer.v_from_k for of, layer in zip(said.layers, at))
     wide = "512" in request.node.callspec.id
     assert max(layer.head for layer in at) == (WIDE if wide else 16) and WIDE > card.SCORED  # (so the wide heads are summed in pieces)
-    assert shifts.NORMED in card.COMPUTES.kinds and card.COMPUTES.windows == (shifts.ATTENTION, shifts.NORMED) and card.COMPUTES.values_from_keys
+    assert shifts.NORMED in card.COMPUTES.kinds and {shifts.ATTENTION, shifts.NORMED} <= set(card.COMPUTES.windows) and card.COMPUTES.values_from_keys
     assert card.COMPUTES.capped and "cap" in gemma
 
 

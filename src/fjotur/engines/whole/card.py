@@ -218,7 +218,11 @@ def not_the_sizes_kernels_take(at) -> list:
     are of one size for every layer, take a position to look at every place up to its own, and sum a head's scores
     in one piece."""
     windows = sum(bool(layer.window) for layer in at)
-    return ((["its layers are not all of one size"] if any(layer != at[0] for layer in at) else [])
+    apart_from_windows = [dataclasses.replace(layer, window=0) for layer in at]  # (a window is said by itself, below)
+    unlike = ([] if all(layer == apart_from_windows[0] for layer in apart_from_windows) else
+              ["its layers are not all of one size"] if any((layer.heads, layer.head, layer.kv_heads) != (at[0].heads, at[0].head, at[0].kv_heads) for layer in at) else
+              ["its layers do not all turn the same columns of a head by the position"])
+    return (unlike
             + ([f"{windows} of its {len(at)} layers look at their last positions only"] if windows else [])
             + ([f"a head is {max(layer.head for layer in at)} numbers wide, and its scores are summed in one piece of {SCORED} at most"]
                if max(layer.head for layer in at) > SCORED else []))
@@ -1904,7 +1908,7 @@ class OnCard:
         self.at = by_grids.layouts(arrays)
         self.alike = all(at == self.at[0] for at in self.at)
         # (each of a score's four sums of halves is taken in floating point, of ``SCORED`` columns at most: ``_attend``)
-        normed = "kinds" in keys and any(int(kind) in by_grids.NORMED_AS for kind in arrays["kinds"])
+        normed = [by_grids.NORMED_AS[int(kind)] for kind in arrays["kinds"] if int(kind) in by_grids.NORMED_AS] if "kinds" in keys else []  # (what such layers bring to length one)
         # The matrices kept in runs of small whole numbers (name -> kind; ``runs``): they stay packed on the card
         self.in_runs = by_runs.refuse_unless_computed(arrays, self.run, self.mix, RUNS_SUMMED)
         self.shapes = shapes_with_runs(arrays, self.in_runs)
@@ -1918,7 +1922,8 @@ class OnCard:
         # ``SCORED``: a model whose layers differ, or look at their last positions only, or bring each head's
         # query, key and value to length one, or have wider heads, goes by the library's steps)
         self.first_forms = in_the_first_forms(arrays)  # (what a pass holds goes by it: ``_said``)
-        elsewhere = not_the_sizes_kernels_take(self.at) + (["it has layers that bring each head's query, key and value to length one"] if normed else [])
+        to_length_one = "query, key and value" if any(how.values for how in normed) else "query and key"
+        elsewhere = not_the_sizes_kernels_take(self.at) + ([f"it has layers that bring each head's {to_length_one} to length one"] if normed else [])
         every_place = not elsewhere
         # What the card has kernels for and this model goes without, and why: each thing about it they were not written for.
         self.goes_without: dict = {WHERE_IT_LIES: tuple(elsewhere)} if elsewhere and hasattr(card.own, "remembered") else {}

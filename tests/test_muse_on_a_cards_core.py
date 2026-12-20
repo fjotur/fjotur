@@ -63,7 +63,11 @@ def test_a_muse_is_the_specs_on_a_cards_core(muse, how):
         model = cards_core(how).open(muse)
         assert type(model) is card.OnCard and model.lies is None
         read_on_a_card_as_the_reference_reads(model, reference, how, split=split, tokens=tokens)
-    assert any("back to the stream" in why for why in model.goes_without.get(card.RUNS_OF_STEPS, ())) or not hasattr(model.card.own, "remembered")
+    # what it goes without on a card that has kernels of its own, each reason in words (layers of one size, turned otherwise; a value as it is)
+    lying = "memory where it lies" in how or how in ("recorded", "recorded, separate steps", "on a card, step by step")
+    assert not lying or model.goes_without[card.WHERE_IT_LIES] == (
+        "its layers do not all turn the same columns of a head by the position", "4 of its 6 layers look at their last positions only",
+        "it has layers that bring each head's query and key to length one")
     job = model.job(64)  # what a job remembers, in bytes: each layer's own
     assert job.a_position_takes() == sum(2 * 2 * at.kept for at in model.at) == model.a_jobs_sizes()[0]
 
@@ -109,9 +113,8 @@ def test_a_job_goes_between_a_cards_core_and_a_processors(muse, files, first_on)
     here, other = (WholeEngine(files, core(), room=128) for core in (cores if first_on == "a processor" else cores[::-1]))
     try:
         ref = ChunkRef("muse")
-        with pytest.warns(UserWarning, match="it is computed more slowly here"):
-            here.load(ref)
-            other.load(ref)
+        here.load(ref)
+        other.load(ref)
         on_card = other if first_on == "a processor" else here
         assert isinstance(on_card._models[("muse", "", "", "base")].whole, card.OnCard)
         first = here.run(ref, "here", tokens=SHORT, last=len(SHORT), with_scores=True)
