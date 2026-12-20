@@ -188,12 +188,40 @@ OR_OF_SUCH_A_PASS = " (or those of a pass read to be taken back)"
 MOST_TAKEN_BACK = 64  # positions a pass is asked to keep to be given back one by one, at most: as the processor's core (``forward.MOST_TAKEN_BACK``)
 
 
+# The forms a file says by a number, the first of each, and what another one changes (``not_the_first_forms``).
+FIRST_FORMS = (("rows", 0, "how the stream over its root is given its gains"), ("resid.bits", 24, "the bits the stream is kept in"),
+               ("inner", 0, "the grid a feed-forward step's last product takes its values on"), ("back", 0, "how what a step makes goes back to the stream"))
+
+
+def not_the_first_forms(arrays) -> list:
+    """What a file keeps and reads its stream by, and gives a feed-forward step's last product its values by, that
+    is not the first form of its kind, each in words (none: all of it is)."""
+    said = lambda key, first: int(arrays[key][0]) if key in arrays else first  # noqa: E731
+    others = [f"{what} is another than the first (the file's '{key}' is {said(key, first)}, not {first})" for key, first, what in FIRST_FORMS if said(key, first) != first]
+    others += [f"a number is kept under the root where the stream is read for {which} ('floor_{which}')" for which in READINGS if f"floor_{which}" in arrays]
+    return others + [f"the stream read for {which} has a gain for each column of each row ('G_{which}.f')" for which in READINGS
+                     if f"G_{which}.f" in arrays and np.ndim(arrays[f"G_{which}.f"]) > 1]
+
+
 def in_the_first_forms(arrays) -> bool:
     """Whether a file keeps and reads its stream, and gives a feed-forward step's last product its values, in the
     first form of each: what the kernels made of runs of small steps were written for and set against."""
-    said = lambda key, first: int(arrays[key][0]) if key in arrays else first  # noqa: E731
-    return ((said("rows", 0), said("resid.bits", 24), said("inner", 0), said("back", 0)) == (0, 24, 0, 0) and not any(f"floor_{which}" in arrays for which in READINGS)
-            and not any(f"G_{which}.f" in arrays and np.ndim(arrays[f"G_{which}.f"]) > 1 for which in READINGS))
+    return not not_the_first_forms(arrays)
+
+
+# What a model goes without on a card whose kernels are not written for something about it (``OnCard.goes_without``).
+RUNS_OF_STEPS, WHERE_IT_LIES = "the kernels made of runs of small steps, and the products of the card's own they reach", "the kernels that look back where what jobs remember lies"
+
+
+def not_the_sizes_kernels_take(at) -> list:
+    """What of a model's layers the card's own kernels are not told, each in words (none: they take them all): they
+    are of one size for every layer, take a position to look at every place up to its own, and sum a head's scores
+    in one piece."""
+    windows = sum(bool(layer.window) for layer in at)
+    return ((["its layers are not all of one size"] if any(layer != at[0] for layer in at) else [])
+            + ([f"{windows} of its {len(at)} layers look at their last positions only"] if windows else [])
+            + ([f"a head is {max(layer.head for layer in at)} numbers wide, and its scores are summed in one piece of {SCORED} at most"]
+               if max(layer.head for layer in at) > SCORED else []))
 
 
 class AsTheyLie:
@@ -691,8 +719,11 @@ class Card:
         at = by_grids.layouts(arrays)
         # (the kernels made of runs of small steps are of one size for every layer, of the first form of each step,
         # take a position to look at every place up to its own, and sum a head's scores in one piece)
-        if any(layer != at[0] for layer in at) or any(layer.window for layer in at) or not in_the_first_forms(arrays) or at[0].head > SCORED:
-            return OnCard(arrays, self, lying, tables)
+        why = not_the_sizes_kernels_take(at) + not_the_first_forms(arrays)
+        if why:
+            model = OnCard(arrays, self, lying, tables)
+            model.goes_without[RUNS_OF_STEPS] = tuple(why)  # said, not only done: a model made slow here is not found out by its speed alone
+            return model
         return Fused(arrays, self, self.products, self.own, lying, tables)
 
     def close(self) -> None:
@@ -1887,7 +1918,10 @@ class OnCard:
         # ``SCORED``: a model whose layers differ, or look at their last positions only, or bring each head's
         # query, key and value to length one, or have wider heads, goes by the library's steps)
         self.first_forms = in_the_first_forms(arrays)  # (what a pass holds goes by it: ``_said``)
-        every_place = self.alike and not any(layer.window for layer in self.at) and not normed and max(at.head for at in self.at) <= SCORED
+        elsewhere = not_the_sizes_kernels_take(self.at) + (["it has layers that bring each head's query, key and value to length one"] if normed else [])
+        every_place = not elsewhere
+        # What the card has kernels for and this model goes without, and why: each thing about it they were not written for.
+        self.goes_without: dict = {WHERE_IT_LIES: tuple(elsewhere)} if elsewhere and hasattr(card.own, "remembered") else {}
         said, own = by_grids.chosen_said(arrays), card.own if card.own is not None and card.own is not ... and every_place else None
         plainly = every_place and not hasattr(card.own, "remembered") and card.choosing_without_kernels  # (by the library's operations: ``card_chosen``)
         self.chooses = said[:4] if said is not None and said[4] and (plainly or (hasattr(own, "remembered") and hasattr(own, "group_keys"))) else None

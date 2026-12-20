@@ -336,3 +336,52 @@ def test_a_job_goes_between_a_cards_core_and_a_processors(gemma, files, first_on
 def test_a_processors_core_computes_the_same_files(gemma):
     """The files here are ones both cores say they compute (the processor's, bent scores too)."""
     assert shifts.of(gemma, forward.COMPUTES).layers and shifts.of(gemma, card.COMPUTES).layers
+
+
+def test_what_a_model_goes_without_on_a_card_is_said_with_each_reason(gemma, alike, first_kind_wide):
+    """A model the card's kernels were not written for goes by the library's steps, more slowly, and gives the
+    same scores: which kernels it goes without, and each thing about it that keeps it from them, are kept with
+    it in words, so a model made slow is not found out by its speed alone. A card with no such kernels has
+    nothing to say, whatever the model."""
+    import warnings
+
+    warnings.filterwarnings("ignore", "the card maker's product of bytes")  # (looked for where steps are made one kernel, and not found here; undone after the test)
+    fused = card.Card("cpu", kept=card.computed_again, fused=True)
+    # the kernels made of runs of small steps: each form that is not the first of its kind, by the name the file gives it
+    forms = fused.open(alike).goes_without[card.RUNS_OF_STEPS]
+    assert list(forms) == card.not_the_first_forms(alike) and any("'back' is 1, not 0" in reason for reason in forms)
+    assert [key for key, first, _ in card.FIRST_FORMS if any(f"'{key}'" in reason for reason in forms)] == [
+        key for key, first, _ in card.FIRST_FORMS if key in alike and int(alike[key][0]) != first]
+    assert bool(card.not_the_first_forms(alike)) != card.in_the_first_forms(alike)
+    # layers of several sizes, some looking at their last positions only; and heads wider than one sum holds
+    sizes = fused.open(gemma).goes_without[card.RUNS_OF_STEPS]
+    windows = sum(bool(at.window) for at in shifts.layouts(gemma))
+    assert sizes[:2] == ("its layers are not all of one size", f"{windows} of its {len(shifts.layouts(gemma))} layers look at their last positions only") and windows
+    assert fused.open(first_kind_wide).goes_without == {card.RUNS_OF_STEPS: (f"a head is {WIDE} numbers wide, and its scores are summed in one piece of {card.SCORED} at most",)}
+    # the kernels that look back where what jobs remember lies, on a card that has them
+    lying = cards_core("memory where it lies")
+    assert lying.open(alike).goes_without == {card.WHERE_IT_LIES: ("it has layers that bring each head's query, key and value to length one",)}
+    assert lying.open(first_kind_wide).goes_without[card.WHERE_IT_LIES] == fused.open(first_kind_wide).goes_without[card.RUNS_OF_STEPS]
+    assert all(cards_core("passes kept").open(arrays).goes_without == {} for arrays in (gemma, alike, first_kind_wide))  # no kernels there to go without
+
+
+def test_an_engine_says_what_a_model_goes_without_when_it_is_loaded(gemma, files):
+    """Loading a model its core computes without some of its faster steps says so once, by the model's name, with
+    what it goes without and why; a core with nothing faster for any model says nothing."""
+    import warnings
+
+    slowly = WholeEngine(files, cards_core("memory where it lies, step by step"), room=128)
+    try:
+        with pytest.warns(UserWarning, match="gemma: it is computed more slowly here, without the kernels that look back where what jobs remember lies: its layers are not all of one size; ") as said:
+            slowly.load(ChunkRef("gemma"))
+        assert len(said) == 1
+    finally:
+        slowly.close()
+    for core in (lambda: card.Card("cpu", kept=None), lambda: Processor((2, 3), laid=None)):
+        engine = WholeEngine(files, core(), room=128)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                engine.load(ChunkRef("gemma"))
+        finally:
+            engine.close()

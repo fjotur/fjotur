@@ -266,6 +266,8 @@ class WholeEngine:
             except Exception as error:  # a file this core does not compute from, or cannot here
                 arrays.close()
                 raise EngineError(f"{ref.weights}: {error}") from None
+            for what, why in getattr(whole, "goes_without", {}).items():  # a core that has faster steps this model does not take says so
+                warnings.warn(f"{ref.weights}: it is computed more slowly here, without {what}: {'; '.join(why)}", stacklevel=2)
             self._models[key] = _Model(path, whole, arrays)
             self._open_layer(self._models[key], ref.weights)
         return self._models[key]
