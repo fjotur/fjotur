@@ -109,8 +109,13 @@ KERNELS = {
         const int* w = (const int*)((const signed char*)weights + ((run * rows + row) * wide + piece * %d));
         const int* x = (const int*)((const signed char*)values + ((run * positions + position) * wide + piece * %d));
         int sum = 0;
+#if defined(__HIPCC_RTC__) || defined(__HIP__)
+        // (AMD's compiler has no word for it: the four products written out)
+        for (int i = 0; i < %d; i++) for (int j = 0; j < 4; j++) sum += (int)(signed char)(w[i] >> (8 * j)) * (int)(signed char)(x[i] >> (8 * j));
+#else
         for (int i = 0; i < %d; i++) sum = __dp4a(w[i], x[i], sum);
-        return (T)sum; }""" % (PIECE, PIECE, PIECE // 4)),
+#endif
+        return (T)sum; }""" % (PIECE, PIECE, PIECE // 4, PIECE // 4)),
     "mixed": (1, {"by": 0}, """template <typename T> T mixed(T high, T low, T by) {
         """ + ROUNDS + """        return (T)rounds::clamp(rounds::shift((whole)(high * 256 + low), (whole)by), 32767); }"""),
 }

@@ -32,7 +32,23 @@ import warnings
 from .forward import ROUNDING
 
 # What every kernel's text begins with: the whole number, and the steps that round as every core carries them.
-BEGINNING = "typedef long long whole;\nstruct rounds {\n" + ROUNDING.read_text().replace("ROUNDS", "static __device__") + "};\n"
+# Two things NVIDIA's compiler has in a form another maker's does not, said here once for every kernel. AMD's compiles the
+# same text for its cards (it says so by ``__HIPCC_RTC__`` or ``__HIP__``): it has no word for the product of four pairs
+# of bytes, so that is written out; and it takes the mask of the threads that hand each other a number only as a
+# whole number of 64 bits. (The threads that work together are 32 on its cards of this kind too; where a card has 64,
+# a row's 32 still only use what was handed on among themselves.)
+ANOTHER_MAKERS = r"""
+#if defined(__HIPCC_RTC__) || defined(__HIP__)
+static __device__ int __dp4a(int a, int b, int sum) {
+    for (int i = 0; i < 4; i++) sum += (int)(signed char)(a >> (8 * i)) * (int)(signed char)(b >> (8 * i));
+    return sum;
+}
+#define TOGETHER 0xffffffffull
+#else
+#define TOGETHER 0xffffffff
+#endif
+"""
+BEGINNING = "typedef long long whole;\n" + ANOTHER_MAKERS + "struct rounds {\n" + ROUNDING.read_text().replace("ROUNDS", "static __device__") + "};\n"
 SOURCE = BEGINNING + r'''
 /* ``weights``: runs x rows x quads of four bytes. ``values``: the position's, runs x quads of four bytes.
    ``steps``: what each run's values were divided by. ``out``: rows. Numbers that are not addresses come as 32-bit
@@ -49,7 +65,7 @@ extern "C" __global__ void product_of_one(const int* weights, const int* values,
         for (int q = lane; q < quads; q += 32) sum = __dp4a(mine[q], x[q], sum);
         total += (whole)sum * steps[r];
     }
-    for (int far = 16; far > 0; far /= 2) total += __shfl_down_sync(0xffffffff, total, far);
+    for (int far = 16; far > 0; far /= 2) total += __shfl_down_sync(TOGETHER, total, far);
     if (lane == 0) out[row] = rounds::summed(total, biased ? bias[row] : 0, by[row], top[0]);
 }
 
@@ -72,7 +88,7 @@ extern "C" __global__ void product_of_each(const int* weights, const int* values
         for (int q = lane; q < quads; q += 32) sum = __dp4a(mine[q], x[q], sum);
         total += (whole)sum * steps[(long long)r * positions + p];
     }
-    for (int far = 16; far > 0; far /= 2) total += __shfl_down_sync(0xffffffff, total, far);
+    for (int far = 16; far > 0; far /= 2) total += __shfl_down_sync(TOGETHER, total, far);
     if (lane == 0) out[unit] = rounds::summed(total, biased ? bias[row] : 0, by[row], top[0]);
 }
 
@@ -165,7 +181,7 @@ extern "C" __global__ void runs_ended(const int* small, const signed char* scale
             total += (whole)sum * block_scale[at];
         }
     }
-    for (int far = 16; far > 0; far /= 2) total += __shfl_down_sync(0xffffffff, total, far);
+    for (int far = 16; far > 0; far /= 2) total += __shfl_down_sync(TOGETHER, total, far);
     if (lane == 0) out[unit] = rounds::summed(total, biased ? bias[row] : 0, by[row], top[0]);
 }
 
@@ -483,7 +499,7 @@ extern "C" __global__ void narrowed(const whole* v, signed char* values, whole* 
     const whole x = lane < run && c < cols ? v[(long long)position * cols + c] : 0;  /* (a thread past the run's columns, or the model's, has nothing) */
     whole largest = x < 0 ? -x : x;
     for (int far = 16; far > 0; far /= 2) {
-        const whole other = __shfl_xor_sync(0xffffffff, largest, far);
+        const whole other = __shfl_xor_sync(TOGETHER, largest, far);
         largest = other > largest ? other : largest;
     }
     const whole step = rounds::step_of(largest), top = 2 * x + step;
@@ -491,7 +507,7 @@ extern "C" __global__ void narrowed(const whole* v, signed char* values, whole* 
     if (top - n * 2 * step < 0) n -= 1;
     if (lane < run) values[((long long)position * runs) * run + c] = (signed char)n;
     whole sum = n;
-    for (int far = 16; far > 0; far /= 2) sum += __shfl_down_sync(0xffffffff, sum, far);
+    for (int far = 16; far > 0; far /= 2) sum += __shfl_down_sync(TOGETHER, sum, far);
     if (lane == 0) { steps[warp] = step; offs[warp] = step * sum; }
 }
 

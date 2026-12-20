@@ -143,11 +143,14 @@ template <typename Kernel> static void in_blocks(int blocks, int threads, Kernel
 #endif
 static inline void __syncthreads() { the_block.wait(); }
 
-/* Four pairs of bytes multiplied and added to a sum: one instruction on the card. */
+/* Four pairs of bytes multiplied and added to a sum: one instruction on the card. (AMD's compiler has no such
+   word: there the kernels' own text has to say it, and here nothing does it for them.) */
+#ifndef __HIPCC_RTC__
 static inline int __dp4a(int a, int b, int sum) {
     for (int i = 0; i < 4; i++) sum += (int)(signed char)(a >> (8 * i)) * (int)(signed char)(b >> (8 * i));
     return sum;
 }
+#endif
 
 /* A thread takes the number of the thread ``far`` after it among those it works with (its own, past the last).
    LANES: how many work together. 32 on the cards the kernels were written on; another maker's may be 64, and then a
@@ -157,7 +160,18 @@ static inline int __dp4a(int a, int b, int sum) {
 #define LANES 32
 #endif
 static long long handed[1024];
-template <typename T> static inline T __shfl_down_sync(unsigned, T value, int far) {
+/* (AMD's compiler takes the mask of the threads meant only as a whole number of 64 bits, and stops at any other.) */
+#ifdef __HIPCC_RTC__
+#define MASKED template <typename Mask, typename T> static inline T
+#define MASK Mask
+#define MASK_CHECKED static_assert(sizeof(Mask) == 8, "The mask must be a 64-bit integer.")
+#else
+#define MASKED template <typename T> static inline T
+#define MASK unsigned
+#define MASK_CHECKED
+#endif
+MASKED __shfl_down_sync(MASK, T value, int far) {
+    MASK_CHECKED;
     const unsigned lane = threadIdx.x;
     handed[lane] = (long long)value;
     the_block.wait();
@@ -167,7 +181,8 @@ template <typename T> static inline T __shfl_down_sync(unsigned, T value, int fa
 }
 
 /* A thread takes the number of the thread whose place among those it works with differs from its own in the bits of ``far``. */
-template <typename T> static inline T __shfl_xor_sync(unsigned, T value, int far) {
+MASKED __shfl_xor_sync(MASK, T value, int far) {
+    MASK_CHECKED;
     const unsigned lane = threadIdx.x;
     handed[lane] = (long long)value;
     the_block.wait();
@@ -249,25 +264,26 @@ TURNS = ("in one thread", "real threads")  # how a block's threads take turns; t
 LANES = 32  # threads that work together on the card stood in for (``BEFORE``)
 
 
-def built(folder: pathlib.Path, turns: str = TURNS[0], text: str | None = None, lanes: int | None = None, checked: bool = False) -> ctypes.CDLL:
+def built(folder: pathlib.Path, turns: str = TURNS[0], text: str | None = None, lanes: int | None = None, checked: bool = False, as_amd: bool = False) -> ctypes.CDLL:
     """The kernels' text (``card_own``'s, if no other is given) with what stands in for the card around it, compiled into ``folder``.
     ``lanes``: threads that work together (``LANES`` if not said). ``checked``: what the language leaves undefined (a sum past
     what its type holds, a shift it does not define) is written to the error stream when it happens: two compilers may
-    make two things of it."""
+    make two things of it. ``as_amd``: the text is taken as AMD's compiler takes it, as far as that is known from its headers:
+    it is told so the same way (``__HIPCC_RTC__``), has no product of four pairs of bytes, and takes a mask of 64 bits only."""
     compiler, _, system, suffix = forward.compiling()
     (folder / "kernels.cpp").write_text(BEFORE + (card_own.SOURCE + AFTER if text is None else text))
     plus = [*compiler[:-1], "c++"]  # the same compiler, taking C++
     out = folder / f"kernels{suffix}"
     how = {"in one thread": ["-Wno-deprecated-declarations"], "real threads": ["-DREAL_THREADS"]}[turns]
-    more = [f"-DLANES={LANES if lanes is None else lanes}", *(["-fsanitize=undefined", "-fno-omit-frame-pointer"] if checked else [])]
+    more = [f"-DLANES={LANES if lanes is None else lanes}", *(["-fsanitize=undefined", "-fno-omit-frame-pointer"] if checked else []), *(["-D__HIPCC_RTC__"] if as_amd else [])]
     subprocess.run([*plus, "-std=c++17", "-O1", "-shared", "-pthread", *how, *more, "-o", str(out), str(folder / "kernels.cpp"), *system], check=True)
     return ctypes.CDLL(str(out))
 
 
 @functools.cache
-def here(t, turns: str = TURNS[0], lanes: int | None = None, checked: bool = False) -> OnAProcessor:
+def here(t, turns: str = TURNS[0], lanes: int | None = None, checked: bool = False, as_amd: bool = False) -> OnAProcessor:
     """The kernels built once for this run of the tests, for tensors of ``t`` (PyTorch)."""
-    return OnAProcessor(built(pathlib.Path(tempfile.mkdtemp(prefix="kernels_")), turns, lanes=lanes, checked=checked), t)
+    return OnAProcessor(built(pathlib.Path(tempfile.mkdtemp(prefix="kernels_")), turns, lanes=lanes, checked=checked, as_amd=as_amd), t)
 
 
 @functools.cache

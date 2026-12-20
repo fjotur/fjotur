@@ -4442,6 +4442,24 @@ def test_a_cards_kernels_give_the_same_whichever_way_their_threads_take_turns(ex
     assert all(torch.equal(mine, theirs) for mine, theirs in zip(one[0], integer_spec.a_position_at_a_time(k, q, v, written, keeps, 5)))
 
 
+@pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
+def test_a_cards_kernels_are_text_amds_compiler_takes_and_give_the_same_there(exported, exported_in_runs, monkeypatch):
+    """AMD's cards compile the same kernels with a compiler that has no product of four pairs of bytes in one
+    word and takes the mask of the threads that hand each other numbers only as 64 bits. Taken that way (as far
+    as its headers say; no card of AMD's has compiled them), the text compiles and the sums against runs are
+    the same: against runs of every kind, and against weights kept as bytes, as the reference gives them."""
+    import kernels_on_a_processor
+
+    as_amd, whose = kernels_on_a_processor.here(torch, as_amd=True), kernels_on_a_processor.here
+    monkeypatch.setattr(kernels_on_a_processor, "here", lambda t, *more, **said: as_amd if not more and not said else whose(t, *more, **said))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # (where there is a card too: this is of the text on a processor)
+    assert cards_kernels()[0] is as_amd
+    for number in range(len(SUMMED)):
+        test_the_cards_kernel_sums_positions_against_runs_as_the_reference_does(exported_in_runs, number)
+    for name in ("runs of 16", "runs of 24", "one run, mixed by 32"):
+        test_the_cards_kernel_sums_each_position_against_bytes_of_its_own(exported, name)
+
+
 def test_a_cards_kernels_give_the_same_on_a_card_whose_threads_work_together_in_64s(exported_in_runs):
     """The kernels were written on cards where 32 threads work together, and take a row among 32. Another maker's
     card may have 64 work together, so that a thread can be handed a number from the next row's threads: the sums

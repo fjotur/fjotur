@@ -112,7 +112,7 @@ extern "C" __global__ void runs_of_SEVERAL(const int* small, const signed char* 
     }
     for (int p = 0; p < SEVERAL; p++) {
         whole sum = total[p];
-        for (int far = 16; far > 0; far /= 2) sum += __shfl_down_sync(0xffffffff, sum, far);
+        for (int far = 16; far > 0; far /= 2) sum += __shfl_down_sync(TOGETHER, sum, far);
         if (lane == 0 && from + p < positions) out[(from + p) * rows + row] = rounds::summed(sum, biased ? bias[row] : 0, by[row], top[0]);
     }
 }
