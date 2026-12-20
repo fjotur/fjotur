@@ -1187,9 +1187,9 @@ def test_a_model_that_reads_a_table_through_the_engine(exported_with_a_table, tm
     """A model that adds to its streams what it reads from a table by its tokens, through the engine: on the
     processor's core a prompt read in several passes and tokens read one at a time after it give the reference's
     scores (the job remembers the last tokens and what the table's step keeps); the engine says before which layer
-    the table is read and that it computes it. An engine on a card's core gives the same scores: of the whole
-    model, read in passes and a token at a time, and of the layers after that one from the streams the processor's
-    hands it. It does not yet say to a pool that it computes the step (that waits for a run on a real card)."""
+    the table is read and that it computes it. An engine on a card's core says the same and gives the same scores:
+    of the whole model, read in passes and a token at a time, and of the layers after that one from the streams
+    the processor's hands it."""
     np.savez(tmp_path / "with_a_table.npz", **exported_with_a_table)
     reference, text = integer_spec.Reference(exported_with_a_table), its_text(40, 71, ends=(5, 22))
     whole, first, rest = ChunkRef("with a table", WHOLE), ChunkRef("with a table", Part(0, 2, reads_tokens=True, gives_scores=False)), ChunkRef("with a table", Part(2, None, reads_tokens=False, gives_scores=True))
@@ -1204,7 +1204,7 @@ def test_a_model_that_reads_a_table_through_the_engine(exported_with_a_table, tm
         got += [scores(engine.run(whole, "a", tokens=[token], with_scores=True)) for token in text[30:]]
         assert np.array_equal(np.concatenate(got), want)
         on_card.load(rest)
-        assert on_card.table_before(rest) == 1 and not on_card.computes_table(rest)
+        assert on_card.table_before(rest) == 1 and on_card.computes_table(rest)
         got = []
         for start, end in ((0, 9), (9, 40)):
             hidden = engine.run(first, "cut", tokens=text[start:end]).hidden

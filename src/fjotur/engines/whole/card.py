@@ -633,10 +633,7 @@ class Card:
             tokens += t.searchsorted(running, t.tensor(at, dtype=t.int64, device=self.device).unsqueeze(1), right=True).squeeze(1).tolist()
         return tokens
 
-    # What a model reads from a table by its tokens: this core computes that step (``OnCard._table_step``), but does
-    # not say so to whoever lays a model out yet. Its numbers are the processor's core's in every test, on a
-    # processor standing in for the card; it is said once the step has run on a real card.
-    computes_table = False
+    computes_table = True  # what a model reads from a table by its tokens: this core computes that step (``OnCard._table_step``)
 
     # A layer that keeps a matrix, where the card's own kernels are not there (a maker that compiles none, or a card
     # on which they could not be made): this core computes it by the library's operations (``card_matrix``), a job
