@@ -17,7 +17,7 @@ import numpy as np
 from fjotur.engines.whole.forward import (  # noqa: F401  (the engine itself; this file checks and times it)
     BLOCK, FINER, LONG_RUN, PLAIN, SHARE, WAYS, Layer, Model, Product, State, Way, Whole, build, preferred, run_of, threads_measured, way_names, ways_here,
 )
-from fjotur.engines.whole.shifts import GATED, MATRIX, NORMED
+from fjotur.engines.whole.shifts import GATED, MATRIX, NORMED_AS
 
 TOP, LOGIT, SCORE = 2**15 - 1, 12, 10
 
@@ -93,7 +93,7 @@ def checked(model, arrays, reference, short, long, threads=(1, 6), written=8):
 
     def steps_wrong(position, layer, mine):
         """Which of a layer's notes at a position differ from the reference's."""
-        gated, kept = mixes[layer] == GATED, mixes[layer] == MATRIX
+        gated, kept = model.shifts.layers[layer].lets, mixes[layer] == MATRIX  # (with a gate: its sums are noted last)
         parts = noted(mine, width, inner, model.experts, model.at[layer].across, gated, matrices if kept else None, model.stream_width, beside)
         after = (NOTED_BESIDE if beside else NOTED_OF_A_MIXTURE if model.experts else NOTED)[6:]
 
@@ -139,7 +139,7 @@ def checked(model, arrays, reference, short, long, threads=(1, 6), written=8):
     generator = np.random.default_rng(5)
     after = int(arrays["made_mlp.f"][0]) if model.shifts.normed_back else int(arrays["resid.f"][2])  # (the grid a layer's last product sums onto)
     # a product of attention and the one that ends a layer; in a mixture, the last expert's, and the router
-    asked = "q_sum.f" if model.shifts.layers[0].kind in (GATED, NORMED) else "q.f"  # (a query brought to length one is summed onto a grid of its own, before its gains)
+    asked = "q_sum.f" if model.shifts.layers[0].kind in (GATED, *NORMED_AS) else "q.f"  # (a query brought to length one is summed onto a grid of its own, before its gains)
     alone = [("q", None, "g_attn", int(arrays[asked][0]))]
     if beside:  # the dense step's last product and the last expert's (the router's sums are not a product of 16-bit values: ``routed_alone``)
         alone += [("down", None, "down_in", after), ("down", model.experts - 1, "down_in", after)]

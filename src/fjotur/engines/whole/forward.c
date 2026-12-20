@@ -208,6 +208,12 @@ typedef struct {
 #define GATED 1
 #define MATRIX 2
 #define NORMED 3   /* attention whose queries, keys and values are each brought to length one, a head at a time, and rounded once */
+#define NORMED_LET 4  /* ... whose queries and keys are, a value being its sum as it comes, and what it gives going through a gate */
+/* What a layer has by its kind, which the steps ask for by what it is and not by the number: whether what attention
+   gives goes through a gate summed beside the query (``let``, ``by_let``), and whether a head's value is brought to
+   length one. */
+static inline int lets(const layer_t *y) { return y->kind == GATED || y->kind == NORMED_LET; }
+static inline int values_over_root(const layer_t *y) { return y->kind == NORMED; }
 #define WRITTEN 2147483647  /* what a step makes is cut off at this either way, where it is normalised before it joins the stream */
 
 /* A model that keeps several streams to a position mixes them into what a step reads, at each place (two to a
@@ -2567,7 +2573,7 @@ static inline int64_t noted_after(const model_t *m, const layer_t *y) {
 static inline int64_t noted_inner(const model_t *m, const layer_t *y) { return noted_after(m, y) + stream_width(m) + m->width; }
 static inline int64_t noted_of(const model_t *m, const layer_t *y) {
     const int64_t feed = y->beside ? y->gate.outs + y->beside->count + 5 * m->width : y->mixture ? m->width + y->mixture->count : y->gate.outs;
-    return noted_inner(m, y) + feed + stream_width(m) + (y->kind == GATED ? heads_width(y) : 0);
+    return noted_inner(m, y) + feed + stream_width(m) + (lets(y) ? heads_width(y) : 0);
 }
 int64_t noted_in(const model_t *m, int64_t layer) { return noted_of(m, &m->layer[layer]); }  /* for whoever reads the notes */
 static inline int64_t *note_of(const pass_t *c, int64_t j) {  /* where position j's notes for this layer go */
@@ -2849,7 +2855,7 @@ static inline void looked_back(const pass_t *c, int64_t j) {
     const int64_t across = heads_width(c->y);
     int16_t *mixed = c->mixed + j * across;
     int64_t *note = note_of(c, j);
-    if (c->y->kind == GATED) {  /* each number times what its gate lets through, of 2^16 */
+    if (lets(c->y)) {  /* each number times what its gate lets through, of 2^16 */
         const int16_t *let = c->let + j * across;
         for (int64_t i = 0; i < across; i++) mixed[i] = (int16_t)clamp(shift((int64_t)mixed[i] * m->sigmoid[let[i] + TOP], c->y->by_let), TOP);
     }
@@ -3762,28 +3768,46 @@ static void normed_all(const pass_t *c, int64_t part, int64_t parts) {
         if (note) for (int64_t i = 0; i < across; i++) note[width + across + i] = c->q[j * across + i];
         for (int64_t i = 0; i < kv_width; i++) k[i] = clamp(k[i], TOP);
         if (!y->v_from_k) for (int64_t i = 0; i < kv_width; i++) v[i] = clamp(v[i], TOP);
-        for (int64_t hd = 0; hd < y->kv_heads; hd++) {  /* (the values first: where they are the key's sums, before those are replaced) */
+        if (values_over_root(y)) for (int64_t hd = 0; hd < y->kv_heads; hd++) {  /* (the values first: where they are the key's sums, before those are replaced) */
             once_over_root(v + hd * head, head, y->floor_v, 0, 0, 0, y->by_value, TOP, one);
             for (int64_t i = 0; i < head; i++) values[hd * head + i] = (int16_t)one[i];
         }
+        else for (int64_t i = 0; i < kv_width; i++) values[i] = (int16_t)v[i];  /* (its sum, on its grid, cut off above) */
         for (int64_t hd = 0; hd < y->kv_heads; hd++) once_over_root(k + hd * head, head, y->floor_k, 0, y->gain_k, 0, y->by_gain_k, TOP, k + hd * head);
         turn(y, k, y->kv_heads, at, keys);
     }
 }
 
+/* A position's gate, from its sums beside the query's (``more``, before the key's sums take their place): cut off,
+   and kept for when attention has given. */
+static void gates_kept(const pass_t *c, int64_t part, int64_t parts) {
+    const int64_t across = heads_width(c->y);
+    (void)part; (void)parts;
+    POSITIONS(c, j) {
+        const int64_t *gate = c->more + j * c->widest;
+        int16_t *let = c->let + j * across;
+        int64_t *note = note_of(c, j);
+        for (int64_t i = 0; i < across; i++) let[i] = (int16_t)clamp(gate[i], TOP);
+        if (note) for (int64_t i = 0; i < across; i++) note[noted_of(c->m, c->y) - across + i] = let[i];
+    }
+}
+
 /* Attention: every position's query against the keys of the positions the layer looks at. ``made``: what makes a
-   position's queries, keys and values of their sums (the kinds of attention differ in that). */
+   position's queries, keys and values of their sums (the kinds of attention differ in that). A layer with a gate
+   sums it beside the query, of the same values. */
 static void attention_by(pass_t *c, int64_t count, int64_t looked, void (*made)(const pass_t *, int64_t, int64_t)) {
     const model_t *m = c->m;
     const layer_t *y = c->y;
     const int64_t width = m->width, widest = c->widest, kv_width = c->kept;
     const product_t *v = y->v_from_k ? 0 : &y->v;  /* (a layer whose values are its keys' sums has no product for them) */
+    const product_t *let = lets(y) ? &y->let : 0;
     given_t g;
     c->choosing = 0;
-    c->needs = needs_of(m, &y->q, 0, count) | needs_of(m, &y->k, v, count);
+    c->needs = needs_of(m, &y->q, let, count) | needs_of(m, &y->k, v, count);
     first_half_reads(c, count);
-    g = given(c, c->big, widest, 0, 0);
-    TIMED(0, product2(m, &y->q, 0, &g));
+    g = given(c, c->big, widest, let ? c->more : 0, let ? widest : 0);
+    TIMED(0, product2(m, &y->q, let, &g));
+    if (let) each_position(c, count, gates_kept);
     g = given(c, c->more, widest, v ? c->third : 0, v ? kv_width : 0);
     TIMED(1, product2(m, &y->k, v, &g));
     each_position(c, count, made);
@@ -4252,7 +4276,7 @@ static void matrix_mixes(pass_t *c, int64_t count, int64_t looked) {
 }
 
 /* How a layer mixes its positions: by its kind's number. */
-static const mixes_fn mixes[] = {attention_mixes, gated_mixes, matrix_mixes, normed_mixes};
+static const mixes_fn mixes[] = {attention_mixes, gated_mixes, matrix_mixes, normed_mixes, normed_mixes};  /* (the last two differ in what ``lets`` and ``values_over_root`` say) */
 int64_t kinds_known(void) { return (int64_t)(sizeof(mixes) / sizeof(mixes[0])); }  /* for whoever loads a model to refuse a layer of a kind this build has not */
 static inline int looks_back(const layer_t *y) { return y->kind != MATRIX; }
 

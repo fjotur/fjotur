@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 ARITHMETIC = 2
 SCORE, LOGIT = 10, 12  # attention's scores are kept to 2^-10 where a layer does not say otherwise ("score.f"); a token's score to 2^-12
 GATE, UNIT = 11, 15  # a gate is summed to 2^-11 (the grid its sigmoid's table is read by); a row brought to length one is kept to 2^-15
-ATTENTION, GATED, MATRIX, NORMED = 0, 1, 2, 3  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds")
+ATTENTION, GATED, MATRIX, NORMED, NORMED_LET = 0, 1, 2, 3, 4  # what mixes a layer's positions, by the number a model's file says for each layer ("kinds")
 ORDERS = 2  # the orders known in which a layer that keeps a matrix gives its heads of values to its last product (``heads_at``)
 FINER = 6  # in a mixture of experts: an expert's sums are kept this many bits finer than the stream until they are added up (the spec's)
 REACH = 8  # ... and may be this many bits past the stream's limit before they are cut off: each counts for a share of itself (the spec's)
@@ -189,6 +189,21 @@ class OfBeside:
 
 
 @dataclass(frozen=True)
+class Normed:
+    """What a kind of layer that brings every head's query and key to length one, over a root with a small number,
+    has besides: whether a head's value is brought to length one as well (else it is its matrix's sum, on its
+    grid), and whether what attention gives goes through a gate summed beside the query."""
+
+    values: bool
+    lets: bool
+
+
+# The kinds of such layers, each by its number in a file: Gemma 4's, and Muse Glimmer's. What a core does with a
+# layer it reads from here, not from the number.
+NORMED_AS = {NORMED: Normed(values=True, lets=False), NORMED_LET: Normed(values=False, lets=True)}
+
+
+@dataclass(frozen=True)
 class OfLayer:
     """A layer's shifts. ``products``: for each product by name, what is added to each row's own grid (its
     ".f") to give that row's shift: the grid its values come on less the grid its sums go to. Normalising a
@@ -215,6 +230,7 @@ class OfLayer:
     by_gain_q: int = 0
     by_gain_k: int = 0
     by_let: int = 0
+    lets: bool = False  # what attention gives goes through a gate summed beside the query (``products`` then has "let")
     # Of a layer that looks only at positions chosen for it (``chosen_said``, in a model whose file has the grids to
     # choose by): the shifts after the gains a position's small queries and its small key take once brought to
     # length one, and after a query's sum with a group's key. (``products`` then has "choose.q" and "choose.k".)
@@ -228,7 +244,10 @@ class OfLayer:
     # a file that gives one scale (None there).
     each_attn: tuple | None = None
     each_mlp: tuple | None = None
-    by_value: int = 0  # of a layer of normalised attention (``NORMED``): what is added to a value's own shift over its root (``by_gain_q``, ``by_gain_k`` likewise, with the gains' scale)
+    # Of a layer of normalised attention (``NORMED_AS``): whether a head's value is brought to length one, and what
+    # is then added to its own shift over its root (``by_gain_q``, ``by_gain_k`` likewise, with the gains' scale).
+    values_normed: bool = False
+    by_value: int = 0
     # Where what a step makes is normalised before it is added (``Shifts.normed_back``): for each column, what is
     # added to the row's own shift once it took its gain (``products``' "o" and "down" then sum onto a grid of what is made).
     each_back_attn: tuple | None = None
@@ -460,14 +479,14 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
                              "count for the softmax of their own scores: this file says otherwise")
     if normed_back and ((mixed is not None and not beside) or streams > 1):  # (what the experts make is added as it is; several streams have a way back of their own)
         raise ValueError("what its steps make is normalised before it is added, in a model with a mixture of experts or several streams: no program computes both")
-    if any(kind == NORMED for kind in kinds) != bool(normed_back) or len({kind == NORMED for kind in kinds}) > 1:
+    if any(kind in NORMED_AS for kind in kinds) != bool(normed_back) or (any(kind in NORMED_AS for kind in kinds) and len(set(kinds)) > 1):
         # (every file there is has both, in all its layers: one without the other, or beside layers of another kind, has been set against nothing)
         raise ValueError("layers of normalised attention, and steps whose making is normalised before it is added, are computed together and in every layer: "
                          "this file has one without the other, or layers of another kind among them")
-    if any(kind == NORMED for kind in kinds) and (chosen is not None or streams > 1):
+    if any(kind in NORMED_AS for kind in kinds) and (chosen is not None or streams > 1):
         raise ValueError("layers of normalised attention in a model with positions chosen for a layer or several streams: no program computes both")
-    if any(layer.v_from_k and kind != NORMED for layer, kind in zip(at, kinds)):
-        raise ValueError("a layer takes its values from the key's sum (the file's 'layout') and is not of normalised attention: no program computes that")
+    if any(layer.v_from_k and not (kind in NORMED_AS and NORMED_AS[kind].values) for layer, kind in zip(at, kinds)):
+        raise ValueError("a layer takes its values from the key's sum (the file's 'layout') and is not one that brings its values to length one: no program computes that")
     if inner and ((mixed is not None and not beside) or streams > 1):  # (an expert's values, and what goes back to several streams, are on a layer's grid)
         raise ValueError("its feed-forward steps are mixtures of experts, or go back to several streams, with values on a grid of each position's own: no program computes both")
     floors = any(f"floor_{which}" in arrays for which in ("attn", "mlp", "last"))
@@ -512,17 +531,23 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
                     "gate": g["g_mlp"] - g["gate"], "up": g["g_mlp"] - g["up"],
                     "down": g["down_in"] - (grid("beside_dense", n) if beside else made[1]) - finer}  # (beside a mixture: onto a grid of what the dense half makes)
         own = {"by_mixed": 16 + g["v"] - g["o_in"]}
-        if kinds[n] == NORMED:  # each is summed onto a grid of its own, and reaches "q.f", "k.f", "v.f" over its root (a query and a key with their gains)
+        if kinds[n] in NORMED_AS:  # a query and a key are summed onto grids of their own, and reach "q.f" and "k.f" over their roots, with their gains
+            how = NORMED_AS[kinds[n]]
             products.update(q=g["g_attn"] - grid("q_sum", n), k=g["g_attn"] - grid("k_sum", n))
-            if at[n].v_from_k:
-                del products["v"]
-            else:
-                products.update(v=g["g_attn"] - grid("v_sum", n))
-            own.update(kind=NORMED, by_gain_q=int(arrays[f"{n}.q.gain.f"][0]) - g["q"], by_gain_k=int(arrays[f"{n}.k.gain.f"][0]) - g["k"], by_value=-g["v"])
+            own.update(kind=kinds[n], by_gain_q=int(arrays[f"{n}.q.gain.f"][0]) - g["q"], by_gain_k=int(arrays[f"{n}.k.gain.f"][0]) - g["k"], values_normed=how.values)
+            if how.values:  # a value likewise, with no gain (the key's sum itself, where the layer has no product for it); else its sum is on "v.f" as it comes
+                if at[n].v_from_k:
+                    del products["v"]
+                else:
+                    products.update(v=g["g_attn"] - grid("v_sum", n))
+                own.update(by_value=-g["v"])
+            if how.lets:  # the gate's sums are on the grid its sigmoid's table is read by; what attention gives stays on the values' grid until the gate
+                products.update(let=g["g_attn"] - GATE)
+                own.update(by_mixed=16, lets=True, by_let=16 + g["v"] - g["o_in"])
         if kinds[n] == GATED:  # queries and keys are summed onto grids of their own and reach "q.f" and "k.f" only with their gains
             products.update(q=g["g_attn"] - grid("q_sum", n), k=g["g_attn"] - grid("k_sum", n), let=g["g_attn"] - GATE)
             own = {"by_mixed": 16, "kind": GATED, "by_gain_q": UNIT + int(arrays[f"{n}.q.gain.f"][0]) - g["q"], "by_gain_k": UNIT + int(arrays[f"{n}.k.gain.f"][0]) - g["k"],
-                   "by_let": 16 + g["v"] - g["o_in"]}
+                   "by_let": 16 + g["v"] - g["o_in"], "lets": True}
             if chosen is not None and chosen[4]:  # the small queries and the small key, likewise; and a query against a group's key
                 small = {short: grid("choose_" + short, n) for short in "qk"}
                 products.update({"choose.q": g["g_attn"] - grid("choose_q_sum", n), "choose.k": g["g_attn"] - grid("choose_k_sum", n)})
