@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "bin" / "research-reminder.sh"
+pytestmark = pytest.mark.skipif(not SCRIPT.exists(), reason="the script stays in the private repository")
 
 
 def run(tmp_path, due: str, today: str):
