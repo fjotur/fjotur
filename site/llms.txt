@@ -2,15 +2,15 @@
 
 > Connect your devices. Run models none of them can run alone.
 
-Fjotur connects the devices you already have, a Mac and a PC with an NVIDIA card for example, to run a model too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.
+Fjotur connects the Mac, Windows and Linux computers you already have to run a model too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.
 
-- Run models that don't fit: Fjotur splits the model into parts and has each machine run its own part, so as long as their memory adds up, the model runs.
+- Run models that don't fit: Fjotur splits the model into parts and has each machine run its own part, so as long as their memory adds up, a model as big as Qwen4-35B-A3B runs, with a context of up to 128K.
 - Lose a machine, keep the answer: If a machine leaves halfway through an answer and another has room for its part, that one picks it up and finishes it, and not a single word changes.
 - Different vendors, same text: As long as the question, temperature and seed are the same, a Mac, an NVIDIA card and a processor all write exactly the same text.
 - Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps, code editors and your own programs can connect to it directly.
 - Steps aside when you need it: When you have a game or video in full screen, or unplug a laptop so it runs on its battery, that machine steps aside for you, and once you leave full screen or plug it back in, it picks up again.
 
-You need: You need two or more computers, which can be Macs with Apple silicon or Windows PCs with an NVIDIA card (Linux support is coming), on one network, with nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.
+You need: You need two or more computers on one network: Macs with Apple silicon, Windows PCs or Linux machines (tested on Ubuntu 24.04). NVIDIA cards are put to work too; AMD and Intel cards aren't supported yet. There is nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.
 
 Personal: free. Pooling your own machines stays free: the pool, the local page, the OpenAI-compatible endpoint and the MCP server will not be taken out of the free edition and sold back to you. The engine and the personal pool stay Apache 2.0, with no account to sign up for.
 

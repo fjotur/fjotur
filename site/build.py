@@ -53,7 +53,7 @@ def head(lang, words, version):
         "url": url,
         "inLanguage": lang,
         "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "macOS, Windows",
+        "operatingSystem": "macOS, Windows, Linux",
         "softwareVersion": version.removeprefix("v"),
         "downloadUrl": f"{SOURCE}/releases/latest",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",

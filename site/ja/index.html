@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fjotur — 手元のデバイスをつないで、一台では動かないモデルを動かす。</title>
-<meta name="description" content="Fjotur は手元のデバイス、たとえば Mac と NVIDIA の GPU を積んだ PC をつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。">
+<meta name="description" content="Fjotur は手元の Mac、Windows、Linux のパソコンをつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。">
 <link rel="canonical" href="https://fjotur.com/ja/">
 <link rel="alternate" hreflang="en" href="https://fjotur.com/">
 <link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/">
@@ -15,14 +15,14 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Fjotur">
 <meta property="og:title" content="Fjotur — 手元のデバイスをつないで、一台では動かないモデルを動かす。">
-<meta property="og:description" content="Fjotur は手元のデバイス、たとえば Mac と NVIDIA の GPU を積んだ PC をつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。">
+<meta property="og:description" content="Fjotur は手元の Mac、Windows、Linux のパソコンをつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。">
 <meta property="og:url" content="https://fjotur.com/ja/">
 <meta property="og:locale" content="ja_JP">
 <meta property="og:image" content="https://fjotur.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur は手元のデバイス、たとえば Mac と NVIDIA の GPU を積んだ PC をつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。", "url": "https://fjotur.com/ja/", "inLanguage": "ja", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.8.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur は手元の Mac、Windows、Linux のパソコンをつないで、どの一台にも収まらないモデルを動かします。大量の作業も何台かで分けて進められます。どのデバイスで計算しても書かれる文字は同じで、途中で一台を止めても、ほかに余裕があれば、回答は同じ文字のまま続きます。オープンソースで無料、データはずっと自分のマシンの中にとどまります。", "url": "https://fjotur.com/ja/", "inLanguage": "ja", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "1.9.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
 <link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
@@ -266,7 +266,7 @@
 
   <div class="story">
     <div class="scenes">
-      <div class="scene" data-scene="1"><h2 data-t="f1t">収まらないモデルを動かす</h2><p data-t="f1">Fjotur はモデルをいくつかに分け、それぞれのマシンに自分の部分を計算させるので、メモリの合計さえ足りればモデルは動きます。</p></div>
+      <div class="scene" data-scene="1"><h2 data-t="f1t">収まらないモデルを動かす</h2><p data-t="f1">Fjotur はモデルをいくつかに分け、それぞれのマシンに自分の部分を計算させるので、メモリの合計さえ足りれば、Qwen4-35B-A3B のような大きなモデルも動きます。コンテキストは最長 128K まで選べます。</p></div>
       <div class="scene" data-scene="2"><h2 data-t="f2t">一台抜けても書き終える</h2><p data-t="f2">回答の途中で一台が抜けても、ほかのマシンにその分の余裕があれば引き継いで最後まで書き、しかも内容は一文字も変わりません。</p></div>
       <div class="scene" data-scene="3"><h2 data-t="f3t">メーカーが違っても同じ文</h2><p data-t="f3">質問と温度とシードが同じであれば、Mac でも NVIDIA の GPU でも CPU でも、まったく同じ文が書かれます。</p></div>
       <div class="scene" data-scene="4"><h2 data-t="f5t">使うときは譲る</h2><p data-t="f5">ゲームや動画をフルスクリーンで開いているときや、ノートパソコンの電源を抜いてバッテリーで動かしているときは、そのマシンが自動で身を引き、フルスクリーンを閉じたり電源につなぎ直したりすると再開します。</p></div>
@@ -294,6 +294,7 @@
     <div class="tabs" role="tablist">
       <button role="tab" data-os="mac" aria-selected="true">macOS</button>
       <button role="tab" data-os="win" aria-selected="false">Windows</button>
+      <button role="tab" data-os="linux" aria-selected="false">Linux</button>
     </div>
     <div class="cmd"><code id="cmd"></code><button class="copy" id="copy" data-t="copy">コピー</button></div>
     <p class="note" data-t="installNote">どのマシンでもこの一行を貼り付けるだけでよく、管理者権限はいりません。</p>
@@ -316,7 +317,7 @@
 
   <section class="reveal">
     <h2 data-t="needTitle">必要なもの</h2>
-    <p data-t="need">必要なのは 2 台以上のパソコンで、Apple シリコンの Mac でも NVIDIA の GPU を積んだ Windows でもかまいません（Linux にも今後対応します）。同じネットワークにつながっていれば、登録も、ほかのソフトのインストールも要りません。外から家のマシンを使う場合は、今のところ無料の Tailscale が必要です。パソコンが一台だけだと、Fjotur はお役に立てません。</p>
+    <p data-t="need">必要なのは 2 台以上のパソコンで、Apple シリコンの Mac、Windows、Linux（Ubuntu 24.04 で確認済み）のどれでもかまいません。NVIDIA の GPU があれば一緒に使います。AMD と Intel の GPU にはまだ対応していません。同じネットワークにつながっていれば、登録も、ほかのソフトのインストールも要りません。外から家のマシンを使う場合は、今のところ無料の Tailscale が必要です。パソコンが一台だけだと、Fjotur はお役に立てません。</p>
   </section>
 
   <section id="pricing"><div class="reveal">
@@ -343,18 +344,20 @@ const RELEASE = {
   links: { source: "https://github.com/fjotur/fjotur", contact: "" },
   // Filled in at each release from the owner-signed manifest: the version and the SHA-256 of its two install scripts.
   // The site and GitHub are two channels, so a script swapped on one shows up against the other. Empty: the block stays hidden.
-  version: "v1.8.0",
-  sha256: { mac: "617b77ff48ac2772d1b4ff60497746cae6bf169b0cdd7629396288f41aee9b04", win: "bbc1ac1cfd3afc46deb43be447fb0cdd140cf3f66fd8b37124fd7a3510f3737e" },
+  version: "v1.9.0",
+  sha256: { sh: "0826d3a36499199c53ca6464d953e51d6d563a33d4838d69fa7a1b34fefeaa4c", ps1: "e645fc42494751f4875022e9bc0dd71eb2025f97d028827726e07feec32b195a" },
 };
 
 const CMD = {
   mac: `curl -LsSf ${RELEASE.installBase}/install.sh | sh`,
+  linux: `curl -LsSf ${RELEASE.installBase}/install.sh | sh`,
   win: `powershell -ExecutionPolicy ByPass -c "irm ${RELEASE.installBase}/install.ps1 | iex"`,
 };
 
 const pinned = `https://github.com/fjotur/fjotur/releases/download/${RELEASE.version}`;
 const CHECK = {
   mac: `curl -LsSfO ${pinned}/install.sh\nshasum -a 256 install.sh\nsh install.sh`,
+  linux: `curl -LsSfO ${pinned}/install.sh\nsha256sum install.sh\nsh install.sh`,
   win: `Invoke-WebRequest ${pinned}/install.ps1 -OutFile install.ps1\n(Get-FileHash install.ps1).Hash\npowershell -ExecutionPolicy ByPass -File install.ps1`,
 };
 
@@ -375,16 +378,18 @@ if (PAGE.lang === "en" && /^\/(index\.html)?$/.test(location.pathname)) {
   }
   if (want && want !== "en" && PAGE.paths[want]) location.replace(PAGE.paths[want]);
 }
-let os = /Win/.test(navigator.platform || navigator.userAgent) ? "win" : "mac";
+const here = navigator.platform || navigator.userAgent;
+let os = /Win/.test(here) ? "win" : /Linux/.test(here) && !/Android/.test(navigator.userAgent) ? "linux" : "mac";
 
 function render() {
   for (const el of document.querySelectorAll("[data-contact]")) el.hidden = !RELEASE.links.contact;
   for (const el of document.querySelectorAll("[data-contact][data-link]")) el.href = RELEASE.links.contact;
   for (const b of document.querySelectorAll("[data-os]")) b.setAttribute("aria-selected", String(b.dataset.os === os));
   document.getElementById("cmd").textContent = CMD[os];
-  document.getElementById("check").hidden = !RELEASE.sha256[os];
+  const hash = RELEASE.sha256[os === "win" ? "ps1" : "sh"];  // the Mac and Linux run the same script
+  document.getElementById("check").hidden = !hash;
   document.getElementById("checkCmd").textContent = CHECK[os];
-  document.getElementById("hash").textContent = os === "win" ? RELEASE.sha256[os].toUpperCase() : RELEASE.sha256[os];
+  document.getElementById("hash").textContent = os === "win" ? hash.toUpperCase() : hash;
 }
 
 document.getElementById("lang").addEventListener("change", (e) => {

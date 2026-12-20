@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fjotur — 把你的设备连起来，跑一台跑不动的模型。</title>
-<meta name="description" content="Fjotur 把你手上的设备连在一起，比如 Mac 和装了 NVIDIA 显卡的 PC，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。">
+<meta name="description" content="Fjotur 把你手上的 Mac、Windows 和 Linux 电脑连在一起，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。">
 <link rel="canonical" href="https://fjotur.com/zh-hans/">
 <link rel="alternate" hreflang="en" href="https://fjotur.com/">
 <link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/">
@@ -15,14 +15,14 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Fjotur">
 <meta property="og:title" content="Fjotur — 把你的设备连起来，跑一台跑不动的模型。">
-<meta property="og:description" content="Fjotur 把你手上的设备连在一起，比如 Mac 和装了 NVIDIA 显卡的 PC，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。">
+<meta property="og:description" content="Fjotur 把你手上的 Mac、Windows 和 Linux 电脑连在一起，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。">
 <meta property="og:url" content="https://fjotur.com/zh-hans/">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="https://fjotur.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur 把你手上的设备连在一起，比如 Mac 和装了 NVIDIA 显卡的 PC，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。", "url": "https://fjotur.com/zh-hans/", "inLanguage": "zh-Hans", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows", "softwareVersion": "1.8.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur 把你手上的 Mac、Windows 和 Linux 电脑连在一起，跑任何一台单独都放不下的模型；一大批工作也能分给几台一起做。不管在哪一台算，写出来的字都一样；中途关掉一台，只要别的设备放得下，回答会接着写，字也跟没事时一样。它开源、免费，数据始终留在你自己的机器上。", "url": "https://fjotur.com/zh-hans/", "inLanguage": "zh-Hans", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "1.9.0", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
 <link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
@@ -266,7 +266,7 @@
 
   <div class="story">
     <div class="scenes">
-      <div class="scene" data-scene="1"><h2 data-t="f1t">跑放不下的模型</h2><p data-t="f1">Fjotur 会把模型分成几段，让每台各算自己的那一段，所以只要合起来的内存够，模型就跑得动。</p></div>
+      <div class="scene" data-scene="1"><h2 data-t="f1t">跑放不下的模型</h2><p data-t="f1">Fjotur 会把模型分成几段，让每台各算自己的那一段，所以只要合起来的内存够，像 Qwen4-35B-A3B 这么大的模型也跑得动，上下文最长可以选到 128K。</p></div>
       <div class="scene" data-scene="2"><h2 data-t="f2t">走掉一台，接着写</h2><p data-t="f2">如果算到一半有一台离开，只要别的机器放得下它那一份，就会接手把回答写完，而且写出来的内容一个字都不会变。</p></div>
       <div class="scene" data-scene="3"><h2 data-t="f3t">不同厂商，同一段字</h2><p data-t="f3">只要问题、温度和种子都相同，不管是 Mac、NVIDIA 显卡还是处理器，写出来的都会是同一段文字。</p></div>
       <div class="scene" data-scene="4"><h2 data-t="f5t">你用的时候会让开</h2><p data-t="f5">当你开着全屏的游戏或视频，或者笔记本拔掉电源改用电池时，那台会自动停下来让给你；等你退出全屏、插回电源，它就会恢复。</p></div>
@@ -294,6 +294,7 @@
     <div class="tabs" role="tablist">
       <button role="tab" data-os="mac" aria-selected="true">macOS</button>
       <button role="tab" data-os="win" aria-selected="false">Windows</button>
+      <button role="tab" data-os="linux" aria-selected="false">Linux</button>
     </div>
     <div class="cmd"><code id="cmd"></code><button class="copy" id="copy" data-t="copy">复制</button></div>
     <p class="note" data-t="installNote">每一台电脑都粘贴这一行就好，不需要管理员权限。</p>
@@ -316,7 +317,7 @@
 
   <section class="reveal">
     <h2 data-t="needTitle">你需要</h2>
-    <p data-t="need">你需要两台以上的电脑，可以是使用 Apple 芯片的 Mac，也可以是装了 NVIDIA 显卡的 Windows 电脑（Linux 之后也会支持），接在同一个网络上就好，不用注册，也不用另外装别的东西。想在外面也连回家，目前还要用免费的 Tailscale。如果只有一台电脑，Fjotur 就帮不上忙了。</p>
+    <p data-t="need">你需要两台以上的电脑，Apple 芯片的 Mac、Windows 和 Linux（在 Ubuntu 24.04 上测过）都可以。有 NVIDIA 显卡的话会一起用上，AMD 和 Intel 的显卡目前还不支持。这些电脑接在同一个网络上就好，不用注册，也不用另外装别的东西。想在外面也连回家，目前还要用免费的 Tailscale。如果只有一台电脑，Fjotur 就帮不上忙了。</p>
   </section>
 
   <section id="pricing"><div class="reveal">
@@ -343,18 +344,20 @@ const RELEASE = {
   links: { source: "https://github.com/fjotur/fjotur", contact: "" },
   // Filled in at each release from the owner-signed manifest: the version and the SHA-256 of its two install scripts.
   // The site and GitHub are two channels, so a script swapped on one shows up against the other. Empty: the block stays hidden.
-  version: "v1.8.0",
-  sha256: { mac: "617b77ff48ac2772d1b4ff60497746cae6bf169b0cdd7629396288f41aee9b04", win: "bbc1ac1cfd3afc46deb43be447fb0cdd140cf3f66fd8b37124fd7a3510f3737e" },
+  version: "v1.9.0",
+  sha256: { sh: "0826d3a36499199c53ca6464d953e51d6d563a33d4838d69fa7a1b34fefeaa4c", ps1: "e645fc42494751f4875022e9bc0dd71eb2025f97d028827726e07feec32b195a" },
 };
 
 const CMD = {
   mac: `curl -LsSf ${RELEASE.installBase}/install.sh | sh`,
+  linux: `curl -LsSf ${RELEASE.installBase}/install.sh | sh`,
   win: `powershell -ExecutionPolicy ByPass -c "irm ${RELEASE.installBase}/install.ps1 | iex"`,
 };
 
 const pinned = `https://github.com/fjotur/fjotur/releases/download/${RELEASE.version}`;
 const CHECK = {
   mac: `curl -LsSfO ${pinned}/install.sh\nshasum -a 256 install.sh\nsh install.sh`,
+  linux: `curl -LsSfO ${pinned}/install.sh\nsha256sum install.sh\nsh install.sh`,
   win: `Invoke-WebRequest ${pinned}/install.ps1 -OutFile install.ps1\n(Get-FileHash install.ps1).Hash\npowershell -ExecutionPolicy ByPass -File install.ps1`,
 };
 
@@ -375,16 +378,18 @@ if (PAGE.lang === "en" && /^\/(index\.html)?$/.test(location.pathname)) {
   }
   if (want && want !== "en" && PAGE.paths[want]) location.replace(PAGE.paths[want]);
 }
-let os = /Win/.test(navigator.platform || navigator.userAgent) ? "win" : "mac";
+const here = navigator.platform || navigator.userAgent;
+let os = /Win/.test(here) ? "win" : /Linux/.test(here) && !/Android/.test(navigator.userAgent) ? "linux" : "mac";
 
 function render() {
   for (const el of document.querySelectorAll("[data-contact]")) el.hidden = !RELEASE.links.contact;
   for (const el of document.querySelectorAll("[data-contact][data-link]")) el.href = RELEASE.links.contact;
   for (const b of document.querySelectorAll("[data-os]")) b.setAttribute("aria-selected", String(b.dataset.os === os));
   document.getElementById("cmd").textContent = CMD[os];
-  document.getElementById("check").hidden = !RELEASE.sha256[os];
+  const hash = RELEASE.sha256[os === "win" ? "ps1" : "sh"];  // the Mac and Linux run the same script
+  document.getElementById("check").hidden = !hash;
   document.getElementById("checkCmd").textContent = CHECK[os];
-  document.getElementById("hash").textContent = os === "win" ? RELEASE.sha256[os].toUpperCase() : RELEASE.sha256[os];
+  document.getElementById("hash").textContent = os === "win" ? hash.toUpperCase() : hash;
 }
 
 document.getElementById("lang").addEventListener("change", (e) => {
