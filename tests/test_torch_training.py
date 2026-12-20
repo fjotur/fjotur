@@ -32,11 +32,16 @@ RATE = 0.001  # plain steps on these two layers overshoot from about 0.01 on
 
 
 @pytest.fixture(scope="module")
-def library():
+def here():
+    """The model is on this machine: the engine would fetch one that is not, and no test downloads anything."""
     from huggingface_hub import try_to_load_from_cache
 
     if not isinstance(try_to_load_from_cache(REPO, "config.json"), str):
         pytest.skip(f"{REPO} is not on this machine")
+
+
+@pytest.fixture(scope="module")
+def library(here):
     model = transformers.AutoModelForCausalLM.from_pretrained(REPO, torch_dtype=torch.float32, local_files_only=True)
     model.eval()
     return model
@@ -60,7 +65,7 @@ def library_gradients(model, examples):
 
 
 @pytest.fixture()
-def device():
+def device(here):
     engine = TorchEngine("cpu", "float32")
     agent = DeviceAgent("t", engine, 8 * 2**30)
     agent.assign([Slot("0", 2, None, frozenset({FRONT, BACK, WHOLE}), writable=frozenset({BACK}))])

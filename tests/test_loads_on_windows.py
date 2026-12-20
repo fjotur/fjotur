@@ -22,6 +22,12 @@ for module in sorted(sys.stdlib_module_names - {"antigravity", "this", "idlelib"
         importlib.import_module(module)
     except BaseException:
         pass
+# So are the libraries the engines use, where they are here: theirs for Windows are other builds (numpy asks Linux for its name).
+for module in ("numpy", "torch", "safetensors", "transformers"):
+    try:
+        importlib.import_module(module)
+    except ImportError:
+        pass
 for name in sys.argv[1].split(","):
     if hasattr(os, name):
         delattr(os, name)

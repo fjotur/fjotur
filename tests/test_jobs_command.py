@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import resource
 import shutil
 import subprocess
 import sys
@@ -681,7 +682,9 @@ def test_a_command_over_before_it_was_ever_measured_still_has_its_peak_memory(pl
     desk.submit("owner", job("short", ["/usr/bin/python3", "-c", "x = bytearray(150 * 2**20)"]))
     state = drive(runner, folder, "owner", "short")
     assert state["state"] == "done", state
-    assert 0.14 < state["peak_memory_gib"] < 0.5
+    # Linux counts what started a command as the command's too (``PosixTools.finished``): here that is the tests' own process.
+    starter = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20 if sys.platform == "linux" else 0.0
+    assert 0.14 < state["peak_memory_gib"] < max(0.5, starter + 0.1)
 
 
 @pytest.mark.skipif(os.uname().sysname != "Darwin", reason="macOS counts a process's memory its own way")

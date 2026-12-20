@@ -90,7 +90,8 @@ class PosixTools:
 
     def finished(self, process) -> tuple[int | None, float | None]:
         """Its exit code once it has ended (None while it runs), and the most memory it held, as the system kept it
-        for the process and the children it waited for (a short command is over before it is ever measured)."""
+        for the process and the children it waited for (a short command is over before it is ever measured). Linux
+        keeps the figure through the start of a program, so there it is never less than this runner itself held."""
         if process.returncode is not None:
             return process.returncode, None
         pid, status, usage = os.wait4(process.pid, os.WNOHANG)
