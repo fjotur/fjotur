@@ -51,7 +51,7 @@ def made(folder, config, family) -> str:
     for name, w in tree_flatten(model.parameters()):
         weights[name] = mx.random.normal(w.shape) * (0.5 if w.ndim > 1 else 0.1) + (1.0 if "norm" in name and w.ndim == 1 else 0.0)
     text = getattr(model, "language_model", model)
-    tied = text.args.tie_word_embeddings
+    tied = getattr(text.args, "tie_word_embeddings", not hasattr(text, "lm_head"))
     scoring = next(name for name in weights if name.endswith("embed_tokens.weight" if tied else "lm_head.weight"))
     rows = np.array(weights[scoring])
     rows[SAME[1]] = rows[SAME[0]]
@@ -86,6 +86,36 @@ def looks_back(tmp_path_factory):
     engine.load(whole)
     yield engine, whole
     engine.close()
+
+
+SMALL = {**QWEN2, "head_dim": 16, "rope_theta": 10000.0}
+GRANITE = {"model_type": "granite", "logits_scaling": 1.0, "attention_multiplier": 1.0, "embedding_multiplier": 1.0, "residual_multiplier": 1.0,
+           "attention_bias": False, "mlp_bias": False}
+MORE = {
+    "a window": ({"model_type": "gemma3_text", "sliding_window": 8}, "RotatingKVCache"),
+    "a token's numbers made larger": ({**GRANITE, "embedding_multiplier": 3.0}, "it does more with"),
+    "the scores made smaller": ({**GRANITE, "logits_scaling": 8.0}, "it does more with"),
+}
+
+
+@pytest.mark.parametrize("what", MORE)
+def test_a_family_that_does_more_than_its_layers_is_refused_and_not_computed_wrongly(what, tmp_path):
+    more, why = MORE[what]
+    engine = MlxEngine()
+    try:
+        with pytest.raises(EngineError, match=why):
+            engine.load(ChunkRef(made(tmp_path / "model", {**SMALL, **more}, more["model_type"])))
+    finally:
+        engine.close()
+
+
+def test_the_same_family_doing_no_more_is_computed_as_the_library_does(tmp_path):
+    whole, engine = ChunkRef(made(tmp_path / "model", {**SMALL, **GRANITE}, "granite")), MlxEngine()
+    try:
+        engine.load(whole)
+        assert np.array_equal(scores(engine.run(whole, "a", tokens=PROMPT, last=len(PROMPT), with_scores=True)), library(whole, [PROMPT]))
+    finally:
+        engine.close()
 
 
 def scores(out) -> np.ndarray:

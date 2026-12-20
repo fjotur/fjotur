@@ -3,7 +3,10 @@
 Covers models that MLX-LM lays out as token table, a list of layers, a final
 norm and an output layer (the Qwen and Llama families among them), whether
 that is the whole of what it loads or the text model of a family that reads
-pictures too. Anything else is refused when it is loaded, not guessed at.
+pictures too. Anything else is refused when it is loaded, not guessed at: so is
+a family laid out so that does more to the stream than its layers do, before
+the first, after the last or to the scores (Gemma scales a token's numbers,
+Muse Glimmer normalises them), or whose layers look back over a window.
 
 What a job remembers of a layer is what the library keeps for that layer.
 Of a layer that looks back those are the keys and values of each position,
@@ -113,6 +116,65 @@ class _Model:
         from mlx.utils import tree_flatten
 
         return sum(value.nbytes for m in self.module(piece) for _, value in tree_flatten(m.parameters()))
+
+
+class _Passing:
+    """Stands where a layer stands and lets the stream through unchanged, keeping what came (``seen``); asked for
+    anything else, it is the layer."""
+
+    def __init__(self, layer, seen: list) -> None:
+        self._layer, self._seen = layer, seen
+
+    def __call__(self, h, *_, **__):
+        self._seen.append(h)
+        return h
+
+    def __getattr__(self, name):
+        return getattr(self._layer, name)
+
+
+class _Given:
+    """Stands where the token table and the output layer stand: every token is the numbers given, and what is scored
+    comes back as it came."""
+
+    def __init__(self, h) -> None:
+        self._h = h
+
+    def __call__(self, x):
+        return self._h if x.ndim == 2 else x
+
+    def as_linear(self, x):
+        return x
+
+
+def _does_more(model: _Model) -> str | None:
+    """What the library does with this family that this engine does not, or None. Found by taking the library's own
+    way from tokens to scores with nothing in it but the final norm: what reaches the layers is then what the table
+    gave, and what comes out that norm of it, or the family has a step of its own. (Both are looked at: a norm gives
+    the same for a stream made larger.) No layer and no table is read for it."""
+    import mlx.core as mx
+    from mlx_lm.models.cache import ArraysCache, KVCache
+
+    other = sorted({type(kept).__name__ for kept in model.memory() if type(kept) not in (KVCache, ArraysCache)})
+    if other:
+        return f"its layers remember in a way not kept here ({', '.join(other)})"
+    text, inner, head = model.text, model.inner, None if model.tied else model.text.lm_head
+    layers, table, width = inner.layers, inner.embed_tokens, inner.norm.weight.shape[-1]
+    h, seen = mx.random.normal((1, 3, width), key=mx.random.key(0)), []
+    try:
+        inner.layers, inner.embed_tokens = [_Passing(layer, seen) for layer in layers], _Given(h)
+        if head is not None:
+            text.lm_head = _Given(h)
+        scored = text(mx.array([[0, 1, 2]]))
+        same = all(got.shape == want.shape and mx.allclose(got.astype(mx.float32), want.astype(mx.float32), rtol=1e-3, atol=1e-5).item()
+                   for got, want in ((seen[0], h), (seen[-1], h), (scored, inner.norm(h))))
+    except Exception as error:  # whatever it is, it is not the way this engine takes
+        return f"its own way from tokens to scores could not be followed ({type(error).__name__}: {error})"
+    finally:
+        inner.layers, inner.embed_tokens = layers, table
+        if head is not None:
+            text.lm_head = head
+    return None if same else "it does more with a token's numbers or with the scores than its layers and its norm do"
 
 
 @dataclass
@@ -406,7 +468,11 @@ class MlxEngine:
             if not isinstance(kind, mx.Dtype) or not mx.issubdtype(kind, mx.floating):
                 raise EngineError(f"{weights}: asked to be computed in {dtype!r}, which is no kind of floating-point number here")
             text.set_dtype(kind)  # (still unread: each number is turned as it is read)
-        return _Model(text)
+        opened = _Model(text)
+        more = _does_more(opened)
+        if more:
+            raise EngineError(f"{weights}: not computed by this engine: {more}")
+        return opened
 
     def _load(self, ref: ChunkRef) -> int:
         import mlx.core as mx
