@@ -1359,6 +1359,7 @@ class Pool:
             instance = instance_of(name) or ""
             if agent is None:
                 self._refused = {key: why for key, why in self._refused.items() if key[0] != name}  # gone: next time it is tried anew
+                self._refused_beside = {key: others for key, others in self._refused_beside.items() if key[0] != name}
                 continue
             if (name, instance) in self._refused:
                 beside = self._refused_beside.get((name, instance))
