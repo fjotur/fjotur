@@ -32,23 +32,11 @@ import warnings
 from .forward import ROUNDING
 
 # What every kernel's text begins with: the whole number, and the steps that round as every core carries them.
-# Two things NVIDIA's compiler has in a form another maker's does not, said here once for every kernel. AMD's compiles the
-# same text for its cards (it says so by ``__HIPCC_RTC__`` or ``__HIP__``): it has no word for the product of four pairs
-# of bytes, so that is written out; and it takes the mask of the threads that hand each other a number only as a
-# whole number of 64 bits. (The threads that work together are 32 on its cards of this kind too; where a card has 64,
-# a row's 32 still only use what was handed on among themselves.)
-ANOTHER_MAKERS = r"""
-#if defined(__HIPCC_RTC__) || defined(__HIP__)
-static __device__ int __dp4a(int a, int b, int sum) {
-    for (int i = 0; i < 4; i++) sum += (int)(signed char)(a >> (8 * i)) * (int)(signed char)(b >> (8 * i));
-    return sum;
-}
-#define TOGETHER 0xffffffffull
-#else
-#define TOGETHER 0xffffffff
-#endif
-"""
-BEGINNING = "typedef long long whole;\n" + ANOTHER_MAKERS + "struct rounds {\n" + ROUNDING.read_text().replace("ROUNDS", "static __device__") + "};\n"
+# The kernels are written in the words of NVIDIA's compiler. A maker whose compiler has other words for two of them (the
+# product of four pairs of bytes, ``__dp4a``, and the mask that says every thread of a group takes part, ``TOGETHER``)
+# says its own before this text (``makers``: ``kernel_prelude``), and this text does not ask whose compiler reads it.
+TOGETHER = "#ifndef TOGETHER\n#define TOGETHER 0xffffffff\n#endif\n"
+BEGINNING = "typedef long long whole;\n" + TOGETHER + "struct rounds {\n" + ROUNDING.read_text().replace("ROUNDS", "static __device__") + "};\n"
 SOURCE = BEGINNING + r'''
 /* ``weights``: runs x rows x quads of four bytes. ``values``: the position's, runs x quads of four bytes.
    ``steps``: what each run's values were divided by. ``out``: rows. Numbers that are not addresses come as 32-bit

@@ -4460,26 +4460,21 @@ def test_a_cards_kernels_are_text_amds_compiler_takes_and_give_the_same_there(ex
         test_the_cards_kernel_sums_each_position_against_bytes_of_its_own(exported, name)
 
 
-def test_the_kernel_made_from_text_that_sums_byte_products_gives_the_same_as_either_makers_compiler_reads_it(tmp_path):
+def test_the_kernel_made_from_text_that_sums_byte_products_gives_the_same_as_either_makers_compiler_reads_it(tmp_path, monkeypatch):
     """The kernel a card makes from text for sums of byte products (``card_fused``'s ``dotted``) has the product of
-    four pairs of bytes as one word where NVIDIA's compiler reads it and written out where AMD's does. Its text,
-    compiled here both ways (no card's compiler has no stand-in for the kernels made from text), gives the sums
-    multiplied out a byte at a time, bytes of either sign and the largest among them."""
+    four pairs of bytes as one word, which NVIDIA's compiler has and AMD's has not: AMD's maker says it before the
+    text. The text each maker hands on to be made a kernel, compiled here (no stand-in runs the kernels made from
+    text), gives the sums multiplied out a byte at a time, bytes of either sign and the largest among them."""
     import subprocess
 
+    from torch.cuda import jiterator
+
+    from fjotur.engines import makers
     from fjotur.engines.whole import card, card_fused
 
-    piece, text = card.PIECE, card_fused.KERNELS["dotted"][2]
-    program = r"""
-#include <cstdio>
-typedef long long whole;
-#ifndef __HIPCC_RTC__
-static inline int __dp4a(int a, int b, int sum) {
-    for (int i = 0; i < 4; i++) sum += (int)(signed char)(a >> (8 * i)) * (int)(signed char)(b >> (8 * i));
-    return sum;
-}
-#endif
-""" + text + r"""
+    monkeypatch.setattr(jiterator, "_create_jit_fn", lambda code, **named: code)  # (what would be made a kernel: its text)
+    piece, (results, named, text) = card.PIECE, card_fused.KERNELS["dotted"]
+    main = r"""
 int main() {
     const long long runs = 3, rows = 5, positions = 4, wide = PIECE * 3;
     static signed char w[3 * 5 * PIECE * 3], x[3 * 4 * PIECE * 3];
@@ -4499,12 +4494,19 @@ int main() {
     return 0;
 }
 """.replace("PIECE", str(piece))
-    (tmp_path / "dotted.cpp").write_text(program)
-    compiler = [*core.compiling()[0][:-1], "c++"]
+    nvidias_word = """static inline int __dp4a(int a, int b, int sum) {
+    for (int i = 0; i < 4; i++) sum += (int)(signed char)(a >> (8 * i)) * (int)(signed char)(b >> (8 * i));
+    return sum;
+}
+"""
+    compiler, _, system, _ = core.compiling()
     said = []
-    for more in ([], ["-D__HIPCC_RTC__"]):
-        subprocess.run([*compiler, "-std=c++17", "-O1", *more, "-o", str(tmp_path / "dotted"), str(tmp_path / "dotted.cpp")], check=True)
-        ran = subprocess.run([str(tmp_path / "dotted")], capture_output=True, text=True)
+    for maker, has in ((makers.Nvidia(torch), nvidias_word), (makers.Amd(torch), "")):
+        handed_on = maker.kernel_from_text(text, results, named)
+        assert ("__dp4a(a, b, sum)" in handed_on) == (maker.name == "amd")  # (only AMD's is told what the word means)
+        (tmp_path / "dotted.cpp").write_text("#include <cstdio>\ntypedef long long whole;\n" + has + handed_on + main)
+        subprocess.run([*compiler[:-1], "c++", "-std=c++17", "-O1", "-o", str(tmp_path / "dotted.exe"), str(tmp_path / "dotted.cpp"), *system], check=True)
+        ran = subprocess.run([str(tmp_path / "dotted.exe")], capture_output=True, text=True)
         assert ran.returncode == 0, ran.stdout
         said.append(ran.stdout)
     assert said[0] == said[1] and said[0].strip() not in ("", "0")

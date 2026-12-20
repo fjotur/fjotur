@@ -25,6 +25,7 @@ import pathlib
 import subprocess
 import tempfile
 
+from fjotur.engines import makers
 from fjotur.engines.whole import card_own, card_several, forward
 
 BEFORE = r"""
@@ -145,7 +146,7 @@ static inline void __syncthreads() { the_block.wait(); }
 
 /* Four pairs of bytes multiplied and added to a sum: one instruction on the card. (AMD's compiler has no such
    word: there the kernels' own text has to say it, and here nothing does it for them.) */
-#ifndef __HIPCC_RTC__
+#ifndef AS_AMDS_COMPILER
 static inline int __dp4a(int a, int b, int sum) {
     for (int i = 0; i < 4; i++) sum += (int)(signed char)(a >> (8 * i)) * (int)(signed char)(b >> (8 * i));
     return sum;
@@ -161,7 +162,7 @@ static inline int __dp4a(int a, int b, int sum) {
 #endif
 static long long handed[1024];
 /* (AMD's compiler takes the mask of the threads meant only as a whole number of 64 bits, and stops at any other.) */
-#ifdef __HIPCC_RTC__
+#ifdef AS_AMDS_COMPILER
 #define MASKED template <typename Mask, typename T> static inline T
 #define MASK Mask
 #define MASK_CHECKED static_assert(sizeof(Mask) == 8, "The mask must be a 64-bit integer.")
@@ -269,13 +270,14 @@ def built(folder: pathlib.Path, turns: str = TURNS[0], text: str | None = None, 
     ``lanes``: threads that work together (``LANES`` if not said). ``checked``: what the language leaves undefined (a sum past
     what its type holds, a shift it does not define) is written to the error stream when it happens: two compilers may
     make two things of it. ``as_amd``: the text is taken as AMD's compiler takes it, as far as that is known from its headers:
-    it is told so the same way (``__HIPCC_RTC__``), has no product of four pairs of bytes, and takes a mask of 64 bits only."""
+    it has no product of four pairs of bytes and takes a mask of 64 bits only, and reads first what AMD's maker says before a kernel's text (``makers.Amd.kernel_prelude``)."""
     compiler, _, system, suffix = forward.compiling()
-    (folder / "kernels.cpp").write_text(BEFORE + (card_own.SOURCE + AFTER if text is None else text))
+    told_first = makers.Amd(None).kernel_prelude() if as_amd else ""
+    (folder / "kernels.cpp").write_text(BEFORE + told_first + (card_own.SOURCE + AFTER if text is None else text))
     plus = [*compiler[:-1], "c++"]  # the same compiler, taking C++
     out = folder / f"kernels{suffix}"
     how = {"in one thread": ["-Wno-deprecated-declarations"], "real threads": ["-DREAL_THREADS"]}[turns]
-    more = [f"-DLANES={LANES if lanes is None else lanes}", *(["-fsanitize=undefined", "-fno-omit-frame-pointer"] if checked else []), *(["-D__HIPCC_RTC__"] if as_amd else [])]
+    more = [f"-DLANES={LANES if lanes is None else lanes}", *(["-fsanitize=undefined", "-fno-omit-frame-pointer"] if checked else []), *(["-DAS_AMDS_COMPILER"] if as_amd else [])]
     subprocess.run([*plus, "-std=c++17", "-O1", "-shared", "-pthread", *how, *more, "-o", str(out), str(folder / "kernels.cpp"), *system], check=True)
     return ctypes.CDLL(str(out))
 

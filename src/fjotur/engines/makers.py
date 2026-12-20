@@ -75,6 +75,12 @@ class Maker:
         """The kernel ``name`` of ``source``, written by hand, compiled for this device."""
         raise NotImplementedError(f"{self.name}: no kernel written by hand is compiled here")
 
+    def kernel_prelude(self) -> str:
+        """What this maker's compiler must be told before it reads a kernel's text, which is written in the words
+        of NVIDIA's: lines for the preprocessor, so that they can stand before a text or where a function's body
+        begins. Nothing, for a maker whose compiler has those words."""
+        return ""
+
     def byte_products(self):
         """What gives sums of products of bytes for several positions (``card_bytes.ByteProducts``), or None."""
         return None
@@ -145,6 +151,9 @@ class Nvidia(Maker):
     def kernel_from_text(self, code: str, results: int, named: dict):
         from torch.cuda.jiterator import _create_jit_fn, _create_multi_output_jit_fn
 
+        if self.kernel_prelude():  # (the text is one function and nothing may stand before it: said where its body begins)
+            head, body = code.split("{", 1)
+            code = head + "{\n" + self.kernel_prelude() + body
         return _create_jit_fn(code, **named) if results == 1 else _create_multi_output_jit_fn(code, results, **named)
 
     def kernels_from_text(self) -> tuple[bool, str]:
@@ -157,7 +166,7 @@ class Nvidia(Maker):
         return True, ""
 
     def compile_kernel(self, source: str, name: str):
-        return self.t.cuda._compile_kernel(source, name)
+        return self.t.cuda._compile_kernel(self.kernel_prelude() + source, name)
 
     def byte_products(self):
         from .whole.card_bytes import ByteProducts
@@ -213,6 +222,17 @@ class Amd(Nvidia):
 
     def byte_products(self):
         return None
+
+    def kernel_prelude(self) -> str:
+        # As far as AMD's headers say (HIP's, of ROCm 10.2), and compiled by no card of AMD's yet: its compiler has no
+        # word for the product of four pairs of bytes, so the four are written out (the bytes signed, as the kernels
+        # mean them; what is handed to it is read four times, and the kernels hand it nothing that changes by being
+        # read); and where threads of a group hand each other numbers it takes the mask that says "every thread" in
+        # 64 bits only, and does not compile with one of 32.
+        return ("#define TOGETHER 0xffffffffull\n"
+                "#define BYTE_OF(word, at) ((int)(signed char)((int)(word) >> (at)))\n"
+                "#define __dp4a(a, b, sum) ((int)(sum) + BYTE_OF(a, 0) * BYTE_OF(b, 0) + BYTE_OF(a, 8) * BYTE_OF(b, 8)"
+                " + BYTE_OF(a, 16) * BYTE_OF(b, 16) + BYTE_OF(a, 24) * BYTE_OF(b, 24))\n")
 
     def built_for(self):
         return getattr(self.t.version, "hip", None)

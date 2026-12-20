@@ -122,3 +122,17 @@ def test_intels_own_graphics_is_told_apart():
     t.xpu = types.SimpleNamespace(get_device_properties=lambda n: types.SimpleNamespace(is_integrated_gpu=n == 0))
     intel = makers.Intel(t)
     assert intel.integrated(0) and not intel.integrated(1)
+
+
+def test_amds_maker_says_before_a_kernels_text_what_its_compiler_has_no_word_for_and_nvidias_says_nothing():
+    """The kernels are written in the words of NVIDIA's compiler. What AMD's needs told is said by its maker, before
+    a kernel written by hand and where the body begins of one made from text (nothing may stand before that one)."""
+    seen = []
+    cuda = types.SimpleNamespace(_compile_kernel=lambda source, name: seen.append(source) or name)
+    t = types.SimpleNamespace(cuda=cuda)
+    nvidia, amd = makers.Nvidia(t), makers.Amd(t)
+    assert nvidia.kernel_prelude() == "" and makers.Maker(t).kernel_prelude() == ""
+    assert nvidia.compile_kernel("the text", "one") == "one" and amd.compile_kernel("the text", "one") == "one"
+    assert seen == ["the text", amd.kernel_prelude() + "the text"]
+    told = amd.kernel_prelude()
+    assert "#define __dp4a(" in told and "#define TOGETHER 0xffffffffull" in told and all(line.startswith("#define ") for line in told.splitlines())
