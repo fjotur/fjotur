@@ -2361,6 +2361,40 @@ def read_on_a_card_as_the_reference_reads(model, reference, how, sizes=(1, 2, 30
         assert np.array_equal(row[-1], reference.forward(texts[3])[0].numpy()), how
 
 
+class DividedByOneNumber(torch.utils._python_dispatch.TorchDispatchMode):
+    """Notes each division of floating point by one number for all (not a power of two) that is asked of the library."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        name = str(func).removeprefix("aten.")
+        if name.split(".")[0] in ("div", "div_", "true_divide", "true_divide_") and len(args) == 2 and not (kwargs or {}).get("rounding_mode"):
+            over, by = args
+            one = by if not isinstance(by, torch.Tensor) else by.item() if by.numel() == 1 else None
+            if isinstance(over, torch.Tensor) and over.dtype.is_floating_point and one is not None and math.frexp(float(one))[0] != 0.5:
+                self.seen.append((name, tuple(over.shape), float(one)))
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_a_cards_core_asks_the_library_for_no_division_by_one_number(exported, name):
+    """A card's library may divide floating point by one number for all as it multiplies by one over it (CUDA's does),
+    and the last place of what it gives is then not a processor's: the card's core, going by the library's steps
+    alone, asks for no such division, whether the values are mixed or not, so that each step's numbers are the
+    same on any card and not only what comes of them."""
+    arrays = exported[name]
+    with DividedByOneNumber() as divided, torch.no_grad():
+        model = cards_core("step by step").open(arrays)
+        for piece in [*range(model.layers), "table", "scores"]:
+            model.hold(piece)
+        job, text = model.job(64), tokens(12, 5)
+        model.part(job, tokens=text[:9], wanted=9, scores=True)
+        model.part(job, tokens=text[9:], wanted=3, scores=True)
+    assert not divided.seen, divided.seen[:5]
+
+
 @pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
 def test_several_streams_to_a_position_are_the_references_on_a_cards_core(exported_several_streams, how):
     """A model that keeps four streams to a position, on a card's core: a text read in calls of several sizes, jobs

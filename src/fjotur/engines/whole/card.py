@@ -2810,13 +2810,14 @@ class OnCard:
         t = self.card.t
         runs = self._in_runs(v)
         largest = runs.abs().amax(dim=-1, keepdim=True)
-        step = t.clamp(t.floor((largest + 126.5) / 127.0), min=1.0)
+        # The step is divided in whole numbers. Divided in floating point by 127 it was the same step, but not the
+        # same quotient on every device: a card's library may multiply by one over a number that is the same for
+        # all (CUDA's does), and the last place of that is not a processor's.
+        step = t.clamp(t.div(largest.long() + 126, 127, rounding_mode="floor"), min=1).float()  # a run of nothing has a step all the same
         if not self.mix:
             return t.floor((2.0 * runs + step + 0.5) / (2.0 * step)), step.long()
         # Mixed values and their steps are too large for the half-step to be enough room: the division's result is
         # set right in whole numbers by what is left over.
-        over = largest.long() + 126 - step.long() * 127  # the step is right when this is from 0 to 126
-        step = t.clamp(step + (over >= 127).float() - (over < 0).float(), min=1.0)  # a run of nothing has a step all the same
         twice, top = (2.0 * step).long(), (2.0 * runs + step).long()
         narrow = t.floor((2.0 * runs + step) / (2.0 * step)).long()
         left = top - narrow * twice
