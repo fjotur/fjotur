@@ -2282,6 +2282,10 @@ def cards_core(how):
         import kernels_on_a_processor
 
         return card.Card("cpu", kept=None if how.endswith("step by step") else card.computed_again, own=kernels_on_a_processor.here(torch))
+    if how.startswith(FROM_TEXT):  # the kernels a card's compiler makes of text, of the same text (and the card's own, as above): products as bytes
+        import kernels_from_text_on_a_processor
+
+        return card.Card("cpu", kept=None if how.endswith("step by step") else card.computed_again, products=None, maker=kernels_from_text_on_a_processor.FromTextOnAProcessor(torch))
     # (the first three are without kernels of the card's own, and said to be: run on a card whose maker has some
     # (``experiments/other-makers/compared_in_tests.py``), a core not told would be given them)
     return {"step by step": lambda: card.Card("cpu", kept=None, own=None), "passes kept": lambda: card.Card("cpu", kept=card.computed_again, own=None),
@@ -2291,6 +2295,7 @@ def cards_core(how):
             "recorded, no kernel of its own": lambda: card.Card("cuda", own=None), "on a card, step by step": lambda: card.Card("cuda", kept=None)}[how]()
 
 
+FROM_TEXT = "runs of steps as kernels"  # (``kernels_from_text_on_a_processor``: what a card with a compiler goes by, without the card)
 CARDS = ["step by step", "passes kept", "weights as bytes", "memory where it lies", "memory where it lies, step by step"]
 if torch.cuda.is_available():
     CARDS += ["recorded", "recorded, separate steps", "recorded, no kernel of its own", "on a card, step by step"]

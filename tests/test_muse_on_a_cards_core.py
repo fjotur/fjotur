@@ -16,7 +16,7 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
 import integer_model  # noqa: E402, I001
 import integer_spec  # noqa: E402
 import runs  # noqa: E402
-from test_integer_forward import CARDS, cards_core, read_on_a_card_as_the_reference_reads  # noqa: E402
+from test_integer_forward import CARDS, FROM_TEXT, cards_core, read_on_a_card_as_the_reference_reads  # noqa: E402
 from test_muse import a_muse  # noqa: E402
 from test_muse_on_the_processor import LONG, SHORT, KeptInRuns, as_whole_numbers, pushed, scores, wanted  # noqa: E402
 from test_muse_whole import AS_FAR, SOFTLY, tokens  # noqa: E402
@@ -51,7 +51,7 @@ def test_the_file_is_a_muses_and_both_cores_say_they_compute_it(muse):
     assert [layer.window for layer in shifts.layouts(muse)] == [5, 0, 5, 5, 5, 0] and shifts.NORMED_LET in card.COMPUTES.windows and "cap" in muse
 
 
-@pytest.mark.parametrize("how", CARDS)
+@pytest.mark.parametrize("how", [*CARDS, FROM_TEXT, FROM_TEXT + ", step by step"])
 def test_a_muse_is_the_specs_on_a_cards_core(muse, how):
     """A card's core computes such a model by the library's steps: a text read in calls of several sizes (longer
     than the layers that look at their last 5 positions look at), several jobs sharing passes after texts of
@@ -64,10 +64,16 @@ def test_a_muse_is_the_specs_on_a_cards_core(muse, how):
         assert type(model) is card.OnCard and model.lies is None
         read_on_a_card_as_the_reference_reads(model, reference, how, split=split, tokens=tokens)
     # what it goes without on a card that has kernels of its own, each reason in words (layers of one size, turned otherwise; a value as it is)
-    assert model.goes_without == ({card.WHERE_IT_LIES: (
-        "its layers do not all turn the same columns of a head by the position", "4 of its 6 layers look at their last positions only",
-        "it has layers that bring each head's query and key to length one")} if hasattr(model.card.own, "remembered") else {})
-    assert ("memory where it lies" in how) <= bool(model.goes_without)  # (so the reasons are looked at here, without a card)
+    # What it goes without where a card has kernels of its own, each reason in words: the kernels that look back
+    # where memory lies (its layers are of one size, turned otherwise; a value is as its sum left it), and the
+    # kernels made of runs of small steps (those, and each form that is not the first).
+    sizes = ("its layers do not all turn the same columns of a head by the position", "4 of its 6 layers look at their last positions only")
+    without = dict(model.goes_without)
+    assert (card.WHERE_IT_LIES in without) == hasattr(model.card.own, "remembered") and (card.RUNS_OF_STEPS in without) == model.card.fused
+    assert without.pop(card.WHERE_IT_LIES, None) in (None, (*sizes, "it has layers that bring each head's query and key to length one"))
+    steps = without.pop(card.RUNS_OF_STEPS, None)
+    assert steps is None or (steps[:2] == sizes and any("'rows' is 1" in why for why in steps) and not any("'inner'" in why for why in steps))
+    assert not without and ("memory where it lies" in how or how.startswith(FROM_TEXT)) <= bool(model.goes_without)  # (so the reasons are looked at here, without a card)
     job = model.job(64)  # what a job remembers, in bytes: each layer's own
     assert job.a_position_takes() == sum(2 * 2 * at.kept for at in model.at) == model.a_jobs_sizes()[0]
 
