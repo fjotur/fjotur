@@ -153,14 +153,16 @@ engine = "whole"
         read_settings(text + '[yield]\ninput = true\nunits = ["gpu"]\n')
 
 
-def test_a_yield_table_without_input_true_holds_nothing_for_the_owners_input():
-    """As a machine just set up: input is watched only where it is written true. Settings that came to have a [yield]
-    for something else (memory kept for the owner, full screen turned off, a pool made with memory kept) stay so."""
+def test_the_owners_input_is_watched_where_input_says_so_or_where_only_it_would_use_what_is_written():
+    """As a machine just set up, the keyboard and mouse hold nothing where [yield] says nothing of them: settings that
+    came to have a [yield] for something else (memory kept for the owner, full screen, the battery, or nothing) stay
+    so. Where it is written, input says; where units or the input's times are written, whoever wrote them wants it."""
     text = 'machine = "m"\njoin = "h:1"\nweights = []\n[[unit]]\nname = "card"\nengine = "whole"\ndevice = "cuda"\n'
-    for table in ("[yield]\n", "[yield]\nkeep_free_gib = 8\n", "[yield]\nfull_screen = false\n", '[yield]\nunits = ["card"]\n',
-                  "[yield]\naway_minutes = 5\n", "[yield]\ninput = false\n"):
+    for table in ("[yield]\n", "[yield]\nkeep_free_gib = 8\nlend_at_most_gib = 30\n", "[yield]\nfull_screen = false\n",
+                  "[yield]\non_battery = false\n", "[yield]\ninput = false\naway_minutes = 5\n", '[yield]\ninput = false\nunits = ["card"]\n'):
         assert read_settings(text + table).yield_units == (), table
-    assert read_settings(text + "[yield]\ninput = true\n").yield_units == ("card",)
+    for table in ("[yield]\ninput = true\n", '[yield]\nunits = ["card"]\n', "[yield]\naway_minutes = 5\n", "[yield]\nactive_seconds = 30\n"):
+        assert read_settings(text + table).yield_units == ("card",), table
 
 
 def test_the_windows_task_starts_at_logon_as_the_user_and_comes_back_after_failing():

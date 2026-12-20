@@ -330,4 +330,4 @@ def test_a_pool_made_with_memory_kept_for_the_owner_does_not_hold_for_the_owners
     make_pool(tmp_path / "host.toml", machine="m", model=catalog.shipped()["Qwen/Qwen2.5-1.5B-Instruct"], address="a",
               network="home network", keep_free_gib=8)
     text = (tmp_path / "host.toml").read_text()
-    assert "[yield]" in text and read_settings(text).yield_units == ()
+    assert "[yield]" in text and "input = false" in text and read_settings(text).yield_units == ()

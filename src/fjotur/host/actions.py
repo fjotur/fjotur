@@ -325,7 +325,9 @@ class HostActions:
         return given
 
     def set_yield(self, given: dict) -> dict:
-        from .plan import SHORT_OF_MEMORY
+        import tomllib
+
+        from .plan import SHORT_OF_MEMORY, watches_input
 
         cleared = {k for k in ("keep_free_gib", "lend_at_most_gib") if k in given and given[k] is None}  # back to none set
         values = self._checked({k: v for k, v in given.items() if k not in cleared}, YIELD_KEYS)
@@ -334,10 +336,13 @@ class HostActions:
                 raise PageError("bad_request", f"{key} is GiB, 0 or above")
         if "short_of_memory" in values and values["short_of_memory"] not in SHORT_OF_MEMORY:
             raise PageError("bad_request", f"short_of_memory is one of {', '.join(SHORT_OF_MEMORY)}")
-        self._write(drop_in_section(set_in_section(self.path.read_text(encoding="utf-8"), "[yield]", values), "[yield]", cleared))
+        restart = bool({"full_screen", "on_battery", "input"} & set(values))  # which conditions are watched is set at start
+        text = self.path.read_text(encoding="utf-8")
+        if "input" not in values:  # written out as it is now, so that nothing written later turns it on or off by itself
+            values = {**values, "input": watches_input(tomllib.loads(text).get("yield", {}))}
+        self._write(drop_in_section(set_in_section(text, "[yield]", values), "[yield]", cleared))
         if self.memory is not None:  # how memory is lent changes at once, without starting anything again
             self.memory.change(**{k: values.get(k) for k in cleared | ({"keep_free_gib", "lend_at_most_gib", "short_of_memory"} & set(values))})
-        restart = bool({"full_screen", "on_battery", "input"} & set(values))  # which conditions are watched is set at start
         if restart:
             self._restart("how this machine yields changed")
         elif self.yielding is not None:  # the times at once, without starting anything again
@@ -345,7 +350,7 @@ class HostActions:
                 self.yielding.active = float(values["active_seconds"])
             if "away_minutes" in values:
                 self.yielding.away = float(values["away_minutes"]) * 60
-        return {"yield": {**values, **dict.fromkeys(cleared)}, "restarting": restart}
+        return {"yield": {**{k: v for k, v in values.items() if k in given}, **dict.fromkeys(cleared)}, "restarting": restart}
 
     def set_lend(self, given: dict) -> dict:
         units = given.get("units")

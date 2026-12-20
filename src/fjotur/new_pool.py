@@ -25,7 +25,8 @@ def yield_text(keep_free_gib: float | None, lend_at_most_gib: float | None) -> s
     """A ``[yield]`` section for what the owner keeps and the most lent, where either was said."""
     lines = [f"{key} = {value:g}" for key, value in (("keep_free_gib", keep_free_gib), ("lend_at_most_gib", lend_at_most_gib))
              if value is not None]
-    return "[yield]\n" + "\n".join(lines) + "\n" if lines else ""
+    # input written out as a machine just set up has it: off, so that a later change cannot turn it on by itself
+    return "[yield]\ninput = false\n" + "\n".join(lines) + "\n" if lines else ""
 
 
 def make_pool(settings: pathlib.Path, *, machine: str, model: Model, address: str, network: str, units=(),

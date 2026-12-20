@@ -937,12 +937,17 @@ def test_a_switch_the_front_cannot_lay_out_goes_back_to_the_model_before():
         assert said[:3] == [None, None, None] and said[3] == "the host started 3 times without the front laying b out"
 
 
-def test_changing_only_memory_or_full_screen_from_the_page_does_not_start_holding_for_the_owners_input(tmp_path):
-    """The page writes a [yield] for what it changes; the mouse and keyboard still hold nothing, as when set up."""
+def test_a_change_from_the_page_writes_out_whether_the_input_is_watched_as_it_is_now(tmp_path):
+    """What the page writes in [yield] says input as it was, so that no change of something else turns it on or off:
+    memory kept, full screen, or the input's own times on a machine that does not watch it. The memory kept is taken
+    at once without starting again, so the settings are read again here, as the host's next start would."""
     actions, path = actions_on(tmp_path, [])
     actions.set_yield({"keep_free_gib": 8})
-    assert "[yield]" in path.read_text() and read_settings(path.read_text()).yield_units == ()
+    assert "input = false" in path.read_text() and read_settings(path.read_text()).yield_units == ()
     actions.set_yield({"full_screen": False})
-    assert read_settings(path.read_text()).yield_units == ()
+    actions.set_yield({"away_minutes": 5})
+    assert path.read_text().count("input") == 1 and read_settings(path.read_text()).yield_units == ()
     actions.set_yield({"input": True})
     assert read_settings(path.read_text()).yield_units != ()
+    actions.set_yield({"keep_free_gib": 4})
+    assert "input = true" in path.read_text() and read_settings(path.read_text()).yield_units != ()

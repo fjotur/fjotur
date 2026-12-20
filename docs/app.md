@@ -212,7 +212,7 @@ is any movement.
 **The driver also steps aside, but only for computation, not for coordination** (maintainer, 2026-11-30: "the driver can keep scheduling work, but if
 someone is using it, maybe it shouldn't run heavy computation"). The meeting point, the front and the job service's scheduling on the driver keep running,
 and the pool doesn't stop because the owner sits down at the driver; the part the driver itself lends out for computation steps aside like on any other
-machine. The share for command jobs is called `commands` in `[yield]` (when there is `[commands]`, a `[yield]` with `input = true` and no `units` includes it): while the owner is
+machine. The share for command jobs is called `commands` in `[yield]` (when there is `[commands]` and `[yield]` lists no `units`, all that is lent is held, that share included): while the owner is
 using the machine, the host writes a `held` file in the jobs folder (its content is the reason), and the job service still hands jobs to other machines'
 program units, only it doesn't start new ones on this machine; the ones running on this machine stop and are recorded as stepped aside (not counted as an
 attempt, rescheduled later), and once `held` is removed things go back to normal. Model units on the driver (there are none now) are `[[unit]]` anyway and

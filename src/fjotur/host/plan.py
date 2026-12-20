@@ -195,6 +195,19 @@ def front_args(front: Front, context: int | None = None) -> tuple[str, ...]:
             *(("--context", str(context)) if context is not None else ()), *front.args)
 
 
+INPUT_ONLY = ("units", "active_seconds", "away_minutes")  # in [yield]: what has a use only when the input is watched
+
+
+def watches_input(given_way: dict) -> bool:
+    """Whether the owner's keyboard and mouse hold what is lent, by the settings' [yield]: as ``input`` says where it
+    is written; where it is not, only if something that matters only to them is (``INPUT_ONLY``), since whoever wrote
+    that wants them watched. Otherwise not, as on a machine just set up: a [yield] written for something else (the
+    memory kept for the owner, full screen, the battery, or an empty one) does not hold for every touch of the mouse."""
+    if "input" in given_way:
+        return given_way["input"] is True
+    return any(key in given_way for key in INPUT_ONLY)
+
+
 def read_settings(text: str) -> Settings:
     data = tomllib.loads(text)
     front = None
@@ -236,10 +249,8 @@ def read_settings(text: str) -> Settings:
     # What this machine lends to command jobs ([commands]) steps aside like a unit, under the name "commands": on a
     # driver the job service goes on handing jobs to other machines, and only stops running them here.
     names = [u.name for u in units] + ([COMMANDS] if commands else [])
-    # [yield] units: what the owner's keyboard and mouse hold, only where input = true is written. Without it nothing is
-    # held for them, as on a machine just set up: a [yield] written for something else (memory kept for the owner, full
-    # screen turned off, from the page or when a pool is made) does not start holding for every touch of the mouse.
-    yield_units = tuple(given_way.get("units", names)) if given_way.get("input", False) is True else ()
+    # [yield] units: what the owner's keyboard and mouse hold, where they are watched (``watches_input``)
+    yield_units = tuple(given_way.get("units", names)) if watches_input(given_way) else ()
     for name in yield_units:
         if name not in names:
             raise ValueError(f"[yield] names a unit '{name}' the settings do not have")
