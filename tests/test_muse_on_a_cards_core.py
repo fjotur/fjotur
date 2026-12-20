@@ -64,10 +64,10 @@ def test_a_muse_is_the_specs_on_a_cards_core(muse, how):
         assert type(model) is card.OnCard and model.lies is None
         read_on_a_card_as_the_reference_reads(model, reference, how, split=split, tokens=tokens)
     # what it goes without on a card that has kernels of its own, each reason in words (layers of one size, turned otherwise; a value as it is)
-    lying = "memory where it lies" in how or how in ("recorded", "recorded, separate steps", "on a card, step by step")
-    assert not lying or model.goes_without[card.WHERE_IT_LIES] == (
+    assert model.goes_without == ({card.WHERE_IT_LIES: (
         "its layers do not all turn the same columns of a head by the position", "4 of its 6 layers look at their last positions only",
-        "it has layers that bring each head's query and key to length one")
+        "it has layers that bring each head's query and key to length one")} if hasattr(model.card.own, "remembered") else {})
+    assert ("memory where it lies" in how) <= bool(model.goes_without)  # (so the reasons are looked at here, without a card)
     job = model.job(64)  # what a job remembers, in bytes: each layer's own
     assert job.a_position_takes() == sum(2 * 2 * at.kept for at in model.at) == model.a_jobs_sizes()[0]
 

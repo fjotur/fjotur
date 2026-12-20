@@ -218,10 +218,8 @@ def not_the_sizes_kernels_take(at) -> list:
     are of one size for every layer, take a position to look at every place up to its own, and sum a head's scores
     in one piece."""
     windows = sum(bool(layer.window) for layer in at)
-    apart_from_windows = [dataclasses.replace(layer, window=0) for layer in at]  # (a window is said by itself, below)
-    unlike = ([] if all(layer == apart_from_windows[0] for layer in apart_from_windows) else
-              ["its layers are not all of one size"] if any((layer.heads, layer.head, layer.kv_heads) != (at[0].heads, at[0].head, at[0].kv_heads) for layer in at) else
-              ["its layers do not all turn the same columns of a head by the position"])
+    unlike = (["its layers are not all of one size"] if any(dataclasses.replace(layer, window=0, turned=0, table="") != dataclasses.replace(at[0], window=0, turned=0, table="") for layer in at) else
+              ["its layers do not all turn the same columns of a head by the position"] if any((layer.turned, layer.table) != (at[0].turned, at[0].table) for layer in at) else [])
     return (unlike
             + ([f"{windows} of its {len(at)} layers look at their last positions only"] if windows else [])
             + ([f"a head is {max(layer.head for layer in at)} numbers wide, and its scores are summed in one piece of {SCORED} at most"]
