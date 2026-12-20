@@ -5204,7 +5204,7 @@ def test_what_is_read_from_a_table_is_the_references_on_a_cards_core(exported_wi
     reference = integer_spec.Reference(arrays)
     model, before = cards_core(how).open(arrays), loaded(arrays, lib, pool)
     assert (model.table_before, model.table_wide) == (before.table_before, before.table_wide) == ((1, 9, 2, 7), 64)
-    assert core.Processor.computes_table and model.card.computes_table
+    assert core.Processor.computes_table and not model.card.computes_table  # (a card does not say so to a pool: none has begun such a model's line on a real card)
     for piece in ("table", 0, 1, 2, 3, "scores"):
         model.hold(piece)
     assert model.held(1) == model.room_for(1) > model.room_for(0) == model.held(0)

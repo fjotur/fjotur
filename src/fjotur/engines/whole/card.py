@@ -663,7 +663,11 @@ class Card:
             tokens += t.searchsorted(running, t.tensor(at, dtype=t.int64, device=self.device).unsqueeze(1), right=True).squeeze(1).tolist()
         return tokens
 
-    computes_table = True  # what a model reads from a table by its tokens: this core computes that step (``OnCard._table_step``)
+    # What a model reads from a table by its tokens: this core computes that step (``OnCard._table_step``), and on a
+    # real card its numbers were the processor's core's. It does not say so to whoever lays a model out: a pool
+    # chooses its layout by itself, and none whose line begins on a card has read a long text on real machines.
+    # It is said once one has.
+    computes_table = False
 
     # A layer that keeps a matrix, where the card's own kernels are not there (a maker that compiles none, or a card
     # on which they could not be made): this core computes it by the library's operations (``card_matrix``), far
