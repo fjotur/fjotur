@@ -76,14 +76,13 @@ which also loads the model.
 | --- | --- | --- | --- | --- | --- |
 | A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC (22 + 18; 21 + 19 for 32K) | 1,081 tokens in 4.5 s; 32 tokens/s | 8,003 in 26.0 s; 27/s | 31,901 in 99.3 s; 22/s | Does not fit | Does not fit |
 | A Mac mini lending 18 GiB to its processor, and the RTX 4070 Ti (35 + 5; 33 + 7 for 128K) | | | | 64,464 in 334 s; 26/s | 127,925 in 667 s; 21/s |
-| One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (21 + 19) | 1,081 in 6.5 s; 14/s | 8,003 in 44.2 s; 13/s | 31,901 in 184 s; 10/s | Refused, see below | Not measured, see below |
+| One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (21 + 19) | 1,081 in 6.5 s; 14/s | 8,003 in 44.2 s; 13/s | 31,901 in 184 s; 10/s | | |
 | The Mac mini's processor alone, lending 30 GiB (40) | | | | 64,464 in 392 s; 38/s | 127,925 in 808 s; 34/s |
 
 Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on one PC, 4.3 s and 10.9 s.
 
-On one PC the pool says a 64K or 128K prompt fits, but a request of 64,464 tokens was refused after 60 s: the card had
-no memory left to remember that many positions. The pool weighs what fits wrongly there, which 1.10 does not fix yet;
-on that setup, choose a context of 32K or less.
+On one PC, choose a context of 32K or less: the pool offers longer ones there, but a request of 64,464 tokens was
+refused after 60 s, the card having no memory left to remember that many positions.
 
 Reading a long new prompt is the slow part. The next turn of the same conversation does not read again what came
 before, only what is new. Only a small result passes between the machines for each token, never the weights. One PC
