@@ -2354,6 +2354,43 @@ Without the kernels a prompt takes 40 times as long to read (39.6 and 40.3) and 
 
 **Not checked.** No AMD or Intel card has run any of this, and the core computes nothing on their cards yet, so the speeds above are one card's. Choosing has run on the real card only in the tests' model: Qwen4's own file has not been read past 2,051 positions this way on any card. Of the real models only Qwen3.5-4B has gone through the card whole this way (the runs timed above), and there only what it wrote was compared, not every operation.
 
+## Graphics card: a job's memory grows without lying beside what it had, and a read's room counts what the model ends in (2026-12-21)
+
+**What happened.** On a card of 12 GiB (an RTX 4070 Ti) holding the last 18 of Qwen4-35B-A3B's 40 layers, a
+prompt of 64K tokens was turned away in the middle of being read. A job's memory doubles as it reads, and at the
+doubling from 32,768 positions to 65,536 the card was 66.2 MiB short: the 346.6 MiB the job had was still on the
+card beside the 666.6 MiB it was to get. Whoever lays a model out counts a job's memory once, at the length it
+may read; for the moment the last doubling takes, the card had to hold half as much again.
+
+**Growing.** Where the card has room for the larger memory once but not beside the smaller, a job whose memory
+lies in tensors of its own has it put aside in the host's memory while the larger is made, and brought back from
+there. A job seated among others is not put aside (its place is not its own to give up) and grows as before.
+What the refusal says now includes what was weighed with the smaller put aside.
+
+Where the larger cannot be made after all (the card's memory went to another meanwhile):
+
+- the job has again what it had, of the size it was, and the pass is refused;
+- where the card has no room even for that, the job stands at nothing read and can be read again from its first
+  token;
+- where it has none for the memory a job starts with either, the job is gone from the card. The engine lets go
+  of what it kept under the job's name (its guesses, the tokens counted for a penalty, what it had read ahead),
+  and the name asked for again is a new job. Before, every later pass of that name was refused as a job with no
+  room left, whatever memory the card had by then.
+
+**What a read takes.** A card says its room by the length of text from what a read of that length takes
+(`OnCard.reading_takes`): the largest pass it makes and what is kept beside passes. The core, opening a job or
+growing one, also wants room for the scores of one job and for choosing its token where the part ends the model
+(22.0 MiB and 7.6 MiB for this model on that card). So a card filled to its own word turned a job away as it was
+opened. Both are counted now.
+
+**How it is checked without a card.** A stand-in card that counts its bytes is given exactly what the card says
+it can hold of a model's weights and one job's memory at the model's longest length, and a text of that length
+is read through, each pass compared with a card that has room to spare. With growing as it was, the read is
+refused at the last doubling, short by what the job had; with a read said as it was, the job is refused as it is
+opened; with both changes it reads to the end. It runs on the core whose passes are given a job's memory as
+tensors and on the one that reads and writes it where it lies. The core whose steps are one kernel computes
+only on a card.
+
 ## Still unknown
 
 - The phone's processor has been measured (`docs/measuring_on_a_phone.md` section three: the C core compiled over as it is, same hashes, 0.5B about 52 tokens per second when cold and about 37 when hot); there are no numbers at all for the phone's graphics chip yet.
