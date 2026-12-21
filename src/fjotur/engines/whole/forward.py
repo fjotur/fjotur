@@ -1133,6 +1133,39 @@ class Passes:
         """Those layers, each with the most positions a job made here keeps of it however long its text."""
         return {number: kept_at_most(int(self.at[number].window), self.gives_back) for number in self.last_only(first, last)}
 
+    def a_job_holds(self, room):
+        """Bytes a job made here that may read ``room`` positions comes to hold of each layer of the model: as
+        ``Job`` makes them, a layer's keys and values (of every position it may read, or of the last a layer that
+        looks at those only keeps), where positions are chosen its groups' keys and the sum of the group not yet
+        whole, a layer's matrices with what goes with them, and what a table gave the last positions, with the
+        layer it is read before; and, where a pass gives positions back, what the job comes to spend on that at
+        the most (``Job.most_to_take_back``: the copy of what stands only as it is, and what the positions given
+        back bring). A job of some of the layers holds no more than those come to together, and less by a few
+        bytes at the most for each layer: the little a job has whatever its layers is counted with every one."""
+        m, chooses, reads = self.model, getattr(self, "chooses", None), getattr(self, "table_before", None)
+        back = bool(self.gives_back)  # (as ``WholeEngine.take_back_bytes``: nothing is read to be taken back where none is given back)
+        each = []
+        for number in range(self.layers):
+            if self.kinds[number] == by_grids.MATRIX:
+                heads, keys, values = int(m.value_heads), int(m.key_heads * m.key_wide), int(m.value_heads * m.wide)
+                stands = heads * int(m.wide) * int(m.key_wide) * 4 + 2 * heads * 8 + (int(m.taps) - 1) * (2 * keys + values) * 2
+                held = 4 + stands  # (and the place a job with no layer that looks back has for keys and values)
+                if back:
+                    held += 8 + stands + MOST_TAKEN_BACK * (2 * keys * 2 + values * 4 + heads * 4 + heads * 8 + (2 * keys + values) * 2)
+            else:
+                window, rows = int(self.at[number].window), room
+                if self.gives_back is not None and window and kept_at_most(window, self.gives_back) < room:
+                    rows = kept_at_most(window, self.gives_back)
+                held = 2 * 2 * rows * self.at[number].kept
+                if chooses:
+                    held += (room // chooses[1]) * chooses[3] * 2 + chooses[3] * 8
+                if back:
+                    held += 8 + ((1 + MOST_TAKEN_BACK) * chooses[3] * 8 if chooses else 0)
+            if reads is not None and number == reads[0]:
+                held += reads[1] * self.stream_width * 2 + ((reads[1] + MOST_TAKEN_BACK) * self.stream_width * 2 if back else 0)
+            each.append(int(held))
+        return each
+
     def a_jobs_sizes(self):
         """Of a job of all the layers that is handed its stream (as one of a layer for guessing is): the bytes it
         remembers of each position read, and what giving positions back and a mark of it come to at most besides

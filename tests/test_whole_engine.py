@@ -3545,6 +3545,63 @@ def two_kinds(exported_two_kinds, tmp_path_factory):  # noqa: F811
     return directory
 
 
+def parts_hold_what_their_layers_come_to(whole, room):
+    """Every part of the model a job can be made of: the job, made by the core and with memory for all it may read,
+    holds what the model says its layers come to together (on the processor's core less by the few bytes a job has
+    whatever its layers, at the most 12 a layer). How many parts were looked at."""
+    each, seen = whole.a_job_holds(room), 0
+    assert len(each) == whole.layers and all(isinstance(held, int) and held > 0 for held in each)
+    for first in range(whole.layers):
+        for last in range(first + 1, whole.layers + 1):
+            try:
+                job = whole.job(room, first, last, first == 0, last == whole.layers)
+            except ValueError as refused:  # (the layer a table is read before is only in a part that starts the model)
+                assert "the rows are found by the tokens" in str(refused), refused
+                continue
+            if isinstance(job, card.Memory):
+                job.hold(room)  # it starts small, and grows to this as it reads
+                held, spare = job.nbytes, 0
+            else:
+                held, spare = job.nbytes + (job.most_to_take_back() if whole.gives_back else 0), 12 * (last - first)
+            said = sum(each[first:last])
+            assert held <= said <= held + spare, (first, last, room, held, said)
+            seen += 1
+    return seen
+
+
+@pytest.mark.parametrize("core", ["processor", "card, passes kept"])
+@pytest.mark.parametrize("which", ["plain", "keeps matrices", "chooses", "reads a table"])
+def test_what_a_job_holds_of_each_layer_adds_up_to_what_a_job_of_any_part_holds(which, core, files, two_kinds, exported_choosing, exported_with_a_table, tmp_path):  # noqa: F811
+    """A model says what a job comes to hold of each of its layers, for a text of some length; a pool counts a
+    part of the model by adding its layers up. Layers differ (one remembers every position, another a matrix and
+    nothing by the position, one has a table's last positions besides), so it is checked against the jobs the core
+    itself makes, of every part of the model, at several lengths: of layers that look back, layers that keep a
+    matrix, a model that chooses positions, and one that reads a table. And the engine says it for the lengths it
+    says its room for, by the same word, without loading anything; a device passes it on."""
+    from fjotur.agent import DeviceAgent
+    from fjotur.engines.whole.engine import lengths_read
+
+    for name, arrays in (("chooses", exported_choosing), ("with_a_table", exported_with_a_table)):
+        np.savez(tmp_path / f"{name}.npz", **arrays)
+    locate, name = {"plain": (locate_in(files), AS_USED), "keeps matrices": (locate_in(two_kinds), "two_kinds"),
+                    "chooses": (locate_in(tmp_path), "chooses"), "reads a table": (locate_in(tmp_path), "with a table")}[which]
+    engine, ref = WholeEngine(locate, Told("cpu", kept=card.computed_again) if core.startswith("card") else CORES[core](), room=128), ChunkRef(name)
+    try:
+        said = engine.job_holds_by_layer(ref)
+        assert not engine.used_bytes()  # nothing was loaded to say it
+        whole = engine._source(ref).whole
+        assert list(said) == lengths_read(whole.positions)
+        assert all(by_layer == tuple(whole.a_job_holds(length)) for length, by_layer in said.items())
+        assert DeviceAgent("d", engine, 1 << 30).job_holds_by_layer(ref) == said
+        rooms = sorted({room for room in (48, 64, 100, 128, whole.positions) if room <= whole.positions})
+        seen = [parts_hold_what_their_layers_come_to(whole, room) for room in rooms]
+        assert min(seen) >= whole.layers  # (at the least every part that starts the model)
+        longer, shorter = whole.a_job_holds(rooms[-1]), whole.a_job_holds(rooms[0])
+        assert all(more >= less for more, less in zip(longer, shorter)) and sum(longer) > sum(shorter)
+    finally:
+        engine.close()
+
+
 def test_a_job_on_layers_that_keep_a_matrix_is_handed_over_and_goes_on_exactly_where_it_stood(two_kinds):
     here, there = (WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128) for _ in range(2))
     try:

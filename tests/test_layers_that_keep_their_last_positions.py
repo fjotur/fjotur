@@ -529,3 +529,29 @@ def test_a_next_turn_carries_on_from_the_prompt_as_read_taken_back_the_tokens_it
     finally:
         for engine in engines:
             engine.close()
+
+
+@pytest.mark.parametrize("core", ["processor", "card"])
+def test_what_a_job_holds_of_a_layer_that_keeps_its_last_positions_stops_growing_with_the_text(written, tmp_path, core):  # noqa: F811
+    """Of a layer that looks at its last positions only a job keeps those and a pass's more, however long its text:
+    what the model says a job holds of each layer says so, and adds up to the jobs the core makes of every part of
+    the model, below the length where such a layer stops growing and above it. The layers that look at every
+    position go on growing by the position."""
+    from test_whole_engine import Told, parts_hold_what_their_layers_come_to
+
+    from fjotur.engines.whole import card
+
+    np.savez(tmp_path / "gemma.npz", **written)
+    engine = WholeEngine(lambda weights: tmp_path / "gemma.npz", Processor((2, 3), laid=None) if core == "processor" else Told("cpu", kept=card.computed_again), room=ROOM)
+    try:
+        whole = engine._source(ChunkRef("gemma")).whole
+        windows = [int(whole.at[number].window) for number in range(whole.layers)]
+        assert windows == [WINDOW, WINDOW, 0] * 2
+        for room in (48, 100, 300, ROOM):
+            assert parts_hold_what_their_layers_come_to(whole, room) == whole.layers * (whole.layers + 1) // 2
+        at_300, at_all = whole.a_job_holds(300), whole.a_job_holds(ROOM)
+        assert [more > less for more, less in zip(at_all, at_300)] == [not window for window in windows]  # only the layers that look at every position hold more
+        assert at_300[0] < at_300[2]  # and of a layer that keeps its last positions a long job holds less than of one that keeps all
+    finally:
+        engine.close()
+

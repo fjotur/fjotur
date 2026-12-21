@@ -314,6 +314,11 @@ class DeviceAgent:
         """Memory these chunks would take here if loaded together. Nothing is loaded."""
         return self._engine.bytes_together(refs)
 
+    def job_holds_by_layer(self, ref: ChunkRef) -> dict[int, tuple[int, ...]] | None:
+        """What one job comes to hold here of each layer of the chunk's model, by how long a text it may read
+        (``Engine.job_holds_by_layer``); None where the engine does not say it by the layer. Nothing is loaded."""
+        return self._engine.job_holds_by_layer(ref)
+
     def positions(self, ref: ChunkRef) -> int | None:
         """The most positions a job on this loaded chunk can fill here (``Engine.positions``)."""
         return self._engine.positions(ref)

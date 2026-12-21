@@ -206,6 +206,9 @@ class TransformersEngine:
     def room_by_length(self) -> dict[str, dict[int, int]] | None:
         return None
 
+    def job_holds_by_layer(self, ref: ChunkRef) -> dict[int, tuple[int, ...]] | None:
+        return None  # not said by the layer here: what was measured of the layers is the measure
+
     def bytes_together(self, refs: Collection[ChunkRef]) -> int:
         return sum(self._held[ref].nbytes if ref in self._held else self._on_worker(self._source, ref).nbytes for ref in set(refs))
 

@@ -132,6 +132,19 @@ class Engine(Protocol):
         counted once. Answers without loading anything."""
         ...
 
+    def job_holds_by_layer(self, ref: ChunkRef) -> dict[int, tuple[int, ...]] | None:
+        """What one job comes to hold of each layer of the model ``ref`` names, by how long a text the job may
+        read: a length -> for every layer of the model in turn, the most bytes a job that may read so many
+        positions holds of it (what it remembers of each position, what stands the same however long the text,
+        and what it keeps to give positions back). The lengths are those of ``room_by_length``; a job that may
+        read a length between two goes by the longer. A job of some of the layers holds what those come to
+        together. Layers differ: one may remember every position and the next nothing by the position, so a
+        part of a model holds more or less than its share of the layers' average. Not in it: what a layer for
+        guessing holds (``guessing_bytes``), and the memory the engine computes in. None where the engine
+        cannot say it by the layer; then what was measured of some layers is all there is to go by. Answers
+        without loading anything."""
+        ...
+
     def unload(self, ref: ChunkRef) -> None:
         """Take a chunk out of memory, with everything it remembers."""
         ...

@@ -452,6 +452,12 @@ class WholeEngine:
             return sum(sum(source.whole.room_for(piece) for piece in of_model) + sum(source.layer.room_for(piece) for piece in of_layer)
                        for source, of_model, of_layer in wanted.values())
 
+    def job_holds_by_layer(self, ref: ChunkRef) -> dict[int, tuple[int, ...]]:
+        """By the model's own word (``a_job_holds``), which is what its core makes a job by."""
+        with self._one:
+            whole = self._source(ref).whole
+            return {length: tuple(whole.a_job_holds(length)) for length in lengths_read(whole.positions)}
+
     def place(self, lanes: Mapping[str, Collection[ChunkRef]], running: Mapping[tuple[ChunkRef, str], str] | None = None,
               rooms: Mapping[str, int] | None = None) -> None:
         """Nothing computes at the same time here, whatever the lanes. ``rooms`` is kept, with the lanes, for the

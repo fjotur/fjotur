@@ -435,6 +435,9 @@ class TorchEngine:
     def room_by_length(self) -> dict | None:
         return None  # not told here
 
+    def job_holds_by_layer(self, ref: ChunkRef) -> dict | None:
+        return None  # not said by the layer here: what was measured of the layers is the measure
+
     def used_bytes(self) -> int:
         def total() -> int:
             return sum(self._nbytes(source, piece) for source in self._models.values() for piece in source.users)

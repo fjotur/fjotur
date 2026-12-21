@@ -244,6 +244,9 @@ class FakeEngine:
     def room_by_length(self):
         return getattr(self, "rooms_by_length", None)  # set by a test
 
+    def job_holds_by_layer(self, ref):
+        return getattr(self, "holds_by_layer", None)  # set by a test
+
 
 class Stepped(FakeEngine):
     """Computes only when let: each pass waits for ``let(n)`` to have allowed

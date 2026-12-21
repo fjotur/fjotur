@@ -582,6 +582,9 @@ class MlxEngine:
     def room_by_length(self) -> dict | None:
         return None  # as ``room_bytes``: what the owner lends is the measure
 
+    def job_holds_by_layer(self, ref: ChunkRef) -> dict | None:
+        return None  # not said by the layer here: what was measured of the layers is the measure
+
     def used_bytes(self) -> int:
         """Memory held by model weights, counting what chunks share once."""
 

@@ -2520,6 +2520,24 @@ class OnCard:
         looking = [self.at[n] for n in range(first, last) if self.kinds[n] != by_grids.MATRIX]
         return sum(2 * at.kv_heads * (kept_of(int(at.window), size) + 1) * at.head * 2 for at in looking) + keeping * fixed
 
+    def made_once(self, first: int, last: int, room: int) -> int:
+        """Bytes a job of layers ``first`` to ``last`` that may read ``room`` positions holds besides, made when it is
+        opened and never anew: where positions are chosen, for each layer that looks back its groups' keys (for as
+        many groups as the job may read) and the sum of the group not yet whole; and what a table gave the last
+        positions, where the part has the layer it is read before."""
+        looking = sum(self.kinds[n] != by_grids.MATRIX for n in range(first, last))
+        for_choosing = looking * ((room // self.chooses[1] + 1) * self.chooses[3] * 2 + self.chooses[3] * 8) if self.chooses else 0
+        before = self.table_before
+        return for_choosing + (before[1] * self.stream_width * 2 if before is not None and first <= before[0] < last else 0)
+
+    def a_job_holds(self, room: int) -> list[int]:
+        """Bytes of the card a job that may read ``room`` positions comes to hold of each layer of the model, once
+        it has read them all: its keys and values (``remembers``, with memory for all it may read: what a job's
+        memory grows to, ``Memory.hold``), and what is made once (``made_once``). A job of some of the layers
+        holds what those come to together: it is what ``job`` weighs when one is opened and ``Memory`` when it
+        grows, layer by layer. Not in it: the passes the job is read by, which are the card's and not the job's."""
+        return [self.remembers(n, n + 1, room) + self.made_once(n, n + 1, room) for n in range(self.layers)]
+
     # How many positions a job at rest can be taken back from the furthest it has read, where a layer keeps its last
     # positions only: what such a layer keeps beyond those it looks at (``kept_of``).
     @property
@@ -2642,11 +2660,7 @@ class OnCard:
         if (reads_tokens and first != 0) or (gives_scores and last != self.layers) or not 0 <= first <= last <= self.layers:
             raise ValueError(f"no such part of a model of {self.layers} layers: {first} to {last}, tokens in {reads_tokens}, scores out {gives_scores}")
         size = min(room, LOOKS_OVER[0])  # what a job starts with (``Memory``): it too is given only where room is left for passes
-        looking = sum(self.kinds[n] != by_grids.MATRIX for n in range(first, last))
-        for_choosing = looking * ((room // self.chooses[1] + 1) * self.chooses[3] * 2 + self.chooses[3] * 8) if self.chooses else 0  # (the groups' keys and a sum: made once, for all it may read)
-        before = self.table_before  # (what a table gave the last positions, where the part has the layer it is read before: made once too)
-        of_table = before[1] * self.stream_width * 2 if before is not None and first <= before[0] < last else 0
-        remembered = self.remembers(first, last, size) + for_choosing + of_table
+        remembered = self.remembers(first, last, size) + self.made_once(first, last, room)
         if not self._has_room_for(first, last, size, remembered, coming=1):
             raise MemoryError("the card has no memory of its own left for another job: " + self._short_of(first, last, size, remembered, coming=1))
         made = Memory(self, room, first, last, reads_tokens, gives_scores)
