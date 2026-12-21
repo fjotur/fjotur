@@ -157,6 +157,7 @@ def test_when_a_device_goes_the_model_is_laid_out_over_the_others_and_when_it_co
         assert [token for token, _ in pool.submit("two", PROMPT, 8)] == alone()  # the one that is left answers
 
         servers[home] = AgentServer(DeviceAgent(home, FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address)
+        assert point.came(home, ARRIVAL)  # a name just gone is given again only after a while
         happened = pool.look(present, "ab")
         assert happened[0] == f"CAME {home}" and happened[-1].startswith("PLACED") and pool.devices() == ["a", "b"]
         assert [token for token, _ in pool.submit("three", PROMPT, 8)] == alone()
@@ -259,6 +260,7 @@ def test_a_guesser_is_placed_measured_once_and_laid_out_again_as_devices_go_and_
         measured = dict(pool._passes)
 
         servers[where] = AgentServer(DeviceAgent(where, FakeEngine(), 1000), SECRET, allowed_weights=allowed[where], join=point.address)
+        assert point.came(where, ARRIVAL)  # a name just gone is given again only after a while
         happened = pool.look(present, "abc")
         assert happened[0] == f"CAME {where}" and pool.made.serving.guesser is not None
         if pool.made.serving.guesser[0] == where and pool.made.serving.plan.chosen.stages[0].device == home:
@@ -741,7 +743,9 @@ def test_a_device_back_under_its_name_as_another_engine_does_not_carry_its_old_j
 
         def come_back():  # the same name, another process, and it computes differently
             there.servers["a"] = AgentServer(DeviceAgent("a", Other(), 1000), SECRET, allowed_weights={"m"}, join=there.point.address)
-            assert there.point.came("a", 5)
+            end = _time.monotonic() + ARRIVAL  # the name is this process's once the meeting point says so, not on a link of the last
+            while there.point.id_of("a") != there.servers["a"].instance and _time.monotonic() < end:
+                _time.sleep(0.05)
             there.look()
 
         with pytest.raises(LineLost, match="may not carry on from it"):

@@ -710,7 +710,8 @@ def test_a_name_belongs_to_one_process_at_a_time_and_a_restarted_device_gets_it_
         for name in ("front", "not a plain name", "../x"):
             servers.append(AgentServer(DeviceAgent(name, FakeEngine(), 100), secret, allowed_weights={"m"}, join=point.address))
         deadline = time.monotonic() + 5
-        while len(point.turned_away) < 3 and time.monotonic() < deadline:
+        while not (point.turned_away.get("that name is not given out") and point.turned_away.get("not a plain name")) \
+                and time.monotonic() < deadline:  # each refused on the meeting point's own threads
             time.sleep(0.05)
         assert point.turned_away["that name is not given out"] and point.turned_away["not a plain name"]
         assert point.id_of("front") is None and set(point.waiting()) == {"a"}

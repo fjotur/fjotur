@@ -1056,7 +1056,7 @@ def test_where_whatever_memory_is_free_is_lent_a_job_is_still_held_to_the_most_c
     assert not [line for line in lines if "not taken" in line]
 
 
-def test_room_says_now_usually_and_at_most_and_how_many_of_a_size_fit(place):
+def test_room_says_now_usually_and_at_most_and_how_many_of_a_size_fit(place, monkeypatch):
     from fjotur.job.host_memory import HostMemory
 
     folder, desk, runner, tools, tmp = place
@@ -1070,10 +1070,13 @@ def test_room_says_now_usually_and_at_most_and_how_many_of_a_size_fit(place):
     seen = desk.room(22)
     assert (seen["now_gib"], seen["usual_gib"], seen["most_gib"]) == (30, 30, 48)
     assert seen["fit"] == {"now": 1, "usual": 1, "most": 2} and seen["usual_of"] == 1
+    monkeypatch.setattr(tools, "memory_gib", lambda process: 4.0)  # what the job's own thread measures it holding
     desk.submit("owner", job("held", ["/bin/sleep", "30"], resources={"threads": 1, "memory_gib": 10, "max_minutes": 5}))
     drive(runner, folder, "owner", "held", until=("running",))
     runner._here_attempt = next(iter(runner.here.values()))
-    runner._here_attempt.holding = 4.0
+    end = time.monotonic() + 10
+    while runner._here_attempt.holding != 4.0 and time.monotonic() < end:
+        time.sleep(0.02)
     memory.take(json.dumps({"seq": 2, "room_gib": 20, "most_gib": 48, "take_new": True}))
     said = runner.memory_said()
     # now: 20 of room less the 6 GiB the running job may still grow to; usually (as if none ran): 20 + the 4 it holds
