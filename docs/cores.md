@@ -2383,13 +2383,29 @@ growing one, also wants room for the scores of one job and for choosing its toke
 (22.0 MiB and 7.6 MiB for this model on that card). So a card filled to its own word turned a job away as it was
 opened. Both are counted now.
 
+**Room for the pass that is made.** Before a job is opened or grows, the core keeps room for the pass the job
+then needs, and it named that pass as one looking over every place the job remembers. On the core that reads and
+writes a job's memory where it lies, a model that chooses the places it looks at makes a pass over the chosen and
+no more, however long the text (2,052 places for this model: 282.1 MiB for 16 of its layers, by the core's sums),
+and what a card says a read takes goes by that pass. A pass over 131,072 places would be 2,298.0 MiB. So with 16
+layers on the card, a text of 128K tokens was read to 65,536 and refused there with 1,566.0 MiB free, where the
+memory to grow into was 1,048.6 MiB. Room is kept now for the pass that is made.
+
 **How it is checked without a card.** A stand-in card that counts its bytes is given exactly what the card says
 it can hold of a model's weights and one job's memory at the model's longest length, and a text of that length
 is read through, each pass compared with a card that has room to spare. With growing as it was, the read is
 refused at the last doubling, short by what the job had; with a read said as it was, the job is refused as it is
 opened; with both changes it reads to the end. It runs on the core whose passes are given a job's memory as
-tensors and on the one that reads and writes it where it lies. The core whose steps are one kernel computes
-only on a card.
+tensors and on the one that reads and writes it where it lies, with a model that looks at every place and with
+one that chooses the places it looks at: with room kept for a pass over every place, the job of the choosing
+model is refused at its first doubling where its memory is read where it lies. The core whose steps are one
+kernel computes only on a card.
+
+**On the card.** With growing and a read's room changed (and the pass's room not yet), the same card with the
+same 18 layers read the prompt of 64,456 tokens through in 442 s and wrote after it, where it had been refused
+at 603 s; the driver showed at most 10,959 MiB of the card's 12,282 in use. A prompt of 127,916 tokens, laid out
+with 16 layers on the card, was the one refused at 65,536 for the pass's room; it has not been read on the card
+since that was changed.
 
 ## Still unknown
 
