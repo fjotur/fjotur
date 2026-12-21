@@ -320,3 +320,98 @@ def test_a_device_shared_by_two_models_gives_each_only_what_its_own_room_leaves_
     assert first.live()["device_room_bytes"] == 100 - 20 - 30  # b's 20 in memory and the 30 more it counts on
     engine.room = None
     assert first.live()["device_room_bytes"] is None
+
+
+class GivenSlowly:
+    """A device that answers a table only when let (as one loading a large model), and says whether two tables
+    were ever on their way to it at once."""
+
+    def __init__(self, fails_with=None, at_assign=None):
+        self.began, self.go, self.given, self.inside, self.together = threading.Event(), threading.Event(), [], 0, False
+        self._fails_with, self._at_assign, self._lock = fails_with, at_assign, threading.Lock()
+
+    def assign(self, table):
+        with self._lock:
+            self.inside += 1
+            self.together = self.together or self.inside > 1
+        try:
+            self.began.set()
+            if self._at_assign is not None:
+                self._at_assign()
+            assert self.go.wait(10)
+            if self._fails_with is not None:
+                raise self._fails_with
+            self.given.append([sorted(ref.weights for ref in slot.chunks) for slot in table])
+        finally:
+            with self._lock:
+                self.inside -= 1
+
+    def live(self):
+        return {"loaded": {}, "free_memory_bytes": 1000, "device_room_bytes": None}
+
+
+def row(weights):
+    return Slot("0", 1, None, frozenset({ChunkRef(weights)}))
+
+
+def test_what_is_recorded_of_the_devices_is_read_while_one_of_them_is_being_given_its_table():
+    """Giving a device its table can mean loading a large model, and the device may never answer (it ended, and
+    the way to it did not say so): up to half an hour. What every model's layout reads of every device (its rows,
+    its room) was held for as long, behind the one lock: the front looked at no device meanwhile, so one that
+    left was not seen to leave, and no request was answered."""
+    book, slow, other = Book(), GivenSlowly(), GivenSlowly()
+    giving = threading.Thread(target=lambda: book.share("a", slow, "m").assign([row("m")]), daemon=True)
+    giving.start()
+    assert slow.began.wait(5)
+    read = []
+
+    def reads():
+        read.append(book.share("b", other, "m").live()["free_memory_bytes"])
+        read.append(book.share("a", slow, "n").live()["free_memory_bytes"])
+        read.append(book.rows("a", "m"))
+        book.forget("c")
+        read.append("all")
+
+    reading = threading.Thread(target=reads, daemon=True)
+    reading.start()
+    reading.join(2)
+    waited = reading.is_alive()
+    slow.go.set()
+    giving.join(5)
+    reading.join(5)
+    assert not waited and read == [1000, 1000, (row("m"),), "all"]
+    assert slow.given == [[["m"]]]
+
+
+def test_two_models_given_rows_of_one_device_at_once_reach_it_one_after_the_other_and_the_later_table_has_both():
+    """A change sends the device its whole table. Two at once must not pass each other on the way: the table that
+    arrives last would be the one recorded first, without the other model's rows."""
+    book, device = Book(), GivenSlowly()
+    first = threading.Thread(target=lambda: book.share("a", device, "m").assign([row("m")]), daemon=True)
+    first.start()
+    assert device.began.wait(5)
+    second = threading.Thread(target=lambda: book.share("a", device, "n").assign([row("n")]), daemon=True)
+    second.start()
+    second.join(0.5)
+    assert second.is_alive() and not device.together  # it waits for the first to be answered
+    device.go.set()
+    first.join(5)
+    second.join(5)
+    assert not device.together and device.given == [[["m"]], [["m"], ["n"]]]
+    assert [sorted(ref.weights for ref in slot.chunks) for slot in book.whole_table("a")] == [["m"], ["n"]]
+
+
+def test_a_table_a_device_did_not_take_leaves_the_rows_it_had_and_nothing_on_a_device_forgotten_meanwhile():
+    from fjotur.jobs import LineLost
+
+    book, device = Book(), GivenSlowly()
+    device.go.set()
+    book.share("a", device, "m").assign([row("m")])
+    device._fails_with = LineLost("a has gone")
+    with pytest.raises(LineLost):
+        book.share("a", device, "m").assign([row("m"), row("m")])
+    assert book.rows("a", "m") == (row("m"),)  # as it was
+    device._at_assign = lambda: book.forget("a")  # it is seen to have gone while the table is on its way
+    with pytest.raises(LineLost):
+        book.share("a", device, "m").assign([row("m"), row("m")])
+    assert book.rows("a", "m") == () and book.whole_table("a") == []

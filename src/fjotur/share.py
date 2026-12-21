@@ -26,7 +26,8 @@ from .contract import Slot
 
 class Book:
     def __init__(self) -> None:
-        self.lock = threading.RLock()
+        self.lock = threading.RLock()  # over what is recorded here; never held while a device is asked anything
+        self._changing: dict[str, threading.Lock] = {}  # device -> held while its table is on the way to it
         self._order: list[str] = []
         self._rows: dict[str, dict[str, tuple[Slot, ...]]] = {}  # device -> model -> its rows
         self._planned: dict[str, dict[str, int]] = {}  # model -> device -> bytes its layout counts on
@@ -39,6 +40,14 @@ class Book:
                 self._order.append(model)
         return Share(agent, name, model, self)
 
+    def changing(self, name: str) -> threading.Lock:
+        """Held while one device is given its table. A change sends the device its whole table, so two changes of
+        one device go one after the other, each with what the one before recorded. Changes of other devices, and
+        everything read here, do not wait for it: a device given a large model takes minutes to answer, and one
+        that ended on the way may not answer at all."""
+        with self.lock:
+            return self._changing.setdefault(name, threading.Lock())
+
     def forget(self, name: str) -> None:
         """A device has gone, or come back as another process: nothing is recorded as being on it."""
         with self.lock:
@@ -50,7 +59,7 @@ class Book:
         """Give a device the table recorded for it here, whatever it holds. A device that was given up and comes
         back as the same process (it was frozen, or cut off for a while) still holds the rows it had, which
         nothing here records any more: they would count as nobody's, and as room that is not there."""
-        with self.lock:
+        with self.changing(name):
             agent.assign(self.whole_table(name))
 
     def laid_out(self, model: str, planned: Mapping[str, int], line: Collection[str]) -> None:
@@ -102,13 +111,18 @@ class Share:
         return self._book.rows(self.name, self._model)
 
     def assign(self, slots: Sequence[Slot]) -> None:
-        with self._book.lock:
-            before = self._book.rows(self.name, self._model)
-            self._book._rows.setdefault(self.name, {})[self._model] = tuple(slots)
+        book = self._book
+        with book.changing(self.name):
+            with book.lock:
+                before = book.rows(self.name, self._model)
+                book._rows.setdefault(self.name, {})[self._model] = tuple(slots)
+                whole = book.whole_table(self.name)
             try:
-                self._agent.assign(self._book.whole_table(self.name))
+                self._agent.assign(whole)
             except BaseException:
-                self._book._rows[self.name][self._model] = before
+                with book.lock:
+                    if self.name in book._rows:  # not forgotten meanwhile (it went): then nothing is on it
+                        book._rows[self.name][self._model] = before
                 raise
 
     def live(self) -> dict:
