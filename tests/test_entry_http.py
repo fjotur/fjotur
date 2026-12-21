@@ -705,6 +705,10 @@ def test_a_device_is_stopped_at_the_stop_string_and_does_not_write_on_to_the_mos
     with serving(engine=WaitsPastTheString()) as (server, entry, agent):
         body = json.loads(call(server, {"model": "m", "messages": USER, "max_tokens": 9, "temperature": 0, "stop": stop})[2])
         assert body["choices"][0]["message"]["content"] == text[:text.find(stop)] and body["choices"][0]["finish_reason"] == "stop"
+        # (the writing is ended by the thread that answers, before it answers: by now the device's work has ended
+        # or is marked to end after the token it is on, so letting the engine go on decides nothing)
+        with agent._lock:
+            assert agent.settled or all(work.cancelled for work in agent._working.values())
         answered.set()
         for _ in range(1000):  # (the device's work ends on its own thread)
             if agent.settled and not agent.live()["running"]:

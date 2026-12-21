@@ -177,7 +177,9 @@ def test_a_wait_for_the_model_to_load_is_said_apart_and_not_counted_as_reading_t
 
     asks = Asks(tmp_path, stream, monotonic=lambda: now[0])
     job = asks.start("owner", {"model": "o/m", "prompt": "hi"})["job_id"]
-    wait_done(asks, "owner", job)
+    until = time.monotonic() + 10  # (by the real clock: a wait inside the ask would never end by one that stands still)
+    while asks.status("owner", job)["state"] != "done" and time.monotonic() < until:
+        time.sleep(0.01)
     metrics = asks.result("owner", job)["metrics"]
     assert metrics["load_ms"] == 250 and metrics["first_token_ms"] == 50  # 300 ms in all, 250 of them loading
 
