@@ -142,6 +142,7 @@ def test_when_a_device_goes_the_model_is_laid_out_over_the_others_and_when_it_co
     try:
         with pytest.raises(LineLost, match="no device has come"):
             pool.submit("early", PROMPT, 8)
+        assert all(point.came(name, ARRIVAL) for name in "ab")  # each comes on its own threads, in seconds on a busy machine
         assert [line.split()[0] for line in pool.look(present, "ab")] == ["CAME", "CAME", "PLACED"]
         home = pool.made.serving.plan.chosen.stages[0].device
         other = "b" if home == "a" else "a"
@@ -188,6 +189,7 @@ def test_a_device_that_holds_only_the_guesser_is_taken_in_and_writes_ahead():
         return point.agent(name, wait=2) if point.came(name, 1) else None
 
     try:
+        assert all(point.came(name, ARRIVAL) for name in ["big", "phone", "neither"])  # each comes on its own threads, in seconds on a busy machine
         happened = pool.look(present, ["big", "phone", "neither"])
         assert any(line.startswith("  - phone holds the guesser only: weights not allowed") for line in happened)
         assert any(line.startswith("COULD NOT TAKE neither: weights not allowed on this device: m") for line in happened)
@@ -212,6 +214,7 @@ def test_without_a_guesser_a_device_that_will_not_hold_the_model_is_not_taken():
                "phone": AgentServer(DeviceAgent("phone", FakeEngine(), 1000), SECRET, allowed_weights={"small"}, join=point.address)}
     pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
     try:
+        assert all(point.came(name, ARRIVAL) for name in ["big", "phone"])  # each comes on its own threads, in seconds on a busy machine
         happened = pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 1) else None, ["big", "phone"])
         assert any(line.startswith("COULD NOT TAKE phone") for line in happened) and pool.devices() == ["big"]
     finally:
@@ -237,6 +240,7 @@ def test_a_guesser_is_placed_measured_once_and_laid_out_again_as_devices_go_and_
         return point.agent(name, wait=2) if point.came(name, 1) else None
 
     try:
+        assert all(point.came(name, ARRIVAL) for name in "abc")  # each comes on its own threads, in seconds on a busy machine
         happened = pool.look(present, "abc")
         assert [line.split()[0] for line in happened if not line.startswith("  -")] == ["CAME", "CAME", "CAME", "PLACED"]
         assert list(pool.without_guesser) == ["c"] and any("c will not hold the guesser" in line for line in happened)
@@ -808,6 +812,7 @@ def test_an_answer_is_read_again_by_a_helper_which_agrees_and_remembers_nothing_
         assert [slot.name for slot in there.agents[helper].table] == ["m", "m (checks)"]  # a seat of its own for checking
         assert [token for token, _ in there.pool.submit("job", PROMPT, 12)] == expected(12)
         assert settled(there.pool, 1) == ({"agree": 1}, {})
+        assert until(lambda: told)  # said on the checks' thread just after it is counted
         assert told[0][0] == "job" and told[0][1] == [there.home()] and told[0][2] == helper and told[0][3].positions == 12
         assert not any(there.agents[helper].live()["job_memory_bytes"].values())
         # Not every answer is drawn, and without a share none is and no seat is kept for it.
@@ -833,6 +838,7 @@ def test_a_device_that_computes_something_else_is_found_out_whichever_of_the_two
             there.agents[astray].__dict__["_engine"].__class__ = Astray  # from now on this one is wrong
             list(there.pool.submit("job", PROMPT, 12))
             assert settled(there.pool, 1) == ({"disagree": 1}, {})
+            assert until(lambda: told)  # said on the checks' thread just after it is counted
             job, writers, checker, found = told[0]
             assert {*writers, checker} == {"a", "b"} and len(found.differ) >= 3  # that they differ; not which one is wrong
         finally:
@@ -869,12 +875,14 @@ def test_a_device_with_a_record_of_agreeing_is_checked_less_and_one_that_differs
         for job in ("one", "two"):  # no record: drawn at 0.0, checked
             list(there.pool.submit(job, PROMPT, 6))
         assert settled(there.pool, 2) == ({"agree": 2}, {})
+        assert until(lambda: rate.in_a_row(writer) == 2)  # the record is kept just after a check is counted
         assert rate.in_a_row(writer) == 2 and rate.share([writer]) == 0.5
         list(there.pool.submit("three", PROMPT, 6))  # drawn at 0.3, under the odds it has earned: still checked
         assert settled(there.pool, 3) == ({"agree": 3}, {})
         there.agents[writer].__dict__["_engine"].__class__ = Astray
         list(there.pool.submit("four", PROMPT, 12))
         assert settled(there.pool, 4) == ({"agree": 3, "disagree": 1}, {})
+        assert until(lambda: rate.in_a_row(writer) == 0)
         assert rate.in_a_row(writer) == 0 and rate.share([writer]) == 1.0
     finally:
         there.close()
@@ -1145,6 +1153,7 @@ def test_jobs_share_the_passes_of_a_device_measured_to_gain_from_it_and_one_that
         return point.agent(name, wait=2) if point.came(name, 1) else None
 
     try:
+        assert all(point.came(name, ARRIVAL) for name in "ab")  # each comes on its own threads, in seconds on a busy machine
         happened = pool.look(present, "ab")
         assert sorted(line.split()[1] for line in happened if line.startswith("CAME")) == ["a", "b"]  # both taken in
         assert any(device == "a" and way for device, _, way in pool._cap.curves)  # measured on the device, doubled
@@ -1175,12 +1184,14 @@ def test_a_pool_says_what_it_measures_before_it_serves_and_nothing_once_it_does_
         return point.agent(name, wait=2) if point.came(name, 1) else None
 
     try:
+        assert point.came("a", ARRIVAL)  # each comes on its own threads, in seconds on a busy machine
         pool.look(present, "a")
         assert [step and step["step"] for step in said] == ["layers", "together", None]
         assert said[0]["since"] == said[1]["since"] and said[1]["eta_s"] is None
         assert pool.made is not None and pool.measuring is None
         said.clear()
         servers.append(AgentServer(DeviceAgent("b", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address))
+        assert point.came("b", ARRIVAL)  # each comes on its own threads, in seconds on a busy machine
         pool.look(present, "ab")
         assert said == []  # measured beside the line that serves: the model is not "measuring"
 
@@ -1188,6 +1199,7 @@ def test_a_pool_says_what_it_measures_before_it_serves_and_nothing_once_it_does_
         turned = []
         other.on_measuring = lambda: turned.append(other.measuring)
         servers.append(AgentServer(DeviceAgent("c", Refusing(), 1000), SECRET, allowed_weights={"m"}, join=point.address))
+        assert point.came("c", ARRIVAL)  # each comes on its own threads, in seconds on a busy machine
         other.look(present, "c")
         assert other.measuring is None and turned and turned[-1] is None
     finally:
@@ -1228,6 +1240,7 @@ def test_a_helper_takes_several_batch_jobs_at_once_and_those_it_had_go_on_elsewh
 
     try:
         pool.on_loss = lambda: pool.look(present, pool.devices(), take_new=False)
+        assert all(point.came(name, ARRIVAL) for name in "ab")  # each comes on its own threads, in seconds on a busy machine
         happened = pool.look(present, "ab")
         assert pool.made.serving.plan.chosen.stages[0].device == "a", happened
         seats = pool.made.serving.helpers["b"]
