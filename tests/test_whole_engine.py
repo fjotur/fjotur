@@ -2609,7 +2609,8 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
     assert whole.job(256) in whole.jobs
 
 
-def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it_said_that_for(exported):  # noqa: F811
+@pytest.mark.parametrize("how", ["passes kept", "memory where it lies"])
+def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it_said_that_for(exported, how):  # noqa: F811
     """A pool puts on a card no more than the card says it can hold where jobs read texts of some length
     (``Card.room_bytes`` with what a read of that length takes): the model's weights, and what a job remembers of
     a text that long, counted once. On the smallest card that says so of this model, with all of it on the card
@@ -2617,7 +2618,8 @@ def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it
     as it does on a card with memory to spare: at no length it grows through is it turned away for memory. (The
     card here counts what is taken of it: the weights, what jobs remember, what every pass it keeps holds, and
     what a card takes beside the passes it keeps, as one that has kept as many as it ever does: that is not
-    given back when a pass goes.)"""
+    given back when a pass goes.) So too where the passes read and write what a job remembers where it lies, as
+    a card's own kernels do. (Steps made one kernel compute only on a card: that core is run there.)"""
     from test_integer_forward import tokens
 
     class Filled(Counted):
@@ -2626,8 +2628,9 @@ def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it
                 return self.total
             return super().free(settled) - sum(self.model.held(piece) for piece in self.model.kept) - card.BESIDE_A_PASS * card.KEPT
 
-    core = Filled("cpu", kept=card.computed_again)
+    core = where_memory_lies(card=Filled) if how == "memory where it lies" else Filled("cpu", kept=card.computed_again)
     whole, plain = core.open(exported[AS_USED]), card.Card("cpu", kept=card.computed_again).open(exported[AS_USED])
+    assert (whole.lies is not None) == (how == "memory where it lies")
     for model in (whole, plain):
         for piece in ["table", "scores", *range(model.layers)]:
             model.hold(piece)
