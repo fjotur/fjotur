@@ -301,16 +301,19 @@ def test_a_pass_that_has_come_is_not_refused_when_another_chunk_of_its_job_is_st
     piece.join(3)
     assert not piece.is_alive() and done and not raised, raised
     assert agent.tokens_read(WHOLE, "job") == 4 and not agent._waiting
-    engine.asked.clear()
-    engine.free.clear()
-    piece = threading.Thread(target=later, daemon=True)  # (sent again it is out of step, were it not stopped first)
-    piece.start()
-    assert engine.asked.wait(5)
-    agent.stop("job", WHOLE)  # its own chunk's stop it does take, and one of the job with no chunk named
-    engine.free.set()
-    piece.join(3)
-    assert not piece.is_alive() and len(done) == 1 and "stopped" in raised[0], raised
-    assert not agent._waiting
+    # Its own chunk's stop it does take, and one of the job with no chunk named, and its own chunk's being dropped.
+    for take in (lambda: agent.stop("job", WHOLE), lambda: agent.stop("job"), lambda: agent.drop("job", WHOLE)):
+        engine.asked.clear()
+        engine.free.clear()
+        raised.clear()
+        piece = threading.Thread(target=later, daemon=True)  # (sent again it is out of step, were it not stopped first)
+        piece.start()
+        assert engine.asked.wait(5)
+        take()
+        engine.free.set()
+        piece.join(3)
+        assert not piece.is_alive() and len(done) == 1 and raised and "stopped" in raised[0], raised
+        assert not agent._waiting
 
 
 def test_a_pass_that_could_not_be_asked_where_its_job_stands_or_could_not_begin_is_counted_as_come_no_more():
@@ -331,10 +334,26 @@ def test_a_pass_that_could_not_be_asked_where_its_job_stands_or_could_not_begin_
         agent.run("b", WHOLE, "job", tokens=[8], at=3)
     assert not agent._waiting
     engine.fails = False
-    with pytest.raises(AgentError):  # (asked of a chunk that is not here: where it stands is answered, beginning is not)
-        agent.run("c", ChunkRef("elsewhere"), "job", tokens=[8], at=0)
-    assert not agent._waiting
     assert agent.run("d", WHOLE, "job", tokens=[8], at=3).read == 4 and not agent._waiting
+
+
+def test_a_pass_that_has_come_and_cannot_begin_is_counted_as_come_no_more():
+    import threading
+
+    from fake_engine import Stepped
+
+    engine = Stepped()
+    agent = DeviceAgent("x", engine, 100)
+    agent.assign([one_slot(WHOLE)])
+    first = threading.Thread(target=lambda: agent.run("a", WHOLE, "one", tokens=PROMPT), daemon=True)
+    first.start()
+    assert engine.waiting.wait(5)  # work chunk "a" is running: a second of that name comes, is in step, and cannot begin
+    with pytest.raises(AgentError, match="already running"):
+        agent.run("a", WHOLE, "two", tokens=[8], at=0)
+    assert not agent._waiting
+    engine.let(2)
+    first.join(5)
+    assert not first.is_alive() and agent.run("b", WHOLE, "two", tokens=[8], at=0).read == 1 and not agent._waiting
 
 
 def test_a_job_with_work_running_can_be_told_to_stop_and_be_forgotten():
