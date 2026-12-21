@@ -2561,8 +2561,9 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
     names, others = set(whole.recorded), sum(whole.recorded[name]["bytes"] for name in in_turn)
     assert others > to_make > 0 and len(in_turn) > 1
     held_now = sum(mine.nbytes for mine in whole.jobs) + taken()
-    # not with all of them gone: the job is as it was, and so is everything that was kept
-    core.total = held_now + card.LEFT_FREE + each + to_make + choosing - others - 1
+    # not with all of them gone, nor with what it has put aside while the larger is made (``Memory.hold``): the job
+    # is as it was, and so is everything that was kept
+    core.total = held_now + card.LEFT_FREE + each - job._bytes_for(start) + to_make + choosing - others - 1
     forgot = whole.forgot
     with pytest.raises(MemoryError, match=f"no memory of its own left for a job to remember {2 * start} positions: it would remember ") as grown:
         job.hold(start + 1)
@@ -2606,6 +2607,38 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
     core.memory_bytes = core.others = None
     core.total += 1
     assert whole.job(256) in whole.jobs
+
+
+def test_a_job_whose_memory_fits_a_card_once_grows_there_without_lying_beside_what_it_had(exported):  # noqa: F811
+    """A card that was laid out to hold what a job remembers at the length it may read has room for that memory
+    once. Where the job grows to it, the card need not hold what the job had beside what it gets: that is put
+    aside in the host's memory while the larger is made, and the job reads on as one does on a card with room
+    for both. Only where the larger does not fit even alone is the job refused, and then it is as it was."""
+    core = Counted("cpu", kept=None)
+    whole, plain = core.open(exported[AS_USED]), card.Card("cpu", kept=None).open(exported[AS_USED])
+    for model in (whole, plain):
+        for piece in ["table", "scores", *range(model.layers)]:
+            model.hold(piece)
+    job, other = whole.job(256), plain.job(256)
+    start = card.LOOKS_OVER[0]
+    assert np.array_equal(whole.part(job, tokens=LONG[:40], scores=True)[1], plain.part(other, tokens=LONG[:40], scores=True)[1])
+    assert job.size == start and job.kept is not None and not whole.recorded
+    had, each, room = job._bytes_for(start), job._bytes_for(2 * start), whole._room_to_work(0, whole.layers, 2 * start)
+    held_now = sum(mine.nbytes for mine in whole.jobs)
+    assert each > had > 0
+    # a byte short of the larger alone: refused with what was weighed, and as it was
+    core.total = held_now + card.LEFT_FREE + each - had + room - 1
+    with pytest.raises(MemoryError, match=f"no memory of its own left for a job to remember {2 * start} positions: it would remember ") as refused:
+        job.hold(start + 1)
+    assert f"would remember {card.megabytes(each)}" in str(refused.value) and job.size == start and job.read == 40
+    # room for the larger alone, and a byte short of both side by side
+    core.total = held_now + card.LEFT_FREE + each + room - 1
+    before = job.kept
+    job.hold(start + 1)
+    assert job.size == 2 * start and job.read == 40 and job.kept is not before
+    core.total = 1 << 40
+    assert np.array_equal(whole.part(job, tokens=LONG[40:100], scores=True)[1], plain.part(other, tokens=LONG[40:100], scores=True)[1])
+    assert job.read == 100
 
 
 class Stepping:

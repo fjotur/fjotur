@@ -936,7 +936,14 @@ class Memory:
         """Have memory for this many positions (no more than the job may read): where it has less, twice what it
         has, and twice again, until they fit. What it remembers goes with it, into tensors of its own; it leaves
         its seat and its place beside other jobs, which are of the size it had. If the card has no memory for it
-        the job is as it was, and that is said."""
+        the job is as it was, and that is said.
+
+        The card need not hold what it had and what it gets side by side: where it has room for the larger
+        memory once but not beside the smaller, a job whose memory is in tensors of its own has it put aside in
+        the host's memory while the larger is made, and brought back from there. (Whoever lays a model out on a
+        card counts what a job remembers at the length it may read, once: half as much again, for the moment
+        the last doubling takes, was a prompt turned away in the middle of being read on a card that had been
+        said to hold it.)"""
         if positions <= self.size:
             return
         if positions > self.room:
@@ -945,26 +952,48 @@ class Memory:
         while size < positions:
             size = min(2 * size, self.room)
         model, each = self.model, self._bytes_for(size)
+        t = model.card.t
 
         # (with room left for the passes these jobs share to work in: a card full of what jobs remember computes nothing)
-        if not model._has_room_for(self.first, self.last, size, each):
+        beside = model._has_room_for(self.first, self.last, size, each)
+        # (a place among other jobs is not the job's to give up: only what lies in tensors of its own is put aside)
+        if not beside and not (self.kept is not None and model._has_room_for(self.first, self.last, size, each - self._bytes_for(self.size))):
             # (with what was weighed, in figures: a refusal that names none cannot be told from a card that is merely full)
             raise MemoryError(f"the card has no memory of its own left for a job to remember {size} positions: " + model._short_of(self.first, self.last, size, each))
         lies = model.seats.where(self)  # what it remembers, where it lies now: in its own tensors or in its place
-        try:
-            made = self._made(size)
-        except model.card.t.OutOfMemoryError:
-            raise MemoryError(f"the card has no memory left for a job to remember {size} positions") from None
         # (with the positions of a pass it may still remember again, having given them back: ``take_back``)
         # (Of a layer that keeps its last positions only too: while it had a place for every position each lay at
         # its own number, and has so far; once it has not, it has as many places in the new memory as in the old,
         # and has read past them all.)
         upto = self.read if self.back is None else max(self.read, self.back.end)
+        if not beside:  # what it had goes to the host and off the card, before the larger is made
+            lies, had = [(keys[:, :upto].to("cpu", copy=True), values[:, :upto].to("cpu", copy=True)) for keys, values in lies], self.size
+            self.kept = None
+            model.card.maker.give_back()
+        try:
+            made = self._made(size)
+        except t.OutOfMemoryError:
+            lost = ""
+            if not beside:  # as it was: the memory it had, made again where it lay a moment ago
+                try:
+                    self.kept = self._made(had)
+                    self._brought(lies, self.kept, upto)
+                except t.OutOfMemoryError:  # (the card's memory went to another in between: nothing of the job is on it now)
+                    self.size = min(self.room, LOOKS_OVER[0])
+                    self.kept = self._made(self.size)
+                    self.stands_at_nothing()
+                    lost = "; what it remembered could not be put back either: it stands at nothing read"
+            raise MemoryError(f"the card has no memory left for a job to remember {size} positions{lost}") from None
+        self._brought(lies, made, upto)
+        model.seats.forget(self)  # its place is of the size it had
+        self.kept, self.size = made, size
+
+    @staticmethod
+    def _brought(lies: list, made: list, upto: int) -> None:
+        """What a job remembers of its first ``upto`` positions, from where it lies into the memory made for it."""
         for (keys, values), (k, v) in zip(lies, made):
             k[:, :upto].copy_(keys[:, :upto])
             v[:, :upto].copy_(values[:, :upto])
-        model.seats.forget(self)  # its place is of the size it had
-        self.kept, self.size = made, size
 
     def lies(self):
         """Where what it remembers lies in the card's memory, for a pass that reads and writes it there: for each
