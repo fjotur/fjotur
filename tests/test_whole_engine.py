@@ -3158,10 +3158,13 @@ def test_a_job_that_cannot_grow_on_a_card_stays_as_it_was_and_says_so(files):
         # kind of refusal (that is how a job comes that was turned away elsewhere), and nothing of it is kept here.
         whole = engine._models[key].whole
         moved = alone.export_state(ref, "a")
-        small = engine._chunks[ref].jobs["a"]._bytes_for(64)  # what a job starts with
-        core.left = card.LEFT_FREE + whole._room_to_work(0, whole.layers, 128, coming=1) + small + 1
-        with pytest.raises(NoRoom, match="state for moved: the card has no memory of its own left for a job to remember 128 positions"):
+        small, large = (engine._chunks[ref].jobs["a"]._bytes_for(size) for size in (64, 128))  # what a job starts with, and what it grows to
+        # (what it starts with is put aside while the larger is made: it is the difference between the two that there is no room for)
+        core.left = card.LEFT_FREE + whole._room_to_work(0, whole.layers, 128, coming=1) + large - small - 1
+        assert core.left >= card.LEFT_FREE + whole._room_to_work(0, whole.layers, 64, coming=1) + small  # (the job itself can be made)
+        with pytest.raises(NoRoom, match="state for moved: the card has no memory of its own left for a job to remember 128 positions") as turned:
             engine.import_state(ref, "moved", moved)
+        assert str(turned.value).endswith(f"; nor is there room with the {card.megabytes(small)} it has put aside in the host's memory while that is made")
         assert "moved" not in engine._chunks[ref].jobs and len(whole.jobs) == 1
         core.left = 1 << 40
         engine.import_state(ref, "moved", moved)
