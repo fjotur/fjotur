@@ -652,7 +652,8 @@ def main(argv=None) -> None:
                           "active_seconds": settings.yield_active_s, "away_minutes": settings.yield_away_s / 60,
                           "memory": lending_memory.status() if lending_memory is not None else None},
                 "page": page.server.url if page is not None and page.server is not None else None,
-                "models": {**keeper.on_disk(), **keeper.snapshot(), **{name: {"pool": {"state": "different", "error": why}} for name, why in differs.items()}},
+                # (the models that differ, as a copy: the thread that asks the pool puts names in and takes them out)
+                "models": {**keeper.on_disk(), **keeper.snapshot(), **{name: {"pool": {"state": "different", "error": why}} for name, why in differs.copy().items()}},
                 "models_folder": str(shelf.root), "whole_folder": str(shelf.whole_folder()),
                 "disk_free_bytes": _free_of(shelf.root),
                 # The driver says of itself what the other machines say over the meeting point, which it has no

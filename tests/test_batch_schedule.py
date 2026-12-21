@@ -57,6 +57,25 @@ def test_every_piece_is_sent_as_batch_work_with_how_much_of_its_batch_is_still_b
     assert runs.progress("alex", batch)["state"] == "done" and book.about("alex", batch)["counts"]["done"] == 5
 
 
+def test_the_models_paused_are_walked_over_only_with_the_schedulers_lock_held(tmp_path):
+    """Each piece is sent on a thread of its own, which pauses its model when the pool cannot take work and takes
+    the pause away when a piece went through, with the scheduler's lock held. A round, looking for the pause that
+    ends soonest, walks over them all: with the lock held too, or one put in meanwhile fails the round."""
+    book, runs, _, _ = setup(tmp_path, Entry())
+    loose = []
+
+    class Watched(dict):
+        def values(self):
+            if not runs._lock.locked():
+                loose.append("walked over without the lock")
+            return super().values()
+
+    runs._paused = Watched()
+    book.create("alex", "m", "summarize", TEXT, {}, docs(2))
+    runs.round()
+    assert loose == []
+
+
 def test_no_more_are_at_the_front_than_the_pool_has_seats_for_less_those_kept_for_chatting(tmp_path):
     held = []
     book, runs, _, _ = setup(tmp_path, None, seats=5)

@@ -197,7 +197,8 @@ class Scheduler:
                 self._running[(work.batch, work.n)] = work
         for work, behind in started:
             self._start(lambda work=work, behind=behind: self._one(work, behind))
-        later = [when - now for when in self._paused.values() if when > now]
+        with self._lock:  # (pieces put a pause in and take one out from threads of their own)
+            later = [when - now for when in self._paused.values() if when > now]
         nearest = self._ledger.next_start()
         if nearest is not None:
             later.append(nearest - now)
