@@ -3594,6 +3594,12 @@ def test_what_a_job_holds_of_each_layer_adds_up_to_what_a_job_of_any_part_holds(
         assert list(said) == lengths_read(whole.positions)
         assert all(by_layer == tuple(whole.a_job_holds(length)) for length, by_layer in said.items())
         assert DeviceAgent("d", engine, 1 << 30).job_holds_by_layer(ref) == said
+        # A pool that counts a text of a length between two of those by the longer counts no layer short: what a
+        # job holds of a layer never falls as the text it may read grows.
+        rooms = sorted({1, 2, 47, 48, 64, 100, 1000, whole.positions - 1, whole.positions})
+        held = [whole.a_job_holds(room) for room in rooms]
+        assert all(less <= more for shorter, longer in zip(held, held[1:]) for less, more in zip(shorter, longer))
+        assert held[0] != held[-1]
         rooms = sorted({room for room in (48, 64, 100, 128, whole.positions) if room <= whole.positions})
         seen = [parts_hold_what_their_layers_come_to(whole, room) for room in rooms]
         assert min(seen) >= whole.layers  # (at the least every part that starts the model)
