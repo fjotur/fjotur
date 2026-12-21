@@ -3271,6 +3271,98 @@ def test_a_job_that_cannot_grow_on_a_card_stays_as_it_was_and_says_so(files):
         alone.close()
 
 
+@pytest.mark.parametrize("fails", [1, 2, 3])
+def test_a_job_whose_memory_a_card_could_not_make_larger_as_jobs_are_written_together_is_told_where_it_stands(files, fails):
+    """Jobs written together are each given room for their next token first. One whose larger memory the card
+    could not make after putting aside what it had: is as it was (the card made what it had again), or stands at
+    nothing read (it could not), or is gone from the card (nor the memory a job starts with). It is told so, as a
+    refusal for want of room; the job beside it is written as it would have been alone; and the one refused is
+    read again under its name, from where it stands."""
+    ref = ChunkRef(AS_USED)
+    core = Counted("cpu", kept=None)
+    engine = WholeEngine(locate_in(files), core, room=128, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=None), room=128, guesses=None)
+    try:
+        engine.load(ref)
+        alone.load(ref)
+        first = alone.run(ref, "r", tokens=LONG[:64]).tokens[0]
+        second = alone.run(ref, "r", tokens=[first]).tokens[0]
+        for job in ("a", "b"):
+            assert list(engine.run(ref, job, tokens=LONG[:64]).tokens) == [first]
+        chunk = engine._chunk(ref)
+        memory, whole, start = chunk.jobs["a"], chunk.source.whole, card.LOOKS_OVER[0]
+        assert memory.size == start and memory.read == 64
+        # room for one job's larger memory once, not beside what it has
+        core.total = (sum(mine.nbytes for mine in whole.jobs) + card.LEFT_FREE + memory._bytes_for(2 * start) - memory._bytes_for(start)
+                      + whole._room_to_work(0, whole.layers, 2 * start))
+        failed, making = [], memory._made
+
+        def made(size):
+            if len(failed) < fails:
+                failed.append(size)
+                raise core.t.OutOfMemoryError("no memory, says the card")
+            return making(size)
+
+        memory._made = made
+        answers = engine._write_together(ref, the_best({"a": first, "b": first}))
+        del memory._made
+        core.total = 1 << 40
+        said = ("for a job to remember 128 positions", "it stands at nothing read", "it is gone from it, and reads nothing more")[fails - 1]
+        assert isinstance(answers["a"], NoRoom) and str(answers["a"]).endswith(said), answers["a"]
+        assert failed == [2 * start, start, start][:fails]
+        assert engine.tokens_read(ref, "a") == (64 if fails == 1 else 0)
+        assert answers["b"] == second and engine.tokens_read(ref, "b") == 65
+        again = [first] if fails == 1 else [*LONG[:64], first]
+        assert list(engine.run(ref, "a", tokens=again).tokens) == [second]
+    finally:
+        engine.close()
+        alone.close()
+
+
+@pytest.mark.parametrize("fails", [1, 2, 3])
+def test_a_state_brought_to_a_card_that_could_not_make_its_memory_larger_leaves_nothing_of_the_job_there(files, fails, monkeypatch):
+    """A job's state comes to a card whose job for it must grow to hold it, and the card cannot make the larger
+    memory after putting the smaller aside (once; nor what it had; nor what a job starts with). However far that
+    went, the state is refused for want of room, nothing of the job is kept here, and it comes again once the
+    card has memory."""
+    ref = ChunkRef(AS_USED)
+    core = Counted("cpu", kept=None)
+    engine = WholeEngine(locate_in(files), core, room=128, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=None), room=128, guesses=None)
+    try:
+        engine.load(ref)
+        alone.load(ref)
+        token = alone.run(ref, "a", tokens=LONG[:90]).tokens[0]
+        moved = alone.export_state(ref, "a")
+        chunk = engine._chunk(ref)
+        whole, start = chunk.source.whole, card.LOOKS_OVER[0]
+        asked, making = [], card.Memory._made
+
+        def made(self, size):
+            asked.append(size)
+            if len(asked) == 1:  # the memory the new job starts with: made, and from then on the card has room for
+                first = making(self, size)  # its larger memory once, not beside what it has
+                core.total = card.LEFT_FREE + self._bytes_for(2 * start) + whole._room_to_work(0, whole.layers, 2 * start)
+                return first
+            if len(asked) <= 1 + fails:
+                raise core.t.OutOfMemoryError("no memory, says the card")
+            return making(self, size)
+
+        monkeypatch.setattr(card.Memory, "_made", made)
+        with pytest.raises(NoRoom, match="state for moved: the card has no memory left for a job to remember 128 positions"):
+            engine.import_state(ref, "moved", moved)
+        monkeypatch.undo()
+        assert asked == [start, 2 * start, start, start][:min(2 + fails, 4)]  # (the last of them made, where one was)
+        assert "moved" not in chunk.jobs and not whole.jobs and engine.tokens_read(ref, "moved") == 0
+        core.total = 1 << 40
+        engine.import_state(ref, "moved", moved)
+        assert engine.tokens_read(ref, "moved") == 90
+        assert list(engine.run(ref, "moved", tokens=[token]).tokens) == list(alone.run(ref, "a", tokens=[token]).tokens)
+    finally:
+        engine.close()
+        alone.close()
+
+
 def test_a_grown_jobs_state_crosses_to_a_job_that_has_not_grown(files):
     """What a job remembers after it has grown, handed to another engine: the job there is given the memory it
     needs as the state arrives, and goes on with the same tokens."""
