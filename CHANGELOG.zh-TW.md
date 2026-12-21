@@ -10,7 +10,7 @@ Fjotur 每一版改了什麼，寫給使用它的人看。版號怎麼定、怎�
 
 ## v1.10.0(2026-12-21)
 
-只升次版號：加了選項與 API(前台的 `--compute-dtype WEIGHTS=DTYPE` 與 `--request-log FOLDER`;裝置的 `--engine transformers`;網頁的 `PUT /api/serve`，以及 `GET /api/status` 裡的 `serve_change`;裝置與池子之間的 `whole_model_only` 與 `told_of`;指令工作每次嘗試的 `room_gib`)，沒有拿掉現有的,`interface` 還是 1。給使用者看的變化:
+只升次版號：加了選項與 API(前台的 `--compute-dtype WEIGHTS=DTYPE`、`--request-log FOLDER` 與 `--keep-common N`;裝置的 `--engine transformers`;網頁的 `PUT /api/serve`，以及 `GET /api/status` 裡的 `serve_change`;裝置與池子之間的 `whole_model_only` 與 `told_of`;指令工作每次嘗試的 `room_gib`;批次合約升到 1.4:等待中的批次在 `missing` 裡說出每個單元與它所在的機器)，沒有拿掉現有的,`interface` 還是 1。給使用者看的變化:
 
 - 網頁上每張顯示卡、每顆處理器的狀態,改成看它自己有沒有放這個模型的層:沒有放任何一層的處理器,不會再因為同一台機器的顯示卡在算,就也顯示「運算中」。(只有測試驗過)
 - 顯示卡因為記憶體不夠而拒絕一個請求時,不論是一開始就放不下,還是文字變長後放不下,都會列出它算過的數字:這個請求要記多少、每一趟計算要留多少(是量過的還是估的)、卡上還空多少,以及整張卡的記憶體裡這個行程(模型與各個請求)拿了多少、別的程式用了多少。以前只說記憶體不夠,分不出是卡真的滿了,還是被別的東西佔著。(一開始就放不下的情況在真的顯示卡上驗過;文字變長後放不下的只有測試驗過)
