@@ -79,6 +79,9 @@ median of three runs, leaving out the first request, which also loads the model;
 | One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (21 + 19) | 1,081 in 6.5 s; 14/s | 8,003 in 44.2 s; 13/s | 31,901 in 184 s; 10/s | | |
 | The Mac mini's processor alone, lending 30 GiB (40) | | | | 64,464 in 392 s; 38/s | 127,925 in 808 s; 34/s |
 
+These pools were laid out by writing alone, as a pool is when its devices have not all been timed for reading; one
+whose devices have been may split the layers otherwise, and read long prompts at another speed.
+
 Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on the one-PC setup, 4.3 s and 10.9 s.
 
 On the one-PC setup, choose a context of 32K or less: the pool offers longer ones there, but a request of 64,464 tokens stopped
