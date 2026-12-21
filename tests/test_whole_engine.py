@@ -298,6 +298,33 @@ def test_a_chunk_that_cannot_be_loaded_leaves_nothing_behind(files, exported, pi
         engine.close()
 
 
+def test_what_an_engine_holds_is_summed_from_what_was_open_at_one_moment_while_another_thread_opens_a_model(files):
+    """A device says what its engine holds from the thread of whoever asks, while another loads a chunk or opens
+    a model to say its size. The sum is over the models open, and the pieces of each in use, as they stood at
+    one moment: one opened, or a piece taken into use, while the sum is made does not fail it."""
+    from fjotur.engines.whole import engine as whole_engine
+
+    ref = ChunkRef(AS_USED)
+    engine = WholeEngine(locate_in(files), CORES["processor"](), room=128, guesses=None)
+    try:
+        engine.load(ref)
+        (key, source), = engine._models.items()
+        want, held, once = engine.used_bytes(), source.whole.held, []
+
+        def held_as_another_thread_opens_and_loads(piece):  # (what another thread does between two steps of the sum)
+            if not once:
+                once.append(piece)
+                engine._models[("another", *key[1:])] = whole_engine._Model(source.path, source.whole, source.arrays)
+                source.users["a piece taken into use meanwhile"] = 1
+            return held(piece)
+
+        source.whole.held = held_as_another_thread_opens_and_loads
+        assert engine.used_bytes() == want and once
+        del source.whole.held, engine._models[("another", *key[1:])], source.users["a piece taken into use meanwhile"]
+    finally:
+        engine.close()
+
+
 def test_a_weight_no_export_writes_is_refused_by_the_processor(exported, tmp_path):  # noqa: F811
     """Weights are within 127 either way, and some of the processor's instructions count on it: a file with a -128
     is not computed from at all, rather than differently on different processors."""
@@ -3227,35 +3254,6 @@ def test_a_job_gone_from_a_card_that_had_no_memory_even_to_begin_it_again_is_rea
     finally:
         engine.close()
         alone.close()
-
-
-def test_what_an_engine_holds_is_summed_from_what_was_open_at_one_moment_while_another_thread_opens_a_model(files):
-    """A device says what its engine holds from the thread of whoever asks, while another loads a chunk or opens
-    a model to say its size. The sum is over the models open, and the pieces of each in use, as they stood at
-    one moment: one opened, or a piece taken into use, while the sum is made does not fail it."""
-    from fjotur.engines.whole import engine as whole_engine
-
-    ref = ChunkRef(AS_USED)
-    engine = WholeEngine(locate_in(files), CORES["processor"](), room=128, guesses=None)
-    try:
-        engine.load(ref)
-        (key, source), = engine._models.items()
-        want, held, once = engine.used_bytes(), source.whole.held, []
-
-        def held_as_another_thread_opens_and_loads(piece):  # (what another thread does between two steps of the sum)
-            if not once:
-                once.append(piece)
-                engine._models[("another", *key[1:])] = whole_engine._Model(source.path, source.whole, source.arrays)
-                source.users["a piece taken into use meanwhile"] = 1
-            return held(piece)
-
-        source.whole.held = held_as_another_thread_opens_and_loads
-        assert engine.used_bytes() == want and once
-        del source.whole.held, engine._models[("another", *key[1:])], source.users["a piece taken into use meanwhile"]
-    finally:
-        engine.close()
-
-
 def test_a_job_that_cannot_grow_on_a_card_stays_as_it_was_and_says_so(files):
     """The card has no memory for a job to remember more: the pass that needed it fails in words, the job has read
     what it had read, and goes on when there is memory again."""
