@@ -255,6 +255,88 @@ def test_a_pass_sent_in_order_that_had_come_but_not_begun_when_its_job_was_stopp
     assert agent.tokens_read(WHOLE, "job") == 3 and agent.idle("job") and not agent._waiting
 
 
+@pytest.mark.parametrize("told", ["stopped", "set right", "dropped"])
+def test_a_pass_that_has_come_is_not_refused_when_another_chunk_of_its_job_is_stopped_here(told):
+    """A job may have two chunks on one device under one name: the model's, and the small model that writes guesses
+    ahead for it. The guesser is stopped and set right again and again while the job is written (its guesses went
+    wrong, or are worth checking no more), each time by a stop of its own chunk. A pass of the model's chunk that had
+    come and was still asking where the job stood took that stop for its own and was refused, and the job failed."""
+    import threading
+
+    class Busy(FakeEngine):  # asked where the job stands on the model's chunk, it answers once it is let
+        asked, free = threading.Event(), threading.Event()
+
+        def tokens_read(self, ref, job):
+            if ref == WHOLE:
+                self.asked.set()
+                assert self.free.wait(10)
+            return super().tokens_read(ref, job)
+
+    engine = Busy()
+    engine.free.set()
+    agent = DeviceAgent("x", engine, 100)
+    agent.assign([one_slot(WHOLE, OTHER, seats=4)])
+    agent.run("a", WHOLE, "job", tokens=PROMPT)
+    agent.run("g", OTHER, "job", tokens=PROMPT)
+    engine.asked.clear()
+    engine.free.clear()
+    done, raised = [], []
+
+    def later():
+        try:
+            done.append(agent.run("b", WHOLE, "job", tokens=[8], at=3))
+        except AgentError as error:
+            raised.append(str(error))
+
+    piece = threading.Thread(target=later, daemon=True)
+    piece.start()
+    assert engine.asked.wait(5)
+    if told == "stopped":
+        agent.stop("job", OTHER)
+    elif told == "set right":
+        assert list(agent.generate("h", OTHER, "job", [9], 1, at=2))
+    else:
+        agent.drop("job", OTHER)
+    engine.free.set()
+    piece.join(3)
+    assert not piece.is_alive() and done and not raised, raised
+    assert agent.tokens_read(WHOLE, "job") == 4 and not agent._waiting
+    engine.asked.clear()
+    engine.free.clear()
+    piece = threading.Thread(target=later, daemon=True)  # (sent again it is out of step, were it not stopped first)
+    piece.start()
+    assert engine.asked.wait(5)
+    agent.stop("job", WHOLE)  # its own chunk's stop it does take, and one of the job with no chunk named
+    engine.free.set()
+    piece.join(3)
+    assert not piece.is_alive() and len(done) == 1 and "stopped" in raised[0], raised
+    assert not agent._waiting
+
+
+def test_a_pass_that_could_not_be_asked_where_its_job_stands_or_could_not_begin_is_counted_as_come_no_more():
+    class Failing(FakeEngine):
+        fails = False
+
+        def tokens_read(self, ref, job):
+            if self.fails:
+                raise EngineError("the engine cannot say")
+            return super().tokens_read(ref, job)
+
+    engine = Failing()
+    agent = DeviceAgent("x", engine, 100)
+    agent.assign([one_slot(WHOLE)])
+    agent.run("a", WHOLE, "job", tokens=PROMPT)
+    engine.fails = True
+    with pytest.raises(EngineError, match="cannot say"):
+        agent.run("b", WHOLE, "job", tokens=[8], at=3)
+    assert not agent._waiting
+    engine.fails = False
+    with pytest.raises(AgentError):  # (asked of a chunk that is not here: where it stands is answered, beginning is not)
+        agent.run("c", ChunkRef("elsewhere"), "job", tokens=[8], at=0)
+    assert not agent._waiting
+    assert agent.run("d", WHOLE, "job", tokens=[8], at=3).read == 4 and not agent._waiting
+
+
 def test_a_job_with_work_running_can_be_told_to_stop_and_be_forgotten():
     agent, engine = agent_with(one_slot(WHOLE))
     stream = agent.generate("g", WHOLE, "job", PROMPT, 10)

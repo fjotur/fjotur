@@ -150,7 +150,7 @@ class DeviceAgent:
         self._ended = threading.Condition(self._lock)  # told whenever a work chunk ends, or a job is stopped or dropped
         # job -> (passes of it waiting for their place, how many times it was stopped or dropped since): kept only
         # while one waits, so that a stop or drop makes it give up
-        self._waiting: dict[str, list[int]] = {}
+        self._waiting: dict[tuple[ChunkRef, str], list[int]] = {}
         self._table: tuple[Slot, ...] = ()
         self._loaded: dict[ChunkRef, int] = {}  # chunk -> bytes it added when it was loaded
         self._jobs: dict[ChunkRef, set[str]] = {}  # chunk -> jobs it remembers
@@ -523,7 +523,7 @@ class DeviceAgent:
             # the pass before it (the engine answers when that is done), and a stop that came meanwhile found
             # nothing of this one: it went on down the line, and where the pass before it had been refused it
             # waited out all of ``wait_for`` for a place that could not come.
-            here = self._come(job) if at is not None else None
+            here = self._come(ref, job) if at is not None else None
         try:
             if at is not None or known is None:
                 known = self._engine.tokens_read(ref, job)  # a position to be checked is always the engine's own
@@ -541,11 +541,11 @@ class DeviceAgent:
                     # between the pass being work and its being handed to the engine: the same pass sent a second
                     # time then asked the engine where the job stood before this one was in its lane, was told the
                     # place before it, and was computed after it, where it is to be refused as out of step.
-                    self._left(job, here[0])
+                    self._left(ref, job, here[0])
                     here = None
         finally:
             if here is not None:  # (refused, or it could not be asked where the job stands)
-                self._gone(job, here)
+                self._gone(ref, job, here)
         try:
             # Tokens that came with a hidden state are what a penalty counts: the chunk that chooses is given them
             # beside it, one between only hands them on.
@@ -583,25 +583,28 @@ class DeviceAgent:
             )
         return out
 
-    def _come(self, job: str) -> tuple[list[int], int]:
-        """A pass of this job sent to be read at its place has come: what is kept of such passes of the job (how
-        many are here and not yet work, how often the job was stopped or dropped while any was), and how often that
-        was when this one came. Under ``_lock``."""
-        waiting = self._waiting.setdefault(job, [0, 0])
+    def _come(self, ref: ChunkRef, job: str) -> tuple[list[int], int]:
+        """A pass of this job sent to be read at its place on this chunk has come: what is kept of such passes of
+        the job on the chunk (how many are here and not yet work, how often the job was stopped or dropped on it
+        while any was), and how often that was when this one came. Under ``_lock``.
+
+        By the chunk as well as the job: a job may have two chunks here under one name (the model's, and the small
+        model's that writes guesses ahead for it), and one of them is stopped without the other."""
+        waiting = self._waiting.setdefault((ref, job), [0, 0])
         waiting[0] += 1
         return waiting, waiting[1]
 
-    def _gone(self, job: str, here: tuple[list[int], int]) -> None:
-        """That pass has been refused."""
+    def _gone(self, ref: ChunkRef, job: str, here: tuple[list[int], int]) -> None:
+        """That pass has been refused, or it could not be asked where its job stands."""
         with self._lock:
-            self._left(job, here[0])
+            self._left(ref, job, here[0])
 
-    def _left(self, job: str, waiting: list[int]) -> None:
+    def _left(self, ref: ChunkRef, job: str, waiting: list[int]) -> None:
         """A pass that had come is work now, or has been refused: one fewer of its job is here and not yet work.
         Under ``_lock``."""
         waiting[0] -= 1
-        if not waiting[0] and self._waiting.get(job) is waiting:
-            del self._waiting[job]
+        if not waiting[0] and self._waiting.get((ref, job)) is waiting:
+            del self._waiting[(ref, job)]
 
     def _wait_for_place(self, ref: ChunkRef, job: str, place: int, seconds: float, here: tuple[list[int], int]) -> int:
         """Wait until the chunk has read ``place`` tokens of the job, the job is stopped or dropped here (since the
@@ -772,12 +775,15 @@ class DeviceAgent:
             for work in self._working.values():
                 if work.job == job and ref in (None, work.ref):
                     work.cancelled = True
-            self._give_up_waiting(job)
+            self._give_up_waiting(job, ref)
 
-    def _give_up_waiting(self, job: str) -> None:
-        """A pass of this job waiting for its place here gives up (the job was stopped or dropped). Under ``_lock``."""
-        if job in self._waiting:
-            self._waiting[job][1] += 1
+    def _give_up_waiting(self, job: str, ref: ChunkRef | None) -> None:
+        """A pass of this job that has come here and is not yet work gives up: the job was stopped or dropped, on
+        the chunk the pass is for or on every chunk (``ref`` None). Under ``_lock``."""
+        told = [waiting for (chunk, name), waiting in self._waiting.items() if name == job and ref in (None, chunk)]
+        for waiting in told:
+            waiting[1] += 1
+        if told:
             self._ended.notify_all()
 
     # -- what chunks remember about jobs
@@ -846,7 +852,7 @@ class DeviceAgent:
             running = [work for work in self._working.values() if work.job == job and ref in (None, work.ref)]
             if running and not stop:
                 raise AgentError(f"job {job} still has work running here")
-            self._give_up_waiting(job)
+            self._give_up_waiting(job, ref)
             for work in running:
                 work.cancelled = True
             busy = {work.ref for work in running}
