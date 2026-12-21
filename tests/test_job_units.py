@@ -96,6 +96,9 @@ def test_a_job_for_the_units_platform_runs_there_and_its_output_comes_back_check
     assert state["attempts"][-1]["device"] == "pc" and state["engine"]["platform"] == "linux-x86_64"
     out = state["outputs"]["copy"]
     assert out["sha256"] == sha(b"cells\n") and (folder.job("research-project", "far") / "out" / "copy").read_bytes() == b"cells\n"
+    end = time.monotonic() + 10  # it is done once the unit is told; the unit clears its folders just after
+    while program.attempts and time.monotonic() < end:
+        time.sleep(0.05)
     assert not list((tmp / "pc" / "work").glob("*/*")) and not list((tmp / "pc" / "given").glob("*/*"))  # the unit keeps nothing
 
 
@@ -209,6 +212,9 @@ def test_files_and_folders_cross_in_parts_both_ways(pool):
     assert (out / "twice").read_bytes() == big + big and (out / "copied" / "sub" / "leaf.txt").read_bytes() == b"leaf\n"
     assert "size" not in state["outputs"]["twice"]  # what crossed is not part of the record
     assert not (folder.job("owner", "parts") / "sending").exists() and not (folder.job("owner", "parts") / "received").exists()
+    end = time.monotonic() + 10  # it is done once the unit is told; the unit clears its folders just after
+    while program.attempts and time.monotonic() < end:
+        time.sleep(0.05)
     assert not list((tmp / "pc" / "given").glob("*/*"))  # the unit keeps nothing handed to it
 
 

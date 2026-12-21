@@ -63,7 +63,8 @@ def alone(prompt=PROMPT, n=N):
 
 
 def nothing_left(agent, engine, job):
-    return until(lambda: not agent.live()["running"]) and not any(j == job for _, j in engine.history)
+    # the engine forgets a stopped job just after its work has ended
+    return until(lambda: not agent.live()["running"] and not any(j == job for _, j in list(engine.history)))
 
 
 def test_without_helpers_jobs_are_answered_one_after_another_in_arrival_order(device):

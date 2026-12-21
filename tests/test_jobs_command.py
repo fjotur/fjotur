@@ -250,6 +250,9 @@ def test_several_jobs_run_here_at_once_as_the_threads_and_memory_lent_have_room_
     for _ in range(3):
         runner.step()
         time.sleep(0.05)
+    while [folder.state("owner", k)["state"] for k in ("m1", "m2")] != ["running", "running"] and time.monotonic() < end:
+        runner.step()  # each is written running by its own attempt's thread
+        time.sleep(0.05)
     assert len(runner.here) == 2  # 16 GiB lent, 6 a job: the third waits
     assert [folder.state("owner", k)["state"] for k in ("m1", "m2", "m3")] == ["running", "running", "queued"]
     assert folder.state("owner", "m3")["waiting"] == "waiting for 6 GiB (4 of the 16 GiB lent are not given out)"
@@ -433,6 +436,9 @@ def test_a_job_starts_here_only_into_the_room_the_host_says_and_is_stopped_uncou
     assert folder.state("owner", "roomy")["waiting"] == "waiting: this machine is short of memory: the system says memory is warn"
     memory.take(json.dumps({"seq": 3, "room_gib": 4, "take_new": True}))
     drive(runner, folder, "owner", "roomy", until=("running",))
+    end = time.monotonic() + 10  # running is written before its command has begun: a stop for memory takes one begun
+    while not folder.state("owner", "roomy")["attempts"][-1].get("pgid") and time.monotonic() < end:
+        time.sleep(0.02)
     attempt = folder.state("owner", "roomy")["attempts"][-1]["id"]
     memory.take(json.dumps({"seq": 4, "room_gib": 0, "take_new": False, "why": "x",
                             "stop": {"id": 7, "all": False, "why": "the system says memory is warn (at 12:00:05: numbers)"}}))
@@ -476,6 +482,9 @@ def test_a_job_stopped_for_memory_waits_longer_each_time_and_is_not_started_agai
     waits = []
     for stop in range(1, MOST_MEMORY_STOPS + 1):
         drive(runner, folder, "owner", "big", until=("running",))
+        end = time.monotonic() + 10  # running is written before its command has begun: a stop for memory takes one begun
+        while not folder.state("owner", "big")["attempts"][-1].get("pgid") and time.monotonic() < end:
+            time.sleep(0.02)
         memory.take(json.dumps({"seq": next(seq), "room_gib": 0, "take_new": False, "why": "x", "stop": {"id": stop, "all": False}}))
         state = drive(runner, folder, "owner", "big", until=("queued", "failed"))
         if state["state"] == "failed":
@@ -953,7 +962,10 @@ def test_a_stopped_job_is_asked_first_and_finds_its_checkpoint_when_tried_again(
     desk.submit("owner", job("resumes", ["/bin/sh", "-c", script, "{out:o}"], outputs={"o": {"max_bytes": 100}},
                              resources={"threads": 1, "memory_gib": 1, "max_minutes": 1, "stop_grace_s": 10}))
     drive(runner, folder, "owner", "resumes", until=("running",))
-    time.sleep(0.5)  # its trap is set
+    end = time.monotonic() + 10  # its trap is set before it says it has begun
+    log = folder.job("owner", "resumes") / "log.txt"
+    while not (log.exists() and "begun" in log.read_text()) and time.monotonic() < end:
+        time.sleep(0.05)
     held = runner.held
     runner.held = lambda: "its owner is using it"  # stopped as a yield: asked with SIGTERM, given its grace to save
     state = drive(runner, folder, "owner", "resumes", until=("queued",))
