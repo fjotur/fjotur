@@ -4,6 +4,7 @@ caller drafts from its first pass."""
 
 import ssl
 import threading
+import time
 
 import pytest
 from fake_engine import LAYERS, FakeEngine, choice
@@ -111,6 +112,11 @@ def test_a_queue_on_a_drafting_line_writes_what_the_line_writes_alone_and_a_late
     queue = JobQueue(HelpTheWaiting(), line, 2, keep=4, keep_least=1, drafts=COSTS)
     first = answer(queue, "turn-1", PROMPT, 10)
     assert first == own_next(PROMPT, 10)
+    for _ in range(500):  # its answer is read to the end before the turn is kept: the next must find it kept
+        if queue.idle():
+            break
+        time.sleep(0.01)
+    assert queue.idle()
     # The next turn begins with all of the first and its answer, and goes on from what the line kept of the first:
     # had the line kept a draft that did not hold where the text has another token, it would write something else.
     again = [*PROMPT, *first, 42, 43]

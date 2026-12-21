@@ -100,6 +100,7 @@ def test_a_failed_download_is_said_and_tried_again_later(tmp_path):
     _wait(lambda: keeper.snapshot()["o/m"]["whole"]["state"] == "failed")
     state = keeper.snapshot()["o/m"]["whole"]
     assert state["state"] == "failed" and "down" in state["error"]
+    _wait(lambda: any(line.startswith("DOWNLOAD FAILED o/m") for line in said))  # said just after the state is set
     assert any(line.startswith("DOWNLOAD FAILED o/m") for line in said)
     source.fail, now[0] = 0, 10_000.0
     _wait(lambda: keeper.ready("o/m", catalog.WHOLE))

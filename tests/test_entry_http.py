@@ -673,7 +673,11 @@ def test_an_answer_ends_at_the_first_stop_string_whole_and_in_a_stream_and_the_s
         chunks = [json.loads(line[6:]) for line in raw.decode().split("\n\n") if line.startswith("data: {")]
         assert "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"]) == text[:cut]
         assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
-        assert not agent.live()["running"]  # the job was stopped there, not written to its end
+        for _ in range(500):  # the answer ends at the stop string; the device's work ends on its own thread after it
+            if not agent.live()["running"]:
+                break
+            time.sleep(0.01)
+        assert not agent.live()["running"]  # nothing is left running here once the answer has ended
     with serving() as (server, entry, agent):  # a stop string never written: the whole answer, cut at max_tokens
         body = json.loads(call(server, {"model": "m", "messages": USER, "max_tokens": 9, "temperature": 0, "stop": "~~"})[2])
         assert body["choices"][0]["message"]["content"] == text and body["choices"][0]["finish_reason"] == "length"

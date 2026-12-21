@@ -14,6 +14,16 @@ from fjotur.front import Pool
 from fjotur.pace import Slowdowns
 from fjotur.place import line_of
 
+
+def ended(pool):
+    """Waits until the line has no job: an answer is read to its end before its job has left its seat."""
+    for _ in range(500):
+        if pool.queue.idle():
+            return
+        time.sleep(0.01)
+    raise AssertionError("the line's last job did not end")
+
+
 PROMPT = [5, 6, 7]
 
 
@@ -53,6 +63,7 @@ def test_a_device_that_becomes_slower_while_it_serves_has_the_model_moved_off_it
         while clock.now < until:
             n += 1
             assert len(list(pool.submit(f"job-{clock.now}-{n}", PROMPT, 40))) == 40
+            ended(pool)
 
     serve(150)
     assert looked() == []  # as fast as it was
@@ -92,6 +103,7 @@ def test_on_a_cut_line_the_device_whose_own_passes_grew_is_the_one_counted_slowe
         while clock.now < until:
             n += 1
             assert len(list(pool.submit(f"job-{clock.now}-{n}", PROMPT, 4))) == 4
+            ended(pool)
 
     serve(150)
     assert looked() == []
@@ -133,6 +145,7 @@ def serve(pool, clock, seconds, between=lambda: None):
     while clock.now < until:
         n += 1
         answers.append([token for token, _ in pool.submit(f"job-{clock.now}-{n}", PROMPT, 40)])
+        ended(pool)
         between()
     return answers
 
@@ -157,6 +170,7 @@ def test_a_device_found_slow_while_a_job_is_being_written_is_moved_off_only_once
     assert pool.made.serving.plan.chosen.stages[0].device == home  # left where it is, under the job
     hold[home].set()
     assert first + [token for token, _ in answer] == written  # the job ends as it would have
+    ended(pool)
     clock.advance(16)
     happened = looked()
     assert happened == [f"PLACED 4 layers on {other}; helpers ['{home}']"]

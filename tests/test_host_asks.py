@@ -76,11 +76,20 @@ def test_an_answer_the_entry_cut_short_is_kept_as_written_and_says_why_not_faile
 
 
 def test_an_ask_is_cancelled_where_it_runs_and_keeps_what_it_wrote(tmp_path):
-    gate = threading.Event()
-    asks = Asks(tmp_path, chunks("a long answer", gate=gate, every=0.05))
+    wrote = threading.Event()
+
+    def stream(body, stopped):  # one character written, then held there until it is cancelled
+        for n, chunk in enumerate(chunks("a long answer")(body, stopped)):
+            yield chunk
+            if n == 0:
+                wrote.set()  # set as the next chunk is asked for: the first is in the answer by then
+                end = time.monotonic() + 10
+                while not stopped() and time.monotonic() < end:
+                    time.sleep(0.01)
+
+    asks = Asks(tmp_path, stream)
     job = asks.start("owner", {"model": "o/m", "prompt": "write"})["job_id"]
-    gate.set()
-    time.sleep(0.2)
+    assert wrote.wait(10)
     with pytest.raises(AskFailed) as raised:
         asks.result("owner", job)
     assert raised.value.code == "not_finished"

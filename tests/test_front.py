@@ -2203,8 +2203,8 @@ def test_a_device_refused_for_what_the_pool_then_held_is_taken_once_that_has_gon
     pool, devices, look, close = whole_pool({"card": WholeOnly(), "other": FakeEngine()}, keep=2)
     kept = {"card": 0, "other": 2}
     try:
-        look(first)
-        assert pool.kept == kept[first]
+        happened = look(first)
+        assert pool.kept == kept[first], (pool.kept_why, happened)  # what the pool said, should it be otherwise
         assert f"COULD NOT TAKE {second}" in " ".join(look(first, second))
         assert not any(second in line for line in look(first, second)), "tried again though nothing had changed"
         pool.remove(first)
