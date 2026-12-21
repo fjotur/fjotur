@@ -2709,10 +2709,15 @@ class OnCard:
         alike = [other.size for other in self.jobs if (other.first, other.last) == (first, last)]
         count, ends = len(alike) + coming, last == self.layers
         furthest = max([size, *alike])  # a pass looks back as far as the one of its jobs that has read most
-        wanted, choosing = [self._of_one(first, last, first == 0, furthest, AT_ONCE, furthest), *([("scores", 1)] if ends else [])], self._choosing(1) if ends else 0
+        # (as far as the pass that is made does, ``_through_played_back``: where what a job remembers is read where
+        # it lies and positions are chosen, over the chosen and no more however much the job remembers. Room kept
+        # for a pass over every place there, which is never made, turned a long read away on a card that had it:
+        # the card says what a read takes by the pass that is made, ``reading_takes``.)
+        looks = self._looks_over(furthest) if self.lies is not None else furthest
+        wanted, choosing = [self._of_one(first, last, first == 0, furthest, AT_ONCE, looks), *([("scores", 1)] if ends else [])], self._choosing(1) if ends else 0
         if first == 0 and ends and count > 1:  # (jobs of a part of the model do not share passes)
             together = next((rows for rows in TOGETHER if rows >= count), TOGETHER[-1])
-            wanted, choosing = [*wanted, self._of_several(furthest, together, furthest), ("scores", together)], self._choosing(together)
+            wanted, choosing = [*wanted, self._of_several(furthest, together, looks), ("scores", together)], self._choosing(together)
         return wanted, choosing
 
     def _has_room_for(self, first: int, last: int, size: int, remembered: int, coming: int = 0) -> bool:

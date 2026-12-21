@@ -2610,7 +2610,8 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
 
 
 @pytest.mark.parametrize("how", ["passes kept", "memory where it lies"])
-def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it_said_that_for(exported, how):  # noqa: F811
+@pytest.mark.parametrize("which", ["looks at every place", "chooses the places it looks at"])
+def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it_said_that_for(exported, exported_choosing, how, which):  # noqa: F811
     """A pool puts on a card no more than the card says it can hold where jobs read texts of some length
     (``Card.room_bytes`` with what a read of that length takes): the model's weights, and what a job remembers of
     a text that long, counted once. On the smallest card that says so of this model, with all of it on the card
@@ -2619,8 +2620,10 @@ def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it
     card here counts what is taken of it: the weights, what jobs remember, what every pass it keeps holds, and
     what a card takes beside the passes it keeps, as one that has kept as many as it ever does: that is not
     given back when a pass goes.) So too where the passes read and write what a job remembers where it lies, as
-    a card's own kernels do. (Steps made one kernel compute only on a card: that core is run there.)"""
-    from test_integer_forward import tokens
+    a card's own kernels do. (Steps made one kernel compute only on a card: that core is run there.) And of a
+    model that chooses the places it looks at, whose passes there look over the chosen and no more however long
+    the text: room is kept for the pass that is made, not for one that would look over every place."""
+    from test_integer_forward import its_text, tokens
 
     class Filled(Counted):
         def free(self, settled=False):
@@ -2629,13 +2632,17 @@ def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it
             return super().free(settled) - sum(self.model.held(piece) for piece in self.model.kept) - card.BESIDE_A_PASS * card.KEPT
 
     core = where_memory_lies(card=Filled) if how == "memory where it lies" else Filled("cpu", kept=card.computed_again)
-    whole, plain = core.open(exported[AS_USED]), card.Card("cpu", kept=card.computed_again).open(exported[AS_USED])
-    assert (whole.lies is not None) == (how == "memory where it lies")
+    arrays = exported[AS_USED] if which == "looks at every place" else exported_choosing
+    whole, plain = core.open(arrays), card.Card("cpu", kept=card.computed_again).open(arrays)
+    assert (whole.lies is not None) == (how == "memory where it lies") and bool(whole.chooses) == (which != "looks at every place")
     for model in (whole, plain):
         for piece in ["table", "scores", *range(model.layers)]:
             model.hold(piece)
     length = whole.positions
-    counted = sum(whole.held(piece) for piece in whole.kept) + whole.remembers(0, whole.layers, length)
+    grown = plain.job(length)
+    grown.hold(length)
+    counted = sum(whole.held(piece) for piece in whole.kept) + grown.nbytes  # (what a job that has grown to that length holds)
+    grown.forget()
     core.others = core.others_first = 0
 
     def says(total):
@@ -2649,7 +2656,8 @@ def test_a_card_filled_by_what_it_says_it_can_hold_reads_a_text_of_the_length_it
     assert says(high - 1) < counted <= says(high)
     core.total = high
 
-    job, other, text = whole.job(length), plain.job(length), tokens(length, 5)
+    text = tokens(length, 5) if which == "looks at every place" else its_text(length, 5)
+    job, other = whole.job(length), plain.job(length)
     sizes = {job.size}
     for at in [*range(0, length - 4, card.AT_ONCE), *range(length - 4, length)]:  # a pass's positions at a time, then a token at a time
         upto = min(at + card.AT_ONCE, length - 4) if at < length - 4 else at + 1
