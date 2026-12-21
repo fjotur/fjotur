@@ -485,9 +485,14 @@ class WholeEngine:
     def _job(self, chunk: _Chunk, job: str):
         # A job its core has let go (a card with no memory even for what a job starts with: its room is none) is
         # not kept under its name to be refused for ever: the name asked for again is a new job, at nothing read.
+        # Nothing kept of the one gone goes to the new one: not its guesses, nor the tokens counted for a penalty,
+        # nor what it had read ahead of its caller (all that ``drop`` lets go).
         if job in chunk.jobs and not chunk.jobs[job].room:
             self._forgotten(chunk.jobs.pop(job))
             chunk.drafting.pop(job, None)
+            chunk.written.pop(job, None)
+            for key in [key for key in self._ahead if key[1] == job and self._chunks.get(key[0]) is chunk]:
+                del self._ahead[key]
         if job not in chunk.jobs:
             whole = chunk.source.whole
             room = self._room_for(chunk, job)

@@ -3208,10 +3208,13 @@ def test_a_job_gone_from_a_card_that_had_no_memory_even_to_begin_it_again_is_rea
             engine.run(ref, "a", tokens=LONG[40:100])
         assert memory not in chunk.source.whole.jobs and memory.room == 0
         assert engine.tokens_read(ref, "a") == 0
+        # (what the engine keeps beside a job's memory, as left by a pass that had counted tokens and read ahead)
+        chunk.written["a"], engine._ahead[(ref, "a")] = object(), 3
         core.total = 1 << 40
         # the name is read again from the first token, as a job that had never been: nothing of the one gone is in the way
         assert engine.run(ref, "a", tokens=LONG[:100]).tokens[0] == want
         assert chunk.jobs["a"] is not memory and chunk.jobs["a"].read == 100 and "a" in chunk.jobs
+        assert "a" not in chunk.written and (ref, "a") not in engine._ahead and engine.tokens_read(ref, "a") == 100
     finally:
         engine.close()
         alone.close()
