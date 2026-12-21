@@ -379,6 +379,17 @@ def test_each_layers_size_is_written_and_read_back():
     assert again == cap and next(iter(again.models.values()))[0].layers_bytes(1, 3) == 20
 
 
+def test_what_a_job_holds_of_each_layer_is_written_and_read_back():
+    import dataclasses
+
+    cap = Capabilities()
+    held = dataclasses.replace(MODEL, holds_by_layer=((2048, (5, 6, 7, 8)), (4096, (9, 10, 11, 12))))
+    cap.put_timing("a", held, Timing(1.0), MEASURED)
+    again = loads(dumps(cap))
+    assert again == cap and next(iter(again.models.values()))[0].layers_hold(1, 3, 3000) == 21
+    assert '"holds_by_layer"' not in dumps(described())  # said only where a device told it
+
+
 def test_a_model_that_does_not_fit_says_what_would_make_it_fit():
     from fjotur.place import NoPlacement
 

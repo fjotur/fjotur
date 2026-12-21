@@ -1,5 +1,7 @@
 """Placement of one model as one line of devices: pure arithmetic."""
 
+import dataclasses
+
 import pytest
 from fake_engine import FakeEngine
 
@@ -236,6 +238,32 @@ def test_what_layers_that_keep_a_matrix_remember_is_counted_once_a_job_however_l
     assert _needs(looking, stage, 1000, 3) == 4 * 100 + 4 * 2 * 1000 * 3
     assert _needs(keeping, stage, 1000, 3) == 4 * 100 + 4 * (1 * 1000 + 500) * 3
     assert _needs(keeping, stage, 10, 3) - _needs(keeping, stage, 0, 3) == 4 * 10 * 3  # longer text: only the layers that look back grow
+
+
+def test_what_a_job_holds_is_counted_by_the_layers_a_stage_has_where_the_device_tells_it():
+    """Every fourth layer remembers every position, the others a matrix: by the average a stage of the later layers,
+    with more than its share of the layers that grow, was counted short (65 MiB, for one job at 65,536 positions on a
+    card). The device's own figure, for the shortest length it tells that is no shorter, is what counts."""
+    from fjotur.place import Stage, _needs
+
+    def row(length):
+        return tuple(length * 8 if n % 4 == 3 else 300 for n in range(8))  # layers 3 and 7 keep every position
+
+    average = ModelFacts("m", 8, layer_bytes=100, table_bytes=0, head_bytes=0, tied=True, state_bytes=2, hidden_bytes=8,
+                         job_bytes=225)
+    told = dataclasses.replace(average, holds_by_layer=((1024, row(1024)), (2048, row(2048))))
+    late, early = Stage("d", 3, 8), Stage("d", 0, 3)  # the late stage has both layers that grow; the early one none
+    assert _needs(told, late, 2048, 3) == 5 * 100 + (3 * 300 + 2 * 2048 * 8) * 3
+    assert _needs(average, late, 2048, 3) == 5 * 100 + 5 * (2 * 2048 + 225) * 3  # each layer at the model's average
+    assert _needs(told, late, 2048, 3) > _needs(average, late, 2048, 3) and _needs(told, early, 2048, 3) < _needs(average, early, 2048, 3)
+    assert _needs(told, early, 2048, 3) == 3 * 100 + 3 * 300 * 3
+    assert _needs(told, late, 1500, 3) == _needs(told, late, 2048, 3)  # between two lengths: at the longer, never short
+    assert _needs(told, late, 1024, 1) == 5 * 100 + 3 * 300 + 2 * 1024 * 8
+    assert _needs(told, late, 4096, 3) == _needs(average, late, 4096, 3)  # longer than it tells: the averages, as before
+    # A device that holds the last five layers by the average holds fewer once it is counted by what they hold.
+    devices = [DeviceFacts("a", 64 * GB, ms_per_layer=3.0), DeviceFacts("b", _needs(average, late, 2048, 1), ms_per_layer=1.0)]
+    assert shape(plan_line(average, devices, FAST_LINK, coordinator="a", context_tokens=2048, headroom=1.0))[-1] == ("b", 5)
+    assert shape(plan_line(told, devices, FAST_LINK, coordinator="a", context_tokens=2048, headroom=1.0))[-1][1] < 5
 
 
 def test_every_row_says_the_context_its_seats_were_planned_for_as_how_long_a_job_there_may_grow():

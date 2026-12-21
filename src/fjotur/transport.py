@@ -135,7 +135,7 @@ def _examples(value) -> list[tuple]:
 # caller to work out from a version number. A test keeps the list and the requests answered the same.
 DEVICE_OPS = ("generate", "run", "run_in_order", "assign", "loading", "cancel", "rewind", "stop", "tokens_read", "export_state", "import_state", "fork",
               "give_state", "drop", "idle", "size_of", "told_of", "numerics", "train_step", "evaluate", "apply_update", "table", "live",
-              "time_layers", "time_concurrency", "settled_since")
+              "time_layers", "time_concurrency", "settled_since", "job_holds_by_layer")
 CHOOSES_WITHIN = "allowed"  # said beside the requests, not one of them: this device's run takes allowed (``contract.Allowed``)
 DRAWS_NARROWED = "narrowed"  # likewise: this device draws with top_k, top_p and penalties (``contract.Sampling.narrowed``)
 TAKES_DRAFT = "draft"  # likewise: this device's run takes draft and sure_above, and hands them and the tokens on
@@ -444,6 +444,9 @@ class AgentServer:
             return agent.idle(args["job"], args.get("ref"), float(args.get("wait", 30.0)))
         if op == "size_of":
             return agent.size_of(args["refs"])
+        if op == "job_holds_by_layer":
+            held = agent.job_holds_by_layer(args["ref"])
+            return None if held is None else {str(length): list(each) for length, each in held.items()}
         if op == "told_of":
             return agent.told_of(args["ref"])
         if op == "numerics":
@@ -1413,6 +1416,14 @@ class RemoteAgent:
 
     def size_of(self, refs: Sequence[ChunkRef]) -> int:
         return self._ask("size_of", refs=list(refs))
+
+    def job_holds_by_layer(self, ref: ChunkRef) -> dict[int, tuple[int, ...]] | None:
+        """What one job comes to hold there of each layer (``DeviceAgent.job_holds_by_layer``); None from a device that
+        does not say, or does not know the request."""
+        if not self.can("job_holds_by_layer"):
+            return None
+        held = self._ask("job_holds_by_layer", ref=ref)
+        return None if held is None else {int(length): tuple(each) for length, each in held.items()}
 
     def told_of(self, ref: ChunkRef) -> dict:
         return self._ask("told_of", timeout=self._loading_timeout, ref=ref)

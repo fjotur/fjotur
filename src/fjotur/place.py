@@ -126,6 +126,13 @@ class ModelFacts:
     drafts: the stage that gives scores has the model's own guessing layer there, which drafts the tokens to come
         (``Engine.guesses_itself``). Its weights are in ``head_bytes`` (and the token table it reads makes the model
         ``tied``); what it remembers for each job is ``draft_state_bytes`` per position and ``draft_job_bytes``.
+    holds_by_layer: what one job comes to hold of each layer, where the device tells it (``Engine.job_holds_by_layer``):
+        (length, (bytes of layer 0, of layer 1, ...)) pairs, shortest first, a job that may read up to that length.
+        Layers differ in what a job keeps of them (every position, a matrix, the last positions only), and the
+        averages above, measured of the first half of a model, counted a part of the later layers short: 65 MiB at
+        65,536 positions for one job on the last 18 layers of a model whose every fourth layer keeps every position.
+        The device's own sums are the ones it opens and grows a job by, so the two cannot drift apart. Where a
+        stage's length is between two of these it is counted at the longer one: never short, at most twice.
     """
 
     weights: str
@@ -152,6 +159,7 @@ class ModelFacts:
     drafts: bool = False
     draft_state_bytes: int = 0
     draft_job_bytes: int = 0
+    holds_by_layer: tuple[tuple[int, tuple[int, ...]], ...] = ()
 
     def gives_back(self) -> int | None:
         """How many guesses of a pass the next may take back here: None, any. A model measured before devices said so
@@ -168,6 +176,15 @@ class ModelFacts:
         if len(self.layer_sizes) == self.layers:
             return sum(self.layer_sizes[first:last])
         return (last - first) * self.layer_bytes
+
+    def layers_hold(self, first: int, last: int, context_tokens: int) -> int:
+        """What one job reading up to ``context_tokens`` remembers of layers ``first`` to ``last`` (not with it): by
+        the device's own word for the shortest length it tells that is no shorter, where it tells one; else by the
+        layers' averages."""
+        for length, each in self.holds_by_layer:
+            if length >= context_tokens:
+                return sum(each[first:last])
+        return (last - first) * (self.state_bytes * context_tokens + self.job_bytes)
 
 
 # How much of its speed alone each job is to keep when a line takes several jobs at once and
@@ -553,7 +570,7 @@ def plan_line(
         """The devices a line over ``count`` of them is weighed on, when weighing every choice would be too much."""
         by_name = {d.name: d for d in devices}
         room = {name: min(model.layers, int(free[name] // max(
-            held_as[name].layer_bytes + (held_as[name].state_bytes * context_tokens + held_as[name].job_bytes) * remembered, 1))) for name in free}
+            held_as[name].layer_bytes + held_as[name].layers_hold(0, model.layers, context_tokens) / model.layers * remembered, 1))) for name in free}
         least = max(1, min_layers) if count > 1 else 1
         best: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {(0, 0): (0.0, ())}  # (devices taken, layers placed) -> time, which
         def per_layer(d: DeviceFacts) -> float:
@@ -692,7 +709,7 @@ def _needs(model: ModelFacts, stage: Stage, context_tokens: int, concurrency: in
     if last:
         weights += model.head_bytes
     drafting = (model.draft_state_bytes * context_tokens + model.draft_job_bytes) if last else 0
-    return weights + (stage.layers * (model.state_bytes * context_tokens + model.job_bytes) + drafting) * concurrency
+    return weights + (model.layers_hold(stage.first_layer, stage.last_layer, context_tokens) + drafting) * concurrency
 
 
 def _chunk(model: ModelFacts, stage: Stage) -> ChunkRef:

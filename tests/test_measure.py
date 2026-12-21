@@ -453,6 +453,20 @@ def test_each_layers_own_size_is_kept_where_the_layers_add_up_to_the_whole():
     assert facts.layer_sizes == tuple(each) and facts.layers_bytes(0, 2) == 201 and facts.layer_bytes == -(-sum(each) // LAYERS)
 
 
+def test_what_a_job_holds_of_each_layer_is_kept_as_the_device_tells_it_and_only_of_every_layer():
+    from fjotur.measure import model_facts
+
+    agent, engine, clock = device(plain)
+    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    assert model_facts(agent, "m", LAYERS, timing).holds_by_layer == ()  # the device does not say: the averages are all
+    engine.holds_by_layer = {4096: tuple(range(2, LAYERS + 2)), 2048: tuple(range(1, LAYERS + 1))}
+    facts = model_facts(agent, "m", LAYERS, timing)
+    assert facts.holds_by_layer == ((2048, tuple(range(1, LAYERS + 1))), (4096, tuple(range(2, LAYERS + 2))))  # shortest first
+    assert facts.layers_hold(0, 2, 3000) == 2 + 3
+    engine.holds_by_layer = {2048: (1,) * (LAYERS - 1)}  # not of every layer: not taken for a stage's
+    assert model_facts(agent, "m", LAYERS, timing).holds_by_layer == ()
+
+
 def test_a_pass_after_idle_is_timed_too_and_how_many_times_slower_it_is_said():
     clock, ended = Clock(), [0.0]
 

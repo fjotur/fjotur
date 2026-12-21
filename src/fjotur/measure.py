@@ -426,6 +426,9 @@ def model_facts(
     table, scoring = size(table_only), size(scores_only)
     each = tuple(size(Part(n, n + 1, reads_tokens=False, gives_scores=False)) for n in range(total_layers))
     tied = size(table_only, scores_only) < table + scoring  # the two share weights
+    asked = getattr(agent, "job_holds_by_layer", None)
+    told = asked(ChunkRef(weights, layers_only, quantization, compute_dtype, version)) if asked else None
+    holds = tuple(sorted((int(length), tuple(int(b) for b in each)) for length, each in (told or {}).items()))
     return ModelFacts(
         weights=weights,
         layers=total_layers,
@@ -448,6 +451,7 @@ def model_facts(
         drafts=timing.drafts,
         draft_state_bytes=timing.draft_state_bytes,
         draft_job_bytes=timing.draft_job_bytes,
+        holds_by_layer=holds if all(len(each) == total_layers for _, each in holds) else (),  # only of every layer
         quantization=quantization,
         compute_dtype=compute_dtype,
         version=version,

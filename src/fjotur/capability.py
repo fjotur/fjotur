@@ -29,8 +29,8 @@ from .dispatch import GuessCosts
 from .place import Concurrency, DeviceFacts, Link, ModelFacts
 from .tolerance import Measured, Profile
 
-VERSION = 5  # 5: each layer's size where a device tells it; 4: each device's build; 3 is read too, with no builds
-READS = (3, 4, 5)  # (nothing of a 3 is kept for a process that comes; a 4's models are counted at their layers' average)
+VERSION = 6  # 6: what a job holds of each layer where a device tells it; 5: each layer's size; 4: each device's build
+READS = (3, 4, 5, 6)  # (nothing of a 3 is kept for a process that comes; a 4's models are counted at their layers' average)
 
 
 class UnknownFormat(Exception):
@@ -166,6 +166,8 @@ def dumps(cap: Capabilities) -> str:
              **({"computes_table": True} if model.computes_table else {}),
              **({"scored": model.scored} if model.scored is not None else {}),
              **({"layer_sizes": list(model.layer_sizes)} if model.layer_sizes else {}),
+             **({"holds_by_layer": {str(length): list(each) for length, each in model.holds_by_layer}}
+                if model.holds_by_layer else {}),
              **({"drafts": True, "draft_state_bytes": model.draft_state_bytes, "draft_job_bytes": model.draft_job_bytes}
                 if model.drafts else {}),
              "source": _source(source)}
@@ -217,7 +219,8 @@ def loads(text: str) -> Capabilities:
         cap = Capabilities()
         for entry in data["models"]:
             source, device = Source(**entry.pop("source")), entry.pop("device")
-            model = ModelFacts(**{**entry, "layer_sizes": tuple(entry.get("layer_sizes", ()))})
+            holds = tuple(sorted((int(length), tuple(each)) for length, each in entry.get("holds_by_layer", {}).items()))
+            model = ModelFacts(**{**entry, "layer_sizes": tuple(entry.get("layer_sizes", ())), "holds_by_layer": holds})
             cap.models[(device, model_key(model))] = (model, source)
         for entry in data["timings"]:
             timing = Timing(entry["ms_per_layer"], entry["ms_per_pass"], entry["ms_to_score"],

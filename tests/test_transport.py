@@ -253,6 +253,15 @@ def test_what_a_device_reports_arrives_intact(devices, net):
     assert y.table == net.agents["y"].table and y.size_of([FRONT, FRONT3]) == 20
 
 
+def test_what_a_job_holds_of_each_layer_arrives_as_the_device_told_it(devices, net):
+    y, _, _ = devices
+    assert y.job_holds_by_layer(FRONT) is None  # the device does not say
+    net.agents["y"]._engine.holds_by_layer = {2048: (1, 2, 3), 4096: (4, 5, 6)}
+    assert y.job_holds_by_layer(FRONT) == {2048: (1, 2, 3), 4096: (4, 5, 6)}  # lengths as numbers, layers in order
+    y.ops = frozenset(y.ops or ()) - {"job_holds_by_layer"}  # a device of a release before it: not asked, not told
+    assert y.job_holds_by_layer(FRONT) is None
+
+
 # -- refusals
 
 
