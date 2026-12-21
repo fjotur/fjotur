@@ -432,11 +432,15 @@ class WholeEngine:
         if self._core.room_bytes() is None:
             return None
         return {key[0]: {length: self._core.room_bytes(model.whole.reading_takes(length)) for length in lengths_read(model.whole.positions)}
-                for key, model in list(self._models.items())}
+                for key, model in self._models.copy().items()}
 
     def used_bytes(self) -> int:
-        return (sum(source.whole.held(piece) for source in self._models.values() for piece in source.users)
-                + sum(source.layer.held(piece) for source in self._models.values() if source.drafting for piece in GUESSING))
+        # Asked from the thread of whoever asks the device, while another loads a chunk or opens a model: the
+        # models open and the pieces of each in use are taken as they stood at one moment (a copy), never walked
+        # over as they change.
+        models = list(self._models.copy().values())
+        return (sum(source.whole.held(piece) for source in models for piece in source.users.copy())
+                + sum(source.layer.held(piece) for source in models if source.drafting for piece in GUESSING))
 
     def bytes_together(self, refs: Collection[ChunkRef]) -> int:
         """A chunk that gives scores is counted with its model's layer for guessing, where there is one here: the

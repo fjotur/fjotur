@@ -455,10 +455,11 @@ class DeviceAgent:
             if forget:
                 self._forgetting.discard(key)
                 self._jobs[work.ref].discard(work.job)
+                # (with the lock held, as every change to these two: a layout makes them anew from what is in them)
+                self._stood.pop(key, None)
+                self._home.pop(key, None)
             self._follow()
         if forget:
-            self._stood.pop(key, None)
-            self._home.pop(key, None)
             self._engine.drop(work.ref, work.job)
 
     def run(
@@ -646,7 +647,8 @@ class DeviceAgent:
             if stands > at:
                 self.rewind(ref, job, stands - at)
         work = self._begin(chunk_id, ref, job, "generate")
-        self._stood.pop((ref, job), None)
+        with self._lock:
+            self._stood.pop((ref, job), None)
         work.read = len(tokens)
         shared = any(slot.batch for slot in self._table if slot.name == work.slot)
         try:
@@ -842,9 +844,9 @@ class DeviceAgent:
             now = [r for r in holders if r not in busy]
             for r in now:
                 self._jobs[r].discard(job)
+                self._stood.pop((r, job), None)
+                self._home.pop((r, job), None)
         for r in now:
-            self._stood.pop((r, job), None)
-            self._home.pop((r, job), None)
             self._engine.drop(r, job)
 
     def idle(self, job: str, ref: ChunkRef | None = None, timeout: float = 30.0) -> bool:

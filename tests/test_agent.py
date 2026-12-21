@@ -423,6 +423,43 @@ def test_writing_can_begin_by_setting_a_job_right_in_the_same_request():
         agent.generate("c", WHOLE, "job", [1], 1, at=99)
 
 
+def test_where_a_devices_jobs_stand_and_sit_is_changed_only_with_its_lock_held():
+    """Requests come to a device each on a thread of its own, and a layout that lets a chunk go makes anew, from
+    what is there, the tables of where jobs stand and which slot each sits in. An entry taken out of one by a
+    thread that does not hold the device's lock can go while the table is walked over (which fails the layout),
+    or come back in the table made anew. So every change to them is made with the lock held: when writing
+    begins, when a job that was to be forgotten ends its work, and when a job is dropped."""
+    agent, _ = agent_with(one_slot(WHOLE))
+    loose = []
+
+    class Watched(dict):
+        def _seen(self, how):
+            if not agent._lock._is_owned():
+                loose.append(how)
+
+        def pop(self, *said):
+            self._seen(f"pop {said[0][1]}")
+            return super().pop(*said)
+
+        def __setitem__(self, key, value):
+            self._seen(f"set {key[1]}")
+            super().__setitem__(key, value)
+
+        def __delitem__(self, key):
+            self._seen(f"del {key[1]}")
+            super().__delitem__(key)
+
+    agent._stood, agent._home = Watched(), Watched()
+    assert len(list(agent.generate("a", WHOLE, "written", [5, 6, 7], 3))) == 3
+    agent.drop("written")
+    stream = agent.generate("b", WHOLE, "stopped", [5], 5)
+    next(stream)
+    agent.drop("stopped", stop=True)  # forgotten when its work ends, on whichever thread ends it
+    list(stream)
+    assert agent.idle("stopped", WHOLE, 1) and not agent._home and not agent._stood
+    assert loose == []
+
+
 def test_while_a_chunk_loads_whoever_waits_is_told_how_far_it_has_come_and_an_engine_that_does_not_say_is_loaded_the_same():
     import threading
 
