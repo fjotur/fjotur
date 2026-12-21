@@ -685,6 +685,35 @@ def test_an_answer_ends_at_the_first_stop_string_whole_and_in_a_stream_and_the_s
         assert body["choices"][0]["message"]["content"] == text and body["choices"][0]["finish_reason"] == "length"
 
 
+def test_a_device_is_stopped_at_the_stop_string_and_does_not_write_on_to_the_most_it_was_asked_for():
+    """The answer ending at a stop string ends the device's writing too. A device that writes faster than its
+    tokens are read could have written them all by then, which shows nothing: this one waits before every token
+    past the one the string ends in, until the answer is out. Its work then ends as stopped, short of the most."""
+    written, text = one_device_writes(USER, 9, Chat())
+    stop = text[4:6]
+    enough = next(n for n in range(1, len(written) + 1) if stop in Chat().decode(written[:n]))
+    assert enough < len(written) - 1
+    answered = threading.Event()
+
+    class WaitsPastTheString(FakeEngine):
+        def generate(self, *given, **said):
+            for n, token in enumerate(super().generate(*given, **said)):
+                if n >= enough:
+                    answered.wait(10)
+                yield token
+
+    with serving(engine=WaitsPastTheString()) as (server, entry, agent):
+        body = json.loads(call(server, {"model": "m", "messages": USER, "max_tokens": 9, "temperature": 0, "stop": stop})[2])
+        assert body["choices"][0]["message"]["content"] == text[:text.find(stop)] and body["choices"][0]["finish_reason"] == "stop"
+        answered.set()
+        for _ in range(1000):  # (the device's work ends on its own thread)
+            if agent.settled and not agent.live()["running"]:
+                break
+            time.sleep(0.01)
+        (work,) = agent.settled
+        assert (work.outcome, work.kind) == ("cancelled", "generate") and enough <= work.tokens < 9
+
+
 def test_each_piece_of_a_stream_says_how_many_tokens_are_written_so_far():
     """The tokens the device has written so far, the thinking among them: never fewer than the pieces sent, and all
     of them by the last. (A piece may hold several, held back at a possible stop string; here the fake device has

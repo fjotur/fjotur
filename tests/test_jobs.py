@@ -56,6 +56,12 @@ def until(condition, seconds=5.0):
     return condition()
 
 
+def heard_of(engine) -> set:
+    """The jobs an engine remembers something of. Its devices' threads write and forget them while a test looks:
+    the names are taken at once (a copy), never walked over as they change."""
+    return {job for _, job in list(engine.history)}
+
+
 def alone(prompt=PROMPT, n=N):
     agent = DeviceAgent("ref", FakeEngine(), 1000)
     agent.assign([Slot("0", 1, None, frozenset({WHOLE}))])
@@ -64,7 +70,7 @@ def alone(prompt=PROMPT, n=N):
 
 def nothing_left(agent, engine, job):
     # the engine forgets a stopped job just after its work has ended
-    return until(lambda: not agent.live()["running"] and not any(j == job for _, j in list(engine.history)))
+    return until(lambda: not agent.live()["running"] and not job in heard_of(engine))
 
 
 def test_without_helpers_jobs_are_answered_one_after_another_in_arrival_order(device):
@@ -89,7 +95,7 @@ def test_a_helper_answers_a_job_that_is_still_waiting_for_the_main_line(device):
     assert until(lambda: jobs.waiting() == [])  # b left the line without ever reaching the main line
     m_engine.let(N)
     assert list(busy) == [(token, False) for token in alone()]
-    assert not any(job == "b" for _, job in m_engine.history) and not jobs.cleanup_errors
+    assert not "b" in heard_of(m_engine) and not jobs.cleanup_errors
     # Once answered, a job is forgotten everywhere: nothing here continues it later.
     assert until(lambda: not m_engine.history and not h_engine.history)
     assert jobs.copies == {"started": 1, "used": 1, "thrown away": 0}
@@ -111,7 +117,7 @@ def test_a_slow_helper_is_given_no_copy_it_could_not_finish_in_time(device):
     m_engine.let(4 * (N + 1))
     assert list(busy) == [(token, False) for token in alone()]
     assert [list(one) for one in waiting] == [[(token, False) for token in alone([9, 9])]] * 3
-    assert not any(job == "e" for _, job in m_engine.history) and not jobs.cleanup_errors
+    assert not "e" in heard_of(m_engine) and not jobs.cleanup_errors
 
     quick, _ = device("q", WHOLE)
     main, main_engine = device("n", WHOLE, engine=Stepped())
@@ -139,7 +145,7 @@ def test_a_seat_is_passed_on_only_when_the_device_says_the_copy_that_lost_has_en
     # The main line's copy of a was told to stop but is still in its pass: its seat is not free.
     time.sleep(0.1)  # many times the asking interval
     assert device.agents["m"].live()["running"] and jobs.waiting() == ["c"]
-    assert not any(job == "c" for _, job in m_engine.history)
+    assert not "c" in heard_of(m_engine)
     m_engine.let(1 + N)  # the pass a was in, then all of c
     assert list(c) == [(token, False) for token in alone([1, 2])]  # c got the seat, and was not refused it
     h_engine.let(50)
@@ -255,7 +261,7 @@ def test_a_seat_whose_device_cannot_be_reached_is_not_given_to_anyone():
     # b is not started on a seat nobody can vouch for. It was the only seat, so b is told, not left waiting.
     with pytest.raises(LineLost, match="no usable seat left.*no route to the device"):
         list(b)
-    assert not any(job == "b" for _, job in engine.history)
+    assert not "b" in heard_of(engine)
     with pytest.raises(LineLost):
         jobs.submit("c", PROMPT, N)
 
@@ -348,7 +354,7 @@ def test_a_batch_job_is_given_to_a_helper_which_writes_it_while_the_main_line_wr
     assert until(lambda: jobs.given["started"] == 1) and jobs.waiting() == ["c"] and jobs.copies["started"] == 0
     h_engine.let(N + 1)
     assert list(b) == [(token, True) for token in alone([9, 9])]  # written by the helper, all of it
-    assert not any(job == "b" for _, job in m_engine.history)  # the main line never heard of it
+    assert not "b" in heard_of(m_engine)  # the main line never heard of it
     assert until(lambda: jobs.given == {"started": 2, "written": 1, "taken back": 0})  # and the helper, free again, is given c
     h_engine.let(N + 1)
     m_engine.let(N + 1)
@@ -372,7 +378,7 @@ def test_a_helper_of_several_seats_is_given_as_many_batch_jobs_at_once(device):
     m_engine.let(2 * (N + 1))
     for name, answer in answers.items():
         assert [token for token, _ in answer] == alone([ord(name), 1])
-    assert until(lambda: jobs.given["written"] >= 3) and not any(job in "bcd" for _, job in m_engine.history)  # counted after the answer is out
+    assert until(lambda: jobs.given["written"] >= 3) and not heard_of(m_engine) & set("bcd")  # counted after the answer is out
     assert until(lambda: jobs.idle()) and not jobs.cleanup_errors
 
 def test_an_interactive_job_is_never_given_away_and_a_slow_helper_is_given_none_with_a_short_line(device):
@@ -421,7 +427,7 @@ def test_a_helper_that_fails_on_a_job_it_was_given_tells_whoever_reads_and_frees
             got.append(item)
     assert got == [(token, True) for token in alone([9, 9])[:2]]  # what it wrote before it broke was given out as it came
     assert until(lambda: not jobs._on_helper["h"]) and jobs.given == {"started": 1, "written": 0, "taken back": 0}
-    assert not any(job == "b" for _, job in m_engine.history)  # it is not put back in the line: whoever asked is told
+    assert not "b" in heard_of(m_engine)  # it is not put back in the line: whoever asked is told
     m_engine.let(N + 1)
     assert list(a) == [(token, False) for token in alone()]
 

@@ -351,9 +351,8 @@ def test_a_unit_turned_away_by_the_meeting_point_says_so_while_it_runs_until_it_
     lines = ["JOINING x\n", "CANNOT JOIN: refused: not a plain name\n"]
     sup = Supervisor({"m.cpu": ["serve"]}, lambda c: FakeProcess(lines), lambda s: None)
     sup.step()
-    for _ in range(50):
-        if sup.snapshot()["m.cpu"]["cannot_join"]:
-            break
+    until = _time.monotonic() + 10  # (its lines are read by a thread of the unit's own: looked at once that has read them)
+    while not sup.snapshot()["m.cpu"]["cannot_join"] and _time.monotonic() < until:
         _time.sleep(0.01)
     assert sup.snapshot()["m.cpu"]["cannot_join"] == "refused: not a plain name"
     lines += ["JOINED x\n"]

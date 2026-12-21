@@ -412,9 +412,16 @@ def test_writing_can_begin_by_setting_a_job_right_in_the_same_request():
     # Still writing. "You went wrong after the first token you wrote; the text goes on with 40."
     import threading
 
-    again = []
+    again, stopped, stop = [], threading.Event(), agent.stop
+
+    def stop_and_say(*said):
+        stop(*said)
+        stopped.set()
+
+    agent.stop = stop_and_say
     setting_right = threading.Thread(target=lambda: again.extend(agent.generate("b", WHOLE, "job", [first[0], 40], 3, at=3)))
     setting_right.start()
+    assert stopped.wait(5)  # (the new request stops the old writing from its own thread: its tokens are taken once it has)
     assert list(stream) == []  # whoever was taking the old writing's tokens finds it has been stopped
     setting_right.join(5)
     assert again == list(reference.generate("r", WHOLE, "ref", [5, 6, 7, first[0], 40], 3))

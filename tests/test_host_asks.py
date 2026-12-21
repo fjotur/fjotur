@@ -167,17 +167,19 @@ def test_the_text_written_so_far_can_be_had_from_any_point(tmp_path):
 
 
 def test_a_wait_for_the_model_to_load_is_said_apart_and_not_counted_as_reading_the_prompt(tmp_path):
+    now = [1000.0]  # the clock the ask's times are taken by: it moves when the stream says time has passed
+
     def stream(body, stopped):
-        time.sleep(0.3)  # the model loading before the first token
+        now[0] += 0.3  # the model loading before the first token
         yield {"id": "job-1", "model": body["model"], "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": None}]}
         yield {"id": "job-1", "model": body["model"], "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                "served_by": {**SERVED, "load_ms": 250}, "usage": USAGE}
 
-    asks = Asks(tmp_path, stream)
+    asks = Asks(tmp_path, stream, monotonic=lambda: now[0])
     job = asks.start("owner", {"model": "o/m", "prompt": "hi"})["job_id"]
     wait_done(asks, "owner", job)
     metrics = asks.result("owner", job)["metrics"]
-    assert metrics["load_ms"] == 250 and metrics["first_token_ms"] < 200  # 300 ms in all, 250 of them loading
+    assert metrics["load_ms"] == 250 and metrics["first_token_ms"] == 50  # 300 ms in all, 250 of them loading
 
 
 def test_a_batch_ask_says_so_to_the_entry_and_an_interactive_one_says_nothing(tmp_path):
