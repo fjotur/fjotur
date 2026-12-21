@@ -203,6 +203,37 @@ def test_seats_that_do_not_share_passes_reach_the_devices_as_a_slot_each():
     assert all([token for token, _ in answer] == alone() for answer in answers)
 
 
+def test_a_guesser_on_a_device_of_the_line_is_stopped_and_set_right_without_failing_the_job_it_guesses_for():
+    """A line over two devices, the guesser on the first of them: it writes ahead under the job's own name while
+    the line checks its guesses, and each time it has gone wrong it is stopped and set right, from another thread
+    and, in a pool, over the network. Such a stop reached the device while a pass of the model's chunk had come
+    and was asking where the job stood, and that pass took it for its own: the job failed as stopped."""
+    from fjotur.contract import Part, Slot
+    from fjotur.jobs import JobQueue
+
+    front, back, small = ChunkRef("m", Part(0, 2, True, False)), ChunkRef("m", Part(2, None, False, True)), ChunkRef("small")
+
+    class AtWork(Off):  # its guesses never hold; and asked where a job stands on the model's chunk, it takes a moment
+        def tokens_read(self, ref, job):
+            if ref.weights == "m":
+                time.sleep(0.02)
+            return super().tokens_read(ref, job)
+
+    class Far(DeviceAgent):  # a stop of the guesser comes a moment after it was sent, as one that crosses a network
+        def stop(self, job, ref=None):
+            if ref == small:
+                time.sleep(0.005)
+            return super().stop(job, ref)
+
+    first, second = Far("a", AtWork(), 1000), DeviceAgent("b", FakeEngine(), 1000)
+    first.assign([Slot("0", 1, None, frozenset({front})), Slot("guesses", 1, None, frozenset({small}))])
+    second.assign([Slot("0", 1, None, frozenset({back}))])
+    queue = JobQueue(GuessForBatch(HelpTheWaiting(), PAYS), [(first, front), (second, back)], 1, guesser=(first, small), guesser_apart=True)
+    for round_ in range(4):
+        assert [token for token, _ in queue.submit(f"fast-{round_}", PROMPT, 12, kind="batch")] == alone(12)
+    assert sum(1 for record in first.settled if record.kind == "generate") > 4  # it was set right again, not only begun
+
+
 def test_a_guesser_on_a_device_of_its_own_writes_ahead_for_batch_jobs_and_is_never_waited_for():
     from fjotur.contract import Slot
     from fjotur.jobs import JobQueue
