@@ -262,7 +262,8 @@ def _own_stream() -> None:
     left stayed behind when the thread ended, and MLX, freeing it, puts back the stream it replaced on the thread
     it takes for the one that entered it, which it tells by the thread's id. The system gives that id to a later
     thread: one on which a closed engine happened to be freed was given a stream it has not, and could compute
-    nothing from then on."""
+    nothing from then on. (A stream made for one thread only cannot be set so, MLX 0.32 takes a plain one alone;
+    setting it leaves every other thread's stream as it was.)"""
     import mlx.core as mx
 
     mx.set_default_stream(mx.new_stream(mx.default_device()))
