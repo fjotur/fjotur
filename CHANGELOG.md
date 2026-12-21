@@ -12,6 +12,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - A graphics card reads to the end a long prompt it has the memory for. What a request remembers doubles as it is read, and for the moment of each doubling the card had to hold the old and the new side by side: a 12 GiB card holding 18 of Qwen4-35B-A3B's 40 layers turned a prompt of 64K tokens away halfway, and now reads it through (measured on that card). Where the card has room for the larger but not for both, the smaller waits in the machine's own memory meanwhile.
 - With a model that looks only at chosen places of a long text (Qwen4-35B-A3B), a graphics card no longer keeps memory free for a computation over every place, which it never makes: on the same card a prompt of 128K tokens was turned away at 65,536 with memory to spare. (checked by tests only; not yet read again on the card)
 - A request that a graphics card had to let go of entirely for lack of memory can be sent again and is read from its beginning; before, it was turned away every time from then on. (checked by tests only)
+- When no device has room for a request, the error a program shows is one sentence: how many positions there was no room to remember, and how far the prompt was read. The device's reckoning of its memory, which made the message several hundred characters long, is kept in `interrupted` beside it (OpenAI's chat and Responses, Anthropic's and Ollama's APIs alike). A stream that fails for another reason ends with its id and what was used, as one cut short does.
 
 ## v1.10.0 (2026-12-21)
 

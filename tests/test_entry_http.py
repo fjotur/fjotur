@@ -138,7 +138,9 @@ def test_a_temperature_an_engine_does_not_sample_with_is_answered_with_its_best_
         status, _, raw = call(server, {"model": "m", "messages": USER, "temperature": 0})  # what is nobody's request to change is not told
         assert status == 500 and json.loads(raw)["error"] == {"message": "request job-5 failed", "type": "server_error"}
         _, _, raw = call(server, {"model": "m", "messages": USER, "temperature": 0, "stream": True})
-        assert json.loads([line[6:] for line in raw.decode().split("\n\n") if line.startswith("data: ")][-1])["error"]["message"] == "request job-6 failed"
+        last = json.loads([line[6:] for line in raw.decode().split("\n\n") if line.startswith("data: ")][-1])
+        assert last["error"]["message"] == "request job-6 failed"
+        assert last["id"] == "job-6" and "total_tokens" in last["usage"]  # what was used, as a stream that could not go on says it
 
 
 def test_what_the_request_leaves_out_is_filled_in_the_way_the_server_was_told():
@@ -995,8 +997,13 @@ def test_a_request_no_device_had_room_for_says_so_and_how_many_positions_it_need
     with serving(NoRoomAtAll()) as (server, _, _):
         status, _, raw = call(server, {"model": "m", "messages": USER, "temperature": 0})
         body = json.loads(raw)
-        assert status == 503 and body["error"]["code"] == "no_room" and "remember 4096 positions" in body["error"]["message"]
+        # One sentence for the person (a client shows it as it is); the device's reckoning stays whole beside it.
+        short = "request job-0: no device had room to remember 4096 positions for this request (it stopped after reading 2048 tokens of it)"
+        assert status == 503 and body["error"]["code"] == "no_room" and body["error"]["message"] == short
+        assert "memory of its own" in body["interrupted"]["why"]
         assert body["interrupted"]["no_room"] == {"positions": 4096, "read": 2048} and body["interrupted"]["held"] == {}
         status, _, raw = call(server, {"model": "m", "messages": USER, "temperature": 0, "stream": True})
-        last = json.loads([line[6:] for line in raw.decode().split("\n\n") if line.startswith("data: ")][-1])
+        datas = [line[6:] for line in raw.decode().split("\n\n") if line.startswith("data: ")]
+        last = json.loads(datas[-1])
         assert status == 200 and last["error"]["code"] == "no_room" and last["interrupted"]["no_room"]["positions"] == 4096
+        assert "[DONE]" not in datas and last["error"]["message"].replace("job-1", "job-0") == short

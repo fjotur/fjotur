@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler
 from .contract import MOST_SEED, Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, StopAt, Thought
-from .entry_http import MOST_STOPS, _Bad, _drawn, _send, _Started, gone, logged_failure, read_body
+from .entry_http import MOST_STOPS, _Bad, _drawn, _interrupted, _send, _Started, gone, logged_failure, read_body
 from .jobs import LineLost, Reading
 
 VERSION = "0.13.0"  # the Ollama API whose answers these follow (tools may ask for a version before they use one)
@@ -341,7 +341,7 @@ def _whole(http: BaseHTTPRequestHandler, reply, about: dict, chat: bool, start: 
             else:
                 text.append(piece)
     except LineLost as error:  # cut short: not an answer that ended
-        return _send(http, 503, {"error": f"request {reply.job}: {error}"})
+        return _send(http, 503, {"error": f"request {reply.job}: {error.brief}", "interrupted": _interrupted(error)})
     except NotOffered as error:
         return _send(http, 400, {"error": f"request {reply.job}: {error}"})
     except OSError:
@@ -384,8 +384,8 @@ def _stream(http: BaseHTTPRequestHandler, reply, about: dict, chat: bool, start:
         except Exception as error:  # noqa: BLE001 - the stream has begun: said in its last line, with no done line
             if not isinstance(error, (LineLost, NotOffered)):
                 logged_failure(reply.job)
-            said = f"request {reply.job}: {error}" if isinstance(error, (LineLost, NotOffered)) else f"request {reply.job} failed"
-            _line(http, {"error": said})
+            said = f"request {reply.job}: {getattr(error, 'brief', error)}" if isinstance(error, (LineLost, NotOffered)) else f"request {reply.job} failed"
+            _line(http, {"error": said, **({"interrupted": _interrupted(error)} if isinstance(error, LineLost) else {})})
             # And the connection is closed without the chunks' end: a tool that passes the error line by (Open WebUI
             # takes a line with no message for the end of the answer) is told by its HTTP library that the answer
             # did not arrive whole, instead of showing half an answer as a whole one.

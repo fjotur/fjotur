@@ -49,7 +49,7 @@ from http.server import BaseHTTPRequestHandler
 from .contract import Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, Thought, TooLong
-from .entry_http import _Bad, _Started, _drawn, _send, begin_stream, chunked, gone, logged_failure, read_body, submitted
+from .entry_http import _Bad, _Started, _drawn, _interrupted, _send, begin_stream, chunked, gone, logged_failure, read_body, submitted
 from .jobs import LineLost, NoRoomHere, Reading
 
 RESPONSES, COUNT = "/v1/responses", "/v1/responses/input_tokens"
@@ -412,7 +412,8 @@ def _whole(http: BaseHTTPRequestHandler, reply, about: dict, one_call: bool, nam
     except LineLost as error:  # cut short: asked again, as clients do on an overload (or, with no room, too long)
         status, code = _lost(error)
         kind = "server_error" if status == 503 else "invalid_request_error"
-        return _send(http, status, {"error": {"message": f"request {reply.job}: {error}", "type": kind, "param": None, "code": code}})
+        return _send(http, status, {"error": {"message": f"request {reply.job}: {error.brief}", "type": kind, "param": None, "code": code},
+                                    "interrupted": _interrupted(error)})
     except NotOffered as error:
         return _send(http, 400, {"error": {"message": f"request {reply.job}: {error}", "type": "invalid_request_error",
                                            "param": None, "code": None}})
@@ -524,9 +525,10 @@ class _Events:
                 if not overloaded:
                     logged_failure(job)
                 failed = {"code": _lost(error)[1] if overloaded else "server_error",
-                          "message": f"request {job}: {error}" if overloaded else f"request {job} failed"}
+                          "message": f"request {job}: {error.brief}" if overloaded else f"request {job} failed"}
                 self.send("response.failed", {"response": {**self.about, "status": "failed", "error": failed,
-                                                           "output": self._output, "usage": _usage(reply)}})
+                                                           "output": self._output, "usage": _usage(reply),
+                                                           **({"interrupted": _interrupted(error)} if overloaded else {})}})
                 http.wfile.write(b"0\r\n\r\n")
                 return
             if not self._output and self._open is None and not calls:

@@ -51,6 +51,11 @@ class LineLost(Exception):
     """No seat of the main line can be vouched for any more: every one was
     held by work whose device could not be asked whether it had ended."""
 
+    @property
+    def brief(self) -> str:
+        """What a person is shown: the words themselves, unless a kind says them shorter (the whole stays ``str``)."""
+        return str(self)
+
 
 class NoRoomHere(LineLost):
     """Not served: no device of its line had room for the job (what it is to remember, or the passes it needs) for
@@ -62,6 +67,15 @@ class NoRoomHere(LineLost):
     def __init__(self, message: str, positions: int | None = None, read: int | None = None) -> None:
         super().__init__(message)
         self.positions, self.read = positions, read
+
+    @property
+    def brief(self) -> str:
+        """One sentence a person can read: how many positions there was no room to remember, and how far the prompt
+        was read, where the device said them. The device's reckoning of its memory is the whole (``str``)."""
+        if self.positions is None:
+            return "no device had room for this request"
+        said = f"no device had room to remember {self.positions} positions for this request"
+        return said if self.read is None else f"{said} (it stopped after reading {self.read} tokens of it)"
 
 
 @dataclass(frozen=True)

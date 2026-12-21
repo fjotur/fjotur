@@ -60,7 +60,7 @@ from http.server import BaseHTTPRequestHandler
 from .contract import Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought, TooLong
-from .entry_http import MOST_STOPS, _Bad, _Started, _drawn, _send, begin_stream, error_event, chunked, gone, logged_failure, read_body, submitted
+from .entry_http import MOST_STOPS, _Bad, _Started, _drawn, _interrupted, _send, begin_stream, error_event, chunked, gone, logged_failure, read_body, submitted
 from .jobs import LineLost, Reading
 
 MESSAGES, COUNT = "/v1/messages", "/v1/messages/count_tokens"
@@ -398,7 +398,8 @@ def _whole(http: BaseHTTPRequestHandler, reply, about: dict, one_call: bool) -> 
             elif isinstance(piece, str):
                 text.append(piece)
     except LineLost as error:  # cut short: asked again, as Anthropic's clients do on an overload
-        return _send(http, 529, {"type": "error", "error": {"type": "overloaded_error", "message": f"request {reply.job}: {error}"}})
+        return _send(http, 529, {"type": "error", "error": {"type": "overloaded_error", "message": f"request {reply.job}: {error.brief}"},
+                                 "interrupted": _interrupted(error)})
     except NotOffered as error:
         return _send(http, 400, {"type": "error", "error": {"type": "invalid_request_error", "message": f"request {reply.job}: {error}"}})
     except OSError:
@@ -474,7 +475,8 @@ def _stream(http: BaseHTTPRequestHandler, reply, about: dict, one_call: bool, be
             if not overloaded:
                 logged_failure(reply.job)
             send("error", {"error": {"type": "overloaded_error" if overloaded else "api_error",
-                                     "message": f"request {reply.job}: {error}" if overloaded else f"request {reply.job} failed"}})
+                                     "message": f"request {reply.job}: {error.brief}" if overloaded else f"request {reply.job} failed"},
+                           **({"interrupted": _interrupted(error)} if overloaded else {})})
             http.wfile.write(b"0\r\n\r\n")
             return
         close()

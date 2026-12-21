@@ -654,7 +654,7 @@ class EntryServer:
                     logged_failure(reply.job)
                 said = ({"message": f"request {reply.job}: {error}", "type": "invalid_request_error"} if isinstance(error, NotOffered)
                         else {"message": f"request {reply.job} failed", "type": "server_error"})
-                data = b"data: " + json.dumps({"error": said}).encode() + b"\n\n"
+                data = b"data: " + json.dumps({**about, "error": said, "usage": _usage(reply)}, ensure_ascii=False).encode() + b"\n\n"
                 http.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data))
                 return
             if reply.served_by:  # who wrote it, with the last piece
@@ -686,7 +686,7 @@ def _interrupted(error: Exception) -> dict:
 def _cut_short(reply, error: Exception) -> dict:
     """An answer that could not go on, said as an error (code "interrupted"), with why (``interrupted``), what was
     used, and who wrote it; a whole answer adds what was written."""
-    return {"error": {"message": f"request {reply.job}: {error}", "type": "server_error", "code": getattr(error, "code", "interrupted")},
+    return {"error": {"message": f"request {reply.job}: {getattr(error, 'brief', error)}", "type": "server_error", "code": getattr(error, "code", "interrupted")},
             "interrupted": _interrupted(error), "usage": _usage(reply), **({"served_by": reply.served_by} if reply.served_by else {})}
 
 

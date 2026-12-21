@@ -200,9 +200,12 @@ def test_a_conversation_no_device_had_room_for_is_a_full_window_with_why_whole_a
         status, raw = call(server, {"model": "m", "input": "hello"})
         said = json.loads(raw)["error"]
         assert status == 400 and said["code"] == "context_length_exceeded" and said["type"] == "invalid_request_error"
-        assert "remember 4096 positions" in said["message"]  # the device's words, for the person to read
+        # one sentence for the person to read (Codex shows it as it is); the device's reckoning beside it
+        assert said["message"].endswith("no device had room to remember 4096 positions for this request (it stopped after reading 2048 tokens of it)")
+        assert "memory of its own" in json.loads(raw)["interrupted"]["why"]
         status, raw = call(server, {"model": "m", "input": "hello", "stream": True})
         [failed] = [data for kind, data in events(raw) if kind == "response.failed"]
         error = failed["response"]["error"]
         # what Codex reads as a full window: it tells its person to start anew or clear earlier history
         assert status == 200 and error["code"] == "context_length_exceeded" and "remember 4096 positions" in error["message"]
+        assert "memory of its own" not in error["message"] and failed["response"]["interrupted"]["no_room"]["read"] == 2048
