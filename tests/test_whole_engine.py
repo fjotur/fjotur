@@ -3179,6 +3179,44 @@ def test_a_job_may_fill_as_many_positions_as_the_lanes_it_starts_on_say(files, c
         engine.close()
 
 
+def test_a_job_gone_from_a_card_that_had_no_memory_even_to_begin_it_again_is_read_again_under_its_name(files):
+    """A card that could neither make a job's larger memory, nor put back what it had, nor the memory a job starts
+    with, has let the job go. The pass is refused in words that say so; what the engine kept under the job's name
+    is not left there with room for nothing: the name read again is a new job, read from its first token."""
+    ref = ChunkRef(AS_USED)
+    core = Counted("cpu", kept=None)
+    engine = WholeEngine(locate_in(files), core, room=128, guesses=None)
+    alone = WholeEngine(locate_in(files), card.Card("cpu", kept=None), room=128, guesses=None)
+    try:
+        engine.load(ref)
+        alone.load(ref)
+        want = alone.run(ref, "a", tokens=LONG[:100]).tokens[0]
+        engine.run(ref, "a", tokens=LONG[:40])
+        chunk = engine._chunk(ref)
+        memory, whole = chunk.jobs["a"], chunk.source.whole
+        start = card.LOOKS_OVER[0]
+        assert memory.size == start and memory.kept is not None and memory in whole.jobs
+        # room for the larger memory once, not beside what the job has: that is put aside, and then the card has nothing
+        core.total = (sum(mine.nbytes for mine in whole.jobs) + card.LEFT_FREE + memory._bytes_for(2 * start) - memory._bytes_for(start)
+                      + whole._room_to_work(0, whole.layers, 2 * start))
+
+        def no_memory(size):
+            raise core.t.OutOfMemoryError("no memory, says the card")
+
+        memory._made = no_memory
+        with pytest.raises(NoRoom, match=r"it is gone from it, and reads nothing more \(it stands at 0 tokens read\)$"):
+            engine.run(ref, "a", tokens=LONG[40:100])
+        assert memory not in chunk.source.whole.jobs and memory.room == 0
+        assert engine.tokens_read(ref, "a") == 0
+        core.total = 1 << 40
+        # the name is read again from the first token, as a job that had never been: nothing of the one gone is in the way
+        assert engine.run(ref, "a", tokens=LONG[:100]).tokens[0] == want
+        assert chunk.jobs["a"] is not memory and chunk.jobs["a"].read == 100 and "a" in chunk.jobs
+    finally:
+        engine.close()
+        alone.close()
+
+
 def test_a_job_that_cannot_grow_on_a_card_stays_as_it_was_and_says_so(files):
     """The card has no memory for a job to remember more: the pass that needed it fails in words, the job has read
     what it had read, and goes on when there is memory again."""

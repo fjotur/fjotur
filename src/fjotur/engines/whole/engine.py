@@ -483,6 +483,11 @@ class WholeEngine:
         return max(said)
 
     def _job(self, chunk: _Chunk, job: str):
+        # A job its core has let go (a card with no memory even for what a job starts with: its room is none) is
+        # not kept under its name to be refused for ever: the name asked for again is a new job, at nothing read.
+        if job in chunk.jobs and not chunk.jobs[job].room:
+            self._forgotten(chunk.jobs.pop(job))
+            chunk.drafting.pop(job, None)
         if job not in chunk.jobs:
             whole = chunk.source.whole
             room = self._room_for(chunk, job)
