@@ -18,8 +18,9 @@ later gets what is left; none takes room back from another.
 
 from __future__ import annotations
 
+import contextlib
 import threading
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
 from .contract import Slot
 
@@ -27,7 +28,7 @@ from .contract import Slot
 class Book:
     def __init__(self) -> None:
         self.lock = threading.RLock()  # over what is recorded here; never held while a device is asked anything
-        self._changing: dict[str, threading.Lock] = {}  # device -> held while its table is on the way to it
+        self._changing: dict[str, threading.Lock] = {}  # device -> held while its table is on the way to it (``changing``)
         self._order: list[str] = []
         self._rows: dict[str, dict[str, tuple[Slot, ...]]] = {}  # device -> model -> its rows
         self._planned: dict[str, dict[str, int]] = {}  # model -> device -> bytes its layout counts on
@@ -40,13 +41,32 @@ class Book:
                 self._order.append(model)
         return Share(agent, name, model, self)
 
-    def changing(self, name: str) -> threading.Lock:
+    @contextlib.contextmanager
+    def changing(self, name: str) -> Iterator[Callable[[], bool]]:
         """Held while one device is given its table. A change sends the device its whole table, so two changes of
         one device go one after the other, each with what the one before recorded. Changes of other devices, and
         everything read here, do not wait for it: a device given a large model takes minutes to answer, and one
-        that ended on the way may not answer at all."""
-        with self.lock:
-            return self._changing.setdefault(name, threading.Lock())
+        that ended on the way may not answer at all.
+
+        Nor does what comes back under a name wait for a table still on its way to the one that went: ``forget``
+        begins the device's turns anew. What is given is whether the turn taken is still the device's: a change
+        that fails after the device was forgotten takes nothing back, since what is recorded now is of what came
+        since. (Should the same process come back while a table is still on its way to it, the two reach it in the
+        order they were sent on their connections, which is not held here: the device may then hold rows that
+        nothing records until it is next given a table. Waiting for the first would keep the front from looking at
+        any device for as long as that one does not answer.)"""
+        while True:
+            with self.lock:
+                turn = self._changing.setdefault(name, threading.Lock())
+
+            def still() -> bool:
+                with self.lock:
+                    return self._changing.get(name) is turn
+
+            with turn:
+                if still():  # else: it was forgotten while this one waited; the turns begun since are taken
+                    yield still
+                    return
 
     def forget(self, name: str) -> None:
         """A device has gone, or come back as another process: nothing is recorded as being on it."""
@@ -54,6 +74,7 @@ class Book:
             self._rows.pop(name, None)
             for planned in self._planned.values():
                 planned.pop(name, None)
+            self._changing.pop(name, None)  # a table still on its way to it is not waited for by what comes back
 
     def bring_in_line(self, name: str, agent) -> None:
         """Give a device the table recorded for it here, whatever it holds. A device that was given up and comes
@@ -112,7 +133,7 @@ class Share:
 
     def assign(self, slots: Sequence[Slot]) -> None:
         book = self._book
-        with book.changing(self.name):
+        with book.changing(self.name) as still:
             with book.lock:
                 before = book.rows(self.name, self._model)
                 book._rows.setdefault(self.name, {})[self._model] = tuple(slots)
@@ -121,8 +142,8 @@ class Share:
                 self._agent.assign(whole)
             except BaseException:
                 with book.lock:
-                    if self.name in book._rows:  # not forgotten meanwhile (it went): then nothing is on it
-                        book._rows[self.name][self._model] = before
+                    if still():  # not forgotten meanwhile (it went): then nothing of this is on what is there now
+                        book._rows.setdefault(self.name, {})[self._model] = before
                 raise
 
     def live(self) -> dict:

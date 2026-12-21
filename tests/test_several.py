@@ -415,3 +415,39 @@ def test_a_table_a_device_did_not_take_leaves_the_rows_it_had_and_nothing_on_a_d
     with pytest.raises(LineLost):
         book.share("a", device, "m").assign([row("m"), row("m")])
     assert book.rows("a", "m") == () and book.whole_table("a") == []
+
+
+def test_a_device_that_comes_back_under_its_name_does_not_wait_for_a_table_still_on_its_way_to_the_one_that_went():
+    """A device that went without the way to it saying so leaves a table unanswered for as long as one is waited
+    for (half an hour). What comes back under its name is given its table at once, and when the one that went is
+    at last given up on, nothing is taken back from what was recorded since."""
+    from fjotur.jobs import LineLost
+
+    book, went, back = Book(), GivenSlowly(fails_with=LineLost("a has gone")), GivenSlowly()
+    back.go.set()
+    failed = []
+
+    def to_the_one_that_went():
+        try:
+            book.share("a", went, "m").assign([row("m"), row("m")])
+        except LineLost as error:
+            failed.append(error)
+
+    going = threading.Thread(target=to_the_one_that_went, daemon=True)
+    going.start()
+    assert went.began.wait(5)
+    book.forget("a")  # the front has seen it leave
+
+    def comes_back():
+        book.bring_in_line("a", back)
+        book.share("a", back, "m").assign([row("m")])
+
+    coming = threading.Thread(target=comes_back, daemon=True)
+    coming.start()
+    coming.join(2)
+    waited = coming.is_alive()
+    went.go.set()
+    going.join(5)
+    coming.join(5)
+    assert not waited and failed and back.given == [[], [["m"]]]
+    assert book.rows("a", "m") == (row("m"),)
