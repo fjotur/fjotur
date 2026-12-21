@@ -286,6 +286,13 @@ Not yet: other model families, and machines of people you don't know.
   context length the pool serves (8K to 128K, chosen on the page). Everyday questions fit in 8K; there, one hard
   counting problem used all of it thinking and gave no answer. The chat
   says when a reply hit that limit; turning Think off there leaves the positions to the answer.
+- **A context longer than the machines hold (1.9.0 to 1.10.0):** if the pool's context length is set longer than
+  its machines can hold (64K or 128K chosen on the page, or `context` written in the settings), the pool may stop
+  serving after Fjotur is updated or a machine rejoins on another version, and a new pool set so doesn't serve from
+  the start. The page then says "Fits if <machine> lends <X> more", though a shorter length is all it takes, and
+  shows no choice of length while the model isn't served. Set the length in the driving machine's `host.toml`
+  ([docs/host.md](docs/host.md)) back to one that fits, 32K for example, and start Fjotur there again. 1.10.1 fixes
+  it. The default length is not too long.
 - **Close to, not the same as, the original model.** The whole-number model differs a little from the floating-point
   one it was made from, so for the same prompt it does not always choose the same tokens the original would
   ([measured](#close-to-the-original-model)).
