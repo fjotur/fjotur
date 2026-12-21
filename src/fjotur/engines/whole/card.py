@@ -2828,8 +2828,9 @@ class OnCard:
         """Bytes of the card one job cannot do without, beside the weights and what it remembers, to read a text
         of ``positions`` (longer than the model reads: its longest) and write after it: the most any one of that
         read's passes takes to make (``_to_make``) of the pass of ``AT_ONCE`` positions that looks back over all
-        the job then remembers, and the pass of one that does; and what the card takes beside every recording
-        it keeps (``BESIDE_A_PASS``, for ``KEPT``). The passes that are kept give way to one that is being made
+        the job then remembers, and the pass of one that does; what the scores of one job take beside it, and
+        choosing a token by them; and what the card takes beside every recording it keeps (``BESIDE_A_PASS``,
+        for ``KEPT``). The passes that are kept give way to one that is being made
         (``_has_room_for``), so it is the largest of them and not what they all come to (``passes_to_come``,
         which is what a card that keeps every one of them has taken). It does not depend on how many of the
         model's layers are here. With the model's layer for guessing, that layer's too: its passes are made
@@ -2839,8 +2840,12 @@ class OnCard:
             memory = min(2 * memory, self.positions)
         looks = self._looks_over(memory) if self.lies is not None else memory
         most = max(self._to_make(self._of_one(0, self.layers, True, memory, count, looks)) for count in (min(AT_ONCE, memory), 1))
+        # (and what the model ends in, beside that pass: the scores of one job and choosing its token. A job is given
+        # its memory only where there is room for these too, ``_passes_wanted``: said without them, a card filled
+        # by this figure turned away the very job it was filled for.)
+        ending = self._to_make(("scores", 1)) + self._choosing(1)
         layer = self.guessed_by() if self.guessed_by is not None else None
-        return most + BESIDE_A_PASS * KEPT + (layer.reading_takes(positions) if layer is not None else 0)
+        return most + ending + BESIDE_A_PASS * KEPT + (layer.reading_takes(positions) if layer is not None else 0)
 
     def _takes(self, name: tuple) -> int:
         """Bytes the pass of this name holds once it is kept. What it held when it was made, where it has been (a
