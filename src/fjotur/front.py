@@ -166,6 +166,10 @@ def budget_outgrew(curve, rule) -> bool:
 BUSY_AFTER_S = 120.0  # what an interactive caller is let wait for a seat before it is told to come back (``Busy``)
 # The contexts a model is weighed at for its owner to choose from (``Pool.try_contexts``): 8K to 128K.
 CONTEXTS_TRIED = (8192, 16384, 32768, 65536, 131072)
+# A model asked to be served for more than its devices hold is served for the longest context below it that they do
+# hold: of those above, and of the two shorter ones an owner may also choose (2,048 is what a model is served for
+# when nothing is said).
+CONTEXTS_SHORTER = (2048, 4096)
 HOURS_NOTICE_S = 600.0  # a device lent in its hours that closes within this takes no new request that would need it
 # Answered conversations a pool keeps when it is not told how many: as many as fit beside the layout, up to these.
 KEEP_MOST = 4
@@ -333,11 +337,12 @@ class Pool:
         self._stands: dict[tuple, bool] = {}  # devices, layout and the devices left out -> whether it stands without them
         self._tried: dict[int, dict] = {}
         # The context asked for (``--context-of``, or the owner's change): served where the devices here hold it, else
-        # the longest of ``CONTEXTS_TRIED`` below it that they do, until they hold it again (a machine lent only in its
+        # the longest of those tried below it (``_served_below``) that they do, until they hold it again (a machine lent only in its
         # hours closed, or one went away). ``on_context``: told when what a request may fill changes (``offered``).
         self.asked_context = self.context
         self._fits_for: tuple | None = None
         self._fitting = self.asked_context
+        self._none_held: tuple[int, Exception] | None = None  # where no context is held: the shortest, and why not that
         self.on_context: Callable[[], object] | None = None
         # Devices lent in their hours (``follow_hours``): those left out of the layout as their hours end, the context
         # a request may fill while some close soon and when they open again, and when the asked context comes back.
@@ -366,37 +371,48 @@ class Pool:
         keep, _ = self._keep_for(measured, agents, busy, placement)
         self._weigh(measured, agents, None, busy, placement, keep=keep)
 
-    def _longest_held(self, agents: dict) -> int | None:
-        """The asked context where ``agents`` would hold it, else the longest of ``CONTEXTS_TRIED`` below it that they
-        would; None where they would hold none."""
-        for tokens in [self.asked_context] + sorted((t for t in CONTEXTS_TRIED if t < self.asked_context), reverse=True):
+    def _served_below(self) -> list[int]:
+        """The contexts tried where the asked one is not held, longest first."""
+        return sorted({tokens for tokens in (*CONTEXTS_SHORTER, *CONTEXTS_TRIED) if tokens < self.asked_context}, reverse=True)
+
+    def _longest_held(self, agents: dict) -> tuple[int | None, Exception | None]:
+        """The asked context where ``agents`` would hold it, else the longest of those tried below it that they would
+        (``_served_below``). Where they would hold none: None, and why not the shortest of them."""
+        why = None
+        for tokens in [self.asked_context, *self._served_below()]:
             try:
                 self._fit(agents, tokens)
-                return tokens
-            except (NotAssembled, NoPlacement):
-                continue
-        return None
+                return tokens, None
+            except (NotAssembled, NoPlacement) as error:
+                why = error
+        return None, why
 
     def longest_fitting(self, agents: dict) -> int:
-        """The asked context where ``agents`` would hold it, else the longest of ``CONTEXTS_TRIED`` below it that they
-        would; the asked one where none would (the layout then says why not)."""
-        held = self._longest_held(agents)
+        """The asked context where ``agents`` would hold it, else the longest of those tried below it that they would
+        (``_served_below``); the asked one where none would (the layout then says why not)."""
+        held, _ = self._longest_held(agents)
         return self.asked_context if held is None else held
 
     def _laid_out_for(self, agents: dict) -> None:
         """Set the context the layout is made for: weighed again only once the devices or the asked context changed,
         where a context was found that they hold. Where none was (or it could not be weighed: a device not measured
         yet), the asked one, and it is weighed again the next time: what stood in the way may have passed, and a
-        pool that remembered "none" for its devices stayed without a layout for as long as they were here."""
+        pool that remembered "none" for its devices stayed without a layout for as long as they were here.
+
+        Where none was found, why not the shortest is kept (``_none_held``): the layout fails for the asked context,
+        and said of that alone it reads as if a shorter one would do, with far more named as what would make it fit
+        than what would serve the model at all."""
         key = (tuple(sorted(agents)), self.asked_context)
         if key != self._fits_for:
-            self._fitting, self._fits_for = self.asked_context, None
+            self._fitting, self._fits_for, self._none_held = self.asked_context, None, None
             try:
-                held = self._longest_held(agents)
+                held, why = self._longest_held(agents)
             except Exception:  # noqa: BLE001 - not weighed: the asked one, and the layout says why not
-                held = None
+                held, why = None, None
             if held is not None:
                 self._fitting, self._fits_for = held, key
+            elif why is not None and self._served_below():
+                self._none_held = (self._served_below()[-1], why)
         self._placement["context_tokens"] = self._fitting
 
     def follow_hours(self, units: Mapping[str, dict], longest_open: int, now: float) -> list[str]:
@@ -857,6 +873,10 @@ class Pool:
             except Exception as error:
                 self.made, self.queue, self.why_not = None, None, str(error) or type(error).__name__
                 self.missing = getattr(error, "missing", None)
+                if self._none_held is not None:  # every shorter context was weighed, and none is held: said of the shortest
+                    shortest, why = self._none_held
+                    self.why_not = f"not even for {shortest} positions a request ({self.asked_context} were asked): {why}"
+                    self.missing = getattr(why, "missing", None)
                 if self._book is not None:
                     # A model that is not served holds nothing: what it had on the devices that are left
                     # is given up, so that the room is there for the models that are.

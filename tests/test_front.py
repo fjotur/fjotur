@@ -2006,6 +2006,44 @@ def test_devices_that_come_back_as_another_build_are_served_at_the_longest_conte
         point.close()
 
 
+def one_asked_for(asked, memory):
+    """A pool of one device with so much memory, asked to serve its model for ``asked`` positions a request."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), memory), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=asked)
+    assert point.came("a", ARRIVAL)
+    pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+    return point, server, pool
+
+
+def test_a_context_longer_than_the_devices_hold_is_served_down_to_the_shortest_an_owner_may_choose():
+    """The contexts an owner may choose on the page go down to 2,048, and a model is served by default for 2,048:
+    one asked for more than its devices hold is served for the longest of all of those that they do hold, not left
+    unserved because 8,192 was the shortest tried."""
+    point, server, pool = one_asked_for(131072, 200_000)  # four requests of 4,096 positions are held, of 8,192 not
+    try:
+        assert pool.made is not None and pool.offered()[0] == 4096 and pool.asked_context == 131072
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_model_no_context_fits_for_says_so_of_the_shortest_one_and_what_was_asked():
+    """Where the devices hold the model for no context at all, the reason given is the one for the shortest
+    context, with what was asked beside it: said of the asked context alone it reads as if a shorter one would do,
+    and what it says would make it fit is far more than what would."""
+    point, server, pool = one_asked_for(131072, 20_000)
+    try:
+        assert pool.made is None
+        assert pool.why_not.startswith("not even for 2048 positions a request (131072 were asked): "), pool.why_not
+        assert "at 2048 positions" in pool.why_not and "at 131072 positions" not in pool.why_not
+    finally:
+        server.close()
+        point.close()
+
+
 def test_a_context_no_layout_was_found_for_is_weighed_again_at_the_next_layout_not_remembered_as_none():
     """What the devices hold is weighed again only once they or the asked context change, where a context was
     found. Where none was (a device still finishing work, memory not yet given back, something not yet measured),
