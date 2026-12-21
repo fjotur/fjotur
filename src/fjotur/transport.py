@@ -1034,9 +1034,13 @@ class MeetingPoint:
                     sink.sock.sendall(data)
             except (OSError, ssl.SSLError):
                 pass
-            finally:  # one side has ended: the other is of no use to anybody now
+            finally:
+                # One side has ended: the other is of no use to anybody now. The thread that carries the other way
+                # is reading it, and it is that thread that closes it, once it has been woken (``abort``): closed
+                # from here, the connection stayed open under that thread for as long as it read (on Linux), so
+                # whoever was at its other end was never told, and waited for an answer out its whole patience.
                 source.close()
-                sink.close()
+                sink.abort()
 
         threading.Thread(target=carry, args=(caller, other), daemon=True).start()
         threading.Thread(target=carry, args=(other, caller, name), daemon=True).start()

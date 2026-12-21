@@ -753,6 +753,61 @@ def test_a_holder_that_has_gone_silent_without_closing_does_not_keep_its_name(mo
         point.close()
 
 
+def test_a_device_that_ends_while_it_is_asked_through_a_meeting_point_ends_the_asking():
+    """A front reaches a device through the meeting point, which passes on what each says to the other. A device
+    that ends while the front waits for its answer (its machine's host starts it again while it loads a model) ends
+    the front's connection too: the front is told at once, and does not wait out its patience for a device that is
+    gone. (The meeting point closed the front's connection while its other thread was reading it, which neither
+    woke that thread nor ended the connection: the front waited for all the time a model may take to load, half an
+    hour, holding what would have told it another process had come under the device's name.)"""
+    import threading
+    import time
+
+    from fake_engine import FakeEngine
+
+    from fjotur.agent import DeviceAgent
+    from fjotur.contract import ChunkRef, Slot
+    from fjotur.transport import AgentServer, MeetingPoint, MeetingPointClient, TransportError
+
+    began_loading = threading.Event()
+
+    class Loading(FakeEngine):  # as a device still loading a model when it is told to stop
+        def run(self, *args, **kwargs):
+            began_loading.set()
+            time.sleep(30)
+            return super().run(*args, **kwargs)
+
+    secret, coordinator, whole = b"the secret of this very test", b"this run's coordinator secret", ChunkRef("m")
+    point = MeetingPoint(secret, coordinators={"c:front": coordinator})
+    device = DeviceAgent("a", Loading(), 100)
+    device.assign([Slot("0", 1, None, frozenset({whole}))])
+    server = AgentServer(device, secret, allowed_weights={"m"}, join=point.address)
+    client = MeetingPointClient(point.address, coordinator, "c:front")
+    try:
+        assert client.came("a", 5)
+        agent, raised = client.agent("a"), []
+
+        def ask():
+            try:
+                list(agent.generate("w", whole, "job", [1, 2, 3], 4))
+            except Exception as error:
+                raised.append(error)
+
+        waiting = threading.Thread(target=ask, daemon=True)
+        waiting.start()
+        assert began_loading.wait(5)
+        began = time.monotonic()
+        server.close()  # (as when its standard input ends, or its process does: its connections end)
+        server = None
+        waiting.join(5)
+        assert not waiting.is_alive(), "the front still waits for a device that has ended"
+        assert time.monotonic() - began < 5 and len(raised) == 1 and isinstance(raised[0], TransportError), raised
+    finally:
+        if server is not None:
+            server.close()
+        point.close()
+
+
 def test_cutting_a_device_off_wakes_whoever_waits_for_its_answer():
     import threading
     import time
