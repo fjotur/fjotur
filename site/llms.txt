@@ -1,10 +1,10 @@
 # Fjotur
 
-> Connect your devices. Run models none of them can run alone.
+> Connect your devices. Run LLMs none of them can run alone.
 
-Fjotur connects the Mac, Windows and Linux computers you already have to run a model too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.
+Fjotur connects the Mac, Windows and Linux computers you already have to run an LLM too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.
 
-- Run models that don't fit: Fjotur splits the model into parts and has each machine run its own part, so as long as their memory adds up, a model as big as Qwen4-35B-A3B runs, with a context of up to 128K.
+- Run LLMs that don't fit: Fjotur splits the LLM into parts and has each machine run its own part, so as long as their memory adds up, one as big as Qwen4-35B-A3B runs, with a context of up to 128K.
 - Lose a machine, keep the answer: If a machine leaves halfway through an answer and another has room for its part, that one picks it up and finishes it, and not a single word changes.
 - Different vendors, same text: As long as the question, temperature and seed are the same, a Mac, an NVIDIA card and a processor all write exactly the same text.
 - Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps, code editors and your own programs can connect to it directly.
