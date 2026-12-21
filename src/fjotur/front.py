@@ -1464,7 +1464,10 @@ class Pool:
             self._lay_out_again_at = self._clock() + LAY_OUT_AGAIN_S
             before = self.why_not
             lay_out_again()
-            if happened and happened[-1] == f"CANNOT SERVE: {before}":
+            # Otherwise: by the reason kept, not by the line's words. The line carries the layout's own error, the
+            # reason kept may be said of another context than that error is (the shortest, where none is held), and
+            # the two never read the same then: it was said again at every try.
+            if happened and happened[-1].startswith("CANNOT SERVE: ") and self.made is None and self.why_not == before:
                 happened.clear()
         return happened
 

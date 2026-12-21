@@ -2037,6 +2037,48 @@ def test_a_context_longer_than_the_devices_hold_is_served_down_to_the_shortest_t
         point.close()
 
 
+def test_a_model_no_context_fits_for_is_said_not_served_once_not_at_every_time_it_is_laid_out_again(monkeypatch):
+    """A model that is not served is laid out again every so often, and that is said only when it comes out
+    otherwise. Where no context tried is held, the reason kept is said of the shortest one while the layout's own
+    error is of the one asked: compared with each other they never read the same, and the line was said again at
+    every try, four a minute for as long as the devices held too little."""
+    import fjotur.front as front
+
+    from fjotur.front import Pool
+
+    monkeypatch.setattr(front, "LAY_OUT_AGAIN_S", 0.0)  # every look tries again
+    for asked in (131072, 8192):  # the reason said of the shortest context, and the layout's own
+        point = MeetingPoint(SECRET)
+        device = DeviceAgent("a", FakeEngine(), 200_000)  # of 4,096 positions are held, of 8,192 not
+        server = AgentServer(device, SECRET, allowed_weights={"m"}, join=point.address)
+        pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=asked)
+
+        def look():
+            return pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+
+        try:
+            assert point.came("a", ARRIVAL)
+            first = look()
+            assert pool.made is None and len(first) == 2 and first[-1].startswith("CANNOT SERVE: "), (asked, first)  # said once, as it comes
+            assert pool.why_not.startswith("not even for 8192 positions") == (asked != 8192), pool.why_not
+            again = [look() for _ in range(3)]
+            assert again == [[], [], []] and pool.made is None, (asked, again)
+
+            def cannot():
+                raise RuntimeError("the guesser's file is not readable")
+
+            cannot_guess, pool._cannot_guess = pool._cannot_guess, cannot  # not served for another reason: said, once
+            assert [look(), look()] == [["CANNOT SERVE: the guesser's file is not readable"], []], asked
+            pool._cannot_guess = cannot_guess
+            assert len(look()) == 1 and pool.made is None, asked  # and for the first again: said, as it is another
+            device._memory = 300_000  # (what took the rest of it has gone) and once it comes out otherwise, that is said
+            said = look()
+            assert len(said) == 1 and said[0].startswith("PLACED ") and pool.offered()[0] == 8192, (asked, said)
+        finally:
+            server.close()
+            point.close()
+
+
 def test_a_model_no_context_fits_for_says_so_of_the_shortest_one_and_what_was_asked():
     """Where the devices hold the model for no context at all, the reason given is the one for the shortest
     context, with what was asked beside it: said of the asked context alone it reads as if a shorter one would do,
