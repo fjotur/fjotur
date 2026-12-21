@@ -255,18 +255,22 @@ def test_cancel_while_an_input_crosses_stops_it_and_keeps_nothing(pool):
 def test_a_unit_lost_while_an_input_crosses_puts_the_job_back_as_lost(pool):
     folder, desk, runner, program, units, tmp, lines = pool
     _while_crossing(tmp, desk, runner, folder, program, "lostcross")
-    # The connection goes, and the unit is told to end only once it has seen that: its attempt is over there. A unit
-    # told to end while it still has the attempt gives it up itself and says "yielded", and that is heard where it
-    # crosses before the loss is (the unit learns of a connection shut down later than of what it is told here, and
-    # what it sends then may still arrive): then this is a test of a unit that ended, not of one that was lost.
+    # The connection goes, and the unit is told to end only once it has seen that, its attempt over: told to end
+    # while it still has the attempt it gives it up itself and says "yielded", and then this is a test of a unit that
+    # ended, not of one that was lost.
     units.connected()[0].link.abort()
     end = time.monotonic() + 10
     while program.attempts and time.monotonic() < end:
         time.sleep(0.01)
     assert not program.attempts, "the unit did not see its connection go"
-    program.ending.set()  # it will not come back (a unit that lost its connection waits before it joins again)
+    program.ending.set()  # it takes the job no more: sent again to a unit that is there, it would be run and done
     state = drive(runner, folder, "owner", "lostcross", until=("queued",))
-    assert state["attempts"][0]["end"] == "device lost" and len(state["attempts"]) == 1, state
+    # The attempt that was on the unit when its connection went is the first. There may be a second: a unit keeps a
+    # spare connection at the meeting point, the job service finds it there again before the unit has closed it, and
+    # a job sent to a unit that is ending is answered as yielded (or that connection goes too, under it). So the last
+    # attempt is not the one to ask of; of a later one, only that the job was not run.
+    assert state["attempts"][0]["end"] == "device lost", state
+    assert all(a["end"] in ("yielded", "device lost") for a in state["attempts"][1:]), state
 
 
 def test_a_unit_speaking_another_protocol_is_not_taken_and_the_log_says_so(pool, monkeypatch):
