@@ -1397,6 +1397,84 @@ def test_while_a_model_loads_what_the_pool_says_of_itself_does_not_wait_for_the_
         point.close()
 
 
+def test_a_device_replaced_while_it_loads_the_model_ends_the_request_that_waited_and_the_next_one_is_answered(monkeypatch):
+    """A device's process is ended while it loads the model for a request, and another comes under its name (a host
+    starts its device again once the model's file is laid out to be mapped, whether or not it is loading). The
+    front reaches its devices through a meeting point that runs as its own program, as an installed one does. The
+    request that waited for the load is told at once that its line is lost; nothing is left held by the load, so
+    the next look finds the new process, lays the model out on it, and the next request is answered."""
+    import threading
+
+    from fjotur import transport
+    from fjotur.front import Pool
+    from fjotur.jobs import LineLost
+    from fjotur.transport import MeetingPointClient
+
+    # (a load is waited for half an hour: where the front is not told, this test is to fail, not to wait that out)
+    monkeypatch.setattr(transport, "LOADING_TIMEOUT", 8.0)
+
+    gate = threading.Event()
+    gate.set()
+
+    class SlowToLoad(FakeEngine):
+        def load(self, ref):
+            gate.wait(30)
+            return super().load(ref)
+
+    coordinator = b"this run's coordinator secret"
+    point = MeetingPoint(SECRET, coordinators={"c:front": coordinator})
+    servers = [AgentServer(DeviceAgent("a", SlowToLoad(), 1000), SECRET, allowed_weights={"m"}, join=point.address)]
+    client = MeetingPointClient(point.address, coordinator, "c:front")
+    assert client.came("a", ARRIVAL)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="c:front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8,
+                idle_after=60.0)
+
+    def present(name):
+        return client.agent(name, wait=2) if client.came(name, 0.5) else None
+
+    try:
+        pool.look(present, "a", client.id_of, client.here)
+        pool.look(present, "a", client.id_of, client.here)  # cold: the model is loaded when a request comes
+        assert pool.warmth.state == "cold"
+        gate.clear()
+        ended = []
+
+        def ask():
+            try:
+                ended.append(list(pool.submit("waits", PROMPT, 4)))
+            except Exception as error:
+                ended.append(error)
+
+        asking = threading.Thread(target=ask, daemon=True)
+        asking.start()
+        assert until(lambda: pool.warmth.state == "warming")
+        _time.sleep(0.2)  # its load has begun, and waits
+        servers[0].close()  # the device's process ends in the middle of it
+        asking.join(5)
+        assert not asking.is_alive(), "the request still waits for a device that has ended"
+        assert len(ended) == 1 and isinstance(ended[0], LineLost), ended
+        gate.set()
+
+        servers.append(AgentServer(DeviceAgent("a", FakeEngine(), 1000), SECRET, allowed_weights={"m"}, join=point.address))
+        happened: list[str] = []
+        looking = threading.Thread(target=lambda: happened.extend(pool.look(present, "a", client.id_of, client.here)), daemon=True)
+        looking.start()
+        looking.join(ARRIVAL)
+        assert not looking.is_alive(), "the look is held by the load that was lost"
+        for _ in range(20):  # (the new process may not have been at the meeting point yet when that look asked for it)
+            if any(line.startswith("PLACED") for line in happened):
+                break
+            _time.sleep(0.25)
+            happened.extend(pool.look(present, "a", client.id_of, client.here))
+        assert any(line.startswith("PLACED 4 layers on a") for line in happened) and pool.devices() == ["a"], happened
+        assert [token for token, _ in pool.submit("next", PROMPT, 8)] == alone()
+    finally:
+        gate.set()
+        for server in servers:
+            server.close()
+        point.close()
+
+
 def test_a_batch_job_steps_aside_for_a_chat_and_goes_on_to_the_same_text():
     """One seat on the main line, a long batch job on it: a chat that comes is answered first, and the batch job,
     put in again with what it had written, ends with exactly the text it would have written alone."""
