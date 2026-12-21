@@ -68,9 +68,9 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 
 Measured on 2026-12-21 with version 1.10 and Qwen4-35B-A3B, the 3-bit file this release serves: one request at a
 time, a new text each time, thinking on, so a prompt counts as read when the first thinking token appears. Nothing
-else used the pool meanwhile; the Mac mini's load average before each run was between 0.8 and 8.2. Each cell gives the
-time to read the new prompt, then how fast the answer was written. The time for about 1K leaves out the first request,
-which also loads the model.
+else used the pool meanwhile; the Mac mini's load average before each run was between 0.5 and 8.2. Each cell gives the
+time to read the new prompt, then how fast the answer was written, from the median time between its pieces. About 1K, 8K and the shorter prompts below are the
+median of three runs, leaving out the first request, which also loads the model; the longer ones are one run each.
 
 | Machines (layers each holds) | About 1K | About 8K | About 32K | About 64K | About 128K |
 | --- | --- | --- | --- | --- | --- |
@@ -79,14 +79,14 @@ which also loads the model.
 | One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (21 + 19) | 1,081 in 6.5 s; 14/s | 8,003 in 44.2 s; 13/s | 31,901 in 184 s; 10/s | | |
 | The Mac mini's processor alone, lending 30 GiB (40) | | | | 64,464 in 392 s; 38/s | 127,925 in 808 s; 34/s |
 
-Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on one PC, 4.3 s and 10.9 s.
+Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on the one-PC setup, 4.3 s and 10.9 s.
 
-On one PC, choose a context of 32K or less: the pool offers longer ones there, but a request of 64,464 tokens was
+On the one-PC setup, choose a context of 32K or less: the pool offers longer ones there, but a request of 64,464 tokens was
 refused after 60 s, the card having no memory left to remember that many positions.
 
 Reading a long new prompt is the slow part. The next turn of the same conversation does not read again what came
-before, only what is new. Only a small result passes between the machines for each token, never the weights. One PC
-is slower because the layers that don't fit on the card run on the PC's processor, which is slower at this than the
+before, only what is new. Only a small result passes between the machines for each token, never the weights. The one-PC
+setup is slower because the layers that don't fit on the card run on the PC's processor, which is slower at this than the
 Mac's.
 
 ## Same text, measured
