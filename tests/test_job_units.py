@@ -255,8 +255,10 @@ def test_cancel_while_an_input_crosses_stops_it_and_keeps_nothing(pool):
 def test_a_unit_lost_while_an_input_crosses_puts_the_job_back_as_lost(pool):
     folder, desk, runner, program, units, tmp, lines = pool
     _while_crossing(tmp, desk, runner, folder, program, "lostcross")
-    program.ending.set()  # it will not come back
+    # The connection first: a unit told to end while its connection still stands gives its attempts up itself, and
+    # says so ("yielded") where that crosses before the connection goes; then this is a test of a unit that ended.
     units.connected()[0].link.abort()
+    program.ending.set()  # it will not come back (a unit that lost its connection waits before it joins again)
     state = drive(runner, folder, "owner", "lostcross", until=("queued",))
     assert state["attempts"][-1]["end"] == "device lost", state
 
