@@ -585,6 +585,79 @@ def test_a_prompt_read_over_again_and_refused_again_counts_as_waiting_so_a_job_t
         there.close()
 
 
+OUTGROWN = ("the card has no memory of its own left for a job to remember 4096 positions: it would remember 80.0 MiB, "
+            "where 60.0 MiB is free (it stands at 2048 tokens read)")
+
+
+@pytest.mark.parametrize("beside", ["nothing", "another model's job"])
+def test_a_job_refused_for_its_own_memory_with_nothing_else_on_its_devices_is_told_at_once_and_is_not_read_again(beside):
+    """A job its device has no room for is put in again after a moment: another job may have ended meanwhile. A
+    job refused because what it remembers cannot grow, part way through its prompt, with no other job on its line
+    and no beginning kept there, has nothing to wait for: put in again it reads all it had read over again and is
+    refused at the same place. (A prompt of 128K tokens on a card with room for 65,536 positions was read twice,
+    nine minutes each time, before its caller was told.) It is told at once, with where it stood. Not so while
+    another model laid out over the same devices has a job there: that one may end, so this one waits as before."""
+    from fjotur.engine import NoRoom
+
+    refused = []
+
+    class Outgrown(Slow):  # the prompt takes a while to read, and the job cannot grow past what it had read: every time
+        def run(self, ref, job, **kwargs):
+            if job.startswith("long") and len(kwargs.get("tokens") or ()) > 4:
+                _time.sleep(0.6)
+                refused.append(job)
+                raise NoRoom(f"{job}: {OUTGROWN}")
+            return super().run(ref, job, **kwargs)
+
+    there = Devices({"a": 1000}, engine=Outgrown, carry_wait=4.0)
+    if beside != "nothing":
+        there.pool.others_work = lambda: True
+    try:
+        began, answer = _time.monotonic(), there.pool.submit("long", [5, 6, 7, 8, 9, 10], 12)
+        with pytest.raises(NoRoomHere, match="remember 4096 positions") as refused_here:
+            list(answer)
+        assert (refused_here.value.positions, refused_here.value.read) == (4096, 2048)
+        if beside == "nothing":
+            assert refused == ["long"] and answer.room_waits == 0 and _time.monotonic() - began < 3
+            assert "nothing else is on its devices" in str(refused_here.value)
+        else:
+            assert len(refused) > 1 and answer.room_waits >= 1 and "within 4 s" in str(refused_here.value)
+    finally:
+        there.close()
+
+
+def test_a_job_refused_for_its_own_memory_while_another_job_is_in_its_line_is_put_in_again_as_before():
+    """With another job in the line (here one that came while this one was being read, and waits for the seat),
+    what is on the devices will have changed by the time this one is put in again: it waits a moment and is put in
+    again, as before, and here it then has room."""
+    import threading
+
+    from fjotur.engine import NoRoom
+
+    refused, reading = [], threading.Event()
+
+    class OutgrownOnce(Slow):
+        def run(self, ref, job, **kwargs):
+            if job.startswith("long") and len(kwargs.get("tokens") or ()) > 4 and not refused:
+                refused.append(job)
+                reading.set()
+                _time.sleep(0.5)  # (while it is read, the other job comes)
+                raise NoRoom(f"{job}: {OUTGROWN}")
+            return super().run(ref, job, **kwargs)
+
+    there = Devices({"a": 1000}, engine=OutgrownOnce)
+    try:
+        answer, written = there.pool.submit("long", [5, 6, 7, 8, 9, 10], 12), []
+        long = threading.Thread(target=lambda: written.extend(token for token, _ in answer), daemon=True)
+        long.start()
+        assert reading.wait(5)
+        assert [token for token, _ in there.pool.submit("other", PROMPT, 12)] == expected(12)
+        long.join(20)
+        assert written == expected(12, prompt=[5, 6, 7, 8, 9, 10]) and refused == ["long"] and answer.room_waits == 1
+    finally:
+        there.close()
+
+
 def test_with_every_device_of_the_model_gone_an_answer_ends_soon_and_says_who_holds_them():
     from fjotur.front import Interrupted
 

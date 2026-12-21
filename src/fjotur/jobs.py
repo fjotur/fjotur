@@ -468,6 +468,12 @@ class JobQueue:
         with self._lock:
             return not self._jobs
 
+    def alone(self, name: str) -> bool:
+        """Nothing of this line's is on its devices beside the job of this name: no other job is in the line,
+        waiting or being written, and the line keeps the beginning of none."""
+        with self._lock:
+            return not (set(self._jobs) - {name}) and not len(self._starts)
+
     def free_seats(self) -> int:
         """Seats of the main line that no job holds: a seat a job has left counts once its devices have confirmed it."""
         with self._lock:

@@ -313,6 +313,7 @@ class Pool:
         # commas), with how fast the first of them was written: for the pool's record (``record``).
         self.wrote: dict[str, dict] = {}
         self.on_working: Callable[[], object] | None = None  # told when a request comes or ends: the pool's view says it soon
+        self.others_work: Callable[[], bool] | None = None  # whether another model's pool has a job on these devices; None: no other pool
         # While a device that came is measured and the model is not served yet (the first start of a pool: minutes on a
         # slow processor), what is measured and since when; the pool's view says it at once (``on_measuring``).
         self.measuring: dict | None = None
@@ -1045,6 +1046,15 @@ class Pool:
     def _line_has_work(self) -> bool:
         return self.queue is not None and not self.queue.idle()
 
+    def _nothing_to_wait_for(self, job: str) -> bool:
+        """Whether nothing we know of is on this model's devices beside the job of this name: no other job of its
+        line nor a beginning the line keeps, and no job of another model laid out over the same devices. Then what
+        the job was refused for will not have changed by itself when it is put in again. (What other programs hold
+        of a card is not ours to know.)"""
+        with self._lock:
+            queue = self.queue
+        return queue is not None and queue.alone(job) and not (self.others_work is not None and self.others_work())
+
     def _loaded(self) -> bool:
         return self.warmth is None or self.warmth.state == WARM
 
@@ -1569,13 +1579,14 @@ class NotBeside(AgentError):
         self.others = frozenset(others)
 
 
-def no_room_here(error: Exception, waited: float) -> NoRoomHere:
+def no_room_here(error: Exception, waited: float | None) -> NoRoomHere:
     """What a job no device had room for is told as: the device's words without the job's name (it is no news to
     the caller), and the numbers in them, where it said them (a card's: "… to remember 4096 positions (it stands at
-    2048 tokens read)")."""
+    2048 tokens read)"). ``waited``: for how long room was waited for; None where there was nothing to wait for."""
     said = re.sub(r"^\S+: ", "", str(error))
     positions, read = re.search(r"remember (\d+) positions", said), re.search(r"(?:stands|stood) at (\d+) tokens read", said)
-    return NoRoomHere(f"no device had room for this request within {waited:.0f} s: {said}",
+    how = "and nothing else is on its devices that could give some back" if waited is None else f"within {waited:.0f} s"
+    return NoRoomHere(f"no device had room for this request {how}: {said}",
                       int(positions.group(1)) if positions else None, int(read.group(1)) if read else None)
 
 
@@ -1704,6 +1715,14 @@ class Carried:
             self._within.carried(self._written)  # the new line's writing is read after it (where the thinking ended)
         if not room and self.carries >= pool._most_carries:
             raise LineLost(f"the line was lost {self.carries + 1} times while this was being written; the last time: {error}") from error
+        if room and not stepped:
+            # Refused because what it remembers cannot grow, having read some, with nothing else on its devices:
+            # put in again it would read all of that over again and be refused where it was. (A prompt of 128K
+            # tokens on a card with room for 65,536 positions was read twice, nine minutes each time, before its
+            # caller heard.) It is told now.
+            told = no_room_here(error, None)
+            if told.positions is not None and told.read and pool._nothing_to_wait_for(self._name):
+                raise told from error
         began = pool._clock()
         if room and not stepped and self._refused is not None and len(self._written) == self._refused[1]:
             # Put in again, it was refused again with nothing more written: what it read over again was waiting too.
@@ -2640,6 +2659,7 @@ def main(argv: list[str] | None = None) -> None:
         threading.Thread(target=say_working, daemon=True).start()
         for pool in pools.values():
             pool.on_working = changed.set
+            pool.others_work = lambda pool=pool: any(other._line_has_work() for other in pools.values() if other is not pool)
         # Until whoever started us closes our input or goes away; each line it writes is a change to make while running.
         for line in sys.stdin:
             told = said_to_front(line, pools, entry)
