@@ -536,8 +536,15 @@ class DeviceAgent:
                 if at is not None and stands != at:
                     raise AgentError(f"out of step on {job}: expected position {at}, this chunk is at {stands}")
                 work = self._begin(chunk_id, ref, job, "run")  # (under the same lock: from here a stop finds it as work)
+                if here is not None:
+                    # And no longer as one that has come, under that lock too. Taken again for this, the lock stood
+                    # between the pass being work and its being handed to the engine: the same pass sent a second
+                    # time then asked the engine where the job stood before this one was in its lane, was told the
+                    # place before it, and was computed after it, where it is to be refused as out of step.
+                    self._left(job, here[0])
+                    here = None
         finally:
-            if here is not None:
+            if here is not None:  # (refused, or it could not be asked where the job stands)
                 self._gone(job, here)
         try:
             # Tokens that came with a hidden state are what a penalty counts: the chunk that chooses is given them
@@ -585,12 +592,16 @@ class DeviceAgent:
         return waiting, waiting[1]
 
     def _gone(self, job: str, here: tuple[list[int], int]) -> None:
-        """That pass is work now, or has been refused."""
-        waiting = here[0]
+        """That pass has been refused."""
         with self._lock:
-            waiting[0] -= 1
-            if not waiting[0] and self._waiting.get(job) is waiting:
-                del self._waiting[job]
+            self._left(job, here[0])
+
+    def _left(self, job: str, waiting: list[int]) -> None:
+        """A pass that had come is work now, or has been refused: one fewer of its job is here and not yet work.
+        Under ``_lock``."""
+        waiting[0] -= 1
+        if not waiting[0] and self._waiting.get(job) is waiting:
+            del self._waiting[job]
 
     def _wait_for_place(self, ref: ChunkRef, job: str, place: int, seconds: float, here: tuple[list[int], int]) -> int:
         """Wait until the chunk has read ``place`` tokens of the job, the job is stopped or dropped here (since the
