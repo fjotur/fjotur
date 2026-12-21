@@ -57,6 +57,39 @@ def test_a_prompt_read_in_pieces_is_followed_as_it_is_read_and_changes_nothing_t
     assert said == []  # no longer than a piece: read in one pass, and nothing to say before the answer
 
 
+def test_a_prompt_a_device_down_the_line_refuses_part_way_is_heard_of_without_a_piece_waiting_out_its_place():
+    """A long prompt is read down a line of two devices in pieces, each sent while those ahead are still on the
+    line. The second device has no room for the job past some position and refuses the piece that reaches it
+    there. The reader stops the job everywhere and raises once the pieces on their way are back. One of them was
+    on the first device asking where the job stood, behind the piece being read there: no stop reached it, it was
+    read and handed on, and on the second device it waited for a place that never came, for as long as a piece
+    may (here 3 pieces x 64 positions x 0.05 s = 9.6 s; with pieces of 512, 77 s). The refusal is heard of in the
+    time the pieces on the line take, not after that wait."""
+    from fjotur.engine import NoRoom
+
+    class OneAtATime(FakeEngine):  # as an engine that computes one pass at a time: where a job stands is said after the pass it is on
+        def __init__(self, each=0.0, room=None):
+            super().__init__()
+            self._one, self._each, self._room = threading.Lock(), each, room
+
+        def tokens_read(self, ref, job):
+            with self._one:
+                return FakeEngine.tokens_read(self, ref, job)
+
+        def run(self, ref, job, **kwargs):
+            with self._one:
+                time.sleep(self._each)
+                if self._room is not None and FakeEngine.tokens_read(self, ref, job) >= self._room:
+                    raise NoRoom(f"{job}: no memory left to remember more than {self._room} positions")
+                return FakeEngine.run(self, ref, job, **kwargs)
+
+    (y, _), (x, _) = device("y", FRONT, engine=OneAtATime(each=0.3)), device("x", BACK, engine=OneAtATime(room=128))
+    said, began = [], time.monotonic()
+    with pytest.raises(NoRoom, match="more than 128 positions"):
+        read_only([(y, FRONT), (x, BACK)], "long", [5 + n % 40 for n in range(64 * 8)], read_in=64, read=said.append, start=0)
+    assert said == [64, 128] and time.monotonic() - began < 5
+
+
 def test_a_prompt_is_read_in_pieces_as_long_as_its_slowest_device_reads_in_a_second_while_others_are_on_the_line():
     others = [False]
     pieces = Pieces(512, others=lambda: others[0], wait_s=1.0, least=64)

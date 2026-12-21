@@ -517,14 +517,27 @@ class DeviceAgent:
         with self._lock:
             self._usable(ref)  # say why here, before the engine is asked about a chunk it may not hold
             known = self._stood.pop((ref, job), None)
-        if at is not None or known is None:
-            known = self._engine.tokens_read(ref, job)  # a position to be checked is always the engine's own
-        stands = known - rewind
-        if at is not None and stands < at and wait_for > 0:
-            stands = self._wait_for_place(ref, job, at + rewind, wait_for) - rewind
-        if at is not None and stands != at:
-            raise AgentError(f"out of step on {job}: expected position {at}, this chunk is at {stands}")
-        work = self._begin(chunk_id, ref, job, "run")
+            # A pass sent to be read at its place is here, to a stop of its job, from the moment it comes: not only
+            # once it is work, or waits for its place. Asking the engine where the job stands can take as long as
+            # the pass before it (the engine answers when that is done), and a stop that came meanwhile found
+            # nothing of this one: it went on down the line, and where the pass before it had been refused it
+            # waited out all of ``wait_for`` for a place that could not come.
+            here = self._come(job) if at is not None else None
+        try:
+            if at is not None or known is None:
+                known = self._engine.tokens_read(ref, job)  # a position to be checked is always the engine's own
+            stands = known - rewind
+            if at is not None and stands < at and wait_for > 0:
+                stands = self._wait_for_place(ref, job, at + rewind, wait_for, here) - rewind
+            with self._lock:
+                if here is not None and here[0][1] != here[1]:
+                    raise AgentError(f"{job} was stopped here before a pass of it sent for position {at} had begun")
+                if at is not None and stands != at:
+                    raise AgentError(f"out of step on {job}: expected position {at}, this chunk is at {stands}")
+                work = self._begin(chunk_id, ref, job, "run")  # (under the same lock: from here a stop finds it as work)
+        finally:
+            if here is not None:
+                self._gone(job, here)
         try:
             # Tokens that came with a hidden state are what a penalty counts: the chunk that chooses is given them
             # beside it, one between only hands them on.
@@ -562,31 +575,41 @@ class DeviceAgent:
             )
         return out
 
-    def _wait_for_place(self, ref: ChunkRef, job: str, place: int, seconds: float) -> int:
-        """Wait until the chunk has read ``place`` tokens of the job, the job is stopped or dropped here, or
-        ``seconds`` pass; where it stands then."""
-        deadline = self._clock() + seconds
+    def _come(self, job: str) -> tuple[list[int], int]:
+        """A pass of this job sent to be read at its place has come: what is kept of such passes of the job (how
+        many are here and not yet work, how often the job was stopped or dropped while any was), and how often that
+        was when this one came. Under ``_lock``."""
+        waiting = self._waiting.setdefault(job, [0, 0])
+        waiting[0] += 1
+        return waiting, waiting[1]
+
+    def _gone(self, job: str, here: tuple[list[int], int]) -> None:
+        """That pass is work now, or has been refused."""
+        waiting = here[0]
         with self._lock:
-            waiting = self._waiting.setdefault(job, [0, 0])
-            waiting[0] += 1
-            stopped = waiting[1]
-        try:
-            while True:
-                stands = self._engine.tokens_read(ref, job)  # not under the lock: a pass running may hold the engine
-                if stands >= place:
-                    return stands
-                with self._lock:
-                    if waiting[1] != stopped:
-                        raise AgentError(f"{job} was stopped here while a pass of it waited for its place")
-                    left = deadline - self._clock()
-                    if left <= 0:
-                        return stands
-                    self._ended.wait(min(left, 0.5))
-        finally:
+            waiting[0] -= 1
+            if not waiting[0] and self._waiting.get(job) is waiting:
+                del self._waiting[job]
+
+    def _wait_for_place(self, ref: ChunkRef, job: str, place: int, seconds: float, here: tuple[list[int], int]) -> int:
+        """Wait until the chunk has read ``place`` tokens of the job, the job is stopped or dropped here (since the
+        pass came: ``here``), or ``seconds`` pass; where it stands then."""
+        deadline = self._clock() + seconds
+        waiting, stopped = here
+        while True:
             with self._lock:
-                waiting[0] -= 1
-                if not waiting[0] and self._waiting.get(job) is waiting:
-                    del self._waiting[job]
+                if waiting[1] != stopped:
+                    raise AgentError(f"{job} was stopped here while a pass of it waited for its place")
+            stands = self._engine.tokens_read(ref, job)  # not under the lock: a pass running may hold the engine
+            if stands >= place:
+                return stands
+            with self._lock:
+                if waiting[1] != stopped:
+                    raise AgentError(f"{job} was stopped here while a pass of it waited for its place")
+                left = deadline - self._clock()
+                if left <= 0:
+                    return stands
+                self._ended.wait(min(left, 0.5))
 
     def generate(
         self,

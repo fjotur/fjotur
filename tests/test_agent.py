@@ -211,6 +211,50 @@ def test_a_borrowed_device_reports_its_owner_or_says_it_did_not_check():
     assert borrowed.live()["owner"] == {"checked": True, "available": 0.25}
 
 
+@pytest.mark.parametrize("place", ["has come", "has not come"])
+def test_a_pass_sent_in_order_that_had_come_but_not_begun_when_its_job_was_stopped_neither_runs_nor_waits(place):
+    """A prompt is read in pieces sent one behind the other, each to be read at its place. When one of them fails,
+    the job is stopped on every device, and the reader hears of the failure once the pieces still on their way
+    have come back. A piece that had reached a device and was still asking where the job stood (the engine was
+    busy with the piece before it) was not yet work to be stopped, nor waiting for its place: it went on, was read
+    here and handed down the line, and on the device that had refused the piece before it it waited out all the
+    time a piece may wait for its place. On a card that had no memory for a long prompt, that was 77 seconds with
+    every device idle before the caller was told. It is stopped as the others are: not read, and not left waiting."""
+    import threading
+
+    class Busy(FakeEngine):  # asked where a job stands while a pass holds it, it answers once that pass is done
+        asked, free = threading.Event(), threading.Event()
+
+        def tokens_read(self, ref, job):
+            self.asked.set()
+            assert self.free.wait(10)
+            return super().tokens_read(ref, job)
+
+    engine = Busy()
+    engine.free.set()
+    agent = DeviceAgent("x", engine, 100)
+    agent.assign([one_slot(WHOLE)])
+    agent.run("a", WHOLE, "job", tokens=PROMPT)
+    engine.asked.clear()
+    engine.free.clear()
+    raised = []
+
+    def later():
+        try:
+            agent.run("b", WHOLE, "job", tokens=[8], at=3 if place == "has come" else 6, wait_for=6)
+        except AgentError as error:
+            raised.append(str(error))
+
+    piece = threading.Thread(target=later, daemon=True)
+    piece.start()
+    assert engine.asked.wait(5)
+    agent.stop("job")
+    engine.free.set()
+    piece.join(3)
+    assert not piece.is_alive() and raised and "stopped" in raised[0], raised
+    assert agent.tokens_read(WHOLE, "job") == 3 and agent.idle("job") and not agent._waiting
+
+
 def test_a_job_with_work_running_can_be_told_to_stop_and_be_forgotten():
     agent, engine = agent_with(one_slot(WHOLE))
     stream = agent.generate("g", WHOLE, "job", PROMPT, 10)
