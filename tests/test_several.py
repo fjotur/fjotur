@@ -451,3 +451,28 @@ def test_a_device_that_comes_back_under_its_name_does_not_wait_for_a_table_still
     coming.join(5)
     assert not waited and failed and back.given == [[], [["m"]]]
     assert book.rows("a", "m") == (row("m"),)
+
+
+def test_a_change_whose_device_is_forgotten_as_its_turn_comes_takes_a_turn_anew_and_leaves_nothing_it_did_not_send():
+    """Between a change's turn coming and its rows being recorded, the device may be forgotten: recorded then, they
+    would be rows of what comes back, which a failure of this change no longer takes back."""
+    import contextlib
+
+    from fjotur.jobs import LineLost
+
+    class ForgottenAsATurnComes(Book):
+        turns = 0
+
+        @contextlib.contextmanager
+        def changing(self, name):
+            with super().changing(name) as still:
+                self.turns += 1
+                if self.turns == 1:
+                    self.forget(name)
+                yield still
+
+    book, device = ForgottenAsATurnComes(), GivenSlowly(fails_with=LineLost("a has gone"))
+    device.go.set()
+    with pytest.raises(LineLost):
+        book.share("a", device, "m").assign([row("m")])
+    assert book.turns == 2 and book.rows("a", "m") == ()

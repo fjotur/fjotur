@@ -133,18 +133,22 @@ class Share:
 
     def assign(self, slots: Sequence[Slot]) -> None:
         book = self._book
-        with book.changing(self.name) as still:
-            with book.lock:
-                before = book.rows(self.name, self._model)
-                book._rows.setdefault(self.name, {})[self._model] = tuple(slots)
-                whole = book.whole_table(self.name)
-            try:
-                self._agent.assign(whole)
-            except BaseException:
+        while True:
+            with book.changing(self.name) as still:
                 with book.lock:
-                    if still():  # not forgotten meanwhile (it went): then nothing of this is on what is there now
-                        book._rows.setdefault(self.name, {})[self._model] = before
-                raise
+                    if not still():  # forgotten as this turn came: its rows would be recorded as of what comes back
+                        continue
+                    before = book.rows(self.name, self._model)
+                    book._rows.setdefault(self.name, {})[self._model] = tuple(slots)
+                    whole = book.whole_table(self.name)
+                try:
+                    self._agent.assign(whole)
+                except BaseException:
+                    with book.lock:
+                        if still():  # not forgotten meanwhile (it went): then nothing of this is on what is there now
+                            book._rows.setdefault(self.name, {})[self._model] = before
+                    raise
+                return
 
     def live(self) -> dict:
         real = self._agent.live()
