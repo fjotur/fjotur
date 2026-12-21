@@ -2042,11 +2042,39 @@ def test_a_model_no_context_fits_for_says_so_of_the_shortest_one_and_what_was_as
         assert pool.why_not.startswith("not even for 2048 positions a request (131072 were asked): "), pool.why_not
         assert "at 2048 positions" in pool.why_not and "at 131072 positions" not in pool.why_not
         # Only not fitting is said so: a layout that fails for another reason keeps that reason's own words.
+        def cannot():
+            raise RuntimeError("the guesser's file is not readable")
+
+        cannot_guess, pool._cannot_guess = pool._cannot_guess, cannot
+        with pytest.raises(RuntimeError):
+            pool.lay_out()
+        assert pool._none_held is not None and pool.why_not == "the guesser's file is not readable", pool.why_not
+        pool._cannot_guess = cannot_guess
         server.close()
         deadline = time.monotonic() + ARRIVAL
         while pool.devices() and time.monotonic() < deadline:
             pool.look(lambda name: None, ["a"], point.id_of, point.here)
         assert not pool.devices() and pool.why_not == "no device is here"
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_model_not_laid_out_for_a_reason_that_is_no_matter_of_length_is_not_said_to_fit_for_no_length():
+    """A model that reads a table by its tokens begins on a device whose engine computes that step. Where none
+    does, it is laid out for no context, and the reason is the same for each: said as "not even for 2,048 positions"
+    it read as memory its owner might find, where no length of context would serve it on those devices."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    engine = FakeEngine()
+    engine.table = 2  # (the model reads a table before its third layer, and this engine does not compute that step)
+    server = AgentServer(DeviceAgent("a", engine, 10**6), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=131072)
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert pool.made is None and pool.why_not.startswith("m cannot begin on any of these devices"), pool.why_not
     finally:
         server.close()
         point.close()
@@ -2073,6 +2101,53 @@ def test_a_context_no_layout_was_found_for_is_weighed_again_at_the_next_layout_n
     finally:
         for server in servers:
             server.close()
+        point.close()
+
+
+def test_a_context_found_to_fit_is_weighed_again_once_a_layout_for_it_fails_not_kept_for_what_the_devices_held_then():
+    """What the devices hold is weighed only once for a set of devices and an asked context, and what a device
+    holds changes with neither: another model's rows on it, another program's memory. With the context found then
+    kept, a layout that no longer fit failed for that same context at every try after, though a shorter one fit,
+    and the model was not served for as long as those devices were here."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    device = DeviceAgent("a", FakeEngine(), 200_000)  # four requests of 4,096 positions are held, of 8,192 not
+    server = AgentServer(device, SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=131072)
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert pool.made is not None and pool.offered()[0] == 4096
+        device._memory = 110_000  # (as much of it is taken by something else: 2,048 positions are held, 4,096 not)
+        with pytest.raises(NoPlacement):
+            pool.lay_out()
+        assert pool.lay_out() is pool.made and pool.offered()[0] == 2048 and pool.asked_context == 131072
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_length_asked_for_again_is_weighed_anew_not_served_as_short_as_the_devices_once_held():
+    """A model served for less than was asked, as its device held no more then, stays so while it is served and its
+    devices are the same: what they hold is not weighed again by itself. Its owner asking for the length again is
+    what weighs it anew; with the context found before kept, the length was taken as it fit and the model laid out
+    for the shorter one all the same."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    device = DeviceAgent("a", FakeEngine(), 110_000)  # four requests of 2,048 positions are held, of 4,096 not
+    server = AgentServer(device, SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=4096)
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert pool.made is not None and pool.offered()[0] == 2048 and pool.asked_context == 4096
+        device._memory = 200_000  # (what took the rest of it has gone)
+        assert pool.lay_out() is pool.made and pool.offered()[0] == 2048
+        assert pool.set_context(4096) is pool.made and pool.offered()[0] == 4096
+    finally:
+        server.close()
         point.close()
 
 

@@ -677,6 +677,7 @@ class Pool:
             try:
                 self._fit({name: agent for name, agent in self._agents.items() if name not in self.leaving}, tokens)
                 self.asked_context = tokens
+                self._fits_for = None  # (asked anew: weighed anew, also where the same length is asked again)
                 return self.lay_out()
             except Exception:
                 self.asked_context = asked
@@ -759,6 +760,12 @@ class Pool:
             self._laid_out_for(agents)
             try:
                 return self._lay_out(agents, when)
+            except Exception:
+                # The context was found to fit by what the devices held when it was weighed, and that changes with
+                # neither the devices nor what was asked (another model's rows, another program's memory): it is
+                # weighed again at the next layout, not tried again as it is for as long as these devices are here.
+                self._fits_for = None
+                raise
             finally:
                 if self.offered() != offered and self.on_context is not None:
                     self.on_context()
@@ -875,8 +882,9 @@ class Pool:
                 self.missing = getattr(error, "missing", None)
                 # Every shorter context was weighed, and none is held: said of the shortest. Only where not fitting is
                 # what failed the layout: one that fails otherwise (a device that will not take its table, a queue that
-                # cannot be opened) keeps its own words.
-                if self._none_held is not None and isinstance(error, NoPlacement):
+                # cannot be opened) keeps its own words. And only where it is a matter of length: a reason that reads
+                # the same for the shortest (no device here begins the model's line) is no memory an owner could find.
+                if self._none_held is not None and isinstance(error, NoPlacement) and str(self._none_held[1]) != str(error):
                     shortest, why = self._none_held
                     self.why_not = f"not even for {shortest} positions a request ({self.asked_context} were asked): {why}"
                     self.missing = getattr(why, "missing", None)
