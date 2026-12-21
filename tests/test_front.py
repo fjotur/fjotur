@@ -1870,6 +1870,62 @@ def test_each_context_is_weighed_for_whether_the_model_would_fit_and_only_again_
         point.close()
 
 
+def cut_over_two(asked):
+    """Two devices that reach each other, neither holding the model with a request of 32,768 positions, both
+    together holding that and no more; a pool asked for ``asked`` positions a request, nothing measured before."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    servers = [AgentServer(DeviceAgent(name, FakeEngine(), 10**6), SECRET, allowed_weights={"m"}, join=point.address) for name in "ab"]
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=asked, probe=2, peers=True)
+    for name in "ab":
+        assert point.came(name, ARRIVAL)
+    return point, servers, pool, lambda: pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None,
+                                                   [*sorted(point.waiting()), *pool.devices()], point.id_of, point.here)
+
+
+def test_a_context_longer_than_devices_cut_between_them_hold_is_served_at_the_longest_they_do_from_the_first_layout():
+    """A model asked to be served for a context its devices do not hold is served for the longest they do. Which
+    that is, is found by weighing layouts, and a cut between two devices is not weighed without the link between
+    them: where the links were put only as the layout itself was made, every context was weighed as not fitting,
+    the asked one was kept, and the pool said it could not serve the model for as long as those devices were here.
+    So it was for a front with nothing measured before, and for one whose devices came back as another build (a
+    host updated while the front ran): what was measured of them, their links too, is forgotten then."""
+    point, servers, pool, look = cut_over_two(131072)
+    try:
+        happened = look()
+        assert [line for line in happened if line.startswith(("PLACED", "CANNOT"))][0].startswith("PLACED"), happened
+        assert pool.offered()[0] == 32768 and len(pool.made.serving.plan.chosen.stages) == 2
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_a_context_no_layout_was_found_for_is_weighed_again_at_the_next_layout_not_remembered_as_none():
+    """What the devices hold is weighed again only once they or the asked context change, where a context was
+    found. Where none was (a device still finishing work, memory not yet given back, something not yet measured),
+    the layout is tried again every so often: with "none" remembered for those devices, each try was for the asked
+    context again, and failed again."""
+    from fjotur.assemble import NotAssembled
+
+    point, servers, pool, look = cut_over_two(131072)
+    weigh = pool._fit
+    try:
+        def not_yet(agents, tokens):
+            raise NotAssembled("b is still giving memory back")
+
+        pool._fit = not_yet
+        assert [line for line in look() if line.startswith(("PLACED", "CANNOT"))][0].startswith("CANNOT SERVE")
+        pool._fit = weigh
+        pool.lay_out()
+        assert pool.offered()[0] == 32768
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
 def test_a_context_written_to_the_front_lays_the_model_out_again_and_one_that_cannot_fit_leaves_it_as_it_was():
     from fjotur.front import Pool, said_to_front
 

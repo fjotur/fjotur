@@ -365,26 +365,37 @@ class Pool:
         keep, _ = self._keep_for(measured, agents, busy, placement)
         self._weigh(measured, agents, None, busy, placement, keep=keep)
 
-    def longest_fitting(self, agents: dict) -> int:
+    def _longest_held(self, agents: dict) -> int | None:
         """The asked context where ``agents`` would hold it, else the longest of ``CONTEXTS_TRIED`` below it that they
-        would; the asked one where none would (the layout then says why not)."""
+        would; None where they would hold none."""
         for tokens in [self.asked_context] + sorted((t for t in CONTEXTS_TRIED if t < self.asked_context), reverse=True):
             try:
                 self._fit(agents, tokens)
                 return tokens
             except (NotAssembled, NoPlacement):
                 continue
-        return self.asked_context
+        return None
+
+    def longest_fitting(self, agents: dict) -> int:
+        """The asked context where ``agents`` would hold it, else the longest of ``CONTEXTS_TRIED`` below it that they
+        would; the asked one where none would (the layout then says why not)."""
+        held = self._longest_held(agents)
+        return self.asked_context if held is None else held
 
     def _laid_out_for(self, agents: dict) -> None:
-        """Set the context the layout is made for: weighed again only once the devices or the asked context changed."""
+        """Set the context the layout is made for: weighed again only once the devices or the asked context changed,
+        where a context was found that they hold. Where none was (or it could not be weighed: a device not measured
+        yet), the asked one, and it is weighed again the next time: what stood in the way may have passed, and a
+        pool that remembered "none" for its devices stayed without a layout for as long as they were here."""
         key = (tuple(sorted(agents)), self.asked_context)
         if key != self._fits_for:
+            self._fitting, self._fits_for = self.asked_context, None
             try:
-                self._fitting = self.longest_fitting(agents)
-            except Exception:  # noqa: BLE001 - not weighed (a device not measured yet): the asked one, as before
-                self._fitting = self.asked_context
-            self._fits_for = key
+                held = self._longest_held(agents)
+            except Exception:  # noqa: BLE001 - not weighed: the asked one, and the layout says why not
+                held = None
+            if held is not None:
+                self._fitting, self._fits_for = held, key
         self._placement["context_tokens"] = self._fitting
 
     def follow_hours(self, units: Mapping[str, dict], longest_open: int, now: float) -> list[str]:
@@ -723,6 +734,11 @@ class Pool:
         with self._lock:
             agents, when = {name: agent for name, agent in self._agents.items() if name not in self.leaving}, self._when()
             offered = self.offered()
+            # The links first: a cut between two devices is not weighed without the link between them, and the
+            # context is chosen by weighing. (Put only when the layout itself was made, every context was weighed
+            # as not fitting wherever the links were not known yet: a front started with nothing measured before,
+            # or devices that came back as another build, whose links were forgotten with what was measured.)
+            self._links_put(agents, when)
             self._laid_out_for(agents)
             try:
                 return self._lay_out(agents, when)
@@ -730,15 +746,20 @@ class Pool:
                 if self.offered() != offered and self.on_context is not None:
                     self.on_context()
 
+    def _links_put(self, agents: dict, when: str) -> None:
+        """What is known of the links between these devices, and from here to each, is put where placement reads it.
+        Under ``_lock``."""
+        names = sorted(agents)
+        if self._peers:
+            for i, a in enumerate(names):
+                for b in names[i + 1:]:
+                    self._cap.put_link(a, b, *link_between(a, b, self._trips, self._link_gbps, self._direct, when))
+                if a != self._coordinator:
+                    self._cap.put_link(self._coordinator, a, Link(self._link_gbps, self._trips[a]), Source(when))
+
     def _lay_out(self, agents: dict, when: str) -> Assembled:
         with self._lock:
-            names = sorted(agents)
-            if self._peers:
-                for i, a in enumerate(names):
-                    for b in names[i + 1:]:
-                        self._cap.put_link(a, b, *link_between(a, b, self._trips, self._link_gbps, self._direct, when))
-                    if a != self._coordinator:
-                        self._cap.put_link(self._coordinator, a, Link(self._link_gbps, self._trips[a]), Source(when))
+            self._links_put(agents, when)
             try:
                 if not agents:
                     raise NotAssembled("no device is here")
