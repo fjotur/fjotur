@@ -2034,11 +2034,19 @@ def test_a_model_no_context_fits_for_says_so_of_the_shortest_one_and_what_was_as
     """Where the devices hold the model for no context at all, the reason given is the one for the shortest
     context, with what was asked beside it: said of the asked context alone it reads as if a shorter one would do,
     and what it says would make it fit is far more than what would."""
+    import time
+
     point, server, pool = one_asked_for(131072, 20_000)
     try:
         assert pool.made is None
         assert pool.why_not.startswith("not even for 2048 positions a request (131072 were asked): "), pool.why_not
         assert "at 2048 positions" in pool.why_not and "at 131072 positions" not in pool.why_not
+        # Only not fitting is said so: a layout that fails for another reason keeps that reason's own words.
+        server.close()
+        deadline = time.monotonic() + ARRIVAL
+        while pool.devices() and time.monotonic() < deadline:
+            pool.look(lambda name: None, ["a"], point.id_of, point.here)
+        assert not pool.devices() and pool.why_not == "no device is here"
     finally:
         server.close()
         point.close()

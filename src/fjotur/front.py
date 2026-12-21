@@ -411,7 +411,7 @@ class Pool:
                 held, why = None, None
             if held is not None:
                 self._fitting, self._fits_for = held, key
-            elif why is not None and self._served_below():
+            elif isinstance(why, NoPlacement) and self._served_below():  # it does not fit; not: it could not be weighed
                 self._none_held = (self._served_below()[-1], why)
         self._placement["context_tokens"] = self._fitting
 
@@ -873,7 +873,10 @@ class Pool:
             except Exception as error:
                 self.made, self.queue, self.why_not = None, None, str(error) or type(error).__name__
                 self.missing = getattr(error, "missing", None)
-                if self._none_held is not None:  # every shorter context was weighed, and none is held: said of the shortest
+                # Every shorter context was weighed, and none is held: said of the shortest. Only where not fitting is
+                # what failed the layout: one that fails otherwise (a device that will not take its table, a queue that
+                # cannot be opened) keeps its own words.
+                if self._none_held is not None and isinstance(error, NoPlacement):
                     shortest, why = self._none_held
                     self.why_not = f"not even for {shortest} positions a request ({self.asked_context} were asked): {why}"
                     self.missing = getattr(why, "missing", None)
