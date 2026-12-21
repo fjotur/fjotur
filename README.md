@@ -66,39 +66,29 @@ model, whose missing layers have to load, measured with an earlier 4-bit file of
 | Linux without a card, or on Arm | Runs on the processor. Every release is installed on two clean Ubuntu 24.04 machines with no card, one x86_64 and one Arm, which each make a pool of the smallest model and answer a question |
 | AMD or Intel graphics cards | Not yet |
 
-Measured on 2026-12-15 with Qwen4-35B-A3B, the 3-bit file this release serves: one request at a time, a new prompt
-each time, the median of three runs. The model thinks before it answers, so a prompt counts as read when the first
-thinking token appears.
+Measured on 2026-12-21 with version 1.10 and Qwen4-35B-A3B, the 3-bit file this release serves: one request at a
+time, a new text each time, thinking on, so a prompt counts as read when the first thinking token appears. Nothing
+else used the pool meanwhile; the Mac mini's load average before each run was between 0.8 and 8.2. Each cell gives the
+time to read the new prompt, then how fast the answer was written. The time for about 1K leaves out the first request,
+which also loads the model.
 
-| Machines | Reading a new prompt | Writing |
-| --- | --- | --- |
-| A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC | 522 tokens in 3.2 s, 1,975 in 7.6 s, 7,751 in 27.1 s: 163 to 286 tokens/s | About 36 tokens/s |
-| One Windows PC: its processor and its RTX 4070 Ti 12 GB | 522 tokens in 5.6 s, 1,975 in 17.0 s; 8,080 in 44.6 s, measured again on 2026-12-17: 94 to 181 tokens/s | About 12 tokens/s |
+| Machines (layers each holds) | About 1K | About 8K | About 32K | About 64K | About 128K |
+| --- | --- | --- | --- | --- | --- |
+| A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC (22 + 18; 21 + 19 for 32K) | 1,081 tokens in 4.5 s; 32 tokens/s | 8,003 in 26.0 s; 27/s | 31,901 in 99.3 s; 22/s | Does not fit | Does not fit |
+| A Mac mini lending 18 GiB to its processor, and the RTX 4070 Ti (35 + 5; 33 + 7 for 128K) | | | | 64,464 in 334 s; 26/s | 127,925 in 667 s; 21/s |
+| One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (21 + 19) | 1,081 in 6.5 s; 14/s | 8,003 in 44.2 s; 13/s | 31,901 in 184 s; 10/s | Refused, see below | Not measured, see below |
+| The Mac mini's processor alone, lending 30 GiB (40) | | | | 64,464 in 392 s; 38/s | 127,925 in 808 s; 34/s |
+
+Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on one PC, 4.3 s and 10.9 s.
+
+On one PC the pool says a 64K or 128K prompt fits, but a request of 64,464 tokens was refused after 60 s: the card had
+no memory left to remember that many positions. The pool weighs what fits wrongly there, which 1.10 does not fix yet;
+on that setup, choose a context of 32K or less.
 
 Reading a long new prompt is the slow part. The next turn of the same conversation does not read again what came
-before: on the one-PC setup, with a 3,917-token first prompt, a follow-up of about 55 new tokens started writing in
-about 1 s and one of about 480 in about 5.8 s, where reading the whole prompt new took 32 s (2026-12-15, not
-thinking). Only a small result passes between the machines for each token, never the
-weights. The second row is slower because the layers that don't fit on the card run on the PC's processor, which is
-slower at this than the Mac's.
-
-Longer prompts were measured on 2026-12-17 the same way: one request at a time, a new text each time, thinking on.
-About 1K and 8K are the median of three runs, the longer ones one run each. Nothing else used the pool meanwhile; the
-Mac mini's load average was between 1.6 and 12.9. Each cell gives the time to read the new prompt, then how fast the
-answer was written.
-
-| Machines | About 1K | About 8K | About 32K | About 64K | About 128K |
-| --- | --- | --- | --- | --- | --- |
-| A Mac mini lending 11 GiB to its processor, and the RTX 4070 Ti | 1,054 tokens in 4.7 s; 36 tokens/s | 8,080 in 27.9 s; 30/s | 32,713 in 122 s and in 146 s; 22/s | Does not fit | Does not fit |
-| A Mac mini lending 18 GiB to its processor, and the RTX 4070 Ti | | | | 65,801 in 385 s; 23/s | 127,270 in 829 s; 16/s |
-| One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti | 1,054 in 6.4 s; 15/s | 8,080 in 44.6 s; 14/s | 32,713 in 193 s; 12/s | Fits, not measured | Fits, not measured |
-| The Mac mini's processor alone, lending 30 GiB | | | | 64,071 in 473 s | 125,071 in 967 s |
-
-The last row was measured on 2026-12-16 without thinking, timed to the end of a one-line answer, so its time also
-holds writing about 20 tokens. When the Mac mini lends 18 GiB, the card takes only 7 of the 40 layers, though it has
-room for more: layers are placed for writing, where the Mac mini's processor is the faster. A long prompt is read
-piece after piece by both at the same time, so the machine with the most layers sets the time; a more even split
-would read a 64K prompt sooner.
+before, only what is new. Only a small result passes between the machines for each token, never the weights. One PC
+is slower because the layers that don't fit on the card run on the PC's processor, which is slower at this than the
+Mac's.
 
 ## Same text, measured
 
