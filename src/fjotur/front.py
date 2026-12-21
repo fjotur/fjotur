@@ -337,8 +337,8 @@ class Pool:
         self._stands: dict[tuple, bool] = {}  # devices, layout and the devices left out -> whether it stands without them
         self._tried: dict[int, dict] = {}
         # The context asked for (``--context-of``, or the owner's change): served where the devices here hold it, else
-        # the longest of those tried below it (``_served_below``) that they do, until they hold it again (a machine lent only in its
-        # hours closed, or one went away). ``on_context``: told when what a request may fill changes (``offered``).
+        # the longest of those tried below it that they do (``_served_below``), until they hold it again (a machine lent
+        # only in its hours closed, or one went away). ``on_context``: told when what a request may fill changes (``offered``).
         self.asked_context = self.context
         self._fits_for: tuple | None = None
         self._fitting = self.asked_context
