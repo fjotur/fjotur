@@ -1870,13 +1870,17 @@ def test_each_context_is_weighed_for_whether_the_model_would_fit_and_only_again_
         point.close()
 
 
-def cut_over_two(asked):
+def two_that_hold_it_together(point, build=None):
+    return [AgentServer(DeviceAgent(name, FakeEngine(), 10**6), SECRET, allowed_weights={"m"}, join=point.address, build=build) for name in "ab"]
+
+
+def cut_over_two(asked, build=None):
     """Two devices that reach each other, neither holding the model with a request of 32,768 positions, both
     together holding that and no more; a pool asked for ``asked`` positions a request, nothing measured before."""
     from fjotur.front import Pool
 
     point = MeetingPoint(SECRET)
-    servers = [AgentServer(DeviceAgent(name, FakeEngine(), 10**6), SECRET, allowed_weights={"m"}, join=point.address) for name in "ab"]
+    servers = two_that_hold_it_together(point, build)
     pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=asked, probe=2, peers=True)
     for name in "ab":
         assert point.came(name, ARRIVAL)
@@ -1896,6 +1900,33 @@ def test_a_context_longer_than_devices_cut_between_them_hold_is_served_at_the_lo
         happened = look()
         assert [line for line in happened if line.startswith(("PLACED", "CANNOT"))][0].startswith("PLACED"), happened
         assert pool.offered()[0] == 32768 and len(pool.made.serving.plan.chosen.stages) == 2
+    finally:
+        for server in servers:
+            server.close()
+        point.close()
+
+
+def test_devices_that_come_back_as_another_build_are_served_at_the_longest_context_they_hold_as_before_they_went():
+    """What happened to a pool that ran: both devices of a model served at a shorter context than asked went as
+    their host was updated, and came back under their names as another build. What was measured of them is
+    forgotten then, the links between them too, and the model was not served again until the front was restarted."""
+    import time
+
+    point, servers, pool, look = cut_over_two(131072, build="before the update")
+    try:
+        look()
+        assert pool.offered()[0] == 32768
+        for server in servers:
+            server.close()
+        deadline = time.monotonic() + ARRIVAL
+        while pool.devices() and time.monotonic() < deadline:
+            look()
+        assert not pool.devices() and pool.made is None
+        servers = two_that_hold_it_together(point, build="after it")
+        for name in "ab":
+            assert point.came(name, ARRIVAL)
+        happened = look()
+        assert pool.made is not None and pool.offered()[0] == 32768, happened
     finally:
         for server in servers:
             server.close()
