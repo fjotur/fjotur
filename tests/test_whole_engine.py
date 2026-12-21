@@ -3569,7 +3569,7 @@ def parts_hold_what_their_layers_come_to(whole, room):
     return seen
 
 
-@pytest.mark.parametrize("core", ["processor", "card, passes kept"])
+@pytest.mark.parametrize("core", ["processor", "card, passes kept", "card, memory where it lies"])
 @pytest.mark.parametrize("which", ["plain", "keeps matrices", "chooses", "reads a table"])
 def test_what_a_job_holds_of_each_layer_adds_up_to_what_a_job_of_any_part_holds(which, core, files, two_kinds, exported_choosing, exported_with_a_table, tmp_path):  # noqa: F811
     """A model says what a job comes to hold of each of its layers, for a text of some length; a pool counts a
@@ -3585,7 +3585,8 @@ def test_what_a_job_holds_of_each_layer_adds_up_to_what_a_job_of_any_part_holds(
         np.savez(tmp_path / f"{name}.npz", **arrays)
     locate, name = {"plain": (locate_in(files), AS_USED), "keeps matrices": (locate_in(two_kinds), "two_kinds"),
                     "chooses": (locate_in(tmp_path), "chooses"), "reads a table": (locate_in(tmp_path), "with a table")}[which]
-    engine, ref = WholeEngine(locate, Told("cpu", kept=card.computed_again) if core.startswith("card") else CORES[core](), room=128), ChunkRef(name)
+    cores = {"processor": CORES["processor"], "card, passes kept": lambda: Told("cpu", kept=card.computed_again), "card, memory where it lies": lambda: where_memory_lies(card=Told)}
+    engine, ref = WholeEngine(locate, cores[core](), room=128), ChunkRef(name)
     try:
         said = engine.job_holds_by_layer(ref)
         assert not engine.used_bytes()  # nothing was loaded to say it
