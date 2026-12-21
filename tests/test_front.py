@@ -2018,13 +2018,20 @@ def one_asked_for(asked, memory):
     return point, server, pool
 
 
-def test_a_context_longer_than_the_devices_hold_is_served_down_to_the_shortest_an_owner_may_choose():
-    """The contexts an owner may choose on the page go down to 2,048, and a model is served by default for 2,048:
-    one asked for more than its devices hold is served for the longest of all of those that they do hold, not left
-    unserved because 8,192 was the shortest tried."""
-    point, server, pool = one_asked_for(131072, 200_000)  # four requests of 4,096 positions are held, of 8,192 not
+def test_a_context_longer_than_the_devices_hold_is_served_down_to_the_shortest_tried_and_for_none_shorter():
+    """A model asked for more than its devices hold is served for the longest of the contexts tried that they do
+    hold, down to 8,192. For none shorter, though an owner may choose 4,096 and 2,048: a model served for less than
+    was asked stays so once its devices hold more, until one comes or goes, so devices that hold less than 8,192 at
+    the moment of a layout leave it unserved, and it is laid out again every so often."""
+    point, server, pool = one_asked_for(131072, 300_000)  # four requests of 8,192 positions are held, of 16,384 not
     try:
-        assert pool.made is not None and pool.offered()[0] == 4096 and pool.asked_context == 131072
+        assert pool.made is not None and pool.offered()[0] == 8192 and pool.asked_context == 131072
+    finally:
+        server.close()
+        point.close()
+    point, server, pool = one_asked_for(131072, 200_000)  # of 4,096 positions, and of 8,192 not
+    try:
+        assert pool.made is None and pool.why_not.startswith("not even for 8192 positions a request (131072 were asked): "), pool.why_not
     finally:
         server.close()
         point.close()
@@ -2039,8 +2046,8 @@ def test_a_model_no_context_fits_for_says_so_of_the_shortest_one_and_what_was_as
     point, server, pool = one_asked_for(131072, 20_000)
     try:
         assert pool.made is None
-        assert pool.why_not.startswith("not even for 2048 positions a request (131072 were asked): "), pool.why_not
-        assert "at 2048 positions" in pool.why_not and "at 131072 positions" not in pool.why_not
+        assert pool.why_not.startswith("not even for 8192 positions a request (131072 were asked): "), pool.why_not
+        assert "at 8192 positions" in pool.why_not and "at 131072 positions" not in pool.why_not
         # Only not fitting is said so: a layout that fails for another reason keeps that reason's own words.
         def cannot():
             raise RuntimeError("the guesser's file is not readable")
@@ -2062,7 +2069,7 @@ def test_a_model_no_context_fits_for_says_so_of_the_shortest_one_and_what_was_as
 
 def test_a_model_not_laid_out_for_a_reason_that_is_no_matter_of_length_is_not_said_to_fit_for_no_length():
     """A model that reads a table by its tokens begins on a device whose engine computes that step. Where none
-    does, it is laid out for no context, and the reason is the same for each: said as "not even for 2,048 positions"
+    does, it is laid out for no context, and the reason is the same for each: said as "not even for 8,192 positions"
     it read as memory its owner might find, where no length of context would serve it on those devices."""
     from fjotur.front import Pool
 
@@ -2112,17 +2119,17 @@ def test_a_context_found_to_fit_is_weighed_again_once_a_layout_for_it_fails_not_
     from fjotur.front import Pool
 
     point = MeetingPoint(SECRET)
-    device = DeviceAgent("a", FakeEngine(), 200_000)  # four requests of 4,096 positions are held, of 8,192 not
+    device = DeviceAgent("a", FakeEngine(), 600_000)  # four requests of 16,384 positions are held, of 32,768 not
     server = AgentServer(device, SECRET, allowed_weights={"m"}, join=point.address)
     pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=131072)
     try:
         assert point.came("a", ARRIVAL)
         pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
-        assert pool.made is not None and pool.offered()[0] == 4096
-        device._memory = 110_000  # (as much of it is taken by something else: 2,048 positions are held, 4,096 not)
+        assert pool.made is not None and pool.offered()[0] == 16384
+        device._memory = 300_000  # (as much of it is taken by something else: 8,192 positions are held, 16,384 not)
         with pytest.raises(NoPlacement):
             pool.lay_out()
-        assert pool.lay_out() is pool.made and pool.offered()[0] == 2048 and pool.asked_context == 131072
+        assert pool.lay_out() is pool.made and pool.offered()[0] == 8192 and pool.asked_context == 131072
     finally:
         server.close()
         point.close()
@@ -2136,16 +2143,16 @@ def test_a_length_asked_for_again_is_weighed_anew_not_served_as_short_as_the_dev
     from fjotur.front import Pool
 
     point = MeetingPoint(SECRET)
-    device = DeviceAgent("a", FakeEngine(), 110_000)  # four requests of 2,048 positions are held, of 4,096 not
+    device = DeviceAgent("a", FakeEngine(), 300_000)  # four requests of 8,192 positions are held, of 16,384 not
     server = AgentServer(device, SECRET, allowed_weights={"m"}, join=point.address)
-    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=4096)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=16384)
     try:
         assert point.came("a", ARRIVAL)
         pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
-        assert pool.made is not None and pool.offered()[0] == 2048 and pool.asked_context == 4096
-        device._memory = 200_000  # (what took the rest of it has gone)
-        assert pool.lay_out() is pool.made and pool.offered()[0] == 2048
-        assert pool.set_context(4096) is pool.made and pool.offered()[0] == 4096
+        assert pool.made is not None and pool.offered()[0] == 8192 and pool.asked_context == 16384
+        device._memory = 600_000  # (what took the rest of it has gone)
+        assert pool.lay_out() is pool.made and pool.offered()[0] == 8192
+        assert pool.set_context(16384) is pool.made and pool.offered()[0] == 16384
     finally:
         server.close()
         point.close()

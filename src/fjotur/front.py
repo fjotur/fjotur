@@ -164,12 +164,9 @@ def budget_outgrew(curve, rule) -> bool:
 
 
 BUSY_AFTER_S = 120.0  # what an interactive caller is let wait for a seat before it is told to come back (``Busy``)
-# The contexts a model is weighed at for its owner to choose from (``Pool.try_contexts``): 8K to 128K.
+# The contexts a model is weighed at for its owner to choose from (``Pool.try_contexts``): 8K to 128K. And those a
+# model asked to be served for more than its devices hold is served for instead: the longest below what was asked.
 CONTEXTS_TRIED = (8192, 16384, 32768, 65536, 131072)
-# A model asked to be served for more than its devices hold is served for the longest context below it that they do
-# hold: of those above, and of the two shorter ones an owner may also choose (2,048 is what a model is served for
-# when nothing is said).
-CONTEXTS_SHORTER = (2048, 4096)
 HOURS_NOTICE_S = 600.0  # a device lent in its hours that closes within this takes no new request that would need it
 # Answered conversations a pool keeps when it is not told how many: as many as fit beside the layout, up to these.
 KEEP_MOST = 4
@@ -373,7 +370,9 @@ class Pool:
 
     def _served_below(self) -> list[int]:
         """The contexts tried where the asked one is not held, longest first."""
-        return sorted({tokens for tokens in (*CONTEXTS_SHORTER, *CONTEXTS_TRIED) if tokens < self.asked_context}, reverse=True)
+        # (None shorter than the shortest of those: a model served for less stays so once its devices hold more, until
+        # one comes or goes, and devices that hold less than that for a moment are better tried again than served so.)
+        return sorted({tokens for tokens in CONTEXTS_TRIED if tokens < self.asked_context}, reverse=True)
 
     def _longest_held(self, agents: dict) -> tuple[int | None, Exception | None]:
         """The asked context where ``agents`` would hold it, else the longest of those tried below it that they would
