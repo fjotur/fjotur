@@ -173,7 +173,8 @@ def test_guess_and_check_and_moving_the_cut_work_over_connections(devices, net):
 def settled(agent, engine, job):
     """Wait for a device to finish stopping, then say whether the job is gone from it."""
     deadline = time.time() + 5
-    while agent.live()["running"] and time.time() < deadline:
+    gone = lambda: not agent.live()["running"] and not any(j == job for _, j in engine.history)  # noqa: E731
+    while not gone() and time.time() < deadline:  # the engine forgets the job just after the work has ended
         time.sleep(0.01)
     return not agent.live()["running"] and not any(j == job for _, j in engine.history) and bool(engine.loaded)
 
