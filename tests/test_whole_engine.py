@@ -6,6 +6,7 @@ Skipped only where torch or numpy is missing.
 """
 
 import gc
+import dataclasses
 from dataclasses import replace
 import pathlib
 import pytest
@@ -3605,6 +3606,52 @@ def test_what_a_job_holds_of_each_layer_adds_up_to_what_a_job_of_any_part_holds(
         assert min(seen) >= whole.layers  # (at the least every part that starts the model)
         longer, shorter = whole.a_job_holds(rooms[-1]), whole.a_job_holds(rooms[0])
         assert all(more >= less for more, less in zip(longer, shorter)) and sum(longer) > sum(shorter)
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("core", ["processor", "card, passes kept"])
+def test_what_a_pool_counts_a_part_to_remember_for_a_job_is_no_less_than_the_job_it_makes_holds(core, two_kinds):
+    """The pool counts a part by what the device said of each layer (``ModelFacts.layers_hold``); the core makes the
+    job. For every part of a model whose layers differ much (three keep a matrix to each one that looks back), at
+    lengths it says and shorter, the count is never less than the job, and on the card's core at a length it says it
+    is the job exactly. Spread evenly over the layers instead (as the averages do), some parts are counted
+    short: the table is what counts."""
+    from fjotur.agent import DeviceAgent
+    from fjotur.measure import LayerTiming, model_facts
+
+    told = Told("cpu", kept=card.computed_again) if core.startswith("card") else CORES[core]()
+    engine = WholeEngine(locate_in(two_kinds), told, room=128)
+    try:
+        agent = DeviceAgent("d", engine, 1 << 30)
+        whole = engine._source(ChunkRef("two_kinds")).whole
+        facts = model_facts(agent, "two_kinds", whole.layers, LayerTiming(1.0, 1.0, 1.0, state_bytes=0, hidden_bytes=1))
+        assert facts.holds_by_layer, "the device says what a job holds of each layer"
+        short = []
+
+        def spread(first, last, room):  # the same whole, spread evenly over the layers
+            each = next(each for length, each in facts.holds_by_layer if length >= room)
+            return sum(each) * (last - first) // whole.layers
+        for room in sorted({48, 64, 100, whole.positions}):
+            for first in range(whole.layers):
+                for last in range(first + 1, whole.layers + 1):
+                    try:
+                        job = whole.job(room, first, last, first == 0, last == whole.layers)
+                    except ValueError as refused:  # (the layer a table is read before is only in a part that starts the model)
+                        assert "the rows are found by the tokens" in str(refused), refused
+                        continue
+                    if isinstance(job, card.Memory):
+                        job.hold(room)  # it starts small, and grows to this as it reads
+                        held = job.nbytes
+                    else:
+                        held = job.nbytes + (job.most_to_take_back() if whole.gives_back else 0)
+                    counted = facts.layers_hold(first, last, room)
+                    assert counted >= held, (first, last, room, counted, held)
+                    if isinstance(job, card.Memory) and room in dict(facts.holds_by_layer):
+                        assert counted == held, (first, last, room)  # at a length it says: the job exactly
+                    if spread(first, last, room) < held:
+                        short.append((first, last, room))
+        assert short, "by the averages some parts are counted short"
     finally:
         engine.close()
 
