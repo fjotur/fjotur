@@ -264,7 +264,9 @@ def _own_stream() -> None:
     thread: one on which a closed engine happened to be freed was given a stream it has not, and could compute
     nothing from then on. (A stream made for one thread only cannot be set so, MLX 0.32 takes a plain one alone;
     setting it leaves every other thread's stream as it was. MLX gives no stream back when its thread ends,
-    either way: a thread costs one for good, where entering a context cost two.)"""
+    either way: a thread costs one for good, where entering a context cost two. A lane left without a chunk is
+    closed and its thread with it, so a model unloaded and loaded again in one process costs one more each time:
+    about 0.08 MiB of the process, and 3,000 of them one after another computed as the first did.)"""
     import mlx.core as mx
 
     mx.set_default_stream(mx.new_stream(mx.default_device()))
