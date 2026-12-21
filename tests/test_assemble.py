@@ -191,9 +191,11 @@ def test_seats_that_do_not_share_passes_reach_the_devices_as_a_slot_each():
     agents = {"a": DeviceAgent("a", engine, 1000), "b": DeviceAgent("b", Stepped(), 1000)}
     queue = open_queue(serving, agents, HelpTheWaiting())
     answers = [queue.submit(name, PROMPT, 6) for name in ("one", "two", "three")]
-    deadline = __import__("time").time() + 5
-    while len(agents["a"].live()["running"]) < 2 and __import__("time").time() < deadline:
-        pass
+    # Until the engine has been given both, which is what is asked of it: a device counts a job as running a moment
+    # before it hands the job to its engine, so the count of two says nothing of the engine yet.
+    deadline = time.monotonic() + 5
+    while not {"one", "two"} <= set(engine.started_in) and time.monotonic() < deadline:
+        time.sleep(0.001)
     assert {engine.started_in.get("one"), engine.started_in.get("two")} == {"m #1", "m #2"}
     assert queue.waiting() == ["three"]  # two seats, two slots; the third waits (the helper copies it)
     engine.let(1000)
