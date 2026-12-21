@@ -256,11 +256,16 @@ class _Gate:
 
 
 def _own_stream() -> None:
-    """Give the calling thread an MLX stream of its own, for as long as it lives."""
+    """Give the calling thread an MLX stream of its own, for as long as it lives.
+
+    Set as the thread's stream, with nothing kept that puts another back: a stream entered as a context and never
+    left stayed behind when the thread ended, and MLX, freeing it, puts back the stream it replaced on the thread
+    it takes for the one that entered it, which it tells by the thread's id. The system gives that id to a later
+    thread: one on which a closed engine happened to be freed was given a stream it has not, and could compute
+    nothing from then on."""
     import mlx.core as mx
 
-    threading.current_thread().mlx_stream = mx.stream(mx.new_thread_local_stream(mx.default_device()))
-    threading.current_thread().mlx_stream.__enter__()
+    mx.set_default_stream(mx.new_stream(mx.default_device()))
 
 
 def _cache_limit(most: int) -> int:

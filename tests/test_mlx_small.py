@@ -391,3 +391,64 @@ def test_the_memory_mlx_keeps_to_hand_out_again_stays_within_what_the_engine_is_
         assert MlxEngine.__init__.__defaults__[-1] == 1 << 30
     finally:
         mx.set_cache_limit(before)
+
+
+def test_a_closed_engine_leaves_nothing_that_changes_the_stream_of_a_later_thread(tmp_path):
+    """Each of the engine's threads computes on a stream of its own. What a closed engine's threads leave behind is
+    freed whenever the collector comes to it, on whatever thread that is; and the system gives a thread that has
+    ended its id to a later one. A later thread with that id on which a closed engine is freed keeps its stream
+    and goes on computing. (It did not: MLX took it for the thread whose stream it was putting back, and every
+    engine made after another in one process could find a thread of its own computing on a stream it has not.)"""
+    import gc
+    import threading
+
+    import mlx.core as mx
+
+    ref = ChunkRef(made(tmp_path / "qwen2", QWEN2, "qwen2"))
+    device, same = mx.default_device(), []
+
+    def frees(held, seen, mine, chosen, started):
+        seen[mine] = threading.get_ident()
+        started.release()
+        chosen.wait()
+        if chosen.which != mine:
+            return
+        seen["stream"] = mx.default_stream(device)
+        held.clear()
+        gc.collect()
+        seen["then"] = mx.default_stream(device)
+        try:
+            seen["computed"] = (mx.ones((4, 4)) @ mx.ones((4, 4))).sum().item()
+        except RuntimeError as error:
+            seen["computed"] = str(error)
+
+    gc.collect()
+    gc.disable()  # (so that the engine is freed where this test frees it)
+    try:
+        for _ in range(10):  # (a later thread is mostly given the id of one that ended just before: until one has)
+            engine, seen = MlxEngine(), {}
+            engine.load(ref)
+            engine.run(ref, "one", tokens=PROMPT, last=1, with_scores=True)
+            lane = engine._lane("").submit(threading.get_ident).result()
+            engine.close()
+            held = [engine]
+            del engine
+            chosen, started = threading.Event(), threading.Semaphore(0)
+            chosen.which = None
+            threads = [threading.Thread(target=frees, args=(held, seen, mine, chosen, started)) for mine in range(8)]
+            for thread in threads:  # (all alive at once: each has another id)
+                thread.start()
+            for _ in threads:
+                started.acquire()
+            chosen.which = next((mine for mine in range(8) if seen[mine] == lane), None)
+            chosen.set()
+            for thread in threads:
+                thread.join()
+            held.clear()
+            if chosen.which is not None:
+                same.append(seen)
+                assert seen["then"] == seen["stream"] and seen["computed"] == 64.0, seen
+    finally:
+        gc.enable()
+    if not same:
+        pytest.skip("no later thread was given the id of the closed engine's thread")
