@@ -2814,11 +2814,13 @@ def test_what_jobs_remember_leaves_a_card_room_to_make_the_pass_they_share(files
         alone.load(ref)
         whole = engine._models[key].whole
         probe = whole.job(200)
-        small, large = probe.nbytes, probe._bytes_for(128)
+        small, large, starts_with = probe.nbytes, probe._bytes_for(128), probe._bytes_for(probe.size)
         probe.forget()
         del probe
-        # room for ten of them to remember 128 positions, for the passes they need to be made and played, and a little over
-        core.total = card.LEFT_FREE + 10 * large + whole._room_to_work(0, whole.layers, 128, coming=10) + small + large // 2
+        # room for nine of them to remember 128 positions and for two that remember what a job starts with, for the passes
+        # they need to be made and played, and a little over: less than one of the two would need to grow to 128 (what it
+        # has is put aside meanwhile, so that is the difference between the two sizes)
+        core.total = card.LEFT_FREE + 9 * large + 2 * small + whole._room_to_work(0, whole.layers, 128, coming=10) + (large - starts_with) // 2
         assert working(whole, 16, 128) > 2 * large  # (so that without the room kept, more of them would get in)
         token, turned_away = {}, []
         for at, prompt in enumerate(prompts[:9]):
