@@ -3254,6 +3254,8 @@ def test_a_job_gone_from_a_card_that_had_no_memory_even_to_begin_it_again_is_rea
     finally:
         engine.close()
         alone.close()
+
+
 def test_a_job_that_cannot_grow_on_a_card_stays_as_it_was_and_says_so(files):
     """The card has no memory for a job to remember more: the pass that needed it fails in words, the job has read
     what it had read, and goes on when there is memory again."""
