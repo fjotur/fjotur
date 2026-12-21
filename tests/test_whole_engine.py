@@ -2612,33 +2612,112 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
 def test_a_job_whose_memory_fits_a_card_once_grows_there_without_lying_beside_what_it_had(exported):  # noqa: F811
     """A card that was laid out to hold what a job remembers at the length it may read has room for that memory
     once. Where the job grows to it, the card need not hold what the job had beside what it gets: that is put
-    aside in the host's memory while the larger is made, and the job reads on as one does on a card with room
-    for both. Only where the larger does not fit even alone is the job refused, and then it is as it was."""
+    aside in the host's memory, and is off the card before the larger is made; the job reads on as one does on a
+    card with room for both. Only where the larger does not fit even alone is the job refused, and then it is as
+    it was. Where the larger cannot be made after all (the card's memory went to another meanwhile) the job has
+    what it had again; where not even that, it stands at nothing read and can be read again from the first
+    token; and where the card has no memory at all, it is gone from it and reads nothing more."""
+    import weakref
+
     core = Counted("cpu", kept=None)
     whole, plain = core.open(exported[AS_USED]), card.Card("cpu", kept=None).open(exported[AS_USED])
     for model in (whole, plain):
         for piece in ["table", "scores", *range(model.layers)]:
             model.hold(piece)
-    job, other = whole.job(256), plain.job(256)
     start = card.LOOKS_OVER[0]
-    assert np.array_equal(whole.part(job, tokens=LONG[:40], scores=True)[1], plain.part(other, tokens=LONG[:40], scores=True)[1])
-    assert job.size == start and job.kept is not None and not whole.recorded
-    had, each, room = job._bytes_for(start), job._bytes_for(2 * start), whole._room_to_work(0, whole.layers, 2 * start)
-    held_now = sum(mine.nbytes for mine in whole.jobs)
-    assert each > had > 0
+
+    def having_read_forty():
+        core.total = 1 << 40
+        job, other = whole.job(256), plain.job(256)
+        assert np.array_equal(whole.part(job, tokens=LONG[:40], scores=True)[1], plain.part(other, tokens=LONG[:40], scores=True)[1])
+        assert job.size == start and job.kept is not None and not whole.recorded
+        return job, other
+
+    def room_for_the_larger_alone(job):
+        had, each, room = job._bytes_for(start), job._bytes_for(2 * start), whole._room_to_work(0, whole.layers, 2 * start)
+        assert each > had > 0
+        return sum(mine.nbytes for mine in whole.jobs) + card.LEFT_FREE + each - had + room, had, each
+
+    def remembered(job):
+        return [[np.array(part) for part in job.layer(number)] for number in range(whole.layers)]
+
+    def failing(job, times):
+        making, failed = job._made, []
+
+        def made(size):
+            if len(failed) < times:
+                failed.append(size)
+                raise core.t.OutOfMemoryError("no memory, says the card")
+            return making(size)
+
+        job._made = made
+        return failed
+
+    job, other = having_read_forty()
+    enough, had, each = room_for_the_larger_alone(job)
     # a byte short of the larger alone: refused with what was weighed, and as it was
-    core.total = held_now + card.LEFT_FREE + each - had + room - 1
+    core.total = enough - 1
     with pytest.raises(MemoryError, match=f"no memory of its own left for a job to remember {2 * start} positions: it would remember ") as refused:
-        job.hold(start + 1)
-    assert f"would remember {card.megabytes(each)}" in str(refused.value) and job.size == start and job.read == 40
-    # room for the larger alone, and a byte short of both side by side
-    core.total = held_now + card.LEFT_FREE + each + room - 1
-    before = job.kept
-    job.hold(start + 1)
-    assert job.size == 2 * start and job.read == 40 and job.kept is not before
+        whole.part(job, tokens=LONG[40:100], scores=True)
+    assert f"would remember {card.megabytes(each)}" in str(refused.value)
+    assert str(refused.value).endswith(f"; nor is there room with the {card.megabytes(had)} it has put aside in the host's memory while that is made")
+    assert job.size == start and job.read == 40
+    # room for the larger alone, and a byte short of both side by side: what it had is off the card when the larger is made
+    core.total = enough + had - 1
+    old = [weakref.ref(tensor) for pair in job.kept for tensor in pair] + [weakref.ref(job.kept[0][0]._base)]
+    making, still_there = job._made, []
+
+    def made_with_the_old_seen(size):
+        still_there.append(sum(one() is not None for one in old))
+        return making(size)
+
+    job._made = made_with_the_old_seen
+    assert np.array_equal(whole.part(job, tokens=LONG[40:100], scores=True)[1], plain.part(other, tokens=LONG[40:100], scores=True)[1])
+    del job._made
+    assert still_there == [0] and job.size == 2 * start and job.read == 100
+    # ... and beside what it had where the card has room for both, as before
+    job, other = having_read_forty()
+    core.total = room_for_the_larger_alone(job)[0] + had
+    old = [weakref.ref(tensor) for pair in job.kept for tensor in pair]
+    still_there.clear()
+    making, job._made = job._made, made_with_the_old_seen
+    assert np.array_equal(whole.part(job, tokens=LONG[40:100], scores=True)[1], plain.part(other, tokens=LONG[40:100], scores=True)[1])
+    del job._made
+    assert still_there == [len(old)] and job.size == 2 * start
+
+    # the larger cannot be made after all: the job has what it had again, to the byte, and reads on
+    job, other = having_read_forty()
+    before = remembered(job)
+    core.total = room_for_the_larger_alone(job)[0]
+    failed = failing(job, 1)
+    with pytest.raises(MemoryError, match=f"^the card has no memory left for a job to remember {2 * start} positions$"):
+        whole.part(job, tokens=LONG[40:100], scores=True)
+    del job._made
+    assert failed == [2 * start] and job.size == start and job.read == 40 and job in whole.jobs
+    assert all(np.array_equal(was, now) for layer_was, layer_now in zip(before, remembered(job), strict=True) for was, now in zip(layer_was, layer_now, strict=True))
     core.total = 1 << 40
     assert np.array_equal(whole.part(job, tokens=LONG[40:100], scores=True)[1], plain.part(other, tokens=LONG[40:100], scores=True)[1])
-    assert job.read == 100
+    # nor what it had: it stands at nothing read, and is read again from the first token
+    job, _ = having_read_forty()
+    core.total = room_for_the_larger_alone(job)[0]
+    failed = failing(job, 2)
+    with pytest.raises(MemoryError, match="what it remembered could not be put back on the card either: it stands at nothing read$"):
+        whole.part(job, tokens=LONG[40:100], scores=True)
+    del job._made
+    assert failed == [2 * start, start] and job.size == start and job.read == 0 and job in whole.jobs
+    core.total = 1 << 40
+    assert np.array_equal(whole.part(job, tokens=LONG[:100], scores=True)[1], plain.part(plain.job(256), tokens=LONG[:100], scores=True)[1])
+    # nor the memory a job starts with: nothing of it is on the card, and it reads nothing more
+    job, _ = having_read_forty()
+    core.total = room_for_the_larger_alone(job)[0]
+    failed = failing(job, 3)
+    with pytest.raises(MemoryError, match="it is gone from it, and reads nothing more$"):
+        whole.part(job, tokens=LONG[40:100], scores=True)
+    del job._made
+    assert failed == [2 * start, start, start] and job not in whole.jobs and job.read == 0
+    core.total = 1 << 40
+    with pytest.raises(ValueError, match="no room left for these positions"):
+        whole.part(job, tokens=LONG[:1], scores=True)
 
 
 class Stepping:
@@ -2845,15 +2924,22 @@ def test_what_jobs_remember_leaves_a_card_room_to_make_the_pass_they_share(files
         all_ten = 10 if lies else 9  # (side by side, a job whose memory is of another size has passes of its own)
         a_round(all_ten)
         made = whole.made
-        # and the rest come: the card has no room for another (as they come, or when one reads past what a job starts with)
+        # and the rest come: the card has no room for another. The first of them is given what a job starts with and is
+        # turned away when it reads past that (the larger would not fit even with what it has put aside meanwhile); the
+        # others as they come
         for at, prompt in enumerate([late[1], *prompts[9:]], 10):
-            with pytest.raises(NoRoom, match="no memory of its own left"):
+            with pytest.raises(NoRoom, match="no memory of its own left") as turned:
                 engine.run(ref, f"job {at}", tokens=list(prompt))
+            if at == 10:
+                assert f"for a job to remember 128 positions: it would remember {card.megabytes(large)}" in str(turned.value), str(turned.value)
+                assert str(turned.value).endswith(f"; nor is there room with the {card.megabytes(starts_with)} it has put aside in the host's memory while that is made (it stands at 0 tokens read)")
+            else:
+                assert "no memory of its own left for another job: " in str(turned.value), str(turned.value)
         for _ in range(5):
             a_round(all_ten)
         assert engine.halved == 0 and engine.apart == 0 and core.free() >= card.LEFT_FREE
         assert whole.made == made  # no pass had to be made again: none was put out for another
-        assert len(engine._chunks[ref].jobs) == 12  # of the four turned away, two were given nothing at all (the other two what a job starts with, and no more)
+        assert sorted(engine._chunks[ref].jobs) == sorted(f"job {at}" for at in range(11))  # of the four turned away, three were given nothing at all (the other what a job starts with, and no more)
         # once every pass they need is kept, what is still left free is room to choose their tokens each time
         kept, whole.recorded = whole.recorded, {"all of them": {"bytes": 1 << 40}}
         assert whole._room_to_work(0, whole.layers, 128) == whole._choosing(16) > 0 and whole._room_to_work(1, whole.layers - 1, 128) == 0

@@ -951,15 +951,16 @@ class Memory:
         size = self.size
         while size < positions:
             size = min(2 * size, self.room)
-        model, each = self.model, self._bytes_for(size)
+        model, each, had = self.model, self._bytes_for(size), self._bytes_for(self.size)
         t = model.card.t
 
         # (with room left for the passes these jobs share to work in: a card full of what jobs remember computes nothing)
         beside = model._has_room_for(self.first, self.last, size, each)
         # (a place among other jobs is not the job's to give up: only what lies in tensors of its own is put aside)
-        if not beside and not (self.kept is not None and model._has_room_for(self.first, self.last, size, each - self._bytes_for(self.size))):
+        if not beside and not (self.kept is not None and model._has_room_for(self.first, self.last, size, each - had)):
             # (with what was weighed, in figures: a refusal that names none cannot be told from a card that is merely full)
-            raise MemoryError(f"the card has no memory of its own left for a job to remember {size} positions: " + model._short_of(self.first, self.last, size, each))
+            aside = "" if self.kept is None else f"; nor is there room with the {megabytes(had)} it has put aside in the host's memory while that is made"
+            raise MemoryError(f"the card has no memory of its own left for a job to remember {size} positions: " + model._short_of(self.first, self.last, size, each) + aside)
         lies = model.seats.where(self)  # what it remembers, where it lies now: in its own tensors or in its place
         # (with the positions of a pass it may still remember again, having given them back: ``take_back``)
         # (Of a layer that keeps its last positions only too: while it had a place for every position each lay at
@@ -967,26 +968,42 @@ class Memory:
         # and has read past them all.)
         upto = self.read if self.back is None else max(self.read, self.back.end)
         if not beside:  # what it had goes to the host and off the card, before the larger is made
-            lies, had = [(keys[:, :upto].to("cpu", copy=True), values[:, :upto].to("cpu", copy=True)) for keys, values in lies], self.size
+            lies = [(keys[:, :upto].to("cpu", copy=True), values[:, :upto].to("cpu", copy=True)) for keys, values in lies]
             self.kept = None
             model.card.maker.give_back()
         try:
             made = self._made(size)
         except t.OutOfMemoryError:
-            lost = ""
-            if not beside:  # as it was: the memory it had, made again where it lay a moment ago
-                try:
-                    self.kept = self._made(had)
-                    self._brought(lies, self.kept, upto)
-                except t.OutOfMemoryError:  # (the card's memory went to another in between: nothing of the job is on it now)
-                    self.size = min(self.room, LOOKS_OVER[0])
-                    self.kept = self._made(self.size)
-                    self.stands_at_nothing()
-                    lost = "; what it remembered could not be put back either: it stands at nothing read"
+            lost = "" if beside else self._put_back(lies, upto)
             raise MemoryError(f"the card has no memory left for a job to remember {size} positions{lost}") from None
         self._brought(lies, made, upto)
         model.seats.forget(self)  # its place is of the size it had
         self.kept, self.size = made, size
+
+    def _put_back(self, lies: list, upto: int) -> str:
+        """The larger memory could not be made once what the job had was put aside (the card's memory went to
+        another meanwhile, or lay in pieces): the job has what it had again, of the size it was, from the host.
+        Where the card has no room even for that, the job stands at nothing read, with the memory a job starts
+        with; and where not for that either, nothing of it is on the card and it reads nothing more. What was
+        lost is said (nothing, where the job is as it was)."""
+        model, t = self.model, self.model.card.t
+        model._forget_recordings()  # (the card is fuller than it was reckoned: what is kept only to be faster goes first)
+        model.card.maker.give_back()
+        try:
+            self.kept = self._made(self.size)
+            self._brought(lies, self.kept, upto)
+            return ""
+        except t.OutOfMemoryError:
+            pass
+        self.size, self.back = min(self.room, LOOKS_OVER[0]), None
+        self.stands_at_nothing()
+        try:
+            self.kept = self._made(self.size)
+            return "; what it remembered could not be put back on the card either: it stands at nothing read"
+        except t.OutOfMemoryError:
+            self.kept, self.size, self.room = [], 0, 0
+            self.forget()
+            return "; nothing of the job could be put back on the card: it is gone from it, and reads nothing more"
 
     @staticmethod
     def _brought(lies: list, made: list, upto: int) -> None:
