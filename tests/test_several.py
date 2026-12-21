@@ -358,7 +358,7 @@ def test_what_is_recorded_of_the_devices_is_read_while_one_of_them_is_being_give
     """Giving a device its table can mean loading a large model, and the device may never answer (it ended, and
     the way to it did not say so): up to half an hour. What every model's layout reads of every device (its rows,
     its room) was held for as long, behind the one lock: the front looked at no device meanwhile, so one that
-    left was not seen to leave, and no request was answered."""
+    left was not seen to leave."""
     book, slow, other = Book(), GivenSlowly(), GivenSlowly()
     giving = threading.Thread(target=lambda: book.share("a", slow, "m").assign([row("m")]), daemon=True)
     giving.start()
