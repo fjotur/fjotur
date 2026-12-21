@@ -583,3 +583,14 @@ def test_the_wait_for_a_seat_is_reckoned_from_how_long_the_last_jobs_held_theirs
     for answer in (second, third, batch):
         list(answer)
     assert until(lambda: jobs.idle())
+
+
+def test_no_room_is_said_in_one_sentence_with_the_numbers_the_device_gave():
+    from fjotur.jobs import NoRoomHere
+
+    long = "no device had room for this request within 60 s: the card has no memory of its own left for a job ..."
+    assert NoRoomHere(long, 4096, 2048).brief == ("no device had room to remember 4096 positions for this request"
+                                                  " (it stopped after reading 2048 tokens of it)")
+    assert NoRoomHere(long, 4096).brief == "no device had room to remember 4096 positions for this request"
+    assert NoRoomHere(long, None, 512).brief == "no device had room for this request (it stopped after reading 512 tokens of it)"
+    assert NoRoomHere(long).brief == "no device had room for this request" and str(NoRoomHere(long)) == long

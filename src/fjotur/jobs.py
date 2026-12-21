@@ -72,9 +72,8 @@ class NoRoomHere(LineLost):
     def brief(self) -> str:
         """One sentence a person can read: how many positions there was no room to remember, and how far the prompt
         was read, where the device said them. The device's reckoning of its memory is the whole (``str``)."""
-        if self.positions is None:
-            return "no device had room for this request"
-        said = f"no device had room to remember {self.positions} positions for this request"
+        said = ("no device had room for this request" if self.positions is None
+                else f"no device had room to remember {self.positions} positions for this request")
         return said if self.read is None else f"{said} (it stopped after reading {self.read} tokens of it)"
 
 
