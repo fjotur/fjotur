@@ -84,8 +84,9 @@ whose devices have been may split the layers otherwise, and read long prompts at
 
 Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on the one-PC setup, 4.3 s and 10.9 s.
 
-On the one-PC setup, choose a context of 32K or less: the pool offers longer ones there, but a request of 64,464 tokens stopped
-when 32,768 had been read, the card having no memory left to remember more.
+On the one-PC setup, from 1.10.1 a long prompt is read through: one of 127,916 tokens was answered, its first token
+after 1,194 s, and one of 64,456 after 436 s. In 1.10.0 a request there stopped when 32,768 tokens had been read, so
+choose a context of 32K or less if you stay on 1.10.0.
 
 Reading a long new prompt is the slow part. The next turn of the same conversation does not read again what came
 before, only what is new. Only a small result passes between the machines for each token, never the weights. The one-PC

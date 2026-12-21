@@ -2404,8 +2404,9 @@ kernel computes only on a card.
 **On the card.** With growing and a read's room changed (and the pass's room not yet), the same card with the
 same 18 layers read the prompt of 64,456 tokens through in 442 s and wrote after it, where it had been refused
 at 603 s; the driver showed at most 10,959 MiB of the card's 12,282 in use. A prompt of 127,916 tokens, laid out
-with 16 layers on the card, was the one refused at 65,536 for the pass's room; it has not been read on the card
-since that was changed.
+with 16 layers on the card, was the one refused at 65,536 for the pass's room; with that changed it was read through once and answered, the
+first token after 1,194 s, and the driver showed at most 11,120 MiB in use. The prompt of 64,456 tokens, read again
+then, took 436 s to its first token (11,144 MiB at most).
 
 ## Still unknown
 
