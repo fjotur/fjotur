@@ -84,13 +84,16 @@ def windows_task_xml(job: Job, user: str, start: str) -> str:
 class WindowsTask:
     """Task Scheduler, through ``schtasks``, as the user who runs this (no administrator rights)."""
 
-    def __init__(self, run: Run, user: str | None = None):
+    def __init__(self, run: Run, user: str | None = None, sleep=time.sleep, patience: float = 30.0):
+        self.sleep, self.patience = sleep, patience
         # A local account is named after the computer. USERDOMAIN is not to be trusted for it: over ssh it says
         # WORKGROUP, and Task Scheduler then finds no such account.
         self.run, self.user = run, user or local_account(os.environ, getpass.getuser())
 
     def install(self, job: Job) -> str:
-        said = ""
+        # What runs now is stopped first: writing the task again leaves it running, and a task that runs is not started
+        # a second time, so the host would go on with the version and the settings it began with until the next login.
+        said = self._stop(job.name)
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / "task.xml"
             start = datetime.datetime.now().replace(microsecond=0).isoformat()
@@ -102,6 +105,10 @@ class WindowsTask:
         return self._remove(name)
 
     def _remove(self, name: str) -> str:
+        return self._stop(name) + self.run(["schtasks", "/Delete", "/TN", name, "/F"])
+
+    def _stop(self, name: str) -> str:
+        """End what the task runs, and wait until it has ended; nothing where there is no such task, or it runs nothing."""
         # Ending a task ends the one process it started, not the ones that one started: the host's front and units
         # would go on, holding its files open (the settings folder then cannot be removed). So each process the task
         # runs goes first, with all it started.
@@ -112,7 +119,17 @@ class WindowsTask:
             said = self.run(["schtasks", "/End", "/TN", name])
         except (subprocess.CalledProcessError, SystemExit):
             pass  # not running
-        return said + self.run(["schtasks", "/Delete", "/TN", name, "/F"])
+        waited = 0.0
+        while waited < self.patience and (self._runs(name) or self._started_by(name)):
+            self.sleep(0.5)
+            waited += 0.5
+        return said
+
+    def _runs(self, name: str) -> bool:
+        """Whether Task Scheduler takes the task for running (4, by number: its words are in the system's language)."""
+        state = _ran(self.run, ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                f"[int](Get-ScheduledTask -TaskName '{name}' -ErrorAction SilentlyContinue).State"])
+        return (state or "").strip() == "4"
 
     def _started_by(self, name: str) -> list[int]:
         """The processes running what the task runs: those whose command line holds the task's arguments (the

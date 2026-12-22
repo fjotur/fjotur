@@ -163,3 +163,44 @@ def test_an_expired_signature_installs_nothing_and_says_why(tmp_path, owner):
 
 def test_the_packed_code_is_the_same_bytes_each_time_it_is_made():
     assert install_release.pack(PACKAGE) == install_release.pack(PACKAGE)
+
+
+def windows_places(tmp_path):
+    places = install_release.Places(tmp_path / "envs", tmp_path / "bin", tmp_path / "settings", windows=True)
+    for version in ("1.0", "1.1"):
+        (tmp_path / "envs" / version / "Scripts").mkdir(parents=True)
+        (tmp_path / "envs" / version / "Scripts" / "fjotur.exe").write_text(version)
+    return places
+
+
+def test_on_windows_the_command_doing_the_upgrade_is_changed_once_it_has_ended(tmp_path, monkeypatch):
+    import sys
+
+    places, later = windows_places(tmp_path), []
+    assert install_release.link(places, places.envs / "1.0", later.append) is True and later == []
+    real = pathlib.Path.replace
+
+    def in_use(self, target):
+        if self == places.command():
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process", str(self), 32)
+        return real(self, target)
+
+    monkeypatch.setattr(pathlib.Path, "replace", in_use)
+    assert install_release.link(places, places.envs / "1.1", later.append) is False
+    assert places.command().read_text() == "1.0" and places.current() == str(places.envs / "1.1")  # what runs is the new one already
+    [[python, *words]] = later
+    assert python == str(places.envs / "1.1" / "Scripts" / "python.exe")
+    subprocess.run([sys.executable, *words], check=True, timeout=60)  # what is left running, once the command has ended
+    assert [(p.name, p.read_text()) for p in places.bin.iterdir()] == [("fjotur.exe", "1.1")]
+
+
+def test_what_is_left_running_waits_for_the_command_to_end(tmp_path):
+    import sys
+
+    places = windows_places(tmp_path)
+    install_release.link(places, places.envs / "1.0")
+    held = install_release.SWAP.replace("import os, shutil, sys, time", "import os, shutil, sys, time\nreal, tries = os.replace, []\n"
+                                        "def replace(a, b):\n    tries.append(1)\n    if len(tries) < 4: raise PermissionError(13, 'in use')\n    real(a, b)\n"
+                                        "os.replace = replace")
+    subprocess.run([sys.executable, "-I", "-c", held, str(places.in_env(places.envs / "1.1")), str(places.command())], check=True, timeout=60)
+    assert places.command().read_text() == "1.1"

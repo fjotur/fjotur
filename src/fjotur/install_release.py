@@ -110,15 +110,44 @@ def ours(places: Places, path: pathlib.Path, *, tool: bool) -> bool:
     return tool or places.current() is not None
 
 
-def link(places: Places, env: pathlib.Path) -> None:
-    """Point the ``fjotur`` command at ``env``'s: in one step on macOS and Linux; on Windows a running ``fjotur.exe``
-    cannot be overwritten, but it can be moved aside."""
+# Windows: the ``fjotur.exe`` that is doing the upgrade can be neither overwritten nor moved until it has ended. So this is
+# left running after it, by the Python of the version just installed: tried again until it goes, ten minutes at most.
+SWAP = """import os, shutil, sys, time
+new, command = sys.argv[1:]
+old = command[:-4] + "." + str(time.time_ns()) + ".old"
+for _ in range(1200):
+    try:
+        if os.path.exists(command):
+            os.replace(command, old)
+        shutil.copy2(new, command)
+        if os.path.exists(old):
+            os.unlink(old)
+        break
+    except OSError:
+        time.sleep(0.5)
+"""
+
+
+def once_ended(words: list[str]) -> None:
+    """Start a program that goes on after this one has ended, with no window and nothing of its input or output."""
+    flags = sum(getattr(subprocess, name, 0) for name in ("CREATE_NO_WINDOW", "CREATE_NEW_PROCESS_GROUP"))
+    subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+
+
+def link(places: Places, env: pathlib.Path, later: Callable = once_ended) -> bool:
+    """Point the ``fjotur`` command at ``env``'s: in one step on macOS and Linux. On Windows it is a copy, put in its
+    place now, or, where the command is the one doing this, once that has ended (``later``). Whether it is done."""
+    done = True
     places.bin.mkdir(parents=True, exist_ok=True)
     command = places.command()
     if places.windows:
-        if command.exists():
-            command.replace(command.with_name(f"fjotur.{time.time_ns()}.old"))
-        shutil.copy2(places.in_env(env), command)
+        try:
+            if command.exists():
+                command.replace(command.with_name(f"fjotur.{time.time_ns()}.old"))
+            shutil.copy2(places.in_env(env), command)
+        except PermissionError:
+            later([str(env / "Scripts" / "python.exe"), "-I", "-c", SWAP, str(places.in_env(env)), str(command)])
+            done = False
         for old in places.bin.glob("fjotur.*.old"):
             try:
                 old.unlink()
@@ -130,6 +159,7 @@ def link(places: Places, env: pathlib.Path) -> None:
         partial.symlink_to(places.in_env(env))
         partial.replace(command)
     (places.envs / "command").write_text(str(env), encoding="utf-8")
+    return done
 
 
 def install(release: release_manifest.Release, files: pathlib.Path, places: Places, *, uv: str, run: Callable,
@@ -172,7 +202,8 @@ def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: b
         except subprocess.CalledProcessError:
             say("  some of it is in use and stays until the next restart; it is not run any more")
     previous = places.current()
-    link(places, env)
+    if not link(places, env):
+        say("the fjotur command itself is changed for the new one a moment after this one ends")
     if (places.settings / "settings-path").exists():  # its host is kept running: from now on, from the new environment
         run([str(places.in_env(env)), "install"])
     for old in places.envs.iterdir():

@@ -221,6 +221,27 @@ jobs:
           $text = $answer.choices[0].message.content
           if (-not $text -or -not $text.Trim()) { throw "no answer" }
           "answered: $text"
+      - name: Installed again, nothing of before still runs
+        # Windows goes on running what runs when its task is written again: the host is to be ended and started, by the
+        # installer run a second time (a release) or by `fjotur install` (a wheel, which uv cannot replace in use).
+        timeout-minutes: 20
+        run: |
+          function Running { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.(host|tray|meet|front|serve)' } }
+          $before = @((Running).ProcessId)
+          if (-not $before) { throw "no host ran" }
+          if ($env:CHECKOUT) { fjotur install }
+          else {
+            if ($env:TAG) { $url = "https://github.com/fjotur/fjotur/releases/download/$env:TAG/install.ps1" }
+            else { $url = "https://github.com/fjotur/fjotur/releases/latest/download/install.ps1" }
+            powershell -ExecutionPolicy ByPass -c "irm $url | iex"
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Start-Sleep 20
+          $now = @(Running)
+          $now | Format-Table ProcessId, CreationDate, CommandLine -Wrap
+          if (-not $now) { throw "no host runs" }
+          $still = $now | Where-Object { $before -contains $_.ProcessId }
+          if ($still) { throw "still running from before: $($still.ProcessId)" }
       - name: How it stood
         if: failure()
         run: |
@@ -242,6 +263,50 @@ jobs:
           for ($i = 0; $i -lt 60 -and ($places | Where-Object { Test-Path $_ }); $i++) { Start-Sleep 1 }
           $still = $places | Where-Object { Test-Path $_ }
           if ($still) { Get-Process | Where-Object { $_.Path -like "*fjotur*" } | Format-Table Id, Path; throw "still there a minute on: $still" }
+
+  windows-upgrade:
+    # From the release before this one, as its owner would: what is on the disk and what runs are then both this one.
+    if: github.repository == 'fjotur/fjotur' && !inputs.checkout
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read  # the list of releases
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Install the release before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $releases = gh api "repos/fjotur/fjotur/releases?per_page=50" | ConvertFrom-Json | Where-Object { -not $_.draft -and -not $_.prerelease }
+          $versions = @($releases.tag_name | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.TrimStart('v') } -Descending)
+          $before = $versions[1]
+          "from $before to $($versions[0])"
+          "BEFORE=$before" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "NEWEST=$($versions[0])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/download/$before/install.ps1 | iex"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Upgrade it
+        run: |
+          if ([version]$env:BEFORE.TrimStart('v') -le [version]'1.10.1') {
+            # `fjotur upgrade` could not replace its own command on Windows up to 1.10.1: the installer is run again
+            powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
+          } else { fjotur upgrade }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: The disk and what runs are both the new one
+        run: |
+          $version = $env:NEWEST.TrimStart('v')
+          for ($i = 0; $i -lt 60 -and -not ((fjotur version) -match [regex]::Escape($version)); $i++) { Start-Sleep 1 }
+          fjotur version
+          if (-not ((fjotur version) -match [regex]::Escape($version))) { throw "the command is not $version" }
+          Start-Sleep 20
+          $envs = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.' } |
+            ForEach-Object { [regex]::Match($_.CommandLine, 'fjotur\\envs\\([^\\"]+)').Groups[1].Value } | Where-Object { $_ } | Sort-Object -Unique
+          "running from: $($envs -join ', ')"
+          if (-not $envs) { throw "no host runs" }
+          if ($envs | Where-Object { $_ -notlike "$version-*" }) { throw "an older version still runs" }
 
   linux:
     if: github.repository == 'fjotur/fjotur'
