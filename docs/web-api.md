@@ -97,7 +97,7 @@ The design is in [idle.md](idle.md). `models.<model>.warmth` in `pool.json`:
 
 ## Switching the model the pool serves (contract of 2026-12-20; not built yet)
 
-`PUT /api/serve` (with the local token, only on the driver): body `{"model": "Qwen/Qwen3.8-27B"}`, a name the catalog of this version has (`GET /api/catalog`). The pool then serves that model only, in place of the one or ones it serves now; serving two at once is not offered here. It is served for the length the catalog gives it (its `context`), and a length chosen for a model served no more is forgotten. The host checks first and changes nothing when a check fails, the model served now going on as it was:
+`PUT /api/serve` (with the local token, only on the driver): body `{"model": "Qwen/Qwen3.8-27B"}`, a name the catalog of this version has (`GET /api/catalog`). The pool then serves that model only, in place of the one or ones it serves now; serving two at once is not offered here. It is served for the length the owner chose for it, else the one the catalog gives it (its `context`). The host checks first and changes nothing when a check fails, the model served now going on as it was:
 
 | Refused with | Status | When, and what the body adds |
 | --- | --- | --- |
@@ -115,7 +115,7 @@ How it goes is in `GET /api/status`, as `serve_change`, until the next switch:
 {"to": "Qwen/Qwen3.8-27B", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
 ```
 
-- `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it). The host goes back when the front has said for 5 minutes that it cannot serve the model with no layout since (a layout tried before every machine has come back may fail and then stand), or has not laid it out within 30 minutes, or the host itself has started three times more while it loads.
+- `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it; where memory is short, how much more would have to be lent, and on which device, comes first). The host goes back when the front has said for 5 minutes that it cannot serve the model with no layout since (a layout tried before every machine has come back may fail and then stand), or has not laid it out within 30 minutes, or the host itself has started three times more while it loads.
 - A model the owner chose no context for gets one chosen by the pool, as any model does (host.md).
 
 ## The machine catalog report

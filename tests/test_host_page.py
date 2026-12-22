@@ -929,24 +929,38 @@ def test_a_pool_switches_to_another_model_only_once_nothing_is_answered_its_file
     assert actions.status()["serve_change"]["state"] == "served" and actions.go_back("too late") is False
 
 
-def test_a_model_newly_served_is_given_the_length_the_catalog_says_and_one_served_no_more_leaves_none(tmp_path):
+def test_a_model_newly_served_is_given_the_length_the_catalog_says_and_a_chosen_one_waits_for_its_model(tmp_path):
     from fjotur.front import contexts_of
+    from fjotur.host.plan import front_args
 
     actions, path = actions_on(tmp_path, [])
     short, long = "Qwen/Qwen2.5-14B-Instruct", "Qwen/Qwen3.5-4B"
     actions._catalog = lambda: json.dumps({"models": {"Qwen/Qwen2.5-1.5B-Instruct": {"layers": 28, "context": 8192}, short: {"layers": 48, "context": 2048},
                                                       long: {"layers": 32, "context": 8192}, "o/unsaid": {"layers": 2}}})
-    lengths = lambda: contexts_of([m for m, _ in actions._models()], [w for w, before in zip(front().args[1:], front().args) if before == "--context-of"], 1)  # noqa: E731
-    front = lambda: read_settings(path.read_text()).front  # noqa: E731
+    lengths = lambda: contexts_of([m for m, _ in actions._models()], [w for w, before in zip(words()[1:], words()) if before == "--context-of"], 1)  # noqa: E731
+    words = lambda: front_args(read_settings(path.read_text()).front)  # noqa: E731 - as the front is started
     actions.add_model(long)  # the one served already keeps what the settings give it
     assert lengths() == {"Qwen/Qwen2.5-1.5B-Instruct": 1, long: 8192}
     actions.set_context({"model": long, "tokens": 32768})
     actions.add_model("o/unsaid")
     assert lengths() == {"Qwen/Qwen2.5-1.5B-Instruct": 1, long: 32768, "o/unsaid": 1}  # what its owner chose stands
-    actions._set_models([(short, 48)])  # in place of them all: a length left behind for one of them is refused by the front
-    assert lengths() == {short: 2048} and front().args == ("--anyone", "--context-of", f"{short}=2048")
+    actions._set_models([(short, 48)])  # in place of them all: the front refuses a length for a model it does not serve
+    assert lengths() == {short: 2048} and f"{long}=32768" not in words() and f"{long}=32768" in path.read_text()
     actions._set_models([(long, 32)])
-    assert lengths() == {long: 8192}
+    assert lengths() == {long: 32768}
+    path.write_text(path.read_text().replace('"--anyone"', f'"--anyone", "--compute-dtype", "{short}=float16", "--compute-dtype", "{long}=float32"'))
+    assert f"{short}=float16" not in words() and words()[words().index("--compute-dtype") + 1] == f"{long}=float32"  # the same of the other option that names a model
+
+
+def test_how_much_more_would_have_to_be_lent_is_said_with_why_a_switch_went_back(tmp_path):
+    actions, path, clock = serving_actions(tmp_path, [])
+    _serving_pool(tmp_path, file_bytes=1000)
+    small = "Qwen/Qwen2.5-0.5B-Instruct"
+    actions.serve({"model": small})
+    (tmp_path / "pool.json").write_text(json.dumps({"models": {small: {"missing": {"lend_more": {"pc.card": 2**31, "mini.cpu": 2**29}, "another_machine": 3 * 2**30}}}}))
+    assert actions.go_back("does not fit however it is cut")
+    assert actions.status()["serve_change"]["why"] == ("it would fit if you lend 0.5 GiB more on mini.cpu, or lend 2.0 GiB more on pc.card, "
+                                                       "or add a machine that lends 3.0 GiB: does not fit however it is cut")
 
 
 def test_a_switch_the_front_cannot_lay_out_goes_back_to_the_model_before():

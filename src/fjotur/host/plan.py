@@ -188,11 +188,23 @@ def pool_args(pool: PoolSettings | None) -> tuple[str, ...]:
     return ("--members", pool.folder, *(("--accept-shared-secret",) if pool.accept_shared_secret else ()))
 
 
+OF_A_MODEL = ("--context-of", "--compute-dtype")  # options of the front's that say MODEL=VALUE
+
+
+def args_for_served(front: Front) -> tuple[str, ...]:
+    """The front's own ``args`` without what they say of models it does not serve now (``OF_A_MODEL``): the settings keep what
+    an owner chose for a model while another is served in its place, and the front refuses to start with it."""
+    words = front.args
+    served = {front.model, *(w.rpartition(":")[0] for i, w in enumerate(words) if i and words[i - 1] == "--also")}
+    left_out = {i for i, w in enumerate(words) if w in OF_A_MODEL and i + 1 < len(words) and words[i + 1].rpartition("=")[0] not in served}
+    return tuple(w for i, w in enumerate(words) if i not in left_out and i - 1 not in left_out)
+
+
 def front_args(front: Front, context: int | None = None) -> tuple[str, ...]:
     return ("--model", front.model, "--layers", str(front.layers), "--meet-port", str(front.meet_port),
             "--http-port", str(front.http_port),
             *(("--idle-after", f"{front.idle_minutes * 60:g}") if front.idle_minutes is not None else ()),
-            *(("--context", str(context)) if context is not None else ()), *front.args)
+            *(("--context", str(context)) if context is not None else ()), *args_for_served(front))
 
 
 INPUT_ONLY = ("units", "active_seconds", "away_minutes")  # in [yield]: what has a use only when the input is watched
