@@ -70,7 +70,7 @@ export interface ModelView {
   thinking: "optional" | "always" | null;
   measuring: { etaS: number | null } | null;
   // The pool is being switched to this model, or could not be and serves the one before again.
-  switching: { state: "loading" } | { state: "went_back"; to: string; why: string | null } | null;
+  switching: { state: "loading" } | { state: "went_back"; to: string; reason: WentBackReason | null } | null;
   context: number | null;
   kept: number | null; // answered conversations kept now
   // The lengths that may be chosen, shortest first: how many requests each serves at once and how many answered
@@ -359,6 +359,30 @@ export function shortOf(missing: PlacedModel["missing"]): ModelView["short"] {
   return null;
 }
 
+// The kinds of reason the page has words for, besides memory being short; another is said as the front said it.
+export const WENT_BACK_CODES = ["cannot", "timeout", "starts"];
+
+// Why the pool went back to the model before: a device that would have to lend more (named beside its machine only where
+// that machine has others), one more machine, a kind of reason, or else the front's own words. That the devices here
+// cannot run it says little by itself, so the front's words go with it.
+export type WentBackReason =
+  | { kind: "lend"; machine: string; unit: string | null; bytes: number }
+  | { kind: "machine"; bytes: number }
+  | { kind: "code"; code: string; words: string | null }
+  | { kind: "words"; words: string };
+
+export function wentBackReason(change: ServeChange, list: MachineView[]): WentBackReason | null {
+  const short = shortOf(change.missing);
+  if (short?.machine) {
+    const [device] = Object.entries(change.missing?.lend_more || {}).sort((a, b) => a[1] - b[1])[0];
+    const others = list.find((m) => m.name === short.machine)?.units.filter((u) => !u.commands) ?? [];
+    return { kind: "lend", machine: short.machine, unit: others.length > 1 && others.some((u) => u.name === device) ? device : null, bytes: short.bytes };
+  }
+  if (short) return { kind: "machine", bytes: short.bytes };
+  if (change.code && WENT_BACK_CODES.includes(change.code)) return { kind: "code", code: change.code, words: change.code === "cannot" ? change.why : null };
+  return change.why ? { kind: "words", words: change.why } : null;
+}
+
 // The least of what would make a model fit, as the placing works it out: bytes, not rounded.
 function leastShort(missing: PlacedModel["missing"]): number | null {
   const lend = Object.values(missing?.lend_more || {});
@@ -406,7 +430,7 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
       thinking: placed?.thinking ?? null,
       measuring: placed?.measuring ? { etaS: placed.measuring.eta_s ?? null } : null,
       switching: change?.to !== name || change.state === "served" ? null
-        : change.state === "loading" ? { state: "loading" } : { state: "went_back", to: change.from, why: change.why },
+        : change.state === "loading" ? { state: "loading" } : { state: "went_back", to: change.from, reason: wentBackReason(change, list) },
       context: placed?.context ?? null,
       kept: placed?.kept ?? null,
       contexts: Object.entries(placed?.contexts || {}).map(([tokens, c]) => ({
@@ -418,7 +442,8 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
         fileMost: c.fits ? null : c.file_positions ?? null,
         why: c.fits ? null : c.why ?? null,
       })).sort((a, b) => a.tokens - b.tokens),
-      ...fitOf(placed),
+      // A model the pool went back from for want of memory was weighed too, though it is placed no more.
+      ...(!placed && change?.to === name && change.state === "went_back" && shortOf(change.missing) ? { fits: false, shortfall: leastShort(change.missing) } : fitOf(placed)),
       placedBytes: placedOf(placed),
     };
   });

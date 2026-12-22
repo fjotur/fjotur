@@ -104,6 +104,12 @@ export function Models() {
     if (await act(() => api.setContext(name, tokens))) setNotice({ key: "ctx.reconnect" });
   };
   const own = machines.find((m) => m.own);
+  // One device of a machine that has several, by its machine and its hardware.
+  const unitOf = (machine: string, unit: string) => {
+    const units = machines.find((m) => m.name === machine)?.units ?? [];
+    const label = view.unitLabels(units, (kind) => t(`kind.${kind}`, { defaultValue: kind }))[units.findIndex((u) => u.name === unit)];
+    return label ? t("unitOnMachine", { machine: labelOf(machine), unit: label }) : labelOf(machine);
+  };
   const switching = models.some((m) => m.switching?.state === "loading");
   // The pool answers nothing while the other model loads, so it is asked about first.
   const run = async (name: string) => {
@@ -155,7 +161,7 @@ export function Models() {
                 dropBefore={over != null && "group" in over && over.group === g.id && over.index === i}
                 handle={(el) => void (el ? handles.current.set(`model:${m.name}`, el) : handles.current.delete(`model:${m.name}`))}
                 onDragOver={(e) => overRow(e, g.id, i)} onDrop={drop} onKey={(e) => modelKey(e, m.name, gi, i)}
-                own={own?.name ?? null} switching={switching} labelOf={labelOf} chooseContext={chooseContext} run={run} />
+                own={own?.name ?? null} switching={switching} labelOf={labelOf} unitOf={unitOf} chooseContext={chooseContext} run={run} />
             ))}
             {over && "group" in over && over.group === g.id && over.index === g.models.length ? <div className="drop-line" /> : null}
           </div>
@@ -165,10 +171,10 @@ export function Models() {
   );
 }
 
-function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, onDrop, onKey, own, switching, labelOf, chooseContext, run }: {
+function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, onDrop, onKey, own, switching, labelOf, unitOf, chooseContext, run }: {
   m: view.ModelView; fit: view.MemoryFit; scale: number; singleMax: number | null; dropBefore: boolean;
   handle: (el: HTMLDivElement | null) => void; onDragOver: (e: DragEvent) => void; onDrop: (e: DragEvent) => void; onKey: (e: KeyboardEvent) => void;
-  own: string | null; switching: boolean; labelOf: (name: string) => string;
+  own: string | null; switching: boolean; labelOf: (name: string) => string; unitOf: (machine: string, unit: string) => string;
   chooseContext: (name: string, tokens: number) => void; run: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -191,6 +197,11 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
   // The figure says what the colour says, for whoever cannot tell the colours apart: how much, and how much of the pool.
   const need = fit.bytes == null ? null : t(fit.atLeast ? "fit.atLeast" : "fit.need", { size: view.gib(fit.bytes) });
   const share = fit.share == null ? null : t("fit.share", { pct: Math.round(fit.share * 100) });
+  const back = !m.different && !m.measuring && !m.running && !m.downloading && !m.failed && m.switching?.state === "went_back" ? m.switching.reason : null;
+  const why = !back ? null
+    : back.kind === "lend" ? t("m.lendMore", { machine: back.unit ? unitOf(back.machine, back.unit) : labelOf(back.machine), more: view.gib(back.bytes) })
+    : back.kind === "machine" ? t("m.anotherMachine", { more: view.gib(back.bytes) })
+    : back.kind === "code" ? t(`serve.why.${back.code}`) : back.words;
   const keptText = (kept: number | null) => {
     const line = view.keptLine(kept);
     return line && t(line.key, line.vars ?? {});
@@ -224,7 +235,8 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
         <span className={`fill ${fit.tone}`} style={{ width: `${Math.min(100, ((fit.bytes || 0) / scale) * 100)}%` }} />
         {singleMax ? <span className="mark" style={{ left: `${Math.min(100, (singleMax / scale) * 100)}%` }} /> : null}
       </div>
-      {m.downloading && !m.different ? <Downloading name={m.name} at={m.downloading} text={state} /> : <span className={`small ${m.running && !m.different ? "key-text" : "muted"}`} title={m.switching?.state === "went_back" ? m.switching.why ?? undefined : undefined}>{m.different ? <UpdateLinked line="m.different" /> : state}</span>}
+      {m.downloading && !m.different ? <Downloading name={m.name} at={m.downloading} text={state} /> : <span className={`small ${m.running && !m.different ? "key-text" : "muted"}`}>{m.different ? <UpdateLinked line="m.different" /> : state}</span>}
+      {why ? <div className="why small muted">{why}{back?.kind === "code" && back.words ? <div lang="en">{back.words}</div> : null}</div> : null}
       <div className="actions">
         {canChange ? (own && m.ready.includes(own)
           ? <button className="small-button" onClick={() => act(() => api.removeModel(m.name))}><Icon of={Trash2} />{t("remove")}</button>

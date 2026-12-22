@@ -555,8 +555,28 @@ describe("switching the model the pool runs", () => {
     view.models(catalog, view.machines(status, pool, NOW), pool, { to: "m72", from: "m14", state, at: NOW, why: state === "went_back" ? "does not fit" : null });
   test("only the model switched to says so, and nothing once it is served", () => {
     expect(of("loading").map((m) => m.switching)).toEqual([null, { state: "loading" }]);
-    expect(of("went_back").map((m) => m.switching)).toEqual([null, { state: "went_back", to: "m14", why: "does not fit" }]);
+    expect(of("went_back").map((m) => m.switching)).toEqual([null, { state: "went_back", to: "m14", reason: { kind: "words", words: "does not fit" } }]);
     expect(of("served").map((m) => m.switching)).toEqual([null, null]);
+  });
+  test("why it went back: what one device would have to lend, one more machine, a kind the page has words for, or the front's own words", () => {
+    const list = view.machines({ ...status, lent: { ...status.lent, "mini.cpu": { state: "running", memory_bytes: 8 * G }, "mini.commands": { state: "running", does: "commands", memory_bytes: G } } }, pool, NOW);
+    const of = (more: object) => view.wentBackReason({ to: "m72", from: "m14", state: "went_back", at: NOW, why: "said in English", ...more }, list);
+    expect(of({ missing: { lend_more: { "pc.card": 1.2 * G, "mini.gpu": 3 * G }, another_machine: 2 * G }, code: "no_room" })).toEqual({ kind: "lend", machine: "pc", unit: null, bytes: 1.5 * G });
+    expect(of({ missing: { lend_more: { "mini.cpu": G } } })).toEqual({ kind: "lend", machine: "mini", unit: "mini.cpu", bytes: G });
+    expect(of({ missing: { lend_more: { "mini.cpu": G } }, code: null })).toMatchObject({ kind: "lend" }); // with no word of one more machine
+    expect(of({ missing: { lend_more: {}, another_machine: 2 * G } })).toEqual({ kind: "machine", bytes: 2 * G });
+    expect(of({ missing: null, code: "timeout" })).toEqual({ kind: "code", code: "timeout", words: null });
+    expect(of({ missing: null, code: "cannot" })).toEqual({ kind: "code", code: "cannot", words: "said in English" });
+    expect(of({ missing: null, code: "something new" })).toEqual({ kind: "words", words: "said in English" });
+    expect(of({})).toEqual({ kind: "words", words: "said in English" });
+    expect(of({ why: null })).toBeNull();
+    for (const words of Object.values(RESOURCES) as Record<string, string>[]) for (const c of view.WENT_BACK_CODES) expect(words[`serve.why.${c}`]).toBeTruthy();
+  });
+  test("a model gone back from for want of memory does not fit, by as much as was missing", () => {
+    const list = view.machines(status, pool, NOW);
+    const fit = (more: object) => { const m = view.models(catalog, list, pool, { to: "m72", from: "m14", state: "went_back", at: NOW, why: "x", ...more }).find((x) => x.name === "m72")!; return [m.fits, m.shortfall]; };
+    expect(fit({ code: "no_room", missing: { lend_more: { "pc.card": 1.2 * G } } })).toEqual([false, 1.2 * G]);
+    expect(fit({ code: "timeout", missing: null })).toEqual([null, null]);
   });
   test("the one model served is not offered again, laid out or not; one of two served is", () => {
     const short = { models: { m14: { why_not: "does not fit" } }, machines: {} } as Pool;

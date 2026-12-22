@@ -202,6 +202,8 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .bar .fill.yellow, .fit-dot.yellow { background: var(--fit-yellow); }
 .bar .fill.orange, .fit-dot.orange { background: var(--fit-orange); }
 .bar .fill.red, .fit-dot.red { background: var(--fit-red); }
+/* Why the pool went back to the model before: under the row's state, as wide as it and the buttons together. */
+.model > .why { grid-row: 2; grid-column: -3 / -1; margin-top: -16px; overflow-wrap: anywhere; }
 .fit-line { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .fit { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fit-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
@@ -332,6 +334,7 @@ ol { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 
   .machine > :nth-child(3), .machine > :nth-child(4) { display: none; } /* the layers and the amount, whatever holds them */
   .model { grid-template-columns: 40px minmax(0, 1fr); row-gap: 4px; }
   .model > .small { grid-column: 2; }
+  .model > .why { grid-row: auto; grid-column: 2 / -1; margin-top: 0; }
   .page h1 { font-size: 24px; }
   .model .bar { display: none; }
   .model .actions { grid-column: 2 / -1; }
