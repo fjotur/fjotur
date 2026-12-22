@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import pathlib
 import re
@@ -234,7 +235,67 @@ def install(release: release_manifest.Release, files: pathlib.Path, places: Plac
     return env
 
 
-def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: bool, say=print) -> None:
+STARTED = "host-started.json"  # what a host says once it is up, beside its settings (``host.started``)
+UP_FOR_S = 10.0  # it has turned this long: not one that ends as it begins
+WAIT_FOR_S = 600.0  # a slow machine builds its engine and takes stock before its host turns
+
+
+def came_up(places: Places, env: pathlib.Path, *, clock=time.monotonic, sleep=time.sleep, say=print) -> bool:
+    """Whether the host of ``env`` says it is up, waited for. That is the host alone: not that the front or a unit it
+    starts goes on running, or that a model answers."""
+    said = started_file(places)
+    until, told = clock() + WAIT_FOR_S, False
+    while True:
+        try:
+            found = json.loads(said.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            found = {}
+        if found.get("env") == env.name and float(found.get("turning_s") or 0) >= UP_FOR_S:
+            return True
+        if clock() >= until:
+            return False
+        if not told:
+            say(f"waiting for the new version's host to be up ({WAIT_FOR_S / 60:.0f} minutes at most; the version before is put back if it is not)")
+            told = True
+        sleep(1.0)
+
+
+def started_file(places: Places) -> pathlib.Path:
+    noted = places.settings / "settings-path"  # where this machine's settings are, as `fjotur install` noted it
+    return pathlib.Path(noted.read_text(encoding="utf-8").strip()).parent / STARTED
+
+
+def _back_to(places: Places, previous: str | None, env: pathlib.Path, why: str, *, run: Callable) -> NotFinished:
+    """After ``env``'s host did not come up: the version before is the one that runs again, its host too, and ``env`` is
+    taken away. Tried once; what came of it, to be raised.
+
+    The version before then reads what the new one may have written beside the settings by then (``host.toml``,
+    ``measured.json``, ``batches.db``, ``pool.json``). A change of form in any of them has to be one the version before
+    can read or passes over, or it could not start again (1.10.1 was seen to read this version's, 2026-12-22)."""
+    why = f"the new version's host did not come up ({why}); its log says more (`fjotur logs`)"
+    before = pathlib.Path(previous) if previous else None
+    if before is None or before == env or not places.in_env(before).exists():
+        return NotFinished(f"{why}. There is no version before to go back to: {env.name} stays, and its host is not running")
+    try:
+        run([str(places.in_env(env)), "uninstall"])  # its host ended, and not started again by the system meanwhile
+    except (OSError, subprocess.CalledProcessError):
+        pass  # (the version before writes the same service, whatever is left of this one)
+    try:
+        link(places, before)
+        run([str(places.in_env(before)), "install"])
+    except (OSError, subprocess.CalledProcessError) as error:
+        try:
+            link(places, env)
+            now = env.name
+        except OSError:
+            now = "neither"
+        return NotFinished(f"{why}. The version before ({before.name}) could not be started again either ({error}). Nothing of Fjotur runs on "
+                           f"this machine now; the command is {now}'s, and settings and models are as they were")
+    shutil.rmtree(env, ignore_errors=True)
+    return NotFinished(f"{why}. The version before ({before.name}) is put back, and its host asked to start again (`fjotur status` says where it stands)")
+
+
+def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: bool, say=print, up: Callable = came_up) -> None:
     """Make ``env`` the one that runs: the command, the resident host if this machine keeps one, and nothing left of
     an install made the earlier way (``tool``: ``uv tool install``)."""
     if tool:
@@ -247,22 +308,37 @@ def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: b
     if not link(places, env):
         say("the fjotur command itself is changed for the new one a moment after this one ends")
     if (places.settings / "settings-path").exists():  # its host is kept running: from now on, from the new environment
-        run([str(places.in_env(env)), "install"])
+        try:
+            started_file(places).unlink(missing_ok=True)
+            run([str(places.in_env(env)), "install"])
+            why = None if up(places, env, say=say) else f"it did not say so within {WAIT_FOR_S / 60:.0f} minutes"
+        except (OSError, subprocess.CalledProcessError) as error:  # (OSError: the program itself could not be run)
+            why = str(error)
+        except KeyboardInterrupt:  # whoever waits had enough of it, which says nothing of the host
+            say(f"not waited for any longer: {env.name} is the version here now, and its host may still be starting (`fjotur status`)")
+            raise
+        if why is not None:
+            raise _back_to(places, previous, env, why, run=run)
     for old in places.envs.iterdir():
         if old.is_dir() and str(old) not in (str(env), previous):  # the one before stays, to go back to
             shutil.rmtree(old, ignore_errors=True)
 
 
 def put_in_place(release: release_manifest.Release, files: pathlib.Path, places: Places, *, uv: str, run: Callable,
-                 said_by_card: str | None, listed: Callable, which: Callable, say=print) -> pathlib.Path:
-    """Install a checked ``release`` and make it the one that runs, unless another program has Fjotur's name here; the
-    caller accepts it into what this machine has seen once this returns."""
+                 said_by_card: str | None, listed: Callable, which: Callable, seen: release_manifest.Seen, say=print) -> pathlib.Path:
+    """Install a checked ``release`` and make it the one that runs, unless another program has Fjotur's name here; it is
+    accepted into what this machine has ``seen`` where it is the version that is here afterwards, and not where the one
+    before was put back."""
     tool = re.search(r"^fjotur ", listed(uv), re.M) is not None
     for found in {pathlib.Path(p) for p in (which("fjotur"), places.command()) if p and os.path.lexists(p)}:
         if not ours(places, found, tool=tool):
             raise NotHere(f"another program called fjotur is already here ({found}), not this one; it is left as it is")
     env = install(release, files, places, uv=uv, run=run, said_by_card=said_by_card, say=say)
-    switch(places, env, uv=uv, run=run, tool=tool, say=say)
+    try:
+        switch(places, env, uv=uv, run=run, tool=tool, say=say)
+    finally:
+        if places.current() == str(env):  # however that ended, this is the version here: from now on nothing older is taken
+            seen.accept(release)
     return env
 
 
@@ -300,7 +376,6 @@ def main(argv=None, now=time.time, trusted=None, run=None, said_by_card=nvidia_s
             parser.error("install needs --uv, --bin, --envs and --settings-folder")
         places = Places(args.envs.resolve(), args.bin, args.settings_folder, windows=windows)
         put_in_place(release, args.files, places, uv=args.uv, run=run, said_by_card=said_by_card(), listed=listed,
-                     which=which)
-        seen.accept(release)  # from now on this machine takes nothing older
+                     which=which, seen=seen)
     except (OSError, signed.Bad, NotHere, NotFinished) as e:
         sys.exit(f"not installed: {e}")

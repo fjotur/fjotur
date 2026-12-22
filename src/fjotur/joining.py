@@ -77,7 +77,7 @@ ASKING_S = 30.0  # kept off the local network longer than this: no one is answer
 
 def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_invite, sleep=time.sleep,
                  blocked: Callable[[], bool] = lambda: False, clock=time.monotonic,
-                 every: float = 3.0, most_every: float = 15.0) -> None:
+                 every: float = 3.0, most_every: float = 15.0, turn: Callable[[], None] = lambda: None) -> None:
     """For the host as it starts: trade an invite kept here, trying again while the pool cannot be reached; return once
     there is none to trade. Why it cannot is recorded for ``fjotur join`` to say in its owner's language: ``asking``
     (the system keeps it off the local network, as while its owner has not yet answered whether it may be on it),
@@ -87,6 +87,7 @@ def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_i
     the host waits here for another rather than starting without a pool."""
     folder, wait, told, kept_off_since = settings.parent, every, None, None
     while (text := pending(folder)) is not None:
+        turn()
         try:
             credential = trade(settings, text, take)
         except ValueError as e:  # used up, ended, not this pool's: trying again changes nothing
@@ -97,6 +98,7 @@ def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_i
                 return
             say(f"JOINING refused: {e}; waiting for another invite (`fjotur join`)")
             while pending(folder) is None:
+                turn()
                 sleep(most_every)
             wait, told = every, None
             continue

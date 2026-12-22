@@ -117,7 +117,18 @@ def test_the_earlier_way_is_replaced_and_a_kept_host_moves_to_the_new_one(tmp_pa
     places["bin"].mkdir()
     (places["bin"] / "fjotur").symlink_to(tmp_path / "share" / "uv" / "tools" / "fjotur" / "bin" / "fjotur")
     places["settings"].mkdir()
-    (places["settings"] / "settings-path").write_text("host.toml")
+    (places["settings"] / "settings-path").write_text(str(tmp_path / "here" / "host.toml"))
+    (tmp_path / "here").mkdir()
+    asked = uv.__class__.__call__
+
+    class WithAHost(Uv):  # the new version's `fjotur install` starts its host, which says it is up
+        def __call__(self, words):
+            asked(self, words)
+            if words[1:] == ["install"]:
+                env = pathlib.Path(words[0]).parent.parent.name
+                (tmp_path / "here" / install_release.STARTED).write_text(f'{{"env": "{env}", "turning_s": 11}}')
+
+    uv.__class__ = WithAHost
     go()
     env = (places["envs"] / "1.5.0-none-1").resolve()
     assert ["uv", "tool", "uninstall", "fjotur"] in uv.asked
@@ -233,3 +244,157 @@ def test_it_changes_nothing_once_another_version_runs_or_fjotur_was_removed(upgr
 def test_a_new_command_that_cannot_be_put_there_leaves_the_old_one_working(upgraded, met):
     swapping(upgraded, "1.1", met)
     assert there(upgraded) == {"fjotur.exe": "1.0"}
+
+
+@pytest.fixture
+def moving(tmp_path):
+    """1.0 runs, its host kept; 1.1 has been installed beside it. ``go`` switches to it, ``up``: whether its host comes."""
+    places = install_release.Places(tmp_path / "envs", tmp_path / "bin", tmp_path / "settings", windows=False)
+    for version in ("1.0", "1.1"):
+        (places.envs / version / "bin").mkdir(parents=True)
+        (places.envs / version / "bin" / "fjotur").write_text(version)
+    places.settings.mkdir()
+    (places.settings / "settings-path").write_text(str(places.settings / "host.toml"))
+    install_release.link(places, places.envs / "1.0")
+    ran = []
+
+    def go(up=True, broken={}):
+        def run(words):
+            version = pathlib.Path(words[0]).parent.parent.name
+            ran.append((version, words[1]))
+            if (version, words[1]) in broken:
+                raise broken[version, words[1]]
+        install_release.switch(places, places.envs / "1.1", uv="uv", run=run, tool=False, say=lambda line: None, up=lambda *a, **k: up)
+
+    return places, ran, go
+
+
+FAILS = subprocess.CalledProcessError(1, ["fjotur", "install"])
+
+
+@pytest.mark.parametrize("up, broken", [(False, {}), (True, {("1.1", "install"): FAILS}), (True, {("1.1", "install"): OSError("blocked")})],
+                         ids=["it does not come up", "it could not be installed", "it could not be run at all"])
+def test_a_new_version_whose_host_does_not_come_up_is_put_back_for_the_one_before(moving, up, broken):
+    places, ran, go = moving
+    with pytest.raises(install_release.NotFinished, match=r"did not come up .*The version before \(1\.0\) is put back"):
+        go(up, broken)
+    assert ran == [("1.1", "install"), ("1.1", "uninstall"), ("1.0", "install")]
+    assert places.command().read_text() == "1.0" and places.current() == str(places.envs / "1.0") and not (places.envs / "1.1").exists()
+
+
+def test_where_the_one_before_cannot_be_started_either_that_is_said_once_and_nothing_is_tried_again(moving):
+    places, ran, go = moving
+    with pytest.raises(install_release.NotFinished, match="could not be started again either.*Nothing of Fjotur runs"):
+        go(False, {("1.0", "install"): FAILS})
+    assert ran == [("1.1", "install"), ("1.1", "uninstall"), ("1.0", "install")]
+    assert places.command().read_text() == "1.1" and places.current() == str(places.envs / "1.1")
+
+
+def test_with_no_version_before_the_new_one_stays_and_that_is_said(moving):
+    places, ran, go = moving
+    (places.envs / "command").unlink()
+    with pytest.raises(install_release.NotFinished, match="no version before"):
+        go(False)
+    assert ran == [("1.1", "install")] and places.command().read_text() == "1.1" and places.current() == str(places.envs / "1.1")
+
+
+def test_a_host_is_up_once_it_has_turned_a_while_and_only_the_new_one_s_word_counts(moving):
+    places, *_ = moving
+    env, now, file = places.envs / "1.1", [0.0], places.settings / install_release.STARTED
+
+    def says(*words):  # one after another, a second apart
+        words = list(words)
+        file.unlink(missing_ok=True)  # as the switch does before the new host is started
+
+        def sleep(seconds):
+            now[0] += 60
+            if words:
+                file.write_text(words.pop(0))
+        return install_release.came_up(places, env, clock=lambda: now[0], sleep=sleep, say=lambda line: None)
+
+    assert says("not whole", '{"env": "1.0", "turning_s": 50}', '{"env": "1.1", "turning_s": 0}', '{"env": "1.1", "turning_s": 12.0}')
+    assert not says('{"env": "1.1", "turning_s": 2.0}')  # it began, and ended: started again and again, it never gets further
+
+
+def test_what_a_host_writes_is_what_the_upgrade_reads(tmp_path):
+    from fjotur.host import started
+
+    assert started.FILE == install_release.STARTED and started.SAID_FOR_S > install_release.UP_FOR_S + started.EVERY_S
+    places = install_release.Places(tmp_path / "envs", tmp_path / "bin", tmp_path, windows=False)
+    (tmp_path / "settings-path").write_text(str(tmp_path / "host.toml"))
+    (tmp_path / "envs" / "1.1").mkdir(parents=True)
+    now = [0.0]
+    host = started.Started(tmp_path, clock=lambda: now[0], prefix=str(tmp_path / "envs" / "1.1"))
+    look = lambda: install_release.came_up(places, tmp_path / "envs" / "1.1", clock=iter([0, 1e9]).__next__, sleep=None, say=None)  # noqa: E731
+    host.turn()
+    assert not look()
+    for now[0] in range(1, 13):
+        host.turn()
+    assert look()
+
+
+def test_one_s_word_that_cannot_be_removed_is_gone_back_from_too(moving, monkeypatch):
+    places, ran, go = moving
+    file, real = places.settings / install_release.STARTED, pathlib.Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self == file:
+            raise PermissionError(13, "in use")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink)
+    with pytest.raises(install_release.NotFinished, match="in use.*is put back"):
+        go()
+    assert places.current() == str(places.envs / "1.0")
+
+
+def test_one_who_stops_waiting_is_told_which_version_is_here(moving):
+    places, *_ = moving
+    said = []
+
+    def stopped(*args, **more):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        install_release.switch(places, places.envs / "1.1", uv="uv", run=lambda words: None, tool=False, say=said.append, up=stopped)
+    assert places.current() == str(places.envs / "1.1") and "1.1 is the version here now" in said[-1]
+
+
+@signing
+@pytest.mark.parametrize("came, seen", [("up", "1.5.0"), ("put back", None), ("could not be put back", "1.5.0"), ("stopped by hand", "1.5.0"), ("broken", "1.5.0")])
+@pytest.mark.parametrize("by", ["the installer", "fjotur upgrade"])
+def test_a_release_is_remembered_where_it_is_the_one_that_is_here_afterwards(tmp_path, owner, monkeypatch, came, seen, by):
+    import io
+
+    go, uv, places, folder = installing(tmp_path, owner)
+    ends = {"put back": install_release.NotFinished("put back"), "could not be put back": install_release.NotFinished("not put back"),
+            "stopped by hand": KeyboardInterrupt(), "broken": OSError("anything else")}
+
+    def switch(there, env, **more):  # what the command is at the end, and how that came about
+        install_release.link(there, there.envs / "1.4.0-none-1" if came == "put back" else env)
+        if came in ends:
+            raise ends[came]
+
+    monkeypatch.setattr(install_release, "switch", switch)
+    before = (tmp_path / "data" / "envs" / "1.4.0-none-1").resolve()
+    (before / "bin").mkdir(parents=True)
+    (before / "bin" / "fjotur").write_text("1.4.0")
+    (before.parent / "command").write_text(str(before))
+    code = None
+    try:
+        if by == "the installer":
+            go()
+        else:
+            from fjotur.upgrade import upgrade
+
+            (tmp_path / "data" / "uv" / "0.1.0").mkdir(parents=True)
+            (tmp_path / "data" / "uv" / "0.1.0" / "uv").write_text("")
+            published = {p.name: p.read_bytes() for p in folder.iterdir()}
+            code = upgrade(lambda line: None, version="1.4.0", settings_folder=places["settings"], prefix=before, run=uv, said_by_card=lambda: None,
+                           opener=lambda url, timeout: io.BytesIO(published[url.rsplit("/", 1)[1]]), listed=lambda _: "", which=lambda name: None,
+                           bin_dir=lambda _: places["bin"], trusted=[owner[1]], windows=False, repository="https://r")
+    except (SystemExit, KeyboardInterrupt) as end:
+        code = end
+    assert (code in (None, 0)) is (came == "up")
+    found = release_manifest.Seen(places["settings"] / "release-seen.json").newest("stable")
+    assert (found and found[0]) == seen

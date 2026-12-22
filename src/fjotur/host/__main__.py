@@ -34,6 +34,7 @@ from .plan import COMMANDS, lendable, on_card, pause_file_of, plan, propose, rea
 from .. import snapshot
 from ..app import versions
 from .service import HOST_PROCESS, Job, manager_for
+from .started import Started
 from .supervise import Supervisor
 from . import again
 from .keep import Keeper, cache_folder, with_weights
@@ -254,7 +255,8 @@ def main(argv=None) -> None:
     if args.what == "run":  # an invite `fjotur join` kept is traded first, by the host (``joining``): it may rewrite the settings
         from .. import joining
 
-        joining.until_joined(settings_path, lambda line: print(line, flush=True), blocked=_local_network_blocked())
+        joining.until_joined(settings_path, lambda line: print(line, flush=True), blocked=_local_network_blocked(),
+                             turn=Started(settings_path.parent).turn)  # (a host waiting for its pool is up)
     if args.what in ("install-service", "uninstall-service"):  # a host is kept running before there are settings too
         return service(args, settings_path)
     if args.what == "run" and not settings_path.exists():
@@ -790,6 +792,8 @@ def main(argv=None) -> None:
 
     memory_said: list[str] = []
 
+    came_up = Started(settings_path.parent)
+
     def give_way() -> None:
         if page is not None:
             page.look()  # its port taken when the host started: tried again
@@ -816,6 +820,7 @@ def main(argv=None) -> None:
             # Held or let go by what holds them now: the owner pausing while the input holds the [yield] units holds
             # the rest too, and resuming while the input still holds lets go only of what the pause added.
             holding.look()
+        came_up.turn()  # (last: a look that fails is no turn)
 
     # Each model this machine's processor computes, laid out once so that it is mapped, not loaded (``images``).
     from .images import Images, Laying, end_one, end_tree
@@ -933,8 +938,10 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
     port = page_module.PAGE_PORT
     page = OpenWhenFree(lambda: PageServer(actions, files, secrets.token_urlsafe(24), port=port, say=say), time.monotonic, say=say, port=port)
     say(f"NO POOL YET: only the page runs, where a pool is made ({settings_path} is not there)")
+    came_up = Started(settings_path.parent)
     while not ended.wait(1.0):
         page.look()
+        came_up.turn()
         if settings_path.exists() or joining.pending(settings_path.parent) is not None:
             why.append("this machine has settings now" if settings_path.exists() else "an invite to trade")
             break

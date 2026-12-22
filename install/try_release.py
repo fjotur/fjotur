@@ -7,7 +7,9 @@ What a person pastes to install or to upgrade is run as they paste it, with the 
 things are other than in the release: whose signature is believed (a key made here for this one run), and where the files
 come from (this machine, on 127.0.0.1). Both are changed in copies in a folder of their own, which is removed however
 this ends; the installers and the keys of this repository are as they are, nothing here can be told to change them, and
-the wheel installed is the repository's own. ``--spoil``: a release that must be refused, one thing wrong with it.
+the wheel installed is the repository's own. ``--spoil``: a release with one thing wrong. Three are to be refused
+(``wheel``, ``key``, ``expired``); two are taken and then gone back from (``dies``, ``silent``), and for those the wheel
+is made from a copy whose host does not come up.
 """
 
 from __future__ import annotations
@@ -35,7 +37,9 @@ from fjotur import install_release, release_manifest  # noqa: E402
 
 REPOSITORY_LINES = {"install.sh": 'REPOSITORY="{}"', "install.ps1": '$repository = "{}"'}
 TRUSTED = re.compile(r"^TRUSTED: tuple\[str, \.\.\.\] = \(\n(?:    \"[^\"\n]+\",\n)+\)$", re.M)
-SPOILS = ("wheel", "key", "expired")
+SPOILS = ("wheel", "key", "expired", "dies", "silent")
+# A host that ends as it begins, and one that begins and never comes to its loop: put into a copy of what the wheel is made of.
+HOSTS = {"dies": 'raise SystemExit("spoiled: this host ends as it begins")', "silent": "import time\n        time.sleep(3600)"}
 
 
 def once(text: str, old: str, new: str) -> str:
@@ -69,6 +73,14 @@ def installers(version: str, address: str, package: pathlib.Path) -> dict[str, s
     return made
 
 
+def with_a_host_that(does: str, copy: pathlib.Path) -> pathlib.Path:
+    shutil.copytree(PROJECT, copy, ignore=shutil.ignore_patterns(".git", ".venv", "node_modules", "__pycache__"))
+    main = copy / "src" / "fjotur" / "host" / "__main__.py"
+    begins = "    settings_path = pathlib.Path(args.settings).resolve()\n"
+    main.write_text(once(main.read_text(encoding="utf-8"), begins, f"{begins}    if args.what == 'run':\n        {does}\n"), encoding="utf-8")
+    return copy
+
+
 def signed_by(folder: pathlib.Path, name: str) -> tuple[pathlib.Path, str]:
     key = folder / name
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "try", "-f", str(key)], check=True)
@@ -77,7 +89,8 @@ def signed_by(folder: pathlib.Path, name: str) -> tuple[pathlib.Path, str]:
 
 def build(files: pathlib.Path, folder: pathlib.Path, address: str, version: str, spoil: str | None, run=subprocess.run) -> None:
     """The files of the release into ``files``, signed by a key that is gone again when this returns."""
-    run(["uv", "build", "--quiet", "--wheel", "--out-dir", str(files), str(PROJECT)], check=True)
+    project = PROJECT if spoil not in HOSTS else with_a_host_that(HOSTS[spoil], folder / "project")
+    run(["uv", "build", "--quiet", "--wheel", "--out-dir", str(files), str(project)], check=True)
     (files / ".gitignore").unlink(missing_ok=True)  # (uv writes one into a folder it builds to)
     release.write_lists(PROJECT, files)
     key, public = signed_by(folder, "key")

@@ -80,8 +80,7 @@ def upgrade(say, *, version: str, settings_folder: pathlib.Path, prefix: pathlib
             here = True  # all of it: what goes wrong from now on is this machine's, not what it was given
             places = install_release.Places(envs, bin_dir(uv), settings_folder, windows=windows)
             install_release.put_in_place(release, files, places, uv=uv, run=run, said_by_card=said_by_card(),
-                                         listed=listed, which=which, say=say)
-            seen.accept(release)
+                                         listed=listed, which=which, seen=seen, say=say)
         except signed.Bad as e:
             # Not the owner's, or not as the owner signed it. The installer would come from the same place, and nothing
             # checks it before it runs: who changed the one could have changed the other. So it is not offered here.
