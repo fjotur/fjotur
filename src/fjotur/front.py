@@ -899,11 +899,9 @@ class Pool:
                 raise
             self.made, self.queue, self.why_not, self.missing = made, queue, "", None
             self._watch_line(made, queue)
-            said = self.predicted()
-            if said is not None:  # (said once a layout stands: what it was chosen on, beside what PACE then measures)
-                print(f"PREDICTED {self._weights}: a token written in {said['ms_per_token']:.2f} ms"
-                      + (f"; {said['request']['prompt']} positions read and {said['request']['written']} written in {said['request_ms'] / 1000:.1f} s"
-                         if "request" in said else ""), flush=True)
+            said = self.said_predicted()
+            if said is not None:  # (once a layout stands: what it was chosen on, beside what PACE then measures)
+                print(said, flush=True)
             if self._book is not None:
                 self._book.laid_out(self._weights, self.planned_bytes(made), [name for name, _ in line_of(made.serving.plan)])
                 for name, agent in agents.items():
@@ -1056,9 +1054,10 @@ class Pool:
 
     def predicted(self) -> dict | None:
         """What the placement predicted for the layout that stands: a written token in milliseconds, and, where it
-        was weighed by a request (``_request``), that request and what it was predicted to take, reading and writing.
-        None where nothing is laid out or nothing was timed. To be held against what is measured (``pace_ms``): a
-        layout is chosen on these numbers."""
+        was weighed by a request (``_request``), that request and what it was predicted to take. ``reading_counted``:
+        whether that time has the reading of the prompt in it; it has not where some device's reading was not timed,
+        and the request was then weighed by its writing alone (``place``). None where nothing is laid out or nothing
+        was timed. To be held against what is measured (``pace_ms``): a layout is chosen on these numbers."""
         with self._lock:
             made = self.made
             if made is None or made.serving.plan.chosen.ms_per_token is None:
@@ -1066,8 +1065,22 @@ class Pool:
             chosen, weighed = made.serving.plan.chosen, self._request({**self._placement, "context_tokens": self._fitting})
         said = {"ms_per_token": chosen.ms_per_token}
         if chosen.weighed is not None and weighed is not None:
-            said.update(request_ms=chosen.weighed, request={"prompt": weighed.prompt, "written": weighed.written})
+            alone = weighed.written * chosen.ms_per_token
+            said.update(request={"prompt": weighed.prompt, "written": weighed.written}, request_ms=chosen.weighed,
+                        reading_counted=not math.isclose(chosen.weighed, alone, rel_tol=1e-9))
         return said
+
+    def said_predicted(self) -> str | None:
+        """``predicted`` in one line; None where there is none."""
+        said = self.predicted()
+        if said is None:
+            return None
+        line = f"PREDICTED {self._weights}: a token written in {said['ms_per_token']:.2f} ms"
+        if "request" in said:
+            asked, seconds = said["request"], said["request_ms"] / 1000
+            line += (f"; {asked['prompt']} positions read and {asked['written']} written in {seconds:.1f} s" if said["reading_counted"]
+                     else f"; {asked['written']} written in {seconds:.1f} s (reading is not in it: not every device's reading was timed)")
+        return line
 
     def _with_drafts(self, made: Assembled, agents, plan) -> Assembled:
         """The layout again with what drafting costs on its main line, where that line's last device has the model's
