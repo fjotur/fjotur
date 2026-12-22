@@ -3159,7 +3159,7 @@ def cards_kernels():
         from fjotur.engines import makers
         from fjotur.engines.whole import card_own
 
-        return card_own.OwnKernels(torch, torch.device("cuda"), makers.Nvidia(torch)), "cuda"
+        return card_own.OwnKernels(torch, torch.device("cuda"), makers.for_device("cuda", torch, untried=True)), "cuda"
     import kernels_on_a_processor
 
     return kernels_on_a_processor.here(torch), "cpu"
@@ -4264,7 +4264,7 @@ def several_at_once(from_, most):
         from fjotur.engines import makers
 
         own, device = cards_kernels()
-        several = card_several.SeveralAtOnce.here(own, torch, torch.device(device), makers.Nvidia(torch), from_, most)
+        several = card_several.SeveralAtOnce.here(own, torch, torch.device(device), makers.for_device("cuda", torch, untried=True), from_, most)
         assert isinstance(several, card_several.SeveralAtOnce), "the card's compiler turned the kernels away"
         return several, device
     import kernels_on_a_processor

@@ -328,16 +328,12 @@ def softmax_of_all(core, scores, picked, fine):
 MIXINGS = (softmax_of_chosen, softmax_of_all)
 
 
-def recorded_on_the_card(compute, maker=None):
+def recorded_on_the_card(compute, maker):
     """A pass kept as the card's own recording of it (a CUDA graph on NVIDIA's): played back, the card does again
     what it did, on the same memory, without Python starting each step. Gives what plays it, the bytes it keeps,
     and the bytes making it took of the card at most (over what was taken when it began: the runs before the
     recording take the pass's memory once, the recording takes it again for itself). ``maker``: whose runtime
-    records it (``makers``; NVIDIA's if not said)."""
-    if maker is None:
-        import torch
-
-        maker = makers.Nvidia(torch)
+    records it (``makers``): the one the card is reached by, which the core does not choose."""
     maker.give_back()
     maker.wait()
     began = maker.held()
