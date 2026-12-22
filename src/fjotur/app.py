@@ -212,6 +212,8 @@ def _port_free(port: int) -> bool:
 
 def main(argv=None, environ=os.environ, out=sys.stdout, **given) -> int:
     """``fjotur``: stopped by hand (Ctrl-C), it ends in a sentence."""
+    if hasattr(out, "reconfigure"):  # written to a file on Windows, in a code page that lacks some of what is said
+        out.reconfigure(errors="replace")
     try:
         return _command(argv, environ, out, **given)
     except StoppedWaiting:
@@ -711,7 +713,7 @@ def ready(status: dict | None, pool: dict | None, driver: bool) -> bool:
     if driver:
         return any(model.get("layout") for model in ((pool or {}).get("models") or {}).values())
     processes = (status or {}).get("processes") or {}
-    return bool(processes) and all(p.get("state") == "running" for p in processes.values())
+    return bool(processes) and all(p.get("state") == "running" and not p.get("cannot_join") for p in processes.values())
 
 
 def stopped_for_good(status: dict | None, driver: bool) -> list[str]:

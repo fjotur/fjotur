@@ -355,8 +355,8 @@ def test_a_join_with_no_one_to_ask_lends_what_is_proposed_and_one_stopped_at_the
         def stopped(prompt):
             raise KeyboardInterrupt
 
-        with pytest.raises(KeyboardInterrupt):
-            run(["join", text, "--no-install", "--settings", str(joiner)], tmp_path / "home", stock=lambda: A_MAC, ask=stopped)
+        code, said = run(["join", text, "--no-install", "--settings", str(joiner)], tmp_path / "home", stock=lambda: A_MAC, ask=stopped)
+        assert code == 130 and said.endswith("stopped\n")
         assert not (joiner.parent / "secrets" / "credential.json").exists()
 
         def nobody(prompt):
@@ -749,3 +749,18 @@ def test_another_programs_page_is_not_taken_for_fjoturs(tmp_path):
 def test_the_installers_last_words_say_a_new_terminal_is_needed_for_the_command(tmp_path):
     code, said = run(["setup"], tmp_path, page_answers=lambda port: True, open_page=lambda url: True)
     assert code == 0 and "open a new terminal window" in said
+
+
+def test_a_machine_kept_out_of_the_pool_is_not_said_to_be_ready():
+    from fjotur.app import ready
+
+    unit = {"state": "running", "cannot_join": "refused: another device holds that name"}
+    assert not ready({"processes": {"pc.cpu": unit}}, None, driver=False)
+    assert ready({"processes": {"pc.cpu": {**unit, "cannot_join": None}}}, None, driver=False)
+
+
+def test_what_is_said_into_a_file_whose_code_page_lacks_a_letter_is_still_said(tmp_path):
+    file = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    assert main(["status", "--settings", str(tmp_path / "\u2192.toml")], environ={}, out=file, system="Windows", home=tmp_path) == 0
+    file.flush()
+    assert b"?.toml" in file.buffer.getvalue()
