@@ -75,6 +75,14 @@ export interface ModelView {
   // The lengths that may be chosen, shortest first: how many requests each serves at once and how many answered
   // conversations it keeps, or what it is short of.
   contexts: { tokens: number; fits: boolean; seats: number | null; kept: number | null; short: ModelView["short"]; fileMost: number | null; why: string | null }[];
+  // Whether the pool's own layout puts it on the devices here at the context chosen for it (or the one the pool
+  // chose): null where the pool has not weighed it, which is every model it does not serve.
+  fits: boolean | null;
+  // Where it does not fit: the least that would make it fit, unrounded (the smallest one machine would have to lend
+  // more, else what one more machine would have to lend). Null where it fits or nothing says.
+  shortfall: number | null;
+  // Served: what its layout takes on all its devices together, its weights and its context; null where not said.
+  placedBytes: number | null;
 }
 
 export interface WarmthView {
@@ -195,7 +203,9 @@ function units(map: Record<string, Unit> | undefined, busy: ReturnType<typeof de
     const known = { ...hardware(name), ...(u.kind ? { kind: u.kind } : {}), ...(u.model ? { model: u.model } : {}) };
     const jobs = u.jobs ?? known.jobs ?? null;
     return {
-      name, kind: known.kind ?? null, hardware: shortModel(known.model), commands: u.does === "commands", state: u.state || "running", waitingFor: u.waiting_for || null, lentBytes: u.memory_bytes ?? null,
+      // This machine's own list says what it lends, not whether it lends it now: the pool's report says that (a unit
+      // closed outside its hours is "held" there).
+      name, kind: known.kind ?? null, hardware: shortModel(known.model), commands: u.does === "commands", state: u.state || (known as { state?: string }).state || "running", waitingFor: u.waiting_for || null, lentBytes: u.memory_bytes ?? null,
       jobs: jobs ? { running: jobs.running || 0, queued: jobs.queued || 0, usedBytes: jobs.memory_bytes ?? null } : null,
       computing: busy.working.has(name), loaded: busy.holding.has(name),
     };
@@ -348,6 +358,30 @@ export function shortOf(missing: PlacedModel["missing"]): ModelView["short"] {
   return null;
 }
 
+// The least of what would make a model fit, as the placing works it out: bytes, not rounded.
+function leastShort(missing: PlacedModel["missing"]): number | null {
+  const lend = Object.values(missing?.lend_more || {});
+  if (lend.length) return Math.min(...lend);
+  return missing?.another_machine ?? null;
+}
+
+// The pool's own verdict on a model at its context: the context chosen weighs first, as the page shows it.
+function fitOf(placed: PlacedModel | undefined): { fits: boolean | null; shortfall: number | null } {
+  if (!placed || placed.measuring) return { fits: null, shortfall: null };
+  if (isRunning(placed)) return { fits: true, shortfall: null };
+  const chosen = placed.context != null ? placed.contexts?.[String(placed.context)] : undefined;
+  if (chosen && !chosen.fits) return { fits: false, shortfall: leastShort(chosen.missing) };
+  if (placed.missing) return { fits: false, shortfall: leastShort(placed.missing) };
+  return { fits: chosen?.fits ? true : null, shortfall: null };
+}
+
+// What a served model's layout takes, over all its devices: null unless every device says.
+function placedOf(placed: PlacedModel | undefined): number | null {
+  const holds = Object.values(placed?.holds || {});
+  if (!isRunning(placed) || !holds.length || holds.some((h) => h.planned_gib == null)) return null;
+  return Math.round(holds.reduce((n, h) => n + h.planned_gib! * 2 ** 30, 0));
+}
+
 // The catalog's models, with where each is and whether it runs now.
 export function models(catalog: Catalog | null, list: MachineView[], pool: Pool | null, change: ServeChange | null = null): ModelView[] {
   return Object.entries(catalog?.models || {}).map(([name, m]) => {
@@ -382,6 +416,8 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
         fileMost: c.fits ? null : c.file_positions ?? null,
         why: c.fits ? null : c.why ?? null,
       })).sort((a, b) => a.tokens - b.tokens),
+      ...fitOf(placed),
+      placedBytes: placedOf(placed),
     };
   });
 }
@@ -404,11 +440,29 @@ export interface Summary {
 // The line at the top of the overview: only what is known.
 export function summary(list: MachineView[], modelList: ModelView[]): Summary {
   const online = list.filter((m) => m.state !== "offline");
-  const lent = online.length && online.every((m) => m.lentBytes != null) ? online.reduce((n, m) => n + (m.lentBytes || 0), 0) : null;
+  const lent = lendingNow(list);
   const fits = lent == null ? null : modelList.filter((m) => m.size != null && m.size <= lent).sort((a, b) => (b.size || 0) - (a.size || 0))[0] || null;
   // A device is a card, a processor or a machine that lends nothing: the same rows the overview lists under it.
   const devices = list.reduce((n, m) => n + Math.max(1, m.units.length), 0);
   return { devices, online: online.length, lentBytes: lent, largest: fits ? fits.name : null };
+}
+
+// What the pool lends to a model's layers now: units that are running, on machines that are on, not paused and not
+// held by their owner, and any unit still holding layers of a model it serves. A unit closed outside its hours, or on a
+// machine its owner is using, still says what it lends once it is back, and is not counted while it holds nothing.
+// Null where a unit counted does not say its amount.
+export function lendingNow(list: MachineView[]): number | null {
+  let lent = 0;
+  for (const m of list) {
+    if (m.state === "offline") continue;
+    const lending = !["paused", "yielded"].includes(m.state);
+    for (const u of m.units) {
+      if (u.commands || !(u.loaded || (lending && u.state === "running"))) continue;
+      if (u.lentBytes == null) return null;
+      lent += u.lentBytes;
+    }
+  }
+  return list.length ? lent : null;
 }
 
 // One cell per layer of the running model: true where this device holds the layer.
@@ -691,4 +745,164 @@ export function rate(perSecond: number): string {
 // 8192 → "8K", 131072 → "128K".
 export function contextLabel(tokens: number): string {
   return tokens % 1024 === 0 ? `${tokens / 1024}K` : String(tokens);
+}
+
+// How a model sits in what the pool lends: green while it takes at most half, yellow above half, orange above 80%,
+// red from 95%, which fills it, or where it does not fit; "none" where the pool lends an amount not known.
+export type FitTone = "green" | "yellow" | "orange" | "red" | "none";
+
+export interface MemoryFit {
+  bytes: number | null; // what it needs
+  atLeast: boolean; // the weights alone: what its context takes on top is not known here
+  share: number | null; // of what the pool lends, 1 = all of it
+  tone: FitTone;
+}
+
+// What a model needs and how that sits in what the pool lends. A served model takes what its layout counts on, its
+// context included. Where the pool's layout says a model does not fit, the need is what the pool lends now and the
+// least that would make it fit, which counts its context too. Elsewhere only its weights are known, so the figure is
+// a floor. What the layout says does not fit is red whatever the share.
+export function memoryFit(m: Pick<ModelView, "size" | "fits" | "shortfall" | "placedBytes">, lentBytes: number | null): MemoryFit {
+  const short = m.fits === false && m.shortfall != null && lentBytes != null;
+  const bytes = m.placedBytes != null ? m.placedBytes : short ? Math.max(m.size ?? 0, lentBytes + m.shortfall!) : m.size;
+  const share = bytes != null && lentBytes ? bytes / lentBytes : null;
+  return { bytes, atLeast: m.placedBytes == null && !short, share, tone: fitTone(share, lentBytes, m.fits) };
+}
+
+export function fitTone(share: number | null, lentBytes: number | null, fits: boolean | null): FitTone {
+  if (fits === false) return "red";
+  if (lentBytes == null) return "none";
+  if (share == null) return lentBytes <= 0 ? "red" : "none"; // a pool that lends nothing has room for nothing
+  // By the whole percent the page shows, so the number and the colour never disagree.
+  const pct = Math.round(share * 100);
+  if (pct <= 50) return "green";
+  if (pct <= 80) return "yellow";
+  return pct < 95 ? "orange" : "red";
+}
+
+// A model's family, from its name: the name and version it is one size of (Qwen/Qwen3.5-4B → Qwen3.5,
+// ornith-ai/Ornith-1.5-35B-A3B → Ornith-1.5, a name with no version → its first word).
+export function familyOf(name: string): string {
+  const parts = shortName(name).split(/[-_ ]/).filter(Boolean);
+  if (!parts.length) return name;
+  if (/\d/.test(parts[0]) || parts.length < 2) return parts[0];
+  return /^v?\d+(\.\d+)*$/i.test(parts[1]) ? `${parts[0]}-${parts[1]}` : parts[0];
+}
+
+// The family's name and version apart, for ordering: Qwen3.8 → ["qwen", [3, 8]].
+function familyKey(family: string): [string, number[]] {
+  const at = family.search(/[-_ ]?v?\d/i);
+  const word = (at < 0 ? family : family.slice(0, at)).toLowerCase();
+  const version = at < 0 ? [] : (family.slice(at).match(/\d+/g) || []).map(Number);
+  return [word, version];
+}
+
+function newerFirst(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (b[i] ?? 0) - (a[i] ?? 0);
+  return 0;
+}
+
+// The arrangement someone made of the Models screen, as kept: groups in order, each with its models in order. A group
+// made from a family keeps the id "family:<family>" and a null name while it is not renamed.
+export interface Arrangement {
+  v: 1;
+  groups: { id: string; name: string | null; models: string[] }[];
+}
+
+export interface ModelGroup<M> {
+  id: string;
+  label: string;
+  family: string | null; // the family it was made from; null for one someone made
+  models: M[];
+}
+
+const FAMILY = "family:";
+
+// The models in groups: as someone arranged them, and every model they did not place in its family's group, which is
+// made where there is none. Without an arrangement each family is a group: the name with the most models first, its
+// newer versions before older ones, and in each group the smaller models first. A family's group left empty goes; a
+// group someone made stays, empty or not, until it is removed. A model no longer in the catalog is left out.
+export function arrange<M extends { name: string; size: number | null }>(list: M[], saved: Arrangement | null): ModelGroup<M>[] {
+  const byName = new Map(list.map((m) => [m.name, m]));
+  const placed = new Set<string>();
+  const groups: ModelGroup<M>[] = [];
+  for (const g of saved?.groups || []) {
+    if (groups.some((h) => h.id === g.id)) continue;
+    const models: M[] = [];
+    for (const n of g.models) if (byName.has(n) && !placed.has(n)) placed.add(n), models.push(byName.get(n)!);
+    const family = g.id.startsWith(FAMILY) ? g.id.slice(FAMILY.length) : null;
+    groups.push({ id: g.id, label: g.name || family || "", family, models });
+  }
+  const families = new Map<string, M[]>();
+  for (const m of list) if (!placed.has(m.name)) families.set(familyOf(m.name), [...(families.get(familyOf(m.name)) || []), m]);
+  const perWord = new Map<string, number>();
+  for (const m of list) perWord.set(familyKey(familyOf(m.name))[0], (perWord.get(familyKey(familyOf(m.name))[0]) || 0) + 1);
+  const order = [...families.keys()].sort((a, b) => {
+    const [wa, va] = familyKey(a), [wb, vb] = familyKey(b);
+    return (perWord.get(wb)! - perWord.get(wa)!) || wa.localeCompare(wb) || newerFirst(va, vb) || a.localeCompare(b);
+  });
+  for (const family of order) {
+    const models = families.get(family)!.sort((a, b) => (a.size ?? Infinity) - (b.size ?? Infinity) || a.name.localeCompare(b.name));
+    const there = groups.find((g) => g.id === FAMILY + family);
+    if (there) there.models.push(...models);
+    else groups.push({ id: FAMILY + family, label: family, family, models });
+  }
+  return groups.filter((g) => g.models.length || !g.id.startsWith(FAMILY) || g.label !== g.family);
+}
+
+// What is kept of groups as drawn: their order, names and models.
+export function arrangement(groups: ModelGroup<{ name: string }>[]): Arrangement {
+  return { v: 1, groups: groups.map((g) => ({ id: g.id, name: g.label === g.family ? null : g.label, models: g.models.map((m) => m.name) })) };
+}
+
+// A model moved into a group, before the model at `index` there (at the end past the last).
+export function moveModel(a: Arrangement, model: string, to: string, index: number): Arrangement {
+  const from = a.groups.find((g) => g.models.includes(model));
+  const at = from?.id === to ? from.models.indexOf(model) : -1;
+  const groups = a.groups.map((g) => ({ ...g, models: g.models.filter((n) => n !== model) }));
+  const into = groups.find((g) => g.id === to);
+  if (!into) return a;
+  const where = at >= 0 && at < index ? index - 1 : index;
+  into.models.splice(Math.max(0, Math.min(where, into.models.length)), 0, model);
+  return { v: 1, groups };
+}
+
+// A group moved to `index` among the groups.
+export function moveGroup(a: Arrangement, id: string, index: number): Arrangement {
+  const from = a.groups.findIndex((g) => g.id === id);
+  if (from < 0) return a;
+  const groups = a.groups.filter((g) => g.id !== id);
+  groups.splice(Math.max(0, Math.min(index, groups.length)), 0, a.groups[from]);
+  return { v: 1, groups };
+}
+
+// A group renamed; a family's group given its family's name, or none, is called by its family again.
+export function renameGroup(a: Arrangement, id: string, name: string): Arrangement {
+  const family = id.startsWith(FAMILY) ? id.slice(FAMILY.length) : null;
+  const named = name.trim();
+  return { v: 1, groups: a.groups.map((g) => (g.id === id ? { ...g, name: !named || named === family ? (family ? null : g.name) : named } : g)) };
+}
+
+// A new empty group, first, so it is in sight to move models into.
+export function addGroup(a: Arrangement, id: string, name: string): Arrangement {
+  return { v: 1, groups: [{ id, name, models: [] }, ...a.groups] };
+}
+
+// A group removed: its models go back to their families' groups.
+export function removeGroup(a: Arrangement, id: string): Arrangement {
+  return { v: 1, groups: a.groups.filter((g) => g.id !== id) };
+}
+
+// An arrangement read back from storage: anything not of this shape is no arrangement, not an error.
+export function readArrangement(text: string | null): Arrangement | null {
+  try {
+    const a = JSON.parse(text || "null");
+    const ok = a?.v === 1 && Array.isArray(a.groups) && a.groups.every((g: unknown) => {
+      const h = g as Arrangement["groups"][number];
+      return typeof h?.id === "string" && (h.name === null || typeof h.name === "string") && Array.isArray(h.models) && h.models.every((n) => typeof n === "string");
+    });
+    return ok ? a : null;
+  } catch {
+    return null;
+  }
 }

@@ -2,8 +2,8 @@
 // one set. Each names what it stands for here, not what it draws.
 import type { ComponentType } from "react";
 import {
-  Activity, ArrowUp, Award, Boxes, Brain, Cable, CalendarClock, Check, CircleCheck, CircleDashed, CircleSlash, Clock, Copy, Cpu, Dices, Download, Gauge, Gpu, Hand, HardDrive, KeyRound, Layers,
-  Laptop, LayoutGrid, Sun, SunMoon, ListChecks, MessageCircle, Monitor, Moon, Network, Pause, Play, Plus, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert, Wifi, WifiOff, X,
+  Activity, ArrowUp, Award, Boxes, Brain, Cable, CalendarClock, Check, CircleCheck, CircleDashed, CircleSlash, Clock, Copy, Cpu, Dices, Download, FolderPlus, Gauge, Gpu, GripVertical, Hand, HardDrive, KeyRound, Layers,
+  Laptop, LayoutGrid, Sun, SunMoon, ListChecks, MessageCircle, Monitor, Moon, Network, Pause, Pencil, Play, Plus, RotateCcw, Square, SquareTerminal, Trash2, TriangleAlert, Wifi, WifiOff, X,
   type LucideProps,
 } from "lucide-react";
 
@@ -60,4 +60,4 @@ export const THEME_ICONS: Record<string, Drawn> = { system: SunMoon, light: Sun,
 
 export const LINK_ICONS: Record<string, Drawn> = { wifi: Wifi, wired: Cable, ethernet: Cable };
 
-export { ArrowUp, Brain, Check, Clock, Copy, Download, Network, Pause, Play, SquareTerminal, Dices, Gauge, Layers, Plus, RotateCcw, Square, Trash2, X };
+export { ArrowUp, Brain, Check, Clock, Copy, Download, FolderPlus, GripVertical, Network, Pause, Pencil, Play, SquareTerminal, Dices, Gauge, Layers, Plus, RotateCcw, Square, Trash2, X };

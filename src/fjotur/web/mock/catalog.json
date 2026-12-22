@@ -29,6 +29,18 @@
    "whole": {
     "size": 81000000000
    }
+  },
+  "Qwen/Qwen3.8-27B": {
+   "layers": 64,
+   "whole": {
+    "size": 20562064350
+   }
+  },
+  "ornith-ai/Ornith-1.5-35B-A3B": {
+   "layers": 40,
+   "whole": {
+    "size": 42500000000
+   }
   }
  }
 }

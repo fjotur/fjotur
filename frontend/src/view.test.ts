@@ -534,3 +534,171 @@ describe("switching the model the pool runs", () => {
     expect(view.serveRefused("not_driver", {}, "m72")).toBeNull();
   });
 });
+
+// The catalog fjotur ships, by name and size.
+const SHIPPED: { name: string; size: number }[] = [
+  ["Qwen/Qwen2.5-0.5B-Instruct", 0.6], ["Qwen/Qwen2.5-1.5B-Instruct", 1.7], ["Qwen/Qwen2.5-14B-Instruct", 13.8],
+  ["Qwen/Qwen2.5-32B-Instruct", 30.6], ["Qwen/Qwen3.5-4B", 4.5], ["Qwen/Qwen3.6-35B-A3B", 20.5], ["Qwen/Qwen3.8-27B", 19.2],
+  ["Qwen/Qwen4-35B-A3B", 28.3], ["Qwen/Qwen4-35B-A3B-4bit", 35.5], ["ornith-ai/Ornith-1.5-35B-A3B", 20.8],
+].map(([name, gb]) => ({ name: name as string, size: (gb as number) * G }));
+const names = (groups: view.ModelGroup<{ name: string }>[]) => groups.map((g) => [g.label, g.models.map((m) => view.shortName(m.name))]);
+
+describe("model families", () => {
+  test("a family is the name and version a model is one size of", () => {
+    expect(SHIPPED.map((m) => view.familyOf(m.name))).toEqual(["Qwen2.5", "Qwen2.5", "Qwen2.5", "Qwen2.5", "Qwen3.5", "Qwen3.6", "Qwen3.8", "Qwen4", "Qwen4", "Ornith-1.5"]);
+    expect(view.familyOf("meta-llama/Llama-3.1-8B-Instruct")).toBe("Llama-3.1");
+    expect(view.familyOf("google/gemma-3-27b-it")).toBe("gemma-3");
+    expect(view.familyOf("mistralai/Mistral-7B-Instruct-v0.3")).toBe("Mistral");
+    expect(view.familyOf("solo")).toBe("solo");
+  });
+  test("unarranged, each family is a group: the name with most models first, newer versions first, smaller models first", () => {
+    expect(names(view.arrange(SHIPPED, null))).toEqual([
+      ["Qwen4", ["Qwen4-35B-A3B", "Qwen4-35B-A3B-4bit"]],
+      ["Qwen3.8", ["Qwen3.8-27B"]],
+      ["Qwen3.6", ["Qwen3.6-35B-A3B"]],
+      ["Qwen3.5", ["Qwen3.5-4B"]],
+      ["Qwen2.5", ["Qwen2.5-0.5B", "Qwen2.5-1.5B", "Qwen2.5-14B", "Qwen2.5-32B"]],
+      ["Ornith-1.5", ["Ornith-1.5-35B-A3B"]],
+    ]);
+  });
+  test("a kept arrangement is drawn as kept; models it does not name go to their family's group, made where there is none", () => {
+    const saved: view.Arrangement = { v: 1, groups: [
+      { id: "group:a", name: "Daily", models: ["Qwen/Qwen3.8-27B", "gone/Old-1B", "Qwen/Qwen4-35B-A3B"] },
+      { id: "family:Qwen2.5", name: null, models: ["Qwen/Qwen2.5-32B-Instruct"] },
+      { id: "group:b", name: "Empty", models: [] },
+    ] };
+    expect(names(view.arrange(SHIPPED, saved))).toEqual([
+      ["Daily", ["Qwen3.8-27B", "Qwen4-35B-A3B"]],
+      ["Qwen2.5", ["Qwen2.5-32B", "Qwen2.5-0.5B", "Qwen2.5-1.5B", "Qwen2.5-14B"]],
+      ["Empty", []],
+      ["Qwen4", ["Qwen4-35B-A3B-4bit"]],
+      ["Qwen3.6", ["Qwen3.6-35B-A3B"]],
+      ["Qwen3.5", ["Qwen3.5-4B"]],
+      ["Ornith-1.5", ["Ornith-1.5-35B-A3B"]],
+    ]);
+  });
+  test("a family's group emptied goes, unless it was renamed, and its family's models not placed go to it; a model named twice is drawn once", () => {
+    const saved: view.Arrangement = { v: 1, groups: [
+      { id: "family:Qwen3.5", name: null, models: [] },
+      { id: "family:Qwen3.6", name: "Kept", models: [] },
+      { id: "group:a", name: "Mine", models: ["Qwen/Qwen3.5-4B", "Qwen/Qwen3.5-4B"] },
+    ] };
+    expect(names(view.arrange(SHIPPED.slice(4, 6), saved))).toEqual([["Kept", ["Qwen3.6-35B-A3B"]], ["Mine", ["Qwen3.5-4B"]]]);
+  });
+  test("moving a model within its group, into another, and back to its family's group where it was by removing the group it went to", () => {
+    const start = view.arrangement(view.arrange(SHIPPED, null));
+    const qwen25 = (a: view.Arrangement) => a.groups.find((g) => g.id === "family:Qwen2.5")!.models.map(view.shortName);
+    // Down one: before the model two places on, as a drop on a row puts it.
+    expect(qwen25(view.moveModel(start, "Qwen/Qwen2.5-0.5B-Instruct", "family:Qwen2.5", 2))).toEqual(["Qwen2.5-1.5B", "Qwen2.5-0.5B", "Qwen2.5-14B", "Qwen2.5-32B"]);
+    expect(qwen25(view.moveModel(start, "Qwen/Qwen2.5-32B-Instruct", "family:Qwen2.5", 0))).toEqual(["Qwen2.5-32B", "Qwen2.5-0.5B", "Qwen2.5-1.5B", "Qwen2.5-14B"]);
+    const made = view.moveModel(view.addGroup(start, "group:x", "Mine"), "Qwen/Qwen3.8-27B", "group:x", 99);
+    expect(names(view.arrange(SHIPPED, made)).slice(0, 3)).toEqual([["Mine", ["Qwen3.8-27B"]], ["Qwen4", ["Qwen4-35B-A3B", "Qwen4-35B-A3B-4bit"]], ["Qwen3.6", ["Qwen3.6-35B-A3B"]]]);
+    expect(names(view.arrange(SHIPPED, view.removeGroup(made, "group:x"))).map((g) => g[0])).toEqual(["Qwen4", "Qwen3.8", "Qwen3.6", "Qwen3.5", "Qwen2.5", "Ornith-1.5"]);
+    expect(view.moveModel(start, "Qwen/Qwen3.8-27B", "group:nowhere", 0)).toBe(start);
+  });
+  test("moving and renaming groups; a family's group named by its family, or nothing, is its family's again", () => {
+    const start = view.arrangement(view.arrange(SHIPPED, null));
+    expect(view.moveGroup(start, "family:Ornith-1.5", 0).groups[0].id).toBe("family:Ornith-1.5");
+    expect(view.moveGroup(start, "family:Qwen4", 1).groups.map((g) => g.id).slice(0, 2)).toEqual(["family:Qwen3.8", "family:Qwen4"]);
+    const renamed = view.renameGroup(start, "family:Qwen4", "  Fast  ");
+    expect(view.arrange(SHIPPED, renamed)[0].label).toBe("Fast");
+    expect(view.renameGroup(renamed, "family:Qwen4", "Qwen4").groups[0].name).toBeNull();
+    expect(view.renameGroup(renamed, "family:Qwen4", " ").groups[0].name).toBeNull();
+    expect(view.renameGroup(view.addGroup(start, "group:x", "Mine"), "group:x", "").groups[0].name).toBe("Mine");
+  });
+  test("an arrangement read back: its own shape, else none", () => {
+    const a = view.arrangement(view.arrange(SHIPPED, null));
+    expect(view.readArrangement(JSON.stringify(a))).toEqual(a);
+    expect(view.readArrangement(null)).toBeNull();
+    expect(view.readArrangement("{")).toBeNull();
+    expect(view.readArrangement(JSON.stringify({ v: 2, groups: [] }))).toBeNull();
+    expect(view.readArrangement(JSON.stringify({ v: 1, groups: [{ id: "x", name: 3, models: [] }] }))).toBeNull();
+  });
+});
+
+describe("memory fit", () => {
+  const fit = (size: number, lent: number | null, fits: boolean | null = null, shortfall: number | null = null, placed: number | null = null) =>
+    view.memoryFit({ size: size * G, fits, shortfall: shortfall == null ? null : shortfall * G, placedBytes: placed == null ? null : placed * G }, lent == null ? null : lent * G);
+  test("green to half of what the pool lends, yellow above half, orange above 80%, red from 95%, which fills it", () => {
+    expect([10, 20, 20.4, 32, 32.4, 37.6, 38, 40, 50].map((gb) => fit(gb, 40).tone)).toEqual(["green", "green", "yellow", "yellow", "orange", "orange", "red", "red", "red"]);
+    // As the page rounds it: 32.3 of 34 shows as 95%, and is red.
+    expect(fit(32.3, 34).tone).toBe("red");
+    expect(fit(20.1, 40).tone).toBe("green"); // shown as 50%
+    expect(fit(20, 40)).toEqual({ bytes: 20 * G, atLeast: true, share: 0.5, tone: "green" });
+  });
+  test("where the layout says it does not fit, it is red whatever its share, and its need counts the context", () => {
+    // Weights 10 GB in 40 lent, but its context wants 6 GB more than one machine has: 46 GB, which is more than the weights.
+    expect(fit(10, 40, false, 6)).toEqual({ bytes: 46 * G, atLeast: false, share: 46 / 40, tone: "red" });
+    expect(fit(10, 40, false).tone).toBe("red");
+    expect(fit(10, null, false).tone).toBe("red");
+    // A shortfall smaller than the weights' own lack never says less than the weights.
+    expect(fit(81, 40, false, 23).bytes).toBe(81 * G);
+  });
+  test("a served model takes what its layout counts on, context included, not its whole file", () => {
+    // The whole file is 28.3 GB; on the 27 GB the PC lends, the layout counts on 20.7.
+    expect(fit(28.3, 27, true, null, 20.7)).toEqual({ bytes: 20.7 * G, atLeast: false, share: 20.7 / 27, tone: "yellow" });
+    // Filling the pool is red, served or not.
+    expect(fit(28.3, 27, true, null, 26).tone).toBe("red");
+    expect(fit(10, 40, true).tone).toBe("green");
+  });
+  test("a pool that lends nothing has room for nothing; one whose lending is not known says no colour", () => {
+    expect(fit(1, 0).tone).toBe("red");
+    expect(fit(1, null).tone).toBe("none");
+    expect(view.memoryFit({ size: null, fits: null, shortfall: null, placedBytes: null }, 40 * G).tone).toBe("none");
+  });
+  test("with the Mac mini lending and without it: the same model turns from green to red, never green with nothing lent", () => {
+    // Evenings the mini lends 32 GB beside the PC's 12; outside its hours only the PC's 12 are lent.
+    expect(fit(20.5, 44).tone).toBe("green");
+    expect(fit(20.5, 12).tone).toBe("red");
+    expect(fit(10, 12).tone).toBe("orange");
+  });
+  test("the pool's verdict at the chosen context: a context that does not fit makes the model not fit, with its least shortfall", () => {
+    const placed: Pool = { models: { m14: { devices: [], why_not: "no room", context: 32768, contexts: {
+      "8192": { fits: true, seats: 2 },
+      "32768": { fits: false, why: "short", missing: { lend_more: { "mini.gpu": 3 * G, "pc.card": 2 * G }, another_machine: 5 * G } },
+    } } } };
+    const m14 = view.models(catalog, [], placed).find((m) => m.name === "m14")!;
+    expect([m14.fits, m14.shortfall]).toEqual([false, 2 * G]);
+    const running = view.models(catalog, [], pool).find((m) => m.name === "m14")!;
+    expect([running.fits, running.shortfall, running.placedBytes]).toEqual([true, null, null]);
+    const holding: Pool = { models: { m14: { ...pool.models!.m14, holds: { "mini.gpu": { loaded_gib: 3, planned_gib: 9.5 }, "pc.card": { planned_gib: 7.25 } } } } };
+    expect(view.models(catalog, [], holding).find((m) => m.name === "m14")!.placedBytes).toBe(16.75 * G);
+    const unsaid: Pool = { models: { m14: { ...pool.models!.m14, holds: { "mini.gpu": { loaded_gib: 3 } } } } };
+    expect(view.models(catalog, [], unsaid).find((m) => m.name === "m14")!.placedBytes).toBeNull();
+    const unweighed = view.models(catalog, [], pool).find((m) => m.name === "m72")!;
+    expect([unweighed.fits, unweighed.shortfall]).toEqual([null, null]);
+    const nowhere: Pool = { models: { m72: { why_not: "too big", missing: { lend_more: {}, another_machine: 30 * G } } } };
+    expect(view.models(catalog, [], nowhere).find((m) => m.name === "m72")!.shortfall).toBe(30 * G);
+  });
+});
+
+describe("lending now", () => {
+  // The Mac mini lends its processor in its hours only; past them the pool reports it held, as at night.
+  const night: Pool = { machines: {
+    mini: { reported_at: NOW, units: { "mini.cpu": { state: "held", memory_bytes: 26 * G }, "mini.commands": { state: "running", does: "commands", memory_bytes: 11 * G } }, models: {} },
+    pc: { reported_at: NOW, units: { "pc.card": { state: "running", memory_bytes: 11 * G }, "pc.cpu": { state: "running", memory_bytes: 16 * G } }, models: {} },
+    mbp: { reported_at: NOW, held: "the owner is using this machine", units: { "mbp.cpu": { state: "held", memory_bytes: 4 * G } }, models: {} },
+  } };
+  const evening: Pool = { machines: { ...night.machines, mini: { ...night.machines!.mini, units: { ...night.machines!.mini.units, "mini.cpu": { state: "running", memory_bytes: 26 * G } } } } };
+  const mini: Status = { at: NOW, machine: "mini", paused: false, yielding: { held: false }, lent: { "mini.cpu": { memory_bytes: 26 * G }, "mini.commands": { memory_bytes: null, does: "commands" } }, models: {}, disk_free_bytes: 1 } as unknown as Status;
+  test("a unit still serving a model's layers is counted, closed outside its hours or not", () => {
+    const serving: Pool = { ...night, models: { m14: { devices: ["mini.cpu", "pc.card"], why_not: null, layers: [{ device: "mini.cpu", first: 1, last: 20 }, { device: "pc.card", first: 21, last: 48 }] } } };
+    expect(view.lendingNow(view.machines(mini, serving, NOW))).toBe(53 * G);
+    const list = view.machines(mini, serving, NOW);
+    expect(view.summary(list, view.models(catalog, list, serving)).lentBytes).toBe(53 * G);
+  });
+  test("units closed outside their hours, held by their owner or lent to commands are not counted", () => {
+    expect(view.lendingNow(view.machines(mini, night, NOW))).toBe(27 * G);
+    expect(view.lendingNow(view.machines(mini, evening, NOW))).toBe(53 * G);
+    expect(view.lendingNow([])).toBeNull();
+  });
+  test("the driver's own unit takes its state from the pool's report", () => {
+    expect(view.machines(mini, night, NOW).find((m) => m.name === "mini")!.units.find((u) => u.name === "mini.cpu")!.state).toBe("held");
+  });
+  test("the same models in the evening and at night: yellow and green with the mini lending, red without it", () => {
+    const m = { size: 28 * G, fits: null, shortfall: null, placedBytes: null };
+    expect(view.memoryFit(m, view.lendingNow(view.machines(mini, evening, NOW))).tone).toBe("yellow");
+    expect(view.memoryFit({ ...m, size: 20 * G }, view.lendingNow(view.machines(mini, evening, NOW))).tone).toBe("green");
+    expect(view.memoryFit(m, view.lendingNow(view.machines(mini, night, NOW))).tone).toBe("red");
+  });
+});

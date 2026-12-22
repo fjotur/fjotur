@@ -22,6 +22,7 @@
     "pc.card"
    ],
    "layout": "29 layers on mini.gpu, 11 on pc.card",
+   "holds": {"mini.gpu": {"loaded_gib": 13.6, "planned_gib": 23.1}, "pc.card": {"loaded_gib": 5.2, "planned_gib": 9.2, "room_gib": 9.6}},
    "why_not": null,
    "layers": [
     {

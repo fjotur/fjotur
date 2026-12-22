@@ -19,6 +19,11 @@
   --code: #4A4A4A;
   --accent: #0A6CFF;
   --on-accent: #FFFFFF;
+  /* How a model fits in what the pool lends: the one place colours other than the accent are used, small and calm. */
+  --fit-green: #1E8E3E;
+  --fit-yellow: #B58900;
+  --fit-orange: #D35F0A;
+  --fit-red: #D93025;
   --font: Geist, "Noto Sans TC", "Noto Sans SC", "Noto Sans JP", system-ui, -apple-system, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
@@ -41,6 +46,10 @@
   --tone: #5E5E5E;
   --code: #C4C4C4;
   --accent: #3D8BFF;
+  --fit-green: #4CC26E;
+  --fit-yellow: #E3C04A;
+  --fit-orange: #F08A3C;
+  --fit-red: #F2665E;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -60,6 +69,10 @@
   --tone: #5E5E5E;
     --code: #C4C4C4;
     --accent: #3D8BFF;
+    --fit-green: #4CC26E;
+    --fit-yellow: #E3C04A;
+    --fit-orange: #F08A3C;
+    --fit-red: #F2665E;
   }
 }
 
@@ -145,7 +158,7 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); border-radius: 12px; min-height: 44px; padding: 0 24px; font-size: 16px; font-weight: 500; }
 .primary:hover { color: var(--on-accent); }
 .small-button { min-height: 36px; }
-.small-select { display: block; min-height: 32px; margin-top: 4px; padding: 0 8px; font-size: 13px; color: var(--muted); }
+.small-select { display: block; max-width: 100%; text-overflow: ellipsis; min-height: 32px; margin-top: 4px; padding: 0 8px; font-size: 13px; color: var(--muted); }
 .small-button.primary { font-size: 14px; min-height: 36px; padding: 0 16px; border-radius: 8px; }
 .link { border: none; padding: 0; color: var(--muted); text-decoration: underline; }
 .round { width: 44px; height: 44px; padding: 0; border-radius: 20px; }
@@ -171,7 +184,7 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .layer-scale { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 4px; display: flex; justify-content: space-between; line-height: 1.2; }
 .dot.loaded { background: var(--muted); }
 
-.model { display: grid; grid-template-columns: 40px minmax(160px, 1fr) minmax(0, 2fr) 160px 208px; gap: 20px; align-items: center; min-height: 48px; }
+.model { display: grid; grid-template-columns: 40px minmax(240px, 1.4fr) minmax(0, 1.6fr) 160px 208px; gap: 20px; align-items: center; min-height: 48px; }
 .model .kind, .page > section .kind { width: 40px; height: 40px; border-radius: 12px; background: var(--soft); display: grid; place-items: center; color: var(--ink); flex: none; }
 .model.running .kind, .kind.computing { color: var(--accent); }
 .model.absent .kind, .kind.paused, .kind.yielded { color: var(--faint); }
@@ -185,6 +198,36 @@ button, .button { cursor: pointer; display: inline-flex; align-items: center; ju
 .bar { position: relative; height: 8px; border-radius: 8px; background: var(--off); }
 .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 8px; background: var(--fill); }
 .bar .fill.key { background: var(--accent); }
+.bar .fill.green, .fit-dot.green { background: var(--fit-green); }
+.bar .fill.yellow, .fit-dot.yellow { background: var(--fit-yellow); }
+.bar .fill.orange, .fit-dot.orange { background: var(--fit-orange); }
+.bar .fill.red, .fit-dot.red { background: var(--fit-red); }
+.fit-line { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.fit { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fit-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+
+/* The Models screen's groups: a heading, then its rows. A handle in the margin left of each moves it, by dragging or by
+   the arrow keys; it shows on hover and focus, as the other secondary controls do. */
+.model-group { display: flex; flex-direction: column; gap: 24px; }
+.group-head { display: flex; align-items: center; gap: 16px; position: relative; min-height: 36px; }
+.group-name { font-size: 18px; font-weight: 600; margin: 0; }
+input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 8px; min-height: 36px; margin-left: -8px; }
+.group-head .actions { margin-left: auto; }
+.model, .group-head { position: relative; }
+.handle { position: absolute; left: -36px; top: 50%; transform: translateY(-50%); width: 28px; height: 36px; padding: 0; border: none; border-radius: 8px;
+  background: none; color: var(--faint); display: grid; place-items: center; cursor: grab; opacity: 0; }
+.hover-actions:hover > .handle, .handle:focus-visible { opacity: 1; }
+@media (hover: none) { .handle { opacity: 1; } }
+/* On a narrow screen the heading's hidden buttons would hold a line of their own between the title and the amount. */
+@media (max-width: 720px) and (hover: hover) {
+  .models-head:not(:hover):not(:focus-within) .actions,
+  .model:not(:hover):not(:focus-within) .actions > :not(.shown) { display: none; }
+}
+.handle:active { cursor: grabbing; }
+.model.drop-before::before, .model-group.drop-before::before, .drop-line { content: ""; display: block; height: 2px; border-radius: 2px; background: var(--ink); }
+.model.drop-before::before, .model-group.drop-before::before { position: absolute; left: 0; right: 0; top: -12px; }
+.model-group.drop-before { position: relative; }
+.model-group.drop-before::before { top: -32px; }
 .bar .mark { position: absolute; top: -8px; bottom: -8px; width: 1px; background: var(--faint); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .hover-actions .actions { visibility: hidden; }
@@ -281,6 +324,10 @@ ol { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 
 
 @media (max-width: 720px) {
   .top, .page { padding-left: 24px; padding-right: 24px; }
+  .handle { left: -24px; width: 24px; }
+  .page.models { gap: 32px; }
+  .model-group { gap: 16px; }
+  .models-head { gap: 8px; }
   .machine { grid-template-columns: 40px 1fr auto; gap: 16px; }
   .machine > :nth-child(3), .machine > :nth-child(4) { display: none; } /* the layers and the amount, whatever holds them */
   .model { grid-template-columns: 40px minmax(0, 1fr); row-gap: 4px; }

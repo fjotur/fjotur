@@ -149,6 +149,9 @@ export interface PlacedModel {
   // Answered conversations kept, so that a next turn does not read again what came before; why not more stays in
   // pool.json (kept_why) for those who look there.
   kept?: number;
+  // The model as laid out, by device: what the layout counts on there (its weights and what every seat remembers at
+  // the context served) and what is loaded now, in GiB.
+  holds?: Record<string, { loaded_gib?: number; planned_gib?: number; room_gib?: number }>;
 }
 
 export type ContextFit =

@@ -1,4 +1,4 @@
-// Where the page is put together: which Api it talks to, where its chats are kept and which language it starts in
+// Where the page is put together: which Api it talks to, where its chats and its Models arrangement are kept and which language it starts in
 // are decided here only.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -7,6 +7,7 @@ import { hostApi, mockApi, worthRetrying, type Api } from "./api";
 import { ApiProvider } from "./data";
 import { memoryChats, storageChats } from "./chats";
 import { ChatProvider } from "./chatState";
+import { ArrangementProvider, memoryArrangement, storageArrangement } from "./arrangement";
 import { pickLanguage, startI18n } from "./i18n";
 import { App } from "./App";
 import { applyTheme, savedTheme } from "./theme";
@@ -19,6 +20,7 @@ async function start() {
   const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup"), chatBusy: query.has("busy"), driverElsewhere: query.get("elsewhere") }) : hostApi({ token });
   // Made-up chats stay in memory, apart from the real ones.
   const chats = useMock ? memoryChats() : storageChats(localStorage);
+  const arrangement = useMock ? memoryArrangement() : storageArrangement(localStorage);
   // Before anything is drawn, so a dark page never shows light first. A made-up page may ask for either (?theme=dark).
   const asked = query.get("theme");
   applyTheme(document.documentElement, useMock && (asked === "light" || asked === "dark") ? asked : savedTheme(localStorage));
@@ -31,7 +33,9 @@ async function start() {
       <QueryClientProvider client={client}>
         <ApiProvider api={api}>
           <ChatProvider store={chats}>
-            <App />
+            <ArrangementProvider store={arrangement}>
+              <App />
+            </ArrangementProvider>
           </ChatProvider>
         </ApiProvider>
       </QueryClientProvider>
