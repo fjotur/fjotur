@@ -305,11 +305,15 @@ class Stage:
 @dataclass(frozen=True)
 class Layout:
     """``ms_per_token``: what a written token is predicted to take on it; None where nothing was timed (``whole_on``).
-    ``weighed``: what it was chosen by, the same unless it was weighed by a ``Request``."""
+    ``weighed``: what it was chosen by, the same unless it was weighed by a ``Request`` (``by``): then what that
+    request was predicted to take, with the reading of its prompt in it only where ``reads`` (every device's reading
+    was timed; otherwise its writing alone)."""
 
     stages: tuple[Stage, ...]
     ms_per_token: float | None
     weighed: float | None = None
+    by: Request | None = None
+    reads: bool = False
 
     @property
     def cost(self) -> float:
@@ -616,7 +620,7 @@ def plan_line(
     def decide(facts: Sequence[DeviceFacts], among: Sequence[tuple[Stage, ...]]) -> tuple[Layout, Layout | None, Layout | None]:
         """The choice these timings lead to, the best single device, and the best cut."""
         by_name = {d.name: d for d in facts}
-        layouts = [Layout(stages, writing, weighed(stages, by_name, writing))
+        layouts = [Layout(stages, writing, weighed(stages, by_name, writing), weigh, reads)
                    for stages in among for writing in (cost(stages, by_name),)]
 
         def best(candidates: list[Layout], by=lambda l: l.ms_per_token) -> Layout | None:

@@ -2439,34 +2439,46 @@ def test_a_round_of_the_watch_is_marked_when_it_ends_even_when_it_fails():
 def test_a_layout_says_what_it_was_predicted_to_take_so_that_it_can_be_held_against_what_is_measured(capsys):
     """What the placement predicted for the layout that stands (a written token, and the request it was weighed by)
     is said when it is laid out and kept in what the pool tells of itself: without it a layout chosen on a wrong
-    prediction cannot be told from one that was right. Where not every device's reading was timed the request was
-    weighed by its writing alone, and that is said: its time is not one for reading the prompt too."""
+    prediction cannot be told from one that was right. Where not every device's reading was timed the placement
+    weighed the request by its writing alone, and that is said: its time is not one for reading the prompt too."""
     from dataclasses import replace
 
     from fjotur.front import Pool
 
     there = Devices({"a": 200, "b": 200}, peers=True, probe=2, read_in=2)
     try:
-        pool, made = there.pool, there.pool.made
-        chosen = made.serving.plan.chosen
-        written = chosen.ms_per_token * 500
-        assert pool.predicted()["ms_per_token"] == chosen.ms_per_token > 0
+        pool = there.pool
+        chosen = pool.made.serving.plan.chosen
+        assert chosen.reads and chosen.weighed > 500 * chosen.ms_per_token  # every device's reading was timed, and counted
+        assert pool.predicted() == {"ms_per_token": chosen.ms_per_token, "request": {"prompt": 4, "written": 500},
+                                    "request_ms": chosen.weighed, "reading_counted": True}
         line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("PREDICTED m: "))
-        assert f"a token written in {chosen.ms_per_token:.2f} ms" in line
+        assert line == pool.said_predicted() == (f"PREDICTED m: a token written in {chosen.ms_per_token:.2f} ms; "
+                                                 f"4 positions read and 500 written in {chosen.weighed / 1000:.1f} s")
 
-        def with_weight(weighed):
-            pool.made = replace(made, serving=replace(made.serving, plan=replace(made.serving.plan, chosen=replace(chosen, weighed=weighed))))
-            return pool.predicted()
+        key = next(key for key in pool._cap.timings if key[0] == "b")  # one device whose reading was not timed
+        timing, source = pool._cap.timings[key]
+        pool._cap.timings[key] = (replace(timing, read_ms_per_position=None), source)
+        pool.lay_out()
+        alone = pool.made.serving.plan.chosen
+        assert alone is not chosen and not alone.reads and alone.weighed == pytest.approx(500 * alone.ms_per_token)
+        assert pool.predicted() == {"ms_per_token": alone.ms_per_token, "request": {"prompt": 4, "written": 500},
+                                    "request_ms": alone.weighed, "reading_counted": False}
+        line = [line for line in capsys.readouterr().out.splitlines() if line.startswith("PREDICTED m: ")][-1]
+        assert line == pool.said_predicted() and "positions read" not in line
+        assert line.endswith(f"; 500 written in {alone.weighed / 1000:.1f} s (reading is not in it: not every device's reading was timed)")
 
-        assert with_weight(written + 3000.0) == {"ms_per_token": chosen.ms_per_token, "request": {"prompt": 4, "written": 500},
-                                                 "request_ms": written + 3000.0, "reading_counted": True}
-        assert "4 positions read and 500 written in" in pool.said_predicted()
-        alone = with_weight(written)  # as the placement weighs where a device's reading was not timed
-        assert alone["reading_counted"] is False and alone["request_ms"] == written
-        assert "positions read" not in pool.said_predicted() and "reading is not in it" in pool.said_predicted()
-        assert with_weight(None) == {"ms_per_token": chosen.ms_per_token}  # weighed by no request: a written token alone
+        untimed = replace(pool.made, serving=replace(pool.made.serving, plan=replace(pool.made.serving.plan, chosen=replace(alone, ms_per_token=None))))
+        pool.made = untimed  # as a layout of a device nothing was timed on stands
+        assert pool.predicted() is None and pool.said_predicted() is None
     finally:
         there.close()
+    plain = Devices({"a": 200, "b": 200}, peers=True, probe=2)  # layouts weighed by a written token alone, by no request
+    try:
+        assert plain.pool.predicted() == {"ms_per_token": plain.pool.made.serving.plan.chosen.ms_per_token}
+        assert "written in" in plain.pool.said_predicted() and "500" not in plain.pool.said_predicted().split(" ms")[1]
+    finally:
+        plain.close()
     nothing = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now")
     assert nothing.predicted() is None and nothing.said_predicted() is None  # nothing laid out
 

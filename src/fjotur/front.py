@@ -322,6 +322,7 @@ class Pool:
         self._counting = threading.Lock()
         self._paced: int | None = None  # the stretch said last
         self._made_with: dict[str, float] = {}
+        self._said_predicted: str | None = None  # the last PREDICTED line printed
         self._agents: dict[str, object] = {}
         self._lock = threading.RLock()
         self._serving_agents: dict[str, object] = {}
@@ -829,6 +830,7 @@ class Pool:
                 self._made_with = factors
                 if same:  # nothing a job would notice has changed: the queue that stands keeps its jobs and what it remembers
                     self.made = made
+                    self._say_predicted()
                     if self._book is not None:
                         self._book.laid_out(self._weights, self.planned_bytes(made), [name for name, _ in line_of(made.serving.plan)])
                     return made
@@ -850,6 +852,7 @@ class Pool:
                         pass  # a helper that will not take its rows, or cannot stand in: laid out anew below, as before
                     else:
                         self.made, self._serving_agents, self.no_seat = made, agents, {}
+                        self._say_predicted()
                         if self._book is not None:
                             self._book.laid_out(self._weights, self.planned_bytes(made), [name for name, _ in line_of(made.serving.plan)])
                             for name, agent in agents.items():
@@ -899,9 +902,7 @@ class Pool:
                 raise
             self.made, self.queue, self.why_not, self.missing = made, queue, "", None
             self._watch_line(made, queue)
-            said = self.said_predicted()
-            if said is not None:  # (once a layout stands: what it was chosen on, beside what PACE then measures)
-                print(said, flush=True)
+            self._say_predicted()
             if self._book is not None:
                 self._book.laid_out(self._weights, self.planned_bytes(made), [name for name, _ in line_of(made.serving.plan)])
                 for name, agent in agents.items():
@@ -1054,21 +1055,31 @@ class Pool:
 
     def predicted(self) -> dict | None:
         """What the placement predicted for the layout that stands: a written token in milliseconds, and, where it
-        was weighed by a request (``_request``), that request and what it was predicted to take. ``reading_counted``:
-        whether that time has the reading of the prompt in it; it has not where some device's reading was not timed,
-        and the request was then weighed by its writing alone (``place``). None where nothing is laid out or nothing
-        was timed. To be held against what is measured (``pace_ms``): a layout is chosen on these numbers."""
+        was weighed by a request, that request and what it was predicted to take, as the placement recorded them
+        (``Layout.by``, ``Layout.reads``). ``reading_counted``: whether that time has the reading of the prompt in
+        it. None where nothing is laid out or nothing was timed. To be held against what is measured (``pace_ms``):
+        a layout is chosen on these numbers."""
         with self._lock:
-            made = self.made
-            if made is None or made.serving.plan.chosen.ms_per_token is None:
-                return None
-            chosen, weighed = made.serving.plan.chosen, self._request({**self._placement, "context_tokens": self._fitting})
+            chosen = None if self.made is None else self.made.serving.plan.chosen
+        if chosen is None or chosen.ms_per_token is None:
+            return None
         said = {"ms_per_token": chosen.ms_per_token}
-        if chosen.weighed is not None and weighed is not None:
-            alone = weighed.written * chosen.ms_per_token
-            said.update(request={"prompt": weighed.prompt, "written": weighed.written}, request_ms=chosen.weighed,
-                        reading_counted=not math.isclose(chosen.weighed, alone, rel_tol=1e-9))
+        if chosen.by is not None and chosen.weighed is not None:
+            said.update(request={"prompt": chosen.by.prompt, "written": chosen.by.written}, request_ms=chosen.weighed,
+                        reading_counted=chosen.reads)
         return said
+
+    def _say_predicted(self) -> None:
+        """Print what the layout that stands was chosen on, beside what ``PACE`` then measures: when one stands, and
+        again when the same cut is weighed anew and comes to other numbers (never raising: a layout that stands is
+        not undone for a line of the log)."""
+        try:
+            said = self.said_predicted()
+        except Exception as error:
+            said = f"PREDICTED {self._weights}: could not be said ({type(error).__name__}: {error})"
+        if said is not None and said != self._said_predicted:
+            print(said, flush=True)
+        self._said_predicted = said
 
     def said_predicted(self) -> str | None:
         """``predicted`` in one line; None where there is none."""
@@ -1139,8 +1150,10 @@ class Pool:
         model is laid out as it is keeping none (the same devices, the same layers on each, no fewer seats), and why
         not more. Remembering a conversation never takes a layer off a device or a seat from a request.
 
-        Where that is none, the reason is why not one, and it says what follows for whoever uses the pool: each turn
-        of a conversation is read whole again. (Why four would not fit says nothing of why one does not.)"""
+        Where none of them does, the reason is why not one, and it says what follows for whoever uses the pool: each
+        turn of a conversation is read whole again. (Why four would not fit says nothing of why one does not.) Where
+        it is not weighed at all (an engine that cannot say beforehand what a conversation takes, a model not laid
+        out), the reason is that alone."""
         if any(name in self._told for name in agents):
             return 0, "what a conversation takes on this engine is not known beforehand"
         if self._asked_keep is not None:
