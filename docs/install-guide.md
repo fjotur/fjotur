@@ -34,7 +34,7 @@ Pick one machine to be the "host" (preferably the one that is on most often), an
 - Pick a model. Each one says how much it downloads and whether it fits on this machine; one that does not says "Needs more machines", and you can still pick it: it will fit once the others join.
 - "Keep for myself" is the memory this machine keeps for your own use, and the page says how much it can lend with it. If unsure, leave the default.
 - Press "Create". If this machine is Windows, the first time a window asking for administrator approval pops up; press "Yes". It only lets computers on the same network connect in.
-- The first time, it downloads the model (Qwen2.5 1.5B by default, about 2 GB) and the page shows the progress; then the first start measures speed, and when it is done the page goes to the overview.
+- The first time, it downloads the model (by default Qwen3.5 4B, about 5 GB, where this machine lends 7 GiB or more, otherwise Qwen2.5 1.5B, about 2 GB) and the page shows the progress; then the first start measures speed, and when it is done the page goes to the overview.
 
 ## 3. The other machines: join
 

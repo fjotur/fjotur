@@ -55,7 +55,7 @@ memory) and ask `lend these? [Y/n]`.
 fjotur pool create
 ```
 
-The first time it downloads a model (Qwen2.5 1.5B by default, about 2 GB) and shows progress. It ends by printing the
+The first time it downloads a model (by default Qwen3.5 4B, about 5 GB, where the machine lends 7 GiB or more, otherwise Qwen2.5 1.5B, about 2 GB) and shows progress. It ends by printing the
 endpoint's address and where its key is kept.
 
 On Windows the first `pool create` asks once for an administrator's approval, to let machines on the same network
@@ -88,13 +88,13 @@ A command that ends without an error is not proof. Check each of these:
    `PAUSED` or `stepping aside` means it is not lending right now; say why to the person.
 2. On the driver, `fjotur pool` lists units with `(machine <name>)` for every machine that joined. A machine missing
    here has not joined, whatever its own terminal said.
-3. Ask the pool something. `fjotur endpoint` prints the address and the file that holds the key. Read the key from that
+3. Ask the pool something. `fjotur endpoint` prints the address, the models (one of them is `<model>`) and the file that holds the key. Read the key from that
    file into the request; do not print it in the conversation.
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
   -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
-  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}]}'
+  -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
 That is for a Mac or Linux terminal. In PowerShell on Windows:

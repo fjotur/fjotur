@@ -44,7 +44,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 fjotur pool create
 ```
 
-第一次會下載一個模型（預設是 Qwen2.5 1.5B，大約 2 GB）並顯示進度。最後會印出端點的位址，以及它的金鑰存放在哪裡。
+第一次會下載一個模型（這台借得出 7 GiB 以上，預設是 Qwen3.5 4B，大約 5 GB；不到的話是 Qwen2.5 1.5B，大約 2 GB）並顯示進度。最後會印出端點的位址，以及它的金鑰存放在哪裡。
 
 在 Windows 上，第一次 `pool create` 會請管理員核准一次，讓同一個網路上的機器能連到這台（TCP 47311，只限區域網路）。由對方自己核准；先告訴對方這是做什麼用的。
 
@@ -70,12 +70,12 @@ fjotur join
 
 1. 在加入的機器上，`fjotur status` 會列出這台機器的名字和它加入的池子，並把它的單元列為執行中。`PAUSED` 或 `stepping aside` 表示它現在沒有在借出；向對方說明原因。
 2. 在驅動者上，`fjotur pool` 會為每台加入的機器列出帶有 `(machine <name>)` 的單元。這裡沒出現的機器就是還沒加入，不管它自己的終端機說了什麼。
-3. 問池子一個問題。`fjotur endpoint` 會印出位址，以及存放金鑰的檔案。從那個檔案把金鑰讀進請求裡；不要把它印在對話中。
+3. 問池子一個問題。`fjotur endpoint` 會印出位址、可用的模型（`<model>` 填其中一個），以及存放金鑰的檔案。從那個檔案把金鑰讀進請求裡；不要把它印在對話中。
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
   -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
-  -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}]}'
+  -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
 上面是給 Mac 或 Linux 終端機用的。在 Windows 的 PowerShell 裡：
