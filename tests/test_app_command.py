@@ -163,8 +163,8 @@ def test_a_pool_is_made_a_machine_invited_and_joined_and_it_leaves(tmp_path):
         assert (joiner.parent / "secrets" / "credential.json").stat().st_mode & 0o777 == 0o600
         assert not (joiner.parent / "secrets" / "invite.json").exists()  # traded, then gone
         before = (joiner.read_text(), (joiner.parent / "secrets" / "credential.json").read_text())
-        code, said = run(["join", text, "--settings", str(joiner)], tmp_path, run_host=started_host(joiner, []))
-        assert code == 2 and "did not take the invite" in said  # once
+        code, said = run(["join", text, "--no-wait", "--settings", str(joiner)], tmp_path, run_host=started_host(joiner, []))
+        assert code == 0 and "took this invite already" in said  # traded once, and it is in the pool by it
         assert (joiner.read_text(), (joiner.parent / "secrets" / "credential.json").read_text()) == before  # still in its pool
         code, said = run(["leave", "--no-uninstall", "--settings", str(joiner)], tmp_path)
         assert "mbp left the pool" in said and (driver.parent / "secrets" / "pool" / "revoked" / "mbp").exists()
