@@ -181,7 +181,7 @@ needs is in [docs/coding-tools.md](docs/coding-tools.md).
 - **Your coding tool on your own machines.** `fjotur connect` sets up Claude Code, OpenCode or Codex CLI to use the
   pool's model instead of a provider's ([docs/coding-tools.md](docs/coding-tools.md)).
 - **Models switched on the page.** Download a model on the Models screen and press Run: the pool serves it in
-  place of the one before. It is refused, with nothing changed, while the pool has work or the model doesn't fit.
+  place of the one before. It is refused, with nothing changed, while the pool has work or the model doesn't fit; there is [one more thing to know](#status-and-known-limitations) if you chose a length before.
 - **Batches.** Hand in many documents or a table's rows with one instruction on the local page, or use OpenAI's batch
   API ([docs/web-api.md](docs/web-api.md)). Your own programs can be shared out too: `fjotur run` hands a folder and a
   command to the pool, one job for each file.
@@ -352,6 +352,9 @@ Not yet: other model families, and machines of people you don't know.
 - **Upgrading on Windows (1.5.0 to 1.10.1):** `fjotur upgrade` can fail with `[WinError 32]` and leave the version there
   before. Run the [install command](#install) again instead, then restart the computer and log in: until then the
   Fjotur already running is the old one.
+- **Switching models after choosing a length (1.10.0 and 1.10.1):** if you chose a context length on the Models screen,
+  switching to another model there can leave the pool serving nothing for up to 30 minutes. What to do first is under
+  1.10.1 in the [changelog](CHANGELOG.md).
 - **Close to, not the same as, the original model.** The whole-number model differs a little from the floating-point
   one it was made from, so for the same prompt it does not always choose the same tokens the original would
   ([measured](#close-to-the-original-model)).
