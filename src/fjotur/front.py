@@ -891,7 +891,7 @@ class Pool:
                 # the same for the shortest (no device here begins the model's line) is no memory an owner could find.
                 # (A context longer than the model's file has positions for is a matter of length as well: it says
                 # to lower the context, where no lower one is held either.)
-                of_length = isinstance(error, NoPlacement) or getattr(error, "file_positions", None) is not None
+                of_length = isinstance(error, NoPlacement) or (isinstance(error, NotAssembled) and getattr(error, "file_positions", None) is not None)
                 if self._none_held is not None and of_length and str(self._none_held[1]) != str(error):
                     shortest, why = self._none_held
                     self.why_not = f"not even for {shortest} positions a request ({self.asked_context} were asked): {why}"
