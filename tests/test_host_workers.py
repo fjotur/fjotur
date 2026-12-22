@@ -202,6 +202,23 @@ def test_the_front_and_this_machines_units_together():
     assert all("127.0.0.1:47311" in w.args for w in planned.workers)  # they come to the front this machine runs
 
 
+def test_what_calls_the_entry_from_the_host_reads_its_key_where_the_front_was_given_it():
+    """Settings with a front and no ``key_file``, the key set in the environment, were taken by the front and then
+    stopped the host as it started: its questions and batches read the key from the file alone, and there was none."""
+    from fjotur.host.__main__ import entry_key
+
+    files = {"/somewhere/key": "k3y\n"}
+    settings = read_settings(FRONT_ONLY)
+    read = entry_key(settings, {"FJOTUR_KEY": "not this one"}, files.__getitem__)
+    assert read() == "k3y"
+    files["/somewhere/key"] = "a new one\n"  # (the page makes a new key while the host runs)
+    assert read() == "a new one"
+    no_file = read_settings(FRONT_ONLY.replace('key_file = "/somewhere/key"\n', ""))
+    assert no_file.key_file is None and entry_key(no_file, {"FJOTUR_KEY": "from the environment"})() == "from the environment"
+    with pytest.raises(SystemExit, match="key of its HTTP entry"):  # neither: said when the host starts
+        entry_key(no_file, {})
+
+
 def test_secrets_come_from_the_files_named_else_the_environment():
     from fjotur.host.__main__ import secrets_for
 

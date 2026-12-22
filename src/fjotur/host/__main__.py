@@ -169,6 +169,20 @@ def secrets_for(settings, environ, read=lambda path: pathlib.Path(path).read_tex
     return found
 
 
+def entry_key(settings, environ, read=lambda path: pathlib.Path(path).read_text(encoding="utf-8")) -> Callable[[], str]:
+    """How the key of the front's HTTP entry is read by what calls the entry from this host (its questions, its
+    batches, its page), each time it is wanted: from the file the settings name, read anew since a new key is
+    written there while the host runs; or else from this process's environment, as ``secrets_for`` gives it to
+    the front. Where there is neither it is said now, as ``secrets_for`` says it, and not when the key is first
+    wanted."""
+    if settings.key_file:
+        return lambda: read(settings.key_file).strip()
+    key = environ.get(KEY_VARIABLE, "")
+    if not key:
+        raise SystemExit(f"the front needs the key of its HTTP entry: name its file as 'key_file', or set {KEY_VARIABLE}")
+    return lambda: key
+
+
 def spawner(env: dict):
     def spawn(command: list[str]):
         return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
@@ -689,7 +703,9 @@ def main(argv=None) -> None:
             from .. import members
 
             invite_with = lambda name, role="owner": members.invite(pathlib.Path(settings.pool.folder), name, settings.pool.address, role=role)  # noqa: E731
+        read_key = entry_key(settings, os.environ) if settings.front else None
         actions = HostActions(settings_path, settings, pause_file=pause_file, yielding=yielding, restart=restart, invite=invite_with,
+                              entry_key=read_key,
                               tell_front=lambda line: supervisor.tell("front", line),
                               role=lambda: role[0], usage_state=usage_state, record_state=record_state, renamed=pool_soon.set,
                               lendable={u.name: u for u in propose(stock)},
@@ -712,8 +728,7 @@ def main(argv=None) -> None:
             from .asks import Asks, entry_stream
 
             whole = {name: (m.whole.sha256[:12] if m.whole else None) for name, m in pinned.items()}
-            key_path = pathlib.Path(settings.key_file)
-            actions.asks = Asks(settings_path.parent / "asks", entry_stream(settings.front.http_port, lambda: key_path.read_text(encoding="utf-8").strip()),
+            actions.asks = Asks(settings_path.parent / "asks", entry_stream(settings.front.http_port, read_key),
                                 revision_of=whole.get)
             for job_id in actions.asks.recover():
                 print(f"ASK {job_id} was lost: the host started again while it ran", flush=True)
@@ -724,16 +739,15 @@ def main(argv=None) -> None:
             from ..batch.schedule import Scheduler
 
             pool_now = lambda: snapshot.read(settings_path.parent / "pool.json", time.time)[0]  # noqa: E731
-            entry_key = lambda: key_path.read_text(encoding="utf-8").strip()  # noqa: E731
             # a plan names the weights it runs, as this version pins them (catalog.Model.weights_digest)
             ledger = Ledger(str(settings_path.parent / "batches.db"), time.time,
                             weights_of=lambda model: pinned[model].weights_digest() if model in pinned else None)
-            scheduler = Scheduler(ledger, entry_send(settings.front.http_port, entry_key), seats_from(pool_now))
+            scheduler = Scheduler(ledger, entry_send(settings.front.http_port, read_key), seats_from(pool_now))
             def machines_now():  # the pool's machines as its front last said them (with the driver's own); None until it has
                 pool = pool_now()
                 return None if pool is None else sorted({*(pool.get("machines") or {}), *([pool["driver"]] if pool.get("driver") else [])})
 
-            actions.batches = Desk(ledger, scheduler, entry_count(settings.front.http_port, entry_key),
+            actions.batches = Desk(ledger, scheduler, entry_count(settings.front.http_port, read_key),
                                    lambda model: (((pool_now() or {}).get("models") or {}).get(model) or {}).get("thinking"), machines_now)
             from ..batch.openai import OpenAIBatches
 

@@ -227,6 +227,30 @@ def actions_on(tmp_path, restarts):
     return HostActions(path, read_settings(SETTINGS), catalog_text=lambda: catalog, pause_file=tmp_path / "pause", restart=restarts.append), path
 
 
+def test_a_host_started_with_its_key_in_the_environment_gives_that_key_to_its_page_and_says_it_cannot_make_a_new_one(tmp_path):
+    """Settings that name no ``key_file``: the key is the one the host was started with. The page shows it and what
+    calls the entry uses it; a new key is not made from the page, since there is no file to write it to, and that
+    is said."""
+    from fjotur.host.actions import PageError
+
+    path = tmp_path / "host.toml"
+    path.write_text(SETTINGS.replace('key_file = "secrets/key"\n', ""))
+    settings = read_settings(path.read_text())
+    assert settings.key_file is None and settings.front is not None
+    restarts = []
+    actions = HostActions(path, settings, catalog_text=lambda: "{}", pause_file=tmp_path / "pause", restart=restarts.append,
+                          entry_key=lambda: "from the environment")
+    assert actions.entry() == (settings.front.http_port, "from the environment")
+    assert actions.endpoint()["key"] == "from the environment"
+    with pytest.raises(PageError, match="where the host is started"):
+        actions.new_key()
+    assert restarts == []
+    # (without that, as before: the file the settings name, and none is said)
+    plain = HostActions(path, settings, catalog_text=lambda: "{}", pause_file=tmp_path / "pause", restart=restarts.append)
+    with pytest.raises(PageError, match="name no file"):
+        plain.entry()
+
+
 def test_a_change_from_the_page_is_written_into_the_settings_as_the_owner_would(tmp_path):
     restarts = []
     actions, path = actions_on(tmp_path, restarts)

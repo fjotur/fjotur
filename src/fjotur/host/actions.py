@@ -95,9 +95,12 @@ class HostActions:
                  lendable: dict | None = None, role: Callable[[], str | None] = lambda: "owner", asks=None,
                  clock: Callable[[], float] = time.time, usage_state=None, record_state=None, system: str | None = None,
                  usage_to: str | None = None, renamed: Callable[[], None] = lambda: None,
-                 tell_front: Callable[[str], bool] | None = None):
+                 tell_front: Callable[[str], bool] | None = None, entry_key: Callable[[], str] | None = None):
         """``lendable``: the units this machine could lend that are not in its settings yet, by name (``plan.Unit``s as
-        ``plan.propose`` makes them), for the page to lend one it does not yet."""
+        ``plan.propose`` makes them), for the page to lend one it does not yet. ``entry_key``: how the key of the
+        front's HTTP entry is read, where it is not from the file the settings name (the environment the host was
+        started in: whoever starts the host knows)."""
+        self._entry_key = entry_key
         self.lendable, self._role = dict(lendable or {}), role
         self.asks = asks  # the questions this host runs (``asks.Asks``): on the driver only, for now
         self.batches = None  # the batches this host runs (``batch.desk.Desk``): on the driver only, set by whoever starts it
@@ -286,12 +289,15 @@ class HostActions:
 
     def _key_file(self) -> pathlib.Path:
         if not self.settings.key_file:
-            raise PageError("failed", "the settings name no file for the entry's key", 500)
+            raise PageError("failed", "the settings name no file for the entry's key: it is the one the host was started with, and is "
+                                      "changed where the host is started", 500)
         return self.path.parent / self.settings.key_file
 
     def entry(self) -> tuple[int, str] | None:
         if self.settings.front is None:
             return None
+        if self._entry_key is not None:
+            return self.settings.front.http_port, self._entry_key()
         return self.settings.front.http_port, self._key_file().read_text(encoding="utf-8").strip()
 
     def endpoint(self) -> dict:
