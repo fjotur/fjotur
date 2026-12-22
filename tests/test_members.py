@@ -470,5 +470,5 @@ def test_an_invite_says_the_address_behind_a_name_for_a_machine_that_cannot_look
 def test_only_a_home_network_s_name_needs_the_address_behind_it():
     from fjotur.reach import behind_name
 
-    assert behind_name("Alexs-Mac-mini.local:47311", lambda: "192.168.1.7") == "192.168.1.7"
-    assert behind_name("192.168.1.7:47311", lambda: "192.168.1.7") is None and behind_name("mini.tail1234.ts.net:47311", lambda: "x") is None
+    assert behind_name("mini.local:47311", lambda: "192.0.2.7") == "192.0.2.7"
+    assert behind_name("192.0.2.7:47311", lambda: "192.0.2.7") is None and behind_name("mini.tail1234.ts.net:47311", lambda: "x") is None
