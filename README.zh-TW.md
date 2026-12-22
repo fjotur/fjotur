@@ -14,7 +14,7 @@
 [![Release](https://img.shields.io/github/v/release/fjotur/fjotur)](https://github.com/fjotur/fjotur/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-[安裝](#安裝) · [快速開始](#快速開始) · [模型](#模型) · [運作方式](#運作方式) ·
+[安裝](#安裝) · [更新](#更新) · [快速開始](#快速開始) · [模型](#模型) · [運作方式](#運作方式) ·
 [限制](#現況與已知限制) · [文件](#文件) · [參與貢獻](CONTRIBUTING.zh-TW.md)
 
 </div>
@@ -159,6 +159,22 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 
 要把 Fjotur 從一台機器上拿掉，`fjotur uninstall` 會讓它停止執行。`fjotur uninstall --purge` 還會移除它放進來的其他所有東西：它的設定（在建立池子的那台機器上，也包括池子的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。
 
+## 更新
+
+池子裡的每一台機器都要更新，要在每一台上各做一次。
+
+在 Mac 或 Linux 上（終端機）：
+
+```bash
+fjotur upgrade
+```
+
+在 Windows 上，請重跑一次安裝指令（PowerShell）。從 1.10.1 或更早的版本更新時，之後要把電腦重新啟動並登入；在那之前，正在執行的 Fjotur 還是舊版（[原因](#現況與已知限制)）。
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
+```
+
 ## 快速開始
 
 在最常開著的那台機器上建立池子：在安裝程式打開的網頁上，選一個模型和要留多少記憶體給自己用，或在終端機執行下面的指令。第一次會下載一個模型（建立池子時這台借得出 7 GiB 以上，預設是 Qwen3.5 4B，大約 5 GB；不到 7 GiB 則是 Qwen2.5 1.5B，大約 2 GB）：
@@ -200,7 +216,7 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
 | `fjotur status` | 這台機器現在在做什麼 |
 | `fjotur pause` / `fjotur resume` | 停止借出這台機器 / 再借出它 |
 | `fjotur leave` | 這台機器離開池子 |
-| `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過。在 Windows 上，目前請改成重跑一次[安裝指令](#安裝)，再把電腦重新啟動並登入（[原因](#現況與已知限制)） |
+| `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過。在 Windows 上請改成重跑一次安裝指令，見[更新](#更新) |
 | `fjotur run [--each 'data/*'] -- <指令>` | 把這個資料夾和一個指令交給池子當指令工作,`--each` 對到的每個檔案各一個;交出去之前先列出計畫 |
 | `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | 追蹤一批指令工作 / 把做完的拿回 `./fjotur-out/` / 停掉它 |
 | `fjotur jobs status` | 這台機器上正在跑與排隊中的指令工作 |

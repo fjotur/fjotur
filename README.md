@@ -14,7 +14,7 @@
 [![Release](https://img.shields.io/github/v/release/fjotur/fjotur)](https://github.com/fjotur/fjotur/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [Models](#models) · [How it works](#how-it-works) ·
+[Install](#install) · [Updating](#updating) · [Quick start](#quick-start) · [Models](#models) · [How it works](#how-it-works) ·
 [Limitations](#status-and-known-limitations) · [Docs](#documentation) · [Contributing](CONTRIBUTING.md)
 
 </div>
@@ -236,6 +236,23 @@ installed program, the `fjotur` command and, on a Mac, Fjotur.app. It lists each
 Python and the download cache that `uv` keeps are left, as other programs may use them: `uv cache clean` empties the
 cache.
 
+## Updating
+
+Update every machine in the pool: each one is updated on its own.
+
+On a Mac or a Linux machine (a terminal):
+
+```bash
+fjotur upgrade
+```
+
+On a Windows PC, run the install command again (PowerShell). Coming from 1.10.1 or earlier, then restart the computer
+and log in: until then the Fjotur already running is the old one ([why](#status-and-known-limitations)).
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
+```
+
 ## Quick start
 
 On the machine that stays on most, create the pool: on the page the installer opened, pick a model and how much memory
@@ -285,7 +302,7 @@ it can't do there is in [docs/web-api.md](docs/web-api.md).
 | `fjotur status` | What this machine is doing now |
 | `fjotur pause` / `fjotur resume` | Stop lending this machine / lend it again |
 | `fjotur leave` | This machine leaves the pool |
-| `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does. On Windows, for now run the [install command](#install) again instead, then restart the computer and log in ([why](#status-and-known-limitations)) |
+| `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does. On Windows, run the install command again instead: see [Updating](#updating) |
 | `fjotur run [--each 'data/*'] -- <command>` | Hands this folder and a command to the pool as command jobs, one for each file `--each` matches; it shows the plan first |
 | `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | Follows a batch of command jobs / fetches what is done into `./fjotur-out/` / stops it |
 | `fjotur jobs status` | The command jobs running and queued on this machine |
