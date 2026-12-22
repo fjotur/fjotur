@@ -2586,6 +2586,85 @@ def test_a_pool_that_keeps_no_conversation_says_what_follows_and_why_not_one():
         point.close()
 
 
+def _keeping(memory, common, rewinds=False, **told):
+    """A pool of one device with so much memory, told to keep so many beginnings new conversations share, whose
+    model's jobs are taken back to their start only (so that a kept conversation is two jobs' memory, and the
+    beginnings are kept at all) unless ``rewinds``."""
+    from fjotur.front import Pool
+
+    point, engine = MeetingPoint(SECRET), FakeEngine()
+    if not rewinds:
+        engine.gives_back = 1
+    server = AgentServer(DeviceAgent("a", engine, memory), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, keep_common=common,
+                **{"keep": None, **told})
+    assert point.came("a", ARRIVAL)
+    look = lambda: pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)  # noqa: E731
+    look()
+    return point, server, pool, look
+
+
+@pytest.mark.parametrize("memory, common, kept, why", [
+    # room for two jobs' memory besides the model's seat: a conversation, and not the two beginnings with it
+    (1000, 2, (1, 0), "1 kept without the beginnings new conversations share, so a new conversation is read from its start: with them, 1 would not fit"),
+    # for four: one conversation with its beginnings comes before two without
+    (1500, 2, (1, 2), "4 would not fit"),
+    # ... and where four beginnings were asked for, which one conversation does not fit with: as many as fit without
+    (1500, 4, (2, 0), "2 kept without the beginnings new conversations share, so a new conversation is read from its start: with them, 1 would not fit"),
+    (1500, 0, (2, 0), "4 would not fit"),  # told to keep none: nothing to go without, and nothing said of it
+    (800, 2, (0, 0), "no conversation is kept at 8 tokens, so every turn of one is read whole again: 1 would not fit"),  # not one, either way
+])
+def test_where_a_conversation_fits_only_without_the_beginnings_new_ones_share_it_is_kept_without_them(memory, common, kept, why):
+    """Kept with the beginnings new conversations share, a conversation took four jobs' memory on a model whose jobs
+    are not taken back partway, and where that did not fit beside the model as it is laid out, nothing was kept:
+    every turn of a conversation was read whole again. Now the conversations that fit without the beginnings are
+    kept: a next turn reads only what is new, a new conversation is read from its start, and the pool says so."""
+    point, server, pool, _ = _keeping(memory, common)
+    try:
+        assert pool.made is not None and (pool.kept, pool.kept_common) == kept, pool.kept_why
+        assert pool.kept_why.startswith(why), pool.kept_why
+        assert ("without the beginnings" in pool.kept_why) == (kept[0] > 0 and kept[1] == 0 and common > 0)
+        assert pool.queue._keep_common == kept[1]  # the line that stands was opened to keep what was weighed
+        assert pool.try_contexts((8,))[8]["kept"] == kept[0]  # ... and a context is weighed with it
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_model_whose_jobs_are_taken_back_any_number_of_tokens_and_a_pool_told_how_many_to_keep_go_without_nothing():
+    """The beginnings are kept only where a job is not taken back partway: on a model where it is, they are no part
+    of what a conversation takes, and nothing is tried without them. And a pool told how many conversations to keep
+    keeps them as it was told, beginnings and all, or is not served."""
+    point, server, pool, _ = _keeping(600, 2, rewinds=True)  # (not one conversation fits: as before)
+    try:
+        assert (pool.kept, pool.kept_common) == (0, 0) and pool.kept_why.startswith("no conversation is kept at 8 tokens")
+    finally:
+        server.close()
+        point.close()
+    point, server, pool, _ = _keeping(1000, 2, keep=1)  # (where one is kept only without them, when it is chosen)
+    try:
+        assert pool.made is None and "4 kept" in pool.why_not and pool.kept == 0
+    finally:
+        server.close()
+        point.close()
+
+
+def test_what_a_pool_says_it_keeps_is_what_the_line_that_stands_was_opened_to_keep():
+    """A line whose devices and seats have not changed goes on with its jobs through a layout made again, and is
+    not opened anew because what would be kept has changed: what the pool says it keeps (conversations, and the
+    beginnings new ones share) is what that line keeps, not what a new one would."""
+    point, server, pool, _ = _keeping(5000, 2)
+    try:
+        assert (pool.kept, pool.kept_common) == (4, 2)
+        stood = pool.queue
+        pool._asked_common = 0  # (as where the same devices would now be weighed to keep the four without them)
+        pool.lay_out()
+        assert pool.queue is stood and (pool.kept, pool.kept_common) == (4, 2) == (stood._keep, stood._keep_common)
+    finally:
+        server.close()
+        point.close()
+
+
 @pytest.mark.parametrize("told", [None, 4])
 def test_a_pool_not_told_how_many_conversations_to_keep_keeps_as_many_as_fit_beside_the_model(told):
     """Not told, a pool keeps the answered conversations that fit beside the model, up to ``KEEP_MOST``, and never one
