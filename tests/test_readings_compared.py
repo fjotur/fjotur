@@ -123,6 +123,25 @@ def test_a_small_model_read_by_its_original_and_by_its_whole_number_file_from_th
     run(library_reads, folder, tmp_path / "texts.json", tmp_path / "half.npz", "--best", 32, "--whole", 50, "--dtype", "bfloat16")
     run(library_reads, folder, tmp_path / "texts.json", tmp_path / "reference.npz", "--best", 32, "--whole", 50, "--by", "reference")
     ours, right = np.load(tmp_path / "library.npz"), np.load(tmp_path / "reference.npz")
+    # in groups, and ended after the second of them: gone on with from there, and the same is kept
+    grouped, read, asked_of = ("--best", 32, "--whole", 50, "--by", "reference", "--groups", 3), library_reads.read, []
+
+    def ended(args, some, at):
+        asked_of.append(len(some))
+        if len(asked_of) == 3:
+            raise KeyboardInterrupt
+        return read(args, some, at)
+
+    monkeypatch.setattr(library_reads, "read", ended)
+    with pytest.raises(KeyboardInterrupt):
+        run(library_reads, folder, tmp_path / "texts.json", tmp_path / "grouped.npz", *grouped)
+    assert not (tmp_path / "grouped.npz").exists() and len(list(tmp_path.glob("grouped.group-*"))) == 2
+    with pytest.raises(SystemExit, match="another reading"):
+        run(library_reads, folder, tmp_path / "others.json", tmp_path / "grouped.npz", *grouped)
+    run(library_reads, folder, tmp_path / "texts.json", tmp_path / "grouped.npz", *grouped)
+    assert len(asked_of) == 4 and sum(asked_of[:3]) == len(texts) and asked_of[3] == asked_of[2] and not list(tmp_path.glob("grouped.group-*"))
+    with np.load(tmp_path / "grouped.npz") as again:
+        assert set(again.files) == set(right.files) and all(np.array_equal(again[name], right[name]) for name in right.files)
     assert len(ours["tokens"]) == sum(len(text["tokens"]) for text in texts) and len(ours["full"]) == 50
     assert np.abs(ours["logp"] - right["logp"]).max() < 1e-3 and (ours["tokens"][:, 0] == right["tokens"][:, 0]).mean() > 0.99
     for original in ("library", "reference"):
