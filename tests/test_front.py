@@ -2436,6 +2436,45 @@ def test_a_round_of_the_watch_is_marked_when_it_ends_even_when_it_fails():
     assert len(marks) == 3  # the first round, the one that failed, and the one after it
 
 
+def test_a_layout_says_what_it_was_predicted_to_take_so_that_it_can_be_held_against_what_is_measured(capsys):
+    """What the placement predicted for the layout that stands (a written token, and the request it was weighed by)
+    is said when it is laid out and kept in what the pool tells of itself: without it a layout chosen on a wrong
+    prediction cannot be told from one that was right."""
+    there = Devices({"a": 200, "b": 200}, peers=True, probe=2)
+    try:
+        chosen = there.pool.made.serving.plan.chosen
+        said = there.pool.predicted()
+        assert said["ms_per_token"] == chosen.ms_per_token and said["ms_per_token"] > 0
+        if chosen.weighed is not None:  # weighed by a request: its reading besides its writing
+            assert said["request_ms"] == chosen.weighed and said["request"] == {"prompt": 4, "written": 500}
+        line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("PREDICTED "))
+        assert f"a token written in {chosen.ms_per_token:.2f} ms" in line
+    finally:
+        there.close()
+    from fjotur.front import Pool
+    assert Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now").predicted() is None  # nothing laid out
+
+
+def test_a_pool_that_keeps_no_conversation_says_what_follows_and_why_not_one():
+    """Where not one answered conversation fits beside the model, the pool says what that means to whoever talks to
+    it (each turn is read whole again) and why one does not fit: not why four would not, which says nothing of one."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    agent = DeviceAgent("a", FakeEngine(), 500)  # room for the model and a request, not for a conversation besides
+    server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, keep=None)
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert pool.made is not None and pool.kept == 0
+        assert pool.kept_why.startswith("no conversation is kept at 8 tokens, so every turn of one is read whole again: 1 would not fit")
+        assert "4 kept" not in pool.kept_why and "1 kept" in pool.kept_why  # the reckoning is the one for a single conversation
+    finally:
+        server.close()
+        point.close()
+
+
 @pytest.mark.parametrize("told", [None, 4])
 def test_a_pool_not_told_how_many_conversations_to_keep_keeps_as_many_as_fit_beside_the_model(told):
     """Not told, a pool keeps the answered conversations that fit beside the model, up to ``KEEP_MOST``, and never one

@@ -899,6 +899,11 @@ class Pool:
                 raise
             self.made, self.queue, self.why_not, self.missing = made, queue, "", None
             self._watch_line(made, queue)
+            said = self.predicted()
+            if said is not None:  # (said once a layout stands: what it was chosen on, beside what PACE then measures)
+                print(f"PREDICTED {self._weights}: a token written in {said['ms_per_token']:.2f} ms"
+                      + (f"; {said['request']['prompt']} positions read and {said['request']['written']} written in {said['request_ms'] / 1000:.1f} s"
+                         if "request" in said else ""), flush=True)
             if self._book is not None:
                 self._book.laid_out(self._weights, self.planned_bytes(made), [name for name, _ in line_of(made.serving.plan)])
                 for name, agent in agents.items():
@@ -1049,6 +1054,21 @@ class Pool:
         latest = self._watch.latest if self._watch is not None else None
         return None if latest is None else latest.ms
 
+    def predicted(self) -> dict | None:
+        """What the placement predicted for the layout that stands: a written token in milliseconds, and, where it
+        was weighed by a request (``_request``), that request and what it was predicted to take, reading and writing.
+        None where nothing is laid out or nothing was timed. To be held against what is measured (``pace_ms``): a
+        layout is chosen on these numbers."""
+        with self._lock:
+            made = self.made
+            if made is None or made.serving.plan.chosen.ms_per_token is None:
+                return None
+            chosen, weighed = made.serving.plan.chosen, self._request({**self._placement, "context_tokens": self._fitting})
+        said = {"ms_per_token": chosen.ms_per_token}
+        if chosen.weighed is not None and weighed is not None:
+            said.update(request_ms=chosen.weighed, request={"prompt": weighed.prompt, "written": weighed.written})
+        return said
+
     def _with_drafts(self, made: Assembled, agents, plan) -> Assembled:
         """The layout again with what drafting costs on its main line, where that line's last device has the model's
         own guessing layer (``Serving.drafts``): measured once the line stands, as the costs of guessing beside it are,
@@ -1104,7 +1124,10 @@ class Pool:
     def _keep_for(self, measured, agents: dict, busy: dict, placement: dict) -> tuple[int, str | None]:
         """How many answered conversations to keep, where it is chosen: the most up to ``KEEP_MOST`` with which the
         model is laid out as it is keeping none (the same devices, the same layers on each, no fewer seats), and why
-        not more. Remembering a conversation never takes a layer off a device or a seat from a request."""
+        not more. Remembering a conversation never takes a layer off a device or a seat from a request.
+
+        Where that is none, the reason is why not one, and it says what follows for whoever uses the pool: each turn
+        of a conversation is read whole again. (Why four would not fit says nothing of why one does not.)"""
         if any(name in self._told for name in agents):
             return 0, "what a conversation takes on this engine is not known beforehand"
         if self._asked_keep is not None:
@@ -1114,18 +1137,22 @@ class Pool:
         except (NotAssembled, NoPlacement):
             return 0, "the model is not laid out"
         line = line_of(alone.serving.plan)
-        why = None
+        why, why_not_one = None, None
         for keep in range(KEEP_MOST, 0, -1):
             try:
                 made = self._weigh(measured, agents, None, busy, placement, keep=keep)
             except (NotAssembled, NoPlacement) as error:
-                why = why or f"{keep} would not fit: {str(error) or type(error).__name__}"
-                continue
-            if line_of(made.serving.plan) == line and made.serving.main_seats >= alone.serving.main_seats:
-                return keep, why
-            why = why or (f"{keep} would take a seat from requests" if line_of(made.serving.plan) == line
-                          else f"{keep} would move layers: {said(made)}")
-        return 0, why
+                said_why = f"{keep} would not fit: {str(error) or type(error).__name__}"
+            else:
+                if line_of(made.serving.plan) == line and made.serving.main_seats >= alone.serving.main_seats:
+                    return keep, why
+                said_why = (f"{keep} would take a seat from requests" if line_of(made.serving.plan) == line
+                            else f"{keep} would move layers: {said(made)}")
+            why = why or said_why
+            if keep == 1:
+                why_not_one = said_why
+        return 0, (f"no conversation is kept at {placement.get('context_tokens', 2048)} tokens, so every turn of one is read whole again: "
+                   f"{why_not_one}")
 
     def trips(self) -> dict[str, float]:
         """Device -> the round trip to it from here in milliseconds, as measured when it came."""
@@ -2612,6 +2639,7 @@ def main(argv: list[str] | None = None) -> None:
                                          "wrote": {line: dict(found) for line, found in list(pool.wrote.items())},
                                          "whole_bytes": pool.whole_bytes(),
                                          "pace_ms": None if pool.pace_ms() is None else round(pool.pace_ms(), 1),
+                                         "predicted": pool.predicted(),  # what the layout was chosen on, to hold against pace_ms
                                          # whether the model thinks before it answers: "optional", "always"; left out if not
                                          **({"thinking": codecs[weights].thinking} if codecs[weights].thinking else {}),
                                          # how hard it may be asked to think (``reasoning_effort``); left out if it is not asked
