@@ -36,6 +36,7 @@ class Rules:
     longest_wait: float = 60.0
     window: float = 600.0  # seconds over which ends are counted
     most_ends: int = 5  # more ends than this in the window: left stopped
+    tell_grace: float = 2.0  # seconds a line told to a worker about to be stopped may take to be written
     stop_grace: float = 12.0  # seconds a worker is given to stop once its input is closed: a service manager gives
                               # the host 20 s after SIGTERM before it is killed, and the host needs some of them
 
@@ -122,6 +123,20 @@ class Supervisor:
         except (OSError, ValueError):  # it is ending
             return False
 
+    def _tell_first(self, worker: _Worker, line: str) -> None:
+        """A line to a worker about to be stopped, without waiting on it for long: one that reads nothing while its
+        input is full would keep the write, and with it the stop, for good. That one is ended at once."""
+        process, took = worker.process, []
+        telling = threading.Thread(target=lambda: took.append(self.tell(worker.name, line)), daemon=True)
+        telling.start()
+        telling.join(self.rules.tell_grace)
+        if telling.is_alive():
+            self.say(f"NOT ASKED {worker.name}: its input is full and it reads none of it; ended at once")
+            process.kill()
+            telling.join(self.rules.tell_grace)  # (the write ends once nothing holds the other end)
+        elif not took[0]:
+            self.say(f"NOT ASKED {worker.name}: its input takes no line")
+
     def snapshot(self) -> dict:
         """Each worker as it stands now: for this machine's own owner (``fjotur status``), not for the pool."""
         now = self.clock()
@@ -190,12 +205,17 @@ class Supervisor:
         if chosen:
             self.say(f"LETTING GO {', '.join(w.name for w in chosen)}: {why}")
 
-    def restart(self, name: str, why: str) -> None:
-        """Stop this worker and start it again at once (it is stuck, not ended): not counted as one that ended."""
+    def restart(self, name: str, why: str, first: str | None = None) -> None:
+        """Stop this worker and start it again at once (it is stuck, not ended): not counted as one that ended.
+        ``first``: a line written to its input before that is closed (what a stuck one stands at is asked while it
+        still stands there). Whether it reads and answers it is its own matter: it is stopped all the same, and one
+        whose input takes no line is said so."""
         worker = self.workers[name]
         if worker.process is None or worker.held or self.stopping:
             return
         self.say(f"RESTARTING {name}: {why}")
+        if first is not None:
+            self._tell_first(worker, first)
         self._stop([worker])
         worker.start_at = self.clock()
 

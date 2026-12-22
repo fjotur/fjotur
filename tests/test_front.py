@@ -2200,6 +2200,46 @@ def test_a_length_asked_for_again_is_weighed_anew_not_served_as_short_as_the_dev
         point.close()
 
 
+def test_a_front_asked_where_its_threads_stand_says_each_with_the_call_it_waits_in_and_asks_its_devices_nothing():
+    """A front whose host takes it for stuck is started again, and what it waited on went with it. Asked first, it
+    says every thread of it and the calls that thread stands in, and does nothing more for that line: only a change
+    written to it is followed by what a change is followed by."""
+    import threading
+    import time
+
+    from fjotur.front import hear
+
+    let_go, there = threading.Event(), threading.Event()
+
+    def asks_a_device_that_never_answers():
+        there.set()
+        let_go.wait(30)
+
+    watch = threading.Thread(target=asks_a_device_that_never_answers, name="the watch", daemon=True)
+    watch.start()
+    said, changed = [], []
+    try:
+        assert there.wait(5)
+        for _ in range(200):  # the thread has said it is there a moment before it waits
+            said.clear()
+            hear(['{"threads": true}\n'], {}, None, said.append, lambda: changed.append("asked"))
+            if "let_go.wait(30)" in said[0]:
+                break
+            time.sleep(0.01)
+    finally:
+        let_go.set()
+        watch.join(5)
+    assert len(said) == 1 and changed == []
+    assert said[0].startswith("THREADS of process ") and said[0].endswith("\nTHREADS END")
+    of_the_watch = said[0][said[0].index("-- the watch"):].split("\n-- ")[0]
+    assert "asks_a_device_that_never_answers" in of_the_watch and "let_go.wait(30)" in of_the_watch
+    assert "-- MainThread" in said[0] and "test_a_front_asked_where_its_threads_stand" in said[0]  # the thread that was asked, too
+    said.clear()
+    hear(['{"threads": false}\n', "\n", '{"threads": true, "context": {"m": 16}}'], {}, None, said.append, lambda: changed.append("changed"))
+    assert [line.split(":")[0] for line in said] == ["NOT DONE (not a change this front knows)", "NOT DONE context m=16"]
+    assert changed == ["changed", "changed"]  # (a line that is no ask is a change, done or not, as before)
+
+
 def test_a_context_written_to_the_front_lays_the_model_out_again_and_one_that_cannot_fit_leaves_it_as_it_was():
     from fjotur.front import Pool, said_to_front
 

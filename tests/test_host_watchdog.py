@@ -140,6 +140,104 @@ def test_a_restart_stops_the_front_and_starts_it_again_at_once_without_counting_
     assert supervisor.workers["front"].ends == [] and "RESTARTING front: a look at the devices has run 1900 s" in said
 
 
+def test_a_front_whose_long_look_at_the_devices_has_just_ended_is_not_taken_for_one_whose_watch_stopped():
+    """A round of the watch is over only after its look and what follows it (weighing the contexts, saying what each
+    device holds). A look that took minutes, as when devices that came back are measured again, leaves a few seconds
+    where no look runs and the round is minutes old: the watch goes on, and is given its time from the look's end."""
+    front = Front()
+    watch = front.watch()
+    front.state.update(looking_for_s=190.0, watched_s=195.0)
+    assert front.run(watch, 20) == []
+    front.state.update(looking_for_s=0.0, watched_s=205.0)  # the look has ended, the round has not yet
+    assert front.run(watch, 20) == []
+    front.state["watched_s"] = 3.0
+    assert front.run(watch, 600) == []
+    front.state.update(looking_for_s=150.0, watched_s=155.0)
+    assert front.run(watch, 10) == []
+    front.state.update(looking_for_s=0.0, watched_s=280.0)  # ... but one that stays there after its look is stuck
+    assert front.run(watch, 110) == []
+    front.state["watched_s"] = 300.0
+    assert front.run(watch, 20) == ["its watch over the devices has not gone round for 300 s"]
+
+
+class Heard(Process):
+    """A worker that keeps what is written to its input, and when that input was closed."""
+
+    def __init__(self, takes=True):
+        super().__init__()
+        self.got, self.takes = [], takes
+
+    def write(self, text):
+        if not self.takes:
+            raise BrokenPipeError("it reads no more")
+        self.got.append(text)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.got.append("its input closed")
+        super().close()
+
+
+def test_a_front_started_again_as_stuck_is_written_a_line_before_its_input_is_closed():
+    """What the host asks of a front it takes for stuck (where its threads stand) is written to its input before that
+    is closed. One whose input takes no line any more is said so, and stopped and started again all the same."""
+    started, said = [], []
+
+    def spawn(command):
+        started.append(Heard(takes=len(started) != 1))
+        return started[-1]
+
+    supervisor = Supervisor({"front": ["front"]}, spawn, say=said.append, clock=lambda: 0.0, rules=Rules())
+    supervisor.step()
+    supervisor.restart("front", "its watch over the devices has not gone round for 202 s", first='{"threads": true}')
+    assert started[0].got == ['{"threads": true}\n', "its input closed"] and started[0].ended == 0
+    supervisor.step()
+    supervisor.restart("front", "its watch over the devices has not gone round for 130 s", first='{"threads": true}')
+    assert started[1].got == ["its input closed"] and said.count("NOT ASKED front: its input takes no line") == 1
+    supervisor.step()
+    assert len(started) == 3 and said.count("STOPPED front") == 2
+    supervisor.restart("front", "a look at the devices has run 1900 s")  # no line: nothing is written
+    assert started[2].got == ["its input closed"]
+
+
+def test_a_front_that_reads_nothing_while_its_input_is_full_does_not_hold_its_restart():
+    """A write to a full pipe nobody reads waits for good. The line asked first must not keep the host there: such a
+    front is ended at once, and the next is started."""
+    import threading
+
+    class Full(Heard):
+        def __init__(self):
+            super().__init__()
+            self.gone = threading.Event()
+
+        def write(self, text):
+            self.gone.wait(20)
+            raise BrokenPipeError("nothing holds the other end")
+
+        def kill(self):
+            super().kill()
+            self.gone.set()
+
+    started, said = [], []
+
+    def spawn(command):
+        started.append(Full() if not started else Heard())
+        return started[-1]
+
+    supervisor = Supervisor({"front": ["front"]}, spawn, say=said.append, clock=lambda: 0.0, rules=Rules(tell_grace=0.05))
+    supervisor.step()
+    done = threading.Thread(target=lambda: supervisor.restart("front", "its watch over the devices has not gone round for 300 s",
+                                                               first='{"threads": true}'), daemon=True)
+    done.start()
+    done.join(5)
+    assert not done.is_alive() and started[0].gone.is_set()  # (ended, not waited on)
+    assert "NOT ASKED front: its input is full and it reads none of it; ended at once" in said and "STOPPED front" in said
+    supervisor.step()
+    assert len(started) == 2 and supervisor.workers["front"].ends == []
+
+
 class Talking(Process):
     """A worker whose lines are given to it as the test goes: what it says of the jobs it computes for."""
 

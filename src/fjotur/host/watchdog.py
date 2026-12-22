@@ -10,8 +10,10 @@ that is only slow must not be started again for it, so what counts is narrow:
   one waiting it is given longer);
 - it is not taking requests ``starting`` seconds after it was started;
 - it has not said how it stands for ``silent`` seconds (what it says comes from its own file);
-- no look is running, yet its watch over the devices has not gone round for ``unwatched`` seconds: the thread that
-  looks has stopped, or waits outside a look, and the front answers but never takes a device again.
+- no look is running, nor was one seen running in the last ``unwatched`` seconds, yet its watch over the devices has
+  not gone round for that long: the thread that looks has stopped, or waits outside a look, and the front answers
+  but never takes a device again. (A round ends after its look and what follows it, so right after a look of
+  minutes the round is minutes old with no look running; that is a watch going on.)
 
 An idle front, one that holds no model, one laying a model out, and one writing a long answer are none of these. It is
 started again at most ``most_an_hour`` times an hour; past that the watchdog says so and leaves it to its owner.
@@ -36,6 +38,7 @@ class FrontWatch:
     def started(self) -> None:
         """The front was (re)started now."""
         self.since, self.answered, self.missed, self.last = self.clock(), False, 0, None
+        self.looked: float | None = None  # when it was last seen in a look at the devices
         self._said_spent = False
 
     def look(self) -> str | None:
@@ -68,8 +71,13 @@ class FrontWatch:
             return f"a look at the devices has run {looking:.0f} s"
         if looking > self.stuck_with_demand and state.get("unserved_recently", 0):
             return f"a look at the devices has run {looking:.0f} s while requests were turned away"
+        if looking:
+            self.looked = now
+        # A round of the watch ends after its look and what follows that, so a look of minutes leaves a round minutes
+        # old with no look running: the watch is given its time from when it was last seen looking, too.
         watched = state.get("watched_s")
-        if not looking and isinstance(watched, (int, float)) and watched > self.unwatched:
+        since_looking = self.unwatched + 1 if self.looked is None else now - self.looked
+        if not looking and isinstance(watched, (int, float)) and watched > self.unwatched and since_looking > self.unwatched:
             return f"its watch over the devices has not gone round for {watched:.0f} s"
         if not state.get("ready"):
             return f"it has not taken requests {up:.0f} s after it was started" if up > self.starting else None

@@ -785,7 +785,8 @@ def main(argv=None) -> None:
                 watched["started_at"] = front.started_at
                 front_watch.started()
             elif why := front_watch.look():
-                supervisor.restart("front", why)
+                # (it is asked where each of its threads stands before it is stopped: what it waited on is gone with it)
+                supervisor.restart("front", why, first=json.dumps({"threads": True}))
         if lending_memory is not None:
             try:
                 lending_memory.look()

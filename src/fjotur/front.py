@@ -2025,6 +2025,47 @@ def with_trips(reports: Mapping[str, dict], trips: Mapping[str, float], machine_
             for name, report in reports.items()}
 
 
+def where_threads_stand(most: int = 40) -> str:
+    """Every thread of this process with the calls it stands in, the innermost last (``most`` of them at the most): a
+    thread that waits for something that never comes shows by the call it waits in. Nothing has failed where this is
+    said; its last line, ``THREADS END``, tells one said whole from one cut short."""
+    try:
+        names = {thread.ident: thread.name for thread in threading.enumerate()}
+        frames = sorted(sys._current_frames().items(), key=lambda one: names.get(one[0], ""))
+        stands = "\n".join(f"-- {names.get(ident, f'thread {ident}')}\n" + "".join(traceback.format_stack(frame, limit=most)).rstrip()
+                           for ident, frame in frames)
+    except Exception as e:  # noqa: BLE001 - asked of a front taken for stuck: what cannot be said must not end it another way
+        return f"THREADS not said: {type(e).__name__}: {e}"
+    return (f"THREADS of process {os.getpid()}, {len(frames)} of them, where each stands (asked, nothing has failed; the innermost call last):\n"
+            f"{stands}\nTHREADS END")
+
+
+def asks_where_threads_stand(line: str) -> bool:
+    """Whether a line written to the front's input is ``{"threads": true}``: what a host asks of a front it takes for
+    stuck, before it starts it again."""
+    import json
+
+    try:
+        return json.loads(line) == {"threads": True}
+    except ValueError:
+        return False
+
+
+def hear(lines, pools: Mapping[str, "Pool"], entry, say: Callable[[str], None], changed: Callable[[], None]) -> None:
+    """Take each line written to the front's input until it ends. One that asks where the threads stand is answered
+    and nothing more is done for it: a front asked that is taken for stuck, and asking its devices anything then
+    could keep it from seeing its input end. Any other is a change (``said_to_front``): what came of it is said, and
+    ``changed`` is called."""
+    for line in lines:
+        if asks_where_threads_stand(line):
+            say(where_threads_stand())
+            continue
+        told = said_to_front(line, pools, entry)
+        if told:
+            say(told)
+            changed()
+
+
 def said_to_front(line: str, pools: Mapping[str, "Pool"], entry) -> str:
     """Do what one line written to the front's input asks, and say what came of it. ``{"context": {WEIGHTS: TOKENS}}``:
     lay that model out again for so many positions a request, with no new start, and serve it for them once that
@@ -2694,11 +2735,7 @@ def main(argv: list[str] | None = None) -> None:
             pool.on_working = changed.set
             pool.others_work = lambda pool=pool: any(other._line_has_work() for other in pools.values() if other is not pool)
         # Until whoever started us closes our input or goes away; each line it writes is a change to make while running.
-        for line in sys.stdin:
-            told = said_to_front(line, pools, entry)
-            if told:
-                print(told, flush=True)
-                write_status()
+        hear(sys.stdin, pools, entry, lambda told: print(told, flush=True), write_status)
         print("STOPPING: standard input has ended", flush=True)
     finally:
         if server is not None:
