@@ -88,10 +88,16 @@ On the one-PC setup, from 1.10.1 a long prompt is read through: one of 127,916 t
 after 1,194 s, and one of 64,456 after 436 s. In 1.10.0 a request there stopped when 32,768 tokens had been read, so
 choose a context of 32K or less if you stay on 1.10.0.
 
-Reading a long new prompt is the slow part. The next turn of the same conversation does not read again what came
-before, only what is new. Only a small result passes between the machines for each token, never the weights. The one-PC
-setup is slower because the layers that don't fit on the card run on the PC's processor, which is slower at this than the
-Mac's.
+Reading a long new prompt is the slow part. The next turn of a conversation reads only what is new while the pool still
+remembers that conversation. It remembers up to four, as many as fit in memory beside the model, and that can be none:
+on our own pool, with a 32K context and four requests at once, none fit, and every turn reads the whole conversation
+again. Left to itself, the pool never moves a layer off a device to remember a conversation, so a graphics card filled
+with layers can leave room for none. To see how many yours remembers, look at the Models page, which says "Remembers 2
+conversations", for example, beside the context length, or at `kept` in `pool.json`, beside the settings file on the
+machine that runs the pool: 0 means every turn is read whole.
+
+Only a small result passes between the machines for each token, never the weights. The one-PC setup is slower because
+the layers that don't fit on the card run on the PC's processor, which is slower at this than the Mac's.
 
 ## Same text, measured
 
