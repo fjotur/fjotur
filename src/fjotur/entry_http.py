@@ -93,7 +93,7 @@ from typing import Protocol
 from .contract import MOST_SEED, MOST_TOP_K, Sampling, penalty_of, top_p_of
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought, TooLong
-from .jobs import Busy, LineLost, NoRoomHere, Outside, Reading
+from .jobs import Busy, LineLost, NoRoomHere, NotServed, Outside, Reading
 from .own_port import OwnPortServer
 from .request_log import CALLER_HEADER, RequestLog, via_of
 
@@ -417,7 +417,12 @@ class EntryServer:
             now = time.monotonic()
             self._unserved = [t for t in self._unserved if now - t < 600] + [now]
             self._turned_away(http, api, path, "unserved")
-            _refuse(http, api, *api.error(503, "this model cannot take work right now", "server_error", why=error))
+            # Nothing serves the model (asking again at once changes nothing) is told apart from a line lost under
+            # the job, by its code and with why, as an answer that could not go on is said with why (``_cut_short``):
+            # whoever asks is most often the one who can change it (lend more, set a shorter context).
+            said, code = ((f"this model is not served right now ({error})", error.code) if isinstance(error, NotServed)
+                          else ("this model cannot take work right now", None))
+            _refuse(http, api, *api.error(503, said, "server_error", code, why=error))
         except OSError:  # the caller went away before anything was sent: its job, if any, was stopped
             http.close_connection = True
         finally:

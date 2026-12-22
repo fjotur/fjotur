@@ -57,6 +57,14 @@ class LineLost(Exception):
         return str(self)
 
 
+class NotServed(LineLost):
+    """Nothing serves the model now: no layout of it stands (its devices do not hold it, or none has come), and
+    the words say why. Told apart from a line lost under a job (``code`` "not_served"): asking again at once gets
+    the same answer, until the pool's devices or its settings change."""
+
+    code = "not_served"
+
+
 class NoRoomHere(LineLost):
     """Not served: no device of its line had room for the job (what it is to remember, or the passes it needs) for
     as long as it may wait for some. Said to its caller with why (``code`` "no_room"): as far as the device said, how

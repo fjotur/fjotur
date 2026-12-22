@@ -2037,6 +2037,36 @@ def test_a_context_longer_than_the_devices_hold_is_served_down_to_the_shortest_t
         point.close()
 
 
+def test_a_context_longer_than_the_models_file_reads_says_not_even_the_shortest_where_no_shorter_one_is_held():
+    """Asked for more positions than the model's file has, a pool was told to lengthen the file or lower the
+    context. Where its devices hold the model for none of the shorter contexts either, lowering it serves nothing:
+    what is in the way is memory, and that is what is said, as for a context the file does have."""
+    from fjotur.front import Pool
+
+    def asked_past_the_file(memory):
+        point, engine = MeetingPoint(SECRET), FakeEngine()
+        engine.most_positions = 131072  # the model's file reads so many, and 262,144 are asked
+        server = AgentServer(DeviceAgent("a", engine, memory), SECRET, allowed_weights={"m"}, join=point.address)
+        pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=262144)
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        return point, server, pool
+
+    point, server, pool = asked_past_the_file(300_000)  # (as in the test before: 8,192 positions are held)
+    try:
+        assert pool.made is not None and pool.offered()[0] == 8192
+    finally:
+        server.close()
+        point.close()
+    point, server, pool = asked_past_the_file(200_000)  # and here not even those
+    try:
+        assert pool.made is None and pool.why_not.startswith("not even for 8192 positions a request (262144 were asked): "), pool.why_not
+        assert "lower the context" not in pool.why_not
+    finally:
+        server.close()
+        point.close()
+
+
 def test_a_model_no_context_fits_for_is_said_not_served_once_not_at_every_time_it_is_laid_out_again(monkeypatch):
     """A model that is not served is laid out again every so often, and that is said only when it comes out
     otherwise. Where no context tried is held, the reason kept is said of the shortest one while the layout's own

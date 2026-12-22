@@ -862,6 +862,33 @@ def test_a_draw_asked_while_no_layout_stands_is_not_yet_served_rather_than_refus
         server.close()
 
 
+def test_a_request_for_a_model_nothing_serves_is_told_so_with_why_apart_from_a_line_lost():
+    """A caller told only that the model "cannot take work right now" asks again, as for a line lost under a job;
+    where no layout of the model stands the answer stays the same until the pool's devices or settings change. It
+    is told so, by a code and with why: a request as it comes (to a pool no layout stands for, whole and in a
+    stream), and one that asks first how the pool draws."""
+    from fjotur.front import Pool
+    from fjotur.jobs import NotServed
+
+    why = "m does not fit on these devices however it is cut; pc.card: whole, 17.96 GiB of weights, against 90% of 11.00 GiB free"
+    pool = Pool("m", 4, [[1, 2]] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=2048)
+    pool.why_not = why  # (as a pool whose devices do not hold the model: nothing is laid out)
+    with pytest.raises(NotServed, match="no layout of m stands"):
+        pool.draws_narrowed()
+    ids = iter(f"job-{n}" for n in range(10))
+    entry = Entry({"m": Model(pool, Chat(), 2048)}, lambda: next(ids), time.monotonic)
+    server = EntryServer(entry, ["m"], KEY, kind="interactive", equivalence="distribution", max_tokens=6,
+                         new_seed=lambda: 1, clock=lambda: 1_700_000_000.0)
+    try:
+        for asked in ({}, {"stream": True}, {"temperature": 0.7, "top_p": 0.9}):
+            status, _, raw = call(server, {"model": "m", "messages": USER, **asked})
+            text = raw.decode() if isinstance(raw, bytes) else raw
+            assert status == 503 and '"not_served"' in text and "this model is not served right now" in text and "17.96 GiB" in text, (asked, text)
+    finally:
+        server.close()
+
+
+
 def test_the_usage_says_how_much_of_the_prompt_was_not_read_again():
     with serving(keep=2) as (server, _, _):
         status, _, raw = call(server, {"model": "m", "messages": USER, "max_tokens": 4})

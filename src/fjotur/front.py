@@ -97,7 +97,7 @@ from .capability import Capabilities, Source, model_key
 from .contract import ChunkRef, Sampling, Slot
 from .coordinate import DraftingLine, whole_model_only
 from .dispatch import Dispatch, GuessCosts, HelpTheWaiting
-from .jobs import Busy, JobQueue, LineLost, NoRoomHere, Reading, Yielded
+from .jobs import Busy, JobQueue, LineLost, NoRoomHere, NotServed, Reading, Yielded
 from .measure import TRUSTED_PROBE_LAYERS, measure_sharing, survey, time_checking, time_drafting, time_guessing
 from .pace import STRETCH_S, LineWatch, Slowdowns, busy_otherwise, scaled
 from .place import KeepShare, Link, NoPlacement, Request, Stage, WithinBudget, line_of
@@ -889,7 +889,10 @@ class Pool:
                 # what failed the layout: one that fails otherwise (a device that will not take its table, a queue that
                 # cannot be opened) keeps its own words. And only where it is a matter of length: a reason that reads
                 # the same for the shortest (no device here begins the model's line) is no memory an owner could find.
-                if self._none_held is not None and isinstance(error, NoPlacement) and str(self._none_held[1]) != str(error):
+                # (A context longer than the model's file has positions for is a matter of length as well: it says
+                # to lower the context, where no lower one is held either.)
+                of_length = isinstance(error, NoPlacement) or getattr(error, "file_positions", None) is not None
+                if self._none_held is not None and of_length and str(self._none_held[1]) != str(error):
                     shortest, why = self._none_held
                     self.why_not = f"not even for {shortest} positions a request ({self.asked_context} were asked): {why}"
                     self.missing = getattr(why, "missing", None)
@@ -1590,7 +1593,7 @@ class Pool:
         with self._lock:
             queue, why = self.queue, self.why_not
         if queue is None:
-            raise LineLost(f"no layout of {self._weights} stands: {why}")
+            raise NotServed(f"no layout of {self._weights} stands: {why}")
         return queue.draws_narrowed()
 
     def _start(self, job: str, tokens, max_tokens, sampling, stop, kind, behind: int = 0, machines=None, within=None,
@@ -1599,7 +1602,7 @@ class Pool:
         with self._lock:
             queue, made, why = self.queue, self.made, self.why_not
         if queue is None:
-            raise LineLost(f"no layout of {self._weights} stands: {why}")
+            raise NotServed(f"no layout of {self._weights} stands: {why}")
         if self.warmth is not None:  # a cold model is loaded on its devices first, and the job waits for it
             with self._lock:
                 devices = [self._serving_agents[n] for n in made.serving.table if n in self._serving_agents]
