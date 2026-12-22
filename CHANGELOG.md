@@ -9,7 +9,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ## Unreleased
 
-- The host no longer starts a healthy front again right after a long look at its devices. When devices came back and had to be measured again, the look could take over two minutes; in the few seconds between the end of that look and the end of the watch's round, the watchdog read it as a watch that had stopped (`RESTARTING front: its watch over the devices has not gone round for … s`) and started the front again, which cut off whatever it was serving. It happened in about one of fifteen times a device rejoined. The watch is now timed from when a look was last seen running.
+- The host no longer starts a healthy front again right after a long look at its devices. When a machine came back, the look could take over two minutes (its devices measured again, or the model laid out again); in the few seconds between the end of that look and the end of the watch's round, the watchdog read it as a watch that had stopped (`RESTARTING front: its watch over the devices has not gone round for … s`) and started the front again, which cut off any answer being written. On our own pool it happened 2 times in 31 rejoins. The watch is now timed from when a look was last seen running.
 - Before the host starts the front again because it takes it for stuck, it asks the front where each of its threads stands, and the front writes that into the host's log between `THREADS` and `THREADS END`. Until now, what it was waiting on was gone with the restart. A front too stuck to read the question writes nothing: `RESTARTING` with no `THREADS` after it means that, and `NOT ASKED` means the question could not even be written to it.
 
 ## v1.10.1 (2026-12-22)
