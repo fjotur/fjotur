@@ -320,6 +320,11 @@ def test_a_member_shows_the_pool_its_host_keeps_and_says_when_it_is_old_or_not_a
     snapshot.write(tmp_path / "pool.json", {"models": {}, "via": "mini"})
     now[0] = __import__("time").time()
     assert actions.pool()["via"] == "mini" and actions.pool()["stale"] is False
+    assert "lent_most" not in actions.pool()  # no machine is said yet
+    snapshot.write(tmp_path / "pool.json", {"models": {}, "via": "mini", "machines": {
+        "pc": {"reported_at": now[0], "units": {"pc.cpu": {"does": "model", "memory_bytes": 5}}}}})
+    now[0] = __import__("time").time()
+    assert actions.pool()["lent_most"] == {"bytes": 5, "from": None, "until": None}
     now[0] += 60
     assert actions.pool()["stale"] is True
     with pytest.raises(PageError) as raised:

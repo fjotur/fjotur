@@ -16,6 +16,7 @@ import time
 from typing import Callable
 
 from .. import snapshot
+from .lent_most import lent_most
 from .no_pool import HEADROOM
 from .page import PageError
 
@@ -162,12 +163,18 @@ class HostActions:
 
         found, age = snapshot.read(self.path.parent / "pool.json", self._clock)
         if self.settings.front is not None:
-            return {**(found or {}), "age_s": age}
+            return {**(found or {}), "age_s": age, **self._lent_most(found)}
         if "sees_pool" not in ROLES.get(self._role() or "owner", ()):
             raise PageError("not_allowed", "this machine's role in the pool does not see the pool", 403)
         if not found:
             raise PageError("driver_unreachable", f"the pool's driver ({self.settings.join}) has not been reached yet", 404)
-        return {**found, "age_s": age, "stale": age is None or age > STALE_S}
+        return {**found, "age_s": age, "stale": age is None or age > STALE_S, **self._lent_most(found)}
+
+    def _lent_most(self, pool: dict | None) -> dict:
+        """The most the machines lend together at any time in the day ahead (``lent_most``); left out before the front
+        has said which machines there are."""
+        machines = (pool or {}).get("machines")
+        return {"lent_most": lent_most(machines, self._clock())} if machines else {}
 
     def models(self) -> dict:
         """The models the pool serves, by name, and how loaded each is (``cold``, ``warming``, ``warm``; None before the
