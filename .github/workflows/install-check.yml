@@ -265,48 +265,88 @@ jobs:
           if ($still) { Get-Process | Where-Object { $_.Path -like "*fjotur*" } | Format-Table Id, Path; throw "still there a minute on: $still" }
 
   windows-upgrade:
-    # From the release before this one, as its owner would: what is on the disk and what runs are then both this one.
-    if: github.repository == 'fjotur/fjotur' && !inputs.checkout
+    # From the release before, as its owner would: what is on the disk and what runs are then both the new one. After a
+    # release, from the one before it; with `checkout`, from the newest one to this commit, by the way a release goes
+    # (install/try_upgrade.py), so that it is seen before the commit is tagged.
+    if: github.repository == 'fjotur/fjotur'
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
-      contents: read  # the list of releases
+      contents: read  # the list of releases; the checkout, when it goes to this commit
     defaults:
       run:
         shell: pwsh
+    env:
+      CHECKOUT: ${{ inputs.checkout && 'yes' || '' }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          persist-credentials: false
       - name: Install the release before
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $releases = gh api "repos/fjotur/fjotur/releases?per_page=50" | ConvertFrom-Json | Where-Object { -not $_.draft -and -not $_.prerelease }
           $versions = @($releases.tag_name | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.TrimStart('v') } -Descending)
-          $before = $versions[1]
-          "from $before to $($versions[0])"
-          "BEFORE=$before" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          "NEWEST=$($versions[0])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          if ($env:CHECKOUT) {
+            $before = $versions[0]
+            $new = [regex]::Match((Get-Content -Raw pyproject.toml), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+          } else { $before = $versions[1]; $new = $versions[0].TrimStart('v') }
+          if (-not $before -or -not $new) { throw "no release to come from, or no version to go to" }
+          "from $before to $new"
           powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/download/$before/install.ps1 | iex"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "BEFORE=$before", "NEW=$new" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          @'
+          # What is on the disk and what runs, set against the environments that were there before.
+          param([string]$before, [string]$new)
+          $envs = "$env:LOCALAPPDATA\fjotur\envs"
+          $now = Split-Path -Leaf (Get-Content "$envs\command")
+          if ($now -eq $before) { throw "the version on the disk is still $before" }
+          for ($i = 0; $i -lt 60; $i++) {
+            if ((Get-FileHash "$HOME\.local\bin\fjotur.exe").Hash -eq (Get-FileHash "$envs\$now\Scripts\fjotur.exe").Hash) { break }
+            Start-Sleep 1
+          }
+          $said = fjotur version
+          "the command says $said, from $now, after $i s"
+          if ($i -ge 60 -or -not ($said -match [regex]::Escape($new))) { throw "the fjotur command is not the new one" }
+          Start-Sleep 20
+          $running = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.' } |
+            ForEach-Object { [regex]::Match($_.CommandLine, 'fjotur\\envs\\([^\\"]+)').Groups[1].Value } | Where-Object { $_ } | Sort-Object -Unique
+          "running from: $($running -join ', ')"
+          if (-not $running) { throw "no host runs" }
+          if ($running | Where-Object { $_ -ne $now }) { throw "an older version still runs" }
+          '@ | Set-Content "$env:RUNNER_TEMP\both-new.ps1"
       - name: Upgrade it
         run: |
-          if ([version]$env:BEFORE.TrimStart('v') -le [version]'1.10.1') {
+          $before = Split-Path -Leaf (Get-Content "$env:LOCALAPPDATA\fjotur\envs\command")
+          if ($env:CHECKOUT) {
+            $uv = (Get-ChildItem "$env:LOCALAPPDATA\fjotur\uv\*\uv.exe" | Select-Object -Last 1).FullName
+            $python = & $uv python find --managed-python 3.13
+            & $python install\try_upgrade.py --uv $uv
+          } elseif ([version]$env:BEFORE.TrimStart('v') -le [version]'1.10.1') {
             # `fjotur upgrade` could not replace its own command on Windows up to 1.10.1: the installer is run again
             powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
           } else { fjotur upgrade }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: The disk and what runs are both the new one
+          & "$env:RUNNER_TEMP\both-new.ps1" $before $env:NEW
+      - name: Again, with the fjotur command in use, as `fjotur upgrade` has it
+        if: env.CHECKOUT
         run: |
-          $version = $env:NEWEST.TrimStart('v')
-          for ($i = 0; $i -lt 60 -and -not ((fjotur version) -match [regex]::Escape($version)); $i++) { Start-Sleep 1 }
-          fjotur version
-          if (-not ((fjotur version) -match [regex]::Escape($version))) { throw "the command is not $version" }
-          Start-Sleep 20
-          $envs = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.' } |
-            ForEach-Object { [regex]::Match($_.CommandLine, 'fjotur\\envs\\([^\\"]+)').Groups[1].Value } | Where-Object { $_ } | Sort-Object -Unique
-          "running from: $($envs -join ', ')"
-          if (-not $envs) { throw "no host runs" }
-          if ($envs | Where-Object { $_ -notlike "$version-*" }) { throw "an older version still runs" }
+          $before = Split-Path -Leaf (Get-Content "$env:LOCALAPPDATA\fjotur\envs\command")
+          $held = Start-Process fjotur -ArgumentList "join" -WindowStyle Hidden -PassThru  # it waits to be given an invite
+          Start-Sleep 5
+          if ($held.HasExited) { throw "the command that was to be in use has ended" }
+          $uv = (Get-ChildItem "$env:LOCALAPPDATA\fjotur\uv\*\uv.exe" | Select-Object -Last 1).FullName
+          $said = & (& $uv python find --managed-python 3.13) install\try_upgrade.py --uv $uv 2>&1 | ForEach-Object { "$_" }
+          $code = $LASTEXITCODE
+          $said
+          if ($code) { exit $code }
+          if (-not ($said -match "a moment after this one ends")) { throw "the command was not in use: this looked at nothing" }
+          taskkill /PID $held.Id /T /F
+          & "$env:RUNNER_TEMP\both-new.ps1" $before $env:NEW
 
   linux:
     if: github.repository == 'fjotur/fjotur'
