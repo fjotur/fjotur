@@ -567,8 +567,15 @@ def main(argv=None) -> None:
             names = names_of(worker)
             ready = [name for name in names if keeper.ready(name, catalog.WHOLE)]
             missing = [name for name in names if name not in ready]
-            supervisor.set_command(worker.device, launch(dataclasses.replace(worker, args=with_weights(worker.args, ready)), sys.executable)
-                                   if ready else None,
+            command = launch(dataclasses.replace(worker, args=with_weights(worker.args, ready)), sys.executable) if ready else None
+            if worker in processor_workers and (supervisor.pid_of(worker.device) is None or command != supervisor.workers[worker.device].command):
+                # About to start, or to start again with another model: after the model is laid out, not before and then again.
+                if laying := images.coming(pathlib.Path(keeper.where(name, catalog.WHOLE)) for name in ready):
+                    lay_now.set()
+                    if supervisor.pid_of(worker.device) is None:
+                        supervisor.set_command(worker.device, None, f"{laying.name} is being laid out to load fast")
+                    continue
+            supervisor.set_command(worker.device, command,
                                    f"offers {', '.join(ready)}" if ready else f"no model to offer until {', '.join(missing)} is downloaded"
                                    if missing else "no model to offer: the pool has not said which models it serves yet")
         if planned.front:
@@ -841,13 +848,22 @@ def main(argv=None) -> None:
     images = Images(lay_out, lambda folder: shutil.disk_usage(folder).free, int((stock.get("processor") or {}).get("memory_bytes") or 0),
                     lambda: bool(yielding is not None and yielding.held), say=lambda line: print(line, flush=True))
 
+    lay_now = threading.Event()  # a unit waits for its model to be laid out
+
     def lay_images() -> None:
-        while not ended.wait(30.0):
+        while not ended.is_set():
+            lay_now.wait(30.0)
+            lay_now.clear()
+            if ended.is_set():
+                return
             numbers = {w.device: [pathlib.Path(keeper.where(n, catalog.WHOLE)) for n in names_of(w) if keeper.ready(n, catalog.WHOLE)]
                        for w in processor_workers}
+            before = {device: supervisor.pid_of(device) for device in numbers}
             for laid in images.step(dict.fromkeys(path for paths in numbers.values() for path in paths)):
                 for device, paths in numbers.items():
-                    if laid in paths:  # it maps the model from here on: started again, it loads in a fraction of the time
+                    # It maps the model from here on: started again, it loads in a fraction of the time. (One that waited
+                    # for this, or was started meanwhile, found it laid out.)
+                    if laid in paths and before[device] is not None and supervisor.pid_of(device) == before[device]:
                         supervisor.restart_when_idle(device, f"{laid.name} is laid out to be mapped")
 
     place_models()  # before anything starts: a unit with no model whole here waits

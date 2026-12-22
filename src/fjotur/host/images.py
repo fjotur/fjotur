@@ -6,6 +6,9 @@ go. So once a model's numbers are here and verified, the host lays it out beside
 takes the whole model in memory while it works, which the host should not keep), at low priority, and only when
 the machine is not held for its owner, has the memory to do it and the disk for a second copy. Where it cannot,
 it says why once and the units go on loading from the numbers, as before.
+
+A unit about to start waits for it (``coming``): started from the numbers it would be started again moments later, just
+as a new pool has said it is ready and is asked its first question.
 """
 
 from __future__ import annotations
@@ -55,22 +58,40 @@ class Images:
             self.why_not[str(numbers)] = why
             self.say(f"IMAGE {numbers.name} not laid out: {why}; it loads from its numbers, more slowly")
 
+    def _short(self, size: int, folder: pathlib.Path) -> str | None:
+        """What this machine is short of for laying out a model of ``size`` bytes."""
+        if self.memory < size * MEMORY_TIMES + 2 * 2**30:
+            return f"this machine's {self.memory / 2**30:.0f} GiB of memory is too little to lay a {size / 2**30:.1f} GiB model out"
+        if self.free_disk(folder) < size + DISK_SPARE:
+            return f"the disk has too little room for a second copy ({size / 2**30:.1f} GiB)"
+        return None
+
+    @staticmethod
+    def _key(numbers: pathlib.Path) -> str:
+        return f"{numbers}:{numbers.stat().st_mtime_ns}"
+
+    def coming(self, models: Iterable[pathlib.Path]) -> pathlib.Path | None:
+        """The first of ``models`` that is about to be laid out (``step`` would, now); None where none is, or none can be."""
+        if self.held():
+            return None
+        for numbers in models:
+            if (numbers.exists() and wanted(numbers) and self._key(numbers) not in self.failed
+                    and self._short(numbers.stat().st_size, numbers.parent) is None):
+                return numbers
+        return None
+
     def step(self, models: Iterable[pathlib.Path]) -> list[pathlib.Path]:
         """Lay out the first model that needs it and can be, now; the ones laid out (none, or one)."""
         for numbers in models:
             if not numbers.exists() or not wanted(numbers):
                 self.why_not.pop(str(numbers), None)
                 continue
-            key = f"{numbers}:{numbers.stat().st_mtime_ns}"
+            key = self._key(numbers)
             if key in self.failed:
                 continue
             size = numbers.stat().st_size
-            if self.memory < size * MEMORY_TIMES + 2 * 2**30:
-                self._not(numbers, f"this machine's {self.memory / 2**30:.0f} GiB of memory is too little to lay a "
-                                   f"{size / 2**30:.1f} GiB model out")
-                continue
-            if self.free_disk(numbers.parent) < size + DISK_SPARE:
-                self._not(numbers, f"the disk has too little room for a second copy ({size / 2**30:.1f} GiB)")
+            if short := self._short(size, numbers.parent):
+                self._not(numbers, short)
                 continue
             if self.held():
                 return []  # not while the owner uses the machine: next time

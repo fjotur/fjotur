@@ -60,6 +60,28 @@ def test_one_that_fails_is_said_and_not_tried_again_and_the_next_model_is(tmp_pa
     assert images.step([bad, good]) == [] and laid == [good]
 
 
+def test_what_is_about_to_be_laid_out_is_said_so_that_a_unit_waits_for_it_and_for_nothing_else(tmp_path):
+    bad, good, held = model(tmp_path, "bad.npz"), model(tmp_path, "good.npz"), [False]
+
+    def lay(path):
+        if path.name == "bad.npz":
+            raise RuntimeError("a mixture of experts is not written as one file yet")
+        image_of(path).write_bytes(LAID)
+
+    images = Images(lay, lambda folder: 100 * GIB, 64 * GIB, lambda: held[0], lambda line: None)
+    assert images.coming([tmp_path / "gone.npz", bad, good]) == bad
+    images.step([bad])
+    assert images.coming([bad]) is None and images.coming([bad, good]) == good  # one that failed is not waited for
+    held[0] = True
+    assert images.coming([good]) is None  # it would not be laid out now: a unit does not wait for the owner to leave
+    held[0] = False
+    images.step([good])
+    assert images.coming([bad, good]) is None
+    late = model(tmp_path, "late.npz")
+    for short in (Images(lay, lambda folder: 0, 64 * GIB, lambda: False, lambda line: None), Images(lay, lambda folder: 100 * GIB, GIB, lambda: False, lambda line: None)):
+        assert short.coming([late]) is None
+
+
 def test_one_laid_out_by_another_version_of_the_core_is_laid_out_again_by_itself(tmp_path):
     numbers, laid = model(tmp_path), []
 
