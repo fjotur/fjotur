@@ -320,7 +320,7 @@ def test_a_device_shared_by_two_models_gives_each_only_what_its_own_room_leaves_
     assert first.live()["device_room_bytes"] == 100 - 20 - 30  # b's 20 in memory and the 30 more it counts on
     # A device that says what its room is made of: what the other model holds or counts on is a part of this one's
     # figure too, and is named, or the figure fell as the other warmed with none of the named parts grown.
-    assert first.live()["device_room_parts"] is None  # (this one does not say)
+    assert "device_room_parts" not in first.live()  # (this one does not say)
     engine.room_parts = lambda: {"card": 164, "others": 0, "others_first": 0, "passes": 64, "beside": 0}
     assert first.live()["device_room_parts"] == {"card": 164, "others": 0, "others_first": 0, "passes": 64, "beside": 0, "other_models": 20 + 30}
     assert second.live()["device_room_parts"]["other_models"] == 30

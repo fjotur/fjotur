@@ -600,7 +600,7 @@ def test_the_device_says_how_much_it_holds_of_its_own_where_its_engine_can_tell(
     assert agent.live()["device_room_bytes"] is None
     engine.room = 80
     assert agent.live()["device_room_bytes"] == 80 and agent.live()["free_memory_bytes"] == 63
-    assert agent.live()["device_room_parts"] is None  # an engine that does not take that figure apart
+    assert "device_room_parts" not in agent.live()  # an engine that does not take that figure apart says nothing of it
     engine.room_parts = lambda: {"card": 100, "others": 5, "others_first": 5, "passes": 15, "beside": 0}
     assert agent.live()["device_room_parts"] == {"card": 100, "others": 5, "others_first": 5, "passes": 15, "beside": 0}
     # ... and how much where jobs are to read long texts, for each model its engine has had open: the lengths as names
