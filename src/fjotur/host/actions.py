@@ -19,6 +19,7 @@ from .. import snapshot
 from .lent_most import lent_most
 from .no_pool import HEADROOM
 from .page import PageError
+from .serving import CANNOT
 
 STALE_S = 45.0  # a member's copy of the pool this old is the last known, not the current one (its host asks every 15 s)
 YIELD_KEYS = {"full_screen": bool, "on_battery": bool, "input": bool, "active_seconds": (int, float), "away_minutes": (int, float),
@@ -518,8 +519,11 @@ class HostActions:
         Where memory is what was short, how much is said with the reason."""
         change = (self.serve_change.read() if self.serve_change is not None else None) or {}
         pool, _ = snapshot.read(self.path.parent / "pool.json", self._clock)
-        why = short_by((((pool or {}).get("models") or {}).get(change.get("to")) or {}).get("missing")) + why
-        before = self.serve_change.went_back(why) if self.serve_change is not None else None
+        missing = (((pool or {}).get("models") or {}).get(change.get("to")) or {}).get("missing")
+        if change.get("code") not in (None, CANNOT):  # it ran out of time or of starts: what was short once is not why
+            missing = None
+        why = short_by(missing) + why
+        before = self.serve_change.went_back(why, missing) if self.serve_change is not None else None
         if not before:
             return False
         self._write(set_in_section(self.path.read_text(encoding="utf-8"), "[front]",

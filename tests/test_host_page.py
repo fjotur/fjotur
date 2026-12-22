@@ -923,7 +923,7 @@ def test_a_pool_switches_to_another_model_only_once_nothing_is_answered_its_file
     front = read_settings(path.read_text()).front
     assert (front.model, front.layers, front.args) == ("Qwen/Qwen2.5-0.5B-Instruct", 24, ("--anyone",)) and len(restarts) == 1
     assert actions.status()["serve_change"] == {"to": "Qwen/Qwen2.5-0.5B-Instruct", "from": "Qwen/Qwen2.5-1.5B-Instruct",
-                                                "state": "loading", "at": 1000.0, "why": None}
+                                                "state": "loading", "at": 1000.0, "why": None, "code": None, "missing": None}
     assert actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})["restarting"] is False and len(restarts) == 1
     actions.serve_change.heard("front", "PLACED 24 layers on mini.cpu")
     assert actions.status()["serve_change"]["state"] == "served" and actions.go_back("too late") is False
@@ -961,6 +961,21 @@ def test_how_much_more_would_have_to_be_lent_is_said_with_why_a_switch_went_back
     assert actions.go_back("does not fit however it is cut")
     assert actions.status()["serve_change"]["why"] == ("it would fit if you lend 0.5 GiB more on mini.cpu, or lend 2.0 GiB more on pc.card, "
                                                        "or add a machine that lends 3.0 GiB: does not fit however it is cut")
+    assert actions.status()["serve_change"]["missing"] == {"lend_more": {"pc.card": 2**31, "mini.cpu": 2**29}, "another_machine": 3 * 2**30}  # for a page to say in its own language
+    assert actions.status()["serve_change"]["code"] == "no_room"
+    change = actions.serve_change
+    for code, wait in (("cannot", 301), ("timeout", 1801), ("starts", 0)):
+        change.begin(small, "a", {"model": "a", "layers": 1, "args": []})
+        if code == "cannot":
+            (tmp_path / "pool.json").write_text(json.dumps({"models": {}}))
+            change.heard("front", "CANNOT SERVE: no device begins it")
+        else:
+            (tmp_path / "pool.json").write_text(json.dumps({"models": {small: {"missing": {"another_machine": 2**30}}}}))
+        clock[0] += wait
+        why = change.overdue() if wait else [change.started() for _ in range(4)][-1]
+        assert why and actions.go_back(why)
+        said = actions.status()["serve_change"]
+        assert (said["code"], said["missing"], said["why"]) == (code, None, why)
 
 
 def test_a_switch_the_front_cannot_lay_out_goes_back_to_the_model_before():

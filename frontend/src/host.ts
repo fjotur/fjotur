@@ -90,6 +90,8 @@ export interface ServeChange {
   state: "loading" | "served" | "went_back"; // went_back: it could not be served, so the one before is served again
   at: number;
   why: string | null; // what the front said, in English
+  code?: "no_room" | "cannot" | "timeout" | "starts" | null; // went_back: the kind of reason
+  missing?: PlacedModel["missing"]; // went_back for want of memory: what would have made it fit
 }
 
 export interface Status {

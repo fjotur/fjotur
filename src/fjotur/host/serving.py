@@ -15,6 +15,11 @@ CANNOT_FOR_S = 300.0
 MOST_STARTS = 3
 
 
+# Why a switch went back, for a page to say in its own words (``code``): memory is short and by how much is known; the
+# front said it cannot serve the model, for the reason in ``why``; not laid out in time; the host started too often.
+NO_ROOM, CANNOT, TIMEOUT, STARTS = "no_room", "cannot", "timeout", "starts"
+
+
 class ServeChange:
     def __init__(self, path: pathlib.Path, clock: Callable[[], float], give_up_s: float = GIVE_UP_S, most_starts: int = MOST_STARTS,
                  cannot_for_s: float = CANNOT_FOR_S):
@@ -36,7 +41,7 @@ class ServeChange:
     def public(self) -> dict | None:
         """What the page is told (``serve_change`` in the status): the switch last asked for, and how it went."""
         found = self.read()
-        return None if found is None else {key: found.get(key) for key in ("to", "from", "state", "at", "why")}
+        return None if found is None else {key: found.get(key) for key in ("to", "from", "state", "at", "why", "code", "missing")}
 
     def loading(self) -> bool:
         return (self.read() or {}).get("state") == "loading"
@@ -51,8 +56,9 @@ class ServeChange:
         if not found or found.get("state") != "loading":
             return None
         found["starts"] = int(found.get("starts", 0)) + 1
-        self._write(found)
-        if found["starts"] > self._most_starts:
+        too_often = found["starts"] > self._most_starts
+        self._write({**found, "code": STARTS} if too_often else found)
+        if too_often:
             return f"the host started {found['starts'] - 1} times without the front laying {found['to']} out"
         return None
 
@@ -78,16 +84,18 @@ class ServeChange:
             return None
         now = self._clock()
         if found.get("cannot_since") is not None and now - float(found["cannot_since"]) > self._cannot_for_s:
+            self._write({**found, "code": CANNOT})
             return found.get("cannot") or "the front cannot serve it"
         if now - float(found.get("at", 0)) > self._give_up_s:
+            self._write({**found, "code": TIMEOUT})
             return f"the front did not lay {found['to']} out within {self._give_up_s / 60:.0f} minutes"
         return None
 
-    def went_back(self, why: str) -> dict | None:
-        """Mark the switch gone back, and give the ``[front]`` values it is to write back."""
+    def went_back(self, why: str, missing: dict | None = None) -> dict | None:
+        """Mark the switch gone back, with what would have made it fit where that is known (the pool's ``missing``), and give the ``[front]`` values it is to write back."""
         found = self.read()
         if not found or found.get("state") != "loading":
             return None
-        found["state"], found["why"] = "went_back", why
+        found.update(state="went_back", why=why, code=NO_ROOM if missing else found.get("code") or CANNOT, missing=missing)
         self._write(found)
         return found.get("before")

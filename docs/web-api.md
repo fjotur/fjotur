@@ -112,10 +112,10 @@ Accepted, it returns 202 `{"model": "Qwen/Qwen3.8-27B", "was": "Qwen/Qwen4-35B-A
 How it goes is in `GET /api/status`, as `serve_change`, until the next switch:
 
 ```json
-{"to": "Qwen/Qwen3.8-27B", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null}
+{"to": "Qwen/Qwen3.8-27B", "from": "Qwen/Qwen4-35B-A3B", "state": "loading", "at": 1766190000.0, "why": null, "code": null, "missing": null}
 ```
 
-- `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it; where memory is short, how much more would have to be lent, and on which device, comes first). The host goes back when the front has said for 5 minutes that it cannot serve the model with no layout since (a layout tried before every machine has come back may fail and then stand), or has not laid it out within 30 minutes, or the host itself has started three times more while it loads.
+- `state`: `loading` (the front was started for the new model), `served` (it laid the model out and is open to requests), or `went_back` (it could not: the host wrote the model before back and started the front again for it; `why` says what the front said, such as "does not fit however it is cut", in English, as the front writes it; where memory is short, how much more would have to be lent, and on which device, comes first, and `missing` has the same in bytes, as a model in the pool's view has it, else null. `code` is the kind of reason: `no_room`, where `missing` says how much; `cannot`, the front could not serve it, for what `why` says; `timeout`, not laid out within 30 minutes; `starts`, the host started too often). The host goes back when the front has said for 5 minutes that it cannot serve the model with no layout since (a layout tried before every machine has come back may fail and then stand), or has not laid it out within 30 minutes, or the host itself has started three times more while it loads.
 - A model the owner chose no context for gets one chosen by the pool, as any model does (host.md).
 
 ## The machine catalog report
