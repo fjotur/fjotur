@@ -509,6 +509,12 @@ class Card:
         are smaller than the share, and falls only as a model says more or the card takes more beside.)"""
         if self.memory_bytes is None or self.others is None:
             return None
+        return max(self.memory_bytes - LEFT_FREE - sum(self._taken_off(taking)), 0)
+
+    def _taken_off(self, taking: int | None = None) -> tuple[int, int, int]:
+        """What ``room_bytes`` takes off the card's own memory beside ``LEFT_FREE``, each as it says there: what
+        others use, what is said for its passes, and what the card has taken beside its recordings past what was
+        said for that."""
         first = self.others if self.others_first is None else self.others_first
         others = max(first, self.others - self.beside)
         said = self.memory_bytes * FOR_PASSES[0] // FOR_PASSES[1]
@@ -517,7 +523,19 @@ class Card:
             said = min(said, self.passes_said)
         if taking is not None:
             said = max(said, taking)
-        return max(self.memory_bytes - others - LEFT_FREE - said - max(self.beside_most - BESIDE_A_PASS * KEPT, 0), 0)
+        return others, said, max(self.beside_most - BESIDE_A_PASS * KEPT, 0)
+
+    def room_parts(self) -> dict[str, int] | None:
+        """``room_bytes`` taken apart, for whoever is to say why it fell (it is not to, and a layout made by the
+        larger figure asks for memory the card no longer has): the card's own memory (``card``), and by name
+        what is taken off it beside ``LEFT_FREE`` (``others``, ``passes``, ``beside``); with what others used when
+        this process came (``others_first``), so that what is counted as theirs since can be told from it. None
+        where ``room_bytes`` is."""
+        if self.memory_bytes is None or self.others is None:
+            return None
+        others, said, beside = self._taken_off()
+        return {"card": self.memory_bytes, "others": others, "others_first": self.others if self.others_first is None else self.others_first,
+                "passes": said, "beside": beside}
 
     def beside_now(self) -> int | None:
         """Bytes of the card that are taken and that PyTorch does not hold, by the driver's count now: what others

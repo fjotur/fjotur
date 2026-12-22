@@ -920,6 +920,9 @@ class DeviceAgent:
                 "free_memory_bytes": self._memory - self._engine.used_bytes(),
                 # the most the device itself can hold, whatever is lent: a card shared with the desktop has less
                 "device_room_bytes": self._engine.room_bytes(),
+                # what that figure is made of, by name, where the engine takes it apart (a card): for saying why it
+                # fell. Not every engine says it, and one from before 2026-12-22 sends none.
+                "device_room_parts": getattr(self._engine, "room_parts", lambda: None)(),
                 # the same where jobs are to read long texts, which take room of the device beside weights and what
                 # jobs remember: weights' name -> positions of text -> bytes; None where the engine says no such thing
                 "device_room_by_context": by_length(self._engine.room_by_length()),

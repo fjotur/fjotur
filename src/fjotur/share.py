@@ -159,6 +159,9 @@ class Share:
         return {**real, "loaded": {ref: size for ref, size in real["loaded"].items() if ref in mine},
                 "free_memory_bytes": real["free_memory_bytes"] - kept,
                 "device_room_bytes": None if own is None else own - theirs - kept,
+                # (and where the device says what that figure is made of, this is a part of it: or the figure fell
+                # as another model warmed, and none of the parts it named had grown)
+                "device_room_parts": None if not real.get("device_room_parts") else {**real["device_room_parts"], "other_models": theirs + kept},
                 # each length's room, less what the other models hold or count on, as the room for any length is
                 "device_room_by_context": {weights: {length: room - theirs - kept for length, room in said.items()}
                                            for weights, said in (real.get("device_room_by_context") or {}).items()} or None}

@@ -425,6 +425,11 @@ class WholeEngine:
     def room_bytes(self) -> int | None:
         return self._core.room_bytes()  # not under ``_one``: it is what the core last found, and never waits
 
+    def room_parts(self) -> dict[str, int] | None:
+        """What ``room_bytes`` is made of, by name, where the core takes it apart (a card: ``Card.room_parts``)."""
+        parts = getattr(self._core, "room_parts", None)  # (as ``room_bytes``, not under ``_one``)
+        return None if parts is None else parts()
+
     def room_by_length(self) -> dict[str, dict[int, int]] | None:
         # (As ``room_bytes``, not under ``_one``. A model stays open when its chunks are unloaded, so one a device
         # has tried and let go is still said for when the layout is made. Asked anew each time: what a pass takes

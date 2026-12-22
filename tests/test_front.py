@@ -1481,6 +1481,14 @@ def test_while_a_model_loads_what_the_pool_says_of_itself_does_not_wait_for_the_
         assert pool.warmth.state == "warm" and pool.holding()["a"][0] > 0  # and asked again once it is in
         engine.room_bytes = lambda: 7 * 2**30  # what a card's driver leaves, as the device says it now
         assert pool.holding()["a"][2] == 7 * 2**30
+        assert pool.room_parts() == {}  # (a device that does not take that figure apart)
+        made_of = {"card": 12 * 2**30, "others": 2**30, "others_first": 2**30, "passes": 3 * 2**30, "beside": 0}
+        engine.room_parts = lambda: made_of  # one that does: what the figure is made of comes with it
+        pool.holding()
+        assert pool.room_parts() == {"a": made_of}
+        del engine.room_parts
+        pool.holding()
+        assert pool.room_parts() == {}  # and is not kept when it is no longer said
     finally:
         gate.set()
         server.close()
@@ -2816,6 +2824,30 @@ def test_a_device_that_runs_models_whole_is_not_said_to_have_a_reading_that_was_
         assert "READ NOT TIMED on card" in capsys.readouterr().out
     finally:
         close()
+
+
+def test_a_device_that_holds_less_than_it_did_is_said_with_what_took_the_room_and_what_follows():
+    """A layout is made once by what a device says it holds. A card came to say 1.24 GiB less after reading long
+    prompts, less than its layout counted on, and nothing said so or why: the layout stood, and one made anew (a
+    device coming back) would have fitted nowhere."""
+    from fjotur.front import ROOM_FELL_BY, room_fell
+
+    gib = 2**30
+    parts = {"card": 12 * gib, "others": gib, "others_first": gib, "passes": gib, "beside": 0}
+    assert room_fell("c", (5 * gib, parts), (5 * gib - ROOM_FELL_BY + 1, parts), 4 * gib) is None  # (a driver's figures move a little)
+    assert room_fell("c", (5 * gib, parts), (6 * gib, parts), 4 * gib) is None
+    said = room_fell("c", (5 * gib, parts), (4 * gib, {**parts, "passes": 2 * gib}), 3 * gib)
+    assert said == "ROOM FELL on c: it holds 4.00 GiB, 5.00 before; its passes are said to take 1.00 -> 2.00 GiB"
+    said = room_fell("c", (5 * gib, parts), (3 * gib, {**parts, "others": 2 * gib, "beside": gib}), 4 * gib)
+    assert said == ("ROOM FELL on c: it holds 3.00 GiB, 5.00 before; others use 1.00 -> 2.00 GiB; it has taken beside its passes 0.00 -> 1.00 GiB; "
+                    "others used 1.00 GiB when it came; that is less than the 4.00 GiB its layout counts on there: a layout made anew may "
+                    "put less there, or not fit")
+    # another model of the pool warmed on the device: that is a part too (``share``), and is what is named
+    said = room_fell("c", (5 * gib, {**parts, "other_models": 0}), (3 * gib, {**parts, "other_models": 2 * gib}), 2 * gib)
+    assert said == "ROOM FELL on c: it holds 3.00 GiB, 5.00 before; the pool's other models hold or count on 0.00 -> 2.00 GiB"
+    # a device that does not say what its room is made of (one from before it was said, or not a card)
+    assert room_fell("c", (5 * gib, None), (4 * gib, None), 3 * gib) == "ROOM FELL on c: it holds 4.00 GiB, 5.00 before; it does not say what took it"
+    assert "it does not say what took it" in room_fell("c", (5 * gib, None), (4 * gib, parts), 3 * gib)  # (nothing to hold it against)
 
 
 @pytest.mark.parametrize("first, second", [("card", "other"), ("other", "card")])
