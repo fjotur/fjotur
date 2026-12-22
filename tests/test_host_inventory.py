@@ -110,8 +110,13 @@ def sysfs(cards):
     return read, lambda path: [*cards, "card1-DP-1", "renderD128", "version"]
 
 
-RADEON = {"vendor": "0x1002\n", "device": "0x7590\n", "mem_info_vram_total": str(16 << 30), "mem_info_vram_used": str(1 << 30),
+RADEON = {"vendor": "0x1002\n", "device": "0x7590\n", "revision": "0xc0\n", "mem_info_vram_total": str(16 << 30),
+          "mem_info_vram_used": str(1 << 30), "board_info": "type : cem\n", "mem_info_vram_vendor": "hynix\n",
           "uevent": "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:03:00.0\n", "driver/module/version": "6.14.4\n"}
+# The processor's own graphics (a Ryzen 9000's, beside a 9060 XT on the test machine): no board, no memory chips of its own
+RYZENS = {"vendor": "0x1002\n", "device": "0x13c0\n", "revision": "0xc6\n", "mem_info_vram_total": str(512 << 20),
+          "mem_info_vram_used": str(44 << 20), "uevent": "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:0e:00.0\n", "driver/module/version": "6.14.4\n"}
+IDS = "# List of AMDGPU IDs\n1.0.0\n7590,\tC0,\tAMD Radeon RX 9060 XT\n7590,\tC7,\tAMD Radeon RX 9060\n"
 LSPCI = '03:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Navi 44 [Radeon RX 9060 XT]" -rc0 "ASUSTeK" "Device 05c1"\n'
 
 
@@ -121,10 +126,32 @@ def test_amds_cards_are_found_by_their_driver_with_their_memory_and_name():
     assert card == inv.Card("cuda", "AMD Radeon RX 9060 XT", 16 << 30, 15 << 30, "6.14.4", maker="amd")
     [unnamed] = inv.amd_cards(canned({}), read, listdir)  # no lspci: the PCI number
     assert unnamed.name == "AMD card 0x7590"
+    old_table = LSPCI.replace("Navi 44 [Radeon RX 9060 XT]", "Device 7590")  # (Ubuntu 24.04's PCI table, older than the card)
+    [unnamed] = inv.amd_cards(canned({"lspci -mm -s 0000:03:00.0": old_table}), read, listdir)
+    assert unnamed.name == "AMD card 0x7590"
 
 
-def test_the_processors_own_graphics_is_left_out_where_the_driver_says_it_is_one():
-    read, listdir = sysfs({"card1": RADEON, "card2": {**RADEON, "apu": "1\n"}})
+def test_amds_own_table_names_a_card_by_its_revision_before_lspci_does():
+    def with_ids(table_at):
+        cards_read, listdir = sysfs({"card1": RADEON})
+        return (lambda path: table_at[path] if path in table_at else cards_read(path)), listdir
+
+    read, listdir = with_ids({"/opt/amdgpu/share/libdrm/amdgpu.ids": IDS})
+    old_table = LSPCI.replace("Navi 44 [Radeon RX 9060 XT]", "Device 7590")
+    [card] = inv.amd_cards(canned({"lspci -mm -s 0000:03:00.0": old_table}), read, listdir)
+    assert card.name == "AMD Radeon RX 9060 XT"
+    read, listdir = with_ids({"/usr/share/libdrm/amdgpu.ids": IDS.replace("C0,", "C1,")})  # the system's table lacks this revision
+    assert inv.amd_cards(canned({"lspci -mm -s 0000:03:00.0": LSPCI}), read, listdir)[0].name == "AMD Radeon RX 9060 XT"  # (lspci's)
+    cards_read, listdir = sysfs({"card1": {**RADEON, "revision": "0xc7\n"}})
+    read = lambda path: IDS if path == "/usr/share/libdrm/amdgpu.ids" else cards_read(path)
+    assert inv.amd_cards(canned({}), read, listdir)[0].name == "AMD Radeon RX 9060"
+
+
+def test_the_processors_own_graphics_is_left_out_as_the_driver_shows_it():
+    read, listdir = sysfs({"card0": RADEON, "card1": RYZENS})
+    assert [card.name for card in inv.amd_cards(canned({}), read, listdir)] == ["AMD card 0x7590"]
+    without_board = {leaf: text for leaf, text in RADEON.items() if leaf != "board_info"}  # (a kernel from before board_info)
+    read, listdir = sysfs({"card0": without_board})
     assert len(inv.amd_cards(canned({}), read, listdir)) == 1
 
 

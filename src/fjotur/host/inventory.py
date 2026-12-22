@@ -146,9 +146,11 @@ AMD = "0x1002"  # AMD's PCI vendor number
 
 def amd_cards(run: Run, read: Callable[[str], str], listdir: Callable[[str], list[str]], drm: str = "/sys/class/drm") -> list[Card]:
     """AMD cards as the amdgpu driver shows them under ``/sys/class/drm`` (no administrator rights, no ROCm
-    needed): their memory from ``mem_info_vram_*``, their name from ``lspci`` (the PCI number where it is not there).
-    The processor's own graphics is left out where the driver says it is one (its ``apu`` file, in newer kernels):
-    its memory is the processor's. Where the driver does not say, the card's core tells it apart (``here.cards``)."""
+    needed): their memory from ``mem_info_vram_*``; their name from the table of AMD's own driver (``amdgpu.ids``,
+    by PCI number and revision, which tells a 9060 XT from a 9060), else from ``lspci``, else the PCI number.
+    The processor's own graphics is left out: its memory is the processor's. The driver shows ``board_info`` on
+    every card but those (``amdgpu_board_attrs_is_visible``), and the maker of the memory chips only where there are
+    some; a card with neither is the processor's (a kernel too old for ``board_info`` still shows a card's chips)."""
     try:
         names = sorted(n for n in listdir(drm) if re.fullmatch(r"card\d+", n))
     except OSError:
@@ -163,14 +165,36 @@ def amd_cards(run: Run, read: Callable[[str], str], listdir: Callable[[str], lis
             except OSError:
                 return None
 
-        if field("vendor") != AMD or field("apu") == "1":
+        if field("vendor") != AMD or (field("board_info") is None and field("mem_info_vram_vendor") is None):
             continue
         total, used = _int(field("mem_info_vram_total")), _int(field("mem_info_vram_used"))
         if total is None:  # (not a card amdgpu computes on)
             continue
-        found.append(Card("cuda", _pci_name(run, read, device) or f"AMD card {field('device')}", total,
+        named = _ids_name(read, field("device"), field("revision")) or _pci_name(run, read, device)
+        found.append(Card("cuda", named or f"AMD card {field('device')}", total,
                           total - used if used is not None else None, field("driver/module/version"), maker="amd"))
     return found
+
+
+# Where AMD's driver packages keep their table of cards' names (ROCm's first: the system's may be older than the card)
+AMD_IDS = ("/opt/amdgpu/share/libdrm/amdgpu.ids", "/usr/share/libdrm/amdgpu.ids")
+
+
+def _ids_name(read: Callable[[str], str], device: str | None, revision: str | None) -> str | None:
+    """The card's name in AMD's own table (lines ``7590,\tC0,\tAMD Radeon RX 9060 XT``), by PCI number and revision."""
+    if not device or not revision:
+        return None
+    key = (device.lower().removeprefix("0x"), revision.lower().removeprefix("0x"))
+    for path in AMD_IDS:
+        try:
+            table = read(path)
+        except OSError:
+            continue
+        for line in table.splitlines():
+            parts = [part.strip() for part in line.split(",", 2)]
+            if len(parts) == 3 and (parts[0].lower(), parts[1].lower()) == key:
+                return parts[2]
+    return None
 
 
 def _pci_name(run: Run, read: Callable[[str], str], device: str) -> str | None:
@@ -186,7 +210,9 @@ def _pci_name(run: Run, read: Callable[[str], str], device: str) -> str | None:
     if len(fields) < 3:
         return None
     model = re.search(r"\[([^\]]+)\]", fields[2])  # the marketing name, where the PCI table gives one
-    return f"AMD {model.group(1)}" if model else fields[2]
+    if model:
+        return f"AMD {model.group(1)}"
+    return None if re.fullmatch(r"Device [0-9a-fA-F]{4}", fields[2]) else fields[2]  # (a table too old for the card)
 
 
 class WindowsProber:
