@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from typing import Callable
 
@@ -92,7 +93,9 @@ def upgrade(say, *, version: str, settings_folder: pathlib.Path, prefix: pathlib
             say(f"not upgraded: {e}")
             return 2
         except (OSError, install_release.NotFinished, subprocess.CalledProcessError) as e:
-            say(f"not upgraded: {e}")
+            reached = not isinstance(e, urllib.error.URLError) or isinstance(e, urllib.error.HTTPError)
+            say(f"not upgraded: {e}" if reached else
+                f"not upgraded: the download page cannot be reached ({e.reason}): is this machine on the internet?")
             if not here:  # whoever keeps a file back may want the installer fetched instead, which nothing checks: not offered
                 say(f"Fjotur {version} goes on as it was; try again later")
             else:

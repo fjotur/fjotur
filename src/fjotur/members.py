@@ -169,7 +169,14 @@ def decode_invite(text: str) -> dict:
     if not text.startswith(INVITE):
         raise ValueError(f"not an invite to a fjotur pool (it starts with {INVITE})")
     body = text[len(INVITE):]
-    return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    try:
+        invite = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        whole = all(isinstance(invite[key], str) and invite[key] for key in ("a", "c", "k", "m", "p"))
+    except (ValueError, KeyError, TypeError):
+        whole = False
+    if not whole:
+        raise ValueError(f"this invite is not whole, or a letter of it is wrong: copy all of it, from {INVITE} to its end")
+    return invite
 
 
 def remove(folder: pathlib.Path, machine: str) -> None:

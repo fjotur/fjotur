@@ -30,6 +30,8 @@ def run(argv, tmp, **more):
     out = io.StringIO()
     more.setdefault("stock", lambda: NOTHING_TO_LEND)  # never this machine's own
     more.setdefault("memory_now", lambda: None)  # nor its memory: how much it lends now is not known
+    more.setdefault("port_free", lambda port: True)  # nor its ports, where a pool may run
+    more.setdefault("listening", lambda port: False)
     code = main(argv, environ={}, out=out, system="Darwin", home=tmp, run_host=more.pop("run_host", lambda words: None), **more)
     return code, out.getvalue()
 
@@ -662,3 +664,88 @@ def test_a_join_stops_before_the_invite_is_used_where_the_engine_could_not_be_bu
     settings = tmp_path / "box" / "host.toml"
     code, said = run(["join", text, "--yes", "--no-install", "--settings", str(settings)], tmp_path / "home", stock=lambda: broken)
     assert code == 2 and why in said and "the invite is not used" in said and not settings.parent.exists()
+
+
+AN_INVITE = {"a": "mini.local:47311", "c": "abc", "k": "key", "m": "mbp", "p": "pool"}
+
+
+def test_an_invite_not_copied_whole_or_mistyped_is_said_to_be_so(tmp_path):
+    from fjotur.members import encode_invite
+
+    text = encode_invite(AN_INVITE)
+    for wrong in (text[:-12], text[:20] + "A" + text[21:], text[:30], "fj1.", "fj1.e30", "fj1.W10"):
+        code, said = run(["join", "--settings", str(tmp_path / "host.toml")], tmp_path, ask=lambda prompt, wrong=wrong: wrong)
+        assert code == 2 and "copy all of it" in said, wrong
+        assert not (tmp_path / "host.toml").exists()
+
+
+def test_a_join_run_again_after_its_host_took_the_invite_goes_on_rather_than_being_refused(tmp_path, monkeypatch):
+    from fjotur import joining, members
+
+    monkeypatch.setattr(members, "leave_pool", lambda address, credential: None)  # no pool is reached
+
+    text, settings = members.encode_invite(AN_INVITE), tmp_path / "host.toml"
+
+    def stopped(seconds):
+        raise KeyboardInterrupt
+
+    code, said = run(["join", text, "--settings", str(settings)], tmp_path, sleep=stopped)
+    assert code == 130 and "goes on in the background" in said and joining.pending(tmp_path) == text
+    joining.until_joined(settings, lambda line: None, take=lambda given: (members.Credential("id1", "mbp", "s", "pool"), "mini.local:47311"))
+    hosts = []
+    code, said = run(["join", text, "--no-wait", "--settings", str(settings)], tmp_path, run_host=hosts.append)
+    assert code == 0 and "took this invite already" in said and "joined pool pool as mbp" in said and hosts
+    assert joining.pending(tmp_path) is None  # not traded a second time
+    run(["leave", "--settings", str(settings)], tmp_path)
+    assert joining.taken(settings, text) is None
+
+
+def test_a_pool_is_not_made_where_another_program_has_one_of_its_ports(tmp_path):
+    settings, hosts = tmp_path / "host.toml", []
+    code, said = run(["pool", "create", "--yes", "--settings", str(settings)], tmp_path, reach=Reach(), run_host=hosts.append,
+                     port_free=lambda port: port != 47312)
+    assert code == 2 and "port 47312 is already taken" in said and "47311" not in said
+    assert not settings.exists() and not hosts
+
+
+def test_a_new_pool_that_does_not_come_up_is_not_followed_by_the_next_step(tmp_path):
+    from fjotur import snapshot
+
+    snapshot.write(tmp_path / "status.json", {"processes": {"front": {"state": "gave up", "gave_up": "ended 6 times"}}})
+    code, said = run(["pool", "create", "--yes", "--settings", str(tmp_path / "host.toml")], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    assert code == 1 and "gave up on front" in said and "next:" not in said
+
+
+def test_what_a_new_pool_waits_for_is_said_without_a_none_or_a_size_of_nothing():
+    from fjotur.app import progress_lines
+
+    said = progress_lines({"models": {"m": {"front": {"state": "downloading", "done_bytes": 0, "total_bytes": 11 * 2**20}}}},
+                          {"models": {"m": {"layout": None, "why_not": None}}})
+    assert said == ["downloading m: 0% of 11 MiB", "m: not served yet"]
+
+
+def test_another_programs_page_is_not_taken_for_fjoturs(tmp_path):
+    import http.server
+    import threading
+
+    from fjotur.app import _listening, _page_answers
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        assert _listening(port) and not _page_answers(port)
+    finally:
+        server.shutdown()
+        server.server_close()
+    hosts = []
+    code, said = run(["setup"], tmp_path, run_host=hosts.append, page_answers=lambda port: False, listening=lambda port: True,
+                     sleep=lambda seconds: None)
+    assert code == 1 and hosts and "another program's on this machine" in said and "already" not in said
+    code, said = run(["open", "--no-browser"], tmp_path, page_answers=lambda port: False, listening=lambda port: True)
+    assert code == 2 and "another program's" in said
+
+
+def test_the_installers_last_words_say_a_new_terminal_is_needed_for_the_command(tmp_path):
+    code, said = run(["setup"], tmp_path, page_answers=lambda port: True, open_page=lambda url: True)
+    assert code == 0 and "open a new terminal window" in said

@@ -39,6 +39,16 @@ def invite_id(text: str) -> str:
     return str(members.decode_invite(text).get("c", ""))
 
 
+def taken(settings: pathlib.Path, text: str) -> dict | None:
+    """How the trade of ``text`` went when this machine's host has made it already (its owner stopped waiting for it, and
+    the host went on), and the machine is still in that pool; else None. An invite is good once: trading it again would
+    be refused, on a machine that is in the pool by it."""
+    found, _ = snapshot.read(settings.parent / RESULT)
+    if not found or found.get("state") != "joined" or found.get("invite") != invite_id(text):
+        return None
+    return found if (settings.parent / _credential_path(_text_of(settings))).exists() else None
+
+
 def trade(settings: pathlib.Path, text: str, take: Callable = members.take_invite) -> members.Credential:
     """Trade ``text`` for this machine's credential, and only then write it and point the settings at its pool."""
     from .app import set_top

@@ -538,6 +538,8 @@ def context_of(model: str, key: str, post: Post) -> int:
     """How many positions the entry serves ``model`` for, as it says itself."""
     status, raw = post("/v1/fjotur/count", {"requests": [{"model": model, "messages": [{"role": "user", "content": "x"}]}]},
                        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    if status == 0:  # nothing answered (``post_to``)
+        raise RuntimeError("the pool's API does not answer on this machine: `fjotur status` says whether its front runs, and why not")
     if status != 200:
         raise RuntimeError(f"the entry did not say how long {model} may be ({status}): {raw[:300].decode(errors='replace')}")
     [counted] = json.loads(raw)["counts"]

@@ -32,6 +32,7 @@ commands that do (pause, resume, install) are the host's own, called as they are
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import pathlib
@@ -171,7 +172,7 @@ def pool_lines(pool: dict | None, age: float | None, jobs: dict | None, status: 
     for name, device in sorted(pool.get("devices", {}).items()):
         lines.append(f"  {name}" + (f" (machine {device['machine']})" if device.get("machine") else ""))
     for weights, model in pool.get("models", {}).items():
-        lines.append(f"  {weights}: " + (model["layout"].splitlines()[0] if model.get("layout") else f"not served: {model.get('why_not')}"))
+        lines.append(f"  {weights}: " + (model["layout"].splitlines()[0] if model.get("layout") else _why_not("not served", model)))
     if jobs is not None:
         lines.append("  command jobs: " + ", ".join(f"{n} {state}" for state, n in sorted(jobs.items())) if jobs else "  command jobs: none")
     return lines
@@ -203,14 +204,32 @@ def log_lines(log: pathlib.Path, unit: str | None, count: int) -> list[str]:
     return lines[-count:]
 
 
-def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = None, home: pathlib.Path | None = None,
+def _port_free(port: int) -> bool:
+    from .host.__main__ import _port_free as free
+
+    return free(port)
+
+
+def main(argv=None, environ=os.environ, out=sys.stdout, **given) -> int:
+    """``fjotur``: stopped by hand (Ctrl-C), it ends in a sentence."""
+    try:
+        return _command(argv, environ, out, **given)
+    except StoppedWaiting:
+        print("\nstopped waiting; Fjotur goes on in the background: `fjotur status` says where it stands", file=out, flush=True)
+    except KeyboardInterrupt:
+        print("\nstopped", file=out, flush=True)
+    return 130
+
+
+def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None = None, home: pathlib.Path | None = None,
          run_host: Callable[[list[str]], object] | None = None, run_jobs: Callable[[list[str]], int] | None = None,
          clock=time.time, reach=None, stock: Callable[[], dict] | None = None, ask: Callable[[str], str] = input,
          node: str | None = None, sleep: Callable[[float], None] = time.sleep, host=None, post=None,
          languages: Callable[[], list[str]] | None = None, rmtree: Callable[[pathlib.Path], None] | None = None,
          page_answers: Callable[[int], bool] | None = None, open_page: Callable[[str], bool] | None = None,
          remove_later: Callable[[list[pathlib.Path]], str | None] | None = None,
-         memory_now: Callable[[], object] | None = None) -> int:
+         memory_now: Callable[[], object] | None = None, port_free: Callable[[int], bool] | None = None,
+         listening: Callable[[int], bool] | None = None) -> int:
     import platform
 
     words = list(sys.argv[1:] if argv is None else argv)
@@ -238,6 +257,9 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
             port = int(tomllib.loads(settings.read_text(encoding="utf-8-sig")).get("page_port", 47315))
         except FileNotFoundError:  # in no pool yet: its host runs the page where one is made
             port = 47315
+        if (listening or _listening)(port) and not (page_answers or _page_answers)(port):
+            say(_anothers(port))
+            return 2
         url = f"http://127.0.0.1:{port}/"
         say(f"the page: {url}")
         if "--no-browser" not in args.rest:
@@ -280,10 +302,12 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
             (folder / "settings-path").write_text(str(settings), encoding="utf-8")  # so that every later `fjotur` finds them
         return 0
     if args.what == "setup" and "--check" not in args.rest:  # what the installer runs last: the host, and its page
+        import shutil
         import webbrowser
 
         return start_here(settings, args.rest, say, run_host, folder, page_answers=page_answers or _page_answers,
-                          open_page=open_page or webbrowser.open, sleep=sleep,
+                          open_page=open_page or webbrowser.open, sleep=sleep, listening=listening or _listening,
+                          typed=shutil.which("fjotur", path=environ.get("PATH", "")) is not None,
                           browser_here=_browser_here(system or platform.system(), environ))
     if args.what in ("pool", "join", "setup") and stock is None:
         from .host.__main__ import take_stock
@@ -313,7 +337,8 @@ def main(argv=None, environ=os.environ, out=sys.stdout, system: str | None = Non
             reader = memory_here()
             memory_now = reader.now if reader is not None else lambda: None
         return pool_create(settings, args.rest[1:], say, reach=reach, stock=stock, ask=ask, node=node,
-                           run_host=run_host, folder=folder, clock=clock, sleep=sleep, memory_now=memory_now)
+                           run_host=run_host, folder=folder, clock=clock, sleep=sleep, memory_now=memory_now,
+                           port_free=port_free or _port_free)
     if args.what == "pool" and args.rest[:1] == ["remove"]:
         return pool_remove(settings, args.rest[1:], say)
     if args.what == "invite":
@@ -439,17 +464,35 @@ def _page_port(settings: pathlib.Path) -> int:
 
 
 def _page_answers(port: int) -> bool:
-    """Whether a host's page answers on this machine at ``port`` (whatever it answers: it is there)."""
+    """Whether a host's page answers on this machine at ``port``: whatever it answers, it says it is one (``Server``),
+    which another program that listens there does not."""
+    import http.client
     import urllib.error
     import urllib.request
 
     try:
-        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2).close()
-    except urllib.error.HTTPError:
-        return True
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2) as answer:
+            said = answer.headers.get("Server", "")
+    except urllib.error.HTTPError as e:
+        said = e.headers.get("Server", "")
+    except (OSError, http.client.HTTPException):
+        return False
+    return said.startswith("fjotur-page")
+
+
+def _listening(port: int) -> bool:
+    import socket
+
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
     except OSError:
         return False
     return True
+
+
+def _anothers(port: int) -> str:
+    return (f"port {port}, where Fjotur's page opens, is another program's on this machine: stop that program, and the page "
+            "opens there within seconds")
 
 
 def _browser_here(system: str, environ) -> bool:
@@ -460,8 +503,11 @@ def _browser_here(system: str, environ) -> bool:
     return system in ("Darwin", "Windows") or bool(environ.get("DISPLAY") or environ.get("WAYLAND_DISPLAY"))
 
 
+PAGE_OPENS_S = 10.0  # a page of ours that listens answers well before this
+
+
 def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, page_answers, open_page,
-               sleep, browser_here: bool, wait_s: float = 120.0, every: float = 1.0) -> int:
+               sleep, browser_here: bool, listening: Callable[[int], bool] = lambda port: False, typed: bool = True, wait_s: float = 120.0, every: float = 1.0) -> int:
     """Keep this machine's host running and open its page, where a pool is made or joined: what the installer does
     last, so that its owner goes on in the browser rather than in a terminal. A host that runs already is left as it is."""
     port = _page_port(settings)
@@ -473,6 +519,9 @@ def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: p
             return 0
         waited = 0.0
         while not page_answers(port):
+            if waited >= PAGE_OPENS_S and listening(port):
+                say(f"Fjotur is kept running, but {_anothers(port)}")
+                return 1
             if waited >= wait_s:
                 say(f"Fjotur is kept running, but its page does not answer yet: open {url} in a minute; "
                     "`fjotur status` and `fjotur logs` say how it stands")
@@ -485,6 +534,8 @@ def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: p
         say(f"its page: {url} (open it in a browser on this machine)")
     say("there: make a pool on the first machine, and add each other one to it" if not settings.exists() else
         "there: how this machine and its pool stand")
+    if not typed:  # the shell the installer ran in was open before the command was put on its path
+        say("to type `fjotur` commands, open a new terminal window first: this one does not know the command yet")
     return 0
 
 
@@ -595,6 +646,19 @@ def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, comman
     return 0 if not left else 1
 
 
+class StoppedWaiting(Exception):
+    """The owner stopped a command that only waits (Ctrl-C) for what the host does."""
+
+
+@contextlib.contextmanager
+def _waiting():
+    """Around what only waits for the host: stopped by hand, it ends nothing the host does."""
+    try:
+        yield
+    except KeyboardInterrupt:
+        raise StoppedWaiting from None
+
+
 def _keep_running(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path) -> bool:
     if "--no-install" in rest:
         say("not kept running (--no-install): `fjotur install` when ready")
@@ -605,6 +669,14 @@ def _keep_running(settings: pathlib.Path, rest: list[str], say, run_host, folder
     return True
 
 
+def _size(count: int) -> str:
+    return f"{count / 2**30:.1f} GiB" if count >= 2**30 / 10 else f"{count / 2**20:.0f} MiB"
+
+
+def _why_not(said: str, model: dict) -> str:
+    return f"{said}: {model['why_not']}" if model.get("why_not") else said
+
+
 def progress_lines(status: dict | None, pool: dict | None) -> list[str]:
     """What a machine just set up is doing, as its owner would want to hear it while waiting: each model being
     downloaded and how far, each unit waiting and for what, and, on the driver, how each model is laid out."""
@@ -613,7 +685,7 @@ def progress_lines(status: dict | None, pool: dict | None) -> list[str]:
         for role, state in roles.items():
             if state.get("state") in ("downloading", "waiting") and state.get("total_bytes"):
                 lines.append(f"downloading {name}: {state.get('done_bytes', 0) / state['total_bytes']:.0%} "
-                             f"of {state['total_bytes'] / 2**30:.1f} GiB")
+                             f"of {_size(state['total_bytes'])}")
             elif state.get("state") in ("failed", "unknown", "different"):
                 lines.append(f"{name} cannot be had here: {state.get('error')}")
     for name, process in ((status or {}).get("processes") or {}).items():
@@ -630,7 +702,7 @@ def progress_lines(status: dict | None, pool: dict | None) -> list[str]:
                 lines.append("held for memory until there is more than the owner keeps: lower \"Keep for myself\" under "
                              "Memory on this machine's page (`fjotur open`), or keep_free_gib under [yield] in its settings")
     for name, model in ((pool or {}).get("models") or {}).items():
-        lines.append(f"{name}: " + (model["layout"].splitlines()[0] if model.get("layout") else f"not served yet: {model.get('why_not')}"))
+        lines.append(f"{name}: " + (model["layout"].splitlines()[0] if model.get("layout") else _why_not("not served yet", model)))
     return lines
 
 
@@ -678,12 +750,12 @@ HOST_SILENT_S = 60.0  # a running host rewrites its status every few seconds: on
 
 def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, stock=None, ask=input, node: str = "",
                 run_host=None, folder: pathlib.Path | None = None, clock=time.time, sleep=time.sleep,
-                memory_now: Callable[[], object] = lambda: None) -> int:
+                memory_now: Callable[[], object] = lambda: None, port_free: Callable[[int], bool] = lambda port: True) -> int:
     from . import members
 
     if not settings.exists():
         return _new_pool(settings, rest, say, reach=reach, stock=stock, ask=ask, node=node, run_host=run_host, folder=folder,
-                         clock=clock, sleep=sleep, follow_after="--no-wait" not in rest, memory_now=memory_now)
+                         clock=clock, sleep=sleep, follow_after="--no-wait" not in rest, memory_now=memory_now, port_free=port_free)
     data = _settings_data(settings)
     if "front" not in data:
         say("this machine runs no front: the driver is the machine whose settings have [front]")
@@ -707,7 +779,8 @@ def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, sto
 
 
 def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask, node, run_host, folder,
-              clock=time.time, sleep=time.sleep, follow_after: bool = True, memory_now: Callable[[], object] = lambda: None) -> int:
+              clock=time.time, sleep=time.sleep, follow_after: bool = True, memory_now: Callable[[], object] = lambda: None,
+              port_free: Callable[[int], bool] = lambda port: True) -> int:
     """A pool from nothing: this machine its driver, reached over the owner's network, lending what the owner says yes
     to, its front serving a model of the catalog (where none is named, the one for what this machine lends now); then
     kept running."""
@@ -732,6 +805,12 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
     except RuntimeError as e:
         say(f"not yet: {e}")
         return 2
+    taken = [port for port in (MEET_PORT, HTTP_PORT) if not port_free(port)]
+    if taken:
+        for port in taken:
+            say(f"not yet: port {port} is already taken: another program on this machine listens there, and the pool needs it")
+        say("stop that program, then run `fjotur pool create` again")
+        return 2
     machine = rest[rest.index("--name") + 1] if "--name" in rest else machine_name(node)
     units = _lend(stock, ask, say, rest) or ()  # a driver whose own engine could not be built still serves with the others'
     if model is None:
@@ -749,7 +828,11 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
     say(f"pool {pool}: {machine} is its driver, serving {model}; its settings are {settings}")
     if _keep_running(settings, rest, say, run_host, folder) and follow_after:
         say("starting (the model is downloaded the first time):")
-        if follow(settings.parent, say, driver=True, clock=clock, sleep=sleep):
+        with _waiting():
+            served = follow(settings.parent, say, driver=True, clock=clock, sleep=sleep)
+        if not served:  # why is said; inviting another machine to a pool that does not answer is not the next step
+            return 1
+        if served:
             key = (settings.parent / "secrets" / "key").read_text(encoding="utf-8").strip()
             say(f"ready. Ask it at http://127.0.0.1:{HTTP_PORT}/v1 (OpenAI-compatible) with the key {key}")
     say("next: on each other machine, install fjotur and run what `fjotur invite <its name>` prints here")
@@ -823,6 +906,10 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
     except (ValueError, KeyError) as e:
         say(f"not joined: {e}")
         return 2
+    if (already := joining.taken(settings, text)) is not None:
+        say("this machine took this invite already")
+        if "--no-install" in rest or _keep_running(settings, rest, say, run_host, folder):
+            return _joined(already, settings, rest, say, clock=clock, sleep=sleep)
     body = settings.read_text(encoding="utf-8") if settings.exists() else (
         "# This machine's settings (fjotur join wrote the first lines). Lend units with [[unit]] sections: see `fjotur lend`.\nweights = []\n")
     # What it lends is asked before the invite is used: an invite is good once, and is not spent on a join that stops here
@@ -859,14 +946,25 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
         return 0
     (settings.parent / "status.json").unlink(missing_ok=True)  # the host writes it again; one from before would say it is ready
     _keep_running(settings, rest, say, run_host, folder)
-    said = traded(settings.parent, text, say, clock=clock, sleep=sleep, words=words)
+    with _waiting():
+        said = traded(settings.parent, text, say, clock=clock, sleep=sleep, words=words)
     if said is None or said.get("state") != "joined":
         why = (said or {}).get("why") or "its host has not said how the trade went"
         say(f"not joined{' yet' if (said or {}).get('state') != 'refused' else ''}: {why}")
         return 2
+    return _joined(said, settings, rest, say, clock=clock, sleep=sleep)
+
+
+def _joined(said: dict, settings: pathlib.Path, rest: list[str], say, *, clock, sleep) -> int:
     say(f"joined pool {said.get('pool')} as {said.get('machine')}")
+    if "--no-install" in rest:
+        return 0
     say("its host is kept running now; starting (the model is downloaded the first time):")
-    if "--no-wait" not in rest and follow(settings.parent, say, driver=False, clock=clock, sleep=sleep):
+    if "--no-wait" in rest:
+        return 0
+    with _waiting():
+        lends = follow(settings.parent, say, driver=False, clock=clock, sleep=sleep)
+    if lends:
         say(f"ready: {said.get('machine')} lends to the pool now; `fjotur status` shows what it does")
     return 0
 
@@ -902,7 +1000,7 @@ def traded(here: pathlib.Path, text: str, say, *, clock, sleep, words: Callable[
 
 
 def leave(settings: pathlib.Path, rest: list[str], say, run_host) -> int:
-    from . import members
+    from . import joining, members
 
     data = _settings_data(settings)
     path = settings.parent / data.get("credential_file", "secrets/credential.json")
@@ -912,6 +1010,7 @@ def leave(settings: pathlib.Path, rest: list[str], say, run_host) -> int:
         say(f"{credential.machine} left the pool")
     except (OSError, ValueError, KeyError) as e:
         say(f"could not tell the pool ({e}); the driver can take this machine out with `fjotur pool remove`")
+    (settings.parent / joining.RESULT).unlink(missing_ok=True)  # it is in no pool by the invite it took
     if "--no-uninstall" not in rest:
         run_host(["uninstall-service", "--settings", str(settings)])
     if "--purge" in rest:
