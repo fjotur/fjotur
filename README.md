@@ -233,6 +233,9 @@ engine needs, waits for this machine to have an address on the network, and ends
 its local page in the browser (over ssh, it prints the page's address instead). The step-by-step guide,
 with what to do when stuck, is [docs/install-guide.md](docs/install-guide.md).
 
+To type `fjotur` commands, open a new terminal (or PowerShell) window afterwards: the one you installed from may not find
+them.
+
 To take Fjotur off a machine, `fjotur uninstall` stops it running. `fjotur uninstall --purge` also removes everything
 else it put there: its settings (on the machine that made the pool, the pool's keys too), the downloaded models, the
 installed program, the `fjotur` command and, on a Mac, Fjotur.app. It lists each with its size and asks first. The

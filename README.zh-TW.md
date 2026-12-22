@@ -159,6 +159,8 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 
 安裝程式不需要管理員權限。它會下載固定版本的 `uv`（Python 的安裝工具）並檢查它的 SHA-256，接著裝好固定版本的 Python、Fjotur 以及這台機器的引擎需要的東西，等這台機器在網路上拿到位址，最後讓 Fjotur 持續執行，並在瀏覽器裡打開它的本機網頁（透過 ssh 安裝時，則改成印出網頁的位址）。一步一步的說明，以及卡住時怎麼辦，在 [docs/install-guide.zh-TW.md](docs/install-guide.zh-TW.md)。
 
+之後要打 `fjotur` 指令時，請開一個新的終端機（或 PowerShell）視窗：安裝用的那一個可能找不到這個指令。
+
 要把 Fjotur 從一台機器上拿掉，`fjotur uninstall` 會讓它停止執行。`fjotur uninstall --purge` 還會移除它放進來的其他所有東西：它的設定（在建立池子的那台機器上，也包括池子的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。
 
 ## 更新

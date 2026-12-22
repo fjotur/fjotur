@@ -2,9 +2,9 @@
 
 # Fjotur:把你的幾台電腦合成一台
 
-大約 15 分鐘。你需要:兩台以上的電腦(Apple 晶片的 Mac,或有 NVIDIA 顯示卡的 Windows),接在同一個網路上(同一個 Wi-Fi 或網路線)。
+大約 15 分鐘。你需要:兩台以上的電腦(Apple 晶片的 Mac、Windows 電腦或 Linux 機器；Windows 和 Linux 上有 NVIDIA 顯示卡會比較快),接在同一個網路上(同一個 Wi-Fi 或網路線)。
 
-不用註冊，也不用另外裝其他東西。想在外面也連回家裡的池子，看最後的「用 Tailscale」。
+不用註冊，也不用另外裝其他東西(Linux 上可能要先裝 `curl`，見第 1 步)。想在外面也連回家裡的池子，看最後的「用 Tailscale」。
 
 ## 1. 每一台都裝 Fjotur
 
@@ -23,7 +23,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 ```
 
 它會自己裝好 Fjotur 與需要的東西(不需要管理員權限),讓 Fjotur 在背景一直開著，最後在瀏覽器打開這台的**本機網頁**。
-之後要再打開網頁，在終端機打 `fjotur open`。透過 ssh 安裝時不會開瀏覽器，改成印出網頁的位址。
+之後要再打開網頁，開一個**新的**終端機視窗打 `fjotur open`(安裝用的那個可能找不到 `fjotur`)。透過 ssh 安裝時不會開瀏覽器，改成印出網頁的位址。
 
 Mac 上會跳一則「背景活動」的通知，寫著 Fjotur,這是它在背景借出用的。之後在 Mac 上加入池子時，系統會問一次要不要讓 Fjotur 尋找區域網路上的裝置，按「允許」。
 

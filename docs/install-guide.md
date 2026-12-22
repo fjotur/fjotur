@@ -2,9 +2,9 @@
 
 # Fjotur: turn your computers into one
 
-About 15 minutes. You need: two or more computers (a Mac with Apple silicon, or Windows with an NVIDIA graphics card), connected to the same network (the same Wi-Fi or network cable).
+About 15 minutes. You need: two or more computers (Macs with Apple silicon, Windows PCs or Linux machines; on Windows and Linux, an NVIDIA graphics card makes it faster), connected to the same network (the same Wi-Fi or network cable).
 
-No sign-up, and nothing else to install. If you also want to reach your pool at home from outside, see "Using Tailscale" at the end.
+No sign-up, and nothing else to install (on Linux, perhaps `curl`: see step 1). If you also want to reach your pool at home from outside, see "Using Tailscale" at the end.
 
 ## 1. Install Fjotur on every machine
 
@@ -23,7 +23,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 ```
 
 It installs Fjotur and what it needs by itself (no administrator rights needed), keeps Fjotur running in the background, and finally opens this machine's **local web page** in your browser.
-To open the page again later, type `fjotur open` in a terminal. When you install over ssh, no browser is opened; the page's address is printed instead.
+To open the page again later, type `fjotur open` in a **new** terminal window (the one used to install may not find `fjotur`). When you install over ssh, no browser is opened; the page's address is printed instead.
 
 On a Mac, a "Background Activity" notification saying Fjotur appears; this is what it uses to lend in the background. Later, when you join a pool on a Mac, the system asks once whether Fjotur may find devices on your local network: press "Allow".
 
