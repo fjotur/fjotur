@@ -820,7 +820,7 @@ def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, sto
         say("this machine runs no front: the driver is the machine whose settings have [front]")
         return 2
     if "--model" in rest[:-1] and "pool" in data and rest[rest.index("--model") + 1] != data["front"].get("model"):
-        return _serve_instead(settings, rest, say, run_host, folder, clock=clock, sleep=sleep, memory_now=memory_now)
+        return _serve_instead(settings, rest, say, run_host, folder, clock=clock, sleep=sleep, memory_now=memory_now, ask=ask)
     address = rest[rest.index("--address") + 1] if "--address" in rest else (data.get("pool") or {}).get("address")
     if not address:
         say("give --address HOST:PORT: where the other machines reach this machine's meeting point (its address on the home network or tailnet)")
@@ -948,13 +948,15 @@ def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep, larger
     return 0
 
 
-def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, clock, sleep, memory_now) -> int:
+def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, clock, sleep, memory_now, ask) -> int:
     """``fjotur pool create --model M`` on a machine whose pool is made: that pool, with M in place of the model it
     serves or could not start. Nothing being answered or batched is cut off, and a pool that serves is left as it is
-    where M would not fit."""
+    where M would not fit, or where its owner would rather not wait for M to be downloaded."""
+    import sqlite3
+
     from .batch.ledger import open_in
     from .host.actions import set_in_section
-    from .host.no_pool import lendable_now_gib, needs_gib, shares_memory, sized
+    from .host.no_pool import lendable_now_gib, needs_gib, shares_memory, sized, wanted
     from .host.plan import read_settings
     from .models import catalog
     from .setup import ONE_REQUEST_GIB
@@ -963,26 +965,47 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
     if model not in models:
         say(f"no model {model} in this version; one of: {', '.join(sorted(models))}")
         return 2
-    pool, _ = snapshot.read(settings.parent / "pool.json", clock)
+    pool, age = snapshot.read(settings.parent / "pool.json", clock)
+    if age is None or age > HOST_SILENT_S:  # of a front that runs no more: it serves nothing, and answers no request
+        pool = None
     served = {name: m for name, m in ((pool or {}).get("models") or {}).items() if m.get("layout")}
     text = settings.read_text(encoding="utf-8-sig")
     before = read_settings(text)
     if served and "--also" in before.front.args:
         say("this pool serves several models: choose them on its page (`fjotur open`)")
         return 2
-    if any(m.get("working") for m in served.values()) or open_in(settings.parent / "batches.db"):
+    try:
+        batches = open_in(settings.parent / "batches.db")
+    except sqlite3.Error as e:
+        say(f"nothing changed: whether a batch still needs the model served now cannot be read ({e})")
+        return 2
+    if any(m.get("working") for m in served.values()) or batches:
         say("a request is being answered, or a batch runs or waits: the model it needs stays; try again once they end")
         return 2
     units, reading = before.units, _reading(memory_now)
-    needs = needs_gib(models[model], units, catalog.Shelf(settings.parent / "models"))
+    shelf = catalog.Shelf(settings.parent / "models")
+    needs = needs_gib(models[model], units, shelf)
     takes = None if needs is None else needs + ONE_REQUEST_GIB
-    # The model served now is let go of first: what its weights hold is to lend again.
-    held = sum(models[name].whole.size for name in served if name in models and models[name].whole) / 2**30
+    # What the model served now holds is not added: some systems count it as available already (a Mac does), and saying
+    # too much is short does less harm than a pool that served and no longer starts.
     alone = not set((pool or {}).get("machines") or {}) - {before.machine}
-    if served and alone and reading is not None and takes is not None and takes > lendable_now_gib(reading, units) + held:
-        short = takes - lendable_now_gib(reading, units) - held
+    if served and alone and reading is not None and takes is not None and takes > lendable_now_gib(reading, units):
+        short = takes - lendable_now_gib(reading, units)
         say(f"nothing changed: {model} needs {short:.1f} GiB more than this machine can lend now; close some programs and try again")
         return 2
+    status, _ = snapshot.read(settings.parent / "status.json", clock)
+    here = ((status or {}).get("models") or {}).get(model) or {}
+    if served and not (here and all(role.get("state") == "ready" for role in here.values())) and "--yes" not in rest:
+        size = sum(w.file.size for files in wanted(models[model], units, shelf) for w in files)
+        say(f"{model} is not on this machine yet: {_size(size)} to download, and the pool answers nothing until it is here")
+        try:
+            answer = ask("change to it now? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+            say("(no answer: no; add --yes to change without being asked)")
+        if answer not in ("y", "yes"):
+            say("nothing changed")
+            return 2
     # What was set for the model before goes with it: the front stops at a length or a type for a model it does not serve.
     args, words = [], iter(before.front.args)
     for word in words:
@@ -997,13 +1020,15 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
         text = set_top(text, "context", str(models[model].context))
     if reading is not None:
         mine = tuple(u for u in units if shares_memory(u) and u.memory_gib is not None)
-        for unit in sized(mine, lendable_now_gib(reading, ()) + held, needs):
+        for unit in sized(mine, lendable_now_gib(reading, ()), needs):
             text = set_in_section(text, "[[unit]]", {"memory_gib": unit.memory_gib}, unit=unit.name)
     part = settings.with_name(settings.name + ".part")
     part.write_text(text, encoding="utf-8")
     part.replace(settings)
     (settings.parent / "serve_change.json").unlink(missing_ok=True)  # a switch still loading would put the model before back
     say(f"the pool's model is {model} from now on" + (f", in place of {before.front.model}" if before.front.model != model else ""))
+    if served:
+        say(f"to go back: `fjotur pool create --model {before.front.model}`")
     if _keep_running(settings, rest, say, run_host, folder) and "--no-wait" not in rest:
         return _follow_new(settings, model, say, clock=clock, sleep=sleep)
     return 0

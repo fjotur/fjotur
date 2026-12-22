@@ -870,19 +870,47 @@ def test_a_pool_that_serves_goes_to_a_larger_model_once_there_is_memory_and_noth
     assert code == 0 and "with 1.9 GiB more memory free" in said and f"`fjotur pool create --model {larger}`" in said
     made = settings.read_text()
 
-    def switch(available, working=False):
+    def switch(available, *more, working=False, age=0.0, **given):
         snapshot.write(tmp_path / "pool.json", {"machines": {read_settings(made).machine: {}},
-                                                "models": {small: {"layout": "24 layers on mini.cpu", "working": working}}})
-        return run(["pool", "create", "--no-wait", "--model", larger, "--settings", str(settings)], tmp_path,
-                   memory_now=lambda: Reading(16 * gib, int(available * gib)))
+                                                "models": {small: {"layout": "24 layers on mini.cpu", "working": working}}},
+                       clock=lambda: 1000.0 - age)
+        return run(["pool", "create", "--no-wait", "--model", larger, "--settings", str(settings), *more], tmp_path,
+                   memory_now=lambda: Reading(16 * gib, int(available * gib)), clock=lambda: 1000.0, **given)
 
-    code, said = switch(9, working=True)
+    def nobody(prompt):
+        raise EOFError
+
+    code, said = switch(9, "--yes", working=True)
     assert code == 2 and "being answered" in said and settings.read_text() == made
-    code, said = switch(4.5)
+    code, said = switch(6, "--yes")  # 2 to lend, 2.4 needed: what the model served holds is not counted on
     assert code == 2 and "nothing changed" in said and settings.read_text() == made
-    code, said = switch(9)
+    for answers in (lambda prompt: "", nobody):  # not downloaded: the pool would answer nothing meanwhile
+        code, said = switch(9, ask=answers)
+        assert code == 2 and "to download" in said and "nothing changed" in said and settings.read_text() == made
+    (tmp_path / "batches.db").write_text("not a ledger, whatever it is, and long enough to be looked into" * 20)
+    code, said = switch(9, "--yes")
+    assert code == 2 and "cannot be read" in said and settings.read_text() == made
+    (tmp_path / "batches.db").write_text("")
+    code, said = switch(9, ask=lambda prompt: "y")
     after = read_settings(settings.read_text())
     assert code == 0 and f"in place of {small}" in said and after.front.model == larger and after.units[0].memory_gib == 2.9
+    assert f"to go back: `fjotur pool create --model {small}`" in said
+    settings.write_text(made)
+    assert switch(9, working=True, age=120.0)[0] == 0  # said by a front that runs no more: nothing is being answered
+
+
+def test_a_model_here_already_is_changed_to_without_a_question(tmp_path):
+    from fjotur import snapshot
+
+    settings, larger = tmp_path / "host.toml", "Qwen/Qwen2.5-1.5B-Instruct"
+    run(["pool", "create", "--yes", "--no-wait", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    snapshot.write(tmp_path / "pool.json", {"models": {"Qwen/Qwen2.5-0.5B-Instruct": {"layout": "24 layers on mini.cpu"}}})
+    snapshot.write(tmp_path / "status.json", {"models": {larger: {"front": {"state": "ready"}, "whole": {"state": "ready"}}}})
+
+    def asked(prompt):
+        raise AssertionError(prompt)
+
+    assert run(["pool", "create", "--no-wait", "--model", larger, "--settings", str(settings)], tmp_path, ask=asked)[0] == 0
 
 
 def test_a_machine_too_small_for_a_larger_model_is_not_told_to_free_memory_for_one():

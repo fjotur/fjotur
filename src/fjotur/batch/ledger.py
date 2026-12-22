@@ -119,10 +119,13 @@ def _found(piece: dict) -> int | None:
 
 def open_in(path) -> int:
     """How many batches of the ledger kept at ``path`` run or wait for their start, read beside the host that keeps it;
-    0 where there is none."""
+    0 where there is none, or it is empty yet. ``sqlite3.Error`` where it cannot be read."""
     import pathlib
 
-    if not pathlib.Path(path).exists():
+    try:
+        if not pathlib.Path(path).stat().st_size:
+            return 0
+    except FileNotFoundError:
         return 0
     link = sqlite3.connect(f"{pathlib.Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
     try:
