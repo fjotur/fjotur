@@ -125,6 +125,7 @@
   "memWhy.pressure.warn": "システムがメモリ逼迫を報告",
   "memWhy.pressure.critical": "システムが深刻なメモリ逼迫を報告",
   "memWhy.commit": "プログラムに割り当てられるメモリが残り {{gib}} GB",
+  "memWhy.limit": "ここでの Fjotur の上限 {{limit}} GB に対して {{gib}} GB 不足",
   "memWhy.below_keep": "自分用に残す量より {{gib}} GB 不足",
   "memAside": "{{unit}}を別のデバイスに移しました · {{m}} 分後に再試行",
   "memAsideNow": "{{unit}}を別のデバイスに移しました",

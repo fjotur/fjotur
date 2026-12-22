@@ -36,6 +36,7 @@ SETTLE_S = 30.0  # the longest a stop is waited for; then memory is looked at ag
 AFTER_STOP_S = 20.0  # short again this long after a stop has settled before the next one (WSL gives memory back slowly)
 TAKE_AGAIN_S = 30.0  # room this long before new jobs are taken again
 OUT_S = 600.0  # a model that stepped aside stays out this long: each hand-over pauses the model about a minute
+FULL_SOON_S = 5.0  # a limit that would be full this soon, at the rate something else fills it, is not waited on
 BACK_S = 120.0  # and comes back once there has been room for it this long
 BUSY_S = 60.0  # a model unit that worked this recently is answering
 
@@ -43,6 +44,20 @@ BUSY_S = 60.0  # a model unit that worked this recently is answering
 def margin_bytes(total: int) -> int:
     """Room left free beyond the owner's share before a job is taken or a model comes back: a twentieth, at least 2 GiB."""
     return max(2 * GIB, total // 20)
+
+
+def limit_margin_bytes(limit: int) -> int:
+    """The same of a container's or a service's memory limit: a twentieth, with no least amount (two GiB of a small
+    limit could never be left free, and what stepped aside would never come back)."""
+    return limit // 20
+
+
+def least_left_bytes(limit: int) -> tuple[int, int]:
+    """What is to be left under such a limit whatever is promised: with less than the first the units step aside as
+    where memory is short, with less than the second at once. A loaded model's share is all taken, so what is promised
+    says nothing of a limit filling up beside it, and past the limit the system ends programs. Both are under the
+    margin, so that what stepped aside does not come back only to go again."""
+    return limit // 40, limit // 100
 
 
 class Lending:
@@ -77,6 +92,7 @@ class Lending:
         self._working: dict[str, bool] = {}
         self._no_jobs_since: float | None = None  # the job workers said none of theirs runs here
         self._far = False
+        self._under: tuple[float, int] | None = None  # the last look's time, and what the limit left beyond what is promised
         self.last: tuple[str, float] | None = None  # what was last done, and when
 
     # -- settings, changed from the page ---------------------------------------------------------------------------
@@ -129,19 +145,38 @@ class Lending:
         reserved = sum(self._unclaimed(name, lent) for name, lent in self.models.items()
                        if name not in self.away and name not in self.opening)
         headroom = r.available_bytes - reserved - keep  # what is left once the owner and the models have theirs
+        far_short = headroom < -keep // 2  # of the machine and of the limit each by its own size: either is far
+        at_limit = filling = False
+        if r.limit_left_bytes is not None:  # a second ceiling, with what counts as a margin and as far short by its own size
+            left, spare = r.limit_left_bytes - reserved, limit_margin_bytes(r.limit_bytes)
+            little, least = least_left_bytes(r.limit_bytes)
+            # A unit taking what it was promised changes nothing of ``left``. Command jobs run in the same group and are
+            # told what room there is; what they take of it is theirs to take however fast, and each is held to its own
+            # amount by its service. So what is left to lower this is something else's.
+            others = left + sum(self.reader.holds_with_all_it_started(pid) for pid in map(self.process_of, self.jobs) if pid is not None)
+            before, self._under = self._under, (now, others)
+            taken = (before[1] - others) / (now - before[0]) if before is not None and now > before[0] else 0.0
+            soon = taken > 0 and r.limit_left_bytes < taken * FULL_SOON_S
+            filling = r.limit_left_bytes < little or soon
+            far_short = far_short or soon or r.limit_left_bytes < least or left < -r.limit_bytes // 10  # (as half of a fifth is, of a machine)
+            at_limit = filling or left < headroom
+            spared = min(headroom - margin, left - spare)  # room enough only where both have theirs
+            if at_limit:
+                headroom = left
+            margin = headroom - spared
         self._seen = (r, keep, reserved, headroom)
         commit = r.commit_left_bytes
-        low = (headroom < 0 or r.pressure in ("warn", "critical") or (commit is not None and commit < 2 * GIB))
+        low = (headroom < 0 or filling or r.pressure in ("warn", "critical") or (commit is not None and commit < 2 * GIB))
         self._low_since = (self._low_since or now) if low else None
         # Severe: the system says memory is critical (at once), or far short for two looks running.
-        far = headroom < -keep // 2 or (commit is not None and commit < GIB // 2)
+        far = far_short or (commit is not None and commit < GIB // 2)
         severe = r.pressure == "critical" or (far and self._far)
         self._far = far
 
         if low:
             self._room_since = None
             self.take_new = False
-            self.why, self.short = self._why(r, headroom)
+            self.why, self.short = self._why(r, headroom, at_limit)
         elif headroom >= margin:
             self._room_since = self._room_since if self._room_since is not None else now
             if now - self._room_since >= TAKE_AGAIN_S:
@@ -171,7 +206,7 @@ class Lending:
         return [m for m in self.models if m not in self.out and m not in self.away and m not in self.opening
                 and self.process_of(m) is not None]
 
-    def _why(self, r, headroom: int) -> tuple[str, dict]:
+    def _why(self, r, headroom: int, at_limit: bool) -> tuple[str, dict]:
         """Why memory is short: for the log, and as a code with its numbers for the page to say in its own words."""
         if r.pressure in ("warn", "critical"):
             return f"the system says memory is {r.pressure}", {"code": "pressure", "level": r.pressure}
@@ -179,6 +214,11 @@ class Lending:
             left = round(r.commit_left_bytes / GIB, 1)
             return f"{left:.1f} GiB more can be promised to programs", {"code": "commit", "left_gib": left}
         short = round(-headroom / GIB, 1)
+        if at_limit:
+            limit = round(r.limit_bytes / GIB, 1)
+            short = max(short, 0.1)  # (filling up, with nothing more promised: little is short, and soon more)
+            return (f"{short:.1f} GiB short under the memory limit Fjotur runs in ({limit:.1f} GiB: its container's or its service's)",
+                    {"code": "limit", "short_gib": short, "limit_gib": limit})
         return f"{short:.1f} GiB short of what the owner keeps", {"code": "below_keep", "short_gib": short}
 
     def _settle(self, now: float) -> None:
@@ -237,7 +277,9 @@ class Lending:
             return f"{self.why} (at {at})"
         r, keep, reserved, headroom = self._seen
         return (f"{self.why} (at {at}: {r.available_bytes / GIB:.1f} GiB available, {keep / GIB:.1f} kept for the owner, "
-                f"{reserved / GIB:.1f} set aside for the model units, {headroom / GIB:.1f} left; the system says "
+                f"{reserved / GIB:.1f} set aside for the model units, {headroom / GIB:.1f} left; "
+                + (f"{r.limit_left_bytes / GIB:.1f} left of a limit of {r.limit_bytes / GIB:.1f}; " if r.limit_left_bytes is not None else "")
+                + f"the system says "
                 f"{r.pressure or 'nothing'} of its pressure)")
 
     def _step_aside(self, names: list[str], now: float) -> None:
@@ -285,7 +327,9 @@ class Lending:
         # shares of the models lent all day and the margin, and no more than the owner lends. A job asking more will
         # never start here; one that fits only outside a model's hours waits for them.
         all_day = sum(lent for name, lent in self.models.items() if name not in self.part_time)
-        most = r.total_bytes - self.keep_bytes(r.total_bytes) - all_day - margin
+        most = r.total_bytes - self.keep_bytes(r.total_bytes) - all_day - margin_bytes(r.total_bytes)
+        if r.limit_bytes is not None:
+            most = min(most, r.limit_bytes - all_day - limit_margin_bytes(r.limit_bytes))
         if self.lend_at_most_gib is not None:
             most = min(most, self.lend_at_most_gib * GIB - all_day)
         word = {"seq": self._seq, "room_gib": round(max(0, headroom - margin) / GIB, 3),
@@ -310,7 +354,8 @@ class Lending:
         return {"keep_free_gib": self.keep_free_gib, "keep_free_default_gib": round(keep_free_default(total), 2) if total else None,
                 "lend_at_most_gib": self.lend_at_most_gib, "short_of_memory": self.short_of_memory,
                 "total_gib": round(total / GIB, 2) if total else None,
-                "available_gib": round(r.available_bytes / GIB, 2) if r else None, "pressure": r.pressure if r else None,
+                "available_gib": round(r.room(0) / GIB, 2) if r else None,
+                "limit_gib": round(r.limit_bytes / GIB, 2) if r and r.limit_bytes is not None else None, "pressure": r.pressure if r else None,
                 "models_gib": round(sum(self.models.values()) / GIB, 2), "room_gib": self.room_gib,
                 "taking_jobs": self.take_new, "short": self.short,
                 "stepped_aside": {name: {"for_s": round(now - since), "back_after_s": max(0, round(since + OUT_S - now))}

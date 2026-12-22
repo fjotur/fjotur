@@ -257,14 +257,18 @@ class LinuxProber:
     """Linux: ``/proc`` for the processor and memory; ``nvidia-smi`` for NVIDIA's cards, ``/sys/class/drm`` for AMD's.
 
     The logical processors are those this process may run on (``sched_getaffinity``): a container or a ``taskset``
-    gives fewer than the machine has, and those are the ones lent."""
+    gives fewer than the machine has, and those are the ones lent. So with the time a container or a service may use of
+    them and the memory it may have (``limits``): no more than those is this machine's to lend."""
 
     def __init__(self, run: Run, arch: str, read: Callable[[str], str] = read_text, allowed: Callable[[], set[int]] | None = None,
-                 nodes=None, listdir: Callable[[str], list[str]] | None = None):
+                 nodes=None, listdir: Callable[[str], list[str]] | None = None, limits=None):
         import os
+
+        from .limits import CgroupLimits
 
         self.run, self.arch, self.read, self._nodes, self.listdir = run, arch, read, nodes, listdir or os.listdir
         self.allowed = allowed or (lambda: os.sched_getaffinity(0))
+        self.limits = limits or CgroupLimits()
 
     def _file(self, path: str) -> str | None:
         try:
@@ -273,20 +277,24 @@ class LinuxProber:
             return None
 
     def processor(self) -> Processor:
+        from .limits import whole_processors
+
         info = self._file("/proc/cpuinfo") or ""
         model = next((line.split(":", 1)[1].strip() for line in info.splitlines()
                       if line.split(":", 1)[0].strip() in ("model name", "Model") and ":" in line), None)
         cores = physical_cores(info)
         allowed = self.allowed()
         memory = re.search(r"^MemTotal:\s+(\d+)\s+kB", self._file("/proc/meminfo") or "", re.M)
+        total, limit = int(memory.group(1)) * 1024 if memory else None, self.limits.memory()
         try:
             from .numa import LinuxNodes
 
             nodes = (self._nodes or LinuxNodes()).counts()
         except (OSError, ValueError):
             nodes = ()
-        return Processor("Linux", self.arch, model or None, cores, len(allowed) if allowed else None,
-                         int(memory.group(1)) * 1024 if memory else None, tuple(nodes))
+        return Processor("Linux", self.arch, model or None, cores,
+                         whole_processors(len(allowed), self.limits.processors()) if allowed else None,
+                         total if total is None or limit is None else min(total, limit.limit_bytes), tuple(nodes))
 
     def cards(self) -> list[Card]:
         return nvidia_cards(self.run) + amd_cards(self.run, self.read, self.listdir)

@@ -125,6 +125,7 @@
   "memWhy.pressure.warn": "系统说内存吃紧",
   "memWhy.pressure.critical": "系统说内存非常吃紧",
   "memWhy.commit": "还能分给程序的内存只剩 {{gib}} GB",
+  "memWhy.limit": "这里限制 Fjotur 最多用 {{limit}} GB，还差 {{gib}} GB",
   "memWhy.below_keep": "比留给自己的少 {{gib}} GB",
   "memAside": "{{unit}}已交给别台 · {{m}} 分钟后再试",
   "memAsideNow": "{{unit}}已交给别台",

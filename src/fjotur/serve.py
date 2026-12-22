@@ -84,13 +84,15 @@ def _whole(args):
             raise SystemExit("--card-weights is for the whole-number engine on a card (--device)")
         from .engines.whole.forward import Processor
 
+        from .host.limits import processors_here
+
         most = None
         if args.node is not None:  # before the engine starts its threads: they, and the weights' pages, stay on the node
             from .host.numa import nodes_for
 
             most = nodes_for(platform.system()).bind(args.node)
         if args.threads == "measured":
-            core = Processor(most=most or os.cpu_count() or 8)  # it times itself on the first model it holds whole
+            core = Processor(most=processors_here(most or os.cpu_count()) or 8)  # it times itself on the first model it holds whole
         else:
             one, _, several = args.threads.partition(",")
             core = Processor((int(one), int(several or one)))

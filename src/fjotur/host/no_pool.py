@@ -39,7 +39,7 @@ def lendable_now_gib(reading, units) -> float | None:
     while its memory cannot be read."""
     if reading is None:
         return None
-    share = max(0.0, reading.available_bytes / GIB - keep_free_default(reading.total_bytes))
+    share = max(0.0, reading.room(keep_free_default(reading.total_bytes) * GIB) / GIB)
     return share + sum(u.memory_gib or 0 for u in units or () if not shares_memory(u))
 
 
@@ -93,7 +93,7 @@ class NoPool:
     def setup(self) -> dict:
         reading = self._reading()
         total = reading.total_bytes if reading else None
-        available = reading.available_bytes if reading else None
+        available = reading.room(0) if reading else None
         keep_default = keep_free_default(total) if total else None
         lendable = self._share(reading, None, None)
         stock = self._stocked()
@@ -146,7 +146,7 @@ class NoPool:
         if reading is None:
             return None
         keep = keep_free_gib if keep_free_gib is not None else keep_free_default(reading.total_bytes)
-        share = max(0.0, reading.available_bytes / GIB - keep)
+        share = max(0.0, reading.room(keep * GIB) / GIB)
         return share if lend_at_most_gib is None else min(share, lend_at_most_gib)
 
     def _needs(self, model: catalog.Model, units) -> float | None:

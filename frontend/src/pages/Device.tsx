@@ -61,7 +61,8 @@ export function Device() {
     if (v !== (memory?.[key] ?? null)) act(() => api.setYield({ [key]: v }));
   };
   const shortText = (s: MemoryShort) =>
-    s.code === "pressure" ? t(`memWhy.pressure.${s.level}`) : s.code === "commit" ? t("memWhy.commit", { gib: s.left_gib.toFixed(1) }) : t("memWhy.below_keep", { gib: s.short_gib.toFixed(1) });
+    s.code === "pressure" ? t(`memWhy.pressure.${s.level}`) : s.code === "commit" ? t("memWhy.commit", { gib: s.left_gib.toFixed(1) }) 
+      : s.code === "limit" ? t("memWhy.limit", { gib: s.short_gib.toFixed(1), limit: s.limit_gib.toFixed(1) }) : t("memWhy.below_keep", { gib: s.short_gib.toFixed(1) });
   const stateText = paused ? t("pausedNow") : heldFor ? t(`heldFor.${heldFor}`) : aside.length ? t("heldFor.memory") : lending ? t("sharing") : t("notSharing");
   return (
     <main className="page narrow">

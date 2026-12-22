@@ -125,6 +125,7 @@
   "memWhy.pressure.warn": "the system says memory is tight",
   "memWhy.pressure.critical": "the system says memory is very tight",
   "memWhy.commit": "only {{gib}} GB more can be given to programs",
+  "memWhy.limit": "{{gib}} GB short of the {{limit}} GB Fjotur is limited to here",
   "memWhy.below_keep": "{{gib}} GB short of what you keep",
   "memAside": "{{unit}} moved to another device · trying again in {{m}} min",
   "memAsideNow": "{{unit}} moved to another device",

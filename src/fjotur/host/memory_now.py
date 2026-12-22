@@ -13,6 +13,8 @@ import dataclasses
 import pathlib
 import sys
 
+from .limits import CgroupLimits
+
 
 @dataclasses.dataclass(frozen=True)
 class Reading:
@@ -20,6 +22,16 @@ class Reading:
     available_bytes: int
     pressure: str | None = None  # "normal", "warn", "critical"; None where the system does not say
     commit_left_bytes: int | None = None  # Windows: what programs can still be promised before none can have more
+    # Linux, where the group this program runs in is limited (a container's --memory, a service's MemoryMax): the most
+    # it may have, and what it may still take. The two above stay the whole machine's: what an owner keeps is of that.
+    limit_bytes: int | None = None
+    limit_left_bytes: int | None = None
+
+    def room(self, keep_bytes: float, reserved_bytes: float = 0) -> float:
+        """What is left to lend: of what is available, less what the owner keeps and what is promised already; and no
+        more than the limit leaves, less what is promised. What the owner keeps is not taken from the limit too."""
+        left = self.available_bytes - reserved_bytes - keep_bytes
+        return left if self.limit_left_bytes is None else min(left, self.limit_left_bytes - reserved_bytes)
 
 
 class _VMStatistics64(ctypes.Structure):  # <mach/vm_statistics.h> vm_statistics64
@@ -188,22 +200,29 @@ class WindowsMemory:
 
 
 class LinuxMemory:
-    def __init__(self, proc: pathlib.Path = pathlib.Path("/proc")):
-        self.proc = proc
+    def __init__(self, proc: pathlib.Path = pathlib.Path("/proc"), limits: CgroupLimits | None = None):
+        self.proc, self.limits = proc, limits or CgroupLimits(proc)
 
     def now(self) -> Reading:
         info = {}
         for line in (self.proc / "meminfo").read_text().splitlines():
             key, _, rest = line.partition(":")
             info[key] = int(rest.split()[0]) * 1024
-        return Reading(info["MemTotal"], info["MemAvailable"], self._pressure())
+        limit = self.limits.memory()
+        if limit is None or limit.limit_bytes >= info["MemTotal"]:
+            return Reading(info["MemTotal"], info["MemAvailable"], self._pressure(self.proc / "pressure" / "memory"))
+        # In a limited group the machine can have plenty while the group's own programs wait: the worse of the two.
+        said = [self._pressure(path) for path in (self.proc / "pressure" / "memory", limit.stalls) if path is not None]
+        worst = max((p for p in said if p is not None), key=("normal", "warn", "critical").index, default=None)
+        return Reading(info["MemTotal"], info["MemAvailable"], worst, limit_bytes=limit.limit_bytes, limit_left_bytes=limit.left_bytes)
 
-    def _pressure(self) -> str | None:
+    @staticmethod
+    def _pressure(path: pathlib.Path) -> str | None:
         """From the share of the last 10 s tasks waited for memory (PSI): some waiting is pressure, all of them waiting
         at once (full) is distress."""
         try:
             rows = {line.split()[0]: dict(word.split("=") for word in line.split()[1:])
-                    for line in (self.proc / "pressure" / "memory").read_text().splitlines() if line.strip()}
+                    for line in path.read_text().splitlines() if line.strip()}
             some, full = float(rows["some"]["avg10"]), float(rows.get("full", {}).get("avg10", 0))
         except (OSError, KeyError, ValueError):
             return None
@@ -217,6 +236,23 @@ class LinuxMemory:
         except OSError:
             return None
         return None
+
+    def holds_with_all_it_started(self, pid: int) -> int:
+        """What a process and everything started from it have of their own: a job service with its command jobs."""
+        started: dict[int, list[int]] = {}
+        for entry in self.proc.iterdir():
+            if entry.name.isdigit():
+                try:  # "pid (its name, which may hold anything) state parent …"
+                    parent = int((entry / "stat").read_text().rpartition(")")[2].split()[1])
+                except (OSError, ValueError, IndexError):  # ended meanwhile
+                    continue
+                started.setdefault(parent, []).append(int(entry.name))
+        held, left = 0, [pid]
+        while left:
+            one = left.pop()
+            held += self.holds(one) or 0
+            left += started.pop(one, [])
+        return held
 
 
 def memory_here():

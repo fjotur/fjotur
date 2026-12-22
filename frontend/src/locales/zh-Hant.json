@@ -125,6 +125,7 @@
   "memWhy.pressure.warn": "系統說記憶體吃緊",
   "memWhy.pressure.critical": "系統說記憶體非常吃緊",
   "memWhy.commit": "還能分給程式的記憶體只剩 {{gib}} GB",
+  "memWhy.limit": "這裡限制 Fjotur 最多用 {{limit}} GB，還差 {{gib}} GB",
   "memWhy.below_keep": "比留給自己的少 {{gib}} GB",
   "memAside": "{{unit}}已交給別台 · {{m}} 分鐘後再試",
   "memAsideNow": "{{unit}}已交給別台",

@@ -47,6 +47,7 @@ export type ShortOfMemory = "by_busy" | "stop_commands" | "move_model";
 export type MemoryShort =
   | { code: "pressure"; level: "warn" | "critical" }
   | { code: "commit"; left_gib: number }
+  | { code: "limit"; short_gib: number; limit_gib: number } // under a container's or a service's memory limit
   | { code: "below_keep"; short_gib: number };
 
 export interface MemoryState {
@@ -56,6 +57,7 @@ export interface MemoryState {
   short_of_memory: ShortOfMemory;
   total_gib: number;
   available_gib: number | null;
+  limit_gib: number | null; // Linux: the most a container or a service lets Fjotur have; null where nothing does
   pressure: string | null;
   models_gib: number;
   room_gib: number | null; // what command jobs may still take

@@ -204,10 +204,10 @@ class LinuxTools(PosixTools):
         return platform_module.processor()
 
     def free_memory_gib(self) -> float:
-        for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) / 2**20
-        raise RuntimeError("/proc/meminfo has no MemAvailable")
+        """Available as the kernel counts it, and no more than a container's or a service's limit leaves."""
+        from ..host.memory_now import LinuxMemory
+
+        return LinuxMemory().now().room(0) / 2**30
 
     def place(self, source: pathlib.Path, into: pathlib.Path) -> None:
         """A copy-on-write clone where the file system can, else a copy."""
