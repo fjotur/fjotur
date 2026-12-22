@@ -504,6 +504,34 @@ def test_reading_a_piece_of_a_prompt_is_timed_too_a_position_in_a_layer_and_a_pa
     assert facts.read_ms_per_position == approx(0.05)
 
 
+def test_every_piece_read_to_time_reading_is_read_from_nothing_so_a_device_needs_room_for_one_only():
+    """The pieces read to time reading (one unmeasured, ``READ_REPEATS`` measured, on each probe) are each read by a
+    job that has read nothing: it forgets all it had read first. (It was asked to forget its last 0 tokens, which is
+    none: the pieces were read one after another, each looking back over those before, and a device whose jobs
+    have room for 2,048 positions, as one started with no context given has, turned the fourth away; reading was
+    then not timed at all, and layouts with that device were weighed by writing alone.)"""
+    from fjotur.engine import NoRoom
+    from fjotur.measure import READ_PIECE
+
+    agent, engine, clock = device(plain)
+    real_run, most, read_at = engine.run, 2048, []
+
+    def run(ref, job, **kwargs):
+        tokens, hidden = kwargs.get("tokens"), kwargs.get("hidden")
+        coming = len(tokens) if tokens is not None else 1 if getattr(hidden, "ndim", 1) < 2 else len(hidden)
+        stands = len(engine.history.get((ref, job), ()))
+        if stands + coming > most:
+            raise NoRoom(f"no room left for these positions (it has read {stands} of the {most} it has room for)")
+        if coming == READ_PIECE:
+            read_at.append(stands)
+        return real_run(ref, job, **kwargs)
+
+    engine.run = run
+    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    assert "read_not_timed" not in timing.samples and timing.read_ms_per_position is not None
+    assert read_at == [0] * len(read_at) and len(read_at) == 2 * (1 + 3)  # two probes, each a piece unmeasured and three measured
+
+
 def test_a_device_with_no_room_to_read_a_piece_is_timed_for_writing_and_says_why_reading_was_not():
     from fjotur.engine import NoRoom
 

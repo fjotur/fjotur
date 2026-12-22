@@ -194,10 +194,16 @@ def time_layers(
         # Reading: the same probes read a piece of a prompt, each time from nothing read. A device with no room for
         # what reading so many positions at once takes says so, and is weighed by writing alone.
         piece = [1000 + i % 1000 for i in range(READ_PIECE)]
+
+        def from_nothing(chunk: ChunkRef, of: str) -> None:  # (a job is told how many tokens to forget: all it has read)
+            agent.rewind(chunk, of, agent.tokens_read(chunk, of))
+
         try:
             for round_ in range(1 + READ_REPEATS):
                 for name, chunk in (("read_one", one), ("read_many", many)):
-                    agent.rewind(chunk, job, 0)
+                    from_nothing(chunk, job)
+                    if feed is not None:  # (what feeds them reads the piece too, each time)
+                        from_nothing(feed, f"{job}-feed")
                     kwargs = given(piece)
                     took, _ = timed(chunk, **kwargs)
                     if round_:

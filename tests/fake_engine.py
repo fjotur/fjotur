@@ -171,7 +171,8 @@ class FakeEngine:
                 return
 
     def rewind(self, ref, job, tokens):
-        del self.history[(ref, job)][-tokens:]
+        if tokens:  # (the last none of them is none, not all: ``del history[-0:]`` would empty it)
+            del self.history[(ref, job)][-tokens:]
 
     def _layers(self, ref):
         return range(ref.part.first_layer, LAYERS if ref.part.last_layer is None else ref.part.last_layer)
