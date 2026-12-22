@@ -193,6 +193,36 @@ def test_two_files_own_answers_are_judged_side_by_side():
         answers.of_two_files(tasks, str, FunctionTags(), first, {**second, "names": second["names"][::-1]})
 
 
+def test_only_what_comes_after_the_thinking_is_judged_and_how_much_each_thought_is_said():
+    name, task = next((name, task) for name, task in answers.TASKS.items() if task["kind"] == "answer")
+    texts = {1: "I think. ", 2: "</think>", 3: f"Answer: {task['expect']}", END: ""}
+    tasks = {"ends": [END], "thinks_until": 2, "tasks": {name: {"tokens": []}}}
+    first = {"names": [name], "answers": [[1, 3, 1, 2, 3, END]], "seconds": [6.0]}
+    second = {"names": [name], "answers": [[1, 3, 1, 1]], "seconds": [4.0]}  # the answer said, but only in thinking that never ended
+    found = answers.of_two_files(tasks, lambda tokens: "".join(texts[token] for token in tokens), FunctionTags(), first, second)
+    of = found["tasks"][name]
+    assert (of["first"]["right"], of["first"]["thought"], of["first"]["tokens"]) == (True, 4, 6)
+    assert (of["second"]["right"], of["second"]["thought"], of["second"]["text"]) == (False, 4, "")
+    assert found["all"]["thought"] == {"first": {"in all": 4, "median": 4}, "second": {"in all": 4, "median": 4}}
+    assert found["all"]["seconds"]["first"] == {"in all": 6.0, "median": 6.0}
+    assert answers.after_thinking({}, [1, 2, 3]) == (0, [1, 2, 3])  # not asked to think: all of it is the answer
+
+
+def test_answers_are_kept_one_by_one_and_the_writing_goes_on_after_the_last_kept(tmp_path):
+    asked, clock = [], iter(range(100))
+
+    def write(prompt):
+        if len(asked) == 2:
+            raise KeyboardInterrupt
+        asked.append(prompt)
+        return [prompt]
+
+    kept = tmp_path / "so_far.json"
+    with pytest.raises(KeyboardInterrupt):
+        answers.one_by_one(kept, [5, 6, 7], write, clock=lambda: next(clock))
+    assert answers.one_by_one(kept, [5, 6, 7], lambda prompt: [prompt * 10], clock=lambda: next(clock)) == {"answers": [[5], [6], [70]], "seconds": [1, 1, 1]}
+
+
 def test_every_task_has_an_answer_a_program_can_tell():
     kinds = [task["kind"] for task in answers.TASKS.values()]
     assert {kind: kinds.count(kind) for kind in set(kinds)} == {"call": 16, "json": 10, "answer": 24}
