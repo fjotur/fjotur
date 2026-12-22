@@ -1091,7 +1091,11 @@ class Pool:
             self._read_not_timed_said.discard(name)
         elif name not in self._read_not_timed_said:
             self._read_not_timed_said.add(name)
-            why = timed[0].read_not_timed or "why was not said (it was timed before that was kept, or by a device that does not say)"
+            # (No reason: timed by a device from before reasons were said, v1.10.1 or earlier. Timing its reading, such
+            # a device read four pieces of 512 positions one after another, more than a job has room for where its
+            # machine's settings give no context.)
+            why = timed[0].read_not_timed or ("it did not say why (a device of v1.10.1 or earlier cannot time its reading where its machine's "
+                                              "settings give no 'context': update that machine, or give one there, as context = 8192)")
             print(f"READ NOT TIMED on {name}: {why}; every layout with it is weighed by writing alone", flush=True)
 
     def said_predicted(self) -> str | None:

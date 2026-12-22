@@ -2510,6 +2510,17 @@ def test_a_device_whose_reading_could_not_be_timed_is_said_with_why_when_it_is_m
     timed = Devices({"a": 200, "b": 200}, peers=True, probe=2, read_in=2)
     try:
         assert not [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED")]
+        # A device that gives no reason is one from before reasons were said. Such a device turns a piece away where
+        # its machine's settings give no context, so what its owner can do about it is said.
+        from dataclasses import replace
+
+        key = next(key for key in timed.pool._cap.timings if key[0] == "b")
+        timing, source = timed.pool._cap.timings[key]
+        timed.pool._cap.timings[key] = (replace(timing, read_ms_per_position=None), source)
+        timed.pool._say_read_not_timed("b")
+        said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED on b: ")]
+        assert len(said) == 1 and "it did not say why" in said[0] and "update" in said[0] and "'context'" in said[0]
+        assert said[0].endswith("; every layout with it is weighed by writing alone")
     finally:
         timed.close()
 
