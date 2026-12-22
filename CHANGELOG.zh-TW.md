@@ -22,6 +22,7 @@ Fjotur 每一版改了什麼，寫給使用它的人看。版號怎麼定、怎�
 - 對一個目前沒有在服務的模型(沒有排得出來的排法)送請求，現在會明講，並且跟「寫到一半線斷了」分開：入口回 503，`code` 是 `not_served`，訊息是「this model is not served right now」，原因屬於下面三種之一時會接在後面：「(no device is in the pool)」、「(the pool's devices do not have the memory for it: about N GiB short)」或「(the context set, N positions, is longer than the model's file reads, M)」。以前兩種情況都只說「this model cannot take work right now」。回覆裡不會有機器的名字，也不會說各台放得下多少，因為金鑰可能已經交給別的程式或別人；完整的原因在池子的頁面、`pool.json` 和日誌裡。
 - 設定的對話長度超過模型檔讀得到的長度，而裝置連較短的長度也放不下時，現在會說「not even for 8192 positions a request (N were asked)」並附原因，跟其他長度一樣。以前是叫人加長模型檔或調低長度，其實擋住的是記憶體。
 - host 的日誌(`host.log`)現在每一行前面都有本機的日期與時間，例如 `2026-12-22 15:54:31 [front] READY 47312`：看一次裝置花了多久、front 什麼時候被重開、一台機器重新加入了幾次，事後從日誌就查得到。`fjotur logs <unit>` 會連時間一起顯示，舊版寫的、沒有時間的那些行也照樣找得到。你自己的程式如果是從行首比對這些行，要先跳過時間；在整行裡找字的不用改。
+- 池子不會記住對話的時候，`fjotur connect <tool>` 現在會提醒：coding 工具每一輪都把整段對話送過來，所以在這種池子上每一輪都要等整段重讀一遍。提醒裡會附上池子自己給的原因，以及池子在多長的長度下記得住(在設定最上面寫 `context = N`)；如果它提供的長度都記不住，也會直接說。池子記得住對話時不會多說；在不是跑池子的那台機器上執行這個指令時也不會說。
 
 ## v1.10.1(2026-12-22)
 
