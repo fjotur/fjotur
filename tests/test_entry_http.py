@@ -865,16 +865,24 @@ def test_a_draw_asked_while_no_layout_stands_is_not_yet_served_rather_than_refus
 def test_a_request_for_a_model_nothing_serves_is_told_so_with_why_apart_from_a_line_lost():
     """A caller told only that the model "cannot take work right now" asks again, as for a line lost under a job;
     where no layout of the model stands the answer stays the same until the pool's devices or settings change. It
-    is told so, by a code and with why: a request as it comes (to a pool no layout stands for, whole and in a
-    stream), and one that asks first how the pool draws."""
-    from fjotur.front import Pool
+    is told so, by a code and with the kind of cause and how much: a request as it comes (to a pool no layout
+    stands for, whole and in a stream), and one that asks first how the pool draws. The pool's own words are not
+    sent: they name its machines and what each holds, and a key may have been handed to another program or person."""
+    from fjotur.front import Pool, not_served_briefly
     from fjotur.jobs import NotServed
+    from fjotur.place import NoPlacement
 
     why = "m does not fit on these devices however it is cut; pc.card: whole, 17.96 GiB of weights, against 90% of 11.00 GiB free"
+    error = NoPlacement(why, missing={"lend_more": {"pc.card": 9 << 30}, "another_machine": 7 << 30})
     pool = Pool("m", 4, [[1, 2]] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=2048)
-    pool.why_not = why  # (as a pool whose devices do not hold the model: nothing is laid out)
-    with pytest.raises(NotServed, match="no layout of m stands"):
+    with pytest.raises(NotServed, match="no layout of m stands: no device has come yet") as told:  # a pool as it begins
         pool.draws_narrowed()
+    assert told.value.brief == "no device is in the pool"
+    # (as a pool whose devices do not hold the model: nothing is laid out)
+    pool.why_not, pool.why_not_briefly = why, not_served_briefly(error, 2048)
+    with pytest.raises(NotServed, match="no layout of m stands: m does not fit") as told:  # whole, for the log and the owner
+        pool.draws_narrowed()
+    assert told.value.brief == "the pool's devices do not have the memory for it: about 7.0 GiB short"
     ids = iter(f"job-{n}" for n in range(10))
     entry = Entry({"m": Model(pool, Chat(), 2048)}, lambda: next(ids), time.monotonic)
     server = EntryServer(entry, ["m"], KEY, kind="interactive", equivalence="distribution", max_tokens=6,
@@ -883,9 +891,26 @@ def test_a_request_for_a_model_nothing_serves_is_told_so_with_why_apart_from_a_l
         for asked in ({}, {"stream": True}, {"temperature": 0.7, "top_p": 0.9}):
             status, _, raw = call(server, {"model": "m", "messages": USER, **asked})
             text = raw.decode() if isinstance(raw, bytes) else raw
-            assert status == 503 and '"not_served"' in text and "this model is not served right now" in text and "17.96 GiB" in text, (asked, text)
+            assert status == 503 and '"not_served"' in text, (asked, text)
+            assert "this model is not served right now (the pool's devices do not have the memory for it: about 7.0 GiB short)" in text, (asked, text)
+            assert "pc.card" not in text and "17.96" not in text and "11.00" not in text, (asked, text)  # no machine, nor what one holds
     finally:
         server.close()
+
+
+def test_why_nothing_serves_a_model_is_said_briefly_by_its_kind_and_names_no_machine():
+    from fjotur.assemble import NotAssembled
+    from fjotur.front import not_served_briefly
+    from fjotur.place import NoPlacement
+
+    assert not_served_briefly(None, 8192) == "no device is in the pool"
+    assert not_served_briefly(NoPlacement("m does not fit; mini: 3 GiB"), 8192) == "the pool's devices do not have the memory for it"  # how much was not worked out
+    assert not_served_briefly(NoPlacement("m", missing={"lend_more": {"mini": 3 << 29, "pc.card": 1 << 30}}), 8192).endswith("about 1.0 GiB short")  # the least that would do
+    long = NotAssembled("m's file on mini reads 4096 positions")
+    long.file_positions = 4096
+    assert not_served_briefly(long, 8192) == "the context set, 8192 positions, is longer than the model's file reads, 4096"
+    assert not_served_briefly(NotAssembled("pc.card will not take its table"), 8192) == ""  # of no such kind: nothing is added
+    assert not_served_briefly(RuntimeError("anything else"), 8192) == ""
 
 
 

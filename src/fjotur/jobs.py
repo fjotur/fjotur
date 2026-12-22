@@ -64,6 +64,17 @@ class NotServed(LineLost):
 
     code = "not_served"
 
+    def __init__(self, *args, cause: str = "") -> None:
+        super().__init__(*args)
+        self._cause = cause
+
+    @property
+    def brief(self) -> str:
+        """The kind of cause in a sentence, or nothing. Not the words themselves: they name the pool's machines and
+        what each holds, which are its owner's to read (the page, ``pool.json``, the log) and not for whoever asks
+        with a key, which may have been handed to another program or person."""
+        return self._cause
+
 
 class NoRoomHere(LineLost):
     """Not served: no device of its line had room for the job (what it is to remember, or the passes it needs) for

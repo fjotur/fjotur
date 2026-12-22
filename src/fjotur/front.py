@@ -176,6 +176,22 @@ KEEP_MOST = 4
 KEEP_COMMON = 2
 
 
+def not_served_briefly(error: Exception | None, context: int | None) -> str:
+    """Why nothing serves a model, for whoever asks with a key: the kind of cause in a sentence, with how much
+    memory is short or how long the context is where that is the matter, and no machine's name nor what any one
+    of them holds. ``error``: what failed the layout (None: no device has come); "" where it is of no such kind."""
+    if error is None:
+        return "no device is in the pool"
+    positions = getattr(error, "file_positions", None)
+    if positions is not None:
+        return f"the context set, {context} positions, is longer than the model's file reads, {positions}"
+    if isinstance(error, NoPlacement):
+        missing = getattr(error, "missing", None) or {}
+        short = [*(missing.get("lend_more") or {}).values(), *([missing["another_machine"]] if missing.get("another_machine") else [])]
+        return "the pool's devices do not have the memory for it" + (f": about {min(short) / 2**30:.1f} GiB short" if short else "")
+    return ""
+
+
 class Pool:
     """The devices that serve one model, and the queue over them as it now
     stands. When a device goes away or another comes, the model is laid out
@@ -331,6 +347,7 @@ class Pool:
         self.made: Assembled | None = None
         self.queue: JobQueue | None = None
         self.why_not = "no device has come yet"
+        self.why_not_briefly = not_served_briefly(None, None)  # the same for whoever asks with a key (``NotServed.brief``)
         self.missing: dict | None = None  # with why_not, where placement worked out what would make it fit
         self._tried_for: tuple | None = None  # the devices and layout the contexts were last weighed for (``try_contexts``)
         self._stands: dict[tuple, bool] = {}  # devices, layout and the devices left out -> whether it stands without them
@@ -885,6 +902,7 @@ class Pool:
             except Exception as error:
                 self.made, self.queue, self.why_not = None, None, str(error) or type(error).__name__
                 self.missing = getattr(error, "missing", None)
+                self.why_not_briefly = not_served_briefly(error, self.asked_context)
                 # Every shorter context was weighed, and none is held: said of the shortest. Only where not fitting is
                 # what failed the layout: one that fails otherwise (a device that will not take its table, a queue that
                 # cannot be opened) keeps its own words. And only where it is a matter of length: a reason that reads
@@ -896,6 +914,7 @@ class Pool:
                     shortest, why = self._none_held
                     self.why_not = f"not even for {shortest} positions a request ({self.asked_context} were asked): {why}"
                     self.missing = getattr(why, "missing", None)
+                    self.why_not_briefly = not_served_briefly(why, shortest)
                 if self._book is not None:
                     # A model that is not served holds nothing: what it had on the devices that are left
                     # is given up, so that the room is there for the models that are.
@@ -906,7 +925,7 @@ class Pool:
                         except Exception:
                             pass
                 raise
-            self.made, self.queue, self.why_not, self.missing = made, queue, "", None
+            self.made, self.queue, self.why_not, self.missing, self.why_not_briefly = made, queue, "", None, ""
             self._watch_line(made, queue)
             self._say_predicted()
             if self._book is not None:
@@ -1591,18 +1610,18 @@ class Pool:
         says it does: ``Sampling.narrowed``). With no layout standing nothing can be said of it: ``LineLost``, as a
         job put in now would be told, not a no that reads as "the devices never draw so"."""
         with self._lock:
-            queue, why = self.queue, self.why_not
+            queue, why, cause = self.queue, self.why_not, self.why_not_briefly
         if queue is None:
-            raise NotServed(f"no layout of {self._weights} stands: {why}")
+            raise NotServed(f"no layout of {self._weights} stands: {why}", cause=cause)
         return queue.draws_narrowed()
 
     def _start(self, job: str, tokens, max_tokens, sampling, stop, kind, behind: int = 0, machines=None, within=None,
                prompt_ends: int | None = None):
         """Put a job in the queue that stands; the answer, and the devices of the line it is written on."""
         with self._lock:
-            queue, made, why = self.queue, self.made, self.why_not
+            queue, made, why, cause = self.queue, self.made, self.why_not, self.why_not_briefly
         if queue is None:
-            raise NotServed(f"no layout of {self._weights} stands: {why}")
+            raise NotServed(f"no layout of {self._weights} stands: {why}", cause=cause)
         if self.warmth is not None:  # a cold model is loaded on its devices first, and the job waits for it
             with self._lock:
                 devices = [self._serving_agents[n] for n in made.serving.table if n in self._serving_agents]

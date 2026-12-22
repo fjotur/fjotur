@@ -418,9 +418,10 @@ class EntryServer:
             self._unserved = [t for t in self._unserved if now - t < 600] + [now]
             self._turned_away(http, api, path, "unserved")
             # Nothing serves the model (asking again at once changes nothing) is told apart from a line lost under
-            # the job, by its code and with why, as an answer that could not go on is said with why (``_cut_short``):
-            # whoever asks is most often the one who can change it (lend more, set a shorter context).
-            said, code = ((f"this model is not served right now ({error})", error.code) if isinstance(error, NotServed)
+            # the job, by its code and with the kind of cause and how much (memory short, no device, a context past
+            # the model's file): whoever asks is most often the one who can change it. Not the pool's own words:
+            # they name its machines and what each holds, and a key may have been handed to anyone.
+            said, code = (("this model is not served right now" + (f" ({error.brief})" if error.brief else ""), error.code) if isinstance(error, NotServed)
                           else ("this model cannot take work right now", None))
             _refuse(http, api, *api.error(503, said, "server_error", code, why=error))
         except OSError:  # the caller went away before anything was sent: its job, if any, was stopped

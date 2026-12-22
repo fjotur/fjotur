@@ -2062,6 +2062,8 @@ def test_a_context_longer_than_the_models_file_reads_says_not_even_the_shortest_
     try:
         assert pool.made is None and pool.why_not.startswith("not even for 8192 positions a request (262144 were asked): "), pool.why_not
         assert "lower the context" not in pool.why_not
+        # (and whoever asks with a key is told the kind of cause, of the shortest context too: memory, not length)
+        assert pool.why_not_briefly.startswith("the pool's devices do not have the memory for it"), pool.why_not_briefly
     finally:
         server.close()
         point.close()
