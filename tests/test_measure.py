@@ -531,32 +531,42 @@ def _reading(most: int, feeds: bool = False):
 
 def test_the_pieces_read_to_time_reading_are_read_on_from_nothing_and_the_first_is_in_no_figure():
     """Reading is timed as a prompt is read: each probe forgets all it has read, then reads its pieces one after
-    another (one unmeasured, ``READ_REPEATS`` measured). A device whose jobs have room for 2,048 positions, as one
-    started with no context given has, reads the four so. (The jobs were not told to forget what the probes before
-    had read, and such a device turned the fourth piece away: reading was not timed at all. Then every piece was
-    read from nothing, and what was timed was beginning to read, which on a card took twice as long as reading
-    on: a layout weighed by it put too few layers on the card.)"""
+    another, the first unmeasured. A device whose jobs have room for 2,048 positions, as one started with no
+    context given has, reads four so; one with more room reads eight, so that more than one piece says what reading
+    on takes. (The jobs were not told to forget what the probes before had read, and a device with room for 2,048
+    turned the fourth piece away: reading was not timed at all. Then every piece was read from nothing, and what
+    was timed was beginning to read, which on a card took twice as long as reading on: a layout weighed by it put
+    too few layers on the card.)"""
     timing, read_at = _reading(2048)
     assert timing.read_not_timed is None and timing.read_ms_per_position is not None
     assert read_at == {"measure": [0, 512, 1024, 1536] * 2}  # two probes, each from nothing and on
     assert len(timing.samples["read_one"]) == len(timing.samples["read_many"]) == 3
     assert len(timing.samples["read_one_first"]) == len(timing.samples["read_many_first"]) == 1  # kept apart
+    timing, read_at = _reading(1 << 20)
+    assert read_at == {"measure": [512 * at for at in range(8)] * 2} and len(timing.samples["read_many"]) == 7
+    timing, read_at = _reading(3000)  # room for five and not six: those five
+    assert read_at == {"measure": [512 * at for at in range(5)] * 2} and len(timing.samples["read_many"]) == 4
 
 
-@pytest.mark.parametrize("most, stood", [(1024, [0, 512, 0, 512]), (1000, [0, 0, 0, 0])])
-def test_a_job_with_no_room_to_read_on_forgets_what_it_read_and_reads_on_from_nothing(most, stood):
-    """A device whose jobs have room for fewer pieces than are read is timed all the same: a job that is turned
-    away forgets all it has read and reads the piece from nothing. With room for one piece only, every piece is
-    read so."""
+def test_a_probe_that_has_read_for_long_reads_no_more_pieces_than_the_least(monkeypatch):
+    """Eight pieces on a slow device are minutes in which whoever looks at the devices hears nothing: past the
+    least, a probe reads on only while it has not read for ``READ_FOR_S`` seconds."""
+    monkeypatch.setattr("fjotur.measure.READ_FOR_S", 0.0)
+    timing, read_at = _reading(1 << 20)
+    assert read_at == {"measure": [0, 512, 1024, 1536] * 2} and timing.read_ms_per_position is not None
+
+
+@pytest.mark.parametrize("most, read", [(1536, 3), (1024, 2), (1000, 1), (500, 0)])
+def test_a_device_with_no_room_to_read_four_pieces_on_says_so_and_none_of_its_reading_is_kept(most, read):
+    """What is timed is reading on. A job with room for fewer pieces than that takes would have to forget what it
+    read and begin again, and a piece read from nothing takes on a card twice what reading on does: a figure made of
+    such pieces was said as if it were the device's reading. It is not timed, and says why."""
     timing, read_at = _reading(most)
-    assert timing.read_not_timed is None and timing.read_ms_per_position is not None
-    assert read_at == {"measure": stood * 2} and len(timing.samples["read_many"]) == 3
-
-
-def test_a_device_with_no_room_for_one_piece_says_so_and_none_of_its_reading_is_kept():
-    timing, read_at = _reading(500)
     assert "no room left" in timing.read_not_timed and timing.read_ms_per_position is None
+    said = f"(reading is timed over 4 pieces of 512 positions read one after another: {read} were read)"
+    assert timing.read_not_timed.endswith(said) == (read > 0)  # (not one piece: the device's own words, whole)
     assert not any(name.startswith("read") for name in timing.samples)
+    assert read_at.get("measure", []) == [512 * at for at in range(read)]  # the first probe, as far as it came; the second not at all
 
 
 def test_what_feeds_the_probes_reads_on_with_them_where_the_device_does_not_compute_the_table():
@@ -567,8 +577,6 @@ def test_what_feeds_the_probes_reads_on_with_them_where_the_device_does_not_comp
     timing, read_at = _reading(2048, feeds=True)
     assert not timing.computes_table and timing.read_not_timed is None and timing.read_ms_per_position is not None
     assert read_at == {"measure": [0, 512, 1024, 1536] * 2, "measure-feed": [0, 512, 1024, 1536] * 2}
-    timing, read_at = _reading(1024, feeds=True)  # ... and where there is no room to read on, both from nothing again
-    assert read_at == {"measure": [0, 512, 0, 512] * 2, "measure-feed": [0, 512, 0, 512] * 2}
 
 
 def test_a_device_with_no_room_to_read_a_piece_is_timed_for_writing_and_says_why_reading_was_not():

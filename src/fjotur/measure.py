@@ -67,7 +67,13 @@ WAIT_REPEATS = 4
 # card over the first 32K positions, and a processor's time a position nearly flat from 35K to 125K), which this
 # leaves out: what it is for is weighing devices against each other, and both are short of it alike.
 READ_PIECE = 512
-READ_REPEATS = 3
+# To time reading, a probe reads on so many pieces at least and at most (the first is not measured), and past the
+# least no more once it has read for ``READ_FOR_S`` seconds. Four, since on a card a job's first passes set up what
+# the later ones only use, each time what it remembers outgrows its memory, which doubles: of the first four
+# pieces only the fourth reads as a prompt is read on (an RTX 4070 Ti, 20 layers: 3.2, 2.2, 2.3, 1.4 s; the fifth
+# 2.5 s, then 1.45 s each). Eight where there is room and time: more than one piece then says what reading on takes.
+READ_PIECES = (4, 8)
+READ_FOR_S = 20.0
 
 TRUSTED_PROBE_LAYERS = 12  # the shallowest probe whose timing was found to hold (``time_layers``)
 
@@ -192,12 +198,12 @@ def time_layers(
         scored = agent.scored_tokens(scorer)
         drafts = agent.guesses_itself(scorer)
         draft_state_bytes, draft_job_bytes = agent.guessing_bytes(scorer) if drafts else (0, 0)
-        # Reading: each probe reads pieces of a prompt one after another, as a prompt is read, from nothing read.
-        # What is timed is reading on: the first piece a job reads is not measured (on a card the first pieces set
-        # up what the later ones only use, and were seen to take twice as long), and of the pieces after it the
-        # quickest counts. A job with no room to read on (one started with no context given has room for four
-        # pieces, and a shorter one for fewer) forgets all it has read and reads on from nothing. A device with no
-        # room for even one piece says so, and is weighed by writing alone.
+        # Reading: each probe forgets what it has read and reads pieces of a prompt one after another, as a prompt
+        # is read. What is timed is reading on: the first piece is not measured, and of the ones after it the
+        # quickest counts (what a job sets up as it grows only adds to a pass, and is in no figure: the first piece
+        # is kept apart for whoever asks what beginning to read costs). A device whose jobs have no room to read
+        # ``READ_PIECES[0]`` pieces on says so and is weighed by writing alone: read from nothing each time, a
+        # piece took twice what reading on takes, and a layout weighed by that put too few layers on a card.
         piece = [1000 + i % 1000 for i in range(READ_PIECE)]
         read_not_timed = None
 
@@ -207,18 +213,24 @@ def time_layers(
                 agent.rewind(feed, f"{job}-feed", agent.tokens_read(feed, f"{job}-feed"))
 
         try:
+            least, most = READ_PIECES
             for name, chunk in (("read_one", one), ("read_many", many)):
                 from_nothing(chunk)
-                for round_ in range(1 + READ_REPEATS):
+                spent = 0.0
+                for at in range(most):
+                    if at >= least and spent >= READ_FOR_S * 1000:
+                        break
                     try:
                         took, _ = timed(chunk, **given(piece))
-                    except (EngineError, AgentError):
-                        if not round_:
-                            raise
-                        from_nothing(chunk)
-                        took, _ = timed(chunk, **given(piece))
-                    # (the first is kept apart, for whoever asks what beginning to read costs: it is in no figure)
-                    samples.setdefault(name if round_ else f"{name}_first", []).append(took)
+                    except (EngineError, AgentError) as error:
+                        if at >= least:
+                            break  # no room for more: what was read on is what there is
+                        if not at:
+                            raise  # not one piece: the device's own words, whole
+                        raise EngineError(f"{str(error) or type(error).__name__} (reading is timed over {least} pieces of {READ_PIECE} positions "
+                                          f"read one after another: {at} were read)") from None
+                    spent += took
+                    samples.setdefault(name if at else f"{name}_first", []).append(took)
         except (EngineError, AgentError) as error:
             read_not_timed = str(error) or type(error).__name__  # whole: a card's refusal says the figures it weighed
             for name in ("read_one", "read_many", "read_one_first", "read_many_first"):
