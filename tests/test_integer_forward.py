@@ -5662,7 +5662,7 @@ def test_what_floating_point_would_write_is_found_with_the_whole_numbers_drafts_
     assert kept["whole"] == {"names": names, "answers": expected["whole"], "seconds": kept["whole"]["seconds"]} and len(kept["whole"]["seconds"]) == len(names)
     assert kept["passes"]["answers"] == expected["float"] and kept["passes"]["open"] == [] and len(kept["passes"]["passes"]) > 1
     assert [each["draft"] for each in kept["passes"]["passes"][0].values()] == expected["whole"]  # the first pass reads the whole numbers' own answers whole
-    assert kept["questions_written"] == {"answers": chosen["whole"]}
+    assert kept["questions_written"]["answers"] == chosen["whole"] and len(kept["questions_written"]["seconds"]) == len(questions)
     assert kept["questions_passes"]["answers"] == chosen["float"] and kept["questions_passes"]["open"] == []
     said_so = capsys.readouterr().out
     read = [int(line.split()[3]) for line in said_so.splitlines() if "floating point read" in line]

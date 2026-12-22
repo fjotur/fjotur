@@ -12,8 +12,8 @@ are judged beside the other's (``--against``):
     python reference/integer_quality_answers.py --tasks FILE --state DIR --model FILE.npz --whole-only
     python reference/integer_quality_answers.py --judge DIR --against OTHER_DIR --tasks FILE --tokenizer TOKENIZER_DIR [--out FILE.json]
 
-With ``--thinking`` at ``--prepare`` the tasks (not the questions) ask the model to think first, as it does for
-whoever does not turn that off. Give ``--most`` room for it: what is judged is what comes after the thinking, an
+With ``--thinking`` at ``--prepare`` the tasks and the questions ask the model to think first, as it does for
+whoever does not turn that off. Give ``--most`` and ``--questions-most`` room for it: what is judged is what comes after the thinking, an
 answer that never gets there is wrong, and how many tokens each thought and answered, and how long it took, is said
 beside what is right. For two files only (``--whole-only`` and ``--against``).
 
@@ -303,7 +303,7 @@ def prepare(args):
         rows = before.questions_from(args.data, args.questions)
         if not rows:
             raise SystemExit(f"no questions in {args.data}")
-        tasks["questions"] = {"tokens": [[int(token) for token in codec.encode(before.worded(row), thinking=False)] for row in rows], "answers": [row[6] for row in rows]}
+        tasks["questions"] = {"tokens": [[int(token) for token in codec.encode(before.worded(row), thinking=args.thinking)] for row in rows], "answers": [row[6] for row in rows]}
         lengths = [len(tokens) for tokens in tasks["questions"]["tokens"]]
         print(f"{len(lengths)} questions, {min(lengths)} to {max(lengths)} tokens each, {sum(lengths)} in all")
         spelled = codec.spelled()
@@ -462,12 +462,13 @@ def measure(args):
                     raise SystemExit(f"{args.state} holds answers to the questions written with another most than asked for now")
 
                 def said(answer):  # an answer to a question is written no further than where its letter can be told
-                    return letter_of(text_of(tasks["pieces"], answer), False) is not None
+                    return letter_of(text_of(tasks["pieces"], after_thinking(tasks, answer)[1]), False) is not None
 
                 def ours():
-                    began, wrote = time.time(), [drafted(tokens, args.questions_most, said) for tokens in questions]
+                    began, so_far = time.time(), one_by_one(args.state / "questions_so_far.json", questions, lambda tokens: drafted(tokens, args.questions_most, said))
+                    wrote = so_far["answers"]
                     print(f"the whole numbers wrote {sum(map(len, wrote))} tokens after {len(questions)} questions ({sum(map(len, questions))} tokens) in {time.time() - began:.0f} s", flush=True)
-                    return {"answers": wrote}
+                    return so_far
 
                 written = kept_in(args.state / "questions_written.json", ours)
                 if not args.whole_only:
@@ -506,15 +507,20 @@ def of_two_files(tasks, decode, calls, first, second):
                         "the same answer token for token": sum(each["same"] for each in of),
                         "ended": {who: sum(each[who]["ended"] for each in of) for who in ("first", "second")},
                         **{key: {who: written_over([each[who] for each in of], key) for who in ("first", "second")} for key in ("tokens", "thought", "seconds")
-                           if all(key in each[who] for each in of for who in ("first", "second"))}}
+                           if of and all(key in each[who] for each in of for who in ("first", "second"))}}
     asked = tasks.get("questions")
     if asked and "questions" in first and "questions" in second:
-        letters = {who: [letter_of(text_of(tasks["pieces"], [token for token in tokens if token not in ends]), bool(tokens) and tokens[-1] in ends) for tokens in answers["questions"]]
+        letters = {who: [letter_of(text_of(tasks["pieces"], [token for token in after_thinking(tasks, tokens)[1] if token not in ends]), bool(tokens) and tokens[-1] in ends)
+                         for tokens in answers["questions"]]
                    for who, answers in (("first", first), ("second", second))}
         found = paired(*([letter == answer for letter, answer in zip(letters[who], asked["answers"])] for who in ("first", "second")))
         found["the same letter"] = sum(a is not None and a == b for a, b in zip(letters["first"], letters["second"]))
         found["a letter at all"] = {who: sum(letter is not None for letter in letters[who]) for who in ("first", "second")}
         found["the same answer token for token"] = sum(a == b for a, b in zip(first["questions"], second["questions"]))
+        for key, of in (("tokens", len), ("thought", lambda tokens: after_thinking(tasks, tokens)[0])):
+            found[key] = {who: written_over([{key: of(tokens)} for tokens in answers["questions"]], key) for who, answers in (("first", first), ("second", second))}
+        if "thinks_until" in tasks:
+            found["thinking that never ended"] = {who: sum(tasks["thinks_until"] not in tokens for tokens in answers["questions"]) for who, answers in (("first", first), ("second", second))}
         report["questions"], report["each question's letters"] = found, letters
     return report
 
@@ -553,6 +559,7 @@ def judge_two(args):
         print(f"questions: {found['tasks']}; right: the first {found['first']}, the second {found['second']} (both {found['both']}, only the first {found['only_first']}, only the second {found['only_second']}; "
               f"a split so uneven by chance: {found['chance']}); the same letter on {found['the same letter']}; a letter at all: {found['a letter at all']}; "
               f"the same answer token for token: {found['the same answer token for token']}")
+        print(f"  tokens written: {found['tokens']}; of them thinking: {found['thought']}; thinking that never ended: {found.get('thinking that never ended', 'not asked to think')}")
     if args.out:
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -641,7 +648,7 @@ def main():
     parser.add_argument("--format", choices=("qwen4", "template"), help="the model's chat format, with --prepare")
     parser.add_argument("--data", type=pathlib.Path, help="with --prepare: a folder of multiple-choice questions (MMLU's test csv files)")
     parser.add_argument("--questions", type=int, default=300)
-    parser.add_argument("--thinking", action="store_true", help="with --prepare: the tasks ask the model to think before it answers (the questions do not)")
+    parser.add_argument("--thinking", action="store_true", help="with --prepare: the model is asked to think before it answers")
     parser.add_argument("--tasks", type=pathlib.Path, required=True, help="the tasks as tokens (JSON)")
     parser.add_argument("--state", type=pathlib.Path, help="a folder: what was found so far, gone on from when run again")
     parser.add_argument("--model", type=pathlib.Path, help="the whole-number model")

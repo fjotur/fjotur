@@ -208,6 +208,16 @@ def test_only_what_comes_after_the_thinking_is_judged_and_how_much_each_thought_
     assert answers.after_thinking({}, [1, 2, 3]) == (0, [1, 2, 3])  # not asked to think: all of it is the answer
 
 
+def test_a_question_thought_about_is_answered_by_the_letter_after_the_thinking():
+    pieces = ["B", "C", "</think>", "The answer is ", "."]
+    tasks = {"ends": [99], "thinks_until": 2, "tasks": {}, "pieces": pieces, "questions": {"tokens": [[1], [2]], "answers": ["C", "B"]}}
+    first = {"names": [], "answers": [], "questions": [[3, 0, 4, 2, 1, 99], [2, 0, 99]]}  # B thought of, C answered
+    second = {"names": [], "answers": [], "questions": [[3, 1, 4, 3, 1], [0, 2, 0, 99]]}  # C said, but in thinking that never ended
+    found = answers.of_two_files(tasks, str, FunctionTags(), first, second)
+    assert found["each question's letters"] == {"first": ["C", "B"], "second": [None, "B"]}
+    assert found["questions"]["thought"]["first"]["in all"] == 5 and found["questions"]["thinking that never ended"] == {"first": 0, "second": 1}
+
+
 def test_answers_are_kept_one_by_one_and_the_writing_goes_on_after_the_last_kept(tmp_path):
     asked, clock = [], iter(range(100))
 
