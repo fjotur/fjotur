@@ -398,7 +398,7 @@ def test_timing_a_device_reports_the_right_sizes_and_leaves_it_alone(kind, promp
     assert timing.hidden_bytes == 896 * kind.width
     assert len(timing.samples["one_layer"]) == 8 and timing.conditions == ("not checked", "not checked")
     # (reading is timed on a device whose jobs have room for one piece of a prompt: each piece is read from nothing)
-    assert timing.read_ms_per_position is not None and len(timing.samples["read_many"]) == 3, timing.samples.get("read_not_timed")
+    assert timing.read_ms_per_position is not None and len(timing.samples["read_many"]) == 3, timing.read_not_timed
     assert agent.table == mine and engine.used_bytes() == engine.bytes_together([kind.front])
     agent.assign([])
     engine.close()

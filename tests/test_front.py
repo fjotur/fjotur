@@ -2721,6 +2721,24 @@ def test_a_device_that_runs_whole_models_only_is_given_the_whole_model_with_noth
         close()
 
 
+def test_a_device_that_runs_models_whole_is_not_said_to_have_a_reading_that_was_not_timed(capsys):
+    """Its layers are not timed at all, since no part of the model runs there: a timing left under its name by a
+    device that was there before says nothing of it, and no layout is weighed by it."""
+    from fjotur.capability import Source, Timing, model_key
+
+    pool, devices, look, close = whole_pool({"card": WholeOnly()})
+    try:
+        look("card")
+        pool._cap.timings[("card", model_key(pool._ref))] = (Timing(1.0), Source("before"))  # (reading not timed, no reason given)
+        capsys.readouterr()
+        pool.add("card", pool._agents["card"], pool._ids["card"])
+        assert "READ NOT TIMED" not in capsys.readouterr().out
+        pool._say_read_not_timed("card")  # (it is what would be said of one that takes layers)
+        assert "READ NOT TIMED on card" in capsys.readouterr().out
+    finally:
+        close()
+
+
 @pytest.mark.parametrize("first, second", [("card", "other"), ("other", "card")])
 def test_a_device_that_runs_whole_models_only_is_never_one_of_several_whichever_comes_first(first, second):
     pool, devices, look, close = whole_pool({"card": WholeOnly(), "other": FakeEngine()})

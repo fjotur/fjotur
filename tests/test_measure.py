@@ -532,6 +532,35 @@ def test_every_piece_read_to_time_reading_is_read_from_nothing_so_a_device_needs
     assert read_at == [0] * len(read_at) and len(read_at) == 2 * (1 + 3)  # two probes, each a piece unmeasured and three measured
 
 
+def test_what_feeds_the_probes_reads_every_piece_from_nothing_too_where_the_device_does_not_compute_the_table():
+    """A device that does not compute a model's table step (a card, in a pool) has its probes begin after it, fed by
+    a job of their own that reads the tokens through the token table. That job reads every piece as the probes do:
+    it too forgets all it had read first, or it would be the one to run out of room, and what it hands on would
+    not be what a job that has read nothing is to be given."""
+    from fjotur.engine import NoRoom
+    from fjotur.measure import READ_PIECE
+
+    agent, engine, clock = device(plain)
+    engine.table, engine.tables = 1, False
+    real_run, most, read_at = engine.run, 2048, {}
+
+    def run(ref, job, **kwargs):
+        tokens, hidden = kwargs.get("tokens"), kwargs.get("hidden")
+        coming = len(tokens) if tokens is not None else hidden.shape[0]  # (the stand-in hands on a position each)
+        stands = len(engine.history.get((ref, job), ()))
+        if stands + coming > most:
+            raise NoRoom(f"no room left for these positions (it has read {stands} of the {most} it has room for)")
+        if coming == READ_PIECE:
+            read_at.setdefault(job, []).append(stands)
+        return real_run(ref, job, **kwargs)
+
+    engine.run = run
+    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    assert not timing.computes_table and timing.read_not_timed is None and timing.read_ms_per_position is not None
+    pieces = 2 * (1 + 3)  # two probes, each a piece unmeasured and three measured; and what feeds them, as many
+    assert read_at == {"measure": [0] * pieces, "measure-feed": [0] * pieces}
+
+
 def test_a_device_with_no_room_to_read_a_piece_is_timed_for_writing_and_says_why_reading_was_not():
     from fjotur.engine import NoRoom
 
