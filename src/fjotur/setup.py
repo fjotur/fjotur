@@ -9,14 +9,19 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Callable
 
 from .models.catalog import Model
 
-DEFAULT_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"  # small enough for two 8 GB machines, large enough to be worth asking
+DEFAULT_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"  # what any machine can start, where no larger one is sure to fit
+FOR_REQUESTS_GIB = 1.0  # lent beyond what a model's weights need: what its requests fill, and room to spare
+# What the driver's own programs (the host, the meeting point, the front) take beside the model: a 7.7 GiB machine with
+# 3.7 GiB to lend and 1.9 of it lent to a model was 0.1 GiB short once they ran.
+OWN_PROGRAMS_GIB = 2.0
 # The model a new pool serves unless told, by what this machine lends now (its free memory less what its owner keeps,
-# with its cards): the first whose least it reaches. 4B takes 4.52 GiB of weights and some 0.41 GiB a request at 8K
-# positions, 6.81 GiB at most in all; below that the smaller one, which a full machine can still hold.
-DEFAULTS_BY_LENDABLE = ((7.0, "Qwen/Qwen3.5-4B"), (0.0, DEFAULT_MODEL))
+# with its cards): the first whose least it reaches. Each least is what the model needs lent (its file over what
+# placement fills, ``no_pool.needs_gib``: 5.0 and 1.9 GiB) and the two above.
+DEFAULTS_BY_LENDABLE = ((8.1, "Qwen/Qwen3.5-4B"), (4.9, "Qwen/Qwen2.5-1.5B-Instruct"), (0.0, DEFAULT_MODEL))
 
 
 def default_model(lendable_gib: float | None) -> str:
@@ -26,6 +31,13 @@ def default_model(lendable_gib: float | None) -> str:
             if lendable_gib >= least:
                 return name
     return DEFAULT_MODEL
+
+
+def smaller_default(model: str, size: Callable[[str], float]) -> str | None:
+    """The largest of the defaults that is smaller than ``model``, by ``size``; None where none is."""
+    return next((name for _, name in DEFAULTS_BY_LENDABLE if size(name) < size(model)), None)
+
+
 MEET_PORT, HTTP_PORT = 47311, 47312
 
 

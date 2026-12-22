@@ -62,14 +62,36 @@ def lend_the_processor(monkeypatch):
 
 
 def test_the_default_model_is_the_one_for_what_the_machine_lends_now_not_for_what_it_has():
-    assert default_model(None) == default_model(6.99) == "Qwen/Qwen2.5-1.5B-Instruct"
-    assert default_model(7.0) == default_model(40.0) == "Qwen/Qwen3.5-4B"
+    assert default_model(None) == default_model(0.0) == default_model(4.8) == "Qwen/Qwen2.5-0.5B-Instruct"
+    assert default_model(4.9) == default_model(8.0) == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert default_model(8.1) == default_model(40.0) == "Qwen/Qwen3.5-4B"
+
+
+def test_each_defaults_least_is_what_it_needs_with_room_for_requests_and_the_drivers_own_programs(tmp_path):
+    from fjotur.host.no_pool import needs_gib
+    from fjotur.setup import DEFAULTS_BY_LENDABLE, FOR_REQUESTS_GIB, OWN_PROGRAMS_GIB
+
+    models, shelf = catalog.shipped(), catalog.Shelf(tmp_path)
+    for least, name in DEFAULTS_BY_LENDABLE[:-1]:
+        needed = needs_gib(models[name], (), shelf) + FOR_REQUESTS_GIB + OWN_PROGRAMS_GIB
+        assert needed <= least < needed + 0.15, name
+
+
+def test_what_is_lent_for_a_model_is_what_it_takes_and_leaves_the_drivers_programs_theirs():
+    from fjotur.host.no_pool import sized
+
+    lent = lambda share, needs: sized((Unit("cpu", "whole", memory_gib=1.9),), share, needs)[0].memory_gib
+    assert lent(10.0, 5.04) == 6.1  # the 4B: its weights and room for requests, not a quarter of the machine
+    assert lent(7.4, 5.04) == 5.4  # less room: what is left beside the driver's programs
+    assert lent(3.7, 1.86) == 1.9 and lent(1.2, 1.86) == 1.2  # the weights first; never more than there is
+    assert lent(10.0, None) == 10.0
 
 
 def test_a_machine_lending_enough_now_is_offered_the_larger_default(tmp_path):
     defaults = lambda available: [m["name"] for m in no_pool(tmp_path, available_gib=available)[0].setup()["models"] if m["default"]]
-    assert defaults(7.2) == ["Qwen/Qwen2.5-1.5B-Instruct"]  # 16 GiB, 4 kept: 3.2 lent
-    assert defaults(11.0) == ["Qwen/Qwen3.5-4B"]  # the same machine emptier: 7 lent
+    assert defaults(7.2) == ["Qwen/Qwen2.5-0.5B-Instruct"]  # 16 GiB, 4 kept: 3.2 lent
+    assert defaults(11.0) == ["Qwen/Qwen2.5-1.5B-Instruct"]  # the same machine emptier: 7 lent
+    assert defaults(13.0) == ["Qwen/Qwen3.5-4B"]
 
 
 def test_a_machine_in_no_pool_says_what_making_one_here_would_be(tmp_path):
@@ -82,7 +104,7 @@ def test_a_machine_in_no_pool_says_what_making_one_here_would_be(tmp_path):
     assert said["network"] == {"ready": True, "problems": []}
     models = {m["name"]: m for m in said["models"]}
     small, large = models["Qwen/Qwen2.5-1.5B-Instruct"], models["Qwen/Qwen2.5-32B-Instruct"]
-    assert small["default"] and not large["default"] and small["short"] == "Qwen2.5-1.5B"
+    assert models["Qwen/Qwen2.5-0.5B-Instruct"]["default"] and not small["default"] and not large["default"] and small["short"] == "Qwen2.5-1.5B"
     assert small["fits_here"] and not large["fits_here"] and not small["downloaded"]
     assert small["needs_gib"] > small["size_gib"] * 0.9 and large["needs_gib"] > 30  # the weights, over what placement may fill
     assert json.dumps(said)  # as the page reads it

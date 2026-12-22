@@ -18,6 +18,7 @@ from ..models import catalog
 from ..models.fetch import verified
 from .creating import begin, done
 from .page import PageError
+from ..setup import FOR_REQUESTS_GIB, OWN_PROGRAMS_GIB
 from .plan import Unit, keep_free_default, propose
 
 GIB = 2**30
@@ -45,13 +46,37 @@ def lendable_now_gib(reading, units) -> float | None:
 
 def sized(units: tuple[Unit, ...], share_gib: float, needs_gib: float | None = None) -> tuple[Unit, ...]:
     """``units`` as ``propose`` gives them, those lending the machine's own memory given ``share_gib`` together (what
-    its owner lets go of now) in place of the quarter it guesses, each no more than the model ``needs_gib``: what is left
-    stays free for the front, the meeting point and the owner, so a small machine is not short the moment they start.
-    A card's as it is."""
+    its owner lets go of now) in place of the quarter it guesses, each no more than the model ``needs_gib`` and what its
+    requests fill: what is left stays free for the front, the meeting point and the owner, so a small machine is not
+    short the moment they start. Where not all of that is there, the weights come first. A card's as it is."""
     mine = [u for u in units if shares_memory(u)]
     each = max(share_gib, 0.0) / len(mine) if mine else 0.0
-    each = round(each, 1) if needs_gib is None else min(round(each, 1), math.ceil(needs_gib * 10) / 10)  # never under it
+    if needs_gib is None:
+        each = round(each, 1)
+    else:
+        least = math.ceil(needs_gib * 10) / 10  # never under it
+        beside_programs = round(each - OWN_PROGRAMS_GIB / len(mine), 1) if mine else 0.0
+        each = min(round(each, 1), max(least, min(least + FOR_REQUESTS_GIB, beside_programs)))
     return tuple(dataclasses.replace(u, memory_gib=each) if shares_memory(u) else u for u in units)
+
+
+def wanted(model: catalog.Model, units, shelf: catalog.Shelf) -> tuple[list, list]:
+    """The files a machine downloads of ``model`` as the driver: the front's, and what its units run (the whole-number
+    model, or the original weights for MLX; the whole-number one until what it lends is known)."""
+    mlx_only = bool(units) and all(u.engine == "mlx" for u in units)
+
+    def files(role: str) -> list:
+        try:
+            return catalog.needs(model, role, shelf, lambda origin: ())
+        except ValueError:  # this catalog has none for that role
+            return []
+    return files(catalog.FRONT), files(catalog.WEIGHTS if mlx_only else catalog.WHOLE)
+
+
+def needs_gib(model: catalog.Model, units, shelf: catalog.Shelf) -> float | None:
+    """What must be lent for ``model``: its weights as the units hold them, over what placement fills of a unit."""
+    runs = wanted(model, units, shelf)[1]
+    return sum(w.file.size for w in runs) / HEADROOM / GIB if runs else None
 
 
 class NoPool:
@@ -152,8 +177,7 @@ class NoPool:
     def _needs(self, model: catalog.Model, units) -> float | None:
         """Its weights as the units hold them, over what placement fills of a unit: an estimate, until the first start
         measures what each job adds; None when this catalog says nothing of them."""
-        runs = self._wanted(model, units)[1]
-        return sum(w.file.size for w in runs) / HEADROOM / GIB if runs else None
+        return needs_gib(model, units, self._shelf)
 
     def _model(self, name: str, model: catalog.Model, lendable: float | None, units, default: str) -> dict:
         front, runs = self._wanted(model, units)
@@ -168,16 +192,7 @@ class NoPool:
                 "default": name == default}
 
     def _wanted(self, model: catalog.Model, units) -> tuple[list, list]:
-        """The files this machine downloads of ``model`` as the driver: the front's, and what its units run (the
-        whole-number model, or the original weights for MLX; the whole-number one until what it lends is known)."""
-        mlx_only = bool(units) and all(u.engine == "mlx" for u in units)
-
-        def files(role: str) -> list:
-            try:
-                return catalog.needs(model, role, self._shelf, lambda origin: ())
-            except ValueError:  # this catalog has none for that role
-                return []
-        return files(catalog.FRONT), files(catalog.WEIGHTS if mlx_only else catalog.WHOLE)
+        return wanted(model, units, self._shelf)
 
     # -- making a pool -------------------------------------------------------------------------------------------------
 

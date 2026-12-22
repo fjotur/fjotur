@@ -125,7 +125,12 @@ def _ago(seconds: float) -> str:
     return f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
+LEFT = "left-pool"  # beside the settings: this machine left its pool (``fjotur leave``), until it joins one again
+
+
 def status_lines(state: dict | None, age: float | None, settings: pathlib.Path) -> list[str]:
+    if settings is not None and (settings.parent / LEFT).exists():
+        return ["this machine left its pool and lends nothing: `fjotur join` takes it into one again"]
     if state is None:
         return [f"no host has run with {settings} (nothing it keeps is there): start it with `fjotur install`"]
     lines = []
@@ -591,9 +596,10 @@ def setup(say, reach, stock, *, wait: bool, sleep, every: float = 5.0, most: int
     return 0
 
 
-def _lend(stock, ask, say, rest) -> tuple | None:
+def _lend(stock, ask, say, rest, fitted: Callable[[tuple], tuple] = lambda units: units) -> tuple | None:
     """The units this machine could lend, shown to its owner, and the ones the owner says yes to (all, with --yes).
-    None where it has an engine for them that could not be built, with why said."""
+    None where it has an engine for them that could not be built, with why said. ``fitted``: each unit with what it is
+    to lend, where that depends on the model."""
     from .host.plan import propose
     from .setup import lent_lines
 
@@ -609,6 +615,7 @@ def _lend(stock, ask, say, rest) -> tuple | None:
             return None
         say("this machine has nothing the pool's engines can use (see `fjotur lend` for why); it joins lending nothing")
         return ()
+    units = fitted(units)
     say("this machine would lend:")
     for line in lent_lines(units):
         say(line)
@@ -738,10 +745,35 @@ def stopped_for_good(status: dict | None, driver: bool) -> list[str]:
             if process.get("state") == "gave up" and (not driver or name in ("meet", "front"))]
 
 
-def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float = 5.0, most_s: float = 1800.0) -> bool:
+HELD_FOR_MEMORY_S = 45.0  # a unit held for memory this long is not waiting for a moment's peak to pass
+
+
+def cannot_start(status: dict | None) -> str | None:
+    """What keeps a new pool from starting until its owner does something: ``disk`` (no room for the model) or
+    ``memory`` (the unit is held for it); None while there is nothing of the kind."""
+    status = status or {}
+    if any(role.get("no_room") and role.get("state") == "failed" for roles in (status.get("models") or {}).values() for role in roles.values()):
+        return "disk"
+    if (status.get("yielding") or {}).get("for") == "memory" and any(p.get("state") == "held" for p in (status.get("processes") or {}).values()):
+        return "memory"
+    return None
+
+
+def _what_to_do(short_of: str, smaller: str | None) -> str:
+    again = f"or serve a smaller model: `fjotur pool create --model {smaller}`" if smaller else ""
+    if short_of == "disk":
+        return "not started: free that much on the disk and it goes on by itself (`fjotur status` says when)" + (f"; {again}" if again else "")
+    return ("not started: this machine is short of memory (by how much is above): close some programs and it goes on by itself"
+            + (f"; {again}" if again else "; or lower \"Keep for myself\" on its page (`fjotur open`)"))
+
+
+def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float = 5.0, most_s: float = 1800.0,
+           smaller: str | None = None) -> bool:
     """Say what the machine is doing until it is ready (or ``most_s`` has gone by, or the host gave up on a process
-    it cannot be ready without: said, rather than waited on for half an hour), each change once."""
+    it cannot be ready without, or the disk or the memory is short: said, rather than waited on for half an hour), each
+    change once. ``smaller``: a smaller model to name, on a driver, where the one it serves cannot start."""
     said: list[str] = []
+    held_since = None
     began = clock()
     while clock() - began < most_s:
         status, _ = snapshot.read(here / "status.json", clock)
@@ -753,6 +785,11 @@ def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float 
         said = lines
         if ready(status, pool, driver):
             return True
+        short_of = cannot_start(status) if driver else None
+        held_since = (held_since if held_since is not None else clock()) if short_of == "memory" else None
+        if short_of == "disk" or (held_since is not None and clock() - held_since >= HELD_FOR_MEMORY_S):
+            say(_what_to_do(short_of, smaller))
+            return False
         if stopped_for_good(status, driver):
             say(f"not ready: the host gave up on {', '.join(stopped_for_good(status, driver))} (why is above); "
                 "`fjotur status` says where it stands")
@@ -777,6 +814,8 @@ def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, sto
     if "front" not in data:
         say("this machine runs no front: the driver is the machine whose settings have [front]")
         return 2
+    if "--model" in rest[:-1] and "pool" in data and rest[rest.index("--model") + 1] != data["front"].get("model"):
+        return _serve_instead(settings, rest, say, run_host, folder, clock=clock, sleep=sleep, memory_now=memory_now)
     address = rest[rest.index("--address") + 1] if "--address" in rest else (data.get("pool") or {}).get("address")
     if not address:
         say("give --address HOST:PORT: where the other machines reach this machine's meeting point (its address on the home network or tailnet)")
@@ -801,7 +840,7 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
     """A pool from nothing: this machine its driver, reached over the owner's network, lending what the owner says yes
     to, its front serving a model of the catalog (where none is named, the one for what this machine lends now); then
     kept running."""
-    from .host.no_pool import lendable_now_gib
+    from .host.no_pool import lendable_now_gib, needs_gib, sized
     from .models import catalog
     from .new_pool import make_pool
     from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, default_model, machine_name
@@ -829,30 +868,102 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
         say("stop that program, then run `fjotur pool create` again")
         return 2
     machine = rest[rest.index("--name") + 1] if "--name" in rest else machine_name(node)
-    units = _lend(stock, ask, say, rest) or ()  # a driver whose own engine could not be built still serves with the others'
-    if model is None:
-        try:
-            reading = memory_now()
-        except (OSError, ValueError, AttributeError):
-            reading = None
+    named, shelf = model is not None, catalog.Shelf(settings.parent / "models")
+    lendable: float | None = None
+
+    def fitted(units: tuple) -> tuple:
+        """The model chosen, where none was named, by what these units can lend now; and each unit lending what it takes."""
+        nonlocal model, lendable
+        reading = _reading(memory_now)
         lendable = lendable_now_gib(reading, units)
-        model = default_model(lendable)
-        model = model if model in models else DEFAULT_MODEL
-        said = "how much it lends now is not known" if lendable is None else f"it lends {lendable:.1f} GiB now"
+        if model is None:
+            model = default_model(lendable)
+            model = model if model in models else DEFAULT_MODEL
+        if reading is None:
+            return units
+        return sized(units, lendable_now_gib(reading, ()), needs_gib(models[model], units, shelf))
+
+    units = _lend(stock, ask, say, rest, fitted) or ()  # a driver whose own engine could not be built still serves with the others'
+    if model is None:  # nothing to lend here: the others lend it all
+        model = DEFAULT_MODEL
+    if not named:
+        said = "how much it lends now is not known" if lendable is None else f"it could lend {lendable:.1f} GiB now"
         say(f"serving {model}: {said} (another with --model)")
     pool = make_pool(settings, machine=machine, model=models[model], address=reach.address(),
                      network=getattr(reach, "setting", "home network"), units=units)
     say(f"pool {pool}: {machine} is its driver, serving {model}; its settings are {settings}")
-    if _keep_running(settings, rest, say, run_host, folder) and follow_after:
-        say("starting (the model is downloaded the first time):")
-        with _waiting():
-            served = follow(settings.parent, say, driver=True, clock=clock, sleep=sleep)
-        if not served:  # why is said; inviting another machine to a pool that does not answer is not the next step
-            return 1
-        if served:
-            key = (settings.parent / "secrets" / "key").read_text(encoding="utf-8").strip()
-            say(f"ready. Ask it at http://127.0.0.1:{HTTP_PORT}/v1 (OpenAI-compatible) with the key {key}")
-    say("next: on each other machine, install fjotur and run what `fjotur invite <its name>` prints here")
+    kept = _keep_running(settings, rest, say, run_host, folder)
+    needs = needs_gib(models[model], units, shelf)
+    if units and named and lendable is not None and needs is not None and needs > lendable:  # to be made up by the others
+        say(f"{model} needs some {needs:.1f} GiB lent and this machine can lend {lendable:.1f} GiB now: it starts once other machines "
+            "of the pool lend the rest")
+    elif kept and follow_after:
+        return _follow_new(settings, model, say, clock=clock, sleep=sleep)
+    say(NEXT_MACHINE)
+    return 0
+
+
+NEXT_MACHINE = "next: on each other machine, install fjotur and run what `fjotur invite <its name>` prints here"
+
+
+def _reading(memory_now):
+    try:
+        return memory_now()
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep) -> int:
+    """Wait for a new pool to serve ``model``, and say what comes next: how to ask it, or what to do where it cannot."""
+    from .models import catalog
+    from .setup import HTTP_PORT, smaller_default
+
+    say("starting (the model is downloaded the first time):")
+    models = catalog.shipped()
+
+    def size(name: str) -> float:
+        return models[name].whole.size if name in models and models[name].whole else float("inf")
+
+    with _waiting():
+        served = follow(settings.parent, say, driver=True, clock=clock, sleep=sleep, smaller=smaller_default(model, size))
+    if not served:  # why is said; inviting another machine to a pool that does not answer is not the next step
+        return 1
+    key = (settings.parent / "secrets" / "key").read_text(encoding="utf-8").strip()
+    say(f"ready. Ask it at http://127.0.0.1:{HTTP_PORT}/v1 (OpenAI-compatible) with the key {key}")
+    say(NEXT_MACHINE)
+    return 0
+
+
+def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, clock, sleep, memory_now) -> int:
+    """``fjotur pool create --model M`` on a machine whose pool is made and serves nothing: that pool, with M."""
+    from .host.actions import set_in_section
+    from .host.no_pool import lendable_now_gib, needs_gib, shares_memory, sized
+    from .host.plan import read_settings
+    from .models import catalog
+
+    models, model = catalog.shipped(), rest[rest.index("--model") + 1]
+    if model not in models:
+        say(f"no model {model} in this version; one of: {', '.join(sorted(models))}")
+        return 2
+    pool, _ = snapshot.read(settings.parent / "pool.json", clock)
+    if any(m.get("layout") for m in ((pool or {}).get("models") or {}).values()):
+        say("the pool is made and serves a model: choose another on its page (`fjotur open`)")
+        return 2
+    text = settings.read_text(encoding="utf-8-sig")
+    units, reading = read_settings(text).units, _reading(memory_now)
+    text = set_in_section(text, "[front]", {"model": model, "layers": models[model].layers})
+    if models[model].context is not None:
+        text = set_top(text, "context", str(models[model].context))
+    if reading is not None:
+        needs = needs_gib(models[model], units, catalog.Shelf(settings.parent / "models"))
+        for unit in sized(tuple(u for u in units if shares_memory(u) and u.memory_gib is not None), lendable_now_gib(reading, ()), needs):
+            text = set_in_section(text, "[[unit]]", {"memory_gib": unit.memory_gib}, unit=unit.name)
+    settings.write_text(text, encoding="utf-8")
+    say(f"the pool serves {model} now")
+    for name in ("status.json", "pool.json"):  # what they say is of the model before; the host writes them again
+        (settings.parent / name).unlink(missing_ok=True)
+    if _keep_running(settings, rest, say, run_host, folder) and "--no-wait" not in rest:
+        return _follow_new(settings, model, say, clock=clock, sleep=sleep)
     return 0
 
 
@@ -950,6 +1061,7 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
             body = set_top(body, key, json.dumps(value))
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(body, encoding="utf-8")
+    (settings.parent / LEFT).unlink(missing_ok=True)
     joining.keep(settings.parent, text)
     if "--no-install" in rest:
         try:
@@ -1030,6 +1142,7 @@ def leave(settings: pathlib.Path, rest: list[str], say, run_host) -> int:
     (settings.parent / joining.RESULT).unlink(missing_ok=True)  # it is in no pool by the invite it took
     if "--no-uninstall" not in rest:
         run_host(["uninstall-service", "--settings", str(settings)])
+    (settings.parent / LEFT).write_text(str(data.get("join", "")), encoding="utf-8")
     if "--purge" in rest:
         for name in (path, settings.parent / "status.json", settings.parent / "pool.json"):
             pathlib.Path(name).unlink(missing_ok=True)
