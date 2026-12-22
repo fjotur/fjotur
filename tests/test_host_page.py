@@ -952,6 +952,17 @@ def test_a_model_newly_served_is_given_the_length_the_catalog_says_and_a_chosen_
     assert f"{short}=float16" not in words() and words()[words().index("--compute-dtype") + 1] == f"{long}=float32"  # the same of the other option that names a model
 
 
+def test_a_length_for_a_model_this_version_does_not_have_is_said_in_the_log_and_one_for_a_model_that_waits_is_not():
+    from fjotur.host.plan import Front, args_for_served, unknown_left_out
+
+    front = Front("o/served", 2, 47399, 47398, args=("--anyone", "--also", "o/second:3", "--context-of", "o/second=4096", "--context-of", "o/waits=8192",
+                                       "--context-of", "o/mistyped=8192", "--compute-dtype", "float16"))
+    assert args_for_served(front) == ("--anyone", "--also", "o/second:3", "--context-of", "o/second=4096")
+    assert unknown_left_out(front, {"o/served", "o/second", "o/waits"}) == (
+        "--context-of o/mistyped=8192 is left out: this version has no model o/mistyped",
+        "--compute-dtype float16 is left out: it names no model (MODEL=VALUE)")
+
+
 def test_how_much_more_would_have_to_be_lent_is_said_with_why_a_switch_went_back(tmp_path):
     actions, path, clock = serving_actions(tmp_path, [])
     _serving_pool(tmp_path, file_bytes=1000)

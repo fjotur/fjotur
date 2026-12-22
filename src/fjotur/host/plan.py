@@ -14,6 +14,7 @@ import dataclasses
 import pathlib
 import re
 import tomllib
+from typing import Collection
 
 NAME = re.compile(r"^[A-Za-z0-9._-]+$")  # the characters the meeting point takes in a device's name
 from ..transport import NAME as POOL_NAME  # noqa: E402 - and how long a name it takes
@@ -194,10 +195,23 @@ OF_A_MODEL = ("--context-of", "--compute-dtype")  # options of the front's that 
 def args_for_served(front: Front) -> tuple[str, ...]:
     """The front's own ``args`` without what they say of models it does not serve now (``OF_A_MODEL``): the settings keep what
     an owner chose for a model while another is served in its place, and the front refuses to start with it."""
+    left_out = _of_others(front)
+    return tuple(w for i, w in enumerate(front.args) if i not in left_out and i - 1 not in left_out)
+
+
+def _of_others(front: Front) -> dict[int, str]:
+    """Where in the front's ``args`` something is said of a model it does not serve now, and that model's name."""
     words = front.args
     served = {front.model, *(w.rpartition(":")[0] for i, w in enumerate(words) if i and words[i - 1] == "--also")}
-    left_out = {i for i, w in enumerate(words) if w in OF_A_MODEL and i + 1 < len(words) and words[i + 1].rpartition("=")[0] not in served}
-    return tuple(w for i, w in enumerate(words) if i not in left_out and i - 1 not in left_out)
+    said = {i: words[i + 1].rpartition("=")[0] for i, w in enumerate(words) if w in OF_A_MODEL and i + 1 < len(words)}
+    return {i: name for i, name in said.items() if name not in served}
+
+
+def unknown_left_out(front: Front, known: Collection[str]) -> tuple[str, ...]:
+    """What ``args_for_served`` leaves out of a model this version does not have either (``known``: those it has), a line
+    each: most likely a name mistyped, which the front no longer refuses to start with."""
+    return tuple(f"{front.args[i]} {front.args[i + 1]} is left out: " + (f"this version has no model {name}" if name else "it names no model (MODEL=VALUE)")
+                 for i, name in _of_others(front).items() if name not in known)
 
 
 def front_args(front: Front, context: int | None = None) -> tuple[str, ...]:

@@ -30,7 +30,7 @@ from typing import Callable
 from ..job.run import HELD_FILE
 from .owner import Holding, Yielding, conditions_for, driver_needed, idle_clock_for
 from .watchdog import FrontWatch
-from .plan import COMMANDS, lendable, on_card, pause_file_of, plan, propose, read_settings
+from .plan import COMMANDS, lendable, on_card, pause_file_of, plan, propose, read_settings, unknown_left_out
 from .. import snapshot
 from ..app import versions
 from .service import HOST_PROCESS, Job, manager_for
@@ -336,6 +336,8 @@ def main(argv=None) -> None:
         words[words.index("--folder") + 1] = str((settings_path.parent / pathlib.Path(words[words.index("--folder") + 1]).expanduser()).resolve())
         children["jobs"] = [sys.executable, "-m", "fjotur.job", *words]
     children.update({w.device: launch(w, sys.executable) for w in planned.workers})
+    for line in unknown_left_out(settings.front, catalog.shipped()) if settings.front is not None else ():
+        print(f"FRONT: {line}", flush=True)
     supervisor = Supervisor(children, spawner(env), say=lambda line: print(line, flush=True))
     front_watch = None
     if planned.front:
