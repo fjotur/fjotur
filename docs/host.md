@@ -197,6 +197,39 @@ memory_gib = 16
 - `hours` on a unit (since 2026-12-16): the unit is lent only in that daily window, by this machine's own clock, written `HH:MM-HH:MM` (`24:00` is midnight at its end; a window may run past midnight, such as `"22:00-07:00"` for nights only). The host's report says for each such unit `hours`, `open`, `closes_at` and `opens_at` (seconds since the epoch). Ten minutes before it closes, the front takes no new request longer than the pool's other devices would hold, and refuses it at once, saying how long a request may be and from when more is served again. At the close it waits for the requests that may still need more, then lays the model out without the unit, and the host holds the unit once it no longer answers, or 20 minutes after the close at the latest. Outside its hours the unit's memory share is not set aside, so command jobs may use it, and a job that fits only then waits for those hours rather than being refused. When its hours begin, it waits until there has been room for its share for two minutes (a job running then is not stopped for it, and no new job takes that room meanwhile), then comes back, and the front lays the model out for the context asked again.
 - A model is served for the context asked where the devices here hold it, and otherwise for the longest of 8,192, 16,384, 32,768, 65,536 and 131,072 below it that they do (since 2026-12-16), until they hold it again: a machine that goes away no longer leaves the model unserved when the rest could serve a shorter one.
 
+## Remembering conversations
+
+While the pool still remembers a conversation, its next turn reads only what is new; otherwise every turn reads the whole
+conversation again. The pool remembers up to four, as many as fit in memory beside the model, and that can be none: on
+our own pool, with a 32K context and four requests at once, none fit. To see how many yours remembers, look at the Models
+page, which says "Remembers 2 conversations", for example, beside the context length and nothing where it is none, or at
+`kept` in `pool.json`, beside the settings file on the machine that runs the pool: 0 means every turn is read whole.
+
+Left to itself, the pool never moves a layer off a device to remember a conversation, so a graphics card filled with
+layers can leave room for none. You can ask for it: in the settings file (`host.toml`) of the machine that runs the pool,
+add `"--keep", "1"` to the list `args` under `[front]` (to the one already there, if there is one), then start Fjotur on
+that machine again: restart the computer and log in, or run `fjotur uninstall` and then `fjotur install` (never with
+`--purge`, which deletes the settings and the models too). That number is then kept to: where the model no longer fits
+beside it, the context gets shorter (from 1.10.1; 1.10.0 may stop serving the model), and where not even 8K fits, the
+model is not served until you lower the number or lend more memory.
+
+Measured on 2026-12-22 with version 1.10.1: the layers on one PC, its RTX 4070 Ti lending 11 GiB, a 64K context set, and
+the pool run from a Mac. The writing speed is the middle one of three runs:
+
+| The PC's processor lends | `--keep` | Context served | Second turn: read again, and first token | Writes |
+| --- | --- | --- | --- | --- |
+| 16 GiB | not set: remembers none | 64K | all 3,868 tokens; 23.0 s | 8.4 tokens/s |
+| 16 GiB | 1 | 32K | 21 of 3,868; 0.6 s | 9.3 tokens/s |
+| 24 GiB | 2 | 64K | 21 of 10,375; 1.2 s (the first turn, read whole, took 88.1 s) | 7.4 tokens/s |
+
+The first two write at about the same speed: their runs overlap (8.1 to 8.9 and 8.7 to 9.3 tokens/s). The
+second turn of the last row was read in another run, with a longer prompt and the layers laid out the same way. In the
+other runs the PC was started with a context of 65,536; an install writes 8,192 or none, and the layers may then be laid
+out otherwise.
+
+Left to itself, that PC lending 16 GiB remembers none at any context from 8K to 128K, and neither does a Mac mini lending
+18 GiB together with the card (64K was served; the others are what the pool reckons).
+
 ## Staying on on the mini (brunna)
 
 - The resident program runs from a separate copy (`~/services/fjotur/`), not from the development folder; `bin/deploy.sh` fast-forwards it to main on GitHub,
