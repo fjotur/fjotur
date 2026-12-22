@@ -217,7 +217,7 @@ def test_a_pool_is_made_from_nothing_and_its_driver_lends_what_its_owner_says_ye
                      run_host=installs.append, ask=lambda prompt: asked.append(prompt) or "", node="Someones-MacBook-Pro.local")
     assert code == 0 and reach.opened_ports == [47311] and asked == ["lend these? [Y/n] "]
     made = read_settings(settings.read_text())
-    assert made.machine == "someones-macbook-pro" and made.front.model == "Qwen/Qwen2.5-1.5B-Instruct" and made.front.layers == 28
+    assert made.machine == "someones-macbook-pro" and made.front.model == "Qwen/Qwen2.5-0.5B-Instruct" and made.front.layers == 24
     assert made.pool.address == "100.64.0.7:47311" and not made.pool.accept_shared_secret and made.pool.own_meeting_point
     assert [u.name for u in made.units] == ["cpu"] and made.units[0].memory_gib == 4.0
     assert (settings.parent / "secrets" / "key").stat().st_mode & 0o777 == 0o600
