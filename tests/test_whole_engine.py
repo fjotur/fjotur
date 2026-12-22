@@ -1211,6 +1211,39 @@ def test_a_model_of_several_streams_hands_all_of_them_on(exported_several_stream
         on_card.close()
 
 
+def test_a_job_that_only_reads_a_models_tokens_counts_them_forgets_them_and_has_room_as_any_job(tmp_path, exported_with_a_table):  # noqa: F811
+    """A device that does not compute a model's table step is timed through a chunk of no layers that feeds its
+    probes (``measure.time_layers``), and each piece of a prompt is read after that job, and the probe's, forgot
+    all they had read. So such a job says how many tokens it has read, forgets them when told, has room for no more
+    than any job, and gives the same streams when it reads the same tokens again; and the probe the same from them."""
+    np.savez(tmp_path / "with_a_table.npz", **exported_with_a_table)
+    text = its_text(40, 71, ends=(5, 22))
+    feed = ChunkRef("with a table", Part(0, 0, reads_tokens=True, gives_scores=False))
+    probe = ChunkRef("with a table", Part(2, 3, reads_tokens=False, gives_scores=False))
+    engine = WholeEngine(locate_in(tmp_path), CORES["card, recorded" if torch.cuda.is_available() else "card, memory where it lies"](), room=64)
+
+    def held(hidden):
+        return hidden.shape, hidden.dtype, bytes(hidden.data)
+
+    try:
+        engine.load(feed), engine.load(probe)
+        assert not engine.computes_table(probe)
+        streams = engine.run(feed, "feed", tokens=text).hidden
+        out = engine.run(probe, "probe", hidden=streams).hidden
+        assert engine.tokens_read(feed, "feed") == engine.tokens_read(probe, "probe") == len(text)
+        with pytest.raises(EngineError, match="no room"):  # (40 more, where it has room for 64)
+            engine.run(feed, "feed", tokens=text)
+        for _ in range(3):
+            for ref, job in ((probe, "probe"), (feed, "feed")):
+                engine.rewind(ref, job, engine.tokens_read(ref, job))
+                assert engine.tokens_read(ref, job) == 0
+            again = engine.run(feed, "feed", tokens=text).hidden
+            assert held(again) == held(streams)
+            assert held(engine.run(probe, "probe", hidden=again).hidden) == held(out)
+    finally:
+        engine.close()
+
+
 def test_a_model_that_reads_a_table_through_the_engine(exported_with_a_table, tmp_path):  # noqa: F811
     """A model that adds to its streams what it reads from a table by its tokens, through the engine: on the
     processor's core a prompt read in several passes and tokens read one at a time after it give the reference's
