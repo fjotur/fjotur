@@ -285,7 +285,7 @@ it can't do there is in [docs/web-api.md](docs/web-api.md).
 | `fjotur status` | What this machine is doing now |
 | `fjotur pause` / `fjotur resume` | Stop lending this machine / lend it again |
 | `fjotur leave` | This machine leaves the pool |
-| `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does (on Windows, see [the known limitations](#status-and-known-limitations)) |
+| `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does. On Windows, for now run the [install command](#install) again instead, then restart the computer and log in ([why](#status-and-known-limitations)) |
 | `fjotur run [--each 'data/*'] -- <command>` | Hands this folder and a command to the pool as command jobs, one for each file `--each` matches; it shows the plan first |
 | `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | Follows a batch of command jobs / fetches what is done into `./fjotur-out/` / stops it |
 | `fjotur jobs status` | The command jobs running and queued on this machine |
@@ -323,7 +323,7 @@ Not yet: other model families, and machines of people you don't know.
   shows no choice of length while the model isn't served. Set the length in the driving machine's `host.toml`
   ([docs/host.md](docs/host.md)) back to one that fits, 32K for example, and start Fjotur there again. 1.10.1 fixes
   it. The default length is not too long.
-- **Upgrading on Windows (1.10.0 and 1.10.1):** `fjotur upgrade` can fail with `[WinError 32]` and leave the version there
+- **Upgrading on Windows (1.5.0 to 1.10.1):** `fjotur upgrade` can fail with `[WinError 32]` and leave the version there
   before. Run the [install command](#install) again instead, then restart the computer and log in: until then the
   Fjotur already running is the old one.
 - **Close to, not the same as, the original model.** The whole-number model differs a little from the floating-point

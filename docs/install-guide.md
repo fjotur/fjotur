@@ -61,7 +61,7 @@ with the tools installed (type `xcode-select --install` in Terminal) it uses the
 | `fjotur status` | What this machine is doing now |
 | `fjotur pause` / `fjotur resume` | Stop lending for now / lend again |
 | `fjotur leave` | This machine leaves the pool |
-| `fjotur upgrade` | Update to the newest version, checking the signature first as the install does. On Windows this can fail in 1.10.0 and 1.10.1: paste the install command again, then restart the computer and log in |
+| `fjotur upgrade` | Update to the newest version, checking the signature first as the install does. On Windows this can fail for now: paste the install command again instead, then restart the computer and log in |
 
 ## Stuck
 
