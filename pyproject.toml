@@ -10,7 +10,7 @@ dependencies = []
 [project.optional-dependencies]
 # What a machine needs, by what it does; the installer picks them for the machine it is on.
 whole = ["numpy>=2", "ziglang>=0.13"]  # the whole-number engine (C, compiled on the machine)
-front = ["transformers>=4.46", "jinja2>=3", "pypdfium2>=4"]  # the driver's front: a model's text in and out; PDFs read for batches
+front = ["transformers>=5.25.0", "jinja2>=3", "pypdfium2>=4"]  # the driver's front: a model's text in and out; PDFs read for batches
 card = ["torch>=2.6", "numpy>=2"]  # the whole-number engine on an NVIDIA card
 # The same, with PyTorch built for the CUDA a card's driver runs: what an installer puts on a machine, the one its driver
 # takes (install_release.py). PyPI's torch is built for one CUDA only, and on Windows for none.
