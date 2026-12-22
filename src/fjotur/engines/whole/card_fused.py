@@ -92,7 +92,8 @@ KERNELS = {
         """ + ROUNDS + """        return (T)rounds::summed((whole)(sum * step), (whole)bias, (whole)by, (whole)top); }"""),
     "turned": (1, {}, """template <typename T> T turned(T v, T other, T cos, T sin, T sign) {
         """ + ROUNDS + """        return (T)rounds::clamp(rounds::shift((whole)(v * cos + other * sign * sin), 14), 32767); }"""),
-    "half": (1, {}, """template <typename T> T half(T n, T low) {
+    # (not "half": HIP's headers already name a type so, and the kernel would not compile on AMD's cards)
+    "byte_of": (1, {}, """template <typename T> T byte_of(T n, T low) {
         T high = floor(n / 256);
         return low > 0 ? n - 256 * high : high; }"""),
     "scored": (1, {"by": 0}, """template <typename T> T scored(T hh, T hl, T lh, T ll, T hidden, T by) {
@@ -313,7 +314,7 @@ class Fused(OnCard):
             keys, values, each = keys.to(t.int16).contiguous(), values.to(t.int16).contiguous(), t.arange(heads, device=q.device)
             return self.looks(q, self.own.at(keys, each, keys.shape[1]), self.own.at(values, each, keys.shape[1]), last.contiguous(),
                               a["exp_32"], keys.shape[1], *self._shifts(layer))
-        half, hidden = self.kernel("half"), hidden.long()
+        half, hidden = self.kernel("byte_of"), hidden.long()
         heads, share, n, each = q.shape
         # The heads that share what one head remembers are laid one after another, as more positions of that
         # head: what is remembered is then read as it lies, not copied once for each of them.
