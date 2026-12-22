@@ -835,7 +835,8 @@ def test_the_line_it_names_makes_the_same_pool_serve_the_smaller_model(tmp_path)
     code, said = run(again, tmp_path, run_host=hosts.append, memory_now=lambda: Reading(16 * gib, 7 * gib))
     after = read_settings(settings.read_text())
     assert code == 0 and hosts and after.front.model == "Qwen/Qwen2.5-0.5B-Instruct" and after.front.layers == 24
-    assert after.front.args == ("--anyone",) and not (tmp_path / "serve_change.json").exists()  # nothing of the model before
+    assert after.front.args == before.front.args  # the length chosen for the model before is there for when it is served again
+    assert not (tmp_path / "serve_change.json").exists()
     assert after.pool == before.pool and (tmp_path / "secrets" / "key").read_text() == key  # the same pool, its invites good
     assert after.units[0].memory_gib == 1.2  # its weights and one request, of 3 GiB to lend
 

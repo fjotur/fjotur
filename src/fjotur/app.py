@@ -1006,15 +1006,10 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
         if answer not in ("y", "yes"):
             say("nothing changed")
             return 2
-    # What was set for the model before goes with it: the front stops at a length or a type for a model it does not serve.
-    args, words = [], iter(before.front.args)
-    for word in words:
-        if word in ("--also", "--context-of", "--compute-dtype"):
-            value = next(words, "")
-            if word != "--also" and value.rpartition("=")[0] == model:
-                args += [word, value]
-        else:
-            args.append(word)
+    # A length or a type its owner chose for the model before stays, for when it is served again: the host leaves out
+    # of what it starts the front with whatever is for a model not served (``plan.args_for_served``).
+    words = before.front.args
+    args = [word for i, word in enumerate(words) if word != "--also" and not (i and words[i - 1] == "--also")]
     text = set_in_section(text, "[front]", {"model": model, "layers": models[model].layers, "args": args})
     if models[model].context is not None:
         text = set_top(text, "context", str(models[model].context))
