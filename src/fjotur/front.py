@@ -252,15 +252,12 @@ class Pool:
         # Answered conversations kept, so that the next turn does not read again what came before. None: as many as
         # fit, up to ``KEEP_MOST``, never at the cost of the layout (``_keep_for``); what was chosen is ``_keep``.
         self._asked_keep, self._keep = keep, keep or 0  # (what was asked for stands, whatever a device that was here allowed)
-        # Beginnings new conversations share, kept besides (``_common``): as many as were asked for, or none where
-        # only without them a conversation is kept with the model laid out as it is (``_keep_for``).
-        self._asked_common = self._keep_common = keep_common
+        self._keep_common = keep_common  # beginnings new conversations share, kept besides (``_common``)
         self.kept_why: str | None = None  # why fewer than ``KEEP_MOST`` are kept, where they are chosen
-        self._opened_keep, self._opened_common = self._keep, 0  # what the queue that stands was opened with
+        self._opened_keep = self._keep  # what the queue that stands was opened with
         self._read_in = read_in  # positions a pass for a long prompt, where every device of the line reads in pieces exactly
         self._lay_out_again_at = 0.0  # when a model not served though devices are here is laid out again (``_look``)
         self._held_last: dict[str, tuple[int, int, int | None]] = {}  # what ``holding`` found last, said again while warming
-        self._room_parts: dict[str, dict[str, int]] = {}  # by device, what it said its room is made of when ``holding`` last asked
         self.sharing: dict[str, str] = {}  # device -> why it was not measured sharing passes (it is served one job at a time)
         self.probed: dict[str, str] = {}  # device -> how it was timed, where not half the model deep (it would not load that)
         self._direct = direct  # name -> the devices it says it hands work to without the meeting point
@@ -370,8 +367,8 @@ class Pool:
         busy = {} if self._book is None else {"no_help": self._book.lines_of_others(self._weights)}
         measured = scaled(self._cap, self.slowdowns.factors(self._clock()))
         placement = {**self._placement, "context_tokens": tokens}
-        keep, common, _ = self._keep_for(measured, agents, busy, placement)
-        self._weigh(measured, agents, None, busy, placement, keep=keep, common=common)
+        keep, _ = self._keep_for(measured, agents, busy, placement)
+        self._weigh(measured, agents, None, busy, placement, keep=keep)
 
     def _served_below(self) -> list[int]:
         """The contexts tried where the asked one is not held, longest first."""
@@ -633,9 +630,8 @@ class Pool:
         return Request(prompt=placement.get("context_tokens", 2048) // 2, written=WEIGHED_WRITTEN, piece=self._read_in)
 
     def _weigh(self, measured, agents: dict, small, busy: dict, placement: dict, pass_ms=None, draft_ms=None,
-               keep: int | None = None, common: int | None = None) -> Assembled:
-        """A layout of this model over ``agents`` by ``placement``: weighed, nothing loaded or assigned. ``keep``
-        conversations and ``common`` beginnings are counted as kept, else what is kept now (``_kept``)."""
+               keep: int | None = None) -> Assembled:
+        """A layout of this model over ``agents`` by ``placement``: weighed, nothing loaded or assigned."""
         for name in agents:
             if name in self._told:  # (it is the only one: ``_whole_only_alone``)
                 return whole_from(self._ref, self._layers, name, agents[name], self._told[name], self._rule, placement.get("context_tokens", 2048))
@@ -654,7 +650,7 @@ class Pool:
             try:
                 made = plan_from(measured, self._ref, agents, self._coordinator, self._rule,
                                  most_devices=most, guesser=small, pass_ms=pass_ms, draft_ms=draft_ms, cut_every=every,
-                                 narrow_above=MOST_WAYS, kept=self._kept(keep, common), weigh=self._request(placement), **busy, **placement)
+                                 narrow_above=MOST_WAYS, kept=self._kept(keep), weigh=self._request(placement), **busy, **placement)
             except NoPlacement:
                 if fits is not None:
                     break
@@ -670,11 +666,6 @@ class Pool:
     def kept(self) -> int:
         """How many answered conversations the queue that stands remembers."""
         return self._opened_keep if self.queue is not None else 0
-
-    @property
-    def kept_common(self) -> int:
-        """How many beginnings new conversations share the queue that stands remembers besides."""
-        return self._opened_common if self.queue is not None else 0
 
     @property
     def context(self) -> int:
@@ -719,8 +710,8 @@ class Pool:
             for tokens in tried:
                 try:
                     placement = {**self._placement, "context_tokens": tokens}
-                    keep, common, _ = self._keep_for(measured, agents, busy, placement)
-                    made = self._weigh(measured, agents, None, busy, placement, keep=keep, common=common)
+                    keep, _ = self._keep_for(measured, agents, busy, placement)
+                    made = self._weigh(measured, agents, None, busy, placement, keep=keep)
                     if any(name in self._told for name in agents):
                         continue
                     found[tokens] = {"fits": True, "seats": made.serving.main_seats, "kept": keep,
@@ -804,7 +795,7 @@ class Pool:
                 busy = {} if self._book is None else {"no_help": self._book.lines_of_others(self._weights)}
                 factors = self.slowdowns.factors(self._clock())
                 measured = scaled(self._cap, factors)  # a device found slower is counted so; what was measured stays
-                self._keep, self._keep_common, self.kept_why = self._keep_for(measured, agents, busy, self._placement)
+                self._keep, self.kept_why = self._keep_for(measured, agents, busy, self._placement)
 
                 def plan(pass_ms, draft_ms=None) -> Assembled:
                     return self._weigh(measured, agents, small, busy, self._placement, pass_ms, draft_ms)
@@ -836,7 +827,7 @@ class Pool:
                             serving.drafts, serving.draft_costs)
 
                 same = (self.queue is not None and self.made is not None and noticed(made) == noticed(self.made)
-                        and (self._keep, self._common()) == (self._opened_keep, self._opened_common)
+                        and self._keep == self._opened_keep
                         and type(made.rule) is type(self.made.rule) and getattr(made.rule, "guesses", 0) == getattr(self.made.rule, "guesses", 0)
                         and set(made.serving.table) <= set(self._serving_agents) and all(agents[n] is self._serving_agents[n] for n in made.serving.table))
                 self._made_with = factors
@@ -890,7 +881,7 @@ class Pool:
                                        yields=self._carry_wait > 0,  # its readers (``Carried``) put a job that stepped aside in again
                                        read_in=self._read_in if made.reads_in_pieces else 0)
                     self.no_seat = {name: str(error) or type(error).__name__ for name in made.serving.helpers}
-                self._serving_agents, self._opened_keep, self._opened_common = agents, self._keep, self._common()
+                self._serving_agents, self._opened_keep = agents, self._keep
             except Exception as error:
                 self.made, self.queue, self.why_not = None, None, str(error) or type(error).__name__
                 self.missing = getattr(error, "missing", None)
@@ -1166,73 +1157,53 @@ class Pool:
     def _loaded(self) -> bool:
         return self.warmth is None or self.warmth.state == WARM
 
-    def _kept(self, keep: int | None = None, common: int | None = None) -> int:
+    def _kept(self, keep: int | None = None) -> int:
         """How many jobs' memory the main line holds besides its seats: the answered conversations it keeps (``keep``,
         else what is kept now), and, where the prompt as it was read is kept too, as many again, and the beginnings
-        new conversations have in common (``_common``)."""
+        new conversations have in common (``JobQueue``)."""
         keep = self._keep if keep is None else keep
-        return keep * (1 if self._goes_back(keep) is None else 2) + self._common(keep, common)
+        return keep * (1 if self._goes_back(keep) is None else 2) + self._common(keep)
 
-    def _common(self, keep: int | None = None, common: int | None = None) -> int:
-        """How many beginnings new conversations have in common the main line keeps: ``common`` (else as many as are
-        kept now) where it keeps conversations and its jobs cannot be taken back any number of tokens, as
-        ``JobQueue`` keeps them; else none."""
+    def _common(self, keep: int | None = None) -> int:
+        """How many beginnings new conversations have in common the main line keeps: ``KEEP_COMMON`` where it keeps
+        conversations and its jobs cannot be taken back any number of tokens, as ``JobQueue`` keeps them; else none."""
         keep = self._keep if keep is None else keep
-        return (self._keep_common if common is None else common) if keep > 0 and self._goes_back(keep) is not None else 0
+        return self._keep_common if keep > 0 and self._goes_back(keep) is not None else 0
 
-    def _keep_for(self, measured, agents: dict, busy: dict, placement: dict) -> tuple[int, int, str | None]:
-        """How many answered conversations to keep and how many beginnings new conversations share, where it is
-        chosen, and why not more: the most conversations up to ``KEEP_MOST`` with which the model is laid out as it
-        is keeping none (the same devices, the same layers on each, no fewer seats). Remembering a conversation
-        never takes a layer off a device or a seat from a request.
+    def _keep_for(self, measured, agents: dict, busy: dict, placement: dict) -> tuple[int, str | None]:
+        """How many answered conversations to keep, where it is chosen: the most up to ``KEEP_MOST`` with which the
+        model is laid out as it is keeping none (the same devices, the same layers on each, no fewer seats), and why
+        not more. Remembering a conversation never takes a layer off a device or a seat from a request.
 
-        With the beginnings first, as many as were asked for. Where not one conversation is kept so, and the
-        beginnings are part of what that takes (a model whose jobs are not taken back any number of tokens), the
-        same is tried without them: the next turn of a conversation is then not read again, which is most of what
-        keeping saves, and a new conversation is read from its start. The reason says so.
-
-        Where nothing is kept either way, the reason is why not one, and it says what follows for whoever uses the
-        pool: each turn of a conversation is read whole again. (Why four would not fit says nothing of why one does
-        not.) Where it is not weighed at all (an engine that cannot say beforehand what a conversation takes, a
-        model not laid out), the reason is that alone."""
+        Where none of them does, the reason is why not one, and it says what follows for whoever uses the pool: each
+        turn of a conversation is read whole again. (Why four would not fit says nothing of why one does not.) Where
+        it is not weighed at all (an engine that cannot say beforehand what a conversation takes, a model not laid
+        out), the reason is that alone."""
         if any(name in self._told for name in agents):
-            return 0, self._asked_common, "what a conversation takes on this engine is not known beforehand"
+            return 0, "what a conversation takes on this engine is not known beforehand"
         if self._asked_keep is not None:
-            return self._asked_keep, self._asked_common, None
+            return self._asked_keep, None
         try:
             alone = self._weigh(measured, agents, None, busy, placement, keep=0)
         except (NotAssembled, NoPlacement):
-            return 0, self._asked_common, "the model is not laid out"
+            return 0, "the model is not laid out"
         line = line_of(alone.serving.plan)
-
-        def most(common: int) -> tuple[int, str | None, str | None]:
-            """The most conversations kept with ``common`` beginnings besides, why not more, and why not one."""
-            why, why_not_one = None, None
-            for keep in range(KEEP_MOST, 0, -1):
-                try:
-                    made = self._weigh(measured, agents, None, busy, placement, keep=keep, common=common)
-                except (NotAssembled, NoPlacement) as error:
-                    said_why = f"{keep} would not fit: {str(error) or type(error).__name__}"
-                else:
-                    if line_of(made.serving.plan) == line and made.serving.main_seats >= alone.serving.main_seats:
-                        return keep, why, None
-                    said_why = (f"{keep} would take a seat from requests" if line_of(made.serving.plan) == line
-                                else f"{keep} would move layers: {said(made)}")
-                why = why or said_why
-                if keep == 1:
-                    why_not_one = said_why
-            return 0, why, why_not_one
-
-        keep, why, why_not_one = most(self._asked_common)
-        if keep:
-            return keep, self._asked_common, why
-        if self._common(1, self._asked_common) > 0:  # (else they were no part of what one takes)
-            keep, _, _ = most(0)
-            if keep:
-                return keep, 0, (f"{keep} kept without the beginnings new conversations share, so a new conversation is read from its "
-                                 f"start: with them, {why_not_one}")
-        return 0, self._asked_common, (f"no conversation is kept at {placement.get('context_tokens', 2048)} tokens, so every turn of one "
-                                       f"is read whole again: {why_not_one}")
+        why, why_not_one = None, None
+        for keep in range(KEEP_MOST, 0, -1):
+            try:
+                made = self._weigh(measured, agents, None, busy, placement, keep=keep)
+            except (NotAssembled, NoPlacement) as error:
+                said_why = f"{keep} would not fit: {str(error) or type(error).__name__}"
+            else:
+                if line_of(made.serving.plan) == line and made.serving.main_seats >= alone.serving.main_seats:
+                    return keep, why
+                said_why = (f"{keep} would take a seat from requests" if line_of(made.serving.plan) == line
+                            else f"{keep} would move layers: {said(made)}")
+            why = why or said_why
+            if keep == 1:
+                why_not_one = said_why
+        return 0, (f"no conversation is kept at {placement.get('context_tokens', 2048)} tokens, so every turn of one is read whole again: "
+                   f"{why_not_one}")
 
     def trips(self) -> dict[str, float]:
         """Device -> the round trip to it from here in milliseconds, as measured when it came."""
@@ -1392,7 +1363,7 @@ class Pool:
             made, agents = self.made, dict(self._serving_agents)
         if made is None:
             return {}
-        planned, held, parts = self.planned_bytes(made), {}, {}
+        planned, held = self.planned_bytes(made), {}
         for name in made.serving.table:
             try:
                 live = agents[name].live()
@@ -1400,16 +1371,8 @@ class Pool:
                 continue
             mine = {ref for slot in made.serving.table[name] for ref in slot.chunks}
             held[name] = (sum(size for ref, size in live["loaded"].items() if ref in mine), planned.get(name, 0), live.get("device_room_bytes"))
-            said = live.get("device_room_parts")  # (not sent by a unit from before 2026-12-22, nor by one that is not a card)
-            if isinstance(said, Mapping) and said:
-                parts[name] = {str(part): int(size) for part, size in said.items() if isinstance(size, int)}
-        self._held_last, self._room_parts = held, parts  # (put whole: whoever reads one while this looks has the one before)
+        self._held_last = held
         return held
-
-    def room_parts(self) -> dict[str, dict[str, int]]:
-        """By device, what it said its own figure of what it holds is made of, as ``holding`` last found it; only
-        the devices that say (``Engine.room_parts``)."""
-        return {name: dict(parts) for name, parts in self._room_parts.items()}
 
     def planned_bytes(self, made: Assembled) -> dict[str, int]:
         """What this layout counts on having on each device: the weights there, and what every seat's job and every
@@ -2182,53 +2145,6 @@ def hear(lines, pools: Mapping[str, "Pool"], entry, say: Callable[[str], None], 
             changed()
 
 
-ROOM_FELL_BY = 64 << 20  # bytes less a device holds than it did before that is said (a driver's figures move by some tens of MB)
-ROOM_PARTS = {"others": "others use", "passes": "its passes are said to take", "beside": "it has taken beside its passes",
-              "other_models": "the pool's other models hold or count on"}
-
-
-def room_fell(name: str, before: tuple[int, Mapping[str, int] | None], now: tuple[int, Mapping[str, int] | None], planned: int) -> str | None:
-    """What to say where a device holds less than it did (``before``, ``now``: what it says it holds, and what it
-    says that is made of where it does), or None where it does not by enough to say. A layout is made by that
-    figure once: where it comes to less than the layout counts on there (``planned``), the layout stands, but one
-    made anew, as when a device comes back, may put less there or fit nowhere. What took the room is said by
-    name where the device says it: each part that grew, from what to what."""
-    (was, parts_before), (room, parts) = before, now
-    if was - room < ROOM_FELL_BY:
-        return None
-    # (a part the device did not name before counts as nothing then: another model's share, on a device that came to be shared)
-    grew = [f"{said} {parts_before.get(key, 0) / 2**30:.2f} -> {parts[key] / 2**30:.2f} GiB" for key, said in ROOM_PARTS.items()
-            if parts and parts_before and parts.get(key, 0) > parts_before.get(key, 0)]
-    if parts and parts.get("others", 0) > parts.get("others_first", parts.get("others", 0)):
-        grew.append(f"others used {parts['others_first'] / 2**30:.2f} GiB when it came")
-    line = f"ROOM FELL on {name}: it holds {room / 2**30:.2f} GiB, {was / 2**30:.2f} before; " + ("; ".join(grew) if grew else "it does not say what took it")
-    if room < planned:
-        line += f"; that is less than the {planned / 2**30:.2f} GiB its layout counts on there: a layout made anew may put less there, or not fit"
-    return line
-
-
-def falls_said(rooms: dict, held: Mapping[str, tuple], parts: Mapping[str, Mapping[str, int]]) -> list[str]:
-    """What to say of the devices of one model's layout that hold less than they did (``held``: ``Pool.holding``;
-    ``parts``: ``Pool.room_parts``), each held against the least it was last said to hold (``rooms``, kept here
-    from one look to the next: the first figure seen, then each one said). A figure that rises is not held against
-    anew, so one that goes up and down (what other programs use of a card does) is said once for each new low, not
-    at every turn; and a device that is no longer of the layout is forgotten, so one that comes back is held
-    against what it holds then."""
-    for name in [name for name in rooms if name not in held]:
-        del rooms[name]
-    said = []
-    for name, (_, planned, room) in held.items():
-        if room is None:
-            continue
-        now = (room, parts.get(name))
-        fell = room_fell(name, rooms[name], now, planned) if name in rooms else None
-        if name not in rooms or fell is not None:
-            rooms[name] = now
-        if fell is not None:
-            said.append(fell)
-    return said
-
-
 def said_to_front(line: str, pools: Mapping[str, "Pool"], entry) -> str:
     """Do what one line written to the front's input asks, and say what came of it. ``{"context": {WEIGHTS: TOKENS}}``:
     lay that model out again for so many positions a request, with no new start, and serve it for them once that
@@ -2745,7 +2661,7 @@ def main(argv: list[str] | None = None) -> None:
                                          "seats": pool.made.serving.main_seats if pool.made else 0,
                                          # answered conversations remembered, so the next turn is not read again; and
                                          # why not ``KEEP_MOST``, where as many as fit are kept
-                                         "kept": pool.kept, "kept_common": pool.kept_common, "kept_why": pool.kept_why,
+                                         "kept": pool.kept, "kept_why": pool.kept_why,
                                          "context": pool.offered()[0],  # positions one request may fill now
                                          # what the owner asked for; where less is served now, from when it is again
                                          # (a machine lent only in its hours opens): ``Pool.offered``
@@ -2766,10 +2682,8 @@ def main(argv: list[str] | None = None) -> None:
                                          # a request is being answered now (waiting, or written): what the page shows as at work
                                          "working": pool.queue is not None and not pool.queue.idle(),
                                          "holds": {n: {"loaded_gib": round(a / 2**30, 2), "planned_gib": round(b / 2**30, 2),
-                                                       **({"room_gib": round(room / 2**30, 2)} if room is not None else {}),
-                                                       # what that figure is made of, where the device says (a card)
-                                                       **({"room_parts_gib": {part: round(size / 2**30, 2) for part, size in parts[n].items()}} if n in parts else {})}
-                                                   for held in [pool.holding()] for parts in [pool.room_parts()] for n, (a, b, room) in held.items()},
+                                                       **({"room_gib": round(room / 2**30, 2)} if room is not None else {})}
+                                                   for n, (a, b, room) in pool.holding().items()},
                                          # since this front started: for the host's usage statistics (``usage``)
                                          "served": {**pool.served, "failed": dict(pool.served["failed"])},
                                          # for the pool's record (``record``): what wrote answers whole, and what the model takes
@@ -2826,7 +2740,7 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"SERVING not said to the meeting point: {e}", flush=True)
 
         def watch() -> None:  # devices go and come: look every few seconds, and say what changed
-            told, tallies, holdings, rooms = set(), {}, {}, {}
+            told, tallies, holdings = set(), {}, {}
 
             def first() -> None:
                 say_serving()
@@ -2836,7 +2750,7 @@ def main(argv: list[str] | None = None) -> None:
                 watched[0] = time.monotonic()
 
             keep_going(stopping, args.look_every, marked(first, went_round),
-                       marked(lambda: look_round(told, tallies, holdings, rooms), went_round), "WATCH")
+                       marked(lambda: look_round(told, tallies, holdings), went_round), "WATCH")
 
         def follow_hours() -> None:
             """Each pool follows the devices lent only in their hours, as every machine's host says (``Pool.follow_hours``)."""
@@ -2847,7 +2761,7 @@ def main(argv: list[str] | None = None) -> None:
                 for line in pool.follow_hours(units, entry.longest_open(weights), time.time()):
                     print(line, flush=True)
 
-        def look_round(told: set, tallies: dict, holdings: dict, rooms: dict) -> None:
+        def look_round(told: set, tallies: dict, holdings: dict) -> None:
             for name in point.drop_revoked():  # a machine taken out leaves at once, not when it next reconnects
                 print(f"DROPPED {name}: its machine may no longer come in", flush=True)
             look_now()
@@ -2867,8 +2781,6 @@ def main(argv: list[str] | None = None) -> None:
                 if held and said != holdings.get(weights):  # said again when a figure changes by 0.01 GiB
                     holdings[weights] = said
                     print(f"HOLDS {weights}: {said}", flush=True)
-                for fell in falls_said(rooms.setdefault(weights, {}), held, pool.room_parts()):  # a device that holds less than it did, and what took it
-                    print(fell, flush=True)
                 counts = tuple(sorted(pool.checked.items()))
                 if counts and counts != tallies.get(weights):  # said when it has changed, not for every answer
                     tallies[weights] = counts

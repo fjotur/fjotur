@@ -4200,29 +4200,6 @@ def test_what_a_card_can_hold_is_its_own_memory_less_what_others_use_what_is_nev
     assert Processor((2, 3), laid=None).room_bytes() is None
 
 
-def test_a_card_says_what_its_room_is_made_of_and_the_parts_come_to_the_figure(tmp_path):
-    """So that where the figure falls, which it is not to, it can be said what took the room."""
-    gib = 1 << 30
-    told = card.Card("cpu", kept=card.computed_again)
-    assert told.room_parts() is None  # not a card: nothing to tell
-    told.memory_bytes, told.others = 12 * gib, gib
-
-    def comes_to(parts):
-        return parts["card"] - card.LEFT_FREE - parts["others"] - parts["passes"] - parts["beside"]
-
-    parts = told.room_parts()
-    assert parts == {"card": 12 * gib, "others": gib, "others_first": gib, "passes": for_passes(12 * gib), "beside": 0}
-    assert comes_to(parts) == told.room_bytes()
-    told.others_first, told.others, told.passes_said = gib, 3 * gib, 2 * gib  # others are seen to use more, and a model said its passes
-    told.beside_most = card.BESIDE_A_PASS * card.KEPT + 5  # and the card took more beside its recordings than was said for that
-    parts = told.room_parts()
-    assert parts == {"card": 12 * gib, "others": 3 * gib, "others_first": gib, "passes": 2 * gib, "beside": 5}
-    assert comes_to(parts) == told.room_bytes()
-    # an engine says it for its core, and nothing where its core takes no figure apart (a processor)
-    assert WholeEngine(locate_in(tmp_path), told, room=8).room_parts() == parts
-    assert WholeEngine(locate_in(tmp_path), Processor((2, 3), laid=None), room=8).room_parts() is None
-
-
 def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_of_them_makes(exported, tmp_path):
     """What a card says for its passes is a share of it, or what the passes its model keeps come to where that is
     less. A read of a long text cannot do without the one largest pass it makes, whatever is kept: told what
