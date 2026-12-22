@@ -78,6 +78,14 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
   -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
+上面是給 Mac 或 Linux 終端機用的。在 Windows 的 PowerShell 裡：
+
+```powershell
+$body = @{ model = "<model>"; messages = @(@{ role = "user"; content = "Hello" }); temperature = 0.8; seed = 7 } | ConvertTo-Json -Depth 5
+$answer = Invoke-RestMethod "http://127.0.0.1:<port>/v1/chat/completions" -Method Post -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer <key>" } -Body $body
+$answer.choices[0].message.content
+```
+
 回覆裡有文字，就表示池子能用了。告訴對方位址和金鑰檔案在哪裡；本機網頁（`fjotur open`）會顯示哪台機器在跑模型的哪一部分。
 
 ## 出問題的時候

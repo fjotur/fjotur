@@ -97,6 +97,14 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
   -d '{"model": "Qwen/Qwen2.5-1.5B-Instruct", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
+That is for a Mac or Linux terminal. In PowerShell on Windows:
+
+```powershell
+$body = @{ model = "<model>"; messages = @(@{ role = "user"; content = "Hello" }); temperature = 0.8; seed = 7 } | ConvertTo-Json -Depth 5
+$answer = Invoke-RestMethod "http://127.0.0.1:<port>/v1/chat/completions" -Method Post -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer <key>" } -Body $body
+$answer.choices[0].message.content
+```
+
 A reply with text means the pool works. Tell the person the address and where the key file is; the local page
 (`fjotur open`) shows which machine runs which part of the model.
 

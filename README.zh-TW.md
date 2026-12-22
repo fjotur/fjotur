@@ -91,13 +91,21 @@ fjotur invite macbook
 fjotur join
 ```
 
-問它一個問題：可以用本機網頁的「對話」頁（`fjotur open`），也可以從程式問。`fjotur endpoint` 會印出位址、池子提供的模型和金鑰放在哪裡;`<model>` 填其中一個名稱，例如 `Qwen/Qwen3.5-4B`。在 Mac 或 Linux 的終端機裡（PowerShell 不能用這個指令）：
+問它一個問題：可以用本機網頁的「對話」頁（`fjotur open`），也可以從程式問。`fjotur endpoint` 會印出位址、池子提供的模型和金鑰放在哪裡;`<model>` 填其中一個名稱，例如 `Qwen/Qwen3.5-4B`。在 Mac 或 Linux 的終端機裡：
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
   -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
   -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}],
        "temperature": 0.8, "seed": 7}'
+```
+
+在 Windows 的 PowerShell 裡：
+
+```powershell
+$body = @{ model = "<model>"; messages = @(@{ role = "user"; content = "Hello" }); temperature = 0.8; seed = 7 } | ConvertTo-Json -Depth 5
+$answer = Invoke-RestMethod "http://127.0.0.1:<port>/v1/chat/completions" -Method Post -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer <key>" } -Body $body
+$answer.choices[0].message.content
 ```
 
 為 Ollama 做、能自己填金鑰的工具，例如 Open WebUI，用同一個位址但不加 `/v1`；它在這裡有哪些做不到，寫在 [docs/web-api.zh-TW.md](docs/web-api.zh-TW.md)。

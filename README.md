@@ -117,13 +117,21 @@ fjotur join
 ```
 
 Ask it something: on the local page's Chat screen (`fjotur open`), or from a program. `fjotur endpoint` prints the address, the models the pool serves and where the key is; `<model>` is
-one of those names, such as `Qwen/Qwen3.5-4B`. In a Mac or Linux terminal (PowerShell doesn't take this command):
+one of those names, such as `Qwen/Qwen3.5-4B`. In a Mac or Linux terminal:
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
   -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
   -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}],
        "temperature": 0.8, "seed": 7}'
+```
+
+In PowerShell on Windows:
+
+```powershell
+$body = @{ model = "<model>"; messages = @(@{ role = "user"; content = "Hello" }); temperature = 0.8; seed = 7 } | ConvertTo-Json -Depth 5
+$answer = Invoke-RestMethod "http://127.0.0.1:<port>/v1/chat/completions" -Method Post -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer <key>" } -Body $body
+$answer.choices[0].message.content
 ```
 
 A tool made for Ollama that lets you enter a key, such as Open WebUI, takes the same address without `/v1`; what
