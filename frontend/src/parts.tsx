@@ -1,10 +1,11 @@
 // Small pieces more than one screen uses.
 import { useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { MachineView, ModelView, UnitLoad, WarmthView } from "./view";
 import * as view from "./view";
 import { Check, Copy, Icon, kindIcon } from "./icons";
+import { updateGuide } from "./i18n";
 
 // One cell per layer of the loaded model: filled where this device holds the layer, in the accent only while it works.
 // One cell per layer of the model. `ends`, on the first strip of a list, names its first and last layer right on it.
@@ -65,6 +66,12 @@ export function warmthText(t: TFunction, w: WarmthView | null): string | null {
   }
   if (w.state === "cooling") return w.coldInS != null && w.coldInS >= 60 ? t("warmth.cooling", { n: Math.round(w.coldInS / 60) }) : t("warmth.coolingSoon");
   return t(`warmth.${w.state}`);
+}
+
+// Words that say a version differs, the part marked <update> being a link to how to update.
+export function UpdateLinked({ line, values }: { line: string; values?: Record<string, unknown> }) {
+  const { i18n } = useTranslation();
+  return <Trans i18nKey={line} values={values} components={{ update: <a href={updateGuide(i18n.language)} target="_blank" rel="noopener" /> }} />;
 }
 
 // While a pool's first start measures its devices; minutes left only where the host can tell.

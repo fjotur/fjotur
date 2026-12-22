@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { useApi, useAct, useNotice, usePoolView } from "../data";
 import { useArrangement } from "../arrangement";
 import * as view from "../view";
-import { measuringText, paceText, useDownloadPace } from "../parts";
+import { plain } from "../i18n";
+import { UpdateLinked, measuringText, paceText, useDownloadPace } from "../parts";
 import { Download, FolderPlus, GripVertical, Icon, MODEL_ICONS, Pencil, Play, RotateCcw, Trash2, X } from "../icons";
 
 // A handle is a focusable element, not a <button>: Firefox starts no drag from a button.
@@ -173,8 +174,10 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
   const { t } = useTranslation();
   const api = useApi();
   const act = useAct();
+  // Only what the pool serves can differ, so this comes before its running: here the machine takes no part in it.
   // Until devices report how far they have loaded, loading has no percentage to show.
-  const state = m.measuring ? measuringText(t, m.measuring)
+  const state = m.different ? plain(t("m.different"))
+    : m.measuring ? measuringText(t, m.measuring)
     : m.running ? (m.warmth ? (m.warmth.state === "warming" && m.warmth.progress == null ? t("unitLoadingUnknown") : t(`m.${m.warmth.state}`, { pct: m.warmth.progress ?? 0 })) : t("m.running"))
     : m.switching?.state === "loading" ? t("serve.loading")
     : m.downloading ? t("m.downloading", { pct: m.downloading.pct ?? 0 })
@@ -221,11 +224,11 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
         <span className={`fill ${fit.tone}`} style={{ width: `${Math.min(100, ((fit.bytes || 0) / scale) * 100)}%` }} />
         {singleMax ? <span className="mark" style={{ left: `${Math.min(100, (singleMax / scale) * 100)}%` }} /> : null}
       </div>
-      {m.downloading ? <Downloading name={m.name} at={m.downloading} text={state} /> : <span className={`small ${m.running ? "key-text" : "muted"}`} title={m.switching?.state === "went_back" ? m.switching.why ?? undefined : undefined}>{state}</span>}
+      {m.downloading && !m.different ? <Downloading name={m.name} at={m.downloading} text={state} /> : <span className={`small ${m.running && !m.different ? "key-text" : "muted"}`} title={m.switching?.state === "went_back" ? m.switching.why ?? undefined : undefined}>{m.different ? <UpdateLinked line="m.different" /> : state}</span>}
       <div className="actions">
         {canChange ? (own && m.ready.includes(own)
           ? <button className="small-button" onClick={() => act(() => api.removeModel(m.name))}><Icon of={Trash2} />{t("remove")}</button>
-          : <button className={`small-button${m.ready.length ? "" : " primary"}`} onClick={() => act(() => api.downloadModel(m.name))}><Icon of={Download} />{t("download")}</button>) : null}
+          : m.different ? null : <button className={`small-button${m.ready.length ? "" : " primary"}`} onClick={() => act(() => api.downloadModel(m.name))}><Icon of={Download} />{t("download")}</button>) : null}
         {canChange && m.ready.length && !m.running && !m.measuring && !m.onlyServed
           ? <button className="small-button shown" disabled={switching} onClick={() => run(m.name)}><Icon of={Play} />{t("serve.run")}</button> : null}
       </div>

@@ -58,6 +58,7 @@ export interface ModelView {
   ready: string[];
   downloading: (ModelOnMachine & { machine: string }) | null;
   failed: (ModelOnMachine & { machine: string }) | null;
+  different: boolean; // this machine's app has other files for it than the pool's: it must be updated first
   running: boolean;
   onlyServed: boolean; // what the pool serves and nothing else, laid out or not: there is nothing to switch to it
   whyNot: string | null;
@@ -394,6 +395,7 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
       ready: where.filter((w) => w.state === "ready").map((w) => w.machine),
       downloading: where.find((w) => w.state === "downloading") || null,
       failed: where.find((w) => w.state === "failed") || null,
+      different: list.some((mc) => mc.own && mc.models[name]?.state === "different"),
       running: !placed?.measuring && isRunning(placed),
       onlyServed: placed !== undefined && Object.keys(pool?.models || {}).length === 1,
       whyNot: placed?.measuring ? null : placed?.why_not || null,

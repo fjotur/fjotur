@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useBatches, usePoolView } from "../data";
 import { batchLine } from "./BatchDetail";
-import { PoolStrip, ago, measuringText, unitLoadText, warmthText } from "../parts";
+import { PoolStrip, UpdateLinked, ago, measuringText, unitLoadText, warmthText } from "../parts";
 import { Icon, LINK_ICONS, Plus, STATE_ICONS, kindIcon } from "../icons";
 import * as view from "../view";
 
@@ -46,7 +46,7 @@ export function Overview() {
       {(running?.warmth && !running.layerRanges) || measuring || wifi.length || poolStale || noPool || otherVersions.length ? (
         <div className="notes">
           {otherVersions.length ? (
-            <p>{t("otherVersions", { list: otherVersions.map((m) => `${labelOf(m.name)} ${m.version ?? t("versionUnknown")}`).join(t("listSep")), version: driverVersion, driver: driver ? labelOf(driver) : "?" })}</p>
+            <p><UpdateLinked line="otherVersions" values={{ list: otherVersions.map((m) => `${labelOf(m.name)} ${m.version ?? t("versionUnknown")}`).join(t("listSep")), version: driverVersion, driver: driver ? labelOf(driver) : "?" }} /></p>
           ) : null}
           {measuring?.measuring ? <p className="muted">{view.shortName(measuring.name)} · {measuringText(t, measuring.measuring)}</p> : null}
           {running?.warmth && !running.layerRanges ? <p className="muted">{view.shortName(running.name)} · {warmthText(t, running.warmth)}</p> : null}

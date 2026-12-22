@@ -2,7 +2,7 @@
 import { describe, expect, it, test } from "vitest";
 import type { Batch, Catalog, Pool, Status } from "./host";
 import * as view from "./view";
-import { RESOURCES, pickLanguage } from "./i18n";
+import { RESOURCES, pickLanguage, plain, updateGuide } from "./i18n";
 
 const G = 2 ** 30;
 const NOW = 1000;
@@ -150,6 +150,14 @@ test("keeping none is told apart from not being told, for the model served and f
   expect(m.contexts.map((c) => c.kept)).toEqual([2, 0, null, null]);
 });
 
+test("a model this machine's app has other files for is told apart; another machine's is that machine's to say", () => {
+  const differs = { pool: { state: "different" as const, error: "upgrade the app here" } };
+  const of = (s: Status, p: Pool) => view.models(catalog, view.machines(s, p, NOW), p).find((x) => x.name === "m72")!.different;
+  expect(of({ ...status, models: { m72: differs } }, pool)).toBe(true);
+  expect(of(status, { ...pool, machines: { pc: { ...pool.machines!.pc, models: { m72: differs } } } } as Pool)).toBe(false);
+  expect(of(status, pool)).toBe(false);
+});
+
 describe("summary", () => {
   test("counts only machines online and names the largest model that fits", () => {
     const list = view.machines(status, pool, NOW);
@@ -206,6 +214,17 @@ describe("languages", () => {
       expect(Object.keys(english).filter((k) => !(k in words)), lang).toEqual([]);
       for (const k of Object.keys(english)) expect(holes(words[k]), `${lang} ${k}`).toBe(holes(english[k]));
     }
+  });
+
+  test("the words that say a version differs mark which of them are the link, in every language", () => {
+    for (const [lang, words] of Object.entries(RESOURCES) as [string, Record<string, string>][])
+      for (const k of ["m.different", "otherVersions"]) expect(words[k], `${lang} ${k}`).toMatch(/<update>[^<]+<\/update>/);
+    expect(plain(RESOURCES.en["m.different"])).toBe("Different version; update first");
+  });
+
+  test("how to update is read in Chinese from the Chinese README, and else from the English one", () => {
+    for (const lang of ["zh-Hant", "zh-Hans"]) expect(decodeURIComponent(updateGuide(lang))).toMatch(/\/README\.zh-TW\.md#更新$/);
+    for (const lang of ["en", "ja"]) expect(updateGuide(lang)).toMatch(/\/README\.md#updating$/);
   });
 
   test("the first language follows the browser, and a saved choice wins", () => {

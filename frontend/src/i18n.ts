@@ -24,6 +24,17 @@ export function pickLanguage(saved: string | null, browser: string | undefined):
   return "en";
 }
 
+// Where someone on another version reads how to update: that part of the public README, in Chinese or in English.
+export function updateGuide(lang: string): string {
+  const [page, part] = lang.startsWith("zh") ? ["README.zh-TW.md", "更新"] : ["README.md", "updating"];
+  return `https://github.com/fjotur/fjotur/blob/main/${page}#${encodeURIComponent(part)}`;
+}
+
+// A line's words without the tags that say which of them are a link: for where only text can go.
+export function plain(words: string): string {
+  return words.replace(/<\/?update>/g, "");
+}
+
 export function startI18n(lang: string) {
   return i18n.use(initReactI18next).init({
     resources: Object.fromEntries(Object.entries(RESOURCES).map(([l, words]) => [l, { translation: words }])),
