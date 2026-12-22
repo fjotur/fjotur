@@ -94,7 +94,8 @@ class Model:
     guessing: Pinned | None = None  # the model's layer for guessing, in whole numbers, kept beside its whole-number file
     guessing_from: Origin | None = None
     # Positions one request may fill (the prompt, any thinking and the answer) in a pool made to serve it (``fjotur pool
-    # create``); None: the front's default. A model that thinks at length before answering needs more than that.
+    # create``) or changed to it (``Actions._set_models``); None: the front's default, 2,048, which a few turns fill and a
+    # coding tool cannot start with. Never more than the whole-number file has positions for: it would not be laid out.
     context: int | None = None
     fingerprint: str = field(default="", compare=False)
 

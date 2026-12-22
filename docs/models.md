@@ -22,7 +22,7 @@ for example `Qwen/Qwen2.5-1.5B-Instruct`), holding:
 - `whole`: the whole-number model file's size and sha256, and where it is downloaded from (see "Where the whole-number model files come from");
 - `layers`, and the size of the whole-number model file: used by the web page to work out "which models the pool can hold together".
 - `context` (optional): for pools newly created with this model (`fjotur pool create`), the most positions one request may take (prompt, thinking and answer together),
-  written as the `context` at the top of the driver's settings file; when not written, the front's default of 2,048 is used. Qwen4, Qwen3.6-35B-A3B, Ornith-1.5-35B-A3B and Qwen3.8-27B think for a long time first by default, so they are written as 8,192 (Qwen4's combination table was also measured at this length).
+  written as the `context` at the top of the driver's settings file; when not written, the front's default of 2,048 is used, which a few turns fill and a coding tool cannot start with, so every entry has one. It is 8,192 (Qwen4's combination table was also measured at this length), except for Qwen2.5 14B and 32B, whose files have positions for 2,048 only and would not be laid out for more. A model the pool changes to later is given its own length the same way (`--context-of`).
   It is a setting of the pool, not of the model itself, so it isn't counted in the fingerprint; it is kept when pinning again.
 - `guessing` (optional): the layer the model itself uses to guess the next few tokens, in its whole-number version, kept next to the whole-number model file (`<model file name>.guessing.npz`,
   where the whole-number engine looks for it). Written the same way as `whole`: path, size, sha256, optionally with `repo` and `revision` saying where it is downloaded from.
@@ -101,7 +101,7 @@ that repo's license must also be Apache 2.0 or MIT, and where it differs from th
 from bartowski/Qwen4-35B-A3B-GGUF's Q3_K_M).
 
 Lengthening the position table needs no reconversion: the number of positions only affects the rotation tables (`cos`, `sin`); replacing these two tables in the original file with longer ones and leaving the other arrays as they are gives the same numbers, and only the file hash changes.
-The 8,192-position files of 0.5B and 1.5B were made this way (2026-12-07; originally 2,048).
+The 8,192-position files of 0.5B and 1.5B were made this way (2026-12-07; originally 2,048). The published files of 14B and 32B still have 2,048.
 
 **Past 2,048 positions, 1.5B's whole-number version doesn't drift further from floating point** (2026-12-07 14:10, mini, load 1.1 to 1.7). This range had never been measured before the position table was lengthened, so it was measured:
 the whole-number file and its floating point original model (32-bit floating point from Hugging Face, computed on the processor) each read the same two long texts of 8,000 tokens (one Chinese note, one piece of English code, each wrapped as a user message), in chunks of 512, compared position by position.

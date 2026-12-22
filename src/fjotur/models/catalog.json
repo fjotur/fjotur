@@ -1,6 +1,7 @@
 {
  "models": {
   "Qwen/Qwen2.5-0.5B-Instruct": {
+   "context": 8192,
    "layers": 24,
    "original": {
     "files": {
@@ -60,6 +61,7 @@
    }
   },
   "Qwen/Qwen2.5-1.5B-Instruct": {
+   "context": 8192,
    "layers": 28,
    "original": {
     "files": {
@@ -119,6 +121,7 @@
    }
   },
   "Qwen/Qwen2.5-14B-Instruct": {
+   "context": 2048,
    "layers": 48,
    "original": {
     "files": {
@@ -195,6 +198,7 @@
    }
   },
   "Qwen/Qwen2.5-32B-Instruct": {
+   "context": 2048,
    "layers": 64,
    "original": {
     "files": {
@@ -307,6 +311,7 @@
    }
   },
   "Qwen/Qwen3.5-4B": {
+   "context": 8192,
    "layers": 32,
    "original": {
     "files": {

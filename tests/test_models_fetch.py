@@ -181,6 +181,17 @@ def test_a_model_written_its_own_way_says_so_and_its_text_files_may_be_another_m
     assert front_words(plain, "/text") == ["--text-files", "o/m=/text"]
 
 
+# Models whose whole-number files have a table of turnings for fewer positions than 8,192, and for how many.
+SHORT_FILES = {"Qwen/Qwen2.5-14B-Instruct": 2048, "Qwen/Qwen2.5-32B-Instruct": 2048}
+
+
+def test_every_pinned_model_says_how_long_a_request_may_be_and_none_is_short_but_where_its_file_is():
+    """One that says nothing is served for the front's 2,048 positions: a few turns fill it, and no coding tool starts."""
+    said = {name: model.context for name, model in catalog.shipped().items()}
+    assert not [name for name, context in said.items() if context is None], "give the entry a context: the most its file has positions for, up to 8,192 or more"
+    assert {name: context for name, context in said.items() if context < 8192} == SHORT_FILES
+
+
 def test_every_pinned_model_names_its_weights_and_the_two_ways_cannot_be_taken_for_each_other():
     from fjotur.models import catalog
 

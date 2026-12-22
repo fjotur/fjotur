@@ -929,6 +929,26 @@ def test_a_pool_switches_to_another_model_only_once_nothing_is_answered_its_file
     assert actions.status()["serve_change"]["state"] == "served" and actions.go_back("too late") is False
 
 
+def test_a_model_newly_served_is_given_the_length_the_catalog_says_and_one_served_no_more_leaves_none(tmp_path):
+    from fjotur.front import contexts_of
+
+    actions, path = actions_on(tmp_path, [])
+    short, long = "Qwen/Qwen2.5-14B-Instruct", "Qwen/Qwen3.5-4B"
+    actions._catalog = lambda: json.dumps({"models": {"Qwen/Qwen2.5-1.5B-Instruct": {"layers": 28, "context": 8192}, short: {"layers": 48, "context": 2048},
+                                                      long: {"layers": 32, "context": 8192}, "o/unsaid": {"layers": 2}}})
+    lengths = lambda: contexts_of([m for m, _ in actions._models()], [w for w, before in zip(front().args[1:], front().args) if before == "--context-of"], 1)  # noqa: E731
+    front = lambda: read_settings(path.read_text()).front  # noqa: E731
+    actions.add_model(long)  # the one served already keeps what the settings give it
+    assert lengths() == {"Qwen/Qwen2.5-1.5B-Instruct": 1, long: 8192}
+    actions.set_context({"model": long, "tokens": 32768})
+    actions.add_model("o/unsaid")
+    assert lengths() == {"Qwen/Qwen2.5-1.5B-Instruct": 1, long: 32768, "o/unsaid": 1}  # what its owner chose stands
+    actions._set_models([(short, 48)])  # in place of them all: a length left behind for one of them is refused by the front
+    assert lengths() == {short: 2048} and front().args == ("--anyone", "--context-of", f"{short}=2048")
+    actions._set_models([(long, 32)])
+    assert lengths() == {long: 8192}
+
+
 def test_a_switch_the_front_cannot_lay_out_goes_back_to_the_model_before():
     import tempfile
 

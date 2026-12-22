@@ -422,10 +422,28 @@ class HostActions:
         return [(front.model, front.layers), *also]
 
     def _set_models(self, models: list[tuple[str, int]]) -> None:
-        words = list(self._front().args)
-        args = [w for i, w in enumerate(words) if w != "--also" and not (i and words[i - 1] == "--also")]
+        """Write which models the front serves. One that was not served before is given the positions a request may fill
+        that the catalog says for it: those the settings give all models were chosen for another, and may be more than
+        this one's file has, or too few to be of use. One served already keeps what it has; and what was set for one
+        served no more is taken out, since the front refuses a length for a model it does not serve."""
+        words, before = list(self._front().args), {name for name, _ in self._models()}
+        args, lengths = [], {}
+        rest = iter(words)
+        for word in rest:
+            if word == "--also":
+                next(rest, None)
+            elif word == "--context-of":
+                name, _, tokens = next(rest, "").rpartition("=")
+                lengths[name] = tokens
+            else:
+                args.append(word)
+        known = self.catalog()["models"]
         for name, layers in models[1:]:
             args += ["--also", f"{name}:{layers}"]
+        for name, _ in models:
+            tokens = lengths.get(name) or (None if name in before else known.get(name, {}).get("context"))
+            if tokens:
+                args += ["--context-of", f"{name}={tokens}"]
         self._write(set_in_section(self.path.read_text(encoding="utf-8"), "[front]",
                                    {"model": models[0][0], "layers": models[0][1], "args": args}))
 

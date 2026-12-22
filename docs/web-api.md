@@ -97,7 +97,7 @@ The design is in [idle.md](idle.md). `models.<model>.warmth` in `pool.json`:
 
 ## Switching the model the pool serves (contract of 2026-12-20; not built yet)
 
-`PUT /api/serve` (with the local token, only on the driver): body `{"model": "Qwen/Qwen3.8-27B"}`, a name the catalog of this version has (`GET /api/catalog`). The pool then serves that model only, in place of the one or ones it serves now; serving two at once is not offered here. The host checks first and changes nothing when a check fails, the model served now going on as it was:
+`PUT /api/serve` (with the local token, only on the driver): body `{"model": "Qwen/Qwen3.8-27B"}`, a name the catalog of this version has (`GET /api/catalog`). The pool then serves that model only, in place of the one or ones it serves now; serving two at once is not offered here. It is served for the length the catalog gives it (its `context`), and a length chosen for a model served no more is forgotten. The host checks first and changes nothing when a check fails, the model served now going on as it was:
 
 | Refused with | Status | When, and what the body adds |
 | --- | --- | --- |

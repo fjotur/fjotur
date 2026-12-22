@@ -126,6 +126,8 @@ def test_a_driver_on_the_home_network_runs_its_meeting_point_listening_there():
 
 
 def test_a_pool_made_for_a_model_that_thinks_at_length_gives_its_requests_room_for_it():
+    from dataclasses import replace
+
     from fjotur.host.plan import plan, read_settings
     from fjotur.models import catalog
     from fjotur.setup import DEFAULT_MODEL, driver_settings
@@ -134,7 +136,7 @@ def test_a_pool_made_for_a_model_that_thinks_at_length_gives_its_requests_room_f
     stock = {"processor": {"memory_bytes": 16 * 2**30}}
     qwen4 = read_settings('join = "127.0.0.1:47311"\nweights = []\n' + driver_settings("studio", models["Qwen/Qwen4-35B-A3B"], "100.1.2.3:47311"))
     assert qwen4.context == 8192 and "--context" in (made := plan(qwen4, stock).front) and made[made.index("--context") + 1] == "8192"
-    plain = read_settings('join = "127.0.0.1:47311"\nweights = []\n' + driver_settings("studio", models[DEFAULT_MODEL], "100.1.2.3:47311"))
+    plain = read_settings('join = "127.0.0.1:47311"\nweights = []\n' + driver_settings("studio", replace(models[DEFAULT_MODEL], context=None), "100.1.2.3:47311"))
     assert plain.context is None and "--context" not in plan(plain, stock).front  # the front's own default
     # How long a request may be is the pool's setting, not part of what the pool agrees the model is.
     entry = {"layers": 2, "original": {"repo": "o/m", "revision": "a" * 40, "files": {}}}
