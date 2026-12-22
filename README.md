@@ -111,7 +111,13 @@ the pool run from a Mac. The writing speed is the middle one of three runs:
 | 16 GiB | 1 | 32K | 21 of 3,868; 0.6 s | 9.3 tokens/s |
 | 24 GiB | 2 | 64K | 21 of 10,375; 1.2 s (the first turn, read whole, took 88.1 s) | 7.4 tokens/s |
 
-The first two write at about the same speed: their runs overlap (8.1 to 8.9 and 8.7 to 9.3 tokens/s).
+The first two write at about the same speed: their runs overlap (8.1 to 8.9 and 8.7 to 9.3 tokens/s). The
+second turn of the last row was read in another run, with a longer prompt and the layers laid out the same way. In the
+other runs the PC was started with a context of 65,536; an install writes 8,192 or none, and the layers may then be laid
+out otherwise.
+
+Left to itself, that PC lending 16 GiB remembers none at any context from 8K to 128K, and neither does a Mac mini lending
+18 GiB together with the card (64K was served; the others are what the pool reckons).
 
 Only a small result passes between the machines for each token, never the weights. The one-PC setup is slower because
 the layers that don't fit on the card run on the PC's processor, which is slower at this than the Mac's.
