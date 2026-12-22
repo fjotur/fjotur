@@ -25,8 +25,9 @@ def test_a_card_named_cuda_is_nvidias_and_anything_else_is_pytorchs_device_as_it
 
 def test_amds_pytorch_names_its_cards_cuda_too_and_is_not_taken_for_nvidias():
     t = a_pytorch(cuda=None, hip="7.2")
-    with pytest.raises(NotImplementedError, match="amd's cards"):  # checked on a real one on Linux only
-        makers.for_device("cuda", t, system="Windows")
+    for system in ("Linux", "WSL2", "Windows"):
+        with pytest.raises(NotImplementedError, match=f"not yet been checked on amd's cards on {system}"):
+            makers.for_device("cuda", t, system=system)
     amd = makers.for_device("cuda", t, untried=True)
     assert type(amd) is makers.Amd and amd.built_for() == "7.2" and amd.byte_products() is None
     assert amd.records and amd.fuses

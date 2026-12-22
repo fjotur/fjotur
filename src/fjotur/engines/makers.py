@@ -300,8 +300,10 @@ class Intel(Maker):
 
 
 # Makers whose cards have given, on a real one, what the processor's core gives: on the systems named (None: on
-# any, as the core went before there was more than one maker).
-TRIED: dict = {"nvidia": None, "amd": {"Linux"}, "plain": None}
+# any, as the core went before there was more than one maker). AMD's are not here yet: one kind of them has given it on
+# Linux, but a maker's name lets every kind through, and memory given back there goes on being counted as used, so
+# that a card which has recorded many passes says it is full.
+TRIED: dict = {"nvidia": None, "plain": None}
 
 
 def this_system(system=None, release=None) -> str:
