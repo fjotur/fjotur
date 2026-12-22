@@ -117,6 +117,20 @@ def _found(piece: dict) -> int | None:
     return sum(v is not None for v in value.values()) if isinstance(value, dict) else 1
 
 
+def open_in(path) -> int:
+    """How many batches of the ledger kept at ``path`` run or wait for their start, read beside the host that keeps it;
+    0 where there is none."""
+    import pathlib
+
+    if not pathlib.Path(path).exists():
+        return 0
+    link = sqlite3.connect(f"{pathlib.Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
+    try:
+        return link.execute("SELECT count(*) FROM batches WHERE state = 'open'").fetchone()[0]
+    finally:
+        link.close()
+
+
 class Ledger:
     def __init__(self, path: str, clock: Callable[[], float], new_id: Callable[[], str] = lambda: "batch_" + secrets.token_hex(8),
                  weights_of: Callable[[str], str | None] = lambda model: None):

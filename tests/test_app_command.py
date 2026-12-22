@@ -835,9 +835,6 @@ def test_the_line_it_names_makes_the_same_pool_serve_the_smaller_model(tmp_path)
     assert after.pool == before.pool and (tmp_path / "secrets" / "key").read_text() == key  # the same pool, its invites good
     assert after.units[0].memory_gib == 1.0  # 3 GiB to lend, 2 of it the driver's programs'
     assert not (tmp_path / "status.json").exists()  # what it said was of the model before
-    snapshot.write(tmp_path / "pool.json", {"models": {"Qwen/Qwen2.5-0.5B-Instruct": {"layout": "24 layers on mini.cpu"}}})
-    code, said = run([*again[:4], "Qwen/Qwen2.5-1.5B-Instruct", *again[5:]], tmp_path)
-    assert code == 2 and "fjotur open" in said  # one that serves is changed on its page
 
 
 def test_a_machine_that_left_its_pool_does_not_say_it_lends_to_it(tmp_path, monkeypatch):
@@ -854,3 +851,50 @@ def test_a_machine_that_left_its_pool_does_not_say_it_lends_to_it(tmp_path, monk
     assert "left its pool" in said and "lends to the pool" not in said
     run(["join", members.encode_invite(AN_INVITE), "--no-wait", "--settings", str(settings)], tmp_path, clock=iter(range(0, 10**6, 700)).__next__)
     assert "left its pool" not in run(["status", "--settings", str(settings)], tmp_path)[1]
+
+
+def test_a_pool_that_serves_goes_to_a_larger_model_once_there_is_memory_and_nothing_is_cut_off(tmp_path):
+    from fjotur import snapshot
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import read_settings
+
+    settings, gib, small, larger = tmp_path / "host.toml", 1024**3, "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct"
+    code, said = run(["pool", "create", "--yes", "--no-wait", "--settings", str(settings)], tmp_path, reach=Reach(),
+                     stock=lambda: A_MAC, memory_now=lambda: Reading(16 * gib, 7 * gib))  # 3 to lend: 1.9 short of 4.9
+    assert code == 0 and "with 1.9 GiB more memory free" in said and f"`fjotur pool create --model {larger}`" in said
+    made = settings.read_text()
+
+    def switch(available, working=False):
+        snapshot.write(tmp_path / "pool.json", {"machines": {read_settings(made).machine: {}},
+                                                "models": {small: {"layout": "24 layers on mini.cpu", "working": working}}})
+        return run(["pool", "create", "--no-wait", "--model", larger, "--settings", str(settings)], tmp_path,
+                   memory_now=lambda: Reading(16 * gib, int(available * gib)))
+
+    code, said = switch(9, working=True)
+    assert code == 2 and "being answered" in said and settings.read_text() == made
+    code, said = switch(4.5)
+    assert code == 2 and "nothing changed" in said and settings.read_text() == made
+    code, said = switch(9)
+    after = read_settings(settings.read_text())
+    assert code == 0 and f"in place of {small}" in said and after.front.model == larger and after.units[0].memory_gib == 2.9
+
+
+def test_a_machine_too_small_for_a_larger_model_is_not_told_to_free_memory_for_one():
+    from fjotur.setup import larger_default
+
+    assert larger_default(1.0, 4.0) is None  # 8 GB, 4 of it kept
+    assert larger_default(3.0, 12.0)[0] == "Qwen/Qwen2.5-1.5B-Instruct" and larger_default(6.0, 12.0)[0] == "Qwen/Qwen3.5-4B"
+    assert larger_default(9.0, 12.0) is None
+
+
+def test_an_open_batch_is_seen_beside_the_host_that_keeps_it(tmp_path):
+    import sqlite3
+
+    from fjotur.batch.ledger import open_in
+
+    assert open_in(tmp_path / "batches.db") == 0
+    with sqlite3.connect(tmp_path / "batches.db") as link:
+        link.execute("CREATE TABLE batches (id TEXT, state TEXT)")
+        link.executemany("INSERT INTO batches VALUES (?, ?)", [("a", "open"), ("b", "done")])
+    link.close()
+    assert open_in(tmp_path / "batches.db") == 1

@@ -33,6 +33,15 @@ def default_model(lendable_gib: float | None) -> str:
     return DEFAULT_MODEL
 
 
+def larger_default(lendable_gib: float, most_gib: float) -> tuple[str, float] | None:
+    """The next larger of the defaults, and how much more must be free for it, where a machine lends ``lendable_gib``
+    now and could lend ``most_gib`` with nothing else open; None where it could never, or lends enough for the largest."""
+    for least, name in reversed(DEFAULTS_BY_LENDABLE):
+        if least > lendable_gib:
+            return (name, least - lendable_gib) if least <= most_gib else None
+    return None
+
+
 def smaller_default(model: str, size: Callable[[str], float]) -> str | None:
     """The largest of the defaults that is smaller than ``model``, by ``size``; None where none is."""
     return next((name for _, name in DEFAULTS_BY_LENDABLE if size(name) < size(model)), None)

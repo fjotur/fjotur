@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import json
 import os
 import pathlib
@@ -843,7 +844,7 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
     from .host.no_pool import lendable_now_gib, needs_gib, sized
     from .models import catalog
     from .new_pool import make_pool
-    from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, default_model, machine_name
+    from .setup import DEFAULT_MODEL, HTTP_PORT, MEET_PORT, default_model, larger_default, machine_name
 
     problems = reach.problems()
     if problems:
@@ -870,15 +871,20 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
     machine = rest[rest.index("--name") + 1] if "--name" in rest else machine_name(node)
     named, shelf = model is not None, catalog.Shelf(settings.parent / "models")
     lendable: float | None = None
+    larger = ""  # what would let this machine serve a larger model, where only its free memory now stands in the way
 
     def fitted(units: tuple) -> tuple:
         """The model chosen, where none was named, by what these units can lend now; and each unit lending what it takes."""
-        nonlocal model, lendable
+        nonlocal model, lendable, larger
         reading = _reading(memory_now)
         lendable = lendable_now_gib(reading, units)
         if model is None:
             model = default_model(lendable)
             model = model if model in models else DEFAULT_MODEL
+            most = lendable_now_gib(dataclasses.replace(reading, available_bytes=reading.total_bytes), units) if reading else 0.0
+            if reading and (more := larger_default(lendable, most)):
+                larger = (f"with {more[1]:.1f} GiB more memory free this machine could serve {more[0]}: close some programs, then "
+                          f"`fjotur pool create --model {more[0]}`")
         if reading is None:
             return units
         return sized(units, lendable_now_gib(reading, ()), needs_gib(models[model], units, shelf))
@@ -898,7 +904,9 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
         say(f"{model} needs some {needs:.1f} GiB lent and this machine can lend {lendable:.1f} GiB now: it starts once other machines "
             "of the pool lend the rest")
     elif kept and follow_after:
-        return _follow_new(settings, model, say, clock=clock, sleep=sleep)
+        return _follow_new(settings, model, say, clock=clock, sleep=sleep, larger=larger)
+    if larger:
+        say(larger)
     say(NEXT_MACHINE)
     return 0
 
@@ -913,7 +921,7 @@ def _reading(memory_now):
         return None
 
 
-def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep) -> int:
+def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep, larger: str = "") -> int:
     """Wait for a new pool to serve ``model``, and say what comes next: how to ask it, or what to do where it cannot."""
     from .models import catalog
     from .setup import HTTP_PORT, smaller_default
@@ -930,12 +938,17 @@ def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep) -> int
         return 1
     key = (settings.parent / "secrets" / "key").read_text(encoding="utf-8").strip()
     say(f"ready. Ask it at http://127.0.0.1:{HTTP_PORT}/v1 (OpenAI-compatible) with the key {key}")
+    if larger:
+        say(larger)
     say(NEXT_MACHINE)
     return 0
 
 
 def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, clock, sleep, memory_now) -> int:
-    """``fjotur pool create --model M`` on a machine whose pool is made and serves nothing: that pool, with M."""
+    """``fjotur pool create --model M`` on a machine whose pool is made: that pool, with M in place of the model it
+    serves or could not start. Nothing being answered or batched is cut off, and a pool that serves is left as it is
+    where M would not fit."""
+    from .batch.ledger import open_in
     from .host.actions import set_in_section
     from .host.no_pool import lendable_now_gib, needs_gib, shares_memory, sized
     from .host.plan import read_settings
@@ -946,20 +959,33 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
         say(f"no model {model} in this version; one of: {', '.join(sorted(models))}")
         return 2
     pool, _ = snapshot.read(settings.parent / "pool.json", clock)
-    if any(m.get("layout") for m in ((pool or {}).get("models") or {}).values()):
-        say("the pool is made and serves a model: choose another on its page (`fjotur open`)")
-        return 2
+    served = {name: m for name, m in ((pool or {}).get("models") or {}).items() if m.get("layout")}
     text = settings.read_text(encoding="utf-8-sig")
-    units, reading = read_settings(text).units, _reading(memory_now)
+    before = read_settings(text)
+    if "--also" in before.front.args:
+        say("this pool serves several models: choose them on its page (`fjotur open`)")
+        return 2
+    if any(m.get("working") for m in served.values()) or open_in(settings.parent / "batches.db"):
+        say("a request is being answered, or a batch runs or waits: the model it needs stays; try again once they end")
+        return 2
+    units, reading = before.units, _reading(memory_now)
+    needs = needs_gib(models[model], units, catalog.Shelf(settings.parent / "models"))
+    # The model served now is let go of first: what its weights hold is to lend again.
+    held = sum(models[name].whole.size for name in served if name in models and models[name].whole) / 2**30
+    alone = not set((pool or {}).get("machines") or {}) - {before.machine}
+    if served and alone and reading is not None and needs is not None and needs > lendable_now_gib(reading, units) + held:
+        short = needs - lendable_now_gib(reading, units) - held
+        say(f"nothing changed: {model} needs {short:.1f} GiB more than this machine can lend now; close some programs and try again")
+        return 2
     text = set_in_section(text, "[front]", {"model": model, "layers": models[model].layers})
     if models[model].context is not None:
         text = set_top(text, "context", str(models[model].context))
     if reading is not None:
-        needs = needs_gib(models[model], units, catalog.Shelf(settings.parent / "models"))
-        for unit in sized(tuple(u for u in units if shares_memory(u) and u.memory_gib is not None), lendable_now_gib(reading, ()), needs):
+        mine = tuple(u for u in units if shares_memory(u) and u.memory_gib is not None)
+        for unit in sized(mine, lendable_now_gib(reading, ()) + held, needs):
             text = set_in_section(text, "[[unit]]", {"memory_gib": unit.memory_gib}, unit=unit.name)
     settings.write_text(text, encoding="utf-8")
-    say(f"the pool serves {model} now")
+    say(f"the pool's model is {model} from now on" + (f", in place of {before.front.model}" if before.front.model != model else ""))
     for name in ("status.json", "pool.json"):  # what they say is of the model before; the host writes them again
         (settings.parent / name).unlink(missing_ok=True)
     if _keep_running(settings, rest, say, run_host, folder) and "--no-wait" not in rest:
