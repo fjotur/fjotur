@@ -102,6 +102,17 @@ there is one), then start Fjotur on that machine again. That number is then kept
 beside it, the context gets shorter (from 1.10.1; 1.10.0 may stop serving the model), and where not even 8K fits, the
 model is not served until you lower the number or lend more memory.
 
+Measured on 2026-12-22 with version 1.10.1: the layers on one PC, its RTX 4070 Ti lending 11 GiB, a 64K context set, and
+the pool run from a Mac. The writing speed is the middle one of three runs:
+
+| The PC's processor lends | `--keep` | Context served | Second turn: read again, and first token | Writes |
+| --- | --- | --- | --- | --- |
+| 16 GiB | not set: remembers none | 64K | all 3,868 tokens; 23.0 s | 8.4 tokens/s |
+| 16 GiB | 1 | 32K | 21 of 3,868; 0.6 s | 9.3 tokens/s |
+| 24 GiB | 2 | 64K | 21 of 10,375; 1.2 s (the first turn, read whole, took 88.1 s) | 7.4 tokens/s |
+
+The first two write at about the same speed: their runs overlap (8.1 to 8.9 and 8.7 to 9.3 tokens/s).
+
 Only a small result passes between the machines for each token, never the weights. The one-PC setup is slower because
 the layers that don't fit on the card run on the PC's processor, which is slower at this than the Mac's.
 
