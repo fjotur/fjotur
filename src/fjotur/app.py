@@ -151,6 +151,8 @@ def status_lines(state: dict | None, age: float | None, settings: pathlib.Path) 
         lines.append(line)
         if process.get("gave_up"):
             lines.append(f"    {process['gave_up']}")
+        if process["state"] == "waiting" and process.get("waiting_for"):
+            lines.append(f"    {process['waiting_for']}")
         if process["state"] == "running" and process.get("cannot_join"):  # running, but kept out of the pool
             lines.append(f"    cannot join the pool: {process['cannot_join']}")
         # A held unit's last words are its stopping when it was held ("standard input has ended"), which reads as a
@@ -159,7 +161,16 @@ def status_lines(state: dict | None, age: float | None, settings: pathlib.Path) 
             lines.append(f"    last said: {process['last'][-1]}")
     for unit, why in (state.get("refused") or {}).items():
         lines.append(f"  {state['machine']}.{unit}: cannot run here: {why}")
+    lines += [f"  {line}" for line in _not_had(state)]
     return lines
+
+
+def _not_had(status: dict | None) -> list[str]:
+    """Each model that cannot be downloaded here, and why, once however many of this machine's programs need it."""
+    said = [f"{name} cannot be had here: {role.get('error')}" + ("; tried again every few minutes" if role["state"] == "failed" else "")
+            for name, roles in ((status or {}).get("models") or {}).items()
+            for role in roles.values() if role.get("state") in ("failed", "unknown", "different")]
+    return list(dict.fromkeys(said))
 
 
 def pool_lines(pool: dict | None, age: float | None, jobs: dict | None, status: dict | None) -> list[str]:
@@ -693,8 +704,7 @@ def progress_lines(status: dict | None, pool: dict | None) -> list[str]:
             if state.get("state") in ("downloading", "waiting") and state.get("total_bytes"):
                 lines.append(f"downloading {name}: {state.get('done_bytes', 0) / state['total_bytes']:.0%} "
                              f"of {_size(state['total_bytes'])}")
-            elif state.get("state") in ("failed", "unknown", "different"):
-                lines.append(f"{name} cannot be had here: {state.get('error')}")
+    lines += _not_had(status)
     for name, process in ((status or {}).get("processes") or {}).items():
         if process.get("state") == "running" and process.get("cannot_join"):
             lines.append(f"{name} cannot join the pool: {process['cannot_join']}")

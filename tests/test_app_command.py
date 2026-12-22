@@ -770,3 +770,13 @@ def test_what_a_machine_lends_is_not_asked_of_settings_that_are_not_there(tmp_pa
     hosts = []
     code, said = run(["lend", "--settings", str(tmp_path / "host.toml")], tmp_path, run_host=hosts.append)
     assert code == 2 and "in no pool yet" in said and not hosts
+
+
+def test_status_says_what_a_waiting_process_waits_for_and_why_a_model_cannot_be_had():
+    from fjotur.app import status_lines
+
+    state = {"machine": "mini", "join": "127.0.0.1:47311", "driver": True,
+             "processes": {"front": {"state": "waiting", "waiting_for": "the text files of m are downloading"}},
+             "models": {"m": {"front": {"state": "failed", "error": "it needs 2.6 GiB free; the disk has 0.4 GiB"}}}}
+    said = "\n".join(status_lines(state, 1.0, None))
+    assert "the text files of m are downloading" in said and "m cannot be had here: it needs 2.6 GiB free" in said
