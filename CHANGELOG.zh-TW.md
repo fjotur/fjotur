@@ -19,10 +19,8 @@ Fjotur 每一版改了什麼，寫給使用它的人看。版號怎麼定、怎�
 - 模型排好的時候，前台會印出這個排法當初估要多久(`PREDICTED <model>: a token written in X ms; P positions read and 500 written in Y s`；有裝置沒量到讀的速度時，排法只照寫字來比，這一行會寫明)，`pool.json` 也多一欄 `predicted`，跟實際量到的 `pace_ms` 並排。排法是照這些數字選的；兩個放在一起，才看得出哪一次是照錯的估計選的。
 - 裝置讀提示的速度量不到的時候，現在會說出來並附上原因：前台印 `READ NOT TIMED on <device>: <裝置給的理由>; every layout with it is weighed by writing alone`，原因也存進 `measured.json`。以前完全不會說，池子裡有這種裝置時，可能排成讀提示慢很多的排法(有一次試排，讀約 10,000 個 token 要 50 秒而不是 35 秒)。受影響的是所有在 v1.10.1 或更早用 `fjotur join` 加入池子的機器：它的設定沒寫 `context`，量讀的速度時裝置會把第四段擋掉。這個問題還在處理：現在量得到了，但在 RTX 4070 Ti 上量出來比有寫 `context` 時慢約 2.5 倍，選出來的分層仍然不是最好的。讀的速度是裝置自己量的，所以加入的那台機器也要換成這一版。在 v1.10.1 上，在那台機器的設定最上面加一行 `context = 8192` 就量得到。裝置沒給原因的時候，這一行會直接寫出這兩個做法。
 - 設定裡有 `[front]`、沒寫 `key_file`，而把入口的金鑰放在環境變數 `FJOTUR_KEY` 的主機，現在可以啟動：主機自己的提問、批次和頁面跟前台一樣從環境變數讀金鑰。以前前台收下了金鑰，主機卻在啟動時出錯停掉，因為這幾處只會從檔案讀。這樣啟動的主機，頁面會顯示金鑰，並說明不能在頁面上換新的(沒有檔案可以寫)。
-- 對一個目前沒有在服務的模型(沒有排得出來的排法)送請求，現在會說明原因，並且跟「寫到一半線斷了」分開：入口回 503，`code` 是 `not_served`，訊息是「this model is not served right now (no layout of <model> stands: <原因>)」；以前兩種情況都只說「this model cannot take work right now」。原因就是池子的頁面和日誌給的那一段，所以裡面有池子裡機器的名字和各自放得下多少，就像回答中途斷掉時本來就會說是哪幾台機器被收回。
+- 對一個目前沒有在服務的模型(沒有排得出來的排法)送請求，現在會明講，並且跟「寫到一半線斷了」分開：入口回 503，`code` 是 `not_served`，訊息是「this model is not served right now」，原因屬於下面三種之一時會接在後面：「(no device is in the pool)」、「(the pool's devices do not have the memory for it: about N GiB short)」或「(the context set, N positions, is longer than the model's file reads, M)」。以前兩種情況都只說「this model cannot take work right now」。回覆裡不會有機器的名字，也不會說各台放得下多少，因為金鑰可能已經交給別的程式或別人；完整的原因在池子的頁面、`pool.json` 和日誌裡。
 - 設定的對話長度超過模型檔讀得到的長度，而裝置連較短的長度也放不下時，現在會說「not even for 8192 positions a request (N were asked)」並附原因，跟其他長度一樣。以前是叫人加長模型檔或調低長度，其實擋住的是記憶體。
-- 記憶體不夠同時留住一段對話和兩份「新對話共用的開頭」時，池子以前一段都不留，現在改成不留共同開頭、能留幾段對話就留幾段：同一段對話接著講只讀新的部分，新開的對話則從頭讀。模型的排法跟完全不留時一模一樣，不搬層、也不少位子。`kept_why` 會寫「N kept without the beginnings new conversations share」以及帶共同開頭為什麼放不下，池子狀態在 `kept` 旁邊多一個 `kept_common`。用 `--keep N` 指定的池子照指定的留。(只有測試驗過)
-- 裝置回報自己放得下的量比先前少的時候，現在會說出來，並說是什麼佔掉的：front 會印 `ROOM FELL on <裝置>: it holds X GiB, Y before; <變大的項目>`；如果已經低於排法在那台上要用的量，會再加一句後果(之後重排可能少放幾層，或排不下)。顯示卡會回報這個數字的組成(別的程式用掉的、它的 pass 估計要用的、pass 之外多佔的；一台裝置給好幾個模型用時還有別的模型佔的)，池子狀態的 `holds` 底下多一個 `room_parts_gib`。每到一個新低點只說一次。這一項只是回報，不會改變任何排法。(只有測試驗過)
 
 ## v1.10.1(2026-12-22)
 
