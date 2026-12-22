@@ -244,8 +244,12 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
     if args.what == "run" and sys.platform == "win32" and not os.environ.get(again.UNDER_PARENT):
         return _parent_of_the_host(argv if argv is not None else sys.argv[1:])
-    if args.log:
-        sys.stdout = sys.stderr = open(args.log, "a", encoding="utf-8", buffering=1)
+    if args.log:  # (with the local time before every line: a log is read to find out when)
+        import datetime
+
+        from .stamped import Stamped
+
+        sys.stdout = sys.stderr = Stamped(open(args.log, "a", encoding="utf-8", buffering=1), datetime.datetime.now)
     settings_path = pathlib.Path(args.settings).resolve()
     if args.what == "run":  # an invite `fjotur join` kept is traded first, by the host (``joining``): it may rewrite the settings
         from .. import joining

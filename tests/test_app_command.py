@@ -90,6 +90,11 @@ def test_logs_endpoint_and_jobs_go_through_the_one_command(tmp_path):
     (tmp_path / "host.log").write_text("STARTED front\n[front] READY 47312\n[jobs] JOB owner/k DONE\n")
     _, logs = run(["logs", "jobs", "--settings", str(settings)], tmp_path)
     assert logs.strip() == "[jobs] JOB owner/k DONE"
+    # (a host writes the time before every line: a unit's lines are found behind it, and shown with it)
+    (tmp_path / "host.log").write_text("2026-12-22 09:07:01 STARTED front\n2026-12-22 09:07:02 [front] READY 47312\n[jobs] JOB owner/old DONE\n"
+                                       "2026-12-22 09:07:03 [jobs] JOB owner/k DONE\n2026-12-22 09:07:04 RESTARTING jobs: it ended\n")
+    _, logs = run(["logs", "jobs", "--settings", str(settings)], tmp_path)
+    assert logs.splitlines() == ["[jobs] JOB owner/old DONE", "2026-12-22 09:07:03 [jobs] JOB owner/k DONE", "2026-12-22 09:07:04 RESTARTING jobs: it ended"]
     _, endpoint = run(["endpoint", "--settings", str(settings)], tmp_path)
     assert "http://127.0.0.1:47312/v1" in endpoint and str(tmp_path / "secrets" / "key") in endpoint and "models: m" in endpoint
     seen = []

@@ -196,8 +196,10 @@ def log_lines(log: pathlib.Path, unit: str | None, count: int) -> list[str]:
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return [f"no log at {log}"]
-    if unit:
-        lines = [line for line in lines if line.startswith(f"[{unit}]") or f" {unit}" in line]
+    if unit:  # (a unit's own lines begin with its name; the host's about it name it after a word. The time before a line is not of what it says.)
+        from .host.stamped import unstamped
+
+        lines = [line for line in lines if unstamped(line).startswith(f"[{unit}]") or f" {unit}" in unstamped(line)]
     return lines[-count:]
 
 
