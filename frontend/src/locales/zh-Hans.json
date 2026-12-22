@@ -442,7 +442,7 @@
   "chatWaitingS": "运算池在忙 · {{n}} 秒后自动再发",
   "chatWaitingMin": "运算池在忙 · 大约 {{n}} 分钟后自动再发",
   "ctx.label": "上下文长度",
-  "ctx.seats": "{{size}} · 可同时 {{seats}} 个请求",
+  "ctx.seats": "{{size}} · 可同时 {{seats}} 个",
   "ctx.short": "{{size}} · 还差 {{more}}",
   "ctx.noFit": "{{size}} · 放不下",
   "ctx.reconnect": "已经连上的编程工具，请重新执行一次 fjotur connect <工具> --write",
