@@ -61,7 +61,7 @@ M4 的 Mac 如果沒裝 Xcode 命令列工具,整數引擎不會用到晶片的�
 | `fjotur status` | 這台現在在做什麼 |
 | `fjotur pause` / `fjotur resume` | 先不要借出 / 再借出 |
 | `fjotur leave` | 這台離開池子 |
-| `fjotur upgrade` | 更新到最新版，跟安裝時一樣先驗過簽章 |
+| `fjotur upgrade` | 更新到最新版，跟安裝時一樣先驗過簽章。在 Windows 上，1.10.0 與 1.10.1 可能會失敗：請重貼一次安裝指令，再把電腦重新啟動並登入 |
 
 ## 卡住了
 
