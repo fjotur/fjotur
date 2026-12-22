@@ -399,8 +399,10 @@ def connect(rest: list[str], data: dict, here: pathlib.Path, pool: dict | None, 
     except RuntimeError as error:
         say(str(error))
         return 2
+    rereads = connecting.read_whole_each_turn((pool or {}).get("models", {}).get(model))
     return connecting.run(connecting.TOOLS[words[0]], connecting.Target(url, key, model, context), say,
-                          do_write="--write" in rest, do_check="--check" in rest, post=post, home=home, environ=environ, clock=clock)
+                          do_write="--write" in rest, do_check="--check" in rest, post=post, home=home, environ=environ, clock=clock,
+                          also=[rereads] if rereads else [])
 
 
 def set_top(text: str, key: str, value: str) -> str:

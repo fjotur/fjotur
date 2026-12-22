@@ -240,3 +240,33 @@ def test_the_command_finds_the_entry_its_key_and_its_model_from_this_machines_se
                           {"models": {"a": {}, "b": {}}}, said.append, {}, tmp_path, lambda: 0, post=entry)
     assert several == 2 and "--model" in said[-1]
     assert app.connect(["vim"], {"front": {"http_port": 9}}, tmp_path, None, said.append, {}, tmp_path, lambda: 0) == 2
+
+
+def test_where_the_pool_remembers_no_conversation_the_command_says_every_turn_is_read_whole_and_what_would_keep_one(tmp_path):
+    """A coding tool sends its whole conversation with every turn. On a pool that keeps no answered conversation
+    each turn then waits for all of it to be read again (one 3,868-token second turn: 21 s, against under a second
+    where the conversation was kept), and whoever sets the tool up is the one who needs to know, with a way out."""
+    from fjotur.connect import read_whole_each_turn
+
+    why = "no conversation is kept at 65536 tokens, so every turn of one is read whole again: the card has no room for one"
+    laid = {"layout": "24 layers on pc.card", "kept": 0, "kept_why": why,
+            "contexts": {"65536": {"fits": True, "seats": 1, "kept": 0}, "32768": {"fits": True, "seats": 1, "kept": 1},
+                         "16384": {"fits": True, "seats": 2, "kept": 4}, "131072": {"fits": False, "why": "no"}}}
+    said = read_whole_each_turn(laid)
+    assert said == (f"This pool remembers no conversation between turns ({why}). A coding tool sends its whole conversation with every turn, "
+                    "so each turn waits for all of it to be read again. At a context of 32768 it would keep 1: set `context = 32768` at the top of the settings.")
+    none = read_whole_each_turn({**laid, "contexts": {"65536": {"fits": True, "kept": 0}}})
+    assert none.endswith("No context the pool offers would keep one on these devices.")
+    assert read_whole_each_turn({**laid, "kept": 2}) is None  # it keeps some
+    assert read_whole_each_turn({**laid, "layout": None}) is None  # not laid out now: nothing can be said of what it keeps
+    assert read_whole_each_turn({}) is None and read_whole_each_turn(None) is None  # nothing known of the pool here
+
+    # through the command: said with the tool's own notes, and not where the pool keeps the conversation
+    (tmp_path / "key").write_text("the-key\n")
+    entry = lambda path, body, headers: (200, json.dumps({"counts": [{"prompt_tokens": 3, "context": 65536}]}).encode())  # noqa: E731
+    settings = {"front": {"http_port": 9, "model": "qwen"}, "key_file": "key"}
+    for model, told in ((laid, True), ({**laid, "kept": 1}, False), ({}, False)):
+        lines = []
+        assert app.connect(["claude-code"], settings, tmp_path, {"models": {"qwen": model}}, lines.append, {}, tmp_path, lambda: 0, post=entry) == 0
+        assert (f"- {said}" in lines) == told and any("remembers no conversation" in line for line in lines) == told, lines
+

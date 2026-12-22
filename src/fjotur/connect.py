@@ -28,7 +28,7 @@ import shlex
 import shutil
 import time
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -546,6 +546,22 @@ def context_of(model: str, key: str, post: Post) -> int:
     return int(counted["context"])
 
 
+def read_whole_each_turn(model: Mapping | None) -> str | None:
+    """What whoever points a coding tool at the pool is told where the pool remembers no answered conversation for
+    the model: such a tool sends its whole conversation with every turn, and all of it is then read again each
+    time. ``model``: what the pool says of the model in ``pool.json``. None where a conversation is kept, where the
+    model is not laid out now, and where nothing is known (the pool is on another machine)."""
+    if not model or not model.get("layout") or model.get("kept") != 0:
+        return None
+    why = model.get("kept_why") or "no conversation is kept, so every turn of one is read whole again"
+    keeping = {int(tokens): said["kept"] for tokens, said in (model.get("contexts") or {}).items() if said.get("fits") and said.get("kept")}
+    longest = max(keeping, default=None)
+    way = (f"At a context of {longest} it would keep {keeping[longest]}: set `context = {longest}` at the top of the settings."
+           if longest else "No context the pool offers would keep one on these devices.")
+    return (f"This pool remembers no conversation between turns ({why}). A coding tool sends its whole conversation with "
+            f"every turn, so each turn waits for all of it to be read again. {way}")
+
+
 def write(tool: Tool, target: Target, path: pathlib.Path, clock: Callable[[], float] = time.time) -> pathlib.Path | None:
     """Put ``target``'s settings into the tool's file: the file as it was copied beside it first (returned; None when
     there was none), then the merged file written whole, readable by its owner only."""
@@ -571,14 +587,14 @@ def write(tool: Tool, target: Target, path: pathlib.Path, clock: Callable[[], fl
 
 
 def run(tool: Tool, target: Target, say: Callable[[str], None], *, do_write: bool, do_check: bool, post: Post,
-        home: pathlib.Path, environ: Mapping[str, str], clock: Callable[[], float] = time.time) -> int:
+        home: pathlib.Path, environ: Mapping[str, str], clock: Callable[[], float] = time.time, also: Sequence[str] = ()) -> int:
     path = tool.path(home, environ)
     say(f"{tool.name} → {target.model} at {target.url} (window {target.context}, answers up to {tool.output(target)})")
     shown = json.loads(json.dumps(tool.settings(target)).replace(target.key, "<the entry's key>")) if target.key else tool.settings(target)
     say(f"settings for {path}:")
     for line in tool.render(shown).splitlines():
         say("  " + line)
-    for note in tool.notes(target):
+    for note in (*tool.notes(target), *also):  # (``also``: what is to be known of the pool whatever the tool)
         say(f"- {note}")
     if do_write:
         try:
