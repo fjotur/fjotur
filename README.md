@@ -93,6 +93,9 @@ about 5 GB, where the machine lends 7 GiB or more as the pool is made, otherwise
 fjotur pool create
 ```
 
+The first time on a Windows PC, `fjotur pool create` and `fjotur join` build the engine for its processor: two or three
+minutes in which nothing is printed. Let it finish.
+
 For Qwen4-35B-A3B, a larger mixture-of-experts model, name it instead. It downloads about 30 GB once and needs about
 20 GiB lent across your devices, for example a Mac lending 11 GiB and a PC with a 12 GB NVIDIA card; if it doesn't fit,
 the local page says how much more memory it needs, and *This device* is where a machine lends more. The first start
@@ -113,8 +116,8 @@ fjotur invite macbook
 fjotur join
 ```
 
-Ask it something. `fjotur endpoint` prints the address, the models the pool serves and where the key is; `<model>` is
-one of those names, such as `Qwen/Qwen3.5-4B`:
+Ask it something: on the local page's Chat screen (`fjotur open`), or from a program. `fjotur endpoint` prints the address, the models the pool serves and where the key is; `<model>` is
+one of those names, such as `Qwen/Qwen3.5-4B`. In a Mac or Linux terminal (PowerShell doesn't take this command):
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
@@ -125,6 +128,17 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
 
 A tool made for Ollama that lets you enter a key, such as Open WebUI, takes the same address without `/v1`; what
 it can't do there is in [docs/web-api.md](docs/web-api.md).
+
+To use the pool from a coding tool, run this on the driver, with `opencode` or `codex` in place of `claude-code` for
+those:
+
+```bash
+fjotur connect claude-code --write --check
+```
+
+Claude Code needs the model served for at least 8,192 tokens. Qwen3.5 4B and the Qwen2.5 models start at 2,048, so
+choose 8K or more on the Models screen first; Qwen4-35B-A3B and the other larger models start at 8,192. What each tool needs is in
+[docs/coding-tools.md](docs/coding-tools.md).
 
 | Command | What it does |
 | --- | --- |

@@ -73,6 +73,8 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 fjotur pool create
 ```
 
+在 Windows 上，第一次執行 `fjotur pool create` 或 `fjotur join` 時，會先為處理器建置引擎，大約有兩三分鐘不會印出任何字，請等它跑完。
+
 要用 Qwen4-35B-A3B 這個較大的專家混合模型，就改成指定它。它會下載一次大約 30 GB，並需要你的裝置一共借出大約 20 GiB，例如一台 Mac 借出 11 GiB，加上一台有 12 GB NVIDIA 顯示卡的電腦；放不下的話，本機網頁會說還需要多少記憶體，而在 *本機設定* 可以讓一台機器借出更多。第一次啟動會先花幾分鐘量測每台裝置，之後才開始回答。
 
 ```bash
@@ -89,7 +91,7 @@ fjotur invite macbook
 fjotur join
 ```
 
-問它一個問題。`fjotur endpoint` 會印出位址、池子提供的模型和金鑰放在哪裡;`<model>` 填其中一個名稱，例如 `Qwen/Qwen3.5-4B`:
+問它一個問題：可以用本機網頁的「對話」頁（`fjotur open`），也可以從程式問。`fjotur endpoint` 會印出位址、池子提供的模型和金鑰放在哪裡;`<model>` 填其中一個名稱，例如 `Qwen/Qwen3.5-4B`。在 Mac 或 Linux 的終端機裡（PowerShell 不能用這個指令）：
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
@@ -99,6 +101,14 @@ curl http://127.0.0.1:<port>/v1/chat/completions \
 ```
 
 為 Ollama 做、能自己填金鑰的工具，例如 Open WebUI，用同一個位址但不加 `/v1`；它在這裡有哪些做不到，寫在 [docs/web-api.zh-TW.md](docs/web-api.zh-TW.md)。
+
+要讓寫程式的工具使用池子，在驅動者上執行下面的指令；OpenCode 和 Codex 就把 `claude-code` 換成 `opencode` 或 `codex`：
+
+```bash
+fjotur connect claude-code --write --check
+```
+
+Claude Code 需要模型的上下文長度至少有 8,192 個 token。Qwen3.5 4B 和 Qwen2.5 系列一開始只有 2,048，請先在「模型」頁把長度選成 8K 以上；Qwen4-35B-A3B 和其他較大的模型一開始就是 8,192。各個工具需要什麼，寫在 [docs/coding-tools.zh-TW.md](docs/coding-tools.zh-TW.md)。
 
 | 指令 | 做什麼 |
 | --- | --- |

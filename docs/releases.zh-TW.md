@@ -41,7 +41,7 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
    有一個位元組不同就停下來、不簽。都一樣才寫出清單 `manifest.json`(每個檔的大小與 sha256、版號、發布與到期時間),
    請主人輸入金鑰的密碼簽名，用安裝程式那份程式驗過簽章，才把清單與簽章掛上去、把草稿發出去。要 git、登入過的 gh、ssh-keygen,
    以及 install.sh 釘的那一版 uv 排在 PATH 最前面(版本不對，重建時就不寫套件清單)。tag 只在公開的 repo 上:公開 repo 還不是這個
-   資料夾的 origin 時，加 `--repository <公開 repo 的 clone>`,不然 gh 會到私有的 repo 找草稿，也找不到 tag。清單的簽章 90 天後到期;到期前再跑一次同樣的指令(同一版、重簽)就延長。
+   資料夾的 origin 時，加 `--repository <公開 repo 的 clone>`,不然 gh 會到私有的 repo 找草稿，也找不到 tag。清單的簽章 90 天後到期;到期前再跑一次同樣的指令(同一版、重簽)就延長。過期之後，安裝程式和 `fjotur upgrade` 都會拒絕最新的那一版，新的人就裝不起來。所以每次發布都要把到期日記下來，到期前兩週，下一版要已經發出去，不然就請主人把最新的那一版重簽。
    **簽章金鑰**(`release_manifest.TRUSTED`,2026-12-13 起):兩把有密碼保護的 ed25519 軟體金鑰，簽發布用的 `fjotur-release`
    在主人的 Mac 上，備用的 `fjotur-release-spare` 私鑰不放在同一台機器。之後換成硬體金鑰(FIDO2,ssh-keygen 要 Homebrew 的
    `openssh`,Mac 內建的不支援):新的公鑰加進 `TRUSTED`,由現在的金鑰簽那一版，裝過那一版的機器才認得新金鑰;舊的公鑰
