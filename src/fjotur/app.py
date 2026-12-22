@@ -321,6 +321,7 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
     if args.what in ("install", "uninstall"):
         run_host([f"{args.what}-service", "--settings", str(settings), *args.rest])
         if args.what == "install":
+            (settings.parent / LEFT).unlink(missing_ok=True)
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "settings-path").write_text(str(settings), encoding="utf-8")  # so that every later `fjotur` finds them
         return 0
@@ -690,6 +691,7 @@ def _keep_running(settings: pathlib.Path, rest: list[str], say, run_host, folder
         say("not kept running (--no-install): `fjotur install` when ready")
         return False
     run_host(["install-service", "--settings", str(settings)])
+    (settings.parent / LEFT).unlink(missing_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "settings-path").write_text(str(settings), encoding="utf-8")
     return True
@@ -749,11 +751,12 @@ def stopped_for_good(status: dict | None, driver: bool) -> list[str]:
 HELD_FOR_MEMORY_S = 45.0  # a unit held for memory this long is not waiting for a moment's peak to pass
 
 
-def cannot_start(status: dict | None) -> str | None:
-    """What keeps a new pool from starting until its owner does something: ``disk`` (no room for the model) or
+def cannot_start(status: dict | None, model: str | None = None) -> str | None:
+    """What keeps a new pool serving ``model`` from starting until its owner does something: ``disk`` (no room for the model) or
     ``memory`` (the unit is held for it); None while there is nothing of the kind."""
     status = status or {}
-    if any(role.get("no_room") and role.get("state") == "failed" for roles in (status.get("models") or {}).values() for role in roles.values()):
+    if any(role.get("no_room") and role.get("state") == "failed" for name, roles in (status.get("models") or {}).items()
+           if model is None or name == model for role in roles.values()):
         return "disk"
     if (status.get("yielding") or {}).get("for") == "memory" and any(p.get("state") == "held" for p in (status.get("processes") or {}).values()):
         return "memory"
@@ -769,16 +772,17 @@ def _what_to_do(short_of: str, smaller: str | None) -> str:
 
 
 def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float = 5.0, most_s: float = 1800.0,
-           smaller: str | None = None) -> bool:
+           model: str | None = None, smaller: str | None = None) -> bool:
     """Say what the machine is doing until it is ready (or ``most_s`` has gone by, or the host gave up on a process
     it cannot be ready without, or the disk or the memory is short: said, rather than waited on for half an hour), each
-    change once. ``smaller``: a smaller model to name, on a driver, where the one it serves cannot start."""
+    change once. Only what is written from now on counts: what is there may be of a host stopped a moment ago.
+    ``model``: the one a driver is to serve; ``smaller``: a smaller one to name where it cannot start."""
     said: list[str] = []
     held_since = None
     began = clock()
     while clock() - began < most_s:
-        status, _ = snapshot.read(here / "status.json", clock)
-        pool, _ = snapshot.read(here / "pool.json", clock) if driver else (None, None)
+        status, pool = (found if age is not None and age <= clock() - began else None for found, age in
+                        (snapshot.read(here / "status.json", clock), snapshot.read(here / "pool.json", clock) if driver else (None, None)))
         lines = progress_lines(status, pool)
         for line in lines:
             if line not in said:
@@ -786,7 +790,7 @@ def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float 
         said = lines
         if ready(status, pool, driver):
             return True
-        short_of = cannot_start(status) if driver else None
+        short_of = cannot_start(status, model) if driver else None
         held_since = (held_since if held_since is not None else clock()) if short_of == "memory" else None
         if short_of == "disk" or (held_since is not None and clock() - held_since >= HELD_FOR_MEMORY_S):
             say(_what_to_do(short_of, smaller))
@@ -933,7 +937,7 @@ def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep, larger
         return models[name].whole.size if name in models and models[name].whole else float("inf")
 
     with _waiting():
-        served = follow(settings.parent, say, driver=True, clock=clock, sleep=sleep, smaller=smaller_default(model, size))
+        served = follow(settings.parent, say, driver=True, clock=clock, sleep=sleep, model=model, smaller=smaller_default(model, size))
     if not served:  # why is said; inviting another machine to a pool that does not answer is not the next step
         return 1
     key = (settings.parent / "secrets" / "key").read_text(encoding="utf-8").strip()
@@ -953,6 +957,7 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
     from .host.no_pool import lendable_now_gib, needs_gib, shares_memory, sized
     from .host.plan import read_settings
     from .models import catalog
+    from .setup import ONE_REQUEST_GIB
 
     models, model = catalog.shipped(), rest[rest.index("--model") + 1]
     if model not in models:
@@ -962,7 +967,7 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
     served = {name: m for name, m in ((pool or {}).get("models") or {}).items() if m.get("layout")}
     text = settings.read_text(encoding="utf-8-sig")
     before = read_settings(text)
-    if "--also" in before.front.args:
+    if served and "--also" in before.front.args:
         say("this pool serves several models: choose them on its page (`fjotur open`)")
         return 2
     if any(m.get("working") for m in served.values()) or open_in(settings.parent / "batches.db"):
@@ -970,24 +975,35 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
         return 2
     units, reading = before.units, _reading(memory_now)
     needs = needs_gib(models[model], units, catalog.Shelf(settings.parent / "models"))
+    takes = None if needs is None else needs + ONE_REQUEST_GIB
     # The model served now is let go of first: what its weights hold is to lend again.
     held = sum(models[name].whole.size for name in served if name in models and models[name].whole) / 2**30
     alone = not set((pool or {}).get("machines") or {}) - {before.machine}
-    if served and alone and reading is not None and needs is not None and needs > lendable_now_gib(reading, units) + held:
-        short = needs - lendable_now_gib(reading, units) - held
+    if served and alone and reading is not None and takes is not None and takes > lendable_now_gib(reading, units) + held:
+        short = takes - lendable_now_gib(reading, units) - held
         say(f"nothing changed: {model} needs {short:.1f} GiB more than this machine can lend now; close some programs and try again")
         return 2
-    text = set_in_section(text, "[front]", {"model": model, "layers": models[model].layers})
+    # What was set for the model before goes with it: the front stops at a length or a type for a model it does not serve.
+    args, words = [], iter(before.front.args)
+    for word in words:
+        if word in ("--also", "--context-of", "--compute-dtype"):
+            value = next(words, "")
+            if word != "--also" and value.rpartition("=")[0] == model:
+                args += [word, value]
+        else:
+            args.append(word)
+    text = set_in_section(text, "[front]", {"model": model, "layers": models[model].layers, "args": args})
     if models[model].context is not None:
         text = set_top(text, "context", str(models[model].context))
     if reading is not None:
         mine = tuple(u for u in units if shares_memory(u) and u.memory_gib is not None)
         for unit in sized(mine, lendable_now_gib(reading, ()) + held, needs):
             text = set_in_section(text, "[[unit]]", {"memory_gib": unit.memory_gib}, unit=unit.name)
-    settings.write_text(text, encoding="utf-8")
+    part = settings.with_name(settings.name + ".part")
+    part.write_text(text, encoding="utf-8")
+    part.replace(settings)
+    (settings.parent / "serve_change.json").unlink(missing_ok=True)  # a switch still loading would put the model before back
     say(f"the pool's model is {model} from now on" + (f", in place of {before.front.model}" if before.front.model != model else ""))
-    for name in ("status.json", "pool.json"):  # what they say is of the model before; the host writes them again
-        (settings.parent / name).unlink(missing_ok=True)
     if _keep_running(settings, rest, say, run_host, folder) and "--no-wait" not in rest:
         return _follow_new(settings, model, say, clock=clock, sleep=sleep)
     return 0

@@ -15,8 +15,12 @@ from .models.catalog import Model
 
 DEFAULT_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"  # what any machine can start, where no larger one is sure to fit
 FOR_REQUESTS_GIB = 1.0  # lent beyond what a model's weights need: what its requests fill, and room to spare
-# What the driver's own programs (the host, the meeting point, the front) take beside the model: a 7.7 GiB machine with
-# 3.7 GiB to lend and 1.9 of it lent to a model was 0.1 GiB short once they ran.
+# One request at the 8,192 positions a model is served for, over what placement fills: 0.09, 0.22 and 0.41 GiB for the
+# three below by the engine's own count, so at most this. A model that cannot take one is not served at all.
+ONE_REQUEST_GIB = 0.5
+# Kept back beside what is lent to the model. On a Mac that had served for days the host, the meeting point and the
+# front held 0.54 GiB together, so most of this is the peak as a pool starts (the engine built, the model loaded, the
+# unit's own Python). Seen on one machine only: of 7.7 GiB, with 3.7 to lend and 1.9 lent, it was 0.1 GiB short.
 OWN_PROGRAMS_GIB = 2.0
 # The model a new pool serves unless told, by what this machine lends now (its free memory less what its owner keeps,
 # with its cards): the first whose least it reaches. Each least is what the model needs lent (its file over what

@@ -713,8 +713,10 @@ def test_a_pool_is_not_made_where_another_program_has_one_of_its_ports(tmp_path)
 def test_a_new_pool_that_does_not_come_up_is_not_followed_by_the_next_step(tmp_path):
     from fjotur import snapshot
 
-    snapshot.write(tmp_path / "status.json", {"processes": {"front": {"state": "gave up", "gave_up": "ended 6 times"}}})
-    code, said = run(["pool", "create", "--yes", "--settings", str(tmp_path / "host.toml")], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    host = lambda words: snapshot.write(tmp_path / "status.json", {"processes": {"front": {"state": "gave up", "gave_up": "ended 6 times"}}},
+                                        clock=lambda: 1000.0)
+    code, said = run(["pool", "create", "--yes", "--settings", str(tmp_path / "host.toml")], tmp_path, reach=Reach(), stock=lambda: A_MAC,
+                     run_host=host, clock=lambda: 1000.0)
     assert code == 1 and "gave up on front" in said and "next:" not in said
 
 
@@ -795,7 +797,7 @@ def _new_pool_that_says(tmp_path, status, *more):
 
     def host(words):
         if words[0] == "install-service":
-            snapshot.write(tmp_path / "status.json", status)
+            snapshot.write(tmp_path / "status.json", status, clock=lambda: now[0])
 
     code, said = run(["pool", "create", "--yes", "--settings", str(tmp_path / "host.toml"), *more], tmp_path, reach=Reach(),
                      stock=lambda: A_MAC, run_host=host, clock=lambda: now[0], sleep=sleep)
@@ -813,28 +815,29 @@ def test_a_new_pool_short_of_memory_says_so_within_a_minute_with_the_line_to_typ
 
 
 def test_a_new_pool_with_no_room_on_the_disk_says_so_at_once(tmp_path):
-    status = {"models": {"m": {"whole": {"state": "failed", "no_room": True, "error": "it needs 2.6 GiB free; the disk has 0.4 GiB"}}}}
+    status = {"models": {"Qwen/Qwen2.5-0.5B-Instruct": {"whole": {"state": "failed", "no_room": True, "error": "it needs 2.6 GiB free; the disk has 0.4 GiB"}}}}
     took, code, said = _new_pool_that_says(tmp_path, status)
     assert code == 1 and took == 0 and "2.6 GiB free" in said and "free that much on the disk" in said
     assert "--model" not in said.rpartition("not started")[2]  # the smallest is served already: no smaller one to name
 
 
 def test_the_line_it_names_makes_the_same_pool_serve_the_smaller_model(tmp_path):
-    from fjotur import snapshot
     from fjotur.host.memory_now import Reading
     from fjotur.host.plan import read_settings
 
     settings, gib, hosts = tmp_path / "host.toml", 1024**3, []
     _new_pool_that_says(tmp_path, HELD_FOR_MEMORY, "--model", "Qwen/Qwen2.5-1.5B-Instruct")
+    settings.write_text(settings.read_text().replace('args = ["--anyone"]', 'args = ["--anyone", "--context-of", "Qwen/Qwen2.5-1.5B-Instruct=4096"]'))
+    (tmp_path / "serve_change.json").write_text('{"state": "loading"}')
     before = read_settings(settings.read_text())
     key = (tmp_path / "secrets" / "key").read_text()
     again = ["pool", "create", "--no-wait", "--model", "Qwen/Qwen2.5-0.5B-Instruct", "--settings", str(settings)]
     code, said = run(again, tmp_path, run_host=hosts.append, memory_now=lambda: Reading(16 * gib, 7 * gib))
     after = read_settings(settings.read_text())
     assert code == 0 and hosts and after.front.model == "Qwen/Qwen2.5-0.5B-Instruct" and after.front.layers == 24
+    assert after.front.args == ("--anyone",) and not (tmp_path / "serve_change.json").exists()  # nothing of the model before
     assert after.pool == before.pool and (tmp_path / "secrets" / "key").read_text() == key  # the same pool, its invites good
-    assert after.units[0].memory_gib == 1.0  # 3 GiB to lend, 2 of it the driver's programs'
-    assert not (tmp_path / "status.json").exists()  # what it said was of the model before
+    assert after.units[0].memory_gib == 1.2  # its weights and one request, of 3 GiB to lend
 
 
 def test_a_machine_that_left_its_pool_does_not_say_it_lends_to_it(tmp_path, monkeypatch):
@@ -850,6 +853,9 @@ def test_a_machine_that_left_its_pool_does_not_say_it_lends_to_it(tmp_path, monk
     said = run(["status", "--settings", str(settings)], tmp_path)[1]
     assert "left its pool" in said and "lends to the pool" not in said
     run(["join", members.encode_invite(AN_INVITE), "--no-wait", "--settings", str(settings)], tmp_path, clock=iter(range(0, 10**6, 700)).__next__)
+    assert "left its pool" not in run(["status", "--settings", str(settings)], tmp_path)[1]
+    run(["leave", "--settings", str(settings)], tmp_path)
+    run(["install", "--settings", str(settings)], tmp_path)
     assert "left its pool" not in run(["status", "--settings", str(settings)], tmp_path)[1]
 
 
@@ -898,3 +904,19 @@ def test_an_open_batch_is_seen_beside_the_host_that_keeps_it(tmp_path):
         link.executemany("INSERT INTO batches VALUES (?, ?)", [("a", "open"), ("b", "done")])
     link.close()
     assert open_in(tmp_path / "batches.db") == 1
+
+
+def test_what_a_host_said_before_a_new_wait_began_is_not_taken_for_how_it_goes(tmp_path):
+    from fjotur import snapshot
+    from fjotur.app import cannot_start, follow
+
+    now, name = [1000.0], "Qwen/Qwen2.5-0.5B-Instruct"
+    no_room = {"models": {"another": {"whole": {"state": "failed", "no_room": True, "error": "full"}}}}
+    snapshot.write(tmp_path / "status.json", {**no_room, "models": {name: no_room["models"]["another"]}}, clock=lambda: 990.0)
+
+    def sleep(seconds):
+        now[0] += seconds
+        snapshot.write(tmp_path / "pool.json", {"models": {name: {"layout": "24 layers on mini.cpu"}}}, clock=lambda: now[0])
+
+    assert follow(tmp_path, lambda line: None, driver=True, clock=lambda: now[0], sleep=sleep, model=name)
+    assert cannot_start(no_room) == "disk" and cannot_start(no_room, name) is None  # another model's download is not this one's

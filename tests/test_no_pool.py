@@ -82,8 +82,8 @@ def test_what_is_lent_for_a_model_is_what_it_takes_and_leaves_the_drivers_progra
 
     lent = lambda share, needs: sized((Unit("cpu", "whole", memory_gib=1.9),), share, needs)[0].memory_gib
     assert lent(10.0, 5.04) == 6.1  # the 4B: its weights and room for requests, not a quarter of the machine
-    assert lent(7.4, 5.04) == 5.4  # less room: what is left beside the driver's programs
-    assert lent(3.7, 1.86) == 1.9 and lent(1.2, 1.86) == 1.2  # the weights first; never more than there is
+    assert lent(7.8, 5.04) == 5.8  # less room: what is left beside the driver's programs
+    assert lent(3.7, 1.86) == 2.4 and lent(1.2, 1.86) == 1.2  # the weights and one request first; never more than there is
     assert lent(10.0, None) == 10.0
 
 

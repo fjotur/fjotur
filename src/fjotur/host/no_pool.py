@@ -18,7 +18,7 @@ from ..models import catalog
 from ..models.fetch import verified
 from .creating import begin, done
 from .page import PageError
-from ..setup import FOR_REQUESTS_GIB, OWN_PROGRAMS_GIB
+from ..setup import FOR_REQUESTS_GIB, ONE_REQUEST_GIB, OWN_PROGRAMS_GIB
 from .plan import Unit, keep_free_default, propose
 
 GIB = 2**30
@@ -48,15 +48,16 @@ def sized(units: tuple[Unit, ...], share_gib: float, needs_gib: float | None = N
     """``units`` as ``propose`` gives them, those lending the machine's own memory given ``share_gib`` together (what
     its owner lets go of now) in place of the quarter it guesses, each no more than the model ``needs_gib`` and what its
     requests fill: what is left stays free for the front, the meeting point and the owner, so a small machine is not
-    short the moment they start. Where not all of that is there, the weights come first. A card's as it is."""
+    short the moment they start. Where not all of that is there, the weights and one request come first. A card's as it is."""
     mine = [u for u in units if shares_memory(u)]
     each = max(share_gib, 0.0) / len(mine) if mine else 0.0
     if needs_gib is None:
         each = round(each, 1)
     else:
-        least = math.ceil(needs_gib * 10) / 10  # never under it
+        most = math.ceil(needs_gib * 10) / 10 + FOR_REQUESTS_GIB
+        least = math.ceil((needs_gib + ONE_REQUEST_GIB) * 10) / 10  # never under it
         beside_programs = round(each - OWN_PROGRAMS_GIB / len(mine), 1) if mine else 0.0
-        each = min(round(each, 1), max(least, min(least + FOR_REQUESTS_GIB, beside_programs)))
+        each = min(round(each, 1), max(least, min(most, beside_programs)))
     return tuple(dataclasses.replace(u, memory_gib=each) if shares_memory(u) else u for u in units)
 
 
