@@ -1732,12 +1732,13 @@ class Model:
         are chosen this way is another file than one chosen that way, to the last bit of a grid here and there."""
         return list(self.each_read(texts, how, [at] * len(texts)))
 
-    def each_read(self, texts, how, ats):
+    def each_read(self, texts, how, ats, piece=None):
         """``forward_each``, every text with positions of its own (``ats``), and each text's scores given as they
-        are made: the scores at every position of several texts are not all held at once."""
+        are made: the scores at every position of several texts are not all held at once. ``piece``: nor those of one
+        text; they are given for so many of its positions at a time, as (the text's number, the scores)."""
         first = int(torch.randint(2**31 - 1, (1,))) if self.recording else 0
         drawing = [torch.Generator().manual_seed(first + number) for number in range(len(texts))]
-        running = [self.a_layer_at_a_time(tokens, how, at) for tokens, at in zip(texts, ats, strict=True)]
+        running = [self.a_layer_at_a_time(tokens, how, at, piece) for tokens, at in zip(texts, ats, strict=True)]
 
         def gone_on(number):
             self.drawing = drawing[number]
@@ -1749,6 +1750,12 @@ class Model:
         for _ in range(self.layers + 1):  # where each begins, then a layer at a time
             for number in range(len(texts)):
                 gone_on(number)
+        if piece is not None:
+            for number in range(len(texts)):
+                while (scores := gone_on(number)) is not None:
+                    yield number, scores
+                    del scores  # (not held while the next are made)
+            return
         for number, each in enumerate(running):
             self.drawing = drawing[number]
             try:
@@ -1764,8 +1771,9 @@ class Model:
         added = made(x, fx)
         return self.streams.after(self, layer, which, kept, added if self.back_by is None else added * self.back_by, how)
 
-    def a_layer_at_a_time(self, tokens, how, at=None):
-        """``forward`` in steps: it stops once the tokens' rows are read and after every layer, and ends with the scores."""
+    def a_layer_at_a_time(self, tokens, how, at=None, piece=None):
+        """``forward`` in steps: it stops once the tokens' rows are read and after every layer, and ends with the scores
+        (``piece``: it stops with those of so many positions at a time instead, and ends with nothing)."""
         w = self.weights(how)
         positions = torch.arange(len(tokens))
         entering = w.rows("embed_tokens.weight", tokens) if isinstance(w, _AsTheyAre) else w["embed_tokens.weight"][0][tokens]
@@ -1778,10 +1786,18 @@ class Model:
             h, fh = self.step(layer, "mlp", h, fh, how, lambda x, fx: self.feed.forward(self, layer, x, fx, how, w, h))
             yield
         at = [len(tokens) - 1] if at is None else at
+        if piece is not None:
+            for first in range(0, len(at), piece):
+                yield self._scores(*self.streams.ended(self, h[at[first:first + piece]], fh, how), w)
+            return None
         x, fx = self.streams.ended(self, h[at], fh, how)
         if self.recording and self.ends_everywhere:
             with self.sampled_apart():
                 self.streams.ended(self, h, fh, how)
+        return self._scores(x, fx, w)
+
+    def _scores(self, x, fx, w):
+        """The scores made of the last reading of the stream."""
         scores = self.product(x, fx, w[self.head_name])
         scores = scores if self.scores_over is None else scores / self.scores_over
         return scores if self.cap is None else torch.tanh(scores / self.cap) * self.cap
