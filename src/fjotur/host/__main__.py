@@ -709,8 +709,10 @@ def main(argv=None) -> None:
         invite_with = None
         if settings.pool is not None:
             from .. import members
+            from ..reach import behind_name
 
-            invite_with = lambda name, role="owner": members.invite(pathlib.Path(settings.pool.folder), name, settings.pool.address, role=role)  # noqa: E731
+            invite_with = lambda name, role="owner": members.invite(pathlib.Path(settings.pool.folder), name, settings.pool.address, role=role,  # noqa: E731
+                                                                    ip=behind_name(settings.pool.address))
         read_key = entry_key(settings, os.environ) if settings.front else None
         actions = HostActions(settings_path, settings, pause_file=pause_file, yielding=yielding, restart=restart, invite=invite_with,
                               entry_key=read_key,

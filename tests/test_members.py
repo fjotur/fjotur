@@ -446,3 +446,29 @@ def test_a_machine_named_from_a_long_system_name_leaves_room_for_its_units(tmp_p
     name = machine_name(long)
     assert len(name) <= members.MACHINE_NAME_MOST and not name.endswith("-")
     assert all(NAME.match(f"{name}.{unit}") for unit in ("cpu", "card", "metal", "programs", "commands"))
+
+
+def test_an_invite_says_the_address_behind_a_name_for_a_machine_that_cannot_look_it_up(pool, monkeypatch):
+    folder, point = pool
+    port = point.address[1]
+    looked_up, real = [], socket.getaddrinfo
+
+    def getaddrinfo(host, *rest, **more):
+        looked_up.append(host)
+        if host == "mini.local":
+            raise socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided")
+        return real(host, *rest, **more)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    credential, at = members.take_invite(members.invite(folder, "box", f"mini.local:{port}", ip="127.0.0.1"))
+    assert credential.machine == "box" and at == f"127.0.0.1:{port}" and looked_up[0] == "mini.local"  # the name first
+    with pytest.raises(socket.gaierror):  # an invite made before this says no address: as it was
+        members.take_invite(members.invite(folder, "old", f"mini.local:{port}"))
+    assert members.take_invite(members.invite(folder, "mbp", f"localhost:{port}", ip="192.0.2.1"))[1] == f"localhost:{port}"
+
+
+def test_only_a_home_network_s_name_needs_the_address_behind_it():
+    from fjotur.reach import behind_name
+
+    assert behind_name("Alexs-Mac-mini.local:47311", lambda: "192.168.1.7") == "192.168.1.7"
+    assert behind_name("192.168.1.7:47311", lambda: "192.168.1.7") is None and behind_name("mini.tail1234.ts.net:47311", lambda: "x") is None

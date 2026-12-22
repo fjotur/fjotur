@@ -651,3 +651,14 @@ def test_while_waiting_a_unit_held_for_memory_is_said_with_where_the_owner_sets_
     held_for_input = {"yielding": {"held": True, "why": "the owner is using this machine", "for": "input"},
                       "processes": {"mac.cpu": {"state": "held"}}}
     assert progress_lines(held_for_input, None) == ["mac.cpu held: the owner is using this machine"]
+
+
+def test_a_join_stops_before_the_invite_is_used_where_the_engine_could_not_be_built(tmp_path):
+    from fjotur.members import encode_invite
+
+    why = "the C side could not be built here: failed to map segment (/tmp is mounted so that nothing in it may run)"
+    broken = {**A_MAC, "engines": [{"engine": "whole-cpu", "usable": None, "reason": why, "detail": {}}]}
+    text = encode_invite({"a": "127.0.0.1:1", "c": "00", "k": "k", "m": "box", "p": "p"})
+    settings = tmp_path / "box" / "host.toml"
+    code, said = run(["join", text, "--yes", "--no-install", "--settings", str(settings)], tmp_path / "home", stock=lambda: broken)
+    assert code == 2 and why in said and "the invite is not used" in said and not settings.parent.exists()

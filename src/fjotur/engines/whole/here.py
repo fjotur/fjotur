@@ -61,6 +61,19 @@ def _compiler(compiling, run):
     return told, {name: macro in defined for name, macro in FEATURES.items()}, ""
 
 
+def _no_programs_from(folder: str, asked=getattr(os, "statvfs", None)) -> str:
+    """Where ``folder``, in which the C side is built, may hold no programs (mounted ``noexec``, as Docker's
+    ``--tmpfs`` does unless told otherwise): that, and what to do. Nothing where it may, or the system does not say."""
+    flag = getattr(os, "ST_NOEXEC", None)
+    try:
+        if flag is None or asked is None or not asked(folder).f_flag & flag:
+            return ""
+    except OSError:
+        return ""
+    return (f" ({folder} is mounted so that nothing in it may run: mount it to allow that, in Docker with "
+            f"`--tmpfs {folder}:exec`, or set TMPDIR to a folder that does)")
+
+
 def processor(build: bool = False, compiling=forward.compiling, run=subprocess.run, building=forward.build) -> dict:
     """What the processor's core can do here. ``build``: build the C side (a few seconds the first time) and ask
     it which ways it has; without it the ways are not known, and it says so. The rest are how it is done, given
@@ -77,7 +90,7 @@ def processor(build: bool = False, compiling=forward.compiling, run=subprocess.r
         try:
             lib = building()
         except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
-            cannot = f"the C side could not be built here: {error}"
+            cannot = f"the C side could not be built here: {error}" + _no_programs_from(tempfile.gettempdir())
     if lib is None:
         if cannot != NEEDS_BUILDING:
             own.update(usable=False, why_not=cannot)

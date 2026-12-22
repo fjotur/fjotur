@@ -161,6 +161,12 @@ def local_address() -> str | None:
         probe.close()
 
 
+def behind_name(address: str, here: Callable[[], str | None] = local_address) -> str | None:
+    """The numbers behind this machine's own ``address`` where that is a home network's name (``something.local:47311``),
+    for an invite: not every machine can look such a name up. None for any other address, which all of them can use."""
+    return here() if address.rpartition(":")[0].lower().endswith(".local") else None
+
+
 def local_name(system: str, run: Callable = subprocess.run) -> str | None:
     """This machine's Bonjour name, as the others resolve it: on a Mac, its local host name (System Settings, Sharing);
     elsewhere none is relied on yet, and the address is used."""

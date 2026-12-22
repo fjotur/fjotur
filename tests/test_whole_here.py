@@ -140,3 +140,12 @@ def test_the_processors_own_graphics_is_left_out_and_said_and_the_cards_keep_pyt
     told = here.cards(torch, products=lambda torch: (None, ""), kernels=lambda torch: (True, ""))
     assert [(card["device"], card["name"]) for card in told["cards"]] == [("cuda:1", "a card")]
     assert told["left_out"] == [{"device": "cuda:0", "name": "the processor's", "why": "the processor's own graphics, sharing the machine's memory"}]
+
+
+def test_a_folder_that_may_hold_no_programs_is_said_with_what_to_do(monkeypatch):
+    import types
+
+    monkeypatch.setattr(here.os, "ST_NOEXEC", 8, raising=False)
+    said = here._no_programs_from("/tmp", lambda folder: types.SimpleNamespace(f_flag=8 | 2))
+    assert "--tmpfs /tmp:exec" in said and "TMPDIR" in said
+    assert here._no_programs_from("/tmp", lambda folder: types.SimpleNamespace(f_flag=2)) == ""

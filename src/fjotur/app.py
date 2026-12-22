@@ -523,13 +523,21 @@ def setup(say, reach, stock, *, wait: bool, sleep, every: float = 5.0, most: int
     return 0
 
 
-def _lend(stock, ask, say, rest) -> tuple:
-    """The units this machine could lend, shown to its owner, and the ones the owner says yes to (all, with --yes)."""
+def _lend(stock, ask, say, rest) -> tuple | None:
+    """The units this machine could lend, shown to its owner, and the ones the owner says yes to (all, with --yes).
+    None where it has an engine for them that could not be built, with why said."""
     from .host.plan import propose
     from .setup import lent_lines
 
-    units = propose(stock())
+    found = stock()
+    units = propose(found)
     if not units:
+        broken = [e["reason"] for e in found.get("engines", ()) if e.get("usable") is None]
+        if broken:  # an engine that belongs here and could not be made: to be put right first, not joined without
+            say("this machine could lend to the pool, but its engine could not be made ready:")
+            for why in broken:
+                say(f"  {why}")
+            return None
         say("this machine has nothing the pool's engines can use (see `fjotur lend` for why); it joins lending nothing")
         return ()
     say("this machine would lend:")
@@ -725,7 +733,7 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
         say(f"not yet: {e}")
         return 2
     machine = rest[rest.index("--name") + 1] if "--name" in rest else machine_name(node)
-    units = _lend(stock, ask, say, rest)
+    units = _lend(stock, ask, say, rest) or ()  # a driver whose own engine could not be built still serves with the others'
     if model is None:
         try:
             reading = memory_now()
@@ -755,6 +763,7 @@ def _pool_folder(settings: pathlib.Path) -> tuple[pathlib.Path, dict] | None:
 
 def invite(settings: pathlib.Path, rest: list[str], say, clock) -> int:
     from . import members
+    from .reach import behind_name
 
     found = _pool_folder(settings)
     machine = next((w for w in rest if not w.startswith("-")), None)
@@ -765,7 +774,7 @@ def invite(settings: pathlib.Path, rest: list[str], say, clock) -> int:
     hours = float(rest[rest.index("--hours") + 1]) if "--hours" in rest else members.INVITE_HOURS
     role = rest[rest.index("--role") + 1] if "--role" in rest else "owner"
     try:
-        text = members.invite(folder, machine, pool["address"], hours, clock, role=role)
+        text = members.invite(folder, machine, pool["address"], hours, clock, role=role, ip=behind_name(pool["address"]))
     except ValueError as e:
         say(f"no invite: {e}")
         return 2
@@ -821,6 +830,9 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
         from .setup import units_text
 
         units = _lend(stock, ask, say, rest)
+        if units is None:
+            say("not joined: put that right and join again (the invite is not used)")
+            return 2
         if units:
             body = body.rstrip() + "\n\n" + units_text(units)
     # A machine in no pool yet is pointed at this one now, so that its host can start and trade the invite; one already

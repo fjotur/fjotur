@@ -59,6 +59,15 @@ def _text_of(settings: pathlib.Path) -> str:
     return settings.read_text(encoding="utf-8-sig") if settings.exists() else ""
 
 
+def _joins(settings: pathlib.Path) -> str | None:
+    import tomllib
+
+    try:
+        return tomllib.loads(_text_of(settings)).get("join")
+    except tomllib.TOMLDecodeError:
+        return None
+
+
 def _credential_path(body: str) -> str:
     import tomllib
 
@@ -118,3 +127,7 @@ def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_i
             continue
         record(folder, text, "joined", pool=credential.pool, machine=credential.machine)
         say(f"JOINED pool {credential.pool} as {credential.machine}")
+        named, used = members.decode_invite(text).get("a"), _joins(settings)
+        if used and used != named:
+            say(f"the driver is reached at {used}: its name, {named}, cannot be looked up here. If the router gives the driver "
+                "another address, join again, or have the router keep that address for it")

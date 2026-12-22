@@ -128,9 +128,10 @@ INVITE_HOURS = 1.0
 
 
 def invite(folder: pathlib.Path, machine: str, address: str, hours: float | None = None, clock: Callable[[], float] = time.time,
-           role: str = "owner") -> str:
+           role: str = "owner", ip: str | None = None) -> str:
     """An invite for one machine, by the name it will have and the role it will have: a one-time key that ends in
-    ``hours``, an hour unless said."""
+    ``hours``, an hour unless said. ``ip``: the address behind ``address``'s name now, for a machine that cannot look
+    such a name up (``reach.behind_name``)."""
     hours = INVITE_HOURS if hours is None else hours
     if not MACHINE.match(machine):
         raise ValueError(f"a machine's name is letters, digits, '_', '-', starting with a letter or digit: {machine!r}")
@@ -150,7 +151,7 @@ def invite(folder: pathlib.Path, machine: str, address: str, hours: float | None
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"machine": machine, "key": key, "ends": clock() + hours * 3600, "role": role}, f)
-    return encode_invite({"a": address, "c": code, "k": key, "m": machine, "p": pool})
+    return encode_invite({"a": address, "c": code, "k": key, "m": machine, "p": pool, **({"i": ip} if ip else {})})
 
 
 INVITE = "fj1."  # what an invite starts with: the app's own, and the version of what follows
@@ -329,19 +330,31 @@ def ask(address: tuple[str, int], identity: str, secret: str, message: dict, tim
 
 
 def take_invite(text: str) -> tuple[Credential, str]:
-    """Trade an invite for this machine's credential; also the meeting point's address."""
+    """Trade an invite for this machine's credential; also the meeting point's address, as this machine reaches it: by
+    the driver's name, or, where that name cannot be looked up here (``something.local`` in a container, or on a Linux
+    machine that resolves no such names), by the address the invite says was behind it."""
     invite_data = decode_invite(text)
-    host, _, port = invite_data["a"].rpartition(":")
+    address = invite_data["a"]
+    host, _, port = address.rpartition(":")
+    import socket
     import ssl
 
+    def traded(at: str) -> dict:
+        return ask((at, int(port)), f"j:{invite_data['c']}", invite_data["k"], {"join": True})
+
     try:
-        answer = ask((host, int(port)), f"j:{invite_data['c']}", invite_data["k"], {"join": True})
+        try:
+            answer = traded(host)
+        except socket.gaierror:  # the name was not found, so nothing was asked yet and the invite is as good as it was
+            if not invite_data.get("i"):
+                raise
+            answer, address = traded(invite_data["i"]), f"{invite_data['i']}:{port}"
     except ssl.SSLError:
         # An invite used up, ended, or taken back is answered like a wrong key: nothing tells it apart from outside.
         raise ValueError("the pool did not take the invite: it is used up, has ended, or is not this pool's") from None
     if "credential" not in answer:
         raise ValueError(f"the pool did not take the invite: {answer.get('refused', answer)}")
-    return Credential.from_json(answer["credential"]), invite_data["a"]
+    return Credential.from_json(answer["credential"]), address
 
 
 def ask_pool(address: str, credential: Credential, report: dict | None = None, timeout: float = 20.0) -> dict:
