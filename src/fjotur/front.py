@@ -1392,7 +1392,7 @@ class Pool:
             made, agents = self.made, dict(self._serving_agents)
         if made is None:
             return {}
-        planned, held = self.planned_bytes(made), {}
+        planned, held, parts = self.planned_bytes(made), {}, {}
         for name in made.serving.table:
             try:
                 live = agents[name].live()
@@ -1400,11 +1400,10 @@ class Pool:
                 continue
             mine = {ref for slot in made.serving.table[name] for ref in slot.chunks}
             held[name] = (sum(size for ref, size in live["loaded"].items() if ref in mine), planned.get(name, 0), live.get("device_room_bytes"))
-            if live.get("device_room_parts"):  # (not sent by a unit from before 2026-12-22, nor by one that is not a card)
-                self._room_parts[name] = dict(live["device_room_parts"])
-            else:
-                self._room_parts.pop(name, None)
-        self._held_last = held
+            said = live.get("device_room_parts")  # (not sent by a unit from before 2026-12-22, nor by one that is not a card)
+            if isinstance(said, Mapping) and said:
+                parts[name] = {str(part): int(size) for part, size in said.items() if isinstance(size, int)}
+        self._held_last, self._room_parts = held, parts  # (put whole: whoever reads one while this looks has the one before)
         return held
 
     def room_parts(self) -> dict[str, dict[str, int]]:
@@ -2197,7 +2196,8 @@ def room_fell(name: str, before: tuple[int, Mapping[str, int] | None], now: tupl
     (was, parts_before), (room, parts) = before, now
     if was - room < ROOM_FELL_BY:
         return None
-    grew = [f"{said} {parts_before[key] / 2**30:.2f} -> {parts[key] / 2**30:.2f} GiB" for key, said in ROOM_PARTS.items()
+    # (a part the device did not name before counts as nothing then: another model's share, on a device that came to be shared)
+    grew = [f"{said} {parts_before.get(key, 0) / 2**30:.2f} -> {parts[key] / 2**30:.2f} GiB" for key, said in ROOM_PARTS.items()
             if parts and parts_before and parts.get(key, 0) > parts_before.get(key, 0)]
     if parts and parts.get("others", 0) > parts.get("others_first", parts.get("others", 0)):
         grew.append(f"others used {parts['others_first'] / 2**30:.2f} GiB when it came")
@@ -2205,6 +2205,28 @@ def room_fell(name: str, before: tuple[int, Mapping[str, int] | None], now: tupl
     if room < planned:
         line += f"; that is less than the {planned / 2**30:.2f} GiB its layout counts on there: a layout made anew may put less there, or not fit"
     return line
+
+
+def falls_said(rooms: dict, held: Mapping[str, tuple], parts: Mapping[str, Mapping[str, int]]) -> list[str]:
+    """What to say of the devices of one model's layout that hold less than they did (``held``: ``Pool.holding``;
+    ``parts``: ``Pool.room_parts``), each held against the least it was last said to hold (``rooms``, kept here
+    from one look to the next: the first figure seen, then each one said). A figure that rises is not held against
+    anew, so one that goes up and down (what other programs use of a card does) is said once for each new low, not
+    at every turn; and a device that is no longer of the layout is forgotten, so one that comes back is held
+    against what it holds then."""
+    for name in [name for name in rooms if name not in held]:
+        del rooms[name]
+    said = []
+    for name, (_, planned, room) in held.items():
+        if room is None:
+            continue
+        now = (room, parts.get(name))
+        fell = room_fell(name, rooms[name], now, planned) if name in rooms else None
+        if name not in rooms or fell is not None:
+            rooms[name] = now
+        if fell is not None:
+            said.append(fell)
+    return said
 
 
 def said_to_front(line: str, pools: Mapping[str, "Pool"], entry) -> str:
@@ -2746,9 +2768,8 @@ def main(argv: list[str] | None = None) -> None:
                                          "holds": {n: {"loaded_gib": round(a / 2**30, 2), "planned_gib": round(b / 2**30, 2),
                                                        **({"room_gib": round(room / 2**30, 2)} if room is not None else {}),
                                                        # what that figure is made of, where the device says (a card)
-                                                       **({"room_parts_gib": {part: round(size / 2**30, 2) for part, size in pool.room_parts()[n].items()}}
-                                                          if n in pool.room_parts() else {})}
-                                                   for n, (a, b, room) in pool.holding().items()},
+                                                       **({"room_parts_gib": {part: round(size / 2**30, 2) for part, size in parts[n].items()}} if n in parts else {})}
+                                                   for held in [pool.holding()] for parts in [pool.room_parts()] for n, (a, b, room) in held.items()},
                                          # since this front started: for the host's usage statistics (``usage``)
                                          "served": {**pool.served, "failed": dict(pool.served["failed"])},
                                          # for the pool's record (``record``): what wrote answers whole, and what the model takes
@@ -2846,16 +2867,8 @@ def main(argv: list[str] | None = None) -> None:
                 if held and said != holdings.get(weights):  # said again when a figure changes by 0.01 GiB
                     holdings[weights] = said
                     print(f"HOLDS {weights}: {said}", flush=True)
-                parts = pool.room_parts()
-                for name, (_, planned, room) in held.items():  # a device that holds less than it did: by how much, and what took it
-                    if room is None:
-                        continue
-                    before = rooms.get((weights, name))
-                    fell = None if before is None else room_fell(name, before, (room, parts.get(name)), planned)
-                    if before is None or fell is not None or room > before[0]:  # (held against what was last said, or the most since)
-                        rooms[weights, name] = (room, parts.get(name))
-                    if fell is not None:
-                        print(fell, flush=True)
+                for fell in falls_said(rooms.setdefault(weights, {}), held, pool.room_parts()):  # a device that holds less than it did, and what took it
+                    print(fell, flush=True)
                 counts = tuple(sorted(pool.checked.items()))
                 if counts and counts != tallies.get(weights):  # said when it has changed, not for every answer
                     tallies[weights] = counts

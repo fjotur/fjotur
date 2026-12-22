@@ -2826,6 +2826,25 @@ def test_a_device_that_runs_models_whole_is_not_said_to_have_a_reading_that_was_
         close()
 
 
+def test_a_room_that_goes_up_and_down_is_said_once_for_each_new_low_and_a_device_that_left_is_held_against_nothing():
+    """What other programs use of a card comes and goes: a fall is held against the least the device was last
+    said to hold, so the same low is not said at every turn, and a slow fall in small steps is said once it adds up.
+    A device that is no longer of the layout is forgotten: back, it is held against what it holds then."""
+    from fjotur.front import falls_said
+
+    mib, rooms = 2**20, {}
+    look = lambda room, name="c": falls_said(rooms, {name: (0, 0, room)} if room is not None else {}, {})  # noqa: E731
+    assert look(1024 * mib) == []  # first seen
+    assert look(1000 * mib) == [] and look(976 * mib) == []  # steps of 24 MiB: not yet
+    assert look(960 * mib) == ["ROOM FELL on c: it holds 0.94 GiB, 1.00 before; it does not say what took it"]  # 64 MiB in all: said
+    assert look(890 * mib) == ["ROOM FELL on c: it holds 0.87 GiB, 0.94 before; it does not say what took it"]  # and held against that from here
+    assert look(1024 * mib) == [] and look(890 * mib) == []  # up and down again: the same low, said already
+    assert len(look(820 * mib)) == 1  # a new low
+    assert look(None) == [] and rooms == {}  # it left
+    assert look(500 * mib) == [] and rooms == {"c": (500 * mib, None)}  # back: nothing to hold it against
+    assert look(None, "c") == [] and falls_said(rooms, {"d": (0, 0, None)}, {}) == [] and rooms == {}  # one that says no figure
+
+
 def test_a_device_that_holds_less_than_it_did_is_said_with_what_took_the_room_and_what_follows():
     """A layout is made once by what a device says it holds. A card came to say 1.24 GiB less after reading long
     prompts, less than its layout counted on, and nothing said so or why: the layout stood, and one made anew (a
@@ -2844,6 +2863,9 @@ def test_a_device_that_holds_less_than_it_did_is_said_with_what_took_the_room_an
                     "put less there, or not fit")
     # another model of the pool warmed on the device: that is a part too (``share``), and is what is named
     said = room_fell("c", (5 * gib, {**parts, "other_models": 0}), (3 * gib, {**parts, "other_models": 2 * gib}), 2 * gib)
+    assert said == "ROOM FELL on c: it holds 3.00 GiB, 5.00 before; the pool's other models hold or count on 0.00 -> 2.00 GiB"
+    # a device that came to be shared since: the other models' part was not named before, and counts as nothing then
+    said = room_fell("c", (5 * gib, parts), (3 * gib, {**parts, "other_models": 2 * gib}), 2 * gib)
     assert said == "ROOM FELL on c: it holds 3.00 GiB, 5.00 before; the pool's other models hold or count on 0.00 -> 2.00 GiB"
     # a device that does not say what its room is made of (one from before it was said, or not a card)
     assert room_fell("c", (5 * gib, None), (4 * gib, None), 3 * gib) == "ROOM FELL on c: it holds 4.00 GiB, 5.00 before; it does not say what took it"
