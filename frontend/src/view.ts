@@ -422,6 +422,13 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
   });
 }
 
+// How many answered conversations a model keeps, as a line of the page's words: keeping none has its own, since every
+// turn then reads the whole conversation again. Null where the pool does not say.
+export function keptLine(kept: number | null): { key: string; vars?: { count: number } } | null {
+  if (kept == null) return null;
+  return kept > 0 ? { key: "m.kept", vars: { count: kept } } : { key: "m.keptNone" };
+}
+
 // Why the host did not switch the model, as a line of the page's words; null for what any change may be refused with.
 export function serveRefused(code: string, data: Record<string, unknown>, model: string): { key: string; vars?: Record<string, unknown> } | null {
   if (code === "busy") return { key: "serve.busy" };

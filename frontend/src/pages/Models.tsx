@@ -188,6 +188,10 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
   // The figure says what the colour says, for whoever cannot tell the colours apart: how much, and how much of the pool.
   const need = fit.bytes == null ? null : t(fit.atLeast ? "fit.atLeast" : "fit.need", { size: view.gib(fit.bytes) });
   const share = fit.share == null ? null : t("fit.share", { pct: Math.round(fit.share * 100) });
+  const keptText = (kept: number | null) => {
+    const line = view.keptLine(kept);
+    return line && t(line.key, line.vars ?? {});
+  };
   return (
     <div className={`model hover-actions${m.running ? " running" : m.ready.length ? "" : " absent"}${dropBefore ? " drop-before" : ""}`} onDragOver={onDragOver} onDrop={onDrop}>
       <div className="handle" role="button" tabIndex={0} draggable ref={handle} aria-label={t("arrange.moveModel", { model: view.shortName(m.name) })} title={t("arrange.handle")}
@@ -197,14 +201,14 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
         <div className="name">{view.shortName(m.name)}</div>
         <div className="muted small fit-line">
           {need ? <span className="fit" title={t(`fit.${fit.tone}`)}><i className={`fit-dot ${fit.tone}`} aria-hidden="true" /><span className="sr">{t(`fit.${fit.tone}`)}</span>{[need, share].filter(Boolean).join(" · ")}</span> : null}
-          {m.running && m.kept && !(m.context && m.contexts.length) ? <span>{t("m.kept", { count: m.kept })}</span> : null}
+          {m.running && !(m.context && m.contexts.length) && keptText(m.kept) ? <span>{keptText(m.kept)}</span> : null}
         </div>
         {m.running && m.context && m.contexts.length ? (
           <select className="small-select" aria-label={t("ctx.label")} value={m.context} onChange={(e) => chooseContext(m.name, Number(e.target.value))}>
             {m.contexts.some((c) => c.tokens === m.context) ? null : <option value={m.context}>{view.contextLabel(m.context)}</option>}
             {m.contexts.map((c) => (
               <option key={c.tokens} value={c.tokens} disabled={!c.fits} title={c.why ?? undefined}>
-                {c.fits ? [c.seats ? t("ctx.seats", { size: view.contextLabel(c.tokens), seats: c.seats }) : view.contextLabel(c.tokens), c.kept ? t("m.kept", { count: c.kept }) : null].filter(Boolean).join(" · ")
+                {c.fits ? [c.seats ? t("ctx.seats", { size: view.contextLabel(c.tokens), seats: c.seats }) : view.contextLabel(c.tokens), keptText(c.kept)].filter(Boolean).join(" · ")
                   : c.fileMost ? t("ctx.fileMost", { size: view.contextLabel(c.tokens), most: view.contextLabel(c.fileMost) })
                   : c.short ? t("ctx.short", { size: view.contextLabel(c.tokens), more: view.gib(c.short.bytes) })
                   : t("ctx.noFit", { size: view.contextLabel(c.tokens) })}

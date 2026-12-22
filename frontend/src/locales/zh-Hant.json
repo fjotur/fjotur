@@ -32,6 +32,7 @@
   "m.running": "執行中",
   "m.kept_one": "記住 {{count}} 段對話",
   "m.kept_other": "記住 {{count}} 段對話",
+  "m.keptNone": "每輪重讀",
   "m.downloading": "下載中 {{pct}}%",
   "m.failed": "下載失敗",
   "m.noRoom": "磁碟還差 {{missing}}",

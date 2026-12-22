@@ -132,6 +132,24 @@ test("the lengths a model may be served for are listed shortest first, with what
   expect([8192, 131072, 3000].map(view.contextLabel)).toEqual(["8K", "128K", "3000"]);
 });
 
+test("what a model keeps of its conversations is said when it keeps none too, and not where the pool does not say", () => {
+  expect(view.keptLine(null)).toBe(null);
+  expect(view.keptLine(0)).toEqual({ key: "m.keptNone" });
+  expect(view.keptLine(2)).toEqual({ key: "m.kept", vars: { count: 2 } });
+});
+
+test("keeping none is told apart from not being told, for the model served and for each length that fits", () => {
+  const placed = { ...pool, models: { ...pool.models, m14: { ...(pool.models?.m14 || {}), context: 32768, kept: 0, contexts: {
+    "8192": { fits: true as const, seats: 6, kept: 2 },
+    "32768": { fits: true as const, seats: 1, kept: 0 },
+    "65536": { fits: true as const, seats: 1 },
+    "131072": { fits: false as const, why: "no room", kept: 0 },
+  } } } };
+  const m = view.models(catalog, view.machines(status, placed, NOW), placed).find((x) => x.name === "m14")!;
+  expect(m.kept).toBe(0);
+  expect(m.contexts.map((c) => c.kept)).toEqual([2, 0, null, null]);
+});
+
 describe("summary", () => {
   test("counts only machines online and names the largest model that fits", () => {
     const list = view.machines(status, pool, NOW);

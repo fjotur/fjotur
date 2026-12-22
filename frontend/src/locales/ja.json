@@ -32,6 +32,7 @@
   "m.running": "実行中",
   "m.kept_one": "会話を {{count}} 件記憶",
   "m.kept_other": "会話を {{count}} 件記憶",
+  "m.keptNone": "毎回読み直す",
   "m.downloading": "ダウンロード中 {{pct}}%",
   "m.failed": "ダウンロード失敗",
   "m.noRoom": "ディスクがあと {{missing}} 足りません",
