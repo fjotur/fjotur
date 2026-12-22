@@ -30,6 +30,9 @@ from typing import Callable
 
 from fjotur import release_manifest, signed
 
+# What a person pastes to install Fjotur, or to install it again over what is there: as the README says it.
+INSTALL = {True: 'powershell -ExecutionPolicy ByPass -c "irm {0}/releases/latest/download/install.ps1 | iex"',
+           False: "curl -LsSf {0}/releases/latest/download/install.sh | sh"}
 FILES = ("signed.py", "release_manifest.py", "install_release.py")
 MANIFEST = "manifest.json"
 # The CUDA a card's driver must run at least for each list built for a card, newest first; a machine with no NVIDIA
@@ -37,6 +40,15 @@ MANIFEST = "manifest.json"
 # The engine on a card has run on cu132's (2026-12-08, driver 617.42); cu126's, a different torch, not yet.
 BACKENDS = (((13, 2), "cu132"), ((12, 6), "cu126"))
 NONE = "none"
+
+
+class NotHere(Exception):
+    """A release that is what it says, and cannot be installed on this machine as it is: installing it another way would
+    meet the same."""
+
+
+class NotFinished(Exception):
+    """A release that is what it says, whose installing stopped part way."""
 
 
 def pylock(backend: str) -> str:
@@ -72,13 +84,13 @@ def backend(said: str | None) -> str:
     # "CUDA Version: 13.2"; newer drivers say "CUDA UMD Version: 13.4" (the CUDA their user-mode driver runs)
     found = re.search(r"CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)", said)
     if not found:
-        raise signed.Bad("nvidia-smi does not say which CUDA this card's driver runs")
+        raise NotHere("nvidia-smi does not say which CUDA this card's driver runs")
     runs = (int(found.group(1)), int(found.group(2)))
     for least, name in BACKENDS:
         if runs >= least:
             return name
     least = ".".join(map(str, BACKENDS[-1][0]))
-    raise signed.Bad(f"this card's driver runs CUDA {runs[0]}.{runs[1]}; Fjotur needs a driver that runs {least} or "
+    raise NotHere(f"this card's driver runs CUDA {runs[0]}.{runs[1]}; Fjotur needs a driver that runs {least} or "
                      "newer: update the card's driver, then install again")
 
 
@@ -218,7 +230,7 @@ def install(release: release_manifest.Release, files: pathlib.Path, places: Plac
         run([uv, "pip", "install", "--python", str(env), "--no-build", "--no-deps", "--require-hashes", "-r", str(own)])
     except subprocess.CalledProcessError as e:
         shutil.rmtree(env, ignore_errors=True)
-        raise signed.Bad(f"uv could not install it (it says why above): {' '.join(map(str, e.cmd[1:3]))}") from e
+        raise NotFinished(f"uv could not install it (it says why above): {' '.join(map(str, e.cmd[1:3]))}") from e
     return env
 
 
@@ -248,7 +260,7 @@ def put_in_place(release: release_manifest.Release, files: pathlib.Path, places:
     tool = re.search(r"^fjotur ", listed(uv), re.M) is not None
     for found in {pathlib.Path(p) for p in (which("fjotur"), places.command()) if p and os.path.lexists(p)}:
         if not ours(places, found, tool=tool):
-            raise signed.Bad(f"another program called fjotur is already here ({found}), not this one; it is left as it is")
+            raise NotHere(f"another program called fjotur is already here ({found}), not this one; it is left as it is")
     env = install(release, files, places, uv=uv, run=run, said_by_card=said_by_card, say=say)
     switch(places, env, uv=uv, run=run, tool=tool, say=say)
     return env
@@ -290,5 +302,5 @@ def main(argv=None, now=time.time, trusted=None, run=None, said_by_card=nvidia_s
         put_in_place(release, args.files, places, uv=args.uv, run=run, said_by_card=said_by_card(), listed=listed,
                      which=which)
         seen.accept(release)  # from now on this machine takes nothing older
-    except (OSError, signed.Bad) as e:
+    except (OSError, signed.Bad, NotHere, NotFinished) as e:
         sys.exit(f"not installed: {e}")

@@ -24,9 +24,9 @@ def test_the_list_is_the_one_the_cards_driver_runs(said, chosen):
 
 
 def test_a_driver_too_old_or_unread_stops_rather_than_guessing():
-    with pytest.raises(signed.Bad, match="update the card's driver"):
+    with pytest.raises(install_release.NotHere, match="update the card's driver"):
         install_release.backend(SMI.format("12.4"))
-    with pytest.raises(signed.Bad, match="does not say"):
+    with pytest.raises(install_release.NotHere, match="does not say"):
         install_release.backend("NVIDIA-SMI has failed")
 
 

@@ -101,11 +101,64 @@ def test_a_changed_file_is_not_installed(machine):
         assert go() == 2
     finally:
         fjotur.upgrade.fetch = real
-    assert uv.asked == [] and "not the file release 1.6.0 signed" in said[-1]
+    assert uv.asked == [] and "not the file release 1.6.0 signed" in said[-2]
+    # who changed that file could have changed the installer beside it, which nothing checks: it is not offered
+    assert "do not install Fjotur again for now" in said[-1] and not any("install.sh" in line for line in said)
     assert (tmp_path / "bin" / "fjotur").resolve() == (data / "envs" / "1.5.0-none-1" / "bin" / "fjotur").resolve()
+
+
+@pytest.mark.parametrize("wrong", ["another key", "older than was seen"])
+def test_a_release_its_owner_did_not_sign_or_an_old_one_offers_no_other_way_in(machine, wrong):
+    go, publish, said, uv, tmp_path, data = machine
+    if wrong == "another key":
+        real = (tmp_path / "owner.pub").read_text()
+        subprocess.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "x", "-f", str(tmp_path / "other")], check=True)
+        (tmp_path / "other").rename(tmp_path / "owner")
+        (tmp_path / "other.pub").rename(tmp_path / "owner.pub")
+        publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+        (tmp_path / "owner.pub").write_text(real)
+    else:
+        release_manifest.Seen(tmp_path / "settings" / "release-seen.json").accept(release_manifest.Release("1.7.0", "stable", 1, 2, {}, b""))
+        publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+    assert go() == 2 and uv.asked == [] and "do not install Fjotur again for now" in said[-1]
+    assert not any("install.sh" in line for line in said)
+
+
+def test_a_release_that_is_its_owner_s_and_could_not_be_installed_offers_the_install_command(machine):
+    go, publish, said, uv, tmp_path, data = machine
+    publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+    asked = uv.__class__.__call__
+
+    class Failing(uv.__class__):
+        def __call__(self, words):
+            if words[1:3] == ["pip", "install"]:
+                raise subprocess.CalledProcessError(1, words)
+            return asked(self, words)
+
+    uv.__class__ = Failing
+    assert go() == 2 and "uv could not install it" in said[-2] and f"{REPOSITORY}/releases/latest/download/install.sh | sh" in said[-1]
+    assert (tmp_path / "bin" / "fjotur").resolve() == (data / "envs" / "1.5.0-none-1" / "bin" / "fjotur").resolve()
+
+
+@pytest.mark.parametrize("kept_back", ["manifest.json", "fjotur-1.6.0-py3-none-any.whl", "pylock.none.toml"])
+def test_a_release_not_all_of_which_can_be_fetched_is_tried_again_later_and_no_other_way_in_is_offered(machine, monkeypatch, kept_back):
+    go, publish, said, uv, *_ = machine
+    publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+    import fjotur.upgrade
+
+    real = fjotur.upgrade.fetch
+
+    def fetch(opener, url, into):
+        if url.endswith("/" + kept_back):
+            raise OSError(f"404 {url}")
+        real(opener, url, into)
+
+    monkeypatch.setattr(fjotur.upgrade, "fetch", fetch)
+    assert go() == 2 and uv.asked == [] and "404" in said[-2] and "try again later" in said[-1]
+    assert not any("install.sh" in line for line in said)
 
 
 def test_a_fjotur_its_installer_did_not_put_here_says_to_run_the_installer(tmp_path):
     said = []
     assert upgrade(said.append, version="1.5.0", settings_folder=tmp_path, prefix=tmp_path / ".venv") == 2
-    assert "run the installer" in said[-1]
+    assert "install.sh | sh" in said[-1] or "install.ps1 | iex" in said[-1]

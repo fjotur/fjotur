@@ -54,12 +54,12 @@ def upgrade(say, *, version: str, settings_folder: pathlib.Path, prefix: pathlib
     uv = uv_beside(envs, windows)
     if envs.name != "envs" or not (envs / "command").exists() or uv is None:
         say("this Fjotur was not put here by its installer (it runs from a checkout, or uv installed it), so it cannot "
-            "check an upgrade itself: run the installer from Fjotur's download page, which checks it")
+            f"check an upgrade itself. The installer does:\n  {install_release.INSTALL[windows].format(repository)}")
         return 2
     keys = [signed.public_key(line) for line in (release_manifest.TRUSTED if trusted is None else trusted)]
     seen = release_manifest.Seen(settings_folder / "release-seen.json")
     with tempfile.TemporaryDirectory(prefix="fjotur-upgrade-") as folder:
-        files = pathlib.Path(folder)
+        files, here = pathlib.Path(folder), False
         try:
             for name in (install_release.MANIFEST, install_release.MANIFEST + ".sig"):
                 fetch(opener, f"{repository}/releases/latest/download/{name}", files / name)
@@ -77,12 +77,27 @@ def upgrade(say, *, version: str, settings_folder: pathlib.Path, prefix: pathlib
             for name in release.files:
                 if name.endswith(".whl") or name.startswith("pylock."):
                     fetch(opener, f"{repository}/releases/download/v{release.version}/{name}", files / name)
+            here = True  # all of it: what goes wrong from now on is this machine's, not what it was given
             places = install_release.Places(envs, bin_dir(uv), settings_folder, windows=windows)
             install_release.put_in_place(release, files, places, uv=uv, run=run, said_by_card=said_by_card(),
                                          listed=listed, which=which, say=say)
             seen.accept(release)
-        except (OSError, signed.Bad, subprocess.CalledProcessError) as e:
+        except signed.Bad as e:
+            # Not the owner's, or not as the owner signed it. The installer would come from the same place, and nothing
+            # checks it before it runs: who changed the one could have changed the other. So it is not offered here.
             say(f"not upgraded: {e}")
+            say(f"Fjotur {version} goes on as it was. What was offered is not what Fjotur's owner signed: do not install Fjotur again for now, "
+                f"and please report this (how: {repository}/security/policy)")
+            return 2
+        except install_release.NotHere as e:
+            say(f"not upgraded: {e}")
+            return 2
+        except (OSError, install_release.NotFinished, subprocess.CalledProcessError) as e:
+            say(f"not upgraded: {e}")
+            if not here:  # whoever keeps a file back may want the installer fetched instead, which nothing checks: not offered
+                say(f"Fjotur {version} goes on as it was; try again later")
+            else:
+                say(f"To upgrade another way, paste the install command; settings and models stay:\n  {install_release.INSTALL[windows].format(repository)}")
             return 2
     say(f"upgraded to {release.version}; the one before is kept beside it")
     return 0

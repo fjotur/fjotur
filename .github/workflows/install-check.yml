@@ -264,13 +264,15 @@ jobs:
           $still = $places | Where-Object { Test-Path $_ }
           if ($still) { Get-Process | Where-Object { $_.Path -like "*fjotur*" } | Format-Table Id, Path; throw "still there a minute on: $still" }
 
+  # Upgraded from the release before, as its owner does it: what is on the disk and what runs are then both the new one.
+  # After a release, from the one before it, by `fjotur upgrade`. With `checkout`, before the commit is tagged, from the
+  # newest release to this commit by its own installer (install/try_release.py says what is other than in a release), after
+  # releases it must refuse. What that cannot see, the owner's signature and GitHub's own addresses, the first way sees.
   windows-upgrade:
-    # From the release before, as its owner would: what is on the disk and what runs are then both the new one. After a
-    # release, from the one before it; with `checkout`, from the newest one to this commit, by the way a release goes
-    # (install/try_upgrade.py), so that it is seen before the commit is tagged.
+    # The machine is a member of a pool that something else drives, as most are.
     if: github.repository == 'fjotur/fjotur'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read  # the list of releases; the checkout, when it goes to this commit
     defaults:
@@ -283,6 +285,14 @@ jobs:
         if: env.CHECKOUT
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          version: "0.13.13"  # the installers' uv (install.sh UV_VERSION): it writes the release's lists
+          enable-cache: false  # nothing kept for another run to read, a release's least of all
+      - name: The command goes where it goes for anyone
+        if: env.CHECKOUT
+        run: '"UV_TOOL_BIN_DIR=$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV'  # (setup-uv names another place)
       - name: Install the release before
         env:
           GH_TOKEN: ${{ github.token }}
@@ -299,54 +309,196 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "BEFORE=$before", "NEW=$new" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Join a pool
+        timeout-minutes: 20
+        run: |
+          # The pool's driver is a copy of what was installed, in folders of its own, run by hand: another machine's part.
+          $mine = Get-Content "$env:LOCALAPPDATA\fjotur\envs\command"
+          $drive = "$env:RUNNER_TEMP\driver"
+          fjotur uninstall  # (the driver's page and the member's are on one port: the driver is there first)
+          Copy-Item -Recurse $mine "$drive\env"
+          $was = $env:APPDATA, $env:LOCALAPPDATA
+          $env:APPDATA = "$drive\roaming"; $env:LOCALAPPDATA = "$drive\local"
+          $settings = "$drive\host.toml"
+          & "$drive\env\Scripts\python.exe" -m fjotur.app pool create --settings $settings --model $env:MODEL --address "127.0.0.1:47311" --name driver --yes --no-install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Add-Content $settings "`n[yield]`nkeep_free_gib = 0.5"
+          Start-Process "$drive\env\Scripts\python.exe" -ArgumentList "-m", "fjotur.host", "run", "--forever", "--settings", $settings, "--log", "$drive\host.log" -WindowStyle Hidden
+          $said = & "$drive\env\Scripts\python.exe" -m fjotur.app invite member --settings $settings
+          $invite = [regex]::Match(($said -join "`n"), 'fj1\.\S+').Value
+          $env:APPDATA, $env:LOCALAPPDATA = $was
+          if (-not $invite) { throw "no invite" }
           @'
-          # What is on the disk and what runs, set against the environments that were there before.
-          param([string]$before, [string]$new)
+          # Whether the driver has the member with it, up to $most seconds.
+          param([int]$most = 300)
+          $drive = "$env:RUNNER_TEMP\driver"
+          for ($i = 0; $i -lt $most; $i += 5) {
+            $said = & "$drive\env\Scripts\python.exe" -m fjotur.app pool --settings "$drive\host.toml"
+            if ($said -match "member\.cpu \(machine member\)") { "the pool has the member's unit after $i s"; exit 0 }
+            Start-Sleep 5
+          }
+          $said; "== driver"; Get-Content "$drive\host.log" -Tail 60; "== member"; Get-Content "$env:APPDATA\fjotur\host.log" -Tail 60
+          throw "the pool does not have the member"
+          '@ | Set-Content "$env:RUNNER_TEMP\in-the-pool.ps1"
+          @'
+          # What the owner has here: the settings, the credential and the models' files.
+          $folder = "$env:APPDATA\fjotur"
+          $files = @("$folder\host.toml", "$folder\secrets\credential.json") + @(Get-ChildItem "$env:LOCALAPPDATA\fjotur\models" -Recurse -Filter "*.npz" | ForEach-Object FullName)
+          if ($files.Count -lt 3) { throw "no model is here yet" }
+          $files | Sort-Object | ForEach-Object { "$((Get-FileHash $_).Hash) $_" }
+          '@ | Set-Content "$env:RUNNER_TEMP\owned.ps1"
+          @'
+          # What is on the disk ($now), and that the command and all that runs of this machine's are it.
+          param([string]$new)
           $envs = "$env:LOCALAPPDATA\fjotur\envs"
           $now = Split-Path -Leaf (Get-Content "$envs\command")
-          if ($now -eq $before) { throw "the version on the disk is still $before" }
           for ($i = 0; $i -lt 60; $i++) {
             if ((Get-FileHash "$HOME\.local\bin\fjotur.exe").Hash -eq (Get-FileHash "$envs\$now\Scripts\fjotur.exe").Hash) { break }
             Start-Sleep 1
           }
           $said = fjotur version
           "the command says $said, from $now, after $i s"
-          if ($i -ge 60 -or -not ($said -match [regex]::Escape($new))) { throw "the fjotur command is not the new one" }
-          Start-Sleep 20
+          if ($i -ge 60 -or -not ($said -match [regex]::Escape($new))) { throw "the fjotur command is not $new" }
           $running = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.' } |
             ForEach-Object { [regex]::Match($_.CommandLine, 'fjotur\\envs\\([^\\"]+)').Groups[1].Value } | Where-Object { $_ } | Sort-Object -Unique
           "running from: $($running -join ', ')"
           if (-not $running) { throw "no host runs" }
-          if ($running | Where-Object { $_ -ne $now }) { throw "an older version still runs" }
-          '@ | Set-Content "$env:RUNNER_TEMP\both-new.ps1"
-      - name: Upgrade it
+          if ($running | Where-Object { $_ -ne $now }) { throw "another version runs than the one on the disk" }
+          '@ | Set-Content "$env:RUNNER_TEMP\one-version.ps1"
+          New-Item -ItemType Directory -Force "$env:APPDATA\fjotur" | Out-Null
+          Set-Content "$env:APPDATA\fjotur\host.toml" "weights = []`n`n[yield]`nkeep_free_gib = 0.5"
+          $invite | fjotur join --yes --no-wait
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\in-the-pool.ps1" 900
+          Start-Sleep 30  # (a model just downloaded is laid out, and its unit started again)
+          & "$env:RUNNER_TEMP\owned.ps1" | Tee-Object "$env:RUNNER_TEMP\owned.txt"
+          & "$env:RUNNER_TEMP\one-version.ps1" $env:BEFORE.TrimStart('v')
+      - name: A release that is not right changes nothing
+        if: env.CHECKOUT
+        timeout-minutes: 15
         run: |
-          $before = Split-Path -Leaf (Get-Content "$env:LOCALAPPDATA\fjotur\envs\command")
-          if ($env:CHECKOUT) {
-            $uv = (Get-ChildItem "$env:LOCALAPPDATA\fjotur\uv\*\uv.exe" | Select-Object -Last 1).FullName
-            $python = & $uv python find --managed-python 3.13
-            & $python install\try_upgrade.py --uv $uv
-          } elseif ([version]$env:BEFORE.TrimStart('v') -le [version]'1.10.1') {
+          function Hosts { (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.host run' -and $_.CommandLine -match 'fjotur\\envs' }).ProcessId -join ' ' }
+          $command = Get-Content "$env:LOCALAPPDATA\fjotur\envs\command"; $hosts = Hosts
+          foreach ($spoil in "wheel", "key", "expired") {
+            uv run --no-project --python 3.13 python install\try_release.py --spoil $spoil
+            if (-not $LASTEXITCODE) { throw "a release with its $spoil wrong was installed" }
+            if ((Get-Content "$env:LOCALAPPDATA\fjotur\envs\command") -ne $command -or (Hosts) -ne $hosts) { throw "it was refused, and what was there changed" }
+          }
+          $global:LASTEXITCODE = 0
+          & "$env:RUNNER_TEMP\one-version.ps1" $env:BEFORE.TrimStart('v')
+          & "$env:RUNNER_TEMP\in-the-pool.ps1" 60
+      - name: Upgrade it
+        timeout-minutes: 15
+        run: |
+          $before = Get-Content "$env:LOCALAPPDATA\fjotur\envs\command"
+          if ($env:CHECKOUT) { uv run --no-project --python 3.13 python install\try_release.py }
+          elseif ([version]$env:BEFORE.TrimStart('v') -le [version]'1.10.1') {
             # `fjotur upgrade` could not replace its own command on Windows up to 1.10.1: the installer is run again
             powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
           } else { fjotur upgrade }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP\both-new.ps1" $before $env:NEW
+          if ((Get-Content "$env:LOCALAPPDATA\fjotur\envs\command") -eq $before) { throw "the version on the disk is still the one before" }
+          Start-Sleep 20
+          & "$env:RUNNER_TEMP\one-version.ps1" $env:NEW
+      - name: It is the same member of the same pool, with its models
+        timeout-minutes: 10
+        run: |
+          & "$env:RUNNER_TEMP\in-the-pool.ps1"
+          $now = & "$env:RUNNER_TEMP\owned.ps1"; $was = Get-Content "$env:RUNNER_TEMP\owned.txt"
+          $now
+          if (Compare-Object $was $now) { throw "its settings, its credential or its models are not as they were" }
       - name: Again, with the fjotur command in use, as `fjotur upgrade` has it
         if: env.CHECKOUT
+        timeout-minutes: 15
         run: |
-          $before = Split-Path -Leaf (Get-Content "$env:LOCALAPPDATA\fjotur\envs\command")
           $held = Start-Process fjotur -ArgumentList "join" -WindowStyle Hidden -PassThru  # it waits to be given an invite
           Start-Sleep 5
           if ($held.HasExited) { throw "the command that was to be in use has ended" }
-          $uv = (Get-ChildItem "$env:LOCALAPPDATA\fjotur\uv\*\uv.exe" | Select-Object -Last 1).FullName
-          $said = & (& $uv python find --managed-python 3.13) install\try_upgrade.py --uv $uv 2>&1 | ForEach-Object { "$_" }
+          $said = uv run --no-project --python 3.13 python install\try_release.py 2>&1 | ForEach-Object { "$_" }
           $code = $LASTEXITCODE
           $said
           if ($code) { exit $code }
           if (-not ($said -match "a moment after this one ends")) { throw "the command was not in use: this looked at nothing" }
           taskkill /PID $held.Id /T /F
-          & "$env:RUNNER_TEMP\both-new.ps1" $before $env:NEW
+          Start-Sleep 20
+          & "$env:RUNNER_TEMP\one-version.ps1" $env:NEW
+          & "$env:RUNNER_TEMP\in-the-pool.ps1"
+
+  upgrade:
+    # The same on a Mac and on Linux, on a machine in no pool yet.
+    if: github.repository == 'fjotur/fjotur'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read  # the list of releases; the checkout, when it goes to this commit
+    defaults:
+      run:
+        shell: bash
+    env:
+      CHECKOUT: ${{ inputs.checkout && 'yes' || '' }}
+    steps:
+      - name: Let the user linger, as a server's administrator would
+        if: runner.os == 'Linux'
+        run: sudo loginctl enable-linger "$USER"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          version: "0.13.13"  # the installers' uv (install.sh UV_VERSION): it writes the release's lists
+          enable-cache: false  # nothing kept for another run to read, a release's least of all
+      - name: Install the release before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          versions="$(gh api "repos/fjotur/fjotur/releases?per_page=50" --jq '.[] | select(.draft or .prerelease | not) | .tag_name' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -t. -k1,1nr -k2,2nr -k3,3nr)"
+          if [ -n "$CHECKOUT" ]; then
+            before="$(sed -n 1p <<<"$versions")"; new="$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' pyproject.toml)"
+          else before="$(sed -n 2p <<<"$versions")"; new="$(sed -n 1p <<<"$versions")"; fi
+          [ -n "$before" ] && [ -n "$new" ]
+          echo "from $before to $new"
+          curl -LsSf "https://github.com/fjotur/fjotur/releases/download/v$before/install.sh" | sh
+          { echo "BEFORE=$before"; echo "NEW=$new"; } >> "$GITHUB_ENV"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          cat > "$RUNNER_TEMP/one-version.sh" <<'EOF'
+          # What is on the disk, and that the command and all that runs are it.
+          set -eu
+          now="$(basename "$(cat "$HOME/.local/share/fjotur/envs/command")")"
+          said="$("$HOME/.local/bin/fjotur" version)"
+          at="$(readlink "$HOME/.local/bin/fjotur")"
+          echo "the command says $said, from $at"
+          case "$said" in *"$1"*) ;; *) echo "the fjotur command is not $1"; exit 1 ;; esac
+          case "$at" in */envs/"$now"/*) ;; *) echo "the command is not the version on the disk ($now)"; exit 1 ;; esac
+          running="$(ps -axww -o command= | grep -E -- '-m fjotur\.' | grep -oE 'fjotur/envs/[^/]+' | sort -u)"
+          echo "running from: $running"
+          [ "$running" = "fjotur/envs/$now" ] || { echo "not only the version on the disk runs"; ps -axww -o pid=,command= | grep fjotur; exit 1; }
+          EOF
+      - name: It runs
+        run: sleep 20; bash "$RUNNER_TEMP/one-version.sh" "$BEFORE"
+      - name: A release that is not right changes nothing
+        if: env.CHECKOUT
+        run: |
+          command="$(cat "$HOME/.local/share/fjotur/envs/command")"; hosts="$(pgrep -f 'fjotur\.host run' | sort)"
+          for spoil in wheel key expired; do
+            if uv run --no-project --python 3.13 python install/try_release.py --spoil "$spoil"; then echo "a release with its $spoil wrong was installed"; exit 1; fi
+            [ "$(cat "$HOME/.local/share/fjotur/envs/command")" = "$command" ] && [ "$(pgrep -f 'fjotur\.host run' | sort)" = "$hosts" ]
+          done
+          bash "$RUNNER_TEMP/one-version.sh" "$BEFORE"
+      - name: Upgrade it
+        run: |
+          before="$(cat "$HOME/.local/share/fjotur/envs/command")"
+          if [ -n "$CHECKOUT" ]; then uv run --no-project --python 3.13 python install/try_release.py; else fjotur upgrade; fi
+          [ "$(cat "$HOME/.local/share/fjotur/envs/command")" != "$before" ]
+          sleep 20
+          bash "$RUNNER_TEMP/one-version.sh" "$NEW"
+          curl -fsS -o /dev/null http://127.0.0.1:47315/
 
   linux:
     if: github.repository == 'fjotur/fjotur'
