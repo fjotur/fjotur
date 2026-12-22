@@ -705,7 +705,7 @@ def test_a_join_run_again_after_its_host_took_the_invite_goes_on_rather_than_bei
 def test_a_pool_is_not_made_where_another_program_has_one_of_its_ports(tmp_path):
     settings, hosts = tmp_path / "host.toml", []
     code, said = run(["pool", "create", "--yes", "--settings", str(settings)], tmp_path, reach=Reach(), run_host=hosts.append,
-                     port_free=lambda port: port != 47312)
+                     port_free=lambda port: port != 47312, listening=lambda port: port == 47312)
     assert code == 2 and "port 47312 is already taken" in said and "47311" not in said
     assert not settings.exists() and not hosts
 
@@ -949,3 +949,47 @@ def test_what_a_host_said_before_a_new_wait_began_is_not_taken_for_how_it_goes(t
 
     assert follow(tmp_path, lambda line: None, driver=True, clock=lambda: now[0], sleep=sleep, model=name)
     assert cannot_start(no_room) == "disk" and cannot_start(no_room, name) is None  # another model's download is not this one's
+
+
+def test_a_pool_that_serves_keeps_its_model_where_the_new_one_fits_neither_its_machines_nor_the_disk(tmp_path):
+    """A machine that has just left is still listed in the pool's view: it lends nothing, and does not excuse the look."""
+    from fjotur import snapshot
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import read_settings
+
+    settings, gib, small, large = tmp_path / "host.toml", 1024**3, "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-14B-Instruct"
+    run(["pool", "create", "--yes", "--no-wait", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    made = settings.read_text()
+
+    def switch(devices, laptop_gib, disk_gib=100):
+        snapshot.write(tmp_path / "status.json", {"disk_free_bytes": disk_gib * gib})
+        snapshot.write(tmp_path / "pool.json", {"devices": devices, "models": {small: {"layout": "24 layers on mini.cpu"}},
+                       "machines": {read_settings(made).machine: {}, "laptop": {"units": {"laptop.cpu": {"memory_bytes": laptop_gib * gib}}}}})
+        return run(["pool", "create", "--no-wait", "--yes", "--model", large, "--settings", str(settings)], tmp_path,
+                   memory_now=lambda: Reading(16 * gib, 7 * gib))
+
+    code, said = switch({}, 40)  # it left
+    assert code == 2 and "nothing changed" in said and settings.read_text() == made
+    code, said = switch({"laptop.cpu": {}}, 1)  # here, and lending little
+    assert code == 2 and "the pool's machines can lend now" in said and settings.read_text() == made
+    code, said = switch({"laptop.cpu": {}}, 40, disk_gib=8)
+    assert code == 2 and "the disk has 8.0 GiB" in said and settings.read_text() == made
+    assert switch({"laptop.cpu": {}}, 40)[0] == 0 and read_settings(settings.read_text()).front.model == large
+
+
+def test_a_port_a_pool_just_removed_leaves_behind_is_waited_for_and_another_programs_is_not(tmp_path):
+    slept = []
+    make = ["pool", "create", "--yes", "--no-wait", "--settings", str(tmp_path / "host.toml")]
+    code, said = run(make, tmp_path, reach=Reach(), port_free=lambda port: False, listening=lambda port: True, sleep=slept.append)
+    assert code == 2 and "already taken" in said and not slept
+    code, said = run(make, tmp_path, reach=Reach(), port_free=lambda port: len(slept) >= 3, sleep=slept.append)
+    assert code == 0 and len(slept) == 3
+
+
+def test_the_smaller_model_named_is_one_this_machine_has_room_for():
+    from fjotur.setup import smaller_default
+
+    size = {"Qwen/Qwen2.5-14B-Instruct": 14, "Qwen/Qwen3.5-4B": 5, "Qwen/Qwen2.5-1.5B-Instruct": 2, "Qwen/Qwen2.5-0.5B-Instruct": 1}.get
+    named = lambda model, lendable=None: smaller_default(model, size, lendable)
+    assert named("Qwen/Qwen2.5-14B-Instruct", 3.0) == named("Qwen/Qwen2.5-14B-Instruct") == "Qwen/Qwen2.5-0.5B-Instruct"
+    assert named("Qwen/Qwen2.5-14B-Instruct", 9.0) == "Qwen/Qwen3.5-4B" and named("Qwen/Qwen2.5-0.5B-Instruct", 9.0) is None

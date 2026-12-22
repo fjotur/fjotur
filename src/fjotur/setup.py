@@ -46,9 +46,10 @@ def larger_default(lendable_gib: float, most_gib: float) -> tuple[str, float] | 
     return None
 
 
-def smaller_default(model: str, size: Callable[[str], float]) -> str | None:
-    """The largest of the defaults that is smaller than ``model``, by ``size``; None where none is."""
-    return next((name for _, name in DEFAULTS_BY_LENDABLE if size(name) < size(model)), None)
+def smaller_default(model: str, size: Callable[[str], float], lendable_gib: float | None = None) -> str | None:
+    """The largest of the defaults that is smaller than ``model``, by ``size``, and that a machine lending
+    ``lendable_gib`` now has room for (None: not known, the smallest); None where ``model`` is the smallest."""
+    return next((name for least, name in DEFAULTS_BY_LENDABLE if size(name) < size(model) and least <= (lendable_gib or 0.0)), None)
 
 
 MEET_PORT, HTTP_PORT = 47311, 47312

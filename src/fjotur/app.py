@@ -362,7 +362,7 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
             memory_now = reader.now if reader is not None else lambda: None
         return pool_create(settings, args.rest[1:], say, reach=reach, stock=stock, ask=ask, node=node,
                            run_host=run_host, folder=folder, clock=clock, sleep=sleep, memory_now=memory_now,
-                           port_free=port_free or _port_free)
+                           port_free=port_free or _port_free, listening=listening or _listening)
     if args.what == "pool" and args.rest[:1] == ["remove"]:
         return pool_remove(settings, args.rest[1:], say)
     if args.what == "invite":
@@ -809,12 +809,13 @@ HOST_SILENT_S = 60.0  # a running host rewrites its status every few seconds: on
 
 def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, stock=None, ask=input, node: str = "",
                 run_host=None, folder: pathlib.Path | None = None, clock=time.time, sleep=time.sleep,
-                memory_now: Callable[[], object] = lambda: None, port_free: Callable[[int], bool] = lambda port: True) -> int:
+                memory_now: Callable[[], object] = lambda: None, port_free: Callable[[int], bool] = lambda port: True,
+                listening: Callable[[int], bool] = lambda port: False) -> int:
     from . import members
 
     if not settings.exists():
         return _new_pool(settings, rest, say, reach=reach, stock=stock, ask=ask, node=node, run_host=run_host, folder=folder,
-                         clock=clock, sleep=sleep, follow_after="--no-wait" not in rest, memory_now=memory_now, port_free=port_free)
+                         clock=clock, sleep=sleep, follow_after="--no-wait" not in rest, memory_now=memory_now, port_free=port_free, listening=listening)
     data = _settings_data(settings)
     if "front" not in data:
         say("this machine runs no front: the driver is the machine whose settings have [front]")
@@ -839,9 +840,24 @@ def pool_create(settings: pathlib.Path, rest: list[str], say, *, reach=None, sto
     return 0
 
 
+LINGERS_S = 65.0  # how long a system may keep a port whose program has just ended (Linux 60 s, macOS 30)
+
+
+def _comes_free(port: int, port_free, listening, sleep) -> bool:
+    """Whether ``port`` can be listened on, once what a program that has just ended left of it is gone: a pool removed a
+    moment ago is not another program. One that listens there now is said at once."""
+    waited = 0.0
+    while not port_free(port):
+        if listening(port) or waited >= LINGERS_S:
+            return False
+        sleep(1.0)
+        waited += 1.0
+    return True
+
+
 def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask, node, run_host, folder,
               clock=time.time, sleep=time.sleep, follow_after: bool = True, memory_now: Callable[[], object] = lambda: None,
-              port_free: Callable[[int], bool] = lambda port: True) -> int:
+              port_free: Callable[[int], bool] = lambda port: True, listening: Callable[[int], bool] = lambda port: False) -> int:
     """A pool from nothing: this machine its driver, reached over the owner's network, lending what the owner says yes
     to, its front serving a model of the catalog (where none is named, the one for what this machine lends now); then
     kept running."""
@@ -866,7 +882,7 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
     except RuntimeError as e:
         say(f"not yet: {e}")
         return 2
-    taken = [port for port in (MEET_PORT, HTTP_PORT) if not port_free(port)]
+    taken = [port for port in (MEET_PORT, HTTP_PORT) if not _comes_free(port, port_free, listening, sleep)]
     if taken:
         for port in taken:
             say(f"not yet: port {port} is already taken: another program on this machine listens there, and the pool needs it")
@@ -908,7 +924,7 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
         say(f"{model} needs some {needs:.1f} GiB lent and this machine can lend {lendable:.1f} GiB now: it starts once other machines "
             "of the pool lend the rest")
     elif kept and follow_after:
-        return _follow_new(settings, model, say, clock=clock, sleep=sleep, larger=larger)
+        return _follow_new(settings, model, say, clock=clock, sleep=sleep, larger=larger, lendable=lendable)
     if larger:
         say(larger)
     say(NEXT_MACHINE)
@@ -925,7 +941,7 @@ def _reading(memory_now):
         return None
 
 
-def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep, larger: str = "") -> int:
+def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep, larger: str = "", lendable: float | None = None) -> int:
     """Wait for a new pool to serve ``model``, and say what comes next: how to ask it, or what to do where it cannot."""
     from .models import catalog
     from .setup import HTTP_PORT, smaller_default
@@ -937,7 +953,7 @@ def _follow_new(settings: pathlib.Path, model: str, say, *, clock, sleep, larger
         return models[name].whole.size if name in models and models[name].whole else float("inf")
 
     with _waiting():
-        served = follow(settings.parent, say, driver=True, clock=clock, sleep=sleep, model=model, smaller=smaller_default(model, size))
+        served = follow(settings.parent, say, driver=True, clock=clock, sleep=sleep, model=model, smaller=smaller_default(model, size, lendable))
     if not served:  # why is said; inviting another machine to a pool that does not answer is not the next step
         return 1
     key = (settings.parent / "secrets" / "key").read_text(encoding="utf-8").strip()
@@ -959,6 +975,7 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
     from .host.no_pool import lendable_now_gib, needs_gib, shares_memory, sized, wanted
     from .host.plan import read_settings
     from .models import catalog
+    from .models.fetch import SPARE_DISK
     from .setup import ONE_REQUEST_GIB
 
     models, model = catalog.shipped(), rest[rest.index("--model") + 1]
@@ -988,15 +1005,23 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
     takes = None if needs is None else needs + ONE_REQUEST_GIB
     # What the model served now holds is not added: some systems count it as available already (a Mac does), and saying
     # too much is short does less harm than a pool that served and no longer starts.
-    alone = not set((pool or {}).get("machines") or {}) - {before.machine}
-    if served and alone and reading is not None and takes is not None and takes > lendable_now_gib(reading, units):
-        short = takes - lendable_now_gib(reading, units)
-        say(f"nothing changed: {model} needs {short:.1f} GiB more than this machine can lend now; close some programs and try again")
+    here = set((pool or {}).get("devices") or {})  # the units connected now: a machine that left is listed a while longer
+    others = sum(unit.get("memory_bytes") or 0 for machine, said in ((pool or {}).get("machines") or {}).items() if machine != before.machine
+                 for name, unit in (said.get("units") or {}).items() if name in here and unit.get("does", "model") == "model") / 2**30
+    if served and reading is not None and takes is not None and takes > lendable_now_gib(reading, units) + others:
+        short = takes - lendable_now_gib(reading, units) - others
+        whose = "the pool's machines" if others else "this machine"
+        say(f"nothing changed: {model} needs {short:.1f} GiB more than {whose} can lend now; close some programs, or lend more, and try again")
         return 2
     status, _ = snapshot.read(settings.parent / "status.json", clock)
-    here = ((status or {}).get("models") or {}).get(model) or {}
-    if served and not (here and all(role.get("state") == "ready" for role in here.values())) and "--yes" not in rest:
-        size = sum(w.file.size for files in wanted(models[model], units, shelf) for w in files)
+    had = ((status or {}).get("models") or {}).get(model) or {}
+    downloaded = bool(had) and all(role.get("state") == "ready" for role in had.values())
+    size = sum(w.file.size for files in wanted(models[model], units, shelf) for w in files)
+    left = (status or {}).get("disk_free_bytes")
+    if served and not downloaded and left is not None and size + SPARE_DISK > left:
+        say(f"nothing changed: {model} is {_size(size)} to download with {_size(SPARE_DISK)} to spare, and the disk has {_size(left)}")
+        return 2
+    if served and not downloaded and "--yes" not in rest:
         say(f"{model} is not on this machine yet: {_size(size)} to download, and the pool answers nothing until it is here")
         try:
             answer = ask("change to it now? [y/N] ").strip().lower()
@@ -1025,7 +1050,8 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
     if served:
         say(f"to go back: `fjotur pool create --model {before.front.model}`")
     if _keep_running(settings, rest, say, run_host, folder) and "--no-wait" not in rest:
-        return _follow_new(settings, model, say, clock=clock, sleep=sleep)
+        return _follow_new(settings, model, say, clock=clock, sleep=sleep,
+                           lendable=None if reading is None else lendable_now_gib(reading, units))
     return 0
 
 
