@@ -480,6 +480,7 @@ class AgentServer:
             beyond |= {"after_wait": [list(point) for point in timing.after_wait]} if timing.after_wait else {}
             beyond |= ({"read_ms_per_position": timing.read_ms_per_position, "read_ms_per_pass": timing.read_ms_per_pass}
                        if timing.read_ms_per_position is not None else {})
+            beyond |= {"read_not_timed": timing.read_not_timed} if timing.read_not_timed else {}
             beyond |= {"scored": timing.scored} if timing.scored is not None else {}
             beyond |= ({"drafts": True, "draft_state_bytes": timing.draft_state_bytes, "draft_job_bytes": timing.draft_job_bytes}
                        if timing.drafts else {})

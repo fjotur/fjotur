@@ -47,6 +47,21 @@ def test_a_description_written_to_text_reads_back_the_same_and_always_gives_the_
     assert "Users" not in text and "busiest" not in text
 
 
+def test_why_a_device_s_reading_was_not_timed_is_kept_with_its_timing_and_one_from_before_reads_as_not_said():
+    """A device whose reading was not timed is weighed by writing alone, and every layout with it: why it was not
+    is kept with the timing, so that it can still be said after the front has started again."""
+    from dataclasses import replace
+
+    cap = described()
+    key = next(iter(cap.timings))
+    timing, source = cap.timings[key]
+    cap.timings[key] = (replace(timing, read_ms_per_position=None, read_ms_per_pass=0.0, read_not_timed="no room to read so many at once"), source)
+    again = loads(dumps(cap))
+    assert again == cap and again.timings[key][0].read_not_timed == "no room to read so many at once"
+    assert '"read_not_timed"' not in dumps(described())  # said only where there is something to say
+    assert loads(dumps(described())).timings[key][0].read_not_timed is None
+
+
 def test_text_of_another_format_is_refused_not_guessed_at():
     old = '{"format": 2, "models": [], "timings": [], "curves": [], "links": [], "guesses": []}'  # no numerics
     for text in (old, '{"format": 4, "models": []}', '{"models": []}', "[]", '{"format": 3}', "not json"):

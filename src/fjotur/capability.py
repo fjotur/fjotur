@@ -71,6 +71,7 @@ class Timing:
     after_wait: tuple = ()
     read_ms_per_position: float | None = None  # ``measure.LayerTiming.read_ms_per_position``: None where not measured
     read_ms_per_pass: float = 0.0
+    read_not_timed: str | None = None  # ``measure.LayerTiming.read_not_timed``: why, where reading was not measured
 
 
 def model_key(ref: ChunkRef | ModelFacts) -> tuple[str, str, str, str]:
@@ -178,6 +179,7 @@ def dumps(cap: Capabilities) -> str:
              "ms_to_score": t.ms_to_score, **({"after_wait": [list(point) for point in t.after_wait]} if t.after_wait else {}),
              **({"read_ms_per_position": t.read_ms_per_position, "read_ms_per_pass": t.read_ms_per_pass}
                 if t.read_ms_per_position is not None else {}),
+             **({"read_not_timed": t.read_not_timed} if t.read_not_timed else {}),
              "source": _source(source)}
             for (device, key), (t, source) in sorted(cap.timings.items())
         ],
@@ -225,7 +227,7 @@ def loads(text: str) -> Capabilities:
         for entry in data["timings"]:
             timing = Timing(entry["ms_per_layer"], entry["ms_per_pass"], entry["ms_to_score"],
                             tuple((float(gap), float(times)) for gap, times in entry.get("after_wait", ())),
-                            entry.get("read_ms_per_position"), entry.get("read_ms_per_pass", 0.0))
+                            entry.get("read_ms_per_position"), entry.get("read_ms_per_pass", 0.0), entry.get("read_not_timed"))
             cap.timings[(entry["device"], tuple(entry["model"]))] = (timing, Source(**entry["source"]))
         for entry in data["curves"]:
             chunk = _unref(entry["chunk"])

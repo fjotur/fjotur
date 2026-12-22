@@ -2483,6 +2483,37 @@ def test_a_layout_says_what_it_was_predicted_to_take_so_that_it_can_be_held_agai
     assert nothing.predicted() is None and nothing.said_predicted() is None  # nothing laid out
 
 
+def test_a_device_whose_reading_could_not_be_timed_is_said_with_why_when_it_is_measured(capsys):
+    """Every layout with such a device is weighed by writing alone, which may choose one that reads far slower:
+    nothing said that it had happened, or why."""
+    from fjotur.engine import NoRoom
+
+    class NoRoomToRead(Slow):
+        def run(self, ref, job, **kwargs):
+            if kwargs.get("tokens") is not None and len(kwargs["tokens"]) > 16:
+                raise NoRoom("no room to read so many at once")
+            return super().run(ref, job, **kwargs)
+
+    there = Devices({"a": 200, "b": 200}, engine=NoRoomToRead, peers=True, probe=2, read_in=2)
+    try:
+        pool = there.pool
+        timing = next(timing for (name, _), (timing, _) in pool._cap.timings.items() if name == "a")
+        assert timing.read_ms_per_position is None and "no room to read so many at once" in timing.read_not_timed
+        said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED")]
+        assert sorted(line.split(":")[0] for line in said) == ["READ NOT TIMED on a", "READ NOT TIMED on b"]  # once for each
+        assert all("no room to read so many at once" in line and "weighed by writing alone" in line for line in said)
+        there.look()  # looked at again, nothing new is said of them
+        assert not [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED")]
+        assert pool.predicted()["reading_counted"] is False
+    finally:
+        there.close()
+    timed = Devices({"a": 200, "b": 200}, peers=True, probe=2, read_in=2)
+    try:
+        assert not [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED")]
+    finally:
+        timed.close()
+
+
 def test_a_pool_that_keeps_no_conversation_says_what_follows_and_why_not_one():
     """Where not one answered conversation fits beside the model, the pool says what that means to whoever talks to
     it (each turn is read whole again) and why one does not fit: not why four would not, which says nothing of one."""

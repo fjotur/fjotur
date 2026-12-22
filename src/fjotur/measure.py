@@ -53,6 +53,7 @@ class LayerTiming:
     after_wait: tuple = ()  # (ms idle before a pass, how many times slower that pass is), as measured here (``time_layers``)
     read_ms_per_position: float | None = None  # one position of a prompt read ``READ_PIECE`` a pass, in one layer; None: not measured
     read_ms_per_pass: float = 0.0  # and what such a pass costs whatever the layers
+    read_not_timed: str | None = None  # where reading was not measured: what the device said when it turned a piece away
 
 
 # Idle gaps a pass is timed after, besides none: a device that slows down while it waits (a card whose driver lowers its
@@ -194,6 +195,7 @@ def time_layers(
         # Reading: the same probes read a piece of a prompt, each time from nothing read. A device with no room for
         # what reading so many positions at once takes says so, and is weighed by writing alone.
         piece = [1000 + i % 1000 for i in range(READ_PIECE)]
+        read_not_timed = None
 
         def from_nothing(chunk: ChunkRef, of: str) -> None:  # (a job is told how many tokens to forget: all it has read)
             agent.rewind(chunk, of, agent.tokens_read(chunk, of))
@@ -209,7 +211,7 @@ def time_layers(
                     if round_:
                         samples.setdefault(name, []).append(took)
         except (EngineError, AgentError) as error:
-            samples["read_not_timed"] = [str(error)]  # whole: a card's refusal says the figures it weighed
+            read_not_timed = str(error) or type(error).__name__  # whole: a card's refusal says the figures it weighed
             samples.pop("read_one", None), samples.pop("read_many", None)
     finally:
         agent.assign(before)  # also forgets the probe job, whose chunks leave with the slot
@@ -248,6 +250,7 @@ def time_layers(
         after_wait=tuple((gap, round(max(ms / fastest_many, 1.0), 3)) for gap, ms in sorted(waited.items())) if fastest_many > 0 else (),
         read_ms_per_position=read_per_position,
         read_ms_per_pass=read_per_pass or 0.0,
+        read_not_timed=read_not_timed,
     )
 
 
@@ -512,7 +515,7 @@ def survey(
         key: layer_options[key] for key in ("quantization", "compute_dtype", "version") if key in layer_options
     })
     cap.put_timing(agent.name, model, Timing(timing.ms_per_layer, timing.ms_per_pass, timing.ms_to_score, timing.after_wait,
-                                                     timing.read_ms_per_position, timing.read_ms_per_pass), source())
+                                                     timing.read_ms_per_position, timing.read_ms_per_pass, timing.read_not_timed), source())
     whole = ChunkRef(weights, Part.whole(), model.quantization, model.compute_dtype, model.version)
     known, now = cap.profiles.get((agent.name, model_key(whole))), tuple(agent.numerics(whole))
     # A tolerance test already recorded is kept, unless the device no longer computes as it did then.

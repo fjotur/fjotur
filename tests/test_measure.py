@@ -528,7 +528,7 @@ def test_every_piece_read_to_time_reading_is_read_from_nothing_so_a_device_needs
 
     engine.run = run
     timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
-    assert "read_not_timed" not in timing.samples and timing.read_ms_per_position is not None
+    assert timing.read_not_timed is None and timing.read_ms_per_position is not None
     assert read_at == [0] * len(read_at) and len(read_at) == 2 * (1 + 3)  # two probes, each a piece unmeasured and three measured
 
 
@@ -549,5 +549,5 @@ def test_a_device_with_no_room_to_read_a_piece_is_timed_for_writing_and_says_why
 
     engine.run = run
     timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
-    assert timing.read_ms_per_position is None and "no room" in timing.samples["read_not_timed"][0]
+    assert timing.read_ms_per_position is None and timing.read_not_timed == "no room to read so many at once"
     assert round(timing.ms_per_layer, 6) == 2.0

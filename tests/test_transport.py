@@ -396,6 +396,28 @@ def test_a_device_behind_a_connection_measures_no_further_than_a_budget_per_toke
     assert net.agents["d"].table == ()
 
 
+def test_a_device_behind_a_connection_says_why_its_reading_was_not_timed(net):
+    """The device times its own layers, with its own code: what it turned away while it timed its reading is known
+    only there, and comes back with the timing."""
+    from fjotur.engine import NoRoom
+
+    remote = net.device("d", WHOLE)
+    net.agents["d"].assign([])
+    assert remote.time_layers("m", 4, layers=2).read_not_timed is None
+    engine = net.agents["d"]._engine
+    real_run = engine.run
+
+    def run(ref, job, **kwargs):
+        if kwargs.get("tokens") is not None and len(kwargs["tokens"]) > 16:
+            raise NoRoom("no room to read so many at once")
+        return real_run(ref, job, **kwargs)
+
+    engine.run = run
+    timing = remote.time_layers("m", 4, layers=2)
+    assert timing.read_ms_per_position is None and "no room to read so many at once" in timing.read_not_timed
+    assert timing.ms_per_layer >= 0
+
+
 def test_a_device_behind_a_connection_measures_its_own_concurrency_curve(net):
     from fjotur.capability import Capabilities
     from fjotur.measure import survey
