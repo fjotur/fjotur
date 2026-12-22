@@ -59,6 +59,10 @@ def test_why_a_device_s_reading_was_not_timed_is_kept_with_its_timing_and_one_fr
     again = loads(dumps(cap))
     assert again == cap and again.timings[key][0].read_not_timed == "no room to read so many at once"
     assert '"read_not_timed"' not in dumps(described())  # said only where there is something to say
+    from fjotur.pace import scaled  # a device taken as slower for a while keeps what was said of its reading
+
+    assert scaled(cap, {key[0]: 2.0}).timings[key][0] == replace(cap.timings[key][0], ms_per_layer=timing.ms_per_layer * 2,
+                                                                 ms_to_score=timing.ms_to_score * 2)
     assert loads(dumps(described())).timings[key][0].read_not_timed is None
 
 

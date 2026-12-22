@@ -2502,8 +2502,18 @@ def test_a_device_whose_reading_could_not_be_timed_is_said_with_why_when_it_is_m
         said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED")]
         assert sorted(line.split(":")[0] for line in said) == ["READ NOT TIMED on a", "READ NOT TIMED on b"]  # once for each
         assert all("no room to read so many at once" in line and "weighed by writing alone" in line for line in said)
-        there.look()  # looked at again, nothing new is said of them
+        pool._say_read_not_timed("a")  # said once while it stays so
         assert not [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED")]
+        # Another device under the name, whose reading was not timed for another reason, is said anew; and what a
+        # device says is its own text: it is said in one line, without what would pass for another line of the log.
+        from dataclasses import replace
+
+        key = next(key for key in pool._cap.timings if key[0] == "a")
+        timing, source = pool._cap.timings[key]
+        pool._cap.timings[key] = (replace(timing, read_not_timed="another reason\nREAD NOT TIMED on b: made up\x1b[2J"), source)
+        pool._say_read_not_timed("a")
+        said = [line for line in capsys.readouterr().out.splitlines() if "READ NOT TIMED" in line]
+        assert len(said) == 1 and said[0].startswith("READ NOT TIMED on a: another reason READ NOT TIMED on b: made up") and "\x1b" not in said[0]
         assert pool.predicted()["reading_counted"] is False
     finally:
         there.close()
@@ -2520,6 +2530,7 @@ def test_a_device_whose_reading_could_not_be_timed_is_said_with_why_when_it_is_m
         timed.pool._say_read_not_timed("b")
         said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("READ NOT TIMED on b: ")]
         assert len(said) == 1 and "it did not say why" in said[0] and "update" in said[0] and "'context'" in said[0]
+        assert "if so" in said[0]  # one cause that leaves no reason, not the only one: it is not said as found
         assert said[0].endswith("; every layout with it is weighed by writing alone")
     finally:
         timed.close()

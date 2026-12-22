@@ -323,7 +323,7 @@ class Pool:
         self._paced: int | None = None  # the stretch said last
         self._made_with: dict[str, float] = {}
         self._said_predicted: str | None = None  # the last PREDICTED line printed
-        self._read_not_timed_said: set[str] = set()  # devices READ NOT TIMED was printed for
+        self._read_not_timed_said: dict[str, str] = {}  # by device, the reason READ NOT TIMED was last printed with
         self._agents: dict[str, object] = {}
         self._lock = threading.RLock()
         self._serving_agents: dict[str, object] = {}
@@ -541,7 +541,8 @@ class Pool:
                     if not_the_model is not None:
                         raise not_the_model from None
                     self.without_guesser[name] = str(error) or type(error).__name__
-            self._say_read_not_timed(name)
+            if not_the_model is None and not whole_only:  # (only of a device that takes layers of the model)
+                self._say_read_not_timed(name)
             if not_the_model is not None:
                 self.only_guesser[name] = str(not_the_model) or type(not_the_model).__name__
             elif not whole_only and self._placement.get("batch") and "main_seats" not in self._placement and not any(
@@ -1084,18 +1085,22 @@ class Pool:
         self._said_predicted = said
 
     def _say_read_not_timed(self, name: str) -> None:
-        """Say, once for a device while it stays so, that its reading of a prompt was not timed and why: the placement
-        then weighs every layout with it by writing alone (``place``), which may choose one that reads far slower."""
+        """Say that a device's reading of a prompt was not timed, and why: the placement then weighs every layout with
+        it by writing alone (``place``), which may choose one that reads far slower. Said once while it stays so, and
+        anew when the reason is another (another device under the name). The reason is the device's own text: it is
+        said in one line, whatever it holds, and no longer than a line should be."""
         timed = self._cap.timings.get((name, model_key(self._ref)))
         if timed is None or timed[0].read_ms_per_position is not None:
-            self._read_not_timed_said.discard(name)
-        elif name not in self._read_not_timed_said:
-            self._read_not_timed_said.add(name)
-            # (No reason: timed by a device from before reasons were said, v1.10.1 or earlier. Timing its reading, such
-            # a device read four pieces of 512 positions one after another, more than a job has room for where its
-            # machine's settings give no context.)
-            why = timed[0].read_not_timed or ("it did not say why (a device of v1.10.1 or earlier cannot time its reading where its machine's "
-                                              "settings give no 'context': update that machine, or give one there, as context = 8192)")
+            self._read_not_timed_said.pop(name, None)
+            return
+        # (No reason: timed by a device from before reasons were said, v1.10.1 or earlier. Timing its reading, such a
+        # device read four pieces of 512 positions one after another, more than a job has room for where its machine's
+        # settings give no context. That is one way to have no reading speed and no reason, not the only one.)
+        why = timed[0].read_not_timed or ("it did not say why (a device of v1.10.1 or earlier does not, and cannot time its reading where its "
+                                          "machine's settings give no 'context': if so, update that machine, or give one there, as context = 8192)")
+        why = " ".join("".join(ch if ch.isprintable() else " " for ch in why).split())[:400]
+        if self._read_not_timed_said.get(name) != why:
+            self._read_not_timed_said[name] = why
             print(f"READ NOT TIMED on {name}: {why}; every layout with it is weighed by writing alone", flush=True)
 
     def said_predicted(self) -> str | None:
