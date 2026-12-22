@@ -111,20 +111,49 @@ def ours(places: Places, path: pathlib.Path, *, tool: bool) -> bool:
 
 
 # Windows: the ``fjotur.exe`` that is doing the upgrade can be neither overwritten nor moved until it has ended. So this is
-# left running after it, by the Python of the version just installed: tried again until it goes, ten minutes at most.
+# left running after it, by the Python of the version just installed: tried again until it goes, ten minutes at most. It
+# ends with nothing done where that version is no longer the one that runs (upgraded again, or Fjotur removed). The new
+# command is whole beside the old one before that is moved, and the old one goes back where the new one cannot take its place.
 SWAP = """import os, shutil, sys, time
-new, command = sys.argv[1:]
-old = command[:-4] + "." + str(time.time_ns()) + ".old"
-for _ in range(1200):
+new, command, noted, env = sys.argv[1:]
+old, whole = (command[:-4] + "." + str(time.time_ns()) + end for end in (".old", ".new"))
+def still():
     try:
-        if os.path.exists(command):
-            os.replace(command, old)
-        shutil.copy2(new, command)
-        if os.path.exists(old):
-            os.unlink(old)
-        break
+        with open(noted, encoding="utf-8") as f:
+            return f.read().strip() == env
     except OSError:
-        time.sleep(0.5)
+        return False
+def swap():
+    shutil.copy2(new, whole)
+    moved = os.path.exists(command)
+    if moved:
+        os.replace(command, old)
+    try:
+        os.replace(whole, command)
+    except OSError:
+        if moved:
+            os.replace(old, command)
+        raise
+try:
+    for _ in range(1200):
+        if not still():
+            break
+        try:
+            swap()
+            break
+        except OSError:
+            time.sleep(0.5)
+finally:
+    for left in (old, whole):
+        for _ in range(20):
+            try:
+                os.unlink(left)
+            except FileNotFoundError:
+                break
+            except OSError:
+                time.sleep(0.5)
+            else:
+                break
 """
 
 
@@ -146,7 +175,8 @@ def link(places: Places, env: pathlib.Path, later: Callable = once_ended) -> boo
                 command.replace(command.with_name(f"fjotur.{time.time_ns()}.old"))
             shutil.copy2(places.in_env(env), command)
         except PermissionError:
-            later([str(env / "Scripts" / "python.exe"), "-I", "-c", SWAP, str(places.in_env(env)), str(command)])
+            later([str(env / "Scripts" / "python.exe"), "-I", "-c", SWAP, str(places.in_env(env)), str(command),
+                   str(places.envs / "command"), str(env)])
             done = False
         for old in places.bin.glob("fjotur.*.old"):
             try:

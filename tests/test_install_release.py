@@ -174,8 +174,6 @@ def windows_places(tmp_path):
 
 
 def test_on_windows_the_command_doing_the_upgrade_is_changed_once_it_has_ended(tmp_path, monkeypatch):
-    import sys
-
     places, later = windows_places(tmp_path), []
     assert install_release.link(places, places.envs / "1.0", later.append) is True and later == []
     real = pathlib.Path.replace
@@ -194,13 +192,44 @@ def test_on_windows_the_command_doing_the_upgrade_is_changed_once_it_has_ended(t
     assert [(p.name, p.read_text()) for p in places.bin.iterdir()] == [("fjotur.exe", "1.1")]
 
 
-def test_what_is_left_running_waits_for_the_command_to_end(tmp_path):
-    import sys
+def swapping(places, version, before="", **more):
+    """What ``link`` leaves running, with ``before`` put in front of it (what it meets), up to its end."""
+    code = "import os, shutil, sys, time\ntime.sleep = lambda seconds: None\nreal, tries = os.replace, []\n" + before + "\n" + install_release.SWAP
+    env = places.envs / version
+    return subprocess.run([sys.executable, "-I", "-c", code, str(places.in_env(env)), str(places.command()), str(places.envs / "command"), str(env)],
+                          timeout=60, capture_output=True, text=True, **more)
 
+
+def there(places):
+    return {p.name: p.read_text() for p in places.bin.iterdir()}
+
+
+@pytest.fixture
+def upgraded(tmp_path):
+    """1.1 is the one that runs; the command is still 1.0's, which was doing the upgrade."""
     places = windows_places(tmp_path)
     install_release.link(places, places.envs / "1.0")
-    held = install_release.SWAP.replace("import os, shutil, sys, time", "import os, shutil, sys, time\nreal, tries = os.replace, []\n"
-                                        "def replace(a, b):\n    tries.append(1)\n    if len(tries) < 4: raise PermissionError(13, 'in use')\n    real(a, b)\n"
-                                        "os.replace = replace")
-    subprocess.run([sys.executable, "-I", "-c", held, str(places.in_env(places.envs / "1.1")), str(places.command())], check=True, timeout=60)
-    assert places.command().read_text() == "1.1"
+    (places.envs / "command").write_text(str(places.envs / "1.1"))
+    return places
+
+
+def test_what_is_left_running_waits_for_the_command_to_end(upgraded):
+    in_use = "def replace(a, b):\n    tries.append(a)\n    if a.endswith('fjotur.exe') and len(tries) < 4: raise PermissionError(13, 'in use')\n    real(a, b)\nos.replace = replace"
+    assert swapping(upgraded, "1.1", in_use).returncode == 0 and there(upgraded) == {"fjotur.exe": "1.1"}
+
+
+def test_it_changes_nothing_once_another_version_runs_or_fjotur_was_removed(upgraded):
+    (upgraded.envs / "command").write_text(str(upgraded.envs / "1.2"))  # upgraded again meanwhile: the later one sees to it
+    swapping(upgraded, "1.1")
+    assert there(upgraded) == {"fjotur.exe": "1.0"}
+    (upgraded.envs / "command").unlink()
+    upgraded.command().unlink()
+    swapping(upgraded, "1.1")
+    assert there(upgraded) == {}
+
+
+@pytest.mark.parametrize("met", ["def copy2(a, b): raise OSError(28, 'no space left')\nshutil.copy2 = copy2",
+                                 "def replace(a, b):\n    if a.endswith('.new'): raise PermissionError(13, 'not allowed')\n    real(a, b)\nos.replace = replace"])
+def test_a_new_command_that_cannot_be_put_there_leaves_the_old_one_working(upgraded, met):
+    swapping(upgraded, "1.1", met)
+    assert there(upgraded) == {"fjotur.exe": "1.0"}
