@@ -123,19 +123,37 @@ class Supervisor:
         except (OSError, ValueError):  # it is ending
             return False
 
-    def _tell_first(self, worker: _Worker, line: str) -> None:
-        """A line to a worker about to be stopped, without waiting on it for long: one that reads nothing while its
-        input is full would keep the write, and with it the stop, for good. That one is ended at once."""
+    def _tell_first(self, worker: _Worker, line: str) -> bool:
+        """A line to a worker about to be stopped, without waiting on it for long: a write to a full input nobody
+        reads waits for good, and the stop with it. One whose write is not done in ``tell_grace`` seconds is ended
+        at once. Whether its input can be closed after this: not while the write still holds it (closing waits for
+        the write)."""
         process, took = worker.process, []
-        telling = threading.Thread(target=lambda: took.append(self.tell(worker.name, line)), daemon=True)
-        telling.start()
+
+        def tell() -> None:
+            try:
+                took.append(self.tell(worker.name, line))
+            except Exception:  # noqa: BLE001 - a question that cannot be asked must not keep the worker from being stopped
+                took.append(False)
+
+        telling = threading.Thread(target=tell, daemon=True)
+        try:
+            telling.start()
+        except RuntimeError:  # no thread to be had
+            self.say(f"NOT ASKED {worker.name}: nothing to write the line from")
+            return True
         telling.join(self.rules.tell_grace)
-        if telling.is_alive():
-            self.say(f"NOT ASKED {worker.name}: its input is full and it reads none of it; ended at once")
+        if not telling.is_alive():
+            if not took or not took[0]:
+                self.say(f"NOT ASKED {worker.name}: its input takes no line")
+            return True
+        self.say(f"NOT ASKED {worker.name}: the line was not written within {self.rules.tell_grace:g} s; it is ended at once")
+        try:
             process.kill()
-            telling.join(self.rules.tell_grace)  # (the write ends once nothing holds the other end)
-        elif not took[0]:
-            self.say(f"NOT ASKED {worker.name}: its input takes no line")
+        except OSError:
+            pass
+        telling.join(self.rules.tell_grace)  # (the write ends once nothing holds the other end)
+        return not telling.is_alive()
 
     def snapshot(self) -> dict:
         """Each worker as it stands now: for this machine's own owner (``fjotur status``), not for the pool."""
@@ -214,9 +232,7 @@ class Supervisor:
         if worker.process is None or worker.held or self.stopping:
             return
         self.say(f"RESTARTING {name}: {why}")
-        if first is not None:
-            self._tell_first(worker, first)
-        self._stop([worker])
+        self._stop([worker], close=first is None or self._tell_first(worker, first))
         worker.start_at = self.clock()
 
     def restart_when_idle(self, name: str, why: str) -> None:
@@ -254,9 +270,11 @@ class Supervisor:
         self.stopping = True
         self._stop([w for w in self.workers.values() if w.process is not None])
 
-    def _stop(self, workers) -> None:
+    def _stop(self, workers, close: bool = True) -> None:
+        """Stop these: their input closed (``close``; not where one was ended already and its input is still held),
+        each waited for ``stop_grace`` seconds and then ended."""
         running = [w for w in workers if w.process is not None]
-        for worker in running:
+        for worker in running if close else ():
             try:
                 worker.process.stdin.close()
             except OSError:

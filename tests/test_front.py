@@ -2235,9 +2235,10 @@ def test_a_front_asked_where_its_threads_stand_says_each_with_the_call_it_waits_
     assert "asks_a_device_that_never_answers" in of_the_watch and "let_go.wait(30)" in of_the_watch
     assert "-- MainThread" in said[0] and "test_a_front_asked_where_its_threads_stand" in said[0]  # the thread that was asked, too
     said.clear()
-    hear(['{"threads": false}\n', "\n", '{"threads": true, "context": {"m": 16}}'], {}, None, said.append, lambda: changed.append("changed"))
-    assert [line.split(":")[0] for line in said] == ["NOT DONE (not a change this front knows)", "NOT DONE context m=16"]
-    assert changed == ["changed", "changed"]  # (a line that is no ask is a change, done or not, as before)
+    hear(['{"threads": false}\n', "\n", '{"threads": 1}', '{"threads": true, "context": {"m": 16}}'], {}, None, said.append,
+         lambda: changed.append("changed"))
+    assert [line.split(":")[0] for line in said] == ["NOT DONE (not a change this front knows)"] * 2 + ["NOT DONE context m=16"]
+    assert changed == ["changed"] * 3  # (a line that is no ask is a change, done or not, as before)
 
 
 def test_a_context_written_to_the_front_lays_the_model_out_again_and_one_that_cannot_fit_leaves_it_as_it_was():

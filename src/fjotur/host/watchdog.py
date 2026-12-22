@@ -13,7 +13,9 @@ that is only slow must not be started again for it, so what counts is narrow:
 - no look is running, nor was one seen running in the last ``unwatched`` seconds, yet its watch over the devices has
   not gone round for that long: the thread that looks has stopped, or waits outside a look, and the front answers
   but never takes a device again. (A round ends after its look and what follows it, so right after a look of
-  minutes the round is minutes old with no look running; that is a watch going on.)
+  minutes the round is minutes old with no look running; that is a watch going on. Any look counts, also one
+  another thread began when a job lost a device: a watch that has stopped is seen ``unwatched`` seconds after the
+  last of those, so later the oftener devices are lost.)
 
 An idle front, one that holds no model, one laying a model out, and one writing a long answer are none of these. It is
 started again at most ``most_an_hour`` times an hour; past that the watchdog says so and leaves it to its owner.

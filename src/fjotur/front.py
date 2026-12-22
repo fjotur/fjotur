@@ -2027,8 +2027,8 @@ def with_trips(reports: Mapping[str, dict], trips: Mapping[str, float], machine_
 
 def where_threads_stand(most: int = 40) -> str:
     """Every thread of this process with the calls it stands in, the innermost last (``most`` of them at the most): a
-    thread that waits for something that never comes shows by the call it waits in. Nothing has failed where this is
-    said; its last line, ``THREADS END``, tells one said whole from one cut short."""
+    thread that waits for something that never comes shows by the call it waits in. It is said because it was asked,
+    not because something failed here; its last line, ``THREADS END``, tells one said whole from one cut short."""
     try:
         names = {thread.ident: thread.name for thread in threading.enumerate()}
         frames = sorted(sys._current_frames().items(), key=lambda one: names.get(one[0], ""))
@@ -2036,7 +2036,7 @@ def where_threads_stand(most: int = 40) -> str:
                            for ident, frame in frames)
     except Exception as e:  # noqa: BLE001 - asked of a front taken for stuck: what cannot be said must not end it another way
         return f"THREADS not said: {type(e).__name__}: {e}"
-    return (f"THREADS of process {os.getpid()}, {len(frames)} of them, where each stands (asked, nothing has failed; the innermost call last):\n"
+    return (f"THREADS of process {os.getpid()}, {len(frames)} of them, where each stands (said because it was asked; the innermost call last):\n"
             f"{stands}\nTHREADS END")
 
 
@@ -2046,7 +2046,8 @@ def asks_where_threads_stand(line: str) -> bool:
     import json
 
     try:
-        return json.loads(line) == {"threads": True}
+        asked = json.loads(line)
+        return isinstance(asked, dict) and len(asked) == 1 and asked.get("threads") is True
     except ValueError:
         return False
 
