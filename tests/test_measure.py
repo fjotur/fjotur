@@ -504,49 +504,20 @@ def test_reading_a_piece_of_a_prompt_is_timed_too_a_position_in_a_layer_and_a_pa
     assert facts.read_ms_per_position == approx(0.05)
 
 
-def test_every_piece_read_to_time_reading_is_read_from_nothing_so_a_device_needs_room_for_one_only():
-    """The pieces read to time reading (one unmeasured, ``READ_REPEATS`` measured, on each probe) are each read by a
-    job that has read nothing: it forgets all it had read first. (It was asked to forget its last 0 tokens, which is
-    none: the pieces were read one after another, each looking back over those before, and a device whose jobs
-    have room for 2,048 positions, as one started with no context given has, turned the fourth away; reading was
-    then not timed at all, and layouts with that device were weighed by writing alone.)"""
+def _reading(most: int, feeds: bool = False):
+    """The reading of a stand-in device timed, whose jobs have room for ``most`` positions: the timing, and where
+    each job stood (how many positions it had read) when it was given a piece to read."""
     from fjotur.engine import NoRoom
     from fjotur.measure import READ_PIECE
 
     agent, engine, clock = device(plain)
-    real_run, most, read_at = engine.run, 2048, []
+    if feeds:
+        engine.table, engine.tables = 1, False
+    real_run, read_at = engine.run, {}
 
     def run(ref, job, **kwargs):
         tokens, hidden = kwargs.get("tokens"), kwargs.get("hidden")
-        coming = len(tokens) if tokens is not None else 1 if getattr(hidden, "ndim", 1) < 2 else len(hidden)
-        stands = len(engine.history.get((ref, job), ()))
-        if stands + coming > most:
-            raise NoRoom(f"no room left for these positions (it has read {stands} of the {most} it has room for)")
-        if coming == READ_PIECE:
-            read_at.append(stands)
-        return real_run(ref, job, **kwargs)
-
-    engine.run = run
-    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
-    assert timing.read_not_timed is None and timing.read_ms_per_position is not None
-    assert read_at == [0] * len(read_at) and len(read_at) == 2 * (1 + 3)  # two probes, each a piece unmeasured and three measured
-
-
-def test_what_feeds_the_probes_reads_every_piece_from_nothing_too_where_the_device_does_not_compute_the_table():
-    """A device that does not compute a model's table step (a card, in a pool) has its probes begin after it, fed by
-    a job of their own that reads the tokens through the token table. That job reads every piece as the probes do:
-    it too forgets all it had read first, or it would be the one to run out of room, and what it hands on would
-    not be what a job that has read nothing is to be given."""
-    from fjotur.engine import NoRoom
-    from fjotur.measure import READ_PIECE
-
-    agent, engine, clock = device(plain)
-    engine.table, engine.tables = 1, False
-    real_run, most, read_at = engine.run, 2048, {}
-
-    def run(ref, job, **kwargs):
-        tokens, hidden = kwargs.get("tokens"), kwargs.get("hidden")
-        coming = len(tokens) if tokens is not None else hidden.shape[0]  # (the stand-in hands on a position each)
+        coming = len(tokens) if tokens is not None else hidden.shape[0] if getattr(hidden, "ndim", 1) >= 2 or feeds else 1
         stands = len(engine.history.get((ref, job), ()))
         if stands + coming > most:
             raise NoRoom(f"no room left for these positions (it has read {stands} of the {most} it has room for)")
@@ -555,10 +526,49 @@ def test_what_feeds_the_probes_reads_every_piece_from_nothing_too_where_the_devi
         return real_run(ref, job, **kwargs)
 
     engine.run = run
-    timing = time_layers(agent, "m", LAYERS, layers=3, clock=clock)
+    return time_layers(agent, "m", LAYERS, layers=3, clock=clock), read_at
+
+
+def test_the_pieces_read_to_time_reading_are_read_on_from_nothing_and_the_first_is_in_no_figure():
+    """Reading is timed as a prompt is read: each probe forgets all it has read, then reads its pieces one after
+    another (one unmeasured, ``READ_REPEATS`` measured). A device whose jobs have room for 2,048 positions, as one
+    started with no context given has, reads the four so. (The jobs were not told to forget what the probes before
+    had read, and such a device turned the fourth piece away: reading was not timed at all. Then every piece was
+    read from nothing, and what was timed was beginning to read, which on a card took twice as long as reading
+    on: a layout weighed by it put too few layers on the card.)"""
+    timing, read_at = _reading(2048)
+    assert timing.read_not_timed is None and timing.read_ms_per_position is not None
+    assert read_at == {"measure": [0, 512, 1024, 1536] * 2}  # two probes, each from nothing and on
+    assert len(timing.samples["read_one"]) == len(timing.samples["read_many"]) == 3
+    assert len(timing.samples["read_one_first"]) == len(timing.samples["read_many_first"]) == 1  # kept apart
+
+
+@pytest.mark.parametrize("most, stood", [(1024, [0, 512, 0, 512]), (1000, [0, 0, 0, 0])])
+def test_a_job_with_no_room_to_read_on_forgets_what_it_read_and_reads_on_from_nothing(most, stood):
+    """A device whose jobs have room for fewer pieces than are read is timed all the same: a job that is turned
+    away forgets all it has read and reads the piece from nothing. With room for one piece only, every piece is
+    read so."""
+    timing, read_at = _reading(most)
+    assert timing.read_not_timed is None and timing.read_ms_per_position is not None
+    assert read_at == {"measure": stood * 2} and len(timing.samples["read_many"]) == 3
+
+
+def test_a_device_with_no_room_for_one_piece_says_so_and_none_of_its_reading_is_kept():
+    timing, read_at = _reading(500)
+    assert "no room left" in timing.read_not_timed and timing.read_ms_per_position is None
+    assert not any(name.startswith("read") for name in timing.samples)
+
+
+def test_what_feeds_the_probes_reads_on_with_them_where_the_device_does_not_compute_the_table():
+    """A device that does not compute a model's table step (a card, in a pool) has its probes begin after it, fed by
+    a job of their own that reads the tokens through the token table. That job stands where the probe it feeds
+    does: it forgets all it has read when the probe does, and reads each piece on with it, or it would be the one
+    to run out of room, and what it hands on would not be what a job that has read so far is to be given."""
+    timing, read_at = _reading(2048, feeds=True)
     assert not timing.computes_table and timing.read_not_timed is None and timing.read_ms_per_position is not None
-    pieces = 2 * (1 + 3)  # two probes, each a piece unmeasured and three measured; and what feeds them, as many
-    assert read_at == {"measure": [0] * pieces, "measure-feed": [0] * pieces}
+    assert read_at == {"measure": [0, 512, 1024, 1536] * 2, "measure-feed": [0, 512, 1024, 1536] * 2}
+    timing, read_at = _reading(1024, feeds=True)  # ... and where there is no room to read on, both from nothing again
+    assert read_at == {"measure": [0, 512, 0, 512] * 2, "measure-feed": [0, 512, 0, 512] * 2}
 
 
 def test_a_device_with_no_room_to_read_a_piece_is_timed_for_writing_and_says_why_reading_was_not():

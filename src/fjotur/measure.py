@@ -192,27 +192,37 @@ def time_layers(
         scored = agent.scored_tokens(scorer)
         drafts = agent.guesses_itself(scorer)
         draft_state_bytes, draft_job_bytes = agent.guessing_bytes(scorer) if drafts else (0, 0)
-        # Reading: the same probes read a piece of a prompt, each time from nothing read. A device with no room for
-        # what reading so many positions at once takes says so, and is weighed by writing alone.
+        # Reading: each probe reads pieces of a prompt one after another, as a prompt is read, from nothing read.
+        # What is timed is reading on: the first piece a job reads is not measured (on a card the first pieces set
+        # up what the later ones only use, and were seen to take twice as long), and of the pieces after it the
+        # quickest counts. A job with no room to read on (one started with no context given has room for four
+        # pieces, and a shorter one for fewer) forgets all it has read and reads on from nothing. A device with no
+        # room for even one piece says so, and is weighed by writing alone.
         piece = [1000 + i % 1000 for i in range(READ_PIECE)]
         read_not_timed = None
 
-        def from_nothing(chunk: ChunkRef, of: str) -> None:  # (a job is told how many tokens to forget: all it has read)
-            agent.rewind(chunk, of, agent.tokens_read(chunk, of))
+        def from_nothing(chunk: ChunkRef) -> None:  # (a job is told how many tokens to forget: all it has read)
+            agent.rewind(chunk, job, agent.tokens_read(chunk, job))
+            if feed is not None:  # (what feeds it reads every piece too, and stands where it does)
+                agent.rewind(feed, f"{job}-feed", agent.tokens_read(feed, f"{job}-feed"))
 
         try:
-            for round_ in range(1 + READ_REPEATS):
-                for name, chunk in (("read_one", one), ("read_many", many)):
-                    from_nothing(chunk, job)
-                    if feed is not None:  # (what feeds them reads the piece too, each time)
-                        from_nothing(feed, f"{job}-feed")
-                    kwargs = given(piece)
-                    took, _ = timed(chunk, **kwargs)
-                    if round_:
-                        samples.setdefault(name, []).append(took)
+            for name, chunk in (("read_one", one), ("read_many", many)):
+                from_nothing(chunk)
+                for round_ in range(1 + READ_REPEATS):
+                    try:
+                        took, _ = timed(chunk, **given(piece))
+                    except (EngineError, AgentError):
+                        if not round_:
+                            raise
+                        from_nothing(chunk)
+                        took, _ = timed(chunk, **given(piece))
+                    # (the first is kept apart, for whoever asks what beginning to read costs: it is in no figure)
+                    samples.setdefault(name if round_ else f"{name}_first", []).append(took)
         except (EngineError, AgentError) as error:
             read_not_timed = str(error) or type(error).__name__  # whole: a card's refusal says the figures it weighed
-            samples.pop("read_one", None), samples.pop("read_many", None)
+            for name in ("read_one", "read_many", "read_one_first", "read_many_first"):
+                samples.pop(name, None)
     finally:
         agent.assign(before)  # also forgets the probe job, whose chunks leave with the slot
     if machine_state:
