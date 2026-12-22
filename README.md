@@ -91,10 +91,16 @@ choose a context of 32K or less if you stay on 1.10.0.
 Reading a long new prompt is the slow part. The next turn of a conversation reads only what is new while the pool still
 remembers that conversation. It remembers up to four, as many as fit in memory beside the model, and that can be none:
 on our own pool, with a 32K context and four requests at once, none fit, and every turn reads the whole conversation
-again. Left to itself, the pool never moves a layer off a device to remember a conversation, so a graphics card filled
-with layers can leave room for none. To see how many yours remembers, look at the Models page, which says "Remembers 2
-conversations", for example, beside the context length, or at `kept` in `pool.json`, beside the settings file on the
+again. To see how many yours remembers, look at the Models page, which says "Remembers 2 conversations", for example,
+beside the context length and nothing where it is none, or at `kept` in `pool.json`, beside the settings file on the
 machine that runs the pool: 0 means every turn is read whole.
+
+Left to itself, the pool never moves a layer off a device to remember a conversation, so a graphics card filled with
+layers can leave room for none. You can ask for it: in the settings file (`host.toml`, [docs/host.md](docs/host.md)) of
+the machine that runs the pool, add `"--keep", "1"` to the list `args` under `[front]` (to the one already there, if
+there is one), then start Fjotur on that machine again. That number is then kept to: where the model no longer fits
+beside it, the context gets shorter (from 1.10.1; 1.10.0 may stop serving the model), and where not even 8K fits, the
+model is not served until you lower the number or lend more memory.
 
 Only a small result passes between the machines for each token, never the weights. The one-PC setup is slower because
 the layers that don't fit on the card run on the PC's processor, which is slower at this than the Mac's.
