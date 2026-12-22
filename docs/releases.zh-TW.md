@@ -20,10 +20,13 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
 - 使用者看得到的改變,在合併它的那個 commit 裡,到 [CHANGELOG.zh-TW.md](../CHANGELOG.zh-TW.md) 與 [CHANGELOG.md](../CHANGELOG.md) 的「待發」段寫一行,中英兩版都寫。在真的機器上跑過之後,行尾加上「(真機驗過)」;沒有這個標記的,表示只有測試驗過。
 - 還沒在真的機器上驗過的功能先關著,使用者碰不到,驗過才打開,這樣 main 隨時都能發。
 - 版號與 tag 只由發版的人改,不會有兩個版本同時在發。
+- 使用者照著做的文件，寫的是已經發布的版本:README、指南(install-guide、ai-setup、coding-tools)和官網，main 一同步他們就看得到，
+  裝到的卻是最新的正式版。下一版才成立的內容，先放在自己的分支上，等那一版發布後才合併。變更紀錄的「待發」段，以及說明程式的文件
+  (web-api、models、host、cores 等),則跟著程式走。
 - 發版 commit 只放發版本身:`pyproject.toml` 與 `uv.lock` 的版號，以及變更紀錄。要跟著這版出去的 README 或其他文件修正，在它之前各自用一個
   commit 合併;在它之後合併的，跟下一版出去。
 
-1. 要發的東西都已經合併進 main、推上去,變更紀錄「待發」的每一行都標了真機驗過(手上沒有那種真機時，寫明是在什麼上驗過，例如「在虛擬機上驗過」,由 Product 決定能不能就這樣發),而且 main 部署過、跑得動(brunna 上開著的 session 直接跑 main 的 HEAD)。main 公開之後，在公開 repo 對它手動跑一次 `install-check`,讓 Mac、Windows、x86_64 與 Arm 的 Linux 都裝這個 commit 打包的 wheel(`gh workflow run install-check.yml -R fjotur/fjotur --ref main -f checkout=true`),四台都過才往下做。目前還要把所有需要 torch 的測試檔完整跑一次，因為合併時只跑其中五個:先在這裡對 main 跑，有問題在做發版 commit 之前就知道;發版 commit 定下來後，打 tag(第 3 步)之前對它再跑一次。在 Mac 上，用 `git archive` 取出那個 commit 的乾淨匯出，裝齊測試用到的套件再跑:`uv run --locked --group dev --group torch --group mlx --extra whole --extra front --with openai python -m pytest -q -n 8 -rs tests/`(要寫 `python -m pytest`:只寫 `pytest` 會看不到 `--with` 加進來的套件)。不能有任何一項失敗，列出的略過原因也不能有「could not import」:少了套件的測試檔會被略過而不是失敗，那樣不算跑過。只有真的顯示卡才會走的算法不在這裡面，所以顯示卡核心的測試檔另外在一台有 NVIDIA 顯示卡的機器上跑，全部都要通過;整個被略過或跑到逾時的檔不算跑過，要列出來。這種檔裡不開卡的項目，可以用別台機器上同一個 commit 的結果代替，但要在發版紀錄裡逐項列出，並寫明是哪台機器跑的、有什麼沒驗到(例如 Mac 驗不到 Windows 的編譯器)。這一項只在做發版 commit 之前，對 main 當時的 commit 跑一次，之後這一版不再合併動到程式的修改。發版 commit 定下來後，用 `git diff --stat` 跟跑過的那個 commit 比對:只差版號(`pyproject.toml`、`uv.lock`)、文件、官網(`site/`)與變更紀錄，就不用在顯示卡上重跑。除此之外只差測試檔，而那些檔不在顯示卡的測試清單裡、清單裡的測試也沒有匯入它們，程式又完全相同時，也不用重跑，但要在發版紀錄列出差了哪些檔。有其他差別(程式、測試共用的東西，例如 `conftest.py` 或 `tests/` 裡的輔助程式，或套件的版本)就要重跑。在發版 commit 上沒過就不打 tag:先合併修正，再重新做一個發版 commit。
+1. 要發的東西都已經合併進 main、推上去,變更紀錄「待發」的每一行都標了真機驗過(手上沒有那種真機時，寫明是在什麼上驗過，例如「在虛擬機上驗過」,由 Product 決定能不能就這樣發),而且 main 部署過、跑得動(brunna 上開著的 session 直接跑 main 的 HEAD)。main 公開之後，在公開 repo 對它手動跑一次 `install-check`,讓 Mac、Windows、x86_64 與 Arm 的 Linux 都裝這個 commit 打包的 wheel(`gh workflow run install-check.yml -R fjotur/fjotur --ref main -f checkout=true`),每一格都過、沒有一格被略過，才往下做。目前還要把所有需要 torch 的測試檔完整跑一次，因為合併時只跑其中五個:先在這裡對 main 跑，有問題在做發版 commit 之前就知道;發版 commit 定下來後，打 tag(第 3 步)之前對它再跑一次。在 Mac 上，用 `git archive` 取出那個 commit 的乾淨匯出，裝齊測試用到的套件再跑:`uv run --locked --group dev --group torch --group mlx --extra whole --extra front --with openai python -m pytest -q -n 8 -rs tests/`(要寫 `python -m pytest`:只寫 `pytest` 會看不到 `--with` 加進來的套件)。不能有任何一項失敗，列出的略過原因也不能有「could not import」:少了套件的測試檔會被略過而不是失敗，那樣不算跑過。只有真的顯示卡才會走的算法不在這裡面，所以顯示卡核心的測試檔另外在一台有 NVIDIA 顯示卡的機器上跑，全部都要通過;整個被略過或跑到逾時的檔不算跑過，要列出來。這種檔裡不開卡的項目，可以用別台機器上同一個 commit 的結果代替，但要在發版紀錄裡逐項列出，並寫明是哪台機器跑的、有什麼沒驗到(例如 Mac 驗不到 Windows 的編譯器)。這一項只在做發版 commit 之前，對 main 當時的 commit 跑一次，之後這一版不再合併動到程式的修改。發版 commit 定下來後，用 `git diff --stat` 跟跑過的那個 commit 比對:只差版號(`pyproject.toml`、`uv.lock`)、文件、官網(`site/`)與變更紀錄，就不用在顯示卡上重跑。除此之外只差測試檔，而那些檔不在顯示卡的測試清單裡、清單裡的測試也沒有匯入它們，程式又完全相同時，也不用重跑，但要在發版紀錄列出差了哪些檔。有其他差別(程式、測試共用的東西，例如 `conftest.py` 或 `tests/` 裡的輔助程式，或套件的版本)就要重跑。在發版 commit 上沒過就不打 tag:先合併修正，再重新做一個發版 commit。
 2. 在一個分支上把 `pyproject.toml` 的版號改成新的,`uv lock`,把兩份變更紀錄「待發」段的標題改成這一版的版號與日期,整理成給使用者看的說明,在它上面再開一個空的「待發」段,其他都不動,合併進 main。
 3. 在那個提交上(公開 repo 裡是 watcher 由它做出的那個 commit)打 tag `v<版號>`(附註 tag,說明寫這一版的重點，它就是 GitHub release 的說明),推 tag。發版 commit 之後才合併的修正，不打進這一版：等下一版，等不了就發下一個修版號。
 4. **發出去的 tag 不移動、不刪除。** 發錯了就發下一個修版號。
@@ -47,7 +50,7 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
    `openssh`,Mac 內建的不支援):新的公鑰加進 `TRUSTED`,由現在的金鑰簽那一版，裝過那一版的機器才認得新金鑰;舊的公鑰
    再隔一版拿掉。
 7. **在乾淨的機器上裝一次**:發布後會自動跑 `install-check`(`.github/workflows/install-check.yml`),在 GitHub 的一台 Mac、一台 Windows,以及 x86_64 與 Arm 的 Ubuntu 24.04 各一台上，都沒裝過 Fjotur:照 README 的那一行安裝、用最小的模型建池子(Mac 在網頁上建,Windows 與 Linux 用 `fjotur pool create`)、從入口問一句，再 `fjotur uninstall --purge --yes`。大約 10 分鐘;失敗會寄信給主人。也可以對任何一版手動跑(Actions → install-check → Run workflow,填 tag)。它看不到的：瀏覽器有沒有真的打開、機器為主人讓出、NVIDIA 顯示卡。
-8. **官網跟著更新**:安裝檢查過了之後，把 `site/template/page.html` 的 `RELEASE` 改成這一版的版號，以及簽過的 `manifest.json` 裡 `install.sh`、`install.ps1` 的 sha256,再看一遍首頁的字(支援哪些系統、模型、需要什麼)有沒有因為這一版而過時，跑 `python3 site/build.py`,合併並同步到公開的 repo。官網從那裡自動部署;部署後打開看版號對不對。沒改的話，照首頁「先比對再執行」做的人會裝到舊版。
+8. **README、指南與官網跟著更新**:把等這一版的文件分支合併進來，拿掉這一版已經讓它不成立的內容(修好的已知限制、暫時的做法)。官網則在安裝檢查過了之後，把 `site/template/page.html` 的 `RELEASE` 改成這一版的版號，以及簽過的 `manifest.json` 裡 `install.sh`、`install.ps1` 的 sha256,再看一遍首頁的字(支援哪些系統、模型、需要什麼)有沒有因為這一版而過時，跑 `python3 site/build.py`,合併並同步到公開的 repo。官網從那裡自動部署;部署後打開看版號對不對。沒改的話，照首頁「先比對再執行」做的人會裝到舊版。
 
 brunna 的使用方用 `brunna service add` 安裝時,會採用發布滿三天的最新 tag;這個專案自己的 session 不看 tag,跟 main 的 HEAD。
 
