@@ -116,7 +116,7 @@ $answer.choices[0].message.content
 fjotur connect claude-code --write --check
 ```
 
-Claude Code 需要模型的上下文長度至少有 8,192 個 token。Qwen3.5 4B 和 Qwen2.5 系列一開始只有 2,048，請先在「模型」頁把長度選成 8K 以上；Qwen4-35B-A3B 和其他較大的模型一開始就是 8,192。各個工具需要什麼，寫在 [docs/coding-tools.zh-TW.md](docs/coding-tools.zh-TW.md)。
+Claude Code 需要模型的上下文長度至少有 8,192 個 token。Qwen3.5 4B、Qwen2.5 0.5B 和 1.5B 一開始只有 2,048，請先在「模型」頁把長度選成 8K（Qwen3.5 4B 還可以更長，最多 128K）。Qwen2.5 14B 和 32B 最長只有 2,048，不能接寫程式的工具。Qwen4-35B-A3B 和其他較大的模型一開始就是 8,192。各個工具需要什麼，寫在 [docs/coding-tools.zh-TW.md](docs/coding-tools.zh-TW.md)。
 
 | 指令 | 做什麼 |
 | --- | --- |

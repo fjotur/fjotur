@@ -144,9 +144,10 @@ those:
 fjotur connect claude-code --write --check
 ```
 
-Claude Code needs the model served for at least 8,192 tokens. Qwen3.5 4B and the Qwen2.5 models start at 2,048, so
-choose 8K or more on the Models screen first; Qwen4-35B-A3B and the other larger models start at 8,192. What each tool needs is in
-[docs/coding-tools.md](docs/coding-tools.md).
+Claude Code needs the model served for at least 8,192 tokens. Qwen3.5 4B, Qwen2.5 0.5B and Qwen2.5 1.5B
+start at 2,048, so choose 8K on the Models screen first (Qwen3.5 4B goes on up to 128K). Qwen2.5 14B and 32B hold 2,048 at
+most, so they can't be used from a coding tool. Qwen4-35B-A3B and the other larger models start at 8,192. What each tool
+needs is in [docs/coding-tools.md](docs/coding-tools.md).
 
 | Command | What it does |
 | --- | --- |
