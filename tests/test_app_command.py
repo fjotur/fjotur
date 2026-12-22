@@ -764,3 +764,9 @@ def test_what_is_said_into_a_file_whose_code_page_lacks_a_letter_is_still_said(t
     assert main(["status", "--settings", str(tmp_path / "\u2192.toml")], environ={}, out=file, system="Windows", home=tmp_path) == 0
     file.flush()
     assert b"?.toml" in file.buffer.getvalue()
+
+
+def test_what_a_machine_lends_is_not_asked_of_settings_that_are_not_there(tmp_path):
+    hosts = []
+    code, said = run(["lend", "--settings", str(tmp_path / "host.toml")], tmp_path, run_host=hosts.append)
+    assert code == 2 and "in no pool yet" in said and not hosts

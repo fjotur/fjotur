@@ -283,6 +283,10 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
     if args.what in ("pause", "resume"):
         run_host([args.what, "--settings", str(settings)])
         return 0
+    if args.what == "lend" and not settings.exists():
+        say("this machine is in no pool yet: `fjotur pool create` on the first machine, or `fjotur join` on another, shows what it "
+            "would lend and asks")
+        return 2
     if args.what == "lend":
         run_host(["plan", "--settings", str(settings)])
         return 0
@@ -582,6 +586,7 @@ def _lend(stock, ask, say, rest) -> tuple | None:
     from .host.plan import propose
     from .setup import lent_lines
 
+    say("looking at what this machine can lend (its engine is built the first time: up to a few minutes on Windows)...")
     found = stock()
     units = propose(found)
     if not units:
