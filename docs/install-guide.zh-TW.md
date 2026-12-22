@@ -14,6 +14,8 @@
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
 ```
 
+**Linux**:打開終端機，貼上同一行，按 Enter。如果說找不到 `curl`(剛裝好的 Ubuntu 桌面版就沒有),先打 `sudo apt install curl`(只有這一步要輸入管理員密碼),再貼一次那一行。
+
 **Windows**:打開「PowerShell」,貼上這行,按 Enter。有 NVIDIA 顯示卡的話，驅動要夠新：在 PowerShell 打 `nvidia-smi`,右上角的「CUDA Version」要 12.6 以上。
 
 ```powershell

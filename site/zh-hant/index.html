@@ -293,6 +293,7 @@
     </div>
     <div class="cmd"><code id="cmd"></code><button class="copy" id="copy" data-t="copy">複製</button></div>
     <p class="note" data-t="installNote">每一台電腦都貼上這一行就好，不需要管理員權限。</p>
+    <p class="note" id="linuxNote" data-t="linuxNote" hidden>如果說找不到 curl（剛裝好的 Ubuntu 桌面版就沒有），先執行 sudo apt install curl，再貼一次。只有這一步要輸入管理員密碼。</p>
     <details id="check" hidden>
       <summary data-t="checkTitle">先比對再執行</summary>
       <pre class="cmd"><code id="checkCmd"></code></pre>
@@ -381,6 +382,7 @@ function render() {
   for (const el of document.querySelectorAll("[data-contact][data-link]")) el.href = RELEASE.links.contact;
   for (const b of document.querySelectorAll("[data-os]")) b.setAttribute("aria-selected", String(b.dataset.os === os));
   document.getElementById("cmd").textContent = CMD[os];
+  document.getElementById("linuxNote").hidden = os !== "linux";
   const hash = RELEASE.sha256[os === "win" ? "ps1" : "sh"];  // the Mac and Linux run the same script
   document.getElementById("check").hidden = !hash;
   document.getElementById("checkCmd").textContent = CHECK[os];

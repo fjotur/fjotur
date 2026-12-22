@@ -14,6 +14,8 @@ No sign-up, and nothing else to install. If you also want to reach your pool at 
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
 ```
 
+**Linux**: open a terminal, paste the same line and press Enter. If it says `curl` is not found, as on a freshly installed Ubuntu desktop, run `sudo apt install curl` first (that alone needs an administrator's password), then the line again.
+
 **Windows**: open "PowerShell", paste this line and press Enter. If you have an NVIDIA graphics card, its driver must be new enough: type `nvidia-smi` in PowerShell, and the "CUDA Version" at the top right must be 12.6 or newer.
 
 ```powershell

@@ -149,6 +149,8 @@ curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh 
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
 ```
 
+如果說找不到 `curl`（剛裝好的 Ubuntu 桌面版就沒有），先執行 `sudo apt install curl`（只有這一步要輸入管理員密碼），再貼一次上面那行。
+
 在每一台 Windows 電腦上（PowerShell）：
 
 ```powershell

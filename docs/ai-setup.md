@@ -22,7 +22,8 @@ The install commands fetch the latest GitHub release.
 
 ## 1. Install, on every computer
 
-Mac (Terminal):
+Mac or Linux (Terminal; on Linux, if `curl` is not found, `sudo apt install curl` comes first, and its owner types the
+password):
 
 ```bash
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh

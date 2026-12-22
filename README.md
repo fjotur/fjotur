@@ -218,6 +218,9 @@ On each Linux machine (a terminal):
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
 ```
 
+If it says `curl` is not found, as on a freshly installed Ubuntu desktop, run `sudo apt install curl` first (that alone
+needs an administrator's password), then the line above again.
+
 On each Windows PC (PowerShell):
 
 ```powershell

@@ -15,7 +15,7 @@
 
 ## 1. 安裝，每台電腦都要
 
-Mac（終端機）：
+Mac 或 Linux（終端機；Linux 上如果找不到 `curl`，要先執行 `sudo apt install curl`，密碼由主人自己輸入）：
 
 ```bash
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
