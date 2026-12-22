@@ -1735,7 +1735,10 @@ class Model:
     def each_read(self, texts, how, ats, piece=None):
         """``forward_each``, every text with positions of its own (``ats``), and each text's scores given as they
         are made: the scores at every position of several texts are not all held at once. ``piece``: nor those of one
-        text; they are given for so many of its positions at a time, as (the text's number, the scores)."""
+        text; they are given for so many of its positions at a time, as (the text's number, the scores). Not while
+        recording: what is sampled at every position of the last reading is not sampled there."""
+        if self.recording and piece is not None:
+            raise ValueError("scores a piece at a time are not given while recording: samples would be left out")
         first = int(torch.randint(2**31 - 1, (1,))) if self.recording else 0
         drawing = [torch.Generator().manual_seed(first + number) for number in range(len(texts))]
         running = [self.a_layer_at_a_time(tokens, how, at, piece) for tokens, at in zip(texts, ats, strict=True)]

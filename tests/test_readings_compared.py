@@ -8,8 +8,6 @@ import pytest
 np = pytest.importorskip("numpy")
 torch = pytest.importorskip("torch")
 EXPERIMENTS = pathlib.Path(__file__).resolve().parent.parent / "experiments"
-if not (EXPERIMENTS / "library_reads.py").exists():
-    pytest.skip("the scripts stay in the private repository", allow_module_level=True)
 sys.path.insert(0, str(EXPERIMENTS))
 
 import library_reads  # noqa: E402
@@ -88,6 +86,35 @@ def test_beginnings_read_once_give_every_text_the_rows_it_has_when_read_alone(mo
         for number, text in enumerate(texts):
             alone = _Told().run(None, "a", text["tokens"], 0, True)
             assert np.array_equal(rows[number].numpy(), np.frombuffer(alone.scores.data, dtype=np.float32).reshape(-1, 2))
+
+
+def test_scores_given_a_piece_at_a_time_are_those_given_at_once(tmp_path):
+    """To the last bit where everything is whole numbers; in floating point a product of fewer rows may round
+    otherwise. No text's length is a multiple of the piece's. While recording it is refused."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "reference"))
+    import integer_model
+    from test_integer_forward import random_weights, tokens
+
+    random_weights(tmp_path)
+    model, plain = integer_model.Model(tmp_path), integer_model.How("as the library computes it")
+    whole = integer_model.How("whole numbers", weights=8, resid=24, norm_in=16, qk=16, v=16, o_in=16, mlp=16, down_in=16,
+                              norm="whole", softmax="table", silu="table", rope="table")
+    texts = [tokens(40, 3), tokens(17, 4), tokens(1, 5)]
+    everywhere = [list(range(len(text))) for text in texts]
+    with torch.no_grad():
+        model.recording = True
+        with pytest.raises(ValueError, match="while recording"):
+            next(model.each_read(texts, plain, everywhere, piece=3))
+        for seed in range(10, 16):
+            model.forward(tokens(40, seed), plain)
+        model.recording = False
+        for how, most in ((whole, 0), (plain, 1e-10)):
+            at_once, pieces = list(model.each_read(texts, how, everywhere)), [[] for _ in texts]
+            for number, scores in model.each_read(texts, how, everywhere, piece=3):
+                pieces[number].append(scores)
+            for text, one, several in zip(texts, at_once, pieces, strict=True):
+                assert [len(scores) for scores in several] == [3] * (len(text) // 3) + [len(text) % 3]
+                assert float((torch.cat(several) - one).abs().max()) <= most
 
 
 def test_a_small_model_read_by_its_original_and_by_its_whole_number_file_from_the_texts_to_the_verdict(tmp_path, monkeypatch, capsys):
