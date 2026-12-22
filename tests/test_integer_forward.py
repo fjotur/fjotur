@@ -5659,7 +5659,7 @@ def test_what_floating_point_would_write_is_found_with_the_whole_numbers_drafts_
     monkeypatch.setattr(sys, "argv", asked)
     answers.main()
     kept = {name: json.loads((tmp_path / "state" / f"{name}.json").read_text(encoding="utf-8")) for name in ("whole", "passes", "questions_written", "questions_passes")}
-    assert kept["whole"] == {"names": names, "answers": expected["whole"]}
+    assert kept["whole"] == {"names": names, "answers": expected["whole"], "seconds": kept["whole"]["seconds"]} and len(kept["whole"]["seconds"]) == len(names)
     assert kept["passes"]["answers"] == expected["float"] and kept["passes"]["open"] == [] and len(kept["passes"]["passes"]) > 1
     assert [each["draft"] for each in kept["passes"]["passes"][0].values()] == expected["whole"]  # the first pass reads the whole numbers' own answers whole
     assert kept["questions_written"] == {"answers": chosen["whole"]}
