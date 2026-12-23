@@ -2,7 +2,7 @@
 
 # 主機代理(host)
 
-最後更新:2026-11-29。狀態:【已定】名字與角色劃分(維護者 2026-11-29:「用 host」);其餘是【提議】,還沒有實作。
+最後更新:2026-12-23。狀態:【已定】名字與角色劃分(維護者 2026-11-29:「用 host」);其餘原本是【提議】,後來都實作了,還缺的寫在各節。
 
 這份文件回答:一台機器要怎麼加入算力池、由誰一直開著、誰知道這台機器有什麼、誰決定借出多少。
 
@@ -51,16 +51,16 @@ Fjotur host            唯一常駐、唯一要裝成開機啟動的
 - 作業系統與架構、處理器型號、核心數、處理器有哪些指令(例如 AVX-VNNI、i8mm,決定整數引擎多快)、記憶體大小、磁碟空間。
 - 每張顯示卡:型號、顯示記憶體、驅動與 CUDA 版本;Apple 晶片的 Metal。
 - **哪些引擎能用,不能用的為什麼**:Apple 晶片才有 MLX;NVIDIA 卡要 CUDA 版的 torch;處理器上的整數引擎要有 C 編譯器
-  (macOS 要 Xcode 的命令列工具,Windows 用 ziglang 那個套件)。不能用的明說原因,不靜默略過。
+  (系統自己的,例如 Xcode 的命令列工具;沒有就用 ziglang 套件帶的那個;Windows 一律用 ziglang 的)。不能用的明說原因,不靜默略過。
 
 **引擎知道的事問引擎,不另寫偵測**:整數引擎的 `engines/whole/here.py`(`processor(build)`:編譯器、指令集、乘積做法與不能用的原因;`cards(memory)`:每張卡的型號、記憶體、廠商的 8 位元乘法與單步核心能不能用)。`cards(memory=True)` 會把卡打開、佔著幾百 MiB 到行程結束,所以常駐的主機代理要從短命的子行程問。機器本身的事(處理器型號、核心數、記憶體、驅動)才由盤點這邊每個平台各問一次。
 
-各平台問硬體的方式完全不同(macOS 的 `sysctl`、`ioreg`,Windows 的系統查詢與 `nvidia-smi`,Linux 的 `/proc`),以後還有手機,
+各平台問硬體的方式完全不同(macOS 的 `sysctl`、`system_profiler`,Windows 的系統查詢與 `nvidia-smi`,Linux 的 `/proc`),以後還有手機,
 所以盤點是**一個共同的介面,每個平台一個實作**。
 
 ### 決定借出多少
 
-主人的設定(見「設定」)說借什麼、借多少;主機代理照這個把盤點切成幾個**算力單位**(例如 `pc.card`、`pc.cpu`),每個單位
+主人的設定(見「加入與設定」)說借什麼、借多少;主機代理照這個把盤點切成幾個**算力單位**(例如 `pc.card`、`pc.cpu`),每個單位
 帶上限(記憶體、核心數、執行緒數、能不能跑 `command`)。
 
 裝置的邊界兩種都要支援(架構文件【已定】):
@@ -110,7 +110,7 @@ PC 上實跑過(2026-11-29):
 重開那兩台的主機代理。
 
 它開的前台把池子收到的每個請求各寫一行，存進設定旁邊的 `requests/`,一天一個檔，留 92 天。一行有時間、模型、請求從哪裡進來、
-結果如何，以及讀了、從留著的開頭接上了、寫了各多少個 token。問了什麼、答了什麼都不寫；是誰問的，除了從哪裡進來，也不寫:
+是不是批次、結果如何、等多久才出現第一個字、總共花了多久，以及讀了、從留著的開頭接上了、寫了各多少個 token。問了什麼、答了什麼都不寫；是誰問的，除了從哪裡進來，也不寫:
 
 | 從哪裡進來 | 是什麼 |
 |---|---|
@@ -131,9 +131,9 @@ PC 上實跑過(2026-11-29):
 | 維護者的 mini | brunna(登記裡的 `services:`、`keepalive: true`,跑 Fjotur 的主機) |
 | 維護者的 PC | Windows 的工作排程器 |
 | 維護者的 MacBook | launchd(使用者自己的 LaunchAgent,label 是 `fjotur.host`) |
-| 新的使用者 | `fjotur install-service`,依作業系統挑實作 |
+| 新的使用者 | `fjotur install`,依作業系統挑實作 |
 
-一台機器只能交給一個管理者;已經由 brunna 管的,`install-service` 會看出來並拒絕,不會兩邊搶著開。macOS 上是這樣看的:brunna 寫的 launchd 工作叫 `local.<專案>.<服務>`,我們的叫 `fjotur.host`,兩邊的 plist 不會互相蓋掉;安裝前先找這台有沒有已經在跑的主機代理(`fjotur.host run`),有就拒絕。主機代理自己不知道是誰開它的。
+一台機器只能交給一個管理者;已經由 brunna 管的,`fjotur install` 會看出來並拒絕,不會兩邊搶著開。macOS 上是這樣看的:brunna 寫的 launchd 工作叫 `local.<專案>.<服務>`,我們的叫 `fjotur.host`,兩邊的 plist 不會互相蓋掉;安裝前先找這台有沒有已經在跑的主機代理(`fjotur.host run`),有就拒絕。主機代理自己不知道是誰開它的。
 
 ## 加入與設定
 
@@ -142,13 +142,13 @@ PC 上實跑過(2026-11-29):
 1. 裝 Fjotur。
 2. `fjotur join <邀請>`:邀請裡有前台的位址與加入用的密鑰。
 3. 主機代理盤點,列出「找到這些、打算借出這些、這些不能用及原因」,主人確認或修改。
-4. `fjotur install-service`,之後開機就上線;前台量測完就排得進工作。
+4. `join` 會順便讓主機常駐,不用再另外安裝;之後開機就上線,前台量測完就排得進工作。
 
 設定檔放在各作業系統慣用的設定資料夾,內容是:前台在哪、這台叫什麼、借出哪些單位與上限、擁有還是借用、能不能跑 `command`、
 這台是不是開前台。**密鑰不寫進設定檔**:跟現在一樣從環境變數拿,或設定檔只寫密鑰檔的路徑(檔案權限 600)。
 
-主人用的指令(草案):`fjotur status`(盤點、單位、正在做什麼)、`fjotur pause` / `resume`
-(暫時全部讓路)、`fjotur host lend`(改借出的量)。
+主人用的指令:`fjotur status`(盤點、單位、正在做什麼)、`fjotur pause` / `resume`
+(暫時全部讓路)、`fjotur lend`(看借出什麼;要改借出的量,在網頁(`fjotur open`)或設定檔裡改)。
 
 ## 怎麼用(第二步做到的)
 
@@ -178,7 +178,7 @@ memory_gib = 16
 
 - `python -m fjotur.host plan --settings host.toml [--build]`:盤點這台機器,印出每個單位會怎麼開 `serve`,以及開不了的單位與原因
   (那個引擎這台不能用、記憶體加起來超過整台、超過卡的容量、名字不合規則、整數引擎沒給模型資料夾)。設定裡沒寫單位時,它依盤點**提議**幾個
-  (卡全部減 1 GiB;處理器借整台記憶體的四分之一;Apple 晶片沒有整數引擎時用 MLX),但只印不跑:借多少是主人的事。
+  (卡上現在空著的減 1 GiB;處理器借整台記憶體的四分之一;Apple 晶片沒有整數引擎時用 MLX),但只印不跑:借多少是主人的事。
 - `FJOTUR_SECRET=… python -m fjotur.host run --settings host.toml`:照計畫開工作行程,輸出前面加上單位名轉印;工作行程結束就
   等一下重開(1、2、4… 秒,最多 60 秒),十分鐘內結束超過五次就停手並說原因;主機代理的標準輸入一關,先關每個工作行程的輸入、等它們停,
   停不下的才結束掉。
@@ -188,8 +188,8 @@ memory_gib = 16
   每份工作佔的記憶比放置算的多。所以只寫一次，不能再寫進 `[front]` 的 `args`(主機會拒絕這種設定)。沒寫時什麼都不給，兩邊都用
   自己的預設 2048。池子裡別台機器的單位由那台自己的設定開，所以每台要寫一樣的數字。
   2026-12-04 起前台把這個數字寫進排版的每一列(`room`),整數引擎照它開每份工作的記憶;模型檔的位置表比它短時，那個模型的每份工作都會
-  被拒(訊息是「a job on its lane may fill N positions, and this model's file has M」),不會悄悄取小的。現在大部分的整數模型檔是
-  2,048 格(27B 與 35B-A3B 是 8,192 格),所以要把 `context` 調到 2,048 以上，得先把池子裡會用到的模型檔的位置表換長
+  被拒(訊息是「a job on its lane may fill N positions, and this model's file has M」),不會悄悄取小的。這一版的目錄裡,Qwen2.5-14B 與 32B 照
+  2,048 格服務，其他模型照 8,192 格。要把 `context` 調到比模型檔的位置表還長，得先把池子裡會用到的模型檔的位置表換長
   (`reference/integer_spec.py` 可以直接換，不必重新匯出)。前台排版前也會先核對:每個單位會回報它用自己的核心能把模型讀到幾個位置(同一個檔在不同核心上的數字可能不同),數字比 `context` 短的單位不會排進那個模型，前台的記錄會寫出原因。每個模型也可以有自己的長度(`[front] args` 裡的 `--context-of MODEL=TOKENS`,網頁的 `PUT /api/context` 就是寫這個):前台照它排那個模型，執行中收到新的長度也不必重開;單位不用改，因為前台的排版會告訴它們每一列的 `room`。
 - 單位的 `hours`(2026-12-16 起):單位只在每天這段時間借出，照這台機器自己的時鐘，寫成 `HH:MM-HH:MM`(`24:00` 是當天結束的半夜;可以跨過半夜，例如只在晚上借就寫 `"22:00-07:00"`)。主機的回報替每個這樣的單位寫 `hours`、`open`、`closes_at` 和 `opens_at`(從 epoch 起算的秒數)。收回前十分鐘起，比池子裡其他裝置撐得住的還長的新請求，前台就不收了，會馬上拒絕，並說請求最長能多長、從什麼時候起又能更長。到了收回時間，前台先等還可能用到更長的請求做完，再把單位排除在排版之外;主機等單位不再作答就把它收回，最晚在收回時間後 20 分鐘。時段外，單位的記憶體份額不再保留，命令工作可以用;只有時段外才放得下的工作會等到那時候，不會被拒。時段開始時，它要等份額的空間連續空出兩分鐘才回來(這時正在跑的工作不會因為它被停掉，新的工作也不會先佔走那塊空間),回來後前台再照要求的長度重新排版。
 - 模型照要求的長度服務，前提是這裡的裝置撐得住;撐不住時，就用 8,192、16,384、32,768、65,536、131,072 裡比要求短、而且撐得住的最長那一格(2026-12-16 起),等撐得住了再回到要求的長度。所以一台機器離開時，只要其他機器還撐得住短一點的長度，模型就不會停止服務。
@@ -208,7 +208,7 @@ memory_gib = 16
 | 16 GiB | 1 | 32K | 3,868 個裡重讀 21 個；0.6 秒 | 9.3 tokens/s |
 | 24 GiB | 2 | 64K | 10,375 個裡重讀 21 個；1.2 秒(第一輪從頭讀要 88.1 秒) | 7.4 tokens/s |
 
-前兩種寫字的速度差不多：各次量到的範圍有重疊(8.1 到 8.9 與 8.7 到 9.3 tokens/s)。最後一列的第二輪是另一次量的，提示比較長，分層相同。其他幾次，PC 啟動時給的 context 都是 65,536；一般安裝寫的是 8,192 或沒有寫，層可能會分得不一樣。
+前兩種寫字的速度差不多：各次量到的範圍有重疊(8.1 到 8.9 與 8.7 到 9.3 tokens/s)。最後一列的第二輪是另一次量的，提示比較長，分層相同。其他幾次，PC 啟動時給的 context 都是 65,536；一般安裝寫的是 8,192、2,048 或沒有寫(看模型)，層可能會分得不一樣。
 
 沒有特別設定時，這台借 16 GiB 的 PC 從 8K 到 128K 都一段也不留，Mac mini 借 18 GiB 加上這張顯示卡也一樣(實際服務過的是 64K，其他長度是池子自己估的)。
 
@@ -229,7 +229,7 @@ memory_gib = 16
   聊天優先(2026-12-02):等待中的聊天排在批次前面;主線位子全滿、又有聊天在等時,最晚開始的一份批次寫完手上這個字就讓出位子,
   帶著已寫的字回到佇列,之後接著寫(整數引擎逐位元相同,內容不變;它沒有保留記憶,要重讀一次提示與已寫的字)。這是 vLLM 的優先序
   排程與 Valve 的做法;讓路只在前台會接續工作時打開(`--carry-wait` 大於 0,預設 60 秒)。
-  前台加 `--helper-seats-by-curve` 時(預設關閉,見下),一台助手自己量過「同時寫幾份」的曲線,它一次接的份數照自己的曲線讀,跟主線用同一個標準(每份保有自己單獨速度的 65%),記憶體放不下就取
+  前台加 `--helper-seats-by-curve` 時(預設關閉,見下),一台助手自己量過「同時寫幾份」的曲線,它一次接的份數照自己的曲線讀,跟主線用同一個標準(預設是每份每字不超過 50 毫秒),記憶體放不下就取
   量過的較小份數;沒有曲線就一次一份。交出規則比的「慢幾倍」是兩邊都坐滿時每份的速度。模擬(`fjotur_sim.experiments hedging_give_seats`,
   幫手照 PC 處理器的曲線、主線照 mini 的曲線):幫手開 4 到 8 份,比一份時批次與互動工作的平均時間都短,互動工作在任何負載下都沒有比主線
   單獨做更晚完成;晚完成的批次工作最多約 1%。批次請求要帶 `"kind": "batch"`;MCP 的 `start_job` 與 `ask_model` 的 ask 也可以給 `kind`。
@@ -240,8 +240,8 @@ memory_gib = 16
   但事發時 mini 也正被別的量測吃滿,原因沒有在隔離的情況下重現;在真機的安靜時段量過之前仍不預設打開。
 - **別台機器怎麼連到它**(2026-11-30 決定):經 tailnet。brunna 用 `tailscale serve` 只把會合點(TCP 47311)開到 tailnet,不對家裡區網開埠、
   不用 Funnel;PC 要先裝 Tailscale 加入。實測(mini 到 MacBook,Wi-Fi,tailnet 直連):每趟比區網直連多約 0.5–0.9 毫秒,遠小於 Wi-Fi 自己的
-  抖動;頻寬與有線的 PC 沒量。密鑰先維持共用一把,第七步做加入流程時改成主人簽發的各台一把。
-  **2026-11-30 實測通了**:brunna 開好(`tailscale serve --tcp 47311`,純 TCP 轉送,只到 tailnet);PC 加入 tailnet 後,PC 的主機代理不經 ssh 通道、直接連 tailnet 上的 mini,加入常駐的前台,兩個單位都來了(machine pc)、答得出、關掉也乾淨。PC 的主機代理本身還不是常駐的(第七步)。
+  抖動;頻寬與有線的 PC 沒量。密鑰當時先維持共用一把;第七步做好加入流程之後,每台機器有自己的憑證,由主控簽發。
+  **2026-11-30 實測通了**:brunna 開好(`tailscale serve --tcp 47311`,純 TCP 轉送,只到 tailnet);PC 加入 tailnet 後,PC 的主機代理不經 ssh 通道、直接連 tailnet 上的 mini,加入常駐的前台,兩個單位都來了(machine pc)、答得出、關掉也乾淨。PC 的主機代理本身當時還不是常駐的(同一天稍後在第七步做了)。
 - **長遠的形狀**(從個人走到群眾):幾乎所有裝置都在路由器後面、只能往外連,所以會合點要成為人人連得到的角色,前台也往外連它(會合點從前台拆出來,
   像 BT 的 tracker);會合點只牽線與轉送、端對端加密;能直連就直連,不行才轉送;身分從共用密鑰,到主人簽的邀請,到群眾時的公開金鑰加信譽;
   連線走 443 或 WebSocket(手機網路、瀏覽器)。tailnet 是這個形狀的現成版本,適合個人與小團隊;群眾不能要陌生人加入誰的 tailnet,到時連線那一層
@@ -257,21 +257,19 @@ memory_gib = 16
 
 每一步做完都能用,舊的手動啟動一直可以用:
 
-1. **盤點**:先做 macOS 與 Windows 的實作,印出來跟現在手動填的對得上。**2026-11-29 做了**:`python -m fjotur.host.inventory [--build]`(`src/fjotur/host/inventory.py`),mini 與 PC 上印出來的對得上;PC 上整數引擎的處理器那一項目前會報「編譯器不肯說」,是 `here.py` 在 Windows 上的一個錯(已回報給寫它的 session)。
+1. **盤點**:先做 macOS 與 Windows 的實作,印出來跟現在手動填的對得上。**2026-11-29 做了**:`python -m fjotur.host.inventory [--build]`(`src/fjotur/host/inventory.py`),mini 與 PC 上印出來的對得上;PC 上整數引擎的處理器那一項當時會報「編譯器不肯說」,是 `here.py` 在 Windows 上的一個錯(後來修了:現在拿一個真的原始檔去問編譯器)。
 2. **主機代理開工作行程**:依盤點與設定開現在的 `serve`(不改 `serve`),當掉重開;PC 上一個主機代理取代兩個手動的 `serve`。**2026-11-29 做了**:`python -m fjotur.host plan|run --settings <檔>`(`host/plan.py`、`host/supervise.py`);PC 上一個主機代理開 `pc.card` 與 `pc.cpu`、前台收了兩個並回答;砍掉 `pc.cpu` 後 1 秒重開、前台重新安排;關掉主機代理的輸入,兩個工作行程都停、PC 上沒有留行程。
 3. **機器的名字**:工作行程帶上它,前台與放置用它。**2026-11-29 做了前半**:名字從主機代理經 `serve --machine` 與問候的 `machine` 到會合點(`MeetingPoint.machine_of`),前台印出;PC 上實跑過。**後半也做了**:同機的單位在本機直接交接,前台把這樣的一對算成本機的成本(見「告訴前台這些單位屬於同一台機器」);互相拖慢還沒量。
 4. **開前台**:mini 的主機代理開前台;brunna 的 `services:` 改成跑主機代理。**2026-11-29 做了**(維護者決定前台改成常駐,推翻 11-26 的「先不常駐」):設定檔可以有 `[front]`,主機代理就先開前台、這台的單位連到它;只有前台、沒有單位也可以;密鑰從設定檔寫的檔案路徑讀(`secret_file`、`key_file`);`--forever` 不看標準輸入,收到 SIGTERM／SIGINT 才停(收尾 12 秒內);`bin/deploy.sh` 部署到常駐用的複本。mini 上用 SIGTERM 停過:前台跟著停、PC 上沒有留下行程。
-5. **讓路**:借用模式下看出主人在用,工作讓路。**2026-11-30 做了**:設定的 `[yield]` 列出要讓路的單位，鍵盤滑鼠讓它們停的條件是寫了 `input = true`,或者沒寫 `input` 但寫了只對鍵盤滑鼠有用的 `units`、`active_seconds`、`away_minutes`;其他情況都不停，跟剛裝好時一樣，而網頁或建立池子寫到 `[yield]` 時，會把 `input` 目前的值一起寫出來(2026-12-20 起;之前沒寫 `input` 的 `[yield]` 一律當成 `true`,所以在網頁上只改留給自己的記憶體或全螢幕，動一下滑鼠就會停);主人 60 秒內動過鍵盤或滑鼠就停掉它們(還出卡的記憶體,前台看到它們離開、改放到別台),離開 `away_minutes`(預設 10 分鐘)才開回;有 `pause` 檔時一律停(`host pause` / `host resume`),而且停的是這台機器借出的全部,不只 `[yield]` 列的:主人按暫停就是要把機器拿回去,所以程式單位與指令工作也一起停(2026-12-03 起;之前暫停只停 `[yield]` 列的,PC 暫停時 pc.programs 還留在名單上)。自己看出來的讓路(鍵盤滑鼠、全螢幕、用電池)還是只停 `[yield]` 列的。問「多久沒動」各平台一個實作:Windows 用 GetLastInputInfo、macOS 用 HID 的閒置時間。PC 上真的發生過:維護者一動,兩個單位就停了。
+5. **讓路**:借用模式下看出主人在用,工作讓路。**2026-11-30 做了**:設定的 `[yield]` 列出要讓路的單位，鍵盤滑鼠讓它們停的條件是寫了 `input = true`,或者沒寫 `input` 但寫了只對鍵盤滑鼠有用的 `units`、`active_seconds`、`away_minutes`;其他情況都不停，跟剛裝好時一樣，而網頁或建立池子寫到 `[yield]` 時，會把 `input` 目前的值一起寫出來(2026-12-20 起;之前沒寫 `input` 的 `[yield]` 一律當成 `true`,所以在網頁上只改留給自己的記憶體或全螢幕，動一下滑鼠就會停);主人 60 秒內動過鍵盤或滑鼠就停掉它們(還出卡的記憶體,前台看到它們離開、改放到別台),離開 `away_minutes`(預設 10 分鐘)才開回;有 `pause` 檔時一律停(`host pause` / `host resume`),而且停的是這台機器借出的全部,不只 `[yield]` 列的:主人按暫停就是要把機器拿回去,所以程式單位與指令工作也一起停(2026-12-03 起;之前暫停只停 `[yield]` 列的,PC 暫停時 pc.programs 還留在名單上)。自己看出來的讓路(鍵盤滑鼠、全螢幕、用電池)只停 `[yield]` 列的;沒有看鍵盤滑鼠時(剛裝好就是這樣),`[yield]` 的名單不算數，會停借出的全部。在主控那台，只要有哪個模型是池子裡別台都服務不了的，動鍵盤滑鼠就不會讓任何東西停下。問「多久沒動」各平台一個實作:Windows 用 GetLastInputInfo、macOS 用 HID 的閒置時間。PC 上真的發生過:維護者一動,兩個單位就停了。
 
    Linux 上是透過 session D-Bus 問主人的桌面環境，在主機自己的行程裡用 libdbus 問(每秒大約 0.3 毫秒的處理器時間):先問 GNOME 的 `org.gnome.Mutter.IdleMonitor.GetIdletime`(Wayland 和 X11 都可以),再問 KDE 的 `org.freedesktop.ScreenSaver.GetSessionIdleTime`(只有 X11 會回答;在 Wayland 上 KWin 會說不支援)。有沒有東西佔滿螢幕只在 X11 上讀，讀的是視窗管理員的 `_NET_ACTIVE_WINDOW` 和那個視窗的 `_NET_WM_STATE`(用 libxcb,因為登出時 X server 一斷,Xlib 會讓主機整個結束,libxcb 不會);因為主機開機時就啟動、那時還沒有人登入，所以 display 從使用者的 systemd 環境拿。在 Wayland 的 session 裡,GNOME 和 KDE 都不會告訴別的程式是什麼佔滿了螢幕，所以看不出來;用電池與否讀 `/sys/class/power_supply`。看不出來的(沒有螢幕的伺服器、Wayland 上 KDE 的輸入、其他桌面環境)都不會讓單位停下，所以這種機器一律出借。2026-12-15 在一台 Ubuntu 24.04 虛擬機裡驗過，對象是桌面環境自己的程式加虛擬螢幕:GNOME 46 的 Wayland 和 X11,KDE Plasma 5.27 的 X11 和 Wayland;指標一動閒置時間就歸零(Wayland 用 Mutter 的遠端桌面介面，X11 用 xdotool),兩種視窗管理員下，視窗開全螢幕都會說出來，取消後就不再說。還沒在實體的 Linux 桌機上驗過。
-6. **`command` 工作**:建環境、輸入快取、工作資料夾、日誌與輸出。**2026-11-30 做了第一版**:設定有 `[commands]`(`threads`、`memory_gib`、`callers`、`folder`)的機器,主機代理多開一個 `python -m fjotur.job work`,一次跑一份;交件、狀態、紀錄、取消是 `python -m fjotur.job submit|status|result|cancel`(別的專案經 `brunna service run fjotur -- …`)。只在 mini 上,做到哪裡、沒做什麼見 [job-contract.md](job-contract.zh-TW.md) 文末。
-7. **`install-service` 與 `join`**:launchd、Windows 工作排程器、systemd 三個實作,加上邀請。**2026-11-30 做了 Windows 那個**:`host install-service --settings <檔>` 把「這個 Python、這份程式、`run --forever`」交給工作排程器(主人登入時啟動、以主人身分、不用管理員權限、不同時跑兩份;另一個觸發從安裝時起每 5 分鐘一次,所以主機代理被結束後最多 5 分鐘回來——工作排程器自己的「失敗時重新啟動」只管啟動失敗)。Windows PC 上常駐的程式放在一份獨立的資料夾(跟開發用的分開),設定檔只在 Windows PC 上。**同一天做了 launchd**:macOS 上 `install-service` 寫 `~/Library/LaunchAgents/fjotur.host.plist`(登入時啟動、結束就再開、最快 30 秒一次),用 `launchctl bootstrap gui/<uid>` 交給 launchd,不用管理員權限;`uninstall-service` 先 bootout 再刪 plist。它當成一般工作跑(`ProcessType` 是 `Standard`):launchd 的背景工作只在效率核心上、優先權最低,MacBook(M1 Pro)上同一段矩陣乘法 0.19 秒對 3.28 秒,慢 17 倍;主人優先靠讓路，不靠優先權。MacBook 上實測:裝好就跑,維護者在用時一開始就讓路(`HOLDING <machine>.cpu: the owner is using this machine (input 15 s ago)`);把主機代理強制結束,launchd 立刻開回來;維護者離開十分鐘後 MacBook 的處理器單位加入主控那台上常駐的前台，當 Windows PC 顯示卡的幫手,池子答得出。模型檔經 Wi-Fi 傳時斷了五次,換成能續傳的 rsync 才傳完。`join` 還沒做。
+6. **`command` 工作**:建環境、輸入快取、工作資料夾、日誌與輸出。**2026-11-30 做了第一版**:設定有 `[commands]`(`threads`、`memory_gib`、`callers`、`folder`)的機器,主機代理多開一個 `python -m fjotur.job work`,當時一次跑一份(現在借出的執行緒與記憶體放得下幾份就同時跑幾份);交件、狀態、紀錄、取消是 `python -m fjotur.job submit|status|result|cancel`(別的專案經 `brunna service run fjotur -- …`)。只在 mini 上,做到哪裡、沒做什麼見 [job-contract.md](job-contract.zh-TW.md) 文末。
+7. **`install-service` 與 `join`**:launchd、Windows 工作排程器、systemd 三個實作,加上邀請。**2026-11-30 做了 Windows 那個**:`host install-service --settings <檔>` 把「這個 Python、這份程式、`run --forever`」交給工作排程器(主人登入時啟動、以主人身分、不用管理員權限、不同時跑兩份;另一個觸發從安裝時起每 5 分鐘一次,所以主機代理被結束後最多 5 分鐘回來——工作排程器自己的「失敗時重新啟動」只管啟動失敗)。Windows PC 上常駐的程式放在一份獨立的資料夾(跟開發用的分開),設定檔只在 Windows PC 上。**同一天做了 launchd**:macOS 上 `install-service` 寫 `~/Library/LaunchAgents/fjotur.host.plist`(登入時啟動、結束就再開、最快 30 秒一次),用 `launchctl bootstrap gui/<uid>` 交給 launchd,不用管理員權限;`uninstall-service` 先 bootout 再刪 plist。它當成一般工作跑(`ProcessType` 是 `Standard`):launchd 的背景工作只在效率核心上、優先權最低,MacBook(M1 Pro)上同一段矩陣乘法 0.19 秒對 3.28 秒,慢 17 倍;主人優先靠讓路，不靠優先權。MacBook 上實測:裝好就跑,維護者在用時一開始就讓路(`HOLDING <machine>.cpu: the owner is using this machine (input 15 s ago)`);把主機代理強制結束,launchd 立刻開回來;維護者離開十分鐘後 MacBook 的處理器單位加入主控那台上常駐的前台，當 Windows PC 顯示卡的幫手,池子答得出。模型檔經 Wi-Fi 傳時斷了五次,換成能續傳的 rsync 才傳完。`join` 是後來做的(見 [app.md](app.zh-TW.md))。
 
    **systemd 2026-12-15 寫好**:在 Linux 上 `install-service` 寫 `~/.config/systemd/user/fjotur-host.service`(結束後 30 秒再啟動，不會放棄),跑 `systemctl --user daemon-reload` 與 `enable --now`,再要 `loginctl enable-linger <使用者>`:沒有 linger 的話，使用者的服務在登出時會停、開機時不會起來，沒有人登入的伺服器需要它。linger 會先要，因為沒有人登入時(用 `su` 進來的 shell、GitHub 的機器),它也會啟動使用者自己的 systemd;沒有登入設好 `XDG_RUNTIME_DIR` 時,`systemctl --user` 會指向 `/run/user/<uid>`。系統不讓沒有管理員權限的人開 linger,但使用者自己的 systemd 在跑(例如用 SSH 登入)時，主機照樣裝好，警告裡寫出管理員要跑的那行(`sudo loginctl enable-linger <使用者>`);連使用者自己的 systemd 都沒在跑時，什麼都不裝，並說出同一行。`uninstall-service` 會停用並刪掉單元檔,linger 維持原樣。Linux 的清點讀 `/proc/cpuinfo` 與 `/proc/meminfo`,邏輯處理器只算這個行程能用的(`sched_getaffinity`,容器或 `taskset` 限制的),記憶體和處理器時間不超過所在容器或服務能用的(`limits.py`,2026-12-22;有多個 NUMA 節點的機器，每個單位的執行緒數仍是那個節點的，還沒有套 `--cpus` 的上限),顯示卡靠 `nvidia-smi`,處理器分區讀 `/sys/devices/system/node`,單位用 affinity 留在自己的分區上。沒有螢幕的伺服器一律出借：那裡看不出主人的輸入和螢幕(見第 5 項),只有暫停檔會讓它的單位停下。2026-12-15 在 AWS g4dn.xlarge(Tesla T4、4 vCPU、Ubuntu 24.04)上驗過：清點正確(2 個實體核心、4 個邏輯處理器、一個分區、T4),加入由 Windows 主控的池子，出借顯示卡和處理器，模型有 24 層放在它的卡上;裝成服務時不用 sudo 就開了 linger,主機被強制結束後 30 秒自己重開，重開機後 10 秒就起來(那時沒有人登入),移除也乾淨。那台的 CUDA 13 版 PyTorch 把 cublasLt 放在 `nvidia/cu13/lib`,顯示卡的位元組乘法現在也會去那裡找。
 
 ## 還沒定的
 
-- **怎麼看出主人在用**:滑鼠鍵盤多久沒動、顯示晶片被別人用、還是只靠主人手動 `pause`。各平台能讀到的不一樣,要先查。
 - **哪台當前台**:現在是設定裡寫死;要不要讓幾台主機代理自己選一台,等真的有需要再說。
-- **邀請怎麼做才安全**:密鑰怎麼交給新機器、過期與撤銷。
 - **手機**:手機不會裝 Python 版的主機代理(會是 App 或瀏覽器),所以盤點與加入的流程要定在連線格式上,不能綁死在 Python 程式。

@@ -3,7 +3,7 @@
 # Identity, being reached, and when the driver is away (second design)
 
 2026-12-01. Replaces the parts of "When the driver is away" and "Identity and entrance" in [app.md](app.md) that conflict with it; those two sections of app.md stay as a record, marked at the top as replaced by this one.
-This version is not implemented yet. The first draft (majority vote, terms) was reviewed separately once; all three reviewers found it doesn't hold in a three-machine home pool, and this version is rewritten after that review; the review results are at the end.
+Most of this version is not implemented yet; what has been built since is said where it belongs (the front's watchdog in section 1, the home network in section 5, parts of item 1 in section 6). The first draft (majority vote, terms) was reviewed separately once; all three reviewers found it doesn't hold in a three-machine home pool, and this version is rewritten after that review; the review results are at the end.
 
 ## What needs solving, in order of what has actually happened
 
@@ -28,9 +28,9 @@ then let a second machine take over.
   and any measurement in the loop that fails is only written to the log, without stopping the host (this one is already done).
 
 **The watchdog was built on 2026-12-01** (with the conditions as changed by the second round of review; `host/watchdog.py`): every 5 seconds the front writes `front-alive.json` (next to the settings): how long the current look at the devices
-has been running, whether the HTTP entrance is open, and how many requests in the last two minutes were refused because no model was placed. This is the front's state, not "this thread is still alive". The host looks every 10 seconds,
+has been running, how long ago the watch over the devices last went round, whether the HTTP entrance is open, and how many requests in the last two minutes were refused because no model was placed. This is the front's state, not "this thread is still alive". The host looks every 10 seconds,
 and restarts the whole front only in these cases: looking at devices has run over 5 minutes while requests are being refused; looking at devices has run over 30 minutes; open 15 minutes and still not taking requests; the HTTP entrance
-has answered before but then fails to answer 3 times in a row (it asks for the model list, which touches no device and goes through no forwarding); no state written for over 60 seconds. Being idle, having no model placed, placing a model, and writing a long answer
+has answered before but then fails to answer 3 times in a row (it asks for the model list, which touches no device and goes through no forwarding); no state written for over 60 seconds; the watch over the devices has not gone round for over 2 minutes, with no look at them running in that time (since 2026-12-16). Being idle, having no model placed, placing a model, and writing a long answer
 don't count. At most 3 restarts an hour; beyond that it says so once and leaves it to the owner. A restart doesn't count as "crashing" and won't make the host give up on it. **Not done**: reusing the weights already placed on the units when restarting
 (now the new front places them again, which takes a few seconds for 1.5B and a few minutes for 14B).
 
@@ -89,10 +89,10 @@ could appear at once. This version doesn't vote:
 
 "How this machine lets the pool reach one of its ports" is an interface, with one implementation per kind of network:
 
-- `expose(port)`, `withdraw(port)`, `addresses(port)` (which addresses other machines connect with: tailnet name, IP).
-- **For now there is only the Tailscale implementation**: `tailscale serve --tcp <port> tcp://127.0.0.1:<port>` (only within the tailnet). The program listens only locally and leaves the forwarding to Tailscale,
-  with no firewall change needed. The local network and a public meeting point each get an implementation later.
-- When this machine is added to the driver list, the host `expose`s the meeting point's port and writes it into its own address record (signed with its own key, synced through the meeting point). The one opened by hand on the mini is taken over by the host.
+- `problems()` (what keeps other machines from reaching this one), `address()` (which address they connect with: a name or an IP), `open(port)`, `opened(port)`.
+- **There are two implementations** (`reach.py`). Tailscale: `tailscale serve --tcp <port> tcp://127.0.0.1:<port>` (only within the tailnet). The program listens only locally and leaves the forwarding to Tailscale,
+  with no firewall change needed. The home network, the default since 2026-12-09: the meeting point listens on the local network itself ([home-network.md](home-network.md)). A public meeting point gets an implementation later.
+- When this machine is added to the driver list, the host `open`s the meeting point's port and writes it into its own address record (signed with its own key, synced through the meeting point). The one opened by hand on the mini is taken over by the host.
 - **The PC on Windows**: the host, meeting point and front are all on the Windows side (Tailscale is on the Windows side too), forwarding to Windows's 127.0.0.1; only command jobs run in WSL.
 - When it can't be done (no Tailscale, this user has no permission to change serve), `fjotur status` says what is missing and which line the owner has to run, and this machine doesn't go on the list.
 
@@ -119,12 +119,12 @@ To know what to replace when a machine has a problem, you first have to know wha
 
 ### 1. Before strangers join, the shared secret has to be removed completely, and putting a revoked machine back has to be an explicit action
 
-The shared secret is left over from before symmetric credentials, and the real pool no longer accepts it (`accept_shared_secret = false`), but the default in `host/plan.py` still accepts it, and the settings `fjotur` writes
-say `true` too, so if someone ever starts a pool with the defaults, the copy that leaked can get in. So the default changes to not accepting it, and `fjotur pool create` writes `false`; as long as the pool has any machine with the
+The shared secret is left over from before symmetric credentials, and the real pool no longer accepts it (`accept_shared_secret = false`), but the default in `host/plan.py` still accepts it, and so does a pool
+that `fjotur pool create` adds to settings from before (a new pool is already written with `false`), so if someone ever starts a pool with the defaults, the copy that leaked can get in. So the default still has to change to not accepting it, and `fjotur pool create` has to write `false` every time; as long as the pool has any machine with the
 `supplier` role, the driver refuses to start with settings that accept the shared secret.
 
-Revocation has to change too. Today a revocation is an empty file `revoked/<machine>`, and `members.invite` deletes it first thing, so "sending an invite" also puts the revoked machine back,
-and between sending the invite and that machine actually using it, its old credential works again. When the MacBook was put back on 12-08, nothing went wrong only because it was deliberately replaced within a few seconds. Changed to:
+Revocation has to change too. A revocation is an empty file `revoked/<machine>`, and when this was written `members.invite` deleted it first thing, so "sending an invite" also put the revoked machine back,
+and between sending the invite and that machine actually using it, its old credential worked again (fixed on 2026-12-09: the file is now deleted only once the invite is used, after the old credential has been replaced; the two changes below are not built yet). When the MacBook was put back on 12-08, nothing went wrong only because it was deliberately replaced within a few seconds. Changed to:
 
 - **Revoking by time**: `revoked/<machine>` records when it was revoked, and any credential issued to that machine before then is not accepted. A new credential is issued later than that and is naturally accepted, so sending an invite
   no longer needs to touch revocation, and the old credential can't come back to life in between.

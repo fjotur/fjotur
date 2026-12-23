@@ -2,7 +2,7 @@
 
 # 閒置與冷啟動
 
-最後更新:2026-12-02。狀態:設計,正在做。
+最後更新:2026-12-23。狀態:做好了,只剩記憶體要全部還掉(「怎麼做」第 5 點)還沒完。
 
 ## 一句話
 
@@ -28,15 +28,14 @@
 | --- | --- |
 | `cold` | 版面排好了(哪台算哪幾層),但沒有載入 |
 | `warming` | 正在載入;每台回報第幾層/共幾層,前台估剩幾秒 |
-| `warm` | 載入好了,接請求 |
-| `cooling` | 沒有工作,過了 `idle_after` 就放掉、回到 `cold` |
+| `warm` | 載入好了,接請求;沒有工作超過 `idle_after` 就放掉、回到 `cold` |
 
 ## 怎麼做
 
 1. **閒置放掉。** 只有呼叫者的請求算工作(HTTP 入口、本機網頁與 MCP 的問題、批次工作);前台的健康檢查、抽查、量測不算,不然池子永遠不會冷。沒有工作超過 `idle_after` 秒,前台給版面上每台空的 slots,單位照現有的規則 unload。`idle_after` 主人可以設(主機設定的 `[front] idle_minutes`,或 `PUT /api/idle`;預設 15 分鐘，因為寫程式的工具常常隔幾分鐘才送下一輪;0 = 做完就放)。
-2. **用到才載入。** 請求進來時模型是 `cold`,前台先把版面的 slots 給各台(各台同時載入),狀態 `warming`,好了才把請求排進去。請求在等的時候不算失敗:HTTP 串流先送 SSE 註解行(`: warming 63%`)保持連線;`/api/asks` 與 MCP 的狀態是 `warming`。
+2. **用到才載入。** 請求進來時模型是 `cold`,前台先把版面的 slots 給各台(各台同時載入),狀態 `warming`,好了才把請求排進去。請求在等的時候不算失敗:HTTP 串流先送 SSE 註解行(`: warming 63%`)保持連線;在 `/api/asks` 與 MCP 裡,載入期間問題的狀態就是 `running`。
 3. **冷的時候重排版面不載入。** 有裝置來去而重排時,只更新版面與佇列,不給 slots;下一個請求才載入新的版面。
-4. **量測不因重開而重做。** 前台現在只要單位換了行程就丟掉它的量測、重量一次,而量測要載入模型;主機讓路時會停掉再重開單位,所以主人每次走開回來都會載入一次。改成單位在連線時多說一個 `build`(硬體、引擎、套件版本的雜湊),`build` 一樣就沿用量測;接續同一份工作仍然要同一個行程(`instance`),這個不變。舊版單位沒說 `build`,照舊。
+4. **量測不因重開而重做。** 前台原本只要單位換了行程就丟掉它的量測、重量一次,而量測要載入模型;主機讓路時會停掉再重開單位,所以主人每次走開回來都會載入一次。現在單位在連線時多說一個 `build`(硬體、引擎、套件版本的雜湊),`build` 一樣就沿用量測;接續同一份工作仍然要同一個行程(`instance`),這個不變。舊版單位沒說 `build`,照舊。
 5. **真的還記憶體。** 處理器的 unload 要真的還(現在留約 1 GB);顯示卡上 PyTorch 的 CUDA context 與快取可能要 `empty_cache`,甚至只有行程結束才還。還在查與量。做不到的那種裝置,閒置時由主機把整個工人行程停掉,要用時再開(冷啟動多加行程啟動的時間)。
 
 ## 進度
@@ -50,17 +49,17 @@
 `pool.json` 的 `models.<模型>` 多一個 `warmth`:
 
 ```json
-{"state": "warming", "since": 1764650000.0, "idle_after_s": 900,
- "devices": {"pc.card": {"done": 1288490188, "total": 2147483648}, "mbp.cpu": {"done": null, "total": null}},
+{"state": "warming", "idle_after_s": 900,
+ "devices": {"pc.card": {"done": 1288490188, "total": 2147483648, "ready": false}, "mbp.cpu": {"done": null, "total": null, "ready": false}},
  "eta_s": 4.2}
 ```
 
-- `state`:`cold`、`warming`、`warm`、`cooling`。
-- `devices.<裝置>.done/total`:已在記憶體的位元組/全部;`null` 是那台不回報進度(舊版)。
+- `state`:`cold`、`warming`、`warm`。
+- `devices.<裝置>.done/total`:已在記憶體的位元組/全部;`null` 是那台不回報進度(舊版)。`ready`:那台載入完了沒有。
 - `eta_s`:估的剩餘秒數;估不出來是 `null`。
-- `cooling` 時多 `cold_at`:預計幾點放掉。
+- `warm` 時多 `cold_at`:預計幾點放掉。
 
-`/api/asks/<id>` 與 MCP 的 `job_status` 多 `state: "warming"` 與同樣的 `warmth`。問題的回答 `metrics` 多 `load_ms`(這題等載入的時間),`first_token_ms` 從模型就緒算起:機器圖鑑的報告才不會把載入時間當成讀提示慢。
+`/api/asks/<id>` 與 MCP 的 `job_status` 沒有另外的載入狀態:問題是 `running`,載入到哪裡看 `pool.json` 的 `warmth`。問題的回答 `metrics` 多 `load_ms`(這題等載入的時間),`first_token_ms` 從模型就緒算起:機器圖鑑的報告才不會把載入時間當成讀提示慢。
 
 ## 各部分在哪裡
 

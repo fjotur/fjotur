@@ -2,7 +2,7 @@
 
 # 讓裝置加入、讓人能用
 
-這一頁寫的是「怎麼把東西跑起來」。以後一台機器只要開一個主機代理(Fjotur 的主機),由它開下面這些程式,設計在 [host.md](host.zh-TW.md)(還沒實作);下面寫的是現在手動的做法。要用別的語言自己寫一台裝置,連線的格式在 [wire.md](wire.zh-TW.md)。
+這一頁寫的是「怎麼把東西跑起來」。一台機器平常只要有主機代理(Fjotur 的主機)就好:`fjotur pool create` 或 `fjotur join` 會讓它常駐,由它開下面這些程式,做法見 [host.md](host.zh-TW.md);下面寫的是手動開的做法。要用別的語言自己寫一台裝置,連線的格式在 [wire.md](wire.zh-TW.md)。
 
 ## 有哪些程式
 
@@ -13,7 +13,7 @@
 
 兩種程式都從環境變數拿密鑰,沒有預設值,沒給就不啟動:
 
-- `FJOTUR_SECRET`:裝置與前台之間共用的密鑰。
+- `FJOTUR_SECRET`:裝置與前台之間共用的密鑰。每台機器用自己的憑證進來時就不需要(`serve --credential-file`、`front --members`)。
 - `FJOTUR_KEY`:呼叫 HTTP 入口的人要帶的金鑰(只有前台需要)。
 
 ## 前台
@@ -30,7 +30,7 @@ FJOTUR_SECRET=… FJOTUR_KEY=… uv run --group mlx python -m fjotur.front --mod
 
 前台每隔幾秒(`--look-every`)看一次點名的裝置在不在。有裝置離開或回來,就在還在的那幾台上重新安排模型,並印出 `LEFT`、`CAME`、`PLACED`;全部走光或剩下的放不下時印 `CANNOT SERVE`,這時請求會被拒絕,直到裝置回來。裝置離開時正在它上面做的請求會失敗,之後的請求用新的安排。
 
-家裡同一個區網、不用 Tailscale(2026-12-03 起;2026-12-09 起是預設):`fjotur pool create` 與 `fjotur setup` 不加參數就是區網,要用 Tailscale 時加 `--network tailnet`。之前建的池子照設定檔裡寫的,設定檔沒寫的算 tailnet。會合點就聽這台機器的每個位址,但不是本地網段(私有位址、鏈路本地位址)來的連線,在讀任何東西之前就關掉;邀請碼裡放的是主控在區網上的名字(Mac 是「系統設定 → 一般 → 共享」裡的本機主機名稱加 `.local`),其他機器每次連線都由系統把名字解析成現在的位址,路由器換了位址也照樣找得到。目前 Mac 當主控、Windows 當成員實測過;Mac 當成員還不行(macOS 的區域網路權限擋住使用者層的程式連出去,要改成以 daemon 方式執行,還在驗),Windows 當主控還沒試。細節與實驗在 [home-network.md](home-network.zh-TW.md)。
+家裡同一個區網、不用 Tailscale(2026-12-03 起;2026-12-09 起是預設):`fjotur pool create` 與 `fjotur setup` 不加參數就是區網,要用 Tailscale 時加 `--network tailnet`。之前建的池子照設定檔裡寫的,設定檔沒寫的算 tailnet。會合點就聽這台機器的每個位址,但不是本地網段(私有位址、鏈路本地位址)來的連線,在讀任何東西之前就關掉;邀請碼裡放的是主控在區網上的名字(Mac 是「系統設定 → 一般 → 共享」裡的本機主機名稱加 `.local`),其他機器每次連線都由系統把名字解析成現在的位址,路由器換了位址也照樣找得到;主控是 Windows 或 Linux 時,放的是它的 IP。Mac 當主控、Windows 當成員實測過,Mac 當成員也實測過(2026-12-10 起主機在 Fjotur.app 裡跑,主人允許一次之後,macOS 的區域網路權限就讓它連出去);Windows 當主控還沒試。細節與實驗在 [home-network.md](home-network.zh-TW.md)。
 
 裝置變慢(2026-12-03 起):裝置只在加入時量一次,之後如果同一台機器上有別的程式在跑(例如共用的 Mac mini 在訓練),它會一邊服務一邊變慢,整條線就跟著慢。主人自己在用電腦不算這種情況,那會讓路(見 [host.md](host.zh-TW.md))。前台會盯著主線寫每個字花多久,只看主線上只有一個請求的時段,因為同時寫好幾個本來就會比較慢。拿來比的基準是這個安排預測的速度,如果一開始實際寫得比預測快,就改用實際速度;一開始就比預測慢,不會被當成正常。提示越長,每個字要回看的位置越多,本來就寫得比較慢,所以每一段會照它的字寫在第幾個位置分組:1,024 以前一組,之後每加倍一組,每一段只跟同一組比。第一組的基準照上面說的;後面幾組的基準是那一組第一次看到的速度,因為預測是用短的探測量出來的。每 60 秒算一段,字太少或擠在幾秒內的段不算,有算的段連續兩段都慢到 1.5 倍以上,才算線變慢。
 
@@ -100,9 +100,9 @@ curl -s http://127.0.0.1:47302/v1/chat/completions -H "Authorization: Bearer $FJ
   是藍的答對。只證明做得到,沒有量速度(mini 當時在跑研究專案的訓練)。兩個坑:裝置上限太緊時前台的量測(預設量得深)先把裝置
   撐爆,要給 `--probe 4`;上限 9 + 7 GiB 雖然加起來大於模型,算上工作要的記憶體仍然放不下,11 + 8 才行。
 - **跑過**(2026-12-07 凌晨):整數引擎答到一半殺掉正在寫的單元,由另一種裝置接手(NVIDIA 卡、Arm、x86 互換)。4B 七次、Qwen4 兩次,讀到的字都跟不打擾時逐片相同,照種子抽的也是;4B 等 2 到 11 秒,Qwen4 要現載層所以等一分鐘上下。沒有別台接得下時答案停在半路,60 秒後收到 `interrupted`(`finish_reason` 仍是 `length`)。
-- **沒跑過**:三台一起(mini、MacBook、PC);PC 與 Mac 之間交接(不同引擎,要兩邊都過容差);不經 SSH 通道、直接跨機器連到會合點(前台要聽本機以外的位址,加 `--meet-bind` 與 `--allow-non-loopback`)。
+- **沒跑過**:PC 與 Mac 用不同引擎時互相交接(要兩邊都過容差)。不經 SSH 通道、直接跨機器連到會合點,後來跑過了:2026-11-30 經 tailnet([host.md](host.zh-TW.md)),2026-12-03 經家裡的區網([home-network.md](home-network.zh-TW.md))。要手動這樣做,前台得聽本機以外的位址,加 `--meet-bind` 與 `--allow-non-loopback`。
 - 讓別的機器連到會合點有三條路:(一)繼續用 SSH 反向通道,會合點只聽本機;(二)會合點直接聽區域網路的位址,區網上的機器就能連(仍然要持有密鑰;macOS 的防火牆可能會問一次);(三)要加入的機器裝 Tailscale,會合點只聽本機,由平台那邊把那個埠轉給 tailnet(那一步要維護者在平台那邊手動開)。長期建議第三條,不用在區網開埠。常駐跑要宣告成平台的服務。
-- Windows 上預期要注意的(都還沒驗證):Python 要 3.13 以上(加密連線需要);環境變數的設法不同(PowerShell 是 `$env:FJOTUR_SECRET = "…"`);MLX 不能用,要走 PyTorch 引擎,權重要用沒有量化的版本。
+- Windows 上要注意的(後來都驗過,見下面講 Windows 的幾節):Python 要 3.13 以上(加密連線需要);環境變數的設法不同(PowerShell 是 `$env:FJOTUR_SECRET = "…"`);MLX 不能用,要走 PyTorch 引擎(權重要用沒有量化的版本),或用整數引擎,它在 Windows 上也能跑。
 
 **一次服務幾個(2026-12-01)**:前台不給 `--seats` 時,工作預設共用主線的計算(同一趟算好幾個)。每台裝置來的時候,前台請它自己量:同時
 1、2、4、8……個工作,一直加倍到合計每秒字數沒有再多 2%、或有工作因為記憶體不夠被拒、或到 256 為止;量到的曲線記下來,主線整個在
@@ -236,7 +236,7 @@ curl -s http://127.0.0.1:47302/v1/chat/completions -H "Authorization: Bearer $FJ
 
 **它報的 `numerics` 跟 Python 的整數裝置一樣。** 第二個字串是「模型的整數檔裡有什麼」的雜湊(`engines/whole/holds.py`,引擎與排檔的程式共用);排好的檔在檔頭帶著它(檔案格式因此升到第 2 版,舊檔會被拒絕並說原因),手機照著報。所以前台把手機當成「算出來一樣」的裝置:可以頂替、當助手、被重讀檢查、把模型切在它與別台之間。也因此它**必須**會這些事,不能只會寫字;下面都驗過。
 
-它會的:`table`、`assign`(含共用通過的列:處理器核心本來就是一個一個算,結果相同)、`size_of`(含只裝幾層)、`numerics`、`live`、`time_layers`、`generate`(含帶 `at`)、`run`(讀字或讀隱藏狀態、`rewind`、`last`、`at`、`with_scores`、`then`)、`rewind`、`tokens_read`、`export_state`、`import_state`、`give_state`、`stop`、`drop`、`idle`、`cancel`、`settled_since`。不會的:`time_concurrency`(回 `NotImplementedError`;前台現在不送)、抽樣在 2026-12-01 之前的版本(回 `NotOffered`;現在的原始碼照溫度與種子抽字,跟 Python 的整數裝置逐字相同,但手機上的 App 要在 Xcode 重建才有)、訓練(回 `AgentError`,字句跟 Python 的整數裝置相同)。
+它會的:`table`、`assign`(含共用通過的列:處理器核心本來就是一個一個算,結果相同)、`size_of`(含只裝幾層)、`numerics`、`live`、`time_layers`、`generate`(含帶 `at`)、`run`(讀字或讀隱藏狀態、`rewind`、`last`、`at`、`with_scores`、`then`)、`rewind`、`tokens_read`、`export_state`、`import_state`、`give_state`、`stop`、`drop`、`idle`、`cancel`、`settled_since`。不會的:`time_concurrency`(回 `NotImplementedError`;手機來的時候前台會問,除非前台給了 `--seats`,之後就一次給手機一個工作)、抽樣在 2026-12-01 之前的版本(回 `NotOffered`;現在的原始碼照溫度與種子抽字,跟 Python 的整數裝置逐字相同,但手機上的 App 要在 Xcode 重建才有)、訓練(回 `AgentError`,字句跟 Python 的整數裝置相同)。
 
 **在 Mac 上驗到的**(Swift 的裝置當成一般程式跑,接在真的會合點上)
 
@@ -260,7 +260,7 @@ curl -s http://127.0.0.1:47302/v1/chat/completions -H "Authorization: Bearer $FJ
 - **往前猜**(換一個前台:主線 1.5B 在 Mac 上,手機只持有 0.5B):前台重啟時手機被拒絕連線、自己一直試,前台回來就重新加入,被排成只猜的那一台。標成 batch 的三個問題,答案與不猜時逐字相同(字是主線寫的,這說明的是猜沒有改變答案)。手機在這一段收到 31 個 `generate`,其中 3 個寫到一半被主線叫停。猜有沒有讓主線變快沒有量(這台 Mac 當時有別的工作)。
 - 裝置量自己(`time_layers`)在手機上第一次花 1.08 秒,之後 0.2 秒。
 
-還沒做的:連續跑久了(發燙後)在池子裡的表現;app 離開畫面再回來;手機走行動網路(現在的做法只在同一個區域網路裡)。**手機之後經 tailnet 來,會合點不對區域網路開**(2026-11-30 機器的主人決定,取代前一天「平常只聽本機,要讓手機加入時才在那一次對區網開、用一次性的密鑰」的做法)。前台現在常駐在這台 Mac 上([host.md](host.zh-TW.md)),會合點仍然只聽本機;別台機器與手機都經 tailnet 連進來(平台用 `tailscale serve` 只把會合點那個埠開到 tailnet,不開到網際網路),所以手機的 `join.json` 裡 `host` 填 tailnet 上這台 Mac 的名字、`port` 填會合點的埠。密鑰先維持所有裝置共用一把;等做加入流程時才改成主人簽發、每台各自的一把,到時 [wire.md](wire.zh-TW.md) 第 2 節的握手與手機端要跟著改。**這條路還沒有在手機上跑過**:上面量到的都是經區域網路;握手穿過 tailnet 的轉送、以及手機要先連上 tailnet 才連得到,都還沒驗。
+還沒做的:連續跑久了(發燙後)在池子裡的表現;app 離開畫面再回來;手機走行動網路(現在的做法只在同一個區域網路裡)。**手機之後經 tailnet 來,會合點不對區域網路開**(2026-11-30 機器的主人決定,取代前一天「平常只聽本機,要讓手機加入時才在那一次對區網開、用一次性的密鑰」的做法)。前台現在常駐在這台 Mac 上([host.md](host.zh-TW.md)),會合點仍然只聽本機;別台機器與手機都經 tailnet 連進來(平台用 `tailscale serve` 只把會合點那個埠開到 tailnet,不開到網際網路),所以手機的 `join.json` 裡 `host` 填 tailnet 上這台 Mac 的名字、`port` 填會合點的埠。當時所有裝置共用一把密鑰。加入流程做好之後,每台機器有自己的憑證([wire.md](wire.zh-TW.md) 第 2 節),用 `fjotur pool create` 建的池子也不收共用密鑰;手機 app 還只會用共用密鑰,所以還進不了這樣的池子。**這條路還沒有在手機上跑過**:上面量到的都是經區域網路;握手穿過 tailnet 的轉送、以及手機要先連上 tailnet 才連得到,都還沒驗。
 
 **怎麼跑**
 
@@ -270,7 +270,7 @@ Mac 上(密鑰從環境變數來,沒有預設值):
     swiftc -O -swift-version 5 -import-objc-header phone/device/Whole.h phone/device/*.swift forward.o -o device
     FJOTUR_SECRET=... ./device --join 主機:埠 --name 名字 --weights 模型名 --image 排好的檔 [--threads 2,6] [--memory-gb 3] [--machine 機器名]
 
-手機上:模型檔照舊放 `Documents/model.img`(要用現在的格式重排:2026-12-04 起是第 9 版,核心的模型記錄多了一個欄位;之前 2026-11-30 的第 5 版多了專家混合的欄位,第 4 版起權重只排一份,檔案約是先前的一半:0.5B 0.59 GiB、1.5B 1.66 GiB;舊版的檔會被拒絕並說明原因。電腦上的主機發現版本不同會自己重排,手機上的檔是人拷過去的,沒有人替它重排:app 用新的程式重編之後,要在電腦上用 `python -m fjotur.engines.whole.image` 重排一份再拷進去)。會合點在哪裡與密鑰不在 app 裡、也不在 `Documents`(那裡放模型與報告,整個資料夾會被清掉重放),而是用線複製進 app 的 `Library/fjotur/`(不進手機的備份):`join.json`(`host`、`port`、`name`、`weights`,可加 `threads`、`memory_gb`、`machine`)與 `secret`(一行)。然後按「Join」,或用 `join` 這個啟動參數啟動。它加入期間螢幕保持亮著,每一步(要連到哪裡、來了沒有、被拒絕的原因、每個請求花多久與結果)寫在 `Documents/joined.txt`,可以用線讀回來。離開畫面系統就會暫停它,前台會把它當成走了。
+手機上:模型檔照舊放 `Documents/model.img`(要用現在的格式重排,目前是第 15 版,會跟著程式改;2026-12-04 的第 9 版在核心的模型記錄多了一個欄位;之前 2026-11-30 的第 5 版多了專家混合的欄位,第 4 版起權重只排一份,檔案約是先前的一半:0.5B 0.59 GiB、1.5B 1.66 GiB;舊版的檔會被拒絕並說明原因。電腦上的主機發現版本不同會自己重排,手機上的檔是人拷過去的,沒有人替它重排:app 用新的程式重編之後,要在電腦上用 `python -m fjotur.engines.whole.image` 重排一份再拷進去)。會合點在哪裡與密鑰不在 app 裡、也不在 `Documents`(那裡放模型與報告,整個資料夾會被清掉重放),而是用線複製進 app 的 `Library/fjotur/`(不進手機的備份):`join.json`(`host`、`port`、`name`、`weights`,可加 `threads`、`memory_gb`、`machine`)與 `secret`(一行)。然後按「Join」,或用 `join` 這個啟動參數啟動。它加入期間螢幕保持亮著,每一步(要連到哪裡、來了沒有、被拒絕的原因、每個請求花多久與結果)寫在 `Documents/joined.txt`,可以用線讀回來。離開畫面系統就會暫停它,前台會把它當成走了。
 
 **做的時候發現的**
 

@@ -2,7 +2,7 @@
 
 # Idle and cold start
 
-Last updated: 2026-12-02. Status: design, being built.
+Last updated: 2026-12-23. Status: built; giving all the memory back (point 5 of "How") is the part still open.
 
 ## In one sentence
 
@@ -28,15 +28,14 @@ Each model in the pool has a state:
 | --- | --- |
 | `cold` | The layout is set (which machine computes which layers), but not loaded |
 | `warming` | Loading; each machine reports layer n of m, and the front estimates the seconds left |
-| `warm` | Loaded, taking requests |
-| `cooling` | No work; after `idle_after` it is let go and goes back to `cold` |
+| `warm` | Loaded, taking requests; after `idle_after` without work it is let go and goes back to `cold` |
 
 ## How
 
 1. **Let go when idle.** Only callers' requests count as work (the HTTP entry point, questions from the local web page and MCP, batch jobs); the front's health checks, spot checks and measuring don't count, or the pool would never go cold. When there has been no work for more than `idle_after` seconds, the front gives every machine in the layout empty slots, and the units unload by the existing rules. The owner can set `idle_after` (`[front] idle_minutes` in the host settings, or `PUT /api/idle`; default 15 minutes, since a coding tool often waits a few minutes between turns; 0 = let go as soon as done).
-2. **Load only when used.** When a request comes in and the model is `cold`, the front first gives each machine its slots from the layout (all machines load at the same time), the state is `warming`, and the request is placed only once ready. A request waiting doesn't count as failed: HTTP streaming first sends SSE comment lines (`: warming 63%`) to keep the connection; the state in `/api/asks` and MCP is `warming`.
+2. **Load only when used.** When a request comes in and the model is `cold`, the front first gives each machine its slots from the layout (all machines load at the same time), the state is `warming`, and the request is placed only once ready. A request waiting doesn't count as failed: HTTP streaming first sends SSE comment lines (`: warming 63%`) to keep the connection; in `/api/asks` and MCP the question is simply `running` while the model loads.
 3. **Relayout while cold without loading.** When devices come and go and the layout is redone, only the layout and the queue are updated, and no slots are given; the next request loads the new layout.
-4. **Measurements aren't redone because of a restart.** Today the front throws away a unit's measurements and measures again whenever the unit changes process, and measuring needs the model loaded; the host stops and restarts units when stepping aside, so every time the owner walks away and comes back, the model loads once. Change: when connecting, a unit also states a `build` (a hash of hardware, engine and package versions), and when the `build` is the same, the measurements are reused; continuing the same job still needs the same process (`instance`), which doesn't change. Older units don't state `build`, and work as before.
+4. **Measurements aren't redone because of a restart.** The front used to throw away a unit's measurements and measure again whenever the unit changed process, and measuring needs the model loaded; the host stops and restarts units when stepping aside, so every time the owner walked away and came back, the model loaded once. Now, when connecting, a unit also states a `build` (a hash of hardware, engine and package versions), and when the `build` is the same, the measurements are reused; continuing the same job still needs the same process (`instance`), which doesn't change. Older units don't state `build`, and work as before.
 5. **Really give memory back.** Unloading on the processor must really give it back (today about 1 GB stays); on the graphics card, PyTorch's CUDA context and cache may need `empty_cache`, or may only be given back when the process ends. Still being looked into and measured. For devices where this can't be done, the host stops the whole worker process when idle and starts it again when needed (cold start adds the time to start the process).
 
 ## Progress
@@ -50,17 +49,17 @@ Each model in the pool has a state:
 `pool.json`'s `models.<model>` gets one more field, `warmth`:
 
 ```json
-{"state": "warming", "since": 1764650000.0, "idle_after_s": 900,
- "devices": {"pc.card": {"done": 1288490188, "total": 2147483648}, "mbp.cpu": {"done": null, "total": null}},
+{"state": "warming", "idle_after_s": 900,
+ "devices": {"pc.card": {"done": 1288490188, "total": 2147483648, "ready": false}, "mbp.cpu": {"done": null, "total": null, "ready": false}},
  "eta_s": 4.2}
 ```
 
-- `state`: `cold`, `warming`, `warm`, `cooling`.
-- `devices.<device>.done/total`: bytes already in memory / all; `null` means that machine doesn't report progress (older version).
+- `state`: `cold`, `warming`, `warm`.
+- `devices.<device>.done/total`: bytes already in memory / all; `null` means that machine doesn't report progress (older version). `ready`: whether that machine has finished loading.
 - `eta_s`: the estimated seconds left; `null` when it can't be estimated.
-- When `cooling`, there is also `cold_at`: the expected time it will be let go.
+- When `warm`, there is also `cold_at`: the expected time it will be let go.
 
-`/api/asks/<id>` and MCP's `job_status` get `state: "warming"` and the same `warmth`. A question's answer `metrics` gets `load_ms` (the time this question waited for loading), and `first_token_ms` counts from when the model is ready: so the machine catalog's report doesn't take loading time for slow prompt reading.
+`/api/asks/<id>` and MCP's `job_status` have no state of their own for loading: the question is `running`, and how far loading has got is in `warmth` in `pool.json`. A question's answer `metrics` gets `load_ms` (the time this question waited for loading), and `first_token_ms` counts from when the model is ready: so the machine catalog's report doesn't take loading time for slow prompt reading.
 
 ## Where each part lives
 

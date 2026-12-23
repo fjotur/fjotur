@@ -2,11 +2,13 @@
 
 # No Tailscale on a home network
 
-Last updated: 2026-12-10. Status: the code on the computer side is done (tested with Windows as a member and a Mac as the driver); a Mac as a member runs inside Fjotur.app, verified end to end (12-10); see "Mac as a member: running inside Fjotur.app".
+Last updated: 2026-12-23. Status: the code on the computer side is done (tested with Windows as a member and a Mac as the driver); a Mac as a member runs inside Fjotur.app, verified end to end (12-10); see "Mac as a member: running inside Fjotur.app".
 
-Decided (2026-12-03): at launch, machines on the same home network must be able to find each other and form a pool on their own, without installing Tailscale first. Connecting back home from outside (through our relay, with iroh) is not in this document; it was first planned for after launch, and 【decided, 2026-12-09】 it is now done in the first version (see G in launch.md). Tailscale stays, as a choice for people who already use it.
+Decided (2026-12-03): at launch, machines on the same home network must be able to find each other and form a pool on their own, without installing Tailscale first. Connecting back home from outside (through our relay, with iroh) is not in this document; it was first planned for after launch, and 【decided, 2026-12-09】 it is now done in the first version. Tailscale stays, as a choice for people who already use it.
 
-## How it connects now
+## How a tailnet pool connects
+
+The default since 2026-12-09 is the home network: there the meeting point listens on every address of the driver itself, and closes connections from beyond the local network before reading anything. A tailnet pool (`fjotur pool create --network tailnet`) connects like this:
 
 - The meeting point (`meet.py`) runs on the driver and listens only on 127.0.0.1; `reach.Tailscale` uses `tailscale serve --tcp` to open that port onto the tailnet, so the program itself does not listen on outside network interfaces.
 - The units of the other machines connect out to the meeting point on their own (`--join address:port`), with TLS-PSK using each machine's own credentials (`members.py`). The address is written into the driver's settings at `pool create`, `invite` puts it into the invite code, and the joining machine stores it and uses this address from then on.
@@ -15,12 +17,12 @@ Decided (2026-12-03): at launch, machines on the same home network must be able 
 ## Three things to change
 
 1. **The meeting point listens on the home network.** A home network has no `tailscale serve` to forward through, so the meeting point has to listen on the network itself. It listens on "all interfaces", not bound to one address (if the router changes the address, the bound one stops working); connections that do not come from the local network (private addresses, link-local addresses) are refused before the handshake. After that it is TLS-PSK as before, and a connection that cannot guess the credentials does not get through the handshake.
-2. **Find the meeting point's current address.** The invite code holds the driver's name on the home network (its Bonjour host name, for example `some-mac-mini.local`), not an IP; on every connection the operating system resolves the name to the current address, so it is still found after the router changes the address. macOS, Windows 10 and later, and Linux with nss-mdns installed all resolve `.local` names, and so does iOS (with only the local network permission, not the multicast permission that needs separate approval), so the computer side needs no Bonjour code at all. When the name cannot be resolved, it falls back to the last IP that connected (`where.Found`). Advertising a Bonjour service (`_fjotur._tcp`) waits until the phone needs a "nearby pools" list. Every place that uses the meeting point's address (the unit's connection, finding another machine through the meeting point, the program unit, a few exchanges in `members.py`, `app.py`) shares one "where the address comes from" object: Tailscale pools use a fixed address (as now, without waiting for any lookup), and home pools find it with Bonjour. Lookups are cached, done again only after a connection fails, and rate limited, so they don't ask once a second.
+2. **Find the meeting point's current address.** The invite code holds the driver's name on the home network (its Bonjour host name, for example `some-mac-mini.local`), not an IP (this is so on a Mac; a driver on Windows or Linux puts its IP there, since no name of theirs is relied on yet); on every connection the operating system resolves the name to the current address, so it is still found after the router changes the address. macOS, Windows 10 and later, and Linux with nss-mdns installed all resolve `.local` names, and so does iOS (with only the local network permission, not the multicast permission that needs separate approval), so the computer side needs no Bonjour code at all. Since 2026-12-22 a Mac driver's invite also carries the IP it has at that moment, which a joining machine uses when it cannot look the name up. Looking the address up ourselves and falling back to the last IP that connected (`where.Found`) is written, but nothing uses it yet. Advertising a Bonjour service (`_fjotur._tcp`) waits until the phone needs a "nearby pools" list. The places that keep connecting to the meeting point (the unit's connection, finding another machine through the meeting point, the program unit) share one "where the address comes from" object. Today it gives the address from the settings in both kinds of pool: a fixed one in Tailscale pools, and in home pools the name, which the system resolves at each connection.
    - **Why Bonjour names and not our own UDP broadcast**: for a phone app to send its own UDP broadcast or multicast, iOS needs a permission Apple approves separately; resolving `.local` names or finding services with Bonjour only needs to be declared in Info.plist. And on macOS our own multicast is blocked by the local network permission (see the experiment below), while the system's Bonjour is not.
-   - **Security**: anyone can forge a Bonjour answer, but a forged one can only lead the machine to a wrong address, which does not get through the TLS-PSK handshake, and the machine falls back to the stored address. So finding the address needs no separate verification; trust is still in the handshake.
-3. **`reach.HomeNetwork`.** The second implementation of `Reach`: `address()` is this machine's address on the home network, `problems()` says what is blocking it (no home network address, the macOS local network permission, the Windows firewall), and `open()` makes the meeting point listen on the home network and start advertising. `app.py` decides which one to use in one place only.
+   - **Security**: anyone can forge a Bonjour answer, but a forged one can only lead the machine to a wrong address, which does not get through the TLS-PSK handshake, so all it costs is a failed connection, and the machine tries again. So finding the address needs no separate verification; trust is still in the handshake.
+3. **`reach.HomeNetwork`.** The second implementation of `Reach`: `address()` is this machine's address on the home network, `problems()` says when it has no home network address, and `open()` asks the Windows firewall to let the meeting point's port in (one administrator prompt; other systems need nothing). The meeting point itself does the listening, and nothing is advertised. `app.py` decides which one to use in one place only.
 
-Each side seeing a confirmation phrase when joining (item 5 of absorb.md) is done separately from this.
+Each side seeing a confirmation phrase when joining is done separately from this.
 
 ## Experiment (2026-12-03, mini on macOS 27.0.1)
 
@@ -41,7 +43,7 @@ So:
 
 - **A Mac as the driver works**: other machines connecting in are not limited by the local network permission, and other machines can resolve its `.local` name.
 - **A Mac as a member (connecting out to the home network)**: a LaunchAgent running Python directly is blocked; for the later solution see "Mac as a member: running inside Fjotur.app". The idea at the time was: Apple's TN3179 says launchd daemons and programs run as root are not limited by the local network permission; so the host on a Mac would be installed as a LaunchDaemon with `UserName` (which takes the administrator password once at install). This is **not verified yet**; trying it needs administrator rights on that Mac.
-- **Windows members**: connecting out has no such limit. Finding the meeting point with Bonjour has to go through Windows' own mDNS (the system API), or a firewall rule added at install; not verified yet. When Windows is the driver, listening on the home network needs the firewall to allow it, which the install has to handle.
+- **Windows members**: connecting out has no such limit. Finding the meeting point with Bonjour has to go through Windows' own mDNS (the system API), or a firewall rule added at install; not verified yet. When Windows is the driver, listening on the home network needs the firewall to allow it (done since 2026-12-09: `fjotur pool create` asks for it, with one administrator prompt).
 
 ## Mac as a member: running inside Fjotur.app (experiments 2026-12-09, 12-10, MacBook on macOS 26.6.2)
 
@@ -58,7 +60,7 @@ Python directly, the responsible one is Python itself, and the name in the promp
 
 So the host and the menu bar icon both run inside `~/Applications/Fjotur.app` (`host/macos_app.py`). The program in the app is
 built from `host/macos/launcher.c`, with both kinds of Mac in the same file; most Macs have no compiler, so the built file goes into the package. It only
-starts the command it is given, and passes launchd's stop signal down. Every install rewrites this app and signs it itself with `codesign -s -` (no Apple
+starts the command it is given, and passes launchd's stop signal down. An install writes this app again only when its version, program or icon has changed, and signs it itself with `codesign -s -` (no Apple
 account needed); the bundle id is always `com.fjotur.Fjotur`, so upgrades don't ask again. The first time the user joins, they are asked once whether "Fjotur" may find devices on the local
 network.
 
@@ -91,12 +93,11 @@ prompt looks like on a brand new Mac.
 1. The "where the address comes from" object, connected to every place that uses the meeting point's address; Tailscale pools behave as before (shown by tests).
 2. The meeting point listens on all interfaces and refuses non-local sources before the handshake.
 3. The invite code holds the driver's `.local` name; test the PC against mini (Windows as a member, a Mac as the driver; this direction needs no administrator password).
-4. `reach.HomeNetwork` and the choice in `app.py`; which one `pool create` uses by default is decided by product and the maintainer once the results for a Mac as a member are in.
-5. A Mac as a member: once administrator rights are available, try a LaunchDaemon.
+4. `reach.HomeNetwork` and the choice in `app.py`; which one `pool create` uses by default. **Done**: since 2026-12-09 the default is the home network.
+5. A Mac as a member. **Done 2026-12-10**, by running the host inside Fjotur.app instead of as a LaunchDaemon, so no administrator rights are needed.
 
 ## Not decided or not verified yet
 
-- Whether, once the host on a Mac is a LaunchDaemon, connecting out and Bonjour finding are no longer limited (TN3179 says so, and forums also report bugs; it has to be verified on macOS 27 ourselves).
-- When Windows is the driver, whether other machines can resolve its `.local` name (Windows 10 and later answer for their own name, but this needs verifying); if they can't, use a Bonjour service or fall back to the IP.
+- When Windows is the driver, whether other machines can resolve its `.local` name (Windows 10 and later answer for their own name, but this needs verifying); if they can't, use a Bonjour service. Until then such a driver's invite holds its IP, which no longer works once the router changes the address.
 - Whether services advertised through the system's Bonjour can be seen by other machines, and why the PC gets no mDNS answers: needed only when building the phone's "nearby pools".
 - Some routers' Wi-Fi blocks multicast between clients (client isolation); then only the stored address can be used, and the user should be able to see why.
