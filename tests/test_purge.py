@@ -67,6 +67,23 @@ def test_purge_lists_asks_and_removes_only_on_a_yes(tmp_path):
     assert code == 0 and "nothing of Fjotur is left" in said
 
 
+def test_what_stopping_the_host_took_away_itself_is_not_said_to_be_left(tmp_path):
+    import shutil
+
+    home, settings, command = made(tmp_path)
+    app = home / "Applications" / "Fjotur.app"
+    code, said = run(["uninstall", "--purge", "--yes"], home, environ={"PATH": str(command.parent)}, run_host=lambda words: shutil.rmtree(app))
+    assert code == 0 and str(app) in said and "left " not in said and not settings.exists() and not command.is_symlink()
+
+
+def test_a_file_that_goes_while_its_folder_is_removed_does_not_hide_that_the_folder_is_still_there(tmp_path):
+    def rmtree(path):
+        raise FileNotFoundError(2, "No such file or directory", str(path / "host.log"))
+
+    assert "host.log" in purge.remove(purge.Place(tmp_path, "settings"), rmtree, pathlib.Path.unlink)
+    assert purge.remove(purge.Place(tmp_path / "gone", "settings"), rmtree, pathlib.Path.unlink) is None
+
+
 def test_no_one_to_ask_removes_nothing(tmp_path):
     home, settings, _ = made(tmp_path)
 

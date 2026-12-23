@@ -99,12 +99,15 @@ def size(path: pathlib.Path) -> int:
 
 
 def remove(place: Place, rmtree: Callable, unlink: Callable) -> str | None:
-    """Remove one place; why not, where it could not be (on Windows, the command that is running now)."""
+    """Remove one place; why not, where it could not be (on Windows, the command that is running now). One that is gone
+    already is removed: stopping the host takes Fjotur.app away itself, after what is there was listed."""
     try:
         if place.path.is_dir() and not place.path.is_symlink():
             rmtree(place.path)
         else:
             unlink(place.path)
+    except FileNotFoundError as error:
+        return str(error) if os.path.lexists(place.path) else None
     except OSError as error:
         return str(error)
     return None
