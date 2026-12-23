@@ -38,16 +38,16 @@ Pick one machine to be the "host" (preferably the one that is on most often), an
 
 ## 3. The other machines: join
 
-On the **first machine**'s web page, press "Add device", give the second machine a name and press "Create invite code". It gives you a line `fjotur join fj1.…`;
-copy it. On the **second machine**, open a **new** Terminal window (or a new PowerShell; the one used to install cannot find `fjotur`), paste that line and press Enter.
+On the **first machine**'s web page, press "Add device", give the second machine a name and press "Create invite code". It gives you an invite, a line starting with `fj1.`;
+copy it. On the **second machine**, open a **new** Terminal window (or a new PowerShell; the one used to install cannot find `fjotur`), type `fjotur join`, press Enter, and paste the invite when it asks.
 It waits until this machine has really joined and started helping to compute before saying it is done, and the first machine's page says it has joined. An invite works once, and only until the time the page shows.
 
 You can also do it all in a terminal: type `fjotur invite macbook` on the first machine (replace `macbook` with the second machine's name), and `fjotur join` on the second, pasting the code when it asks.
 
 ## 4. Ask questions
 
-The overview on the first machine's web page shows the "Endpoint" and the "API key", each with "Copy": any app that supports the OpenAI format can connect to them, and the page's "Setup" says what to fill in.
-`fjotur endpoint` in a terminal shows them too.
+The "API access" page on the first machine shows the "Endpoint" and the "API key", each with "Copy": any app that supports the OpenAI format can connect to them, and the page's "Setup" says what to fill in.
+`fjotur endpoint` in a terminal prints the address, and which file holds the key.
 
 By default, an installed machine does **not** stop because you are typing or moving the mouse; it stops only when something is full screen (a game, a video) or a laptop is on battery, and goes on again when it is plugged in or leaves full screen.
 If you want "stop while I'm using it", you can turn it on later in the settings on the local web page.
@@ -68,13 +68,13 @@ with the tools installed (type `xcode-select --install` in Terminal) it uses the
 ## Stuck
 
 - **The page says Windows Firewall needs an administrator's approval to let Fjotur through**: the first machine is Windows, and the administrator window earlier was closed or "No" was pressed. Press "Retry" on the page, and press "Yes" this time.
-- **When a Mac joins, Terminal says "Fjotur does not have local network permission"**: the "Allow" window was dismissed. Go to "System Settings > Privacy & Security > Local Network" and turn Fjotur on. No need to type the command again; once it is on, it carries on joining by itself.
-- **Joining says "cannot reach …: that machine may be off"**: the first machine is off, or the two machines are not on the same network. Turn on the first machine and connect it to the same network; it keeps trying.
+- **When a Mac joins, Terminal says "Fjotur is not allowed on the local network"**: the "Allow" window was dismissed. Go to "System Settings > Privacy & Security > Local Network" and turn Fjotur on. No need to type the command again; once it is on, it carries on joining by itself.
+- **Joining says "Cannot reach …: it may be off, or on another network"**: the first machine is off, or the two machines are not on the same network. Turn on the first machine and connect it to the same network; it keeps trying.
 - **Joining cannot reach the first machine**: make sure both machines are connected to the same network. Some routers' "guest network" does not let computers connect to each other; switch to the normal network and try again.
 - **"this card's driver runs CUDA …; Fjotur needs a driver that runs 12.6 or newer"**: the graphics card's driver is too old. Update the driver with the NVIDIA App or from NVIDIA's website, then paste the install command again.
 - **On a Mac, `fjotur leave` says it cannot reach the first machine**: perhaps when the system asked whether "Terminal" may find devices on the local network, it was not allowed. On the first machine, type `fjotur pool remove <this machine's name>`; that also removes it from the pool.
 - **The download takes a long time**: the model has to be downloaded the first time; the page shows the progress.
-- **The page stays at "First start: measuring speed", saying this machine has stepped aside for now**: it is keeping itself for you (something is full screen, it is on battery, or it has less memory free than "Keep for myself"). It carries on measuring once that goes away; if it is memory, lower "Keep for myself" under "Memory" on the page.
+- **The page stays at "First start: measuring speed", saying this machine has stepped aside for now**: it is keeping itself for you (something is full screen, it is on battery, or it has less memory free than "Keep for myself"). It carries on measuring once that goes away; if it is memory, lower "Keep for myself" on that same page.
 - **The page does not open**: Fjotur may still be starting; wait a minute and type `fjotur open`. If it still does not, `fjotur status` says how it stands.
 - Other problems: paste us what `fjotur status` prints.
 

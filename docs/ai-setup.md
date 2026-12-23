@@ -10,7 +10,8 @@ The install commands fetch the latest GitHub release.
 
 ## What you need from the person
 
-- **Two or more computers.** A Mac with Apple silicon, or Windows with an NVIDIA card. With one computer Fjotur does not
+- **Two or more computers.** Macs with Apple silicon, Windows PCs or Linux machines; on Windows and Linux an
+  NVIDIA card makes it faster, but is not required. With one computer Fjotur does not
   help; say so and stop.
 - **A terminal on each computer** that you can run commands in, or the person runs the commands you give them.
 - **All of them on the same network** (the same Wi-Fi or cable). A pool is on the home network unless asked otherwise.
@@ -35,8 +36,8 @@ Windows (PowerShell):
 powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
 ```
 
-No administrator rights are needed. The installer waits for this machine to have an address on the network, then ends
-by saying what this machine can lend. Open a new terminal afterwards, then check that `fjotur version` prints a version.
+No administrator rights are needed. The installer keeps Fjotur running and ends by opening its local page in the
+browser (over ssh it prints the page's address instead). Open a new terminal afterwards, then check that `fjotur version` prints a version.
 
 ## 2. Ask before lending
 
@@ -47,7 +48,7 @@ memory) and ask `lend these? [Y/n]`.
 - With no one to answer (stdin closed), the command takes the default, which is yes. So do not run these commands
   unattended before the person has agreed.
 - After they agree you may pass `--yes`.
-- `fjotur lend` prints the same list and changes nothing; use it to show the person first.
+- `fjotur setup --check` prints what this machine could lend and lends nothing; use it to show the person first.
 
 ## 3. Create the pool, on the driver
 
@@ -56,7 +57,7 @@ fjotur pool create
 ```
 
 The first time it downloads a model (by default Qwen3.5 4B, about 5 GB, where the machine lends 7 GiB or more, otherwise Qwen2.5 1.5B, about 2 GB) and shows progress. It ends by printing the
-endpoint's address and where its key is kept.
+endpoint's address and the key itself: do not repeat the key in the conversation.
 
 On Windows the first `pool create` asks once for an administrator's approval, to let machines on the same network
 reach this one (TCP 47311, the local network only). The person approves it themselves; tell them what it is for first.
@@ -118,7 +119,7 @@ A reply with text means the pool works. Tell the person the address and where th
 | Joining cannot reach the first machine | Check both are on the same network; a router's guest network often keeps machines apart. |
 | `Tailscale is not logged in` | Ask the person to open Tailscale and sign in, with the same account as the other machines. |
 | `Tailscale would not forward port …` | Ask the person to check in Tailscale's admin page that Serve is not turned off. Report the whole message. |
-| The download takes long | The model downloads once; `fjotur status` shows its progress. |
+| The download takes long | The model downloads once; the local page (`fjotur open`) shows its progress. |
 | `fjotur` is not found | Open a new terminal; the installer's changes reach new terminals only. |
 | A unit `ended N times in the last 10 min` | Run `fjotur logs <unit>` and report the last lines to the person. |
 

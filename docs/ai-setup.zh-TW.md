@@ -8,7 +8,7 @@
 
 ## 你需要對方提供什麼
 
-- **兩台以上的電腦**。Apple 晶片的 Mac，或有 NVIDIA 顯示卡的 Windows。只有一台電腦時，Fjotur 幫不上忙；直接這樣說，然後停下來。
+- **兩台以上的電腦**。Apple 晶片的 Mac、Windows 電腦或 Linux 機器；Windows 和 Linux 有 NVIDIA 顯示卡會比較快，但不是必要。只有一台電腦時，Fjotur 幫不上忙；直接這樣說，然後停下來。
 - **每台電腦上都有終端機**，你可以在上面執行指令，或由對方執行你給的指令。
 - **全部接在同一個網路上**（同一個 Wi-Fi 或網路線）。除非對方另外要求，池子都建在家裡的網路上。在 Mac 上，macOS 會問一次要不要讓 Fjotur 尋找區域網路上的裝置；由對方自己允許。要從家裡以外連到池子，仍然需要每台機器都裝 Tailscale，並用同一個帳號登入。這時由對方自己登入 Tailscale；絕對不要輸入、詢問或保存對方的密碼或登入碼；池子則用 `fjotur pool create --network tailnet` 建立。
 - **哪一台電腦最常開著**。它會成為驅動者，也就是負責接請求的那台。
@@ -27,7 +27,7 @@ Windows(PowerShell):
 powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
 ```
 
-不需要管理員權限。安裝程式會等這台機器在網路上拿到位址，最後說明這台機器可以借出什麼。裝完之後開一個新的終端機，確認 `fjotur version` 會印出版本。
+不需要管理員權限。安裝程式會讓 Fjotur 持續執行，最後在瀏覽器打開本機網頁（透過 ssh 安裝時，改成印出網頁的位址）。裝完之後開一個新的終端機，確認 `fjotur version` 會印出版本。
 
 ## 2. 借出之前先問
 
@@ -36,7 +36,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 - **把這份清單給對方看，得到對方同意之後再回答**。那是對方的機器和記憶體。
 - 沒有人回答時（stdin 已關閉），指令會採用預設值，也就是同意。所以在對方同意之前，不要在無人看管的情況下執行這些指令。
 - 對方同意之後，你可以加上 `--yes`。
-- `fjotur lend` 會印出同一份清單，但什麼都不改；先用它給對方看。
+- `fjotur setup --check` 會印出這台可以借出什麼，但不會借出；先用它給對方看。
 
 ## 3. 在驅動者上建立池子
 
@@ -44,7 +44,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 fjotur pool create
 ```
 
-第一次會下載一個模型（這台借得出 7 GiB 以上，預設是 Qwen3.5 4B，大約 5 GB；不到的話是 Qwen2.5 1.5B，大約 2 GB）並顯示進度。最後會印出端點的位址，以及它的金鑰存放在哪裡。
+第一次會下載一個模型（這台借得出 7 GiB 以上，預設是 Qwen3.5 4B，大約 5 GB；不到的話是 Qwen2.5 1.5B，大約 2 GB）並顯示進度。最後會印出端點的位址和金鑰本身；不要在對話裡重複這把金鑰。
 
 在 Windows 上，第一次 `pool create` 會請管理員核准一次，讓同一個網路上的機器能連到這台（TCP 47311，只限區域網路）。由對方自己核准；先告訴對方這是做什麼用的。
 
@@ -98,7 +98,7 @@ $answer.choices[0].message.content
 | 加入時連不到第一台機器 | 確認兩台在同一個網路上；路由器的訪客網路常會把機器隔開。 |
 | `Tailscale is not logged in` | 請對方打開 Tailscale 並登入，用和其他機器同一個帳號。 |
 | `Tailscale would not forward port …` | 請對方到 Tailscale 的管理頁面確認 Serve 沒有被關掉。把完整的訊息回報出來。 |
-| 下載很久 | 模型只會下載一次；`fjotur status` 會顯示進度。 |
+| 下載很久 | 模型只會下載一次；本機網頁（`fjotur open`）會顯示進度。 |
 | 找不到 `fjotur` | 開一個新的終端機；安裝程式做的變更只對新的終端機有效。 |
 | 某個單元 `ended N times in the last 10 min` | 執行 `fjotur logs <unit>`，把最後幾行回報給對方。 |
 

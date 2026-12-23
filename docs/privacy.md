@@ -63,7 +63,7 @@ Floating point engines can't do this, so approaches like MOSAIC can only add noi
 | | 1.5B | 14B |
 | --- | --- | --- |
 | Upload per token | 1.5 MB | 5.6 MB |
-| Download per token | 2.5 MB | 8.7 MB |
+| Download per token | 2.6 MB | 8.7 MB |
 | Round trips per token | 112 | 192 |
 | 30 ms, 20 Mbps upload, single request | about 4 seconds per token | about 9 seconds per token |
 | At 20 Mbps upload, the ceiling batching can't exceed | 1.6 tokens per second | 0.45 tokens per second |

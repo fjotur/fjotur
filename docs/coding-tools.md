@@ -25,8 +25,9 @@ When the pool serves more than one model, add `--model <name>`.
 The length it asks for is written into the tool's settings as a number, so the tool does not follow when the pool's
 length changes later. Run `fjotur connect <tool> --write` again after that: on a longer length the tool would
 otherwise compact its conversation early and leave the rest unused, and on a shorter one its requests would be
-refused as too long. Below 40,960 tokens the settings also trim the tool's own prompt (see each tool below), and
-running it again on a length at or above that gives the tool its own prompt back.
+refused as too long. At 40,960 tokens or fewer the settings also trim the tool's own prompt (see each tool
+below). Running it again on a longer length gives OpenCode and Codex CLI their own prompt back; for Claude Code, first
+take `CLAUDE_CODE_SIMPLE` and `DISABLE_AUTO_COMPACT` out of `env` in `~/.claude/settings.json`, as they are not removed.
 
 ## Claude Code
 

@@ -2,6 +2,8 @@
 
 # Install: a brand new Mac or Windows machine joins the pool within 15 minutes
 
+This is the design from early December 2026, kept as a record. Several parts have changed since: the home network is the default, not Tailscale; the installer brings its own checked `uv` and installs signed files; and releases are on GitHub. To install, follow [install-guide.md](install-guide.md).
+
 There is only one name: Fjotur. The package name, the import name and the command are all `fjotur`.
 
 The bar for the personal edition (2026-12-01): without looking at the code, following one page of instructions, a brand new Mac and a brand new Windows machine join the pool and answer a question within 15 minutes.
