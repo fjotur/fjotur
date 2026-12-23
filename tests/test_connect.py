@@ -254,7 +254,7 @@ def test_where_the_pool_remembers_no_conversation_the_command_says_every_turn_is
                          "16384": {"fits": True, "seats": 2, "kept": 4}, "131072": {"fits": False, "why": "no"}}}
     said = read_whole_each_turn(laid)
     assert said == (f"This pool remembers no conversation between turns ({why}). A coding tool sends its whole conversation with every turn, "
-                    "so each turn waits for all of it to be read again. At a context of 32768 it would keep 1: set `context = 32768` at the top of the settings.")
+                    "so each turn waits for all of it to be read again. At a context of 32768 it would keep 1: choose 32768 as its length on the driver's Models page (`fjotur open`).")
     none = read_whole_each_turn({**laid, "contexts": {"65536": {"fits": True, "kept": 0}}})
     assert none.endswith("No context the pool offers would keep one on these devices.")
     assert read_whole_each_turn({**laid, "kept": 2}) is None  # it keeps some

@@ -558,7 +558,7 @@ def read_whole_each_turn(model: Mapping | None) -> str | None:
     why = model.get("kept_why") or "no conversation is kept, so every turn of one is read whole again"
     keeping = {int(tokens): said["kept"] for tokens, said in (model.get("contexts") or {}).items() if said.get("fits") and said.get("kept")}
     longest = max(keeping, default=None)
-    way = (f"At a context of {longest} it would keep {keeping[longest]}: set `context = {longest}` at the top of the settings."
+    way = (f"At a context of {longest} it would keep {keeping[longest]}: choose {longest} as its length on the driver's Models page (`fjotur open`)."
            if longest else "No context the pool offers would keep one on these devices.")
     return (f"This pool remembers no conversation between turns ({why}). A coding tool sends its whole conversation with "
             f"every turn, so each turn waits for all of it to be read again. {way}")
