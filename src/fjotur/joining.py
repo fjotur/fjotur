@@ -62,10 +62,14 @@ def taken(settings: pathlib.Path, text: str) -> dict | None:
     return found if (settings.parent / _credential_path(_text_of(settings))).exists() else None
 
 
-def still_in(settings: pathlib.Path, ask: Callable = members.ask_pool, tries: int = 2) -> members.Credential:
+ASK_AGAIN_S = 2.0  # before a pool that seemed not to know this machine is asked once more
+
+
+def still_in(settings: pathlib.Path, ask: Callable = members.ask_pool, sleep: Callable[[float], None] = time.sleep, tries: int = 2) -> members.Credential:
     """This machine's credential, once the pool has answered to it. ``ValueError`` where the pool does not know it any more
     (the driver took this machine out), ``OSError`` where the pool cannot be reached. The pool ends the connection of a
-    credential it does not know before anything is said, as a network that fails just then would: so it is asked twice."""
+    credential it does not know before anything is said, as a network that fails just then or a driver that is starting
+    again would: so it is asked twice, a moment apart, and what is said of it leaves room for that."""
     body = _text_of(settings)
     credential = members.Credential.from_json(json.loads((settings.parent / _credential_path(body)).read_text(encoding="utf-8")))
     for left in range(tries - 1, -1, -1):
@@ -74,7 +78,9 @@ def still_in(settings: pathlib.Path, ask: Callable = members.ask_pool, tries: in
             return credential
         except ssl.SSLError:
             if not left:
-                raise ValueError("this machine was taken out of the pool: ask for a new invite (`fjotur invite` on the driver)") from None
+                raise ValueError("the pool does not know this machine any more: it may have been taken out of it. Ask for a new invite "
+                                 "(`fjotur invite` on the driver)") from None
+            sleep(ASK_AGAIN_S)
     raise AssertionError
 
 
@@ -139,7 +145,7 @@ def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_i
         turn()
         try:
             if _took(folder):
-                credential = still_in(settings, ask)
+                credential = still_in(settings, ask, sleep)
                 (folder / PENDING).unlink(missing_ok=True)
             else:
                 credential = trade(settings, text, take)

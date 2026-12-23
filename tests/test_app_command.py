@@ -704,7 +704,8 @@ def test_a_join_run_again_after_its_host_took_the_invite_goes_on_rather_than_bei
             raise AssertionError("traded a second time")
 
         def waits(seconds):
-            raise HostWaits
+            if seconds != joining.ASK_AGAIN_S:
+                raise HostWaits
 
         try:
             joining.until_joined(settings, lambda line: None, take=never, ask=answer, sleep=waits)
@@ -721,7 +722,7 @@ def test_a_join_run_again_after_its_host_took_the_invite_goes_on_rather_than_bei
         raise ssl.SSLError("the pool does not know this credential")
 
     code, said = run(again, tmp_path, run_host=lambda words: host(words, taken_out))
-    assert code == 2 and "taken out of the pool" in said and "new invite" in said and "joined pool" not in said and len(asked) == 3
+    assert code == 2 and "does not know this machine any more" in said and "new invite" in said and "joined pool" not in said and len(asked) == 3
 
     def off(address, credential):
         raise ConnectionRefusedError("off")
@@ -729,7 +730,7 @@ def test_a_join_run_again_after_its_host_took_the_invite_goes_on_rather_than_bei
     joining.record(tmp_path, text, "joined", pool="pool", machine="mbp")
     now = iter(range(0, 10**6, 400))
     code, said = run(again, tmp_path, run_host=lambda words: host(words, off), languages=lambda: ["en"], clock=lambda: float(next(now)), sleep=lambda seconds: None)
-    assert code == 2 and "taken out" not in said and "not joined yet" in said  # the pool is off: nothing is known of it
+    assert code == 2 and "any more" not in said and "not joined yet" in said  # the pool is off: nothing is known of it
     joining.record(tmp_path, text, "joined", pool="pool", machine="mbp")
     run(["leave", "--settings", str(settings)], tmp_path)
     assert joining.taken(settings, text) is None
