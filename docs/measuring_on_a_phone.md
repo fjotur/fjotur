@@ -77,7 +77,7 @@ Whichever cell it falls in, the phone can act as the one asking; what holds that
 
 ## What this page doesn't cover
 
-- How many positions the chosen words differ at when the phone and the Mac use the same weights. That needs our own test program installed on the phone (requiring Xcode and Apple ID signing), left until after deciding to write the Swift device.
+- How many positions the chosen words differ at when the phone and the Mac use the same weights. That needs our own test program installed on the phone (requiring Xcode and Apple ID signing). It was done later, in "Measuring with our own kernel" below: they differ at none, the hashes are the same.
 - Whether it can still compute with the screen off, in the background. iOS's current rules say no; this page measures only the foreground.
 
 ## 3. Measuring with our own kernel (no other app installed; needs Xcode)
@@ -97,9 +97,9 @@ Whichever cell it falls in, the phone can act as the one asking; what holds that
 
 **The phone app's shell** (`phone/app/`)
 
-One screen: shows how big the model file is, how many cores, how much memory, and how much space the phone has left; press "Once" to run one round, and "For 20 minutes" to run continuously. Each round first records the temperature the phone reports, the battery level, whether it is plugged in, and whether it is in Low Power Mode, then prints the check program's report; the report is also written to the app's own folder (`Documents/report.txt`). The model file is not put in the app, but copied over a cable into the same folder (`Documents/model.img`). It can also be started with launch arguments (`once`, or `minutes 20`), so a Mac connected by cable can start it without anyone tapping.
+One screen: shows how big the model file is, how many cores, how much memory, and how much space the phone has left; press "Once" to run one round, and "For 20 minutes" to run continuously; "Join" puts the phone to work for the pool instead. Each round first records the temperature the phone reports, the battery level, whether it is plugged in, and whether it is in Low Power Mode, then prints the check program's report; the report is also written to the app's own folder (`Documents/report.txt`). The model file is not put in the app, but copied over a cable into the same folder (`Documents/model.img`). It can also be started with launch arguments (`once`, `minutes 20`, or `join`), so a Mac connected by cable can start it without anyone tapping.
 
-The Xcode project file is written by hand (one target, three source files), without a generator. Who signs it is up to each person and is not put in version control: `Signing.xcconfig` only includes the `Local.xcconfig` beside it, which isn't in version control, and holds one line, `DEVELOPMENT_TEAM = <your own ten characters>`.
+The Xcode project file is written by hand (one target, nine source files), without a generator. Who signs it is up to each person and is not put in version control: `Signing.xcconfig` only includes the `Local.xcconfig` beside it, which isn't in version control, and holds one line, `DEVELOPMENT_TEAM = <your own ten characters>`.
 
 **How to install and run it**
 
@@ -111,7 +111,7 @@ The Xcode project file is written by hand (one target, three source files), with
        xcrun devicectl device process launch --device <phone> --terminate-existing com.fjotur.wholecheck minutes 20
        xcrun devicectl device copy from --device <phone> --domain-type appDataContainer --domain-identifier com.fjotur.wholecheck --source Documents/report.txt --destination report.txt
 
-**Measured on the phone** (2026-11-29; a phone with 6 cores and 3,684 MiB of memory, plugged in to charge, battery at 100%, Low Power Mode off; 0.5B, model file 1,077 MiB; the reports the phone printed, as they were, are in `results/phone/`)
+**Measured on the phone** (2026-11-29; a phone with 6 cores and 3,684 MiB of memory, plugged in to charge, battery at 100%, Low Power Mode off; 0.5B, model file 1,077 MiB; the reports the phone printed, as they were, are in `results/phone/` (not published))
 
 - **It computes the same**: the three hashes are `d48d43aa9742`, `4db785b0474f`, `17c38865f19f`, the same as every other device. In 20 minutes of continuous running it did 107 rounds, and every round, with 2 threads and with 6 threads, was the same, including when the phone was hot.
 - **When cool** (the phone reported cool, one round only):
@@ -190,7 +190,7 @@ The baseline machine mustn't be held back: the Mac's device uses the thread sett
 - **A slow device as helper writes for nothing when the queue is short.** The way the front uses helpers (`jobs.py`) is: a request in the queue first gets a copy written on a helper, and the main line also writes it itself when free; the copy is taken only if it is finished in full before the main line starts writing that request. When the main line is several times faster and only one or two are queued ahead, copies almost never make it in time. **This was dealt with later; see "Helpers writing for nothing: what changed" below.**
 - **Rereading looks like the best value role for a weak device** (this is a lead, not yet measured). Reading many positions computed together is much faster than writing one by one: on this phone running by itself, once hot, reading 300 words took about 0.9 seconds (around 330 per second), about the same as the stand-in's 351 per second. Rereading an answer reads 1.36 times the words the main line wrote (including the question), so reading 330 words per second roughly keeps up with a main line writing 240 words per second: 80% to 90% of this Mac writing 0.5B, **not all of it**; only spot checks (`--check-share` under 1) can keep up. Not actually checked on the phone; the phone can only hold 0.5B, so this also only holds for 0.5B answers.
 - **Guessing ahead only helps for combinations where "the main line is much slower than the phone".** Guessing for 14B, the stand-in brought 29%; a real phone once hot is slower than the stand-in (27 against 18 milliseconds), so the benefit would be somewhat smaller; not measured.
-- 14B on this Mac needs 26.8 GiB (the weights plus a second copy laid out for computing fast). With the device's memory limit at 30 GiB the front said it couldn't fit however it was cut, and only at 36 GiB could it be placed; once placed, the front said it counted 27.18 GiB. The reason 30 didn't work: when laying things out, each device counts only 90% of its memory (`headroom` in `place.py`), and 90% of 30 GiB is 27.0, slightly less than 27.18.
+- 14B on this Mac needed 26.8 GiB (the weights plus a second copy laid out for computing fast; without that copy, since 2026-11-30, it is 13.77 GiB). With the device's memory limit at 30 GiB the front said it couldn't fit however it was cut, and only at 36 GiB could it be placed; once placed, the front said it counted 27.18 GiB. The reason 30 didn't work: when laying things out, each device counts only 90% of its memory (`headroom` in `place.py`), and 90% of 30 GiB is 27.0, slightly less than 27.18.
 
 **Why it didn't get measured on the phone**
 
@@ -201,7 +201,7 @@ When the next phone comes:
 - The order is to install the app first, then put the model on (the other way round fills the space and the app can't be installed); `devicectl` can't ask for the remaining space, but the app's screen and records show it.
 - The connection goes over the tailnet instead (decided on 2026-11-30, see the "Phones" section of [joining.md](joining.md)): the meeting point is no longer opened to the local network for the phone; this path hasn't been run on a phone yet.
 - The app already records temperature changes in its records (one entry a minute), and the device's records note how many words each read covered; both have only been compiled, not yet run on a phone.
-- If there is enough storage, first try whether 1.5B (3.2 GB laid out) fits, and whether it runs mapped into memory; a processor with a matrix unit needs a separate file laid out for it (the current file is laid out for processors without that unit).
+- If there is enough storage, first try whether 1.5B (1.66 GiB laid out now) fits, and whether it runs mapped into memory; a processor with a matrix unit needs a separate file laid out for it (the current file is laid out for processors without that unit).
 
 **Helpers writing for nothing: what changed** (2026-11-29, later the same day)
 
@@ -212,7 +212,7 @@ The rule used not to look at speed: whenever a request was queued and a helper h
 
 The guarantee "never later than the main line alone" is not affected: starting fewer copies can't make any request start later. What is given up are the copies where "a very short answer happens to get finished".
 
-**How the constant was chosen.** The simulator (`hedging_patience` in `fjotur_sim`, results in `results/sim/hedging_patience.json`) swept helpers 1 to 8 times slower, loads from 30% to 90%, and two distributions of job length, comparing three approaches: start at once, start only once enough are queued ahead (patience), and start only once the request has waited long enough (as I recall, the usual restraint for hedged requests; this is from memory, and I didn't go back to find the source this time). What it shows:
+**How the constant was chosen.** The simulator (`hedging_patience` in `fjotur_sim`, results in `results/sim/hedging_patience.json` (not published)) swept helpers 1 to 8 times slower, loads from 30% to 90%, and two distributions of job length, comparing three approaches: start at once, start only once enough are queued ahead (patience), and start only once the request has waited long enough (as I recall, the usual restraint for hedged requests; this is from memory, and I didn't go back to find the source this time). What it shows:
 
 - No approach made any job later.
 - "Start once enough are queued" and "start once it has waited long enough" save about as much wasted work and keep about as much benefit, the former slightly better, and it needs no timing; so the former was adopted.
@@ -247,7 +247,7 @@ The rule (`give_margin` in `dispatch.HelpTheWaiting`, the front's `--give-batch`
 - A helper as fast as the main line: any queued batch request can be given to it, and the two machines each write their own;
 - Twice as slow: one has to be queued ahead; four times slower: four; eight times slower (this phone against this Mac): ten.
 
-**Where the 1.5 in the threshold comes from.** The simulator (`hedging_give`, results in `results/sim/hedging_give.json`; half interactive, half batch, helpers 1 to 8 times slower, loads from 30% to over full):
+**Where the 1.5 in the threshold comes from.** The simulator (`hedging_give`, results in `results/sim/hedging_give.json` (not published); half interactive, half batch, helpers 1 to 8 times slower, loads from 30% to over full):
 
 - Not a single interactive request became later in any cell.
 - With a margin of 1 (giving when it is expected to be just not late), a helper twice as slow made over 10% of batch jobs later at low load, and the average was also worse than only starting copies. With 1.5, the batch jobs' average was no worse than only starting copies in every cell, and fewer than 0.6% became later.

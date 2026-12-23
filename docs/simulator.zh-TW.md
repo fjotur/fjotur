@@ -14,7 +14,7 @@ uv run pytest
 uv run python -m fjotur_sim.experiments
 ```
 
-第二個指令會跑全部十組實驗,把結果連同設定與亂數種子寫到 `results/sim/<名稱>.json`,並在終端機印出表格。只跑其中幾組就在後面加名稱,例如 `guarantee noise`。全部跑完約需單核心七到八分鐘。
+第二個指令會跑全部十三組實驗,把結果連同設定與亂數種子寫到 `results/sim/<名稱>.json`,並在終端機印出表格。只跑其中幾組就在後面加名稱,例如 `guarantee noise`。還只有十組的時候,全部跑完約需單核心七到八分鐘。
 
 ## 模型
 
@@ -50,7 +50,7 @@ uv run python -m fjotur_sim.experiments
 放置與派工可以分開寫。這兩個介面還沒定:
 
 - 放置實作 `place(view)`,回傳它要的指派表(裝置 → 槽位)。它不發動作,也不必記得上一次回傳了什麼。
-- 派工實作 `dispatch(view)`,只能發出開始與取消。
+- 派工實作 `dispatch(view)`,只能發出開始、取消,以及要求到某個時間再問它一次。
 - `Composed(放置, 派工)` 把兩者接成一個策略:拿放置要的表跟現在的表比,只送出有變的列;表已經是放置要的樣子時才問派工。
 
 策略看得到每個模型塊在每台裝置上要佔多少記憶體、載入多久(`ServerView.est_load`);跟速度一樣,這是估計值,可以跟引擎用的真值不同。
@@ -59,7 +59,7 @@ uv run python -m fjotur_sim.experiments
 
 同一個工作可以在不同裝置上各跑一份副本:先完成的那份算數,其餘自動取消。
 
-每次執行的結果(`SimResult.devices`)為每台裝置記錄四個量:
+每次執行的結果(`SimResult.devices`)為每台裝置記錄七個量:
 
 | 欄位 | 意義 |
 | --- | --- |

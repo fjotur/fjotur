@@ -2,9 +2,9 @@
 
 # The whole-number engine's cores: what each device provides, how bit-identity is checked, how fast they measured
 
-Last updated: 2026-12-03. Status: this page records what is already in the code: the conclusion, the contract, the evidence that each device is bit-identical, sampling, and the current speeds and how they were measured. The "not done yet" and "scope" parts of each section, and the final "Still unknown", record what has not been done or measured yet; "Sources" lists where the literature came from. After the conclusion and the contract, sections are ordered by the date the work was done, and each section name carries its date.
+Last updated: 2026-12-23. Status: this page records what is already in the code: the conclusion, the contract, the evidence that each device is bit-identical, sampling, and the current speeds and how they were measured. The "not done yet" and "scope" parts of each section, and the final "Still unknown", record what has not been done or measured yet; "Sources" lists where the literature came from. After the conclusion and the contract, sections are mostly in the order the work was done, and each section name carries its date.
 
-The question: the whole-number engine now has two cores, one for the processor and one for the graphics card, each optimized and maintained on its own, and later there will be phones and other graphics chips. Can they be folded into one core?
+The question: the whole-number engine now has two cores, one for the processor and one for the graphics card, each optimized and maintained on its own, phones run the processor's, and later there will be other graphics chips. Can they be folded into one core?
 
 ## Conclusion
 
@@ -25,7 +25,7 @@ The question: the whole-number engine now has two cores, one for the processor a
 **How it is checked.**
 
 - Bit-by-bit against the spec, not "close enough": the tests compare every step's numbers with the spec; before opening a model, the graphics card checks every kind of step and product (once for the layer's, once for the scores') on the card, and does not open the model if they differ.
-- The same model must give the same hashes on every kind of core (the three real models now all have recorded values).
+- The same model must give the same hashes on every kind of core (the real models checked have recorded values).
 - Fallbacks must be visible: when some shape or some device cannot take the fast path, the result stays the same, it gets slower, and it says so.
 
 **Existing implementations (all within this contract).**
@@ -33,7 +33,7 @@ The question: the whole-number engine now has two cores, one for the processor a
 | Device | How the exact sum is computed |
 |---|---|
 | Any processor | Plain C (when there are no vector instructions) |
-| Arm processor | An instruction doing 16 8-bit products at once; with a matrix unit (M4), 8 positions and up use the matrix unit, and weights stored in blocks also go to the matrix unit from 24 positions up (3-bit ones from 12) |
+| Arm processor | An instruction doing 16 8-bit products at once; with a matrix unit (M4), 9 positions and up use the matrix unit, and weights stored in blocks also go to the matrix unit from 24 positions up (3-bit ones from 12) |
 | x86 processor | An instruction working on 32 bytes at once; weights stored in blocks, from 2 positions up, are laid out with a block's run to each lane of a vector |
 | NVIDIA graphics card | 1 position uses its own small kernel; more use the vendor library's 8-bit multiplication, handed to the core from outside (`Card(products=…)`) |
 
@@ -237,7 +237,7 @@ The threshold was measured when quiet (two models, two or three times per count)
 
 This round's speedup was measured only on this Mac mini; on the PC's x86 processor only the numbers were confirmed the same (158 processor tests passed), and the MacBook was not run.
 
-An exported whole-number model has at most 2048 positions (the position table is exported only that far), so longer contexts cannot be run for now; this is an export setting, not a limit of the model. The front's `--context` (default 2048) must match it: the entry point uses this number, counting a request's prompt and answer together, rejects a prompt that already fills it, and cuts an answer that does not fit where the context runs out.
+An exported whole-number model has as many positions as `--positions` said when it was exported (2048 by default; most models in the list now have 8192), because the position table is exported only that far, and longer contexts cannot be run; this is an export setting, not a limit of the model. The front's `--context` (default 2048) must match it: the entry point uses this number, counting a request's prompt and answer together, rejects a prompt that already fills it, and cuts an answer that does not fit where the context runs out.
 
 ## Graphics card single token: one-position products use a hand-written kernel (2026-11-30)
 
@@ -359,7 +359,7 @@ This item is general: the method uses only "map a file into memory" and "read a 
 - The laid-out file is as large as the memory the engine takes (0.5B 0.59 GiB, 1.5B 1.66 GiB, 14B 13.77 GiB), and the disk has to hold this extra copy. Time to lay out once: Mac mini 1.0 / 2.9 / 24 seconds, PC 3.0 / 9.1 seconds (0.5B / 1.5B).
 - The time to write one token is the same both ways (the difference is within measurement noise): after mapping, the core reads the same numbers in the same layout.
 
-**How to use it.** The laid-out file does not appear by itself; someone has to run it once explicitly (on each machine separately; while laying out, the whole model must be in memory once):
+**How to use it.** Once a model's file is here and checked, the host lays it out by itself on a machine whose processor computes it, if there is memory and disk enough. By hand it is one command (on each machine separately; while laying out, the whole model must be in memory once):
 
     python -m fjotur.engines.whole.image <model>.npz ...
 
@@ -662,7 +662,7 @@ Up to here, the whole-number engine could only take the highest-scoring token; w
 3. **A token's weight**: how far below the highest score it is, divided by the temperature, taken to 1/4096 (halves rounded up), and looked up in a table giving exp(−x/4096), accurate to 2⁻⁴⁰. The table itself is built with whole numbers only (exp(−1/4096) computed to 200 bits from the exact fractions of the series, then multiplied repeatedly, dropping everything past 200 bits each time), 116,405 entries; weights below that are 0 and can never be drawn. The table's hash is written in the tests, and it differs from floating point exp by at most half a unit.
 4. **Draw**: add up the weights in token number order; the token drawn is the first whose running sum exceeds "the number drawn × the total ÷ 2⁶⁴ (dropping the fraction)". No division by the total, no fractions.
 
-The first version has only temperature and seed (the contract's `Sampling` has just these two). Keeping only the top few, or only the top share of cumulative probability (top-k, top-p), is not there yet: engines apply them in different orders, and which one to match has to be decided first.
+The first version has only temperature and seed (the contract's `Sampling` has just these two). Keeping only the top few, or only the top share of cumulative probability (top-k, top-p), is not in it: engines apply them in different orders, and which one to match had to be decided first. (Added on 2026-12-06: see the next section.)
 
 **Written four times, checked against each other.** The spec (Python's big integers), the one the processor core uses (`engines/whole/chance.py`, numpy), the one the graphics card uses (`card.Card.drawn`, adding up with 64-bit integers on the card), and the one the phone device uses (`phone/device/Chance.swift`, the table built with 200-bit repeated multiplication in four 64-bit words, checked against the spec's table by hash when enabled, refusing to draw if they do not match). The tests compare all sorts of scores (several tokens with the same score, gaps far beyond the weighted range, both ends of 32 bits), temperatures from lowest to highest, and both ends of seeds and positions, and the four draw the same token; at the engine level, for every kind of core, "drawing token by token", "rereading a whole passage", "the guessing path" and "six jobs in one pass each with its own seed and temperature, two of them taking the highest score" are compared, and all equal what the spec draws from the spec's scores. On real models (the PC's card, 0.5B and 1.5B): 12 jobs of different lengths (reading 5 to 505 tokens) sharing a pass, 8 of them sampling, wrote token for token the same as the processor core writing each on its own.
 
@@ -707,11 +707,11 @@ The PC's graphics card, each job first reading 7 tokens, the median of 32 rounds
 - The cost was measured only on one card, with two models, and with short jobs that come and go together; long text and jobs arriving and leaving over time were not measured. On the processor core the only cost figure is "about 1 millisecond per row"; a whole pass was not measured (a processor pass of 4 jobs is about 40 milliseconds, estimated at a tenth more; this is an estimate).
 - The app on the phone has to be rebuilt in Xcode to get sampling (the project file already includes the new file, but it cannot be built and verified here); the device built on the Mac from the same Swift source was checked.
 - The floating point engines (torch, MLX) each have their own way of drawing, and draw different tokens from the whole-number engine; "the same seed gives the same token on every machine" holds only among whole-number engines.
-- Keeping only the top few and cumulative probability (top-k, top-p) are not there.
+- Keeping only the top few and cumulative probability (top-k, top-p) are not there (added on 2026-12-06: the next section).
 
 ## Sampling: keeping only the top few, cumulative probability, penalizing tokens already written (2026-12-06; spec, token chooser, engine and choosing on the card all done, checked and measured on a real card; phones not yet)
 
-**Why.** The sampling settings recommended by the model card cannot get through the entry point now: Qwen3.6-35B-A3B with thinking on recommends temperature 1.0, top_p 0.95, top_k 20, presence_penalty 1.5 (thinking off 0.7 / 0.80 / 20 / 1.5, coding 0.6 / 0.95 / 20 / 0; Qwen4-35B-A3B with thinking on has presence 0). The entry point accepts only 1 for top_p and only 0 for the two penalties, and has no top_k. Two sides have to change: the token-choosing rules and the state of cores and jobs on the core side; the extra fields the contract carries, the wire and the entry point on the entry point side.
+**Why.** The sampling settings recommended by the model card could not get through the entry point then: Qwen3.6-35B-A3B with thinking on recommends temperature 1.0, top_p 0.95, top_k 20, presence_penalty 1.5 (thinking off 0.7 / 0.80 / 20 / 1.5, coding 0.6 / 0.95 / 20 / 0; Qwen4-35B-A3B with thinking on has presence 0). The entry point accepted only 1 for top_p and only 0 for the two penalties, and had no top_k (it takes them all now). Two sides had to change: the token-choosing rules and the state of cores and jobs on the core side; the extra fields the contract carries, the wire and the entry point on the entry point side.
 
 **The rules** (a to i of "choosing a token by chance" in `reference/integer_spec.py`; all whole numbers, and leaving a field out means the original behavior). The token after position p is chosen like this:
 
@@ -754,7 +754,7 @@ Which I checked against the source myself and which not: vLLM's presence and fre
 - **The constrained-writing record** (the three numbers in `Output.unmasked`) holds the penalized scores when there are penalties; `with_scores` still gives the model's original scores.
 - **Tests**: every kind of core (the processor, the card's several paths, two mixture-of-experts models) times nine settings, one token at a time (with allowed tokens in between), rereading a whole passage, `generate` alone and shared, rolling back and writing again, moving state away, fork, cutting into two slices, all choose the spec's token; the guessing path is checked separately by writing 30 tokens each with "all guesses right, all wrong, one wrong in every three". Eight deliberate breakages at the engine level, seven caught; the remaining one (not clearing the list on drop) does not affect the result; five breakages in the token chooser all caught.
 
-**The first version checked and measured on a real card** (the PC's graphics card and x86, 2026-12-06 11:55 to 12:07, resident unit paused; `experiments/whole_card_sampling.py`):
+**The first version checked and measured on a real card** (the PC's graphics card and x86, 2026-12-06 11:55 to 12:07, resident unit paused; `experiments/whole_card_sampling.py` (not published)):
 
 - **The tokens chosen are the same.** All 313 token-choosing tests passed on the PC (the real card's five paths all included). In addition, 1.5B and 0.5B with 40 jobs each (prompts of 5 to 505 tokens, 16 carrying these fields, each writing 12 tokens) wrote while sharing on the card, token for token the same as the processor core writing each on its own.
 - **How much slower.** Each job first reads 7 tokens, the median of 32 rounds (other programs on the card taking 1.5 GiB):
@@ -805,7 +805,7 @@ Which I checked against the source myself and which not: vLLM's presence and fre
 
 **Not done yet**:
 - The phone's `Chance.swift` has not caught up; until then the phone's device does not declare `draws_narrowed`, and the front will not send such jobs to it.
-- The extra fields the contract carries, the wire (including `JobState.written`) and the entry point side are in progress. Until the wire carries `JobState.written`, a job with penalties moving to another machine can only reread from counted_from (with the same sampling settings and tokens).
+- The extra fields the contract carries, the wire (including `JobState.written`) and the entry point side have been done since. Before the wire carried `JobState.written`, a job with penalties moving to another machine could only reread from counted_from (with the same sampling settings and tokens).
 
 ## Graphics card: the room kept follows what the card itself says, not a factor fixed on one model (2026-12-01, evening)
 
@@ -933,7 +933,7 @@ The question to answer is "put a batch of short jobs (translation, say) in for a
 - Checks at export: after a short question, the highest-scoring token of the original model and the whole-number model is the same, and so are the top five.
 - One question was asked on this machine's processor (how a bridge holds up the weight of cars), and it wrote a fluent explanation in English. It was not compared token by token with the original model, and no quality evaluation was done.
 - A machine with 64 GiB of memory can hold the whole model; a 12 GB graphics card cannot. Running it on the two machines together was not tried.
-- It is not in the model list yet: the list needs the hash of a file placed outside, and the whole-number file has not been put up yet.
+- It was not in the model list then: the list needs the hash of a file placed outside, and the whole-number file had not been put up. It is in the list now.
 
 **How far 32B's whole-number version is from the original model** (2026-12-02 early evening; `reference/integer_quality_large.py`: the original model computed layer by layer in 32-bit floating point, holding only one layer at any time; the whole-number version read by the pool's engine on the processor; the same 300 multiple-choice questions as 1.5B and 14B, plus the scores for 8 positions after each of 17 short prompts)
 
@@ -980,7 +980,7 @@ To "not keep a model when idle and load it only when used", first look at how mu
 - On Windows and Linux, a warm unit now keeps this scratch space (those two systems' allocators might have given it back right away); how much is taken while warm there was not measured.
 - The phone's device program: when a piece of the model is let go, the C side gives the scratch space back, but jobs' memory is allocated on the phone's side itself, and was not changed.
 
-**Graphics card** (a 12 GB card, Windows; the desktop already took 1,529 MiB on the card; `experiments/card_load_unload.py`)
+**Graphics card** (a 12 GB card, Windows; the desktop already took 1,529 MiB on the card; `experiments/card_load_unload.py` (not published))
 
 | | 1.5B whole | 14B's first 24 layers |
 |---|---|---|
@@ -992,7 +992,7 @@ To "not keep a model when idle and load it only when used", first look at how mu
 
 - Originally, after letting go of a model nothing at all was given back on the card: PyTorch keeps freed memory for later use. **Changed**: when the model's last piece is let go, the card core itself tells it to give it back.
 - The 300 to 400 MiB more than originally is this process's fixed overhead for opening the card, which is not given back until the process ends.
-- **Where the 3.1 seconds of loading go** (1.5B, `experiments/card_load_profile.py`): reading the numbers file about 1.4 seconds (of which the compressed file format's checksum 0.6, reading the file 0.35), laying it out on the host the way the card wants about 0.9, converting types 0.3, actually sending it to the card 0.34. That is, sending to the card takes only a tenth. This was changed later; see the next section.
+- **Where the 3.1 seconds of loading go** (1.5B, `experiments/card_load_profile.py` (not published)): reading the numbers file about 1.4 seconds (of which the compressed file format's checksum 0.6, reading the file 0.35), laying it out on the host the way the card wants about 0.9, converting types 0.3, actually sending it to the card 0.34. That is, sending to the card takes only a tenth. This was changed later; see the next section.
 
 **Loading progress**: `WholeEngine.load(ref, progress=...)` reports "bytes already in memory, total bytes" each time a piece is put in. Opening the file comes before the first report; the processor core measuring its own thread counts the first time it gets a whole model (a few seconds) comes after the last report.
 
@@ -1005,7 +1005,7 @@ The previous section measured that nine tenths of the time to put a model on the
 - The tensors put on the card (type, shape, every number) are the same as before the change, checked by a test; compressed files, or numbers not coming from a file, are read as before.
 - **No separate laid-out file is made for the card.** The processor needs a laid-out file because its layout differs by processor and laying out once takes the whole model's memory; the card's layout is only moving bytes, which the card does itself in a few tenths of a second. The last row of the table below is how far a "laid-out file" could go at most: writing what is on the card as it is into a file, and after mapping sending it directly without doing anything. The current method is 0.1 to 0.5 seconds from it, not worth an extra file's disk space and staleness checks.
 
-Loading time (a 12 GB card, Windows; files already in the system cache; each cell is the second load in the same process, with the first in brackets, the extra being this process compiling the card's small kernels for the first time; `experiments/card_load_unload.py`, two rounds each):
+Loading time (a 12 GB card, Windows; files already in the system cache; each cell is the second load in the same process, with the first in brackets, the extra being this process compiling the card's small kernels for the first time; `experiments/card_load_unload.py` (not published), two rounds each):
 
 | | 1.5B whole (2,101 MiB on the card) | 14B's first 24 layers (7,133 MiB on the card) |
 |---|---|---|
@@ -1024,7 +1024,7 @@ Loading time (a 12 GB card, Windows; files already in the system cache; each cel
 
 On the matrix unit path, each run of a product has to be finished when it is done: read the blocks out, scale back by that run's ratio, add up.
 
-**Three changes** (numbers unchanged: on two real models the old and new versions' tokens and every position's scores are bit-identical, `experiments/pass_hashes.py`)
+**Three changes** (numbers unchanged: on two real models the old and new versions' tokens and every position's scores are bit-identical, `experiments/pass_hashes.py` (not published))
 
 | Change | How |
 |---|---|
@@ -1172,11 +1172,11 @@ Before laying out the placement, each device is asked "at most how much can weig
 
   The same 12 layers on the PC's processor: writing one token 22.5 milliseconds (measured), reading 4,022 tokens about 21 seconds (extrapolated). After reading the long prompt, the card used 10.7 GiB (12 GiB in all, 10 passes kept).
 - **Where the time goes** (8 layers, one pass of 256 positions, timing each step after waiting for it to finish, 41.8 milliseconds per layer): the kernel of the layers that keep a matrix, 13.8 milliseconds, is the largest item and has nothing to do with the mixture of experts (within one job it has to update the matrix position by position); the experts' gates and expansion 7.2 and shrinking back 5.2, together three tenths; the two per-head normalizations 3.1; the other dense products about 6.4; the router 1.0, the shared expert's row 0.7. In the expert steps each (position, expert) rereads that expert's rows, measured at about one and a half to two times the card's memory read speed, so this way of reading is about at its limit.
-- **Not done**: positions choosing the same expert sharing one read (within a fixed shape, arranging (position, expert) by expert, so a block of threads reads the weights once and computes several positions); dense models have the same problem, and worse (27B 4-bit, 20 layers on the same card, takes 43 to 44 seconds to read 4,064 tokens, 2.2 seconds per layer, exactly the speed of "each position rereads the whole layer's weights"). Writing one token takes about 1.3 milliseconds per layer, of which reading weights is only a small part; most is the launch time of dozens of small steps, not yet fused. Mixture of experts passes take more memory than dense models', and the `_said` estimate only multiplies in the number of experts one position goes to, not calibrated on this model. Files whose experts in a layer are stored inconsistently are not accepted (no such file has been seen). The whole path through the pool, joined with the mini, was measured the same evening, with the numbers in `docs/newer-models.md` under "Through the pool: the PC's card, the PC's processor and the mini": 4,022 tokens in about 21 seconds, writing 38.5 tokens per second.
+- **Not done**: positions choosing the same expert sharing one read (within a fixed shape, arranging (position, expert) by expert, so a block of threads reads the weights once and computes several positions); dense models have the same problem, and worse (27B 4-bit, 20 layers on the same card, takes 43 to 44 seconds to read 4,064 tokens, 2.2 seconds per layer, exactly the speed of "each position rereads the whole layer's weights"). Writing one token takes about 1.3 milliseconds per layer, of which reading weights is only a small part; most is the launch time of dozens of small steps, not yet fused. Mixture of experts passes take more memory than dense models', and the `_said` estimate only multiplies in the number of experts one position goes to, not calibrated on this model. Files whose experts in a layer are stored inconsistently are not accepted (no such file has been seen). The whole path through the pool, joined with the mini, was measured the same evening, with the numbers in `docs/newer-models.md` (not published) under "Through the pool: the PC's card, the PC's processor and the mini": 4,022 tokens in about 21 seconds, writing 38.5 tokens per second.
 
 ## Processor core: 35B reading a long prompt, the mini's slice measured step by step (2026-12-04, evening)
 
-Through the pool, 35B was measured to take 21 seconds to read 4,022 tokens (`docs/newer-models.md`). At the time, how much each of the three slices took was pieced together from numbers measured elsewhere; here the largest slice (the mini's processor, 29 layers) was measured on its own and broken down to every step.
+Through the pool, 35B was measured to take 21 seconds to read 4,022 tokens (`docs/newer-models.md` (not published)). At the time, how much each of the three slices took was pieced together from numbers measured elsewhere; here the largest slice (the mini's processor, 29 layers) was measured on its own and broken down to every step.
 
 - **How it was measured**: Qwen3.6-35B-A3B's whole-number file stored in blocks, the first 29 layers (22 layers that keep a matrix, 7 attention layers, the same layers the mini gets in the pool), mini (M4 Pro) with 8 threads, not through the pool or the engine, just the core; the prompt is the kind used in the pool's measurement, 4,022 tokens; each way of reading twice. Load 2.6 before starting (another project's work on this machine was not running at the time), rising to 4 to 8 while measuring, which was these 8 threads themselves. The seconds for each step are summed by the core itself (`spent`); this time a separate cell was split off for "the chosen experts", which used to be counted together with routing and the shared expert.
 
@@ -1248,7 +1248,7 @@ Through the pool, 35B was measured to take 21 seconds to read 4,022 tokens (`doc
 
 The question to answer: our card core takes about 1 millisecond per layer (4B whole on the card measured 0.8 to 1.0, Qwen4's layers 1.55), while on the same card Strata takes about 0.22 milliseconds per layer (unpublished measurement notes). Where does the time go?
 
-The method is `experiments/card_layer_time.py`: the model's layers are put on the card the way a unit would, one job reads 200 positions and then writes one token at a time (recorded and replayed passes, the way it normally runs), while reading the card's clocks every 100 milliseconds; then the same token is computed step by step without recording, counting how many steps there are on the card and who launched each. The PC's resident unit was paused (00:24 to 00:31, 00:34 to 00:39), and the desktop took about another 1 GiB on the card.
+The method is `experiments/card_layer_time.py` (not published): the model's layers are put on the card the way a unit would, one job reads 200 positions and then writes one token at a time (recorded and replayed passes, the way it normally runs), while reading the card's clocks every 100 milliseconds; then the same token is computed step by step without recording, counting how many steps there are on the card and who launched each. The PC's resident unit was paused (00:24 to 00:31, 00:34 to 00:39), and the desktop took about another 1 GiB on the card.
 
 | | Qwen2.5-1.5B (whole) | Qwen3.5-4B (whole) | Qwen4-35B-A3B layers 29 to 39 |
 |---|---|---|---|
@@ -1339,7 +1339,7 @@ Placement gave the 12 GiB card only 11 layers of Qwen4 (6.4 GiB), and said 9B wh
 
 ### The room the card keeps for recorded passes: measured on six models, reset (2026-12-07 09:07 to 10:02, the same card)
 
-The previous section measured only three models and one usage, so first the measurement was completed (`experiments/card_passes_kept.py`): six models (1.5B, 4B and 9B whole on the card; 3.6's 12 layers, 27B's 12 layers, and 16 and 19 layers of Qwen4's 3-bit file), three kinds of job (reading 256 per pass up to the position limit, then writing 20; reading 57 and then writing 2,100; reading 60 per pass up to 7,900, like many rounds of short conversation), plus, for the small models whole on the card, 4, 16 and 64 jobs sharing a pass; all rerun two to three rounds, to see what happens when squeezed-out passes are remade. The card is 12 GiB, the desktop and this process's own runtime take 1.2 GiB, and there was no other work on the card while measuring (one round of 1.5B collided with hashing and does not count).
+The previous section measured only three models and one usage, so first the measurement was completed (`experiments/card_passes_kept.py` (not published)): six models (1.5B, 4B and 9B whole on the card; 3.6's 12 layers, 27B's 12 layers, and 16 and 19 layers of Qwen4's 3-bit file), three kinds of job (reading 256 per pass up to the position limit, then writing 20; reading 57 and then writing 2,100; reading 60 per pass up to 7,900, like many rounds of short conversation), plus, for the small models whole on the card, 4, 16 and 64 jobs sharing a pass; all rerun two to three rounds, to see what happens when squeezed-out passes are remade. The card is 12 GiB, the desktop and this process's own runtime take 1.2 GiB, and there was no other work on the card while measuring (one round of 1.5B collided with hashing and does not count).
 
 **Five things measured**
 
@@ -1448,7 +1448,7 @@ Seen when actually placing on two machines: when the Mac's unit held the vocabul
 
 ## Graphics card: a few positions also get passes of their own size (2026-12-08)
 
-- **Why**: the card's core used to record passes of only three sizes, 1, 64 and 256, and 2 to 64 positions were always padded to 64. And the cost of a pass depends on the size it was recorded at, not on how many positions are really read: for 3-bit Qwen4 layers 21 to 39, one position takes 14.8 milliseconds, and two positions (padded to 64) take 105 milliseconds. Guessing a few tokens ahead and checking the tokens a small model guessed are both two or three positions at a time, so on the card they did not pay off (`absorb.md`, "Measured alone on the card and on x86").
+- **Why**: the card's core used to record passes of only three sizes, 1, 64 and 256, and 2 to 64 positions were always padded to 64. And the cost of a pass depends on the size it was recorded at, not on how many positions are really read: for 3-bit Qwen4 layers 21 to 39, one position takes 14.8 milliseconds, and two positions (padded to 64) take 105 milliseconds. Guessing a few tokens ahead and checking the tokens a small model guessed are both two or three positions at a time, so on the card they did not pay off (`absorb.md` (not published), "Measured alone on the card and on x86").
 - **What was done**: four more sizes, 2, 4, 8 and 16, and a given number of positions uses the first size that fits.
   - **When to record**: recording a pass takes around half a second, about the same for any model; but how much it saves each time after recording varies a lot (Qwen4 saves about 88 milliseconds each time, 1.5B only a few milliseconds, because its big passes were never much more expensive than one position). So it does not look at how many times it was used, but at time: it records only when the extra time spent over one position by the times that had no pass of their own and had to pad to a big pass adds up to more than recording a pass takes. This way the worst case costs about twice "knowing in advance whether to record", and a few positions that come only once cost nothing extra at all. The clock is handed to the card's core when it is created (`clock` of `Card`).
   - **Who steps aside first**: at most 16 recorded passes are kept. A small pass can always be replaced by a big pass, while passes of 1, 64 and 256 positions cannot, so when slots or memory run short, small passes go first; a new small pass squeezes out other kinds of pass only when fewer than 4 small passes exist, and otherwise squeezes out the least recently used small pass.
@@ -1467,7 +1467,7 @@ Measurement (the PC's RTX 4070 Ti, 2026-12-08 00:04 to 00:12, resident unit paus
 - Each additional position is about 2.5 milliseconds, 0.17 times one position, about the same as the x86 processor's 0.17 to 0.22 times.
 - **Run with the actual rules**: after one job reads 57 positions, it reads 1, 2, 1, 3 positions in turn, 420 times in all (reading up to position 789, like writing while guessing ahead). Before 30.0 seconds, now 20.1 seconds, with the same scores written every time. Split by how far it has read (seconds, before → now): 64 to 128 is 3.1 → 3.6, 128 to 256 is 5.5 → 4.3, 256 to 512 is 9.8 → 5.5, 512 to 789 is 10.7 → 6.0. The first stretch is too short for recording to pay back in time; this is the worst case mentioned above.
 - **Half the time now goes to recording passes**: of 20.1 seconds, 9.4 are recording (17 times; before, 5.2 seconds, 9 times), because every time the looking-back length doubles, every size has to be recorded again. Without recording it is 10.7 seconds against 24.8. This is the next thing to save.
-- **Small models did not get slower**: on 1.5B five kinds of job in turn, two rounds each (`experiments/card_passes_kept.py`), each kind's time differs from before by at most 1 second (recorded only to whole seconds: 15, 8, 17, 28, 4 seconds; of ten, once 1 second more and once 1 second less), recordings went from 37 to 41. A fixed rule tried first (record on the 6th time) recorded 71 times here, and the "read 5 positions each time" job went from 4 seconds to 8, so it was not used.
+- **Small models did not get slower**: on 1.5B five kinds of job in turn, two rounds each (`experiments/card_passes_kept.py` (not published)), each kind's time differs from before by at most 1 second (recorded only to whole seconds: 15, 8, 17, 28, 4 seconds; of ten, once 1 second more and once 1 second less), recordings went from 37 to 41. A fixed rule tried first (record on the 6th time) recorded 71 times here, and the "read 5 positions each time" job went from 4 seconds to 8, so it was not used.
 - **Where the time for each extra position goes** (the same run; computed step by step, timing each step after waiting for the card to finish, so the absolute values are on the high side; look only at which steps grow with the number of positions): 64 positions take 161 milliseconds more than 1, of which the weights' products 92 milliseconds (57%), the matrix-keeping step 53 milliseconds (33%), and the rest together a tenth. At 16 positions it is 41% and 20%. So changing the products to "read a row of weights once, compute several positions" can touch at most 40% to 60%, and that is an upper bound; each position's own multiply-adds cannot be saved. The library's products (weights unpacked once for all positions) are 5 to 20 times slower than the current kernels, not a way out.
 - **Not there yet**: jobs sharing a pass are still at least 4 per pass, and 2 jobs have no size of their own. The front's table for estimating the cost of guessing (`Costs` in `engines/guessing.py`) cannot tell which times were padded to a big pass, and takes those times as the cost of that length; to be handled together when guessing is connected to layers that keep a matrix. The "in turn" job ran the old version first and then the new one in the same process; a freshly started process takes longer to record the first time, so the threshold is a little higher (it only records a bit later); not measured separately. The processor core was not touched.
 
@@ -1499,7 +1499,7 @@ Measurement (the PC's RTX 4070 Ti, 2026-12-08 00:04 to 00:12, resident unit paus
 - In the first version restoring and redoing were on one thread: 8 correct guesses meant redoing 8 positions, about 20 milliseconds, the same as paying for another pass. Each head's matrix is independent of the others, so it was changed to split among threads head by head, the same as when reading the pass, each restoring and then redoing on its own; 8 correct guesses now take about 2 milliseconds, 16 about 4. Redoing still computes the query products it does not need; not trimmed further.
 - The job's memory went from 53.5 MiB to 96.9 MiB. The extra 32 MiB is that copy of the matrix, and the rest is the rows each position brings in: about 0.67 MiB per position, with room kept for as many positions as needed (at most 16 needed in this measurement), doubled when short, up to 64. At first room for 64 was always kept, which came to 128.1 MiB, the rows larger than the matrix itself, so it was changed. It is allocated the first time such a pass is read and kept from then on.
 
-**The whole Qwen4, with guessing on and off** (Mac mini, processor core, all 40 layers; 2026-12-08 02:53 to 02:56, load 4.3 to 9.0; `guess_in_engine.py` (an unpublished experiment script), each answer run twice with each method in turn, taking the faster; prompts in Qwen4's chat format, no thinking, at most 200 tokens written. This machine does not have Qwen4's tokenizer, so the prompt tokens were laid out in Qwen4's format with 3.6's tokenizer and then handed to the script; the two should give the same tokens on these texts, see `newer-models.md`, "The chat encoding checked against the official code")
+**The whole Qwen4, with guessing on and off** (Mac mini, processor core, all 40 layers; 2026-12-08 02:53 to 02:56, load 4.3 to 9.0; `guess_in_engine.py` (an unpublished experiment script), each answer run twice with each method in turn, taking the faster; prompts in Qwen4's chat format, no thinking, at most 200 tokens written. This machine does not have Qwen4's tokenizer, so the prompt tokens were laid out in Qwen4's format with 3.6's tokenizer and then handed to the script; the two should give the same tokens on these texts, see `newer-models.md` (not published), "The chat encoding checked against the official code")
 
 | Kind of answer | Tokens written | One token per pass, per second | Guessing, per second | Ratio | When redoing was still on one thread (02:10) |
 |---|---|---|---|---|---|
@@ -1520,9 +1520,9 @@ Measurement (the PC's RTX 4070 Ti, 2026-12-08 00:04 to 00:12, resident unit paus
 
 - **The graphics card's core**: the method is written and checked in simulation on the processor, but has not run on a real card, so Qwen4 on the card still does not guess. See the next section.
 - **Two machines joined into one line**: lines made only of processor units now guess. Every station on a line receives the same "this pass asks for the last few positions, the next pass rolls back so many", so each slice of the processor core already keeps its own positions able to roll back (test: a model with layers that keep a matrix cut into two slices, each in its own engine, a pass asking for the last four positions and the next rolling back three; both slices' state is the same as never having read them). What blocked it was the front: it looked at "can the job roll back any number at any time", which layers that keep a matrix never can. After the engine gained a way to report "how many a pass can roll back" (`given_back`: any number, a given number, or zero), the front was changed the same day to take the minimum over every machine on the line, not guessing when the minimum is zero, and otherwise guessing no more per pass than that (tests on the front side: the same model cut across two processor engines joined into a line, with guesses all right, wrong at the first, wrong at the third, all writing the same tokens as writing one by one). Lines with a graphics card (Qwen4 in production) still wait for the card's core to be turned on. This used to say "later units have to roll back to before this pass began, and can only roll back whole", which was written without reading the coordination side's code, and was wrong.
-- Scoring passes reading 2 to 65 positions at once also say in advance that they may roll back, so the job always carries an extra copy of the matrix. Placement's "how much each job takes per layer" is computed from the exported state and does not include this copy; the engine now reports how much more at most a job takes for rolling back (`take_back_bytes`, equal to the extra when rolling back a full 64 positions, checked by a test), and the measuring side has not added it in yet.
+- Scoring passes reading 2 to 65 positions at once also say in advance that they may roll back, so the job always carries an extra copy of the matrix. Placement's "how much each job takes per layer" is computed from the exported state and does not include this copy; the engine now reports how much more at most a job takes for rolling back (`take_back_bytes`, equal to the extra when rolling back a full 64 positions, checked by a test), and the measuring side counts it in since.
 - **This step has not been compiled or run on the x86 processor**: the tests and the numbers above are all on the Mac mini. The code uses nothing that machine lacks, but not run is not run.
-- The model's own extra layer (MTP) is not connected yet.
+- The model's own extra layer (MTP) was not connected then. It has been since (`guesses_itself`), but no model in the list comes with a file of such a layer yet.
 
 ## Graphics card core: layers that keep a matrix can roll back a few positions too (2026-12-08; not yet run on a real card, so it still reports "cannot roll back")
 
@@ -1550,7 +1550,7 @@ Measurement (the PC's RTX 4070 Ti, 2026-12-08 00:04 to 00:12, resident unit paus
 - **Not run on a real card**, so the card's core still reports "a pass can roll back 0", and neither the engine nor the front will ask this of it. These tests have to be run and measured on the PC's card first before turning it on; the number it reports also has to be decided then (with small passes of at most 16 positions, reporting 64 makes no sense).
 - **A wrong guess costs more on the card than on the processor**; this is inferred from the table above, not measured: on the processor core, all guesses wrong costs only 2% of a pass more; on the card, because the copy is made before the certain position, all guesses wrong still means rereading that one position, one more position in the next pass. Pass sizes go up in steps of 2, 4, 8, 16, so the extra position sometimes costs nothing (3 becomes 4) and sometimes pushes the next pass up a step (4 becomes 5, 21.9 becomes 31.6 milliseconds). With wrong guesses in a row, owed positions keep piling up until 16 before being settled. If this measures as not paying off, the next step is to copy only when reaching the boundary inside the card's kernel code (what the three makers' models originally suggested), so that all guesses wrong needs no rereading.
 - The front's table for estimating the cost of guessing (`Costs`) records time by pass length; passes on the card are padded to stepped sizes and may now also take in owed positions, so the times for the same length will be more scattered. To be handled together before turning it on.
-- The model's own extra layer (MTP) is not connected yet.
+- The model's own extra layer (MTP) was not connected then. It has been since (`guesses_itself`), but no model in the list comes with a file of such a layer yet.
 
 ## Shift amounts derived only once, and both cores read them from there (2026-12-02)
 
@@ -1560,7 +1560,7 @@ Measurement (the PC's RTX 4070 Ti, 2026-12-08 00:04 to 00:12, resident unit paus
 
 When several jobs being written at the same time share a pass, who is in the same pass is decided on the engine side (`engines/gathering.py`): each job's reader takes a token and comes back for the next one, the first to come asking leads, waits for the jobs of the previous pass to all come asking again, and then computes those that have arrived together. The question is how long "wait" should be. The whole-number engine used to wait at most 50 milliseconds; the MLX engine had its own separate copy of the same logic, waiting at most 2 milliseconds. When the front does not add `--seats`, passes are shared anyway, so both engines' production setups go through this part. This 50 milliseconds has nothing to do with the seat budget's "50 milliseconds per token", but when the two add up, one token can go from 50 milliseconds to 100.
 
-**How it was measured** (`experiments/shared_pass_waits.py`; this Mac mini, processor core, 6 and 8 threads; 2026-12-13 14:17 to 14:43, the machine also having two processes each taking one core, load 2 to 5; "with load" means opening another 8 idle-spinning processes alongside, load 9 to 19): several jobs write at the same time, each going through a device on a local address, taking tokens the way the front does, and the device goes back for the next one each time it sends out a token. For each pass, it records how many jobs were served, how long the leader waited, and whether it gave up waiting; for each job, the interval from getting a token to asking again. In addition, one job's reader is made to take extra time on every token, as when a connection cannot send. Every way of waiting wrote the same tokens.
+**How it was measured** (`experiments/shared_pass_waits.py` (not published); this Mac mini, processor core, 6 and 8 threads; 2026-12-13 14:17 to 14:43, the machine also having two processes each taking one core, load 2 to 5; "with load" means opening another 8 idle-spinning processes alongside, load 9 to 19): several jobs write at the same time, each going through a device on a local address, taking tokens the way the front does, and the device goes back for the next one each time it sends out a token. For each pass, it records how many jobs were served, how long the leader waited, and whether it gave up waiting; for each job, the interval from getting a token to asking again. In addition, one job's reader is made to take extra time on every token, as when a connection cannot send. Every way of waiting wrote the same tokens.
 
 **When all readers are normal, every way of waiting is the same.** The previous pass's jobs all come back within a millisecond or two, and the wait is never used up. The interval before asking again is proportional to the number of jobs (each thread waking in turn), and has nothing to do with how long a pass takes:
 
@@ -1663,7 +1663,7 @@ That is, on this machine with up to 16 jobs, the MLX engine shows no difference 
 - **What was run**: `google/gemma-4-31B-it` (60 layers, 5,376 wide, 262,144 tokens, scores bent towards 30), written as whole numbers from its own files and read on the processor's core, on the mini (M4 Pro, 64 GiB; a job there is given about 29 GiB).
 - **The file**: 29.97 GiB in 1,352 arrays, `whole numbers 19d448e889911d21; arithmetic 2`. Values are mixed in blocks of 64 and scaled a run of 1,024 columns at a time; the grids were chosen on a calibration text of 557 tokens; every layer keeps its attention scores to 10 bits. Written twice from the start, its numbers came out the same both times.
 - **The core against the spec**: after a short text of 18 tokens, all 262,144 scores the core gives are the spec's. The best token is the original's too, and so are the five best, in the same order.
-- **Against the original**, on the eight conversations (1,762 positions; the report is `results/measured/gemma-4-31b-it.json`):
+- **Against the original**, on the eight conversations (1,762 positions; the report is `results/measured/gemma-4-31b-it.json` (not published)):
 
   | | Positions | The same best token | Distributions apart (nats, mean) | Middle | Most |
   |---|---|---|---|---|---|
@@ -1722,7 +1722,7 @@ That is, on this machine with up to 16 jobs, the MLX engine shows no difference 
   - When a job is stopped, a device that has read further takes back what the others have not read. While writing that is one token, or with guesses one and the guesses of the pass, which can be taken back unless a pass carried all 64 guesses. Stopped halfway through reading a prompt (512 positions a pass at most), the first part of a model cut in two may be more than 64 ahead; that cannot be taken back, and the front does not keep the job.
   - **Conversations of several turns**: a device says how many tokens a job at rest can be taken back, counted from the furthest it has read (64 here; any number where every position is kept; none where a layer keeps a matrix), and the front goes by the least its devices say. For such a model it keeps each job as it stood when its prompt was read as well as when it was answered, and starts a later turn from a kept one where the new prompt shares all of it but that many tokens. Two turns laid out with the model's own template show what that is for. With thinking asked for, the whole prompt is the beginning of the next one (all 23 tokens alike). Without thinking (the default), the prompt ends with 4 tokens, an empty stretch of thinking the template writes for the model, that the next prompt does not have (21 of 25 tokens alike); the prompt as it was read is taken back over them, and only what follows is read. Run through a queue on the engine with the small model: after a prompt of 154 tokens ending with four the next turn does not have, the next turn started from 150 tokens already read and wrote what a device that remembers nothing writes; after one ending with 66 such tokens it read everything. What remains of the cost: a job that kept every position could be taken back from its end to anywhere, and now a turn that parts from what is kept more than 64 tokens before its end (an earlier turn edited, an answer written back much changed) reads everything. And the number counts from the furthest read, which the front does not know where a job had been taken back before: the device then refuses, the turn reads everything, and that kept job is used only whole from then on.
 - **Handing a job to another device**: such a layer hands over the last positions it still has, and the shape says how many. The receiving side needs at least what the next position looks at; one that receives fewer than its own rows can go back only as far as those that came still reach. What a device that keeps every position hands over is taken as it is (only the last rows of use are kept). Code that knows only "every position is there" refuses the shorter one by its shape (`docs/wire.md`, section 5).
-- **What did not change**: the core's own job (the one set against the spec), jobs on the phone and the graphics card's core still keep every position; the card did not open a Gemma 4 then anyway (it does since: the sections below; it still keeps every position). The version of a laid-out file (`.img`) did not move.
+- **What did not change**: the core's own job (the one set against the spec), jobs on the phone and the graphics card's core still keep every position; the card did not open a Gemma 4 then anyway (it does since: the sections below; it kept every position until 2026-12-16). The version of a laid-out file (`.img`) did not move.
 - **How it was checked**, on small models (six layers, four of them looking at their last 5 positions; and one of three layers where one looks at 5 and one at 40):
   - The same number for number as a job that keeps every position: every score at every position, and the keys and values each layer still has. Rings of 5, 6, 7 and 11 rows; passes of one position, of the whole 300 at once, of one fewer than can be given back, as many, one more, two more, and long and short mixed; 1 and 3 threads; both builds of the core. The text goes round the ring 27 to 60 times. The positions where the window first cuts the text short are also set against the spec directly.
   - Several jobs sharing a pass, each with a ring of another size and standing elsewhere on it.
@@ -1795,7 +1795,7 @@ This is the second thing the card core gained for Gemma 4: the five forms a file
 This is the third thing the card core gained for Gemma 4: layers that look at only their last positions (the file's `layout` gives each layer's count, the position itself among them). When this was done a card still didn't open Gemma 4, and said so: its attention, its score limit and its experts beside a dense step weren't there yet (all added since: the sections after this one).
 
 - **What was done.** The card core computes such a layer by not showing a position the places before the ones it looks at. Nothing else about the layer changes.
-  - A job on a card keeps every position of such a layer, as it does of any other. The processor core keeps only the last ones (the section "Processor core: layers that look at their last positions keep only those" above); the card doesn't yet. So on a card such a layer's memory grows with the text, a job read there can be taken back any number of tokens, and the card names no layer as keeping only its last positions when it is asked.
+  - A job on a card keeps every position of such a layer, as it does of any other. The processor core keeps only the last ones (the section "Processor core: layers that look at their last positions keep only those" above); the card didn't yet when this was written. So on a card such a layer's memory grew with the text, a job read there could be taken back any number of tokens, and the card named no layer as keeping only its last positions when it was asked. (Done since, on 2026-12-16: a card keeps those positions and 256 more; see the section "Graphics card: what a pass of the Gemma 4 31B holds, and room said by the length of text".)
   - Which places are hidden is worked out inside the pass, from where each position stands, once for each count the model's layers have. A recorded pass therefore serves wherever the job stands, and a position that isn't real (what fills a pass of a fixed size) still looks at one place.
   - When several jobs share a pass, each job's position is hidden what lies before its own last positions, in each layer by that layer's count.
 - **Hand-over with a core that keeps only the last positions.**
@@ -1815,7 +1815,7 @@ This is the third thing the card core gained for Gemma 4: layers that look at on
   - The one case left out is the test both earlier runs stood at. Run by itself on the PC and asked where it was after 100 seconds, it was inside the stand-in that runs the card's kernels on a processor, reading the first prompts of the test. On Windows that stand-in gives every kernel thread a thread of the system (Windows has no contexts to switch between), which its own description calls much slower, and this test reads nine prompts of 100 tokens through it; the same case takes 3.8 seconds on the Mac mini. So the likeliest reading is that the test is slow there because of the stand-in and not stuck in the engine, but it was never seen to end on the PC, and how long one prompt takes through the stand-in there wasn't timed.
   - The marks and the places where a job is left at nothing were made to carry what a job lacks after those runs, and a mark is something every model's jobs take when a layer guesses ahead for them, the kernel path's too. So the runs were made again on that code: on the Mac mini the 961 card cases and the six files that take marks (164 passing); on the PC's card `tests/test_layers_of_their_own_sizes.py` (47 passing), the 54 recorded cases, the engine's card cases (1,439 passing, none failing, in 61 minutes) and the 20 cases of `tests/test_guessing_card.py` that are on the card itself. The rest of that file goes through the stand-in on the PC and wasn't run there: two of its cases took four minutes.
 - **Not done, not verified**:
-  - A card keeping only the last positions of such a layer. Until it does, a long text takes more of a card's memory than of a processor's, and how much a job takes is reckoned as growing with the text in every layer.
+  - A card keeping only the last positions of such a layer (done since, on 2026-12-16). Until then, a long text took more of a card's memory than of a processor's, and how much a job takes was reckoned as growing with the text in every layer.
   - Kernels for such a model, and speed.
   - Such a layer of the new attention (normalised queries and keys): that kind of layer was the next thing to add when this was written, and has been added since (the next section).
   - What Gemma 4 still needed on a card when this was written: the new attention with values taken from the key's sum and head width 512, and steps normalised before they are added to the stream (both added since: the next section); the score limit, and experts beside a dense step (added after that: the two sections that follow it).
@@ -1846,7 +1846,7 @@ This is the fourth thing the card core gained for Gemma 4: its kind of attention
   - Experts beside a dense step (the 26B): added since, two sections below.
   - What a pass of such a model takes of the card's memory. The card core's reckoning was set on models whose queries are as wide as the stream; in the 31B a layer's queries are three times as wide (16,384 numbers against 5,376). The reckoning is raised by what passes turn out to take, but the first passes of a real model haven't been made.
   - Kernels for such a model, and speed. Everything here goes by the library's steps.
-  - A card still keeps every position of a layer that looks at its last positions only.
+  - A card still kept every position of a layer that looks at its last positions only (changed since, on 2026-12-16: it keeps those and 256 more).
 
 ## Graphics-card core: scores bent towards a limit before they are given out (2026-12-14)
 
@@ -1905,7 +1905,7 @@ This is the sixth thing the card core gained for Gemma 4, and the last the plan 
 - **What was run**: `google/gemma-4-26B-A4B-it` (30 layers, 2,816 wide, 262,144 tokens; in every layer a dense step with 128 experts beside it, of which a position goes through 8; scores bent towards 30), written as whole numbers from its own files and read on the processor's core, on a Mac mini.
 - **The file**: 24.34 GiB in 23,854 arrays, `whole numbers fc5e9d1b65b1ae4f; arithmetic 2`. Values are mixed in blocks of 64 and scaled a run of 1,024 columns at a time; the grids were chosen on 12 calibration texts; every layer keeps its attention scores to 10 bits. Writing it took 36 to 40 minutes and 22 to 28 GiB as the job service counted it. A layer's two sets of experts' weights are 5.67 GiB, and the run needs room for that much of the original at a time: given 5 GiB it was still reading the calibration texts after 78 minutes.
 - **The core against the spec**: after a short text of 18 tokens, all 262,144 scores the core gives are the spec's. The best token is the original's too, and the five best are the same five, the second and third the other way round.
-- **Against the original**, on the eight conversations (1,762 positions; the report is `results/measured/gemma-4-26b-a4b-it.json`):
+- **Against the original**, on the eight conversations (1,762 positions; the report is `results/measured/gemma-4-26b-a4b-it.json` (not published)):
 
   | | Positions | The same best token | Distributions apart (nats, mean) | Middle | Most |
   |---|---|---|---|---|---|
@@ -1961,7 +1961,7 @@ counted from the least their kind can be, and what that adds to a run's sum (the
 values, the same for every row) is prepared with the values. The sums are the same whole numbers added in another
 order, so every result is bit-identical.
 
-Timed on the PC (i7-12700K, inside WSL, which showed no other load; `experiments/time_runs_ways.py`: made-up matrices
+Timed on the PC (i7-12700K, inside WSL, which showed no other load; `experiments/time_runs_ways.py` (not published): made-up matrices
 of 2048x2048, 2048x5376 and 1344x21504, nanoseconds for 256 columns of a row against one position, the median of the
 three shapes at 16 positions and more):
 
@@ -1982,7 +1982,7 @@ three shapes at 16 positions and more):
 - Summing against 8 or 32 positions at a time instead of 16 made no difference beyond the noise (about a tenth).
 - The same in every one of the 600 settings timed (the sums are compared while they are timed), and the 209 tests about
   such weights that the PC could run pass there (those that put every kind's numbers at their most, in both builds).
-- **A real model, on the PC's own program** (Windows, not WSL; 2026-12-16 01:36 to 01:39, `experiments/core_read_pieces.py`:
+- **A real model, on the PC's own program** (Windows, not WSL; 2026-12-16 01:36 to 01:39, `experiments/core_read_pieces.py` (not published):
   the first 23 layers of the 35B model, 512 tokens a call, six calls, 8 and 16 threads; the resident units were up
   and unasked, the machine about a fifth busy). Every call's hash is the same by the new way, by the old one
   (`--own-sums`) and as on 2026-12-15. A token took 5.5 to 6.0 milliseconds against 7.4 to 8.1 (medians 5.79 and 7.87:
@@ -2019,7 +2019,7 @@ and without: each gives the reference's product, and the numbers the kernel for 
 
 **On a card** (the PC's RTX 4070 Ti, PyTorch 2.15.0 for CUDA 13.2, the resident unit stopped; the first 20 layers
 of the 27B model, 190 products kept in runs: 60 of four bits with scales, 130 of whole bytes; 2026-12-16 10:14 to
-10:22, `experiments/card_several_positions.py`, run by the session that runs the machines). Every product gave
+10:22, `experiments/card_several_positions.py` (not published), run by the session that runs the machines). Every product gave
 the same numbers by both kernels at every width and every count of positions at once, and every pass and the
 long read left the same hashes by both. Milliseconds a pass of one job, kept and played back, by its positions:
 
@@ -2060,7 +2060,7 @@ on a card; where its time goes there has not been measured.
 
 **What was found.** A unit holding ten layers of the Gemma 4 31B on the PC's card (12 GB) turned away every job
 that read past 2,048 positions. Three runs on that card (RTX 4070 Ti, the resident unit stopped, 2026-12-16
-10:23, `experiments/card_passes_kept.py`, layers 30 to 39 and 33 to 36) give what each pass of 256 positions
+10:23, `experiments/card_passes_kept.py` (not published), layers 30 to 39 and 33 to 36) give what each pass of 256 positions
 held, by PyTorch's count, beside what the core's sum had said it would:
 
 | Places looked back over | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 |
@@ -2264,7 +2264,7 @@ runs, so the difference is most likely what the process takes beside its tensors
 
 **What it was.** The matrix unit's way for weights kept in runs reads a square out of the unit at the end of every
 run of weights and ends it on the processor's own vectors (a multiplication by the position's step, one by the
-row's scale for the run into 64 bits). Timed part by part (`experiments/time_runs_ways.py --parts`, 8 threads, 512
+row's scale for the run into 64 bits). Timed part by part (`experiments/time_runs_ways.py --parts` (not published), 8 threads, 512
 positions), two thirds of the way's time is that ending and a third the unit's own squares; unpacking 3-bit weights
 is 2%. What the ending waits for is reading what the unit has only just written (see "The end of each run on
 the matrix unit"). Weights kept 3 bits each lie in runs of 16 columns, the other kinds mostly in runs of 32, so they
@@ -2320,7 +2320,7 @@ matrix unit's way is changed: an x86 processor and a card compute as they did.
 
 **Checked** (tests, on a processor standing in for the card, two of the card's ways: step by step and in kept passes, both with the kernels that read memory where it lies): the reference's scores for a text read at once, a token at a time, and in calls shorter and longer than the nine positions; the reference's streams after the table's layer; what the job remembers equal to the processor's after every call, in kind and in every number; a job handed card to card, card to processor and back; seven jobs sharing passes; positions given back. Six ways of breaking it were each seen to fail the test (the memory not written, written from positions that are not real, counted at a text's first position, not brought back from a kept pass, of several jobs not written, the last tokens not those of the position gone back to).
 
-**On the real Qwen4 file** (Mac mini, 17:04 to 17:06, the card's core on the processor, both of those ways; `experiments/card_table_step.py --device cpu`): the token table and layers 0 and 1 held by both cores, 200 positions read in calls of 1, 1, 5, 1, 32 and 160. The streams after layer 1 and what the step remembers were equal to the processor's core's after every call, and the card's job, handed to the processor's core, read 30 positions more to the same streams. The layer with the step takes 0.51 GiB of a card, as it is said to.
+**On the real Qwen4 file** (Mac mini, 17:04 to 17:06, the card's core on the processor, both of those ways; `experiments/card_table_step.py --device cpu` (not published)): the token table and layers 0 and 1 held by both cores, 200 positions read in calls of 1, 1, 5, 1, 32 and 160. The streams after layer 1 and what the step remembers were equal to the processor's core's after every call, and the card's job, handed to the processor's core, read 30 positions more to the same streams. The layer with the step takes 0.51 GiB of a card, as it is said to.
 
 **On a real card** (2026-12-20, an RTX 4070 Ti on Windows, PyTorch 2.15.0+cu132, the real Qwen4 file; the same script with `--device cuda`, once as a pool opens the core, with passes recorded, runs of small steps made one kernel each and the card's own kernels, and once with `--step-by-step`): the same 200 positions in the same calls. Both times the streams after layer 1 and what the step remembers were equal to the processor's core's after every call, and the card's job, handed to the processor's core, read 30 positions more to the same streams; the layer with the step took 0.51 GiB of the card. Three things are reached only on a card, and were: the fused shift by a column's own amount over positions x columns, a recorded pass writing what the step remembers into a tensor it also reads, and the key's product of 8,192 rows, which is not among the products a fused core checks when a layer is held. The tests' small model with a table ran on the same card as well: through the engine (the whole model, in passes and a token at a time, and the layers after the table's from the streams the processor's engine hands on), and the core's own test of the step with passes recorded and step by step. Since these runs the card's core says to a pool that it computes the step (`computes_table`).
 
@@ -2413,7 +2413,7 @@ then, took 436 s to its first token (11,144 MiB at most).
 - The phone's processor has been measured (`docs/measuring_on_a_phone.md` section three: the C core compiled over as it is, same hashes, 0.5B about 52 tokens per second when cold and about 37 when hot); there are no numbers at all for the phone's graphics chip yet.
 - 1.5B on the MacBook, and the ranking of product methods when the machine is quiet (only 0.5B was measured, at load 4–5); each machine's threshold for "from how many positions to switch methods".
 - The mini's numbers were measured at load 2 to 4; after that the mini started running other training and was not measured again.
-- Graphics card batching was measured only on one card, one model (1.5B), with each job writing 64 tokens; how seats are used when jobs come and go over time (not all arriving and leaving together), 0.5B and 14B, and other cards, were not measured.
+- Graphics card batching was measured only on one card, one model (1.5B), with each job writing 64 tokens, and for 0.5B only in the table of the "Sampling" section; how seats are used when jobs come and go over time (not all arriving and leaving together), 14B, and other cards, were not measured.
 - The graphics card driver borrowing system memory has been seen only on this Windows machine; whether Linux reports an error directly or also borrows was not tried.
 - The cost of sampling with long text, with jobs coming and going over time, for a whole pass on the processor core, and on 14B was not measured (see the scope of the "Sampling" section).
 - How long the leader waits when sharing a pass: not measured on Windows, on the card's core, or over a real local network (see "Several jobs sharing a pass: how long the leader waits").

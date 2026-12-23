@@ -30,7 +30,7 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 執行時沒有任何一台去解析「最新版」:清單裡寫的就是唯一的版本。清單由 `python -m fjotur.models.pin` 產生
 (問 Hugging Face 的 API 拿大小與 LFS 的 sha256;不是 LFS 的小檔,下載一次自己算)。換版本 = 改清單、發新版 app。
 同一個池子的機器 app 版本要相同(協定已經在擋),所以清單也相同;池子還是會把它服務的模型連同清單裡的雜湊一起說出來,
-對不上的那台會說「這台的清單跟池子不一樣」,不會拿錯的檔去算。
+對不上的那台會說「this machine's app pins it differently from the pool's: upgrade the app here」(這台的 app 釘的跟池子不一樣,請升級這台的 app),不會拿錯的檔去算。
 
 ## 下載
 
@@ -42,7 +42,7 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 - **磁碟**:開始前先看剩下的空間夠不夠(還要下載的量加 2 GiB),不夠就說差多少,不開始。
 - **只抓公開的模型**:不帶任何金鑰;要登入才能下載的模型現在不支援,會照實說。
 - 下載的位置是 app 的快取(macOS `~/Library/Caches/fjotur/models`、Windows `%LOCALAPPDATA%\fjotur\models`、
-  Linux `XDG_CACHE_HOME`)。`fjotur leave --purge` 清掉它還沒做。
+  Linux `XDG_CACHE_HOME`)。`fjotur uninstall --purge` 會把它連同設定與程式一起清掉(會先問);`fjotur leave --purge` 只刪憑證與留下的狀態,模型留著。
 
 ## 猜字層的檔
 
@@ -67,7 +67,7 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 
 ## 池子服務哪些模型、各台怎麼知道
 
-池子的主人決定池子服務哪些模型(驅動的設定 `[front] model` 與 `also`,之後網頁的「下載」按鈕也是改這裡)。
+池子的主人決定池子服務哪些模型(驅動的設定 `[front] model` 與 `also`,網頁的「下載」按鈕也是改這裡)。
 前台開起來時把它們連同清單裡的雜湊告訴會合點;每台的主機用自己的憑證問會合點「池子服務哪些模型」,
 照自己借出的單位要什麼就下載什麼。
 
@@ -76,8 +76,8 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 換算要原模型與很多記憶體(量過:0.5B 21 秒、最多 13 GB;1.5B 85 秒、22 GB),16 GB 的 Mac 換算不了 1.5B,
 所以不能要每個使用者自己換算。同一台機器重做兩次雜湊相同;換算程式改版,檔也會變,所以檔跟著清單釘住。
 
-**已定(2026-12-02)**:換算好的檔放在 Hugging Face 的 `fjotur` 組織,一個模型一個 repo
-(`fjotur/Qwen2.5-<大小>-Instruct-integer`,裡面是整數模型檔、說明與原模型的授權檔),跟原模型一樣下載。
+**已定(2026-12-02)**:換算好的檔放在 Hugging Face 的 `fjotur` 組織,一個檔一個 repo
+(`fjotur/<模型>-integer`;同一個模型的第二個檔另取名字,例如 4 位元的在最後加上 `-4bit`),裡面是整數模型檔、說明與原模型的授權檔,跟原模型一樣下載。
 清單的 `whole` 記 `repo` 與 `revision`(一個 commit),檔還是以路徑、大小與 sha256 認;從哪裡下載不算進清單的指紋,
 所以替檔加上來源,不會讓還沒更新的機器跟池子對不上。上傳用 `fjotur` 組織的 token,執行時下載不用任何 token。
 
@@ -91,7 +91,7 @@ app.md「分幾步」的第 6 步。目標是個人版的過關標準:全新的 
 model card 就寫出數字(幾個位置上兩邊最可能的下一個字相同、兩邊的分布差多遠),並寫出原模型那一邊是用哪一份權重讀的。還沒量就已經上傳的檔,用 `--card-only` 重寫 card,給報告或給 `--not-measured`;
 給 `--not-measured` 時 card 寫的是這個檔還沒量過,不講它有多接近。那幾段對話看不出來、但已經知道的事(例如原模型特別處理、這個檔沒有處理的字,而那幾段對話都沒用到),用 `--known "<一句話>"` 寫上 card,一件一句,上傳時與 `--card-only` 都可以給。
 釘的時候同樣給 `--measured <報告>`,數字記在清單的 `whole.measured`;報告有記的話,原模型那一邊是用哪一份權重讀的也一起記下來(`original`:模型自己的檔或某個 GGUF 檔的,加上那些檔的檔名與大小)。報告的 sha256 不是這個檔的,兩邊都拒絕;釘了另一個檔,前一個檔的紀錄就拿掉;
-這筆紀錄不算進清單的指紋(量之前與量之後是同一個檔)。2026-12-14 以前公開的檔,清單裡都還沒有紀錄。
+這筆紀錄不算進清單的指紋(量之前與量之後是同一個檔)。清單裡只剩 Qwen2.5 的 14B 與 32B 還沒有紀錄。
 
 整數檔若不是從原模型自己的權重轉的,而是從別人量化好的檔(GGUF)轉的,加 `--made-of <那個 repo> --made-of-revision <commit> --made-of-file <檔名>`:
 model card 會寫出那個檔、它的 commit 與 Hugging Face 回報的 sha256(向那個 repo 查,不是照參數寫),並說明哪些權重是原樣拿來、哪些是參考實作轉的;
@@ -118,5 +118,6 @@ model card 會寫出那個檔、它的 commit 與 Hugging Face 回報的 sha256(
 
 ## 狀態
 
-主機每一輪把下載的狀態寫進 `status.json` 的 `models`(每個模型:`state` 是 `ready`、`downloading`、`waiting`、
-`failed`、`unknown`(清單裡沒有);`done_bytes`、`total_bytes`、`error`、`disk_free_bytes`)。
+主機每一輪把下載的狀態寫進 `status.json` 的 `models`(每個模型再分角色:`state` 是 `ready`、`downloading`、`waiting`、
+`failed`、`staged`(新版本到齊了,等著換上)、`unknown`(清單裡沒有);`done_bytes`、`total_bytes`、`error`)。
+`disk_free_bytes` 在 `models` 旁邊,整台機器一個。

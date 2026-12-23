@@ -14,7 +14,7 @@ uv run pytest
 uv run python -m fjotur_sim.experiments
 ```
 
-The second command runs all ten experiments, writes the results together with the settings and random seeds to `results/sim/<name>.json`, and prints tables in the terminal. To run only some of them, add their names after it, for example `guarantee noise`. Running them all takes about seven to eight minutes on one core.
+The second command runs all thirteen experiments, writes the results together with the settings and random seeds to `results/sim/<name>.json`, and prints tables in the terminal. To run only some of them, add their names after it, for example `guarantee noise`. When there were ten, running them all took about seven to eight minutes on one core.
 
 ## Model
 
@@ -50,7 +50,7 @@ All policies implement the same interface, `decide(view) -> actions`, with seven
 Placement and dispatch can be written separately. These two interfaces are not settled yet:
 
 - Placement implements `place(view)`, returning the assignment table it wants (device → slots). It sends no actions, and need not remember what it returned last time.
-- Dispatch implements `dispatch(view)`, and can only send start and cancel.
+- Dispatch implements `dispatch(view)`, and can only send start, cancel, and a request to be asked again at a given time.
 - `Composed(placement, dispatch)` joins the two into one policy: it compares the table placement wants with the current table and sends only the rows that changed; only when the table is already what placement wants does it ask dispatch.
 
 Policies can see how much memory each model chunk takes on each device and how long it takes to load (`ServerView.est_load`); like speeds, these are estimates and may differ from the true values the engine uses.
@@ -59,7 +59,7 @@ The existing policies in the table below are all still written the old way: they
 
 The same job can run one copy on each of several devices: the copy that finishes first counts, and the rest are cancelled automatically.
 
-The result of each run (`SimResult.devices`) records four quantities for each device:
+The result of each run (`SimResult.devices`) records seven quantities for each device:
 
 | Field | Meaning |
 | --- | --- |

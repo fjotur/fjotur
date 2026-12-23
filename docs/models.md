@@ -30,7 +30,7 @@ for example `Qwen/Qwen2.5-1.5B-Instruct`), holding:
 At run time no machine resolves "the latest version": what the list says is the only version. The list is produced by `python -m fjotur.models.pin`
 (which asks the Hugging Face API for the size and the LFS sha256; small files that aren't in LFS are downloaded once and hashed locally). Changing the version = changing the list and releasing a new version of the app.
 Machines in the same pool must have the same app version (the protocol already enforces this), so the list is the same too; the pool still states the models it serves together with the hashes from the list,
-and a machine that doesn't match says "this machine's list differs from the pool's", never computing with the wrong file.
+and a machine that doesn't match says "this machine's app pins it differently from the pool's: upgrade the app here", never computing with the wrong file.
 
 ## Downloading
 
@@ -42,7 +42,7 @@ and a machine that doesn't match says "this machine's list differs from the pool
 - **Disk**: before starting it checks whether the space left is enough (the amount still to download plus 2 GiB); if not, it says how much is missing and doesn't start.
 - **Only public models are fetched**: no key is sent; models that need a login to download are not supported now, and it says so plainly.
 - The download location is the app's cache (macOS `~/Library/Caches/fjotur/models`, Windows `%LOCALAPPDATA%\fjotur\models`,
-  Linux `XDG_CACHE_HOME`). `fjotur leave --purge` clearing it is not done yet.
+  Linux `XDG_CACHE_HOME`). `fjotur uninstall --purge` removes it, together with the settings and the program (it asks first); `fjotur leave --purge` deletes only the credential and the kept state, and leaves the models here.
 
 ## The guessing layer's file
 
@@ -67,7 +67,7 @@ The front doesn't need to estimate separately "how long the download will take".
 
 ## Which models the pool serves, and how each machine knows
 
-The pool's owner decides which models the pool serves (the driver's settings `[front] model` and `also`; the web page's "Download" button will later change these too).
+The pool's owner decides which models the pool serves (the driver's settings `[front] model` and `also`; the web page's "Download" button changes these too).
 When the front starts, it tells the meeting point these, together with the hashes from the list; each machine's host asks the meeting point, with its own certificate, "which models does the pool serve",
 and downloads whatever the units it lends need.
 
@@ -76,8 +76,8 @@ and downloads whatever the units it lends need.
 Converting needs the original model and a lot of memory (measured: 0.5B 21 seconds, at most 13 GB; 1.5B 85 seconds, 22 GB); a 16 GB Mac can't convert 1.5B,
 so every user can't be asked to convert for themselves. Converting twice on the same machine gives the same hash; when the converter changes, the file changes too, so the file is pinned along with the list.
 
-**Settled (2026-12-02)**: converted files are kept in the `fjotur` organization on Hugging Face, one repo per model
-(`fjotur/Qwen2.5-<size>-Instruct-integer`, holding the whole-number model file, a description, and the original model's license file), and downloaded the same way as the original model.
+**Settled (2026-12-02)**: converted files are kept in the `fjotur` organization on Hugging Face, one repo per file
+(`fjotur/<model>-integer`; a second file of the same model has a name of its own, with `-4bit` at the end for a 4-bit one), holding the whole-number model file, a description, and the original model's license file, and downloaded the same way as the original model.
 The list's `whole` records `repo` and `revision` (a commit), and the file is still recognized by path, size and sha256; where it is downloaded from isn't counted in the list's fingerprint,
 so adding a source to a file doesn't make machines that haven't updated stop matching the pool. Uploading uses the `fjotur` organization's token; downloading at run time needs no token.
 
@@ -93,7 +93,7 @@ For a file uploaded before it was measured, `--card-only` writes the card again,
 measured, and says nothing about how close it is. Something known of a file that those conversations don't show (tokens the original treats specially and the file
 doesn't, say, which none of them uses) goes on the card as a sentence, with `--known "<sentence>"`, once for each, on upload and with `--card-only`. Pinning takes the same
 `--measured <report>` and keeps the counts under `whole.measured` in the list, and with them, where the report says it, which weights read the conversations as the original (`original`: the model's own files or a GGUF file's, and those files by name and size). A report whose sha256 isn't this file's is refused by both, pinning a different file drops the earlier
-file's record, and the record isn't counted in the list's fingerprint (the file is the same file before and after it is measured). The files published before 2026-12-14 have no record in the list yet.
+file's record, and the record isn't counted in the list's fingerprint (the file is the same file before and after it is measured). In the list, only the files of Qwen2.5 14B and 32B have no record yet.
 
 If the whole-number file was converted not from the original model's own weights but from a file someone else quantized (GGUF), add `--made-of <that repo> --made-of-revision <commit> --made-of-file <file name>`:
 the model card then states that file, its commit and the sha256 Hugging Face reports (asked of that repo, not written from the arguments), and explains which weights were taken as they are and which were converted by the reference implementation;
@@ -120,5 +120,6 @@ Another way (not done yet): the machine in the pool with enough memory converts,
 
 ## Status
 
-On each round the host writes the download status into `status.json`'s `models` (for each model: `state` is `ready`, `downloading`, `waiting`,
-`failed`, or `unknown` (not in the list); `done_bytes`, `total_bytes`, `error`, `disk_free_bytes`).
+On each round the host writes the download status into `status.json`'s `models` (for each model, by role: `state` is `ready`, `downloading`, `waiting`,
+`failed`, `staged` (a new version has come and waits to take the earlier one's place), or `unknown` (not in the list); `done_bytes`, `total_bytes`, `error`).
+`disk_free_bytes` stands beside `models`, once for the whole machine.

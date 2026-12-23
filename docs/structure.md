@@ -2,7 +2,7 @@
 
 # The structure of the program: three things cut apart, extended to all computation
 
-Last updated: 2026-11-30 (second version, rewritten after a blind review). Status: [proposed], not settled. No code changes until it has been read.
+Last updated: 2026-11-30 (second version, rewritten after a blind review). Status: a proposal of that day, kept as it was written. Program units on other machines have been built since: see [job-contract.md](job-contract.md).
 
 The first version (same day, in the git history) made `command` a separate block beside LLM inference. The maintainer read it and said the direction was wrong: from the start this project said it would cut three things apart,
 and `command` should be the special case of those three things where they are "one big block, not cut apart", not another kind of work. This version is written in that direction. Once written, it was reviewed separately by models from three different families,
@@ -77,7 +77,7 @@ a reservation can be had, and whether the environment is there. This is how "a p
 
 ## The seven components, in terms of the three nouns
 
-| Component | In terms of the three nouns | LLM (now) | Programs (to add) |
+| Component | In terms of the three nouns | LLM (now) | Programs (proposed) |
 | --- | --- | --- | --- |
 | Entrance | Receives work; **keeps the work and dependencies the caller declared** (`after`, `from`), and cuts into work chunks only within one job | The HTTP entrance | Handing in under the job contract (now `job/`) |
 | Device agent | Prepares operator chunks according to the assignment table, and runs attempts of work chunks on slots | `agent.py` plus each engine | The same agent code, **in another process** (each unit is already its own process now), with the commands shut in a sandbox |
@@ -164,7 +164,7 @@ ready or not, evidence of equivalence and adoption, these six services don't cha
 | --- | --- |
 | The `Dispatch` in `dispatch.py` (`HelpTheWaiting`, `GuessAheadForBatch`) and its action types | The LLM plug-in's dispatch, and its typed plans |
 | `place.py`, `coordinate.py`, `jobs.py` | The LLM plug-in's placement and execution |
-| `Engine` in `engine.py` (MLX, PyTorch, the whole-number engine), `Trainer` | The LLM's device interface |
+| `Engine` in `engine.py` (MLX, PyTorch, transformers, the whole-number engine), `Trainer` | The LLM's device interface |
 | `Prober`, `IdleClock`, `ServiceManager` in `host/` | How the host agent does it on each operating system (the resource arbiter's physical ledger comes from here) |
 | `job/` | The early form of the program plug-in: ledger, execution, the `Tools` for each operating system; its receiving and state will be split out to become the work graph, and its file part will become the store |
 
@@ -214,7 +214,7 @@ is renamed to follow only when there really is a second implementation, with no 
 - **How to loosen `group`.** It now locks platform and processor, so chunks of the same group can never run on the mini and the PC at the same time. The reviews agreed: it can't loosen itself because a job wrote `across-devices`;
   the research project has to choose a new rule explicitly (for example "allow these platforms, and record where each chunk ran").
 - **Native Windows or WSL2 on the PC.** One reviewer said bioinformatics and CUDA packages often lack prebuilt versions on native Windows, and WSL2 (Linux) avoids most of that;
-  the cost is that the platform becomes linux, and it has to be installed separately on the PC. Not checked; decide after trying it in step 2.
+  the cost is that the platform becomes linux, and it has to be installed separately on the PC. Decided since: WSL2 (see [job-contract.md](job-contract.md)).
 - **GEARS at 35 GB**: the mini has no LLM unit now and `[commands]` lends 40 GB, so it fits; on the PC an LLM unit holds memory, so until memory can be moved around on the fly the PC takes no job of this size.
 
 ## The opposing side's strongest arguments
@@ -241,7 +241,7 @@ Three reviewers worked separately, unaware of each other; angles and families: A
 | The two sides' cost structures are opposite, a shared placement can't make program decisions | C | Compared with place.py: it only lays layers out in a line, true | Common rule + one implementation of the algorithm each |
 | Identity, equivalence and loading mean different things on the two sides, a shared interface would become a union | C, A | — | Split the interface by capability |
 | Merging programs into the same device agent is a step back for isolation | C | Each unit is already its own process now | Programs in their own process |
-| `group` locks the platform; `across-devices` is a declaration, not proof; floating point results won't be bit-identical | A, B, C | `_same_group` locks platform and processor; the contract says cell-eval being the same across devices is "not yet verified": true | Ask the research project; the caller gives the comparison method |
+| `group` locks the platform; `across-devices` is a declaration, not proof; floating point results won't be bit-identical | A, B, C | `group_identity` locks platform and processor; the contract says cell-eval being the same across devices is "not yet verified": true | Ask the research project; the caller gives the comparison method |
 | Reservations belong in coordination, dispatch only produces candidates; deduct by physical resource pool | A, C, B | architecture.md "decisions and actions apart": true | "Slot" |
 | Core count has no reservation | B | Now it only checks that `threads` doesn't exceed what is lent; one at a time, so no problem | Core count is a pool |
 | The environment cache isn't something inside a slot; who prepares it the first time it is met | A | — | Operator chunk table |
