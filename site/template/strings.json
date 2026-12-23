@@ -1,7 +1,7 @@
 {
  "zh-Hant": {
   "title": "把你的裝置接起來，跑一台跑不動的大型語言模型。",
-  "lead": "Fjotur 把你手上的 Mac、Windows 和 Linux 電腦接在一起，一起跑同一個大型語言模型；一大批工作也能分給幾台一起做。中途關掉一台，只要別台接得下它那一份，回答會接著寫，字也跟沒事時一樣。它開源、免費，全部在你自己的機器上算。",
+  "lead": "Fjotur 把你手上的 Mac、Windows 和 Linux 電腦接在一起，一起跑同一個大型語言模型。中途關掉一台，只要別台接得下它那一份，回答會接著寫，字也跟沒事時一樣。它開源、免費，全部在你自己的機器上算。",
   "video": "示範影片",
   "installTitle": "安裝",
   "copy": "複製",
@@ -53,7 +53,7 @@
  },
  "zh-Hans": {
   "title": "把你的设备连起来，跑一台跑不动的大语言模型。",
-  "lead": "Fjotur 把你手上的 Mac、Windows 和 Linux 电脑连在一起，一起跑同一个大语言模型；一大批工作也能分给几台一起做。中途关掉一台，只要别的机器接得下它那一份，回答会接着写，字也跟没事时一样。它开源、免费，全部在你自己的机器上算。",
+  "lead": "Fjotur 把你手上的 Mac、Windows 和 Linux 电脑连在一起，一起跑同一个大语言模型。中途关掉一台，只要别的机器接得下它那一份，回答会接着写，字也跟没事时一样。它开源、免费，全部在你自己的机器上算。",
   "video": "演示视频",
   "installTitle": "安装",
   "copy": "复制",
@@ -105,7 +105,7 @@
  },
  "en": {
   "title": "Connect your devices. Run LLMs none of them can run alone.",
-  "lead": "Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together, and shares a big batch of work across them. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.",
+  "lead": "Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.",
   "video": "Demo video",
   "installTitle": "Install",
   "copy": "Copy",
@@ -157,7 +157,7 @@
  },
  "ja": {
   "title": "手元のデバイスをつないで、一台では動かない大規模言語モデルを動かす。",
-  "lead": "Fjotur は手元の Mac、Windows、Linux のパソコンをつないで、ひとつの大規模言語モデルを一緒に動かします。大量の作業も何台かで分けて進められます。途中で一台を止めても、ほかのマシンがその分を引き継げれば、回答は同じ文字のまま続きます。オープンソースで無料、計算はすべて自分のマシンで行います。",
+  "lead": "Fjotur は手元の Mac、Windows、Linux のパソコンをつないで、ひとつの大規模言語モデルを一緒に動かします。途中で一台を止めても、ほかのマシンがその分を引き継げれば、回答は同じ文字のまま続きます。オープンソースで無料、計算はすべて自分のマシンで行います。",
   "video": "デモ動画",
   "installTitle": "インストール",
   "copy": "コピー",

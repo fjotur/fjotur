@@ -2,7 +2,7 @@
 
 > Connect your devices. Run LLMs none of them can run alone.
 
-Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together, and shares a big batch of work across them. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.
+Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.
 
 - Put their memory together: Fjotur splits the LLM into parts and has each machine run its own part. The more memory they lend between them, the bigger the LLM they can run and the longer its context, up to 128K for Qwen4-35B-A3B.
 - Lose a machine, keep the answer: If a machine leaves halfway through an answer and another can take over its part, the answer pauses, then carries on without a single word changed. Only the machine that runs the pool has to stay on.
