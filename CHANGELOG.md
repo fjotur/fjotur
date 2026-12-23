@@ -39,7 +39,9 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - Where this machine's Fjotur has other files for a model than the pool's, the Models screen now says so: "Different version; update first", with "update first" a link to how to update. Until now it said "Not downloaded" or "Running" there and offered a download that could not help. The Overview's line about machines on another version links there too.
 - When the pool could not run the model it was changed to and went back to the one before, the Models screen now says why under that line, such as "Fits if RTX 4070 Ti on pc lends 1.5 GB more", and shows the model as one that does not fit where memory was short. Until now the reason was there only under the mouse, in the program's own words, so a phone could not show it.
 - Tool calls are read, and tool answers handed back, the way each model's makers do. An argument whose schema allows more than one type (`anyOf`, or a list of types) comes back as the first type named that is not null: a parameter that is a string or null, given `10001`, stays the text `"10001"`, where it came back as a number before. For Qwen4, answers that come back in another order than the calls were made are put with the right call; before, two answers could be swapped. A tool, or a call's id, that has the wrong shape is refused with what is wrong.
+- An earlier tool call sent back with no arguments (left out, `null` or an empty string) is taken as one with none; before, such a request could fail. One whose arguments are not a JSON object is refused with a sentence that says so.
 - Qwen4 reads about 200 rarer words as its makers' tokenizer does (加拿大 is one token, not three). With the same seed, an answer to a prompt that has one of them can differ from 1.10.1's.
+- A model whose makers publish no generation settings (Qwen3.5 4B) also ends its answer at the end token its `config.json` names.
 
 ## v1.10.1 (2026-12-22)
 
