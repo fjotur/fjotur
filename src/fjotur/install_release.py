@@ -78,6 +78,42 @@ def nvidia_smi() -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+MAKERS = {"0x1002": "AMD", "0x8086": "Intel"}  # by PCI vendor number: whose graphics no engine here computes on yet
+
+
+def _ran(words: list[str]) -> str:
+    try:
+        done = subprocess.run(words, capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
+def graphics_unused(system: str = sys.platform, run: Callable[[list[str]], str] = _ran, drm: pathlib.Path = pathlib.Path("/sys/class/drm")) -> list[str]:
+    """The AMD and Intel graphics of this machine, by name (``an AMD graphics card`` where none is said), for its owner to
+    be told that they are there and not used yet; empty where there are none, or the system does not say."""
+    found = []
+    if system == "win32":
+        said = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).Name"])
+        found = [line.strip() for line in said.splitlines() if re.search(r"\b(AMD|Radeon|Intel)\b", line, re.IGNORECASE)]
+    elif system.startswith("linux"):
+        try:
+            devices = sorted({(card / "device").resolve() for card in drm.glob("card[0-9]*") if card.name[4:].isdigit()})
+        except OSError:
+            devices = []
+        for device in devices:
+            try:
+                maker = MAKERS.get((device / "vendor").read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                continue
+            if maker:  # 03:00.0 "VGA compatible controller" "<maker>" "Navi 44 [Radeon RX 9060 XT]" ...
+                fields = re.findall(r'"([^"]*)"', run(["lspci", "-mm", "-s", device.name]))
+                model = fields[2] if len(fields) > 2 and not re.fullmatch(r"Device [0-9a-fA-F]{4}|", fields[2]) else None
+                sold_as = re.search(r"\[([^\]]+)\]\s*$", model or "")
+                found.append(f"{maker} {sold_as.group(1) if sold_as else model}" if model else f"an {maker} graphics card")
+    return list(dict.fromkeys(found))
+
+
 def backend(said: str | None) -> str:
     """The list for this machine, from what ``nvidia-smi`` said (None: no card)."""
     if said is None:
@@ -230,7 +266,7 @@ def link(places: Places, env: pathlib.Path, later: Callable = once_ended) -> boo
 
 
 def install(release: release_manifest.Release, files: pathlib.Path, places: Places, *, uv: str, run: Callable,
-            said_by_card: str | None, say=print) -> pathlib.Path:
+            said_by_card: str | None, say=print, unused: Callable[[], list[str]] = graphics_unused) -> pathlib.Path:
     """Install ``release`` from its files downloaded to ``files``, into a new environment; returns it."""
     chosen = backend(said_by_card)
     wheels = [name for name in release.files if name.endswith(".whl")]
@@ -243,7 +279,10 @@ def install(release: release_manifest.Release, files: pathlib.Path, places: Plac
     number = 1
     while (env := places.envs / f"{release.version}-{chosen}-{number}").exists():
         number += 1  # a release installed again goes beside the one that may be running
-    say(f"installing Fjotur {release.version} ({'no graphics card' if chosen == NONE else chosen})")
+    others = unused() if chosen == NONE else []
+    say(f"installing Fjotur {release.version}" + (f" ({chosen})" if chosen != NONE else ""))
+    for name in others:
+        say(f"found {name}: Fjotur does not use it yet, and computes on the processor here")
     own = files / "fjotur.txt"
     own.write_text(f"fjotur @ {(files / wheels[0]).resolve().as_uri()} --hash=sha256:{release.files[wheels[0]]['sha256']}\n",
                    encoding="utf-8")

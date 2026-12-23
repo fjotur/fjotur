@@ -445,3 +445,26 @@ def test_a_new_version_does_not_start_a_host_its_owner_stopped(tmp_path, mark):
                            up=lambda *args, **more: pytest.fail("no host was started"))
     assert ran == [] and places.current() == str(places.envs / "1.1") and (here / mark).exists()
     assert any("not kept running" in line for line in said)
+
+
+def test_graphics_no_engine_uses_yet_are_named_not_called_no_card(tmp_path):
+    from fjotur.install_release import graphics_unused
+
+    drm = tmp_path / "drm"
+    for card, address, vendor in (("card0", "0000:00:02.0", "0x8086"), ("card1", "0000:03:00.0", "0x1002"), ("card2", "0000:04:00.0", "0x1a03"),
+                                  ("card3", "0000:05:00.0", "0x1002")):
+        device = tmp_path / "pci" / address
+        device.mkdir(parents=True)
+        (device / "vendor").write_text(vendor + "\n")
+        (drm / card).mkdir(parents=True)
+        (drm / card / "device").symlink_to(device)
+        (drm / f"{card}-DP-1").mkdir()  # a card's outlets are listed beside it
+    lspci = {"0000:00:02.0": '00:02.0 "VGA compatible controller" "Intel Corporation" "AlderLake-S GT1 [UHD Graphics 770]" -r0c "x" "y"',
+             "0000:03:00.0": '03:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Navi 44 [Radeon RX 9060 XT]" "x" "y"',
+             "0000:05:00.0": '05:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Device 7590" "x" "y"'}
+    named = ["Intel UHD Graphics 770", "AMD Radeon RX 9060 XT", "an AMD graphics card"]
+    assert graphics_unused("linux", lambda words: lspci[words[-1]], drm) == named  # (a server's own screen chip is no card to speak of)
+    assert graphics_unused("linux", lambda words: "", drm) == ["an Intel graphics card", "an AMD graphics card"]
+    assert graphics_unused("linux", lambda words: "", tmp_path / "none") == [] == graphics_unused("darwin", lambda words: "AMD", drm)
+    windows = "NVIDIA GeForce RTX 4070 Ti\r\nAMD Radeon(TM) Graphics\r\nIntel(R) UHD Graphics 770\r\nMicrosoft Basic Display Adapter\r\n"
+    assert graphics_unused("win32", lambda words: windows, drm) == ["AMD Radeon(TM) Graphics", "Intel(R) UHD Graphics 770"]
