@@ -322,6 +322,7 @@ ol { margin: 0; padding-left: 24px; display: flex; flex-direction: column; gap: 
 .steps { gap: 40px; }
 
 .split { flex-direction: row; flex-wrap: wrap; gap: 64px 96px; align-items: flex-start; }
+.split > .grow { flex: 1 1 320px; } /* where both do not fit side by side, what stands beside goes below, rather than squeeze this */
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .check input { width: 20px; height: 20px; accent-color: var(--accent); }
 
