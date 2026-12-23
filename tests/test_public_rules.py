@@ -159,6 +159,26 @@ def test_what_keeps_back_more_goes_through_and_is_said(place):
     assert done.returncode == 0 and "THE RULES KEEP BACK MORE" in done.stdout and "  src/a.py\n" in done.stdout, done.stdout + done.stderr
 
 
+def test_a_new_file_that_is_not_code_waits_in_a_public_folder(place):
+    place.commit("docs: a draft beside the code", {"src/draft.svg": "<svg/>\n", "src/b.py": "b = 1\n"})
+    done = place.sync()
+    assert done.returncode == 1 and "NEEDS A PERSON: src/draft.svg in " in done.stdout and "src/b.py" not in done.stdout, done.stdout + done.stderr
+    place.approve("src/draft.svg")
+    assert place.sync().returncode == 0
+
+
+def test_one_let_out_by_name_is_not_asked_about_twice(place):
+    place.commit("docs: a page", {"publish.txt": RULES + "docs/plan.md\n"})
+    place.approve("publish.txt")
+    done = place.sync()
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_file_changed_or_taken_away_is_not_a_new_one(place):
+    place.commit("docs: changed", {"docs/a.md": "b\n"})
+    assert place.sync().returncode == 0
+
+
 def test_a_new_file_in_a_public_folder_is_ordinary_work(place):
     place.commit("feat: more", {"src/b.py": "b = 1\n"})
     assert place.sync().returncode == 0
