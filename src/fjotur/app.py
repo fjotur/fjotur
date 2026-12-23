@@ -1191,7 +1191,7 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
         try:
             credential = joining.trade(settings, text, **({"take": take} if take else {}))
         except (ValueError, OSError) as e:
-            (settings.parent / joining.PENDING).unlink(missing_ok=True)
+            joining.done_with(settings.parent, text)
             say(f"not joined: {e}")
             return 2
         say(f"joined pool {credential.pool} as {credential.machine}; its credential is in {settings.parent / joining.CREDENTIAL}")

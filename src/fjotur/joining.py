@@ -10,8 +10,10 @@ an invite refused leaves a machine already in a pool as it was.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import pathlib
 import ssl
 import time
@@ -27,8 +29,40 @@ CREDENTIAL = "secrets/credential.json"
 def keep(folder: pathlib.Path, text: str, took: bool = False) -> None:
     """The invite, for the host to trade; how a trade of an earlier one went is forgotten. ``took``: this machine took it
     already, so there is nothing to trade: the host asks the pool whether the machine is still in it (``still_in``)."""
-    members.write_private(folder / PENDING, {"invite": text, **({"took": True} if took else {})})
+    with _alone(folder):
+        members.write_private(folder / PENDING, {"invite": text, **({"took": True} if took else {})})
     (folder / RESULT).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _alone(folder: pathlib.Path):
+    """While the invite kept here is changed, by ``fjotur join`` or by the host: no other changes it meanwhile. The
+    system lets go of the lock when a program ends, however it ends."""
+    lock = folder / PENDING.with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a+b") as held:
+        if os.name == "nt":
+            import msvcrt
+
+            held.seek(0)
+            msvcrt.locking(held.fileno(), msvcrt.LK_LOCK, 1)  # (waits, ten seconds at most)
+            try:
+                yield
+            finally:
+                held.seek(0)
+                msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(held, fcntl.LOCK_EX)
+            yield
+
+
+def done_with(folder: pathlib.Path, text: str) -> None:
+    """The invite ``text`` was traded, or refused: it is no longer kept. Another one given meanwhile stays, to be traded."""
+    with _alone(folder):
+        if pending(folder) == text:
+            (folder / PENDING).unlink(missing_ok=True)
 
 
 def pending(folder: pathlib.Path) -> str | None:
@@ -96,7 +130,7 @@ def trade(settings: pathlib.Path, text: str, take: Callable = members.take_invit
     for key, value in (("machine", credential.machine), ("join", address), ("credential_file", path_text)):
         body = set_top(body, key, json.dumps(value))
     settings.write_text(body, encoding="utf-8")
-    (folder / PENDING).unlink(missing_ok=True)
+    done_with(folder, text)
     return credential
 
 
@@ -146,15 +180,16 @@ def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_i
         try:
             if _took(folder):
                 credential = still_in(settings, ask, sleep)
-                (folder / PENDING).unlink(missing_ok=True)
+                done_with(folder, text)
             else:
                 credential = trade(settings, text, take)
         except ValueError as e:  # used up, ended, not this pool's: trying again changes nothing
             record(folder, text, "refused", why=str(e))
-            (folder / PENDING).unlink(missing_ok=True)
+            done_with(folder, text)
             if (folder / _credential_path(_text_of(settings))).exists():  # still in the pool it was in: it goes on there
                 say(f"JOINING refused: {e}; this machine stays in the pool it is in")
-                return
+                wait, told = every, None
+                continue  # (to another invite, where one was given meanwhile; else there is none, and it goes on)
             say(f"JOINING refused: {e}; waiting for another invite (`fjotur join`)")
             while pending(folder) is None:
                 turn()

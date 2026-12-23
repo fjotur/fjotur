@@ -1124,3 +1124,25 @@ def test_the_machine_that_made_a_pool_is_not_taken_out_of_it_by_a_word(tmp_path)
         code, said = run([*words, "--settings", str(settings)], tmp_path, run_host=hosts.append)
         assert code == 2 and "nothing changed" in said and "fjotur uninstall" in said and not hosts
         assert pool.machine_of(own) == "mini" and settings.exists()
+
+
+def test_an_invite_given_while_another_is_being_traded_is_kept_and_traded_next(tmp_path):
+    from fjotur import joining, members
+
+    settings = tmp_path / "host.toml"
+    first, second = (members.encode_invite({**AN_INVITE, "c": code}) for code in ("first", "second"))
+    traded = []
+
+    def take(text):
+        traded.append(text)
+        if text == first:
+            joining.keep(tmp_path, second)  # pasted meanwhile
+            if refuses:
+                raise ValueError("the pool did not take the invite: it is used up")
+        return members.Credential("id1", "mbp", "s", "pool"), "driver.example:47311"
+
+    for refuses in (False, True):
+        traded.clear()
+        joining.keep(tmp_path, first)
+        joining.until_joined(settings, lambda line: None, take=take)
+        assert traded == [first, second] and joining.pending(tmp_path) is None
