@@ -1,8 +1,11 @@
 import subprocess
 
+import pytest
+
 from fjotur.host.service import Job, WindowsTask, windows_task_xml
 
 ARGS = "-m fjotur.host run --forever --settings C:\\Users\\a b\\fjotur\\host.toml --log C:\\Users\\a b\\fjotur\\host.log"
+JOB = Job("fjotur host", "C:\\envs\\1.11.0\\Scripts\\pythonw.exe", tuple(ARGS.split(" ")), "C:\\code")
 
 
 class Machine:
@@ -80,3 +83,67 @@ def test_the_first_install_has_nothing_to_end():
         return ""
     WindowsTask(run, user="PC\\a", sleep=lambda seconds: None).install(Job("fjotur host", "pythonw.exe", tuple(ARGS.split(" ")), "C:\\code"))
     assert [words[1] for words in said if words[0] == "schtasks"][-2:] == ["/Create", "/Run"] and not [w for w in said if w[0] == "taskkill"]
+
+
+class Stubborn(Machine):
+    """One whose process does not end (another user's rights on it, say), as ``taskkill`` then says."""
+
+    def __call__(self, words):
+        if words[0] == "taskkill":
+            self.said.append(words)
+            raise SystemExit("taskkill failed (1): Access is denied.")
+        return super().__call__(words)
+
+
+def test_a_host_that_does_not_end_is_said_and_no_new_one_is_put_in_its_place():
+    """The task would not start a second time while it runs: the old version would go on as if it were the new."""
+    machine = Stubborn(processes=[(100, f"\"C:\\envs\\1.10.0\\Scripts\\pythonw.exe\" {ARGS}")])
+    waited = []
+    with pytest.raises(SystemExit) as stopped:
+        WindowsTask(machine, user="PC\\a", sleep=waited.append, patience=3.0).install(JOB)
+    assert "process 100" in str(stopped.value) and "restart the computer" in str(stopped.value) and sum(waited) == 3.0
+    assert not [words for words in machine.said if words[1] in ("/Create", "/Run")]
+
+
+def test_a_task_still_called_running_with_no_process_seen_is_not_started_over_either():
+    class Running(Machine):
+        def __call__(self, words):
+            self.looks = 0
+            return super().__call__(words)
+    machine = Running()
+    with pytest.raises(SystemExit, match="Task Scheduler still calls it running"):
+        WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(JOB)
+    assert not [words for words in machine.said if words[1] in ("/Create", "/Run")]
+
+
+def test_a_question_that_fails_once_is_not_taken_for_stopped():
+    class Unsure(Machine):
+        asked = 0
+
+        def __call__(self, words):
+            if words[0] == "powershell" and "Get-ScheduledTask" in words[-1]:
+                self.asked += 1
+                if self.asked == 1:
+                    raise SystemExit("powershell failed (1)")
+            return super().__call__(words)
+    machine = Unsure()
+    WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(JOB)
+    assert machine.looks == 3  # asked on until it was said to have ended
+    assert machine.said[-1][1] == "/Run"
+
+
+def test_where_windows_never_says_it_goes_on_and_tells_so():
+    class Silent(Machine):
+        def __call__(self, words):
+            if words[0] == "powershell":
+                raise SystemExit("powershell failed (1): blocked by policy")
+            return super().__call__(words)
+    machine = Silent()
+    said = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(JOB)
+    assert "could not be asked" in said and machine.said[-1][1] == "/Run"
+
+
+def test_removing_one_that_does_not_end_says_so_and_still_removes_the_task():
+    machine = Stubborn(processes=[(100, f"\"C:\\env\\Scripts\\pythonw.exe\" {ARGS}")])
+    said = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).uninstall("fjotur host")
+    assert "process 100" in said and machine.said[-1][1] == "/Delete"

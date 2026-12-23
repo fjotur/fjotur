@@ -93,7 +93,10 @@ class WindowsTask:
     def install(self, job: Job) -> str:
         # What runs now is stopped first: writing the task again leaves it running, and a task that runs is not started
         # a second time, so the host would go on with the version and the settings it began with until the next login.
-        said = self._stop(job.name)
+        said, left = self._stop(job.name)
+        if left:
+            raise SystemExit(f"what {job.name} ran before does not end: {left}. Nothing was put in its place, as Windows would "
+                             "not start it beside the old one. End it in Task Manager, or restart the computer, and run this again")
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / "task.xml"
             start = datetime.datetime.now().replace(microsecond=0).isoformat()
@@ -105,14 +108,16 @@ class WindowsTask:
         return self._remove(name)
 
     def _remove(self, name: str) -> str:
-        return self._stop(name) + self.run(["schtasks", "/Delete", "/TN", name, "/F"])
+        said, left = self._stop(name)
+        return said + (f"\nWARNING: what {name} ran does not end: {left}\n" if left else "") + self.run(["schtasks", "/Delete", "/TN", name, "/F"])
 
-    def _stop(self, name: str) -> str:
-        """End what the task runs, and wait until it has ended; nothing where there is no such task, or it runs nothing."""
+    def _stop(self, name: str) -> tuple[str, str | None]:
+        """End what the task runs, and wait until it has ended: what was said, and what still runs once the patience is
+        over (None: nothing). Nothing is done where there is no such task, or it runs nothing."""
         # Ending a task ends the one process it started, not the ones that one started: the host's front and units
         # would go on, holding its files open (the settings folder then cannot be removed). So each process the task
         # runs goes first, with all it started.
-        for pid in self._started_by(name):
+        for pid in self._started_by(name) or ():
             _ran(self.run, ["taskkill", "/PID", str(pid), "/T", "/F"])
         said = ""
         try:
@@ -120,20 +125,30 @@ class WindowsTask:
         except (subprocess.CalledProcessError, SystemExit):
             pass  # not running
         waited = 0.0
-        while waited < self.patience and (self._runs(name) or self._started_by(name)):
+        while True:
+            runs, pids = self._runs(name), self._started_by(name)
+            if runs is False and pids == []:
+                return said, None
+            if waited >= self.patience:
+                break
             self.sleep(0.5)
             waited += 0.5
-        return said
+        if pids:
+            return said, f"process {', '.join(map(str, pids))} still runs after {self.patience:.0f} s"
+        if runs:
+            return said, f"Task Scheduler still calls it running after {self.patience:.0f} s"
+        return said + f"\nWARNING: Windows could not be asked whether what {name} ran before has ended\n", None
 
-    def _runs(self, name: str) -> bool:
-        """Whether Task Scheduler takes the task for running (4, by number: its words are in the system's language)."""
+    def _runs(self, name: str) -> bool | None:
+        """Whether Task Scheduler takes the task for running (4, by number: its words are in the system's language);
+        None where it could not be asked."""
         state = _ran(self.run, ["powershell", "-NoProfile", "-NonInteractive", "-Command",
                                 f"[int](Get-ScheduledTask -TaskName '{name}' -ErrorAction SilentlyContinue).State"])
-        return (state or "").strip() == "4"
+        return None if state is None else state.strip() == "4"
 
-    def _started_by(self, name: str) -> list[int]:
+    def _started_by(self, name: str) -> list[int] | None:
         """The processes running what the task runs: those whose command line holds the task's arguments (the
-        launcher of a virtual environment's Python and the Python it starts both do)."""
+        launcher of a virtual environment's Python and the Python it starts both do); None where they could not be listed."""
         task = _ran(self.run, ["schtasks", "/Query", "/TN", name, "/XML"])
         found = re.search(r"<Arguments>(.*?)</Arguments>", task or "", re.S)
         if not found or not found.group(1).strip():
@@ -141,8 +156,10 @@ class WindowsTask:
         arguments = unescape(found.group(1).strip())
         listing = _ran(self.run, ["powershell", "-NoProfile", "-NonInteractive", "-Command",
                                   "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"])
+        if listing is None:
+            return None
         pids = []
-        for line in (listing or "").splitlines():
+        for line in listing.splitlines():
             pid, _, command = line.partition("\t")
             if arguments in command and pid.strip().isdigit():
                 pids.append(int(pid))
