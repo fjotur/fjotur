@@ -363,8 +363,9 @@ def _back_to(places: Places, previous: str | None, env: pathlib.Path, why: str, 
             now = env.name
         except OSError:
             now = "neither"
-        return NotFinished(f"{why}. The version before ({before.name}) could not be started again either ({error}). Nothing of Fjotur runs on "
-                           f"this machine now; the command is {now}'s, and settings and models are as they were")
+        return NotFinished(f"{why}. The version before ({before.name}) could not be started again either ({error}). Restart the "
+                           f"computer and log in, then run `fjotur install`: until then Fjotur may not run here, or an earlier one may still. "
+                           f"The command is {now}'s, and settings and models are as they were")
     shutil.rmtree(env, ignore_errors=True)
     return NotFinished(f"{why}. The version before ({before.name}) is put back, and its host asked to start again (`fjotur status` says where it stands)")
 

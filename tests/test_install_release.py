@@ -284,7 +284,7 @@ def test_a_new_version_whose_host_does_not_come_up_is_put_back_for_the_one_befor
 
 def test_where_the_one_before_cannot_be_started_either_that_is_said_once_and_nothing_is_tried_again(moving):
     places, ran, go = moving
-    with pytest.raises(install_release.NotFinished, match="could not be started again either.*Nothing of Fjotur runs"):
+    with pytest.raises(install_release.NotFinished, match="could not be started again either.*Restart the computer.*`fjotur install`"):
         go(False, {("1.0", "install"): FAILS})
     assert ran == [("1.1", "install"), ("1.1", "uninstall"), ("1.0", "install")]
     assert places.command().read_text() == "1.1" and places.current() == str(places.envs / "1.1")
