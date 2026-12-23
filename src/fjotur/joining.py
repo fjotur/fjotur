@@ -10,8 +10,10 @@ an invite refused leaves a machine already in a pool as it was.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
+import ssl
 import time
 from typing import Callable
 
@@ -22,9 +24,10 @@ RESULT = "joining.json"  # beside the settings: how the trade of the invite went
 CREDENTIAL = "secrets/credential.json"
 
 
-def keep(folder: pathlib.Path, text: str) -> None:
-    """The invite, for the host to trade; how a trade of an earlier one went is forgotten."""
-    members.write_private(folder / PENDING, {"invite": text})
+def keep(folder: pathlib.Path, text: str, took: bool = False) -> None:
+    """The invite, for the host to trade; how a trade of an earlier one went is forgotten. ``took``: this machine took it
+    already, so there is nothing to trade: the host asks the pool whether the machine is still in it (``still_in``)."""
+    members.write_private(folder / PENDING, {"invite": text, **({"took": True} if took else {})})
     (folder / RESULT).unlink(missing_ok=True)
 
 
@@ -35,8 +38,18 @@ def pending(folder: pathlib.Path) -> str | None:
         return None
 
 
+def _took(folder: pathlib.Path) -> bool:
+    try:
+        return json.loads((folder / PENDING).read_text(encoding="utf-8")).get("took") is True
+    except (OSError, ValueError):
+        return False
+
+
 def invite_id(text: str) -> str:
-    return str(members.decode_invite(text).get("c", ""))
+    try:
+        return str(members.decode_invite(text).get("c", ""))
+    except ValueError:  # one kept here that is not whole: told apart all the same, so that what is wrong can be recorded
+        return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 def taken(settings: pathlib.Path, text: str) -> dict | None:
@@ -47,6 +60,22 @@ def taken(settings: pathlib.Path, text: str) -> dict | None:
     if not found or found.get("state") != "joined" or found.get("invite") != invite_id(text):
         return None
     return found if (settings.parent / _credential_path(_text_of(settings))).exists() else None
+
+
+def still_in(settings: pathlib.Path, ask: Callable = members.ask_pool, tries: int = 2) -> members.Credential:
+    """This machine's credential, once the pool has answered to it. ``ValueError`` where the pool does not know it any more
+    (the driver took this machine out), ``OSError`` where the pool cannot be reached. The pool ends the connection of a
+    credential it does not know before anything is said, as a network that fails just then would: so it is asked twice."""
+    body = _text_of(settings)
+    credential = members.Credential.from_json(json.loads((settings.parent / _credential_path(body)).read_text(encoding="utf-8")))
+    for left in range(tries - 1, -1, -1):
+        try:
+            ask(_joins(settings) or "", credential)
+            return credential
+        except ssl.SSLError:
+            if not left:
+                raise ValueError("this machine was taken out of the pool: ask for a new invite (`fjotur invite` on the driver)") from None
+    raise AssertionError
 
 
 def trade(settings: pathlib.Path, text: str, take: Callable = members.take_invite) -> members.Credential:
@@ -96,7 +125,8 @@ ASKING_S = 30.0  # kept off the local network longer than this: no one is answer
 
 def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_invite, sleep=time.sleep,
                  blocked: Callable[[], bool] = lambda: False, clock=time.monotonic,
-                 every: float = 3.0, most_every: float = 15.0, turn: Callable[[], None] = lambda: None) -> None:
+                 every: float = 3.0, most_every: float = 15.0, turn: Callable[[], None] = lambda: None,
+                 ask: Callable = members.ask_pool) -> None:
     """For the host as it starts: trade an invite kept here, trying again while the pool cannot be reached; return once
     there is none to trade. Why it cannot is recorded for ``fjotur join`` to say in its owner's language: ``asking``
     (the system keeps it off the local network, as while its owner has not yet answered whether it may be on it),
@@ -108,7 +138,11 @@ def until_joined(settings: pathlib.Path, say, *, take: Callable = members.take_i
     while (text := pending(folder)) is not None:
         turn()
         try:
-            credential = trade(settings, text, take)
+            if _took(folder):
+                credential = still_in(settings, ask)
+                (folder / PENDING).unlink(missing_ok=True)
+            else:
+                credential = trade(settings, text, take)
         except ValueError as e:  # used up, ended, not this pool's: trying again changes nothing
             record(folder, text, "refused", why=str(e))
             (folder / PENDING).unlink(missing_ok=True)

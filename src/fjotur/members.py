@@ -23,6 +23,7 @@ standby drivers that other machines check) needs keys of another kind, and the f
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import json
 import os
 import pathlib
@@ -172,6 +173,8 @@ def decode_invite(text: str) -> dict:
     try:
         invite = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
         whole = all(isinstance(invite[key], str) and invite[key] for key in ("a", "c", "k", "m", "p"))
+        if whole and invite.get("i") is not None:  # the address behind the driver's name: an address, or not as it was made
+            whole = isinstance(invite["i"], str) and bool(ipaddress.ip_address(invite["i"]))
     except (ValueError, KeyError, TypeError):
         whole = False
     if not whole:

@@ -162,3 +162,16 @@ def test_a_fjotur_its_installer_did_not_put_here_says_to_run_the_installer(tmp_p
     said = []
     assert upgrade(said.append, version="1.5.0", settings_folder=tmp_path, prefix=tmp_path / ".venv") == 2
     assert "install.sh | sh" in said[-1] or "install.ps1 | iex" in said[-1]
+
+
+def test_a_download_that_breaks_off_is_said_and_the_version_here_goes_on(tmp_path):
+    import http.client
+
+    from fjotur.upgrade import fetch
+
+    class BreaksOff(io.BytesIO):
+        def read(self, size=-1):
+            raise http.client.IncompleteRead(b"abc", 100)
+
+    with pytest.raises(OSError, match="broke off"):  # what an upgrade says and goes on from, as any failure to download
+        fetch(lambda url, timeout: BreaksOff(), "https://example.invalid/manifest.json", tmp_path / "manifest.json")

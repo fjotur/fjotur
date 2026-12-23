@@ -1,6 +1,9 @@
 import io
 import json
 import pathlib
+import ssl
+
+import pytest
 
 from fjotur import snapshot
 from fjotur.app import config_folder, main, settings_path
@@ -694,10 +697,40 @@ def test_a_join_run_again_after_its_host_took_the_invite_goes_on_rather_than_bei
     code, said = run(["join", text, "--settings", str(settings)], tmp_path, sleep=stopped)
     assert code == 130 and "goes on in the background" in said and joining.pending(tmp_path) == text
     joining.until_joined(settings, lambda line: None, take=lambda given: (members.Credential("id1", "mbp", "s", "pool"), "mini.local:47311"))
-    hosts = []
-    code, said = run(["join", text, "--no-wait", "--settings", str(settings)], tmp_path, run_host=hosts.append)
-    assert code == 0 and "took this invite already" in said and "joined pool pool as mbp" in said and hosts
-    assert joining.pending(tmp_path) is None  # not traded a second time
+    asked = []
+
+    def host(words, answer=lambda address, credential: asked.append(address)):
+        def never(given):
+            raise AssertionError("traded a second time")
+
+        def waits(seconds):
+            raise HostWaits
+
+        try:
+            joining.until_joined(settings, lambda line: None, take=never, ask=answer, sleep=waits)
+        except HostWaits:
+            pass
+
+    again = ["join", text, "--no-wait", "--settings", str(settings)]
+    code, said = run(again, tmp_path, run_host=host)
+    assert code == 0 and "took this invite already" in said and "joined pool pool as mbp" in said and len(asked) == 1
+    assert joining.pending(tmp_path) is None
+
+    def taken_out(address, credential):
+        asked.append(address)
+        raise ssl.SSLError("the pool does not know this credential")
+
+    code, said = run(again, tmp_path, run_host=lambda words: host(words, taken_out))
+    assert code == 2 and "taken out of the pool" in said and "new invite" in said and "joined pool" not in said and len(asked) == 3
+
+    def off(address, credential):
+        raise ConnectionRefusedError("off")
+
+    joining.record(tmp_path, text, "joined", pool="pool", machine="mbp")
+    now = iter(range(0, 10**6, 400))
+    code, said = run(again, tmp_path, run_host=lambda words: host(words, off), languages=lambda: ["en"], clock=lambda: float(next(now)), sleep=lambda seconds: None)
+    assert code == 2 and "taken out" not in said and "not joined yet" in said  # the pool is off: nothing is known of it
+    joining.record(tmp_path, text, "joined", pool="pool", machine="mbp")
     run(["leave", "--settings", str(settings)], tmp_path)
     assert joining.taken(settings, text) is None
 
@@ -993,3 +1026,37 @@ def test_the_smaller_model_named_is_one_this_machine_has_room_for():
     named = lambda model, lendable=None: smaller_default(model, size, lendable)
     assert named("Qwen/Qwen2.5-14B-Instruct", 3.0) == named("Qwen/Qwen2.5-14B-Instruct") == "Qwen/Qwen2.5-0.5B-Instruct"
     assert named("Qwen/Qwen2.5-14B-Instruct", 9.0) == "Qwen/Qwen3.5-4B" and named("Qwen/Qwen2.5-0.5B-Instruct", 9.0) is None
+
+
+def test_a_machine_whose_host_runs_on_is_not_said_to_lend_nothing(tmp_path):
+    """``fjotur leave --no-uninstall`` where the driver could not be told: the host runs, and its credential is good."""
+    from fjotur import members, snapshot
+
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "box"\njoin = "127.0.0.1:1"\ncredential_file = "secrets/credential.json"\n')
+    members.write_private(tmp_path / "secrets" / "credential.json", members.Credential("id1", "box", "s", "pool").to_json())
+    code, said = run(["leave", "--no-uninstall", "--settings", str(settings)], tmp_path)
+    assert "could not tell the pool" in said
+    snapshot.write(tmp_path / "status.json", {"machine": "box", "join": "127.0.0.1:1", "processes": {"box.cpu": {"state": "running"}}})
+    said = run(["status", "--settings", str(settings)], tmp_path)[1]
+    assert "lends nothing" not in said and "box.cpu: running" in said
+
+
+def test_an_invite_whose_address_is_not_one_is_not_whole_and_does_not_end_the_host_that_kept_it(tmp_path):
+    from fjotur import members
+
+    for wrong in (5, "", "driver.example", ["192.0.2.7"]):
+        with pytest.raises(ValueError, match="not whole"):
+            members.decode_invite(members.encode_invite({**AN_INVITE, "i": wrong}))
+    for right in ("192.0.2.7", "2001:db8::7"):
+        assert members.decode_invite(members.encode_invite({**AN_INVITE, "i": right}))["i"] == right
+    from fjotur import joining
+
+    joining.keep(tmp_path, members.encode_invite({**AN_INVITE, "i": 5}))  # kept by a version that did not look
+
+    def waits(seconds):
+        raise HostWaits
+
+    with pytest.raises(HostWaits):  # it waits for another invite, as for any the pool refuses; it does not end
+        joining.until_joined(tmp_path / "host.toml", lambda line: None, sleep=waits)
+    assert joining.pending(tmp_path) is None and "not whole" in snapshot.read(tmp_path / joining.RESULT)[0]["why"]

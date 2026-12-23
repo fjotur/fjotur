@@ -1123,9 +1123,16 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
         say(f"not joined: {e}")
         return 2
     if (already := joining.taken(settings, text)) is not None:
-        say("this machine took this invite already")
-        if "--no-install" in rest or _keep_running(settings, rest, say, run_host, folder):
+        say("this machine took this invite already: asking the pool whether it is still in it")
+        if "--no-install" in rest:
+            try:
+                joining.still_in(settings)
+            except (ValueError, OSError) as e:
+                say(f"not joined: {e}")
+                return 2
             return _joined(already, settings, rest, say, clock=clock, sleep=sleep)
+        joining.keep(settings.parent, text, took=True)
+        return _trade_by_host(settings, text, rest, say, run_host, folder, clock=clock, sleep=sleep, words=words)
     body = settings.read_text(encoding="utf-8") if settings.exists() else (
         "# This machine's settings (fjotur join wrote the first lines). Lend units with [[unit]] sections: see `fjotur lend`.\nweights = []\n")
     # What it lends is asked before the invite is used: an invite is good once, and is not spent on a join that stops here
@@ -1161,6 +1168,11 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
         say(f"joined pool {credential.pool} as {credential.machine}; its credential is in {settings.parent / joining.CREDENTIAL}")
         say("not kept running (--no-install): `fjotur install` when ready")
         return 0
+    return _trade_by_host(settings, text, rest, say, run_host, folder, clock=clock, sleep=sleep, words=words)
+
+
+def _trade_by_host(settings: pathlib.Path, text: str, rest: list[str], say, run_host, folder: pathlib.Path, *, clock, sleep, words) -> int:
+    """The invite kept for this machine's host, traded by it as it starts; how that went, and then how it comes up."""
     (settings.parent / "status.json").unlink(missing_ok=True)  # the host writes it again; one from before would say it is ready
     _keep_running(settings, rest, say, run_host, folder)
     with _waiting():
@@ -1230,7 +1242,8 @@ def leave(settings: pathlib.Path, rest: list[str], say, run_host) -> int:
     (settings.parent / joining.RESULT).unlink(missing_ok=True)  # it is in no pool by the invite it took
     if "--no-uninstall" not in rest:
         run_host(["uninstall-service", "--settings", str(settings)])
-    (settings.parent / LEFT).write_text(str(data.get("join", "")), encoding="utf-8")
+        # Only once its host is stopped does it lend nothing: one that runs on is said as it stands (``fjotur status``).
+        (settings.parent / LEFT).write_text(str(data.get("join", "")), encoding="utf-8")
     if "--purge" in rest:
         for name in (path, settings.parent / "status.json", settings.parent / "pool.json"):
             pathlib.Path(name).unlink(missing_ok=True)

@@ -9,6 +9,7 @@ run the installer.
 
 from __future__ import annotations
 
+import http.client
 import pathlib
 import subprocess
 import sys
@@ -25,9 +26,12 @@ TIMEOUT_S = 120
 
 
 def fetch(opener: Callable, url: str, into: pathlib.Path) -> None:
-    with opener(url, timeout=TIMEOUT_S) as answer, open(into, "wb") as f:
-        while chunk := answer.read(1 << 20):
-            f.write(chunk)
+    try:
+        with opener(url, timeout=TIMEOUT_S) as answer, open(into, "wb") as f:
+            while chunk := answer.read(1 << 20):
+                f.write(chunk)
+    except http.client.HTTPException as e:  # not an OSError: the connection ended before all of it was here, say
+        raise OSError(f"the download of {into.name} broke off ({type(e).__name__})") from e
 
 
 def uv_beside(envs: pathlib.Path, windows: bool) -> str | None:
