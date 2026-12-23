@@ -7,8 +7,9 @@ and every tool call is then computed on your machines. Nothing goes to Anthropic
 account with them. This is different from the [MCP server](mcp.md), where an agent keeps its own model and asks the
 pool as one of its tools.
 
-`fjotur connect` sets a tool up. Run it on the driver, the machine that serves the endpoint (`fjotur endpoint` says
-which one):
+`fjotur connect` sets a tool up. Run it on the driver, the machine that made the pool and serves the endpoint (`fjotur
+endpoint` says which one). **Run the coding tool itself there too:** in a pool on the home network the endpoint answers
+only on that machine, and the settings are written there.
 
 ```bash
 fjotur connect claude-code
@@ -19,6 +20,8 @@ It asks the endpoint how long a text the model is served for and prints the sett
 - `--write` puts them into the tool's own settings file. The file as it was is copied beside it first, only Fjotur's
   own keys are merged in, and the file is made readable by you alone, because it then holds the endpoint's key.
 - `--check` sends one question and one request that calls a tool, the way that tool sends them, and says what came back.
+  Both worked if you see `question: 200` and `tool call: called …`. A line with `failed` says what went wrong. `answered
+  without calling the tool` means that the connection works and the model did not use the tool that time.
 
 When the pool serves more than one model, add `--model <name>`.
 

@@ -91,7 +91,7 @@ fjotur invite macbook
 fjotur join
 ```
 
-問它一個問題：可以用本機網頁的「對話」頁（`fjotur open`），也可以從程式問。`fjotur endpoint` 會印出位址、池子提供的模型和金鑰放在哪裡;`<model>` 填其中一個名稱，例如 `Qwen/Qwen3.5-4B`。在 Mac 或 Linux 的終端機裡：
+在驅動者上，也就是建立池子的那台機器，問它一個問題：可以用本機網頁的「對話」頁（`fjotur open`），也可以從在那台上執行的程式問。`fjotur endpoint` 會印出位址、池子提供的模型和金鑰放在哪裡;`<model>` 填其中一個名稱，例如 `Qwen/Qwen3.5-4B`。在 Mac 或 Linux 的終端機裡：
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
@@ -110,7 +110,7 @@ $answer.choices[0].message.content
 
 為 Ollama 做、能自己填金鑰的工具，例如 Open WebUI，用同一個位址但不加 `/v1`；它在這裡有哪些做不到，寫在 [docs/web-api.zh-TW.md](docs/web-api.zh-TW.md)。
 
-要讓寫程式的工具使用池子，在驅動者上執行下面的指令；OpenCode 和 Codex 就把 `claude-code` 換成 `opencode` 或 `codex`：
+要讓寫程式的工具使用池子，在驅動者上執行下面的指令；OpenCode 和 Codex 就把 `claude-code` 換成 `opencode` 或 `codex`。工具也要在那台上開，因為端點只在那台上回應：
 
 ```bash
 fjotur connect claude-code --write --check

@@ -116,7 +116,8 @@ fjotur invite macbook
 fjotur join
 ```
 
-Ask it something: on the local page's Chat screen (`fjotur open`), or from a program. `fjotur endpoint` prints the address, the models the pool serves and where the key is; `<model>` is
+On the driver, the machine that made the pool, ask it something: on the local page's Chat screen (`fjotur open`), or from
+a program running on that machine. `fjotur endpoint` prints the address, the models the pool serves and where the key is; `<model>` is
 one of those names, such as `Qwen/Qwen3.5-4B`. In a Mac or Linux terminal:
 
 ```bash
@@ -138,7 +139,7 @@ A tool made for Ollama that lets you enter a key, such as Open WebUI, takes the 
 it can't do there is in [docs/web-api.md](docs/web-api.md).
 
 To use the pool from a coding tool, run this on the driver, with `opencode` or `codex` in place of `claude-code` for
-those:
+those. Then start the tool on that machine too, since the endpoint answers only there:
 
 ```bash
 fjotur connect claude-code --write --check

@@ -46,10 +46,12 @@ You can also do it all in a terminal: type `fjotur invite macbook` on the first 
 
 ## 4. Ask questions
 
-The "API access" page on the first machine shows the "Endpoint" and the "API key", each with "Copy": any app that supports the OpenAI format can connect to them, and the page's "Setup" says what to fill in.
+On the first machine's web page, open "Chat", type a question and press Enter. If an answer comes back, everything works.
+
+The "API access" page on the first machine shows the "Endpoint" and the "API key", each with "Copy": any app on the first machine that supports the OpenAI format can connect to them, and the page's "Setup" says what to fill in.
 `fjotur endpoint` in a terminal prints the address, and which file holds the key.
 
-**From a coding tool:** Claude Code, OpenCode and Codex CLI can use the pool as their model. Choose 8K or longer on the Models page first: the default model starts at 2,048, and Claude Code cannot work with less than 8K. Then, on the first machine, type `fjotur connect claude-code --write --check`, with `opencode` or `codex` in place of `claude-code` for those. As installed, the pool often remembers no conversation, so every turn waits while all of it is read again: [coding-tools.md](coding-tools.md) says how to see that and what to do.
+**From a coding tool:** Claude Code, OpenCode and Codex CLI can use the pool as their model. Choose 8K or longer on the Models page first: the default model starts at 2,048, and Claude Code cannot work with less than 8K. Then, on the first machine, type `fjotur connect claude-code --write --check`, with `opencode` or `codex` in place of `claude-code` for those, and start the tool on that machine too. As installed, the pool often remembers no conversation, so every turn waits while all of it is read again: [coding-tools.md](coding-tools.md) says how to see that and what to do.
 
 By default, an installed machine does **not** stop because you are typing or moving the mouse; it stops only when something is full screen (a game, a video) or a laptop is on battery, and goes on again when it is plugged in or leaves full screen.
 If you want "stop while I'm using it", you can turn it on later in the settings on the local web page.

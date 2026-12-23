@@ -46,10 +46,12 @@ Mac 上會跳一則「背景活動」的通知，寫著 Fjotur,這是它在背�
 
 ## 4. 問問題
 
-第一台網頁的「API 存取」頁上有「端點」和「API 金鑰」,旁邊有「複製」:任何支援 OpenAI 格式的 app 都可以接，網頁的「設定方式」寫了怎麼填。
+在第一台的網頁上打開「對話」,打一個問題，按 Enter。有回答就表示全部都好了。
+
+第一台網頁的「API 存取」頁上有「端點」和「API 金鑰」,旁邊有「複製」:在第一台上，任何支援 OpenAI 格式的 app 都可以接，網頁的「設定方式」寫了怎麼填。
 在終端機打 `fjotur endpoint` 會印出位址，以及金鑰存在哪個檔案。
 
-**接 coding 工具**:Claude Code、OpenCode 和 Codex CLI 都能把池子當成它們的模型。請先在「模型」頁把長度選成 8K 或更長：預設的模型一開始只有 2,048,而 Claude Code 少於 8K 就不能用。接著在第一台打 `fjotur connect claude-code --write --check`,另外兩個工具就把 `claude-code` 換成 `opencode` 或 `codex`。剛裝好的池子常常記不住對話，每一輪都要等整段重讀一次;怎麼看、怎麼改，寫在 [coding-tools.zh-TW.md](coding-tools.zh-TW.md)。
+**接 coding 工具**:Claude Code、OpenCode 和 Codex CLI 都能把池子當成它們的模型。請先在「模型」頁把長度選成 8K 或更長：預設的模型一開始只有 2,048,而 Claude Code 少於 8K 就不能用。接著在第一台打 `fjotur connect claude-code --write --check`,另外兩個工具就把 `claude-code` 換成 `opencode` 或 `codex`;工具也要在第一台上開。剛裝好的池子常常記不住對話，每一輪都要等整段重讀一次;怎麼看、怎麼改，寫在 [coding-tools.zh-TW.md](coding-tools.zh-TW.md)。
 
 裝好的機器預設**不會**因為你在打字或動滑鼠而停;有東西全螢幕(遊戲、影片)或筆電用電池時才會停下來,插上電、離開全螢幕就恢復。
 想要「我在用就停」,之後可以在本機網頁的設定裡打開。
