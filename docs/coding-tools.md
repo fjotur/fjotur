@@ -82,6 +82,10 @@ prompt is about 3,400 tokens. Answers are kept to one eighth of the window and a
 conversation before the prompt reaches the rest. OpenCode's other agents (Tab) still send its full prompt. On a wider
 window `connect` takes the `fjotur` agent out again.
 
+This was tried with OpenCode 1.19.6. OpenCode 2 (the npm package `@opencode/cli`) reads the same settings, going by its
+source at 2.6.7, but has not been tried yet. It has tools that the `fjotur` agent does not leave out, so with 40,960 tokens
+or fewer its prompt may be longer than said above.
+
 `opencode run` waits for input on stdin when it is not a terminal: from a script, give it `< /dev/null`.
 
 ## Codex CLI

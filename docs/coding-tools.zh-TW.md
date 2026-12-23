@@ -54,6 +54,8 @@ fjotur connect opencode --write --check
 
 模型提供的長度是 40,960 個 token 以下時，它還會加入一個名叫 `fjotur` 的代理，並把它設成預設。OpenCode 自己的提示在對話開始前就大約佔了 11,000 個 Qwen 的 token（OpenCode 1.19.6，帶著它的十個工具，並列出它在 `~/.claude` 底下找到的 skills），比 8,192 的視窗裝得下的還多，所以端點會拒絕它的第一個請求。`fjotur` 代理有它自己的短提示，而且只有讀、改和執行檔案的工具（`bash`、`edit`、`glob`、`grep`、`read`、`write`）；少了子代理、待辦清單、抓網頁和 skills，它的提示大約是 3,400 個 token。回答限制在視窗的八分之一、至少 1,024，而 OpenCode 會在提示碰到剩下的空間之前壓縮對話。OpenCode 的其他代理（Tab）仍然會送出它完整的提示。視窗比較大時，`connect` 會再把 `fjotur` 代理拿掉。
 
+以上在 OpenCode 1.19.6 試過。OpenCode 2（npm 套件 `@opencode/cli`）讀的是同樣的設定，這是看 2.6.7 的原始碼得知的，還沒有實際試過。它多了一些 `fjotur` 代理沒有關掉的工具，所以長度在 40,960 個 token 以下時，提示可能比上面寫的長。
+
 `opencode run` 在 stdin 不是終端機時，會等 stdin 的輸入：從 script 執行時，給它 `< /dev/null`。
 
 ## Codex CLI
