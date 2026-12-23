@@ -188,7 +188,9 @@ def test_without_the_key_nothing_is_taken():
     ({"model": "other"}, "no model called"),
     ({"messages": []}, "list of messages"),
     ({"messages": [{"role": "assistant", "content": "hi"}]}, "last message must be the user's"),
-    ({"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}, "both text"),
+    ({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]}, "'image_url' is not read here"),
+    ({"messages": [{"role": "user", "content": ["hi"]}]}, "'str' is not read here"),
+    ({"messages": [{"role": "assistant", "content": "a", "refusal": "no"}, {"role": "user", "content": "hi"}]}, "refusal"),
     ({"messages": [{"role": "robot", "content": "hi"}]}, "unknown role"),
     ({"temperature": -1}, "temperature"),
     ({"max_tokens": 0}, "at least 1"),
@@ -202,6 +204,46 @@ def test_what_is_not_built_is_refused_not_ignored(change, said):
         status, _, raw = call(server, {"model": "m", "messages": USER} | change)
         assert status == 400 and said in json.loads(raw)["error"]["message"]
         assert entry.records == [] and not agent.live()["running"]
+
+
+def test_what_openais_clients_send_is_read_as_the_same_conversation_said_plainly():
+    """A text in parts, the newer name of the system's role, an answer sent back as the library held it, and an empty
+    list of tools: each is the plain conversation."""
+    plain = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi there"},
+             {"role": "assistant", "content": "yes"}, {"role": "user", "content": "go on"}]
+    sent = [{"role": "developer", "content": "Be brief."},
+            {"role": "user", "content": [{"type": "text", "text": "hi "}, {"type": "text", "text": "there"}]},
+            {"role": "assistant", "content": "yes", "refusal": None, "annotations": [], "audio": None, "function_call": None,
+             "tool_calls": None, "reasoning_content": None},
+            {"role": "user", "content": "go on"}]
+    seen = []
+
+    class Seen(Chat):
+        def encode(self, prompt, **asked):
+            seen.append(([dict(m) for m in prompt], asked))
+            return super().encode(prompt)
+
+    with serving(codec=Seen()) as (server, _, _):
+        assert call(server, {"model": "m", "messages": plain})[0] == 200
+        status, _, raw = call(server, {"model": "m", "messages": sent, "tools": []})
+        assert status == 200, raw
+        assert seen[1] == seen[0] == (plain, {})
+        status, _, raw = call(server, {"requests": [{"model": "m", "messages": sent, "tools": []}]}, path="/v1/fjotur/count")
+        assert status == 200 and "prompt_tokens" in json.loads(raw)["counts"][0]
+
+
+def test_a_fault_of_ours_is_said_as_one_and_not_a_connection_that_ends_with_nothing_said(capsys):
+    class Breaks(Chat):
+        def encode(self, prompt, **asked):
+            raise AttributeError("'list' object has no attribute 'items'")
+
+    with serving(codec=Breaks()) as (server, _, _):
+        for more in ({}, {"stream": True}):
+            status, _, raw = call(server, {"model": "m", "messages": USER, **more})
+            assert status == 500 and json.loads(raw)["error"]["type"] == "server_error"
+            assert "items" not in json.loads(raw)["error"]["message"]  # what went wrong is for the front's log
+        assert call(server, method="GET", path="/v1/models")[0] == 200  # and the next is answered
+    assert "AttributeError" in capsys.readouterr().out
 
 
 def test_a_body_that_is_not_a_request_and_a_path_that_is_not_served():

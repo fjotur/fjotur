@@ -38,8 +38,10 @@ What the format leaves open is settled here, visibly:
   (what was asked, what was used, why): tools that always send a temperature
   still get an answer, and the asker can see it was not sampled.
 - Anything that would change the answer and is not built is refused, not
-  ignored: several choices, tools, stop strings, a nucleus other than
-  everything, penalties, a forced format, token probabilities.
+  ignored: several choices, a forced format, token probabilities, a picture
+  or a sound in a message. What only says the same another way is taken: a
+  text in parts, the role "developer", and what a client sends back of an
+  answer as it had it, with nothing in it (``as_the_entry_reads``).
 - A long prompt read in pieces (``JobQueue``'s ``read_in``) is followed as
   it is read: a stream gives a chunk with no choices and ``reading``
   (positions read, and of how many) after each piece, before the answer.
@@ -156,6 +158,33 @@ def _drawn(request: dict, temperature: float) -> dict:
         if penalty_of(float(given)):
             drawn[field] = penalty_of(float(given))
     return drawn
+
+
+# What an answer as OpenAI's own libraries hold it carries beside its text; sent back with the conversation, mostly empty.
+_OF_AN_ANSWER = ("refusal", "annotations", "audio", "function_call", "tool_calls", "reasoning_content")
+
+
+def as_the_entry_reads(messages, tools) -> tuple[list, list | None]:
+    """A conversation and its tools, as OpenAI's clients write them, the way the entry reads them: a text in parts as
+    one text, "developer" (the newer name) as "system", what is there with nothing in it left out, and no tools for an
+    empty list of them. Anything else is as it was, for the entry to refuse with why."""
+    read = []
+    for message in messages:
+        if not isinstance(message, dict):
+            read.append(message)
+            continue
+        message = {key: value for key, value in message.items() if not (key in _OF_AN_ANSWER and (value is None or value == []))}
+        if message.get("role") == "developer":
+            message["role"] = "system"
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict) or part.get("type") != "text" or not isinstance(part.get("text"), str):
+                    kind = part.get("type") if isinstance(part, dict) else type(part).__name__
+                    raise _Bad(400, f"a message's content is a text, or a list of parts of type text; {kind!r} is not read here")
+            message["content"] = "".join(part["text"] for part in content)
+        read.append(message)
+    return read, None if tools == [] else tools
 
 
 class _Bad(Exception):
@@ -343,6 +372,10 @@ class EntryServer:
                         return  # not a TLS client, or one that does not trust us: nothing is answered
                 super().handle()
 
+            def send_response(self, *args) -> None:
+                self.answering = True  # an answer has begun: no other can be given in its place
+                super().send_response(*args)
+
             def do_GET(self) -> None:
                 outer._handle(self, body=False)
 
@@ -380,6 +413,7 @@ class EntryServer:
     def _handle(self, http: BaseHTTPRequestHandler, body: bool) -> None:
         path = normal_path(http.path)
         api = next((f for f in self._formats if f.serves(path)), self._openai)
+        http.answering = False
         http.via = via_of(http.headers.get(CALLER_HEADER), api.api)  # read by each format, for the entry's record
         try:
             given, key = http.headers.get("Authorization", ""), http.headers.get("x-api-key", "")
@@ -426,6 +460,11 @@ class EntryServer:
             _refuse(http, api, *api.error(503, said, "server_error", code, why=error))
         except OSError:  # the caller went away before anything was sent: its job, if any, was stopped
             http.close_connection = True
+        except Exception:  # noqa: BLE001 - a fault of ours: said as one, not a connection that ends with nothing said
+            logged_failure(f"{http.command} {path}")
+            http.close_connection = True
+            if not http.answering:  # else what was sent cannot be taken back
+                _refuse(http, api, *api.error(500, "this request failed here; the front's log says why", "server_error"))
         finally:
             http.keep_alive = None  # a connection may carry another request: nothing of this one's stream is kept
             http.stream_begun = False
@@ -473,9 +512,10 @@ class EntryServer:
             if effort is not None and not isinstance(effort, str):
                 raise _Bad(400, "reasoning_effort must be a word")
             # as a completion writes them: with tool_choice none the model is not told of them
-            tools = None if request.get("tool_choice") == "none" else request.get("tools")
+            messages, tools = as_the_entry_reads(request["messages"], request.get("tools"))
+            tools = None if request.get("tool_choice") == "none" else tools
             try:
-                tokens, context = self._entry.count(request["model"], request["messages"], thinking, tools,
+                tokens, context = self._entry.count(request["model"], messages, thinking, tools,
                                                     **({"effort": effort} if effort is not None else {}))
             except Refused as why:
                 counted.append({"error": str(why)})
@@ -533,7 +573,8 @@ class EntryServer:
                                     or not isinstance(options.get("include_usage", False), bool)):
             raise _Bad(400, "stream_options may carry include_usage (true or false) only")
         usage_apart = bool((options or {}).get("include_usage")) and stream
-        tools, choice = request.get("tools"), request.get("tool_choice", "auto")
+        messages, tools = as_the_entry_reads(messages, request.get("tools"))
+        choice = request.get("tool_choice", "auto")
         if choice == "none":
             tools, choice = None, "auto"  # the model is not told of them, so it calls none
         one_call = request.get("parallel_tool_calls", True) is False
