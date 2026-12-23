@@ -251,7 +251,7 @@ the layers that don't fit on the card run on the PC's processor, which is slower
 | Qwen3.6-35B-A3B | mixture of experts, 40 layers | yes: served with 28 layers on a Mac mini's processor and 12 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
 | Qwen4-35B-A3B | mixture of experts, 40 layers | yes | yes, on the three kinds in [the table below](#same-text-measured) |
 | Qwen4-35B-A3B-4bit (the same model from a 4-bit file: closer to the original, and larger) | mixture of experts, 40 layers | served on one Mac mini lending 26 GiB; across two machines not measured yet | not checked yet |
-| Ornith-1.5-35B-A3B (trained from Qwen3.6-35B-A3B) | mixture of experts, 40 layers | yes: served with 35 layers on a Mac mini's processor and 5 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
+| Ornith-1.5-35B-A3B (by ornith-ai; its weights are closest to those of Qwen3.6-35B-A3B) | mixture of experts, 40 layers | yes: served with 35 layers on a Mac mini's processor and 5 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
 | Qwen3.8-27B | linear and full attention, 64 layers | yes: served with 45 layers on a Mac mini's processor and 19 on an RTX 4070 Ti; whether that text is one machine's has not been checked | not checked yet |
 | Qwen3.5 4B (the default where 7 GiB or more is lent) | linear and full attention, 32 layers | between two units on one machine (7 and 25 layers), with the same text; across two machines not checked yet | yes, on the M4 Pro processor and an NVIDIA T4 |
 | Qwen2.5 0.5B Instruct | dense, 24 layers | yes | yes |

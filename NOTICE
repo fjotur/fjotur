@@ -18,8 +18,8 @@ they are downloaded at run time from where their owners publish them, under
 each model's own license.
 
 The local web page bundles third-party JavaScript libraries (React, TanStack Query,
-i18next and others, all under the MIT License); their notices are shipped beside
-the page, in src/fjotur/web/THIRD_PARTY_LICENSES.md.
+i18next and others, under the MIT, ISC and BSD-3-Clause licenses); their notices
+are shipped beside the page, in src/fjotur/web/THIRD_PARTY_LICENSES.md.
 
 The name "Fjotur" and the Fjotur logo identify this project. They are not
 licensed under the Apache License (its section 6 grants no permission to use
