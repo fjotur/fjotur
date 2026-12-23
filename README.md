@@ -370,7 +370,9 @@ Not yet: other model families, and machines of people you don't know.
   machines and are not general results.
 - **Your own machines only.** Pools are for machines you own or trust; lending to and borrowing from strangers is not
   part of this repository. Command jobs, too, take programs only from your own projects and run them only on your own
-  machines; they are not a way to run other people's work.
+  machines; they are not a way to run other people's work. If you join a pool someone else made, its driver can see
+  everything you ask in that pool, and if you lend your machine to command jobs (it isn't lent unless you turn that
+  on), the driver can run programs on it under your account.
 - **Systems:** tested on macOS with Apple silicon, on Windows with NVIDIA cards, on Ubuntu 24.04 with an NVIDIA card,
   and on Ubuntu 24.04 without a card, on x86_64 and on Arm. On Linux, Fjotur runs as
   your own background service, with no `sudo`, and comes back after a restart.
