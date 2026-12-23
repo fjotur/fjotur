@@ -36,8 +36,11 @@ with the line `folder = "<that folder>"`, and keep it out of version control.
 fjotur run --memory 0.5 --each 'data/*.txt' -- python count.py {each}
 ```
 
-`{each}` in the command becomes each file in turn. A project with a `pyproject.toml` needs its `uv.lock` beside it. The
-command runs as you, on your machines, with no sandbox. (Checked on a Mac with the program of 1.10.1: the job service
+`{each}` in the command becomes each file in turn. A project with a `pyproject.toml` needs its `uv.lock` beside it. A
+command job runs under your account with no sandbox: it can read, change and delete whatever your account can, and use
+the network. Every project named in `callers` can hand one in. On another machine that lends itself to command jobs (a
+unit with `engine = "program"` in its settings; there is none unless its owner adds it), the pool's driver can run
+programs under that machine's account. (Checked on a Mac with the program of 1.10.1: the job service
 and `fjotur run` given the same folder, two items, both done. Not tried from an installed settings file.)
 
 ## Kinds of job
