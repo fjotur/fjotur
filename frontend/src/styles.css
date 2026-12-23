@@ -286,7 +286,10 @@ input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 
 /* An answer's Markdown, and its code shaded in greys only. */
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
-.md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin: 0 0 16px; }
+.md p, .md ul, .md ol, .md pre, .md table, /* A line the model ends is a line: a poem, an address. A list item with paragraphs has line ends of its own between them. */
+.md p, .md li { white-space: pre-line; }
+.md li:has(> p) { white-space: normal; }
+.md blockquote { margin: 0 0 16px; }
 .md h1, .md h2, .md h3, .md h4 { font-size: 16px; font-weight: 600; margin: 24px 0 8px; }
 .md ul, .md ol { padding-left: 24px; }
 .md :not(pre) > code { background: var(--soft); border-radius: 4px; padding: 2px 4px; font-size: 14px; }
