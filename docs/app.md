@@ -126,7 +126,7 @@ token measured; the front must know whether a given pair is direct or relayed (i
 point rejects incompatible ones and says why, and both sides' `fjotur status` shows "version too old: this machine X, the pool needs Y, please
 `fjotur upgrade`".
 
-**Where things differ from this picture now**: the meeting point is inside the front's process; the job service doesn't connect to the meeting point (it
+**Where things differed from this picture when it was written** (2026-11-30, in the morning; all four have been changed since, in steps 2 and 3): the meeting point is inside the front's process; the job service doesn't connect to the meeting point (it
 runs only on mini, so the PC's program units can't connect in yet); names are reported by the compute units themselves, and all machines share one
 secret key.
 
@@ -142,8 +142,8 @@ the help, and are started by the host.
 | `fjotur pool create` | Creates the pool: generates the pool key, makes this machine the driver, makes this machine's host stay running; checks whether other machines can reach this one (tailnet, LAN) and says what is missing |
 | `fjotur invite` | Generates an invite: where the meeting point is, a one-time join code, an expiry time |
 | `fjotur pool remove <machine>` | Revokes a machine's credential, so it can't connect in |
-| `fjotur pool drivers <machine>…` | Sets the list and order of standby drivers |
-| `fjotur pool move <machine>` | Makes a machine on the list take over as driver right now |
+| `fjotur pool drivers <machine>…` | (planned, not in the program yet) Sets the list and order of standby drivers |
+| `fjotur pool move <machine>` | (planned, not in the program yet) Makes a machine on the list take over as driver right now |
 
 **The machine's owner** (every machine):
 
@@ -151,25 +151,25 @@ the help, and are started by the host.
 | --- | --- |
 | `fjotur join` | Joins: first asks for the invite code (pasted in, not put on the command line, so other programs on the same machine can't see it in the process list), saves it next to the settings (readable only by the owner), and the host, when it starts, exchanges it for this machine's own credential, and only after getting it changes the settings (on macOS the host runs inside Fjotur.app, so it asks only once whether Fjotur may find devices on the local network, and the terminal doesn't touch the LAN); `join` waits for the host to say whether the exchange worked, and if it didn't, says why; with `--no-install` there is no host, so `join` exchanges it itself; takes stock of this machine, lists what it plans to lend, and the owner confirms; **also makes the host stay running** (no separate `install` needed). At the end it states the limits clearly, for example "on Windows it comes online only after you log in" |
 | `fjotur upgrade` | Upgrades: fetches the manifest of the latest release, verifies the owner's signature, that it is newer than what is installed and that it hasn't expired, checks every file to be installed against the manifest's sha256, installs next to the old one (the old one is kept so it can be rolled back), and moves the running host over. Only an install from the install script can upgrade itself; one installed from a checkout or with uv tool tells you to rerun the install script |
-| `fjotur lend` | Shows and changes what this machine lends, how much, and how it steps aside |
+| `fjotur lend` | Shows what this machine lends, and what of it cannot run here and why; it is changed on the page (`fjotur open`) or in the settings |
 | `fjotur pause` / `fjotur resume` | Stops lending / resumes (when this machine is the driver, the meeting point and the coordination services keep running; only this machine's compute units take no work) |
 | `fjotur status` | This machine's screen (see below) |
 | `fjotur logs [unit]` | Recent logs of this machine's host and each process |
-| `fjotur leave [--purge]` | Leaves the pool: tells the meeting point to deregister this machine, removes the running service; `--purge` also deletes the models, the caches of environments and jobs, the settings and the credential |
+| `fjotur leave [--purge]` | Leaves the pool: tells the meeting point to deregister this machine, removes the running service; `--purge` also deletes the credential and the kept state; the settings and the models stay (`fjotur uninstall --purge` takes everything off) |
 | `fjotur upgrade` / `fjotur version` | Updates the app and restarts the running host / shows the version |
-| `fjotur install --manager <way>` | Changes how it is kept running (for example handing it to brunna, see "Staying running"); not normally needed |
+| `fjotur install --manager <way>` | (planned, not in the program yet) Changes how it is kept running (for example handing it to brunna, see "Staying running"); not normally needed |
 
 **Callers**:
 
 | Command | What it does |
 | --- | --- |
-| `fjotur endpoint` | Where the LLM HTTP entry point is, which models can be used, how to get a key (`fjotur endpoint --new-key` replaces it) |
+| `fjotur endpoint` | Where the LLM HTTP entry point is, which models can be used, where its key is kept (a new key is made on this machine's page) |
 | `fjotur connect <tool>` | Makes coding tools (`claude-code`, `opencode`, `codex`) use the pool's models as their own: asks the entry point how long the model's context is, works out how long an answer can be asked for (an eighth of the context, at least 4096, but no more than half the context), and prints what to set. When Claude Code's context is below 8192, it says by itself that the prompt is too long and stops the conversation; then `--check` fails, and the front's `--context` must be raised. When the context is below about 22800 (where Claude Code starts compacting, less than a quarter of the context away), its own compaction would run every turn, so it is turned off (`DISABLE_AUTO_COMPACT=1`), and the answer limit also shrinks to an eighth of the context (at least 1024); when the conversation grows to the context minus the answer limit minus about 3000, it ends, and a new one must be started (`/clear`); `--write` writes into that tool's own settings file (first keeping a copy of the original next to it, merging only its own part, with the file readable only by the owner), `--check` sends one question and one tool call the way that tool sends them; when several models are served, `--model` picks one. When the context is 40960 or less, OpenCode's own prompt (about 11000) doesn't fit, so a separate agent called `fjotur` is written as the default: a short prompt, keeping only the tools that read, edit and run files (about 3400), with the answer limit likewise an eighth (at least 1024); writing again after the context grows removes this agent. OpenCode 1.19.6 ran four turns at 8192, all correct. For Codex a separate profile file `fjotur.config.toml` is written (started with `codex --profile fjotur`, leaving its own config.toml alone), and with a small window it likewise switches to a short prompt and turns off sub-agents and other extra features; Codex 0.177.4 ran four turns at 8192, all correct |
 | `fjotur jobs submit|status|result|cancel` | Submits a job, shows its status, gets the result, cancels; the same four actions are also MCP tools |
 
 ### Two screens
 
-First made as command output; later it can be a web page that opens only on this machine (listening only on 127.0.0.1).
+First made as command output; since then also a web page that opens only on this machine (`fjotur open`, listening only on 127.0.0.1).
 
 - **This machine's screen (`fjotur status`)**: asks this machine's host for its **current** state (it doesn't read the logs); it can be seen even when the
   driver is offline. Contents:
@@ -178,7 +178,7 @@ First made as command output; later it can be a web page that opens only on this
   - Each compute unit: how much it lends, computing, idle, preparing (downloading or converting a model X%, how much disk is left), stepping aside,
     paused, stalled (with the last error and a suggestion of what to do);
   - Which job is running now (its name and caller), how long it has run, how much it has used;
-  - When it detects that brunna manages this machine and Fjotur hasn't been handed to it yet, it recommends the handover (see "Staying running").
+  - (Not done yet) When it detects that brunna manages this machine and Fjotur hasn't been handed to it yet, it recommends the handover (see "Staying running").
 - **The pool's screen (`fjotur pool`)**: asks the meeting point (who is there, whether they can be used), and the job service and the front (queues and
   work in progress) separately; what it can't get is marked "lost contact" or "last known", and old data isn't taken as current. How much detail can be
   seen follows "Who sees what".
@@ -190,8 +190,8 @@ doesn't mean it is still stepping aside now.
 
 Models (weights, the model files of the whole-number engine) are managed by the app, not moved by hand by users: the pool's owner says which models the
 pool serves, and each machine's host downloads them by itself according to the units it lends (from the original source when possible, otherwise from
-the driver by hash), resumes downloads, verifies hashes, and keeps them in the app's cache; the status shows progress and disk. `fjotur leave --purge`
-clears them. Right now all of this is manual (the 1.5B model file on the MacBook was copied by hand with rsync on 2026-11-30).
+the driver by hash), resumes downloads, verifies hashes, and keeps them in the app's cache; the status shows progress and disk. `fjotur uninstall --purge`
+clears them. (Done since: each host downloads what the pool serves from Hugging Face, and checks it; taking it from the driver is not built.)
 
 ## Resources: the host holds this machine's total budget
 
@@ -202,12 +202,12 @@ the job service sends a job that fills the memory; neither side is wrong, but to
   that come one at a time (program jobs) reserve with the host before they start, and start only when the host agrees.
 - The first version follows the current approach: the settings first divide the budget among the kinds of computation (`[[unit]]` and `[commands]`), and
   the host only makes sure the total isn't exceeded; moving it dynamically (an LLM giving up memory for a large program job) comes later (step 5 of
-  structure.md).
+  structure.md). (Since then the host also follows free memory: jobs take only the room there is, and jobs or the model step aside when it runs short.)
 
 ## Stepping aside
 
-Right now it only looks at whether the keyboard or mouse moved in the last 60 seconds, comes back only after 10 minutes away, and stops as soon as there
-is any movement.
+By default it looks at whether something fills the screen and whether a laptop runs on its battery. It looks at the keyboard and mouse only where the owner turns that on: moved
+in the last 60 seconds, it stops; it comes back after 10 minutes away. Controllers are not seen yet.
 
 **The driver also steps aside, but only for computation, not for coordination** (maintainer, 2026-11-30: "the driver can keep scheduling work, but if
 someone is using it, maybe it shouldn't run heavy computation"). The meeting point, the front and the job service's scheduling on the driver keep running,
@@ -216,7 +216,7 @@ machine. The share for command jobs is called `commands` in `[yield]` (when ther
 using the machine, the host writes a `held` file in the jobs folder (its content is the reason), and the job service still hands jobs to other machines'
 program units, only it doesn't start new ones on this machine; the ones running on this machine stop and are recorded as stepped aside (not counted as an
 attempt, rescheduled later), and once `held` is removed things go back to normal. Model units on the driver (there are none now) are `[[unit]]` anyway and
-step aside like ordinary units. "The owner is using it" on the driver looks at the keyboard and mouse like on other machines; agents running on the
+step aside like ordinary units. "The owner is using it" on the driver looks at the keyboard and mouse like on other machines, except that they alone do not stop a model no other machine here could serve; agents running on the
 driver don't count (they don't move the keyboard or mouse), and the case where they fill up mini must be watched separately through the load.
 
 Two gaps must be filled:
@@ -225,13 +225,13 @@ Two gaps must be filled:
   controller input, full screen, or another program using the graphics card. What can be read differs across platforms, so check first.
 - **How to stop depends on the computation**: an LLM unit stops right away (the front dispatches to another machine instead, a matter of seconds); a
   program job first lowers its priority, and stops only after a grace period (a job that has run for three hours isn't wasted because the owner walked by
-  and touched the mouse). `fjotur lend` can set the grace period and the sensitivity.
+  and touched the mouse). The grace period and the sensitivity are set in the settings (`[yield]`).
 
 ## Identity and entry points
 
 > **2026-12-01: the credential part is replaced by the first section of [standby.md](standby.md)** (on 2026-11-30 it was implemented as a symmetric pre-shared key; the second version went back to issuing them with the pool key).
 
-**This section comes before letting other machines run other people's programs.** Right now all machines share one secret key, and names are
+**This section comes before letting other machines run other people's programs.** (Written on 2026-11-30; each machine has a credential of its own since.) Right now all machines share one secret key, and names are
 self-reported (the meeting point takes names at face value, as transport.py states): whoever has the key can claim to be `pc.card` or the front. With only
 our own machines this is a known risk; before letting the PC run a research project's programs, or letting a second person join, we first need:
 
@@ -284,21 +284,21 @@ the machine's network name (often containing a person's name), local paths, LAN 
 | --- | --- | --- |
 | macOS | The user's own launchd agent | Done |
 | Windows | Task Scheduler, starts at login, as the owner, without administrator rights | Done (comes online only after login) |
-| Linux | A systemd user service (to run at boot without logging in, lingering must be turned on) | Not done |
+| Linux | A systemd user service (to run at boot without logging in, lingering must be turned on) | Done (it asks for lingering itself) |
 | Machines managed by brunna | Handed to brunna | Not done; on mini it is registered by hand for now |
 
 Each way handles only four things: register, query, start and stop, remove. Changing versions, opening ports to the tailnet and where the program lives
 are deployment matters, handled separately. A machine is handed to only one manager: before installing, look at **what is already registered** (not only
-whether a process is running; the process may just happen to be stopped); when the host itself starts, a "only one host" lock backs this up; removing
+whether a process is running; the process may just happen to be stopped); when the host itself starts, a "only one host" lock backs this up (not done yet); removing
 removes only what it registered itself.
 
 **Machines that installed Fjotur on their own first and brunna later** (maintainer, 2026-11-30: when detected, strongly recommend handing it to brunna;
 Fjotur and brunna are the same ecosystem, and installing brunna means wanting it to manage these things):
 
-- Every time Fjotur starts, and in `fjotur status`, it checks whether brunna manages this machine; if so, it **clearly recommends** handing Fjotur to it,
+- (Not done yet) Every time Fjotur starts, and in `fjotur status`, it checks whether brunna manages this machine; if so, it **clearly recommends** handing Fjotur to it,
   and says what it gains after the handover (restarts, logs, backups, tailnet ports). It doesn't switch silently: a handover that breaks halfway is worse
   than no handover.
-- The handover is one command (`fjotur install --manager brunna`), done in order: declare to brunna what Fjotur needs (the running service, the ports to
+- The handover is to be one command (`fjotur install --manager brunna`, not in the program yet), done in order: declare to brunna what Fjotur needs (the running service, the ports to
   open to the tailnet, whether it uses the graphics card, where data lives), **declaring only what is on the list, nothing more**; confirm brunna can
   provide it, and **say clearly first what it can't** (for example, the graphics card can't be used inside brunna's sandbox), going on only when the owner
   agrees; wait until brunna's copy is up and confirmed serving before removing Fjotur's own copy. If any step fails, it goes back to how it was; there is
@@ -372,8 +372,8 @@ status), and the internal refactoring follows.
    themselves; the `command` queue waits at first, and is later copied to the standby.
 5. **brunna's adapters.** Notification, caller and staying running are each an interface, with brunna as one implementation; the core no longer mentions
    brunna; the command that hands over to brunna.
-6. **Models managed by the app; versions and `upgrade`.**
-7. **Stepping aside gets controllers, full screen and grace periods; coarse bands for the strangers stage; the local web page.**
+6. **Models managed by the app; versions and `upgrade`.** (Done.)
+7. **Stepping aside gets controllers, full screen and grace periods; coarse bands for the strangers stage; the local web page.** (Full screen and the web page are done; controllers are not.)
 
 ## Not decided (not settled yet)
 
