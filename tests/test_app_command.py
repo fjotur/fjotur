@@ -1111,3 +1111,16 @@ def test_stopping_the_host_is_noted_for_an_upgrade_until_it_is_kept_running_agai
     assert (tmp_path / STOPPED).exists()
     run(["install", "--settings", str(settings)], tmp_path)
     assert not (tmp_path / STOPPED).exists()
+
+
+def test_the_machine_that_made_a_pool_is_not_taken_out_of_it_by_a_word(tmp_path):
+    from fjotur import members
+
+    settings, hosts = tmp_path / "host.toml", []
+    run(["pool", "create", "--yes", "--no-wait", "--name", "mini", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    pool = members.Members(tmp_path / "secrets" / "pool")
+    own = members.Credential.from_json(json.loads((tmp_path / "secrets" / "credential.json").read_text())).identity()
+    for words in (["leave"], ["leave", "--purge"], ["pool", "remove", "mini"]):
+        code, said = run([*words, "--settings", str(settings)], tmp_path, run_host=hosts.append)
+        assert code == 2 and "nothing changed" in said and "fjotur uninstall" in said and not hosts
+        assert pool.machine_of(own) == "mini" and settings.exists()

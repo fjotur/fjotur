@@ -1103,6 +1103,10 @@ def invite(settings: pathlib.Path, rest: list[str], say, clock) -> int:
     return 0
 
 
+ENDS_THE_POOL = ("To stop it here and keep everything: `fjotur uninstall`. To end the pool and take Fjotur off this machine: "
+                 "`fjotur uninstall --purge`")
+
+
 def pool_remove(settings: pathlib.Path, rest: list[str], say) -> int:
     from . import members
 
@@ -1110,6 +1114,9 @@ def pool_remove(settings: pathlib.Path, rest: list[str], say) -> int:
     machine = next((w for w in rest if not w.startswith("-")), None)
     if found is None or machine is None:
         say("on the driver: `fjotur pool remove <machine>`")
+        return 2
+    if machine == _settings_data(settings).get("machine"):
+        say(f"nothing changed: {machine} is this machine, which made the pool. {ENDS_THE_POOL}")
         return 2
     members.remove(found[0], machine)
     say(f"{machine} is taken out: the meeting point drops it within seconds, and its credential no longer lets it in")
@@ -1272,6 +1279,9 @@ def leave(settings: pathlib.Path, rest: list[str], say, run_host) -> int:
     from . import joining, members
 
     data = _settings_data(settings)
+    if "front" in data and "pool" in data:
+        say(f"nothing changed: this machine made the pool, and the others are in it only as long as it is. {ENDS_THE_POOL}")
+        return 2
     path = settings.parent / data.get("credential_file", "secrets/credential.json")
     try:
         credential = members.Credential.from_json(json.loads(path.read_text(encoding="utf-8")))
