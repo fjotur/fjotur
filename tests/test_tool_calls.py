@@ -1,6 +1,8 @@
 import json
 
-from fjotur.tool_calls import FunctionTags, ToolCallTags
+import pytest
+
+from fjotur.tool_calls import FunctionTags, ToolCallTags, arguments_as_objects
 
 TOOLS = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {
     "city": {"type": "string"}, "days": {"type": "integer"}, "units": {"type": "object"}, "code": {"type": "string"}}}}}]
@@ -31,3 +33,37 @@ def test_which_way_a_model_calls_is_found_from_its_template_not_its_name():
     assert FunctionTags.found(encode, decode, template="... <function=example> ...") is not None
     assert FunctionTags.found(encode, decode, template='... {"name": <function-name>} ...') is None
     assert ToolCallTags.found(encode, decode) is not None
+
+
+def read_of(schema, value):
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object", "properties": {"a": schema}}}}]
+    [call] = FunctionTags().read(f"<tool_call>\n<function=f>\n<parameter=a>\n{value}\n</parameter>\n</function>\n</tool_call>", tools)
+    return json.loads(call["function"]["arguments"])["a"]
+
+
+@pytest.mark.parametrize("schema", [{"type": ["string", "null"]}, {"type": ["null", "string"]}, {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                                    {"oneOf": [{"type": "null"}, {"type": "string"}]}, {"type": "string", "nullable": True}, {"enum": ["10001", "true", None]},
+                                    {"anyOf": [{"enum": ["10001", "true"]}, {"type": "null"}]}])
+def test_a_string_that_may_be_left_out_is_still_a_string_however_its_schema_says_so(schema):
+    assert read_of(schema, "10001") == "10001" and read_of(schema, "true") == "true"
+    assert read_of(schema, "null") is None
+
+
+def test_a_value_is_read_by_the_first_type_its_schema_names_and_as_json_where_it_names_none():
+    assert read_of({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "7") == 7
+    assert read_of({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "null") is None
+    assert read_of({"type": ["integer", "string"]}, "7") == 7 and read_of({"type": ["integer", "string"]}, "seven") == "seven"
+    assert read_of({"enum": [1, 2]}, "1") == 1 and read_of({}, "7") == 7 and read_of(True, "7") == 7
+    assert read_of({"type": "string"}, "null") == "null" and read_of({"enum": ["null", "x"]}, "null") == "null"
+
+
+def test_true_and_none_as_a_template_that_writes_python_s_words_has_them():
+    assert read_of({"type": "boolean"}, "True") is True and read_of({"anyOf": [{"type": "boolean"}, {"type": "null"}]}, "False") is False
+    assert read_of({"type": ["integer", "null"]}, "None") is None
+    assert read_of({"type": "string"}, "True") == "True" and read_of({"type": ["string", "null"]}, "None") == "None" and read_of({}, "True") == "True"
+
+
+@pytest.mark.parametrize("nothing", [{}, {"arguments": None}, {"arguments": ""}, {"arguments": " \n"}])
+def test_an_earlier_call_that_was_given_nothing_has_no_arguments(nothing):
+    [shown] = arguments_as_objects([{"role": "assistant", "content": None, "tool_calls": [{"function": {"name": "f", **nothing}}]}])
+    assert shown["tool_calls"][0]["function"] == {"name": "f", "arguments": {}}

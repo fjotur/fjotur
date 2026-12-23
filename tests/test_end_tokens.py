@@ -31,3 +31,13 @@ def test_the_settings_are_read_from_the_models_folder_and_a_folder_without_them_
     (tmp_path / "generation_config.json").write_text("[1, 106]")
     with pytest.raises(ValueError, match="not an object"):
         generation_of(str(tmp_path))
+
+
+def test_a_model_that_ships_no_generation_settings_ends_where_its_config_says_too(tmp_path):
+    pytest.importorskip("transformers")
+    (tmp_path / "config.json").write_text(json.dumps({"eos_token_id": None, "text_config": {"eos_token_id": 248044}}))
+    assert end_tokens_of(248046, generation_of(str(tmp_path))) == {248046, 248044}  # Qwen3.5
+    (tmp_path / "config.json").write_text(json.dumps({"eos_token_id": [5, 6], "text_config": {"eos_token_id": 7}}))
+    assert generation_of(str(tmp_path)) == {"eos_token_id": [5, 6]}
+    (tmp_path / "generation_config.json").write_text(json.dumps({"temperature": 0.7}))
+    assert generation_of(str(tmp_path)) == {"temperature": 0.7}  # what it ships is what is meant

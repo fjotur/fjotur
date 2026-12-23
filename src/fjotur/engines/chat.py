@@ -42,13 +42,43 @@ class TemplateWording:
             tokens = tokenizer.apply_chat_template(messages, add_generation_prompt=True, **extra)
         except TemplateError as error:
             raise ValueError(f"its chat template does not write this conversation: {error}") from None
+        except TypeError:  # (a template that goes through the arguments as an object's, given something else)
+            if _calls_without_objects(messages):
+                raise ValueError("its chat template writes a call's arguments only where they are a JSON object") from None
+            raise
         return list(tokens if isinstance(tokens, list) else tokens["input_ids"])
+
+
+def _calls_without_objects(messages) -> bool:
+    return any(not isinstance((call.get("function") or {}).get("arguments"), Mapping)
+               for message in messages for call in message.get("tool_calls") or ())
+
+
+def answers_in_order(messages) -> list:
+    """Messages with each run of tools' answers in the order of the calls they answer (``tool_call_id``): for a format
+    whose answers say neither the call nor the tool, and are told apart by their order alone. A run with an answer to
+    no call of the turn before stays as it came."""
+    out, places, at = [], {}, 0
+    while at < len(messages):
+        message = messages[at]
+        if message["role"] != "tool":
+            places = {call.get("id"): n for n, call in enumerate(message.get("tool_calls") or ()) if call.get("id") is not None}
+            out.append(message)
+            at += 1
+            continue
+        end = next((n for n in range(at, len(messages)) if messages[n]["role"] != "tool"), len(messages))
+        run = list(messages[at:end])
+        if all(answer.get("tool_call_id") in places for answer in run):
+            run.sort(key=lambda answer: places[answer["tool_call_id"]])
+        out += run
+        at = end
+    return out
 
 
 class Qwen4Wording:
     """Qwen4's chat encoding, as its own program writes it: each piece made tokens by itself, the format's pieces with
     its control tokens, what a message says with none (a ``<|im_end|>`` in it is text) and as it stands (no Unicode
-    normalising). A first system turn saying how much to reason, the tools after it where there are any; every turn
+    normalising). Tools' answers stand in the order of their calls (``answers_in_order``). A first system turn saying how much to reason, the tools after it where there are any; every turn
     between ``<|im_start|>role`` and ``<|im_end|>`` (a developer's as the system's; a tool's answer with a new line
     before the end); each of the model's turns as its thinking between think marks and then what it said, both without
     the blanks around them, then its calls; the turn asked for opened with the think mark, from which the model goes
@@ -84,7 +114,7 @@ class Qwen4Wording:
                 parts += [(json.dumps(tool, ensure_ascii=False), False), ("\n", True)]
             parts += [(self.TOOLS_AFTER, True), ("<tool_call>\n", True), (self.CALL_SHOWN, False), ("</tool_call>", True)]
         parts.append(("<|im_end|>\n", True))
-        for message in messages:
+        for message in answers_in_order(messages):
             role, content = message["role"], message.get("content") or ""
             if role == "assistant":
                 parts += [("<|im_start|>assistant\n", True), ("<think>", True), ((message.get("reasoning_content") or "").strip(), False),
@@ -93,7 +123,9 @@ class Qwen4Wording:
                     function = call.get("function") or {}
                     arguments = function.get("arguments") or {}
                     if isinstance(arguments, str):
-                        arguments = json.loads(arguments)
+                        arguments = json.loads(arguments) if arguments.strip() else {}
+                    if not isinstance(arguments, Mapping):
+                        raise ValueError("a call's arguments are written only where they are a JSON object")
                     body = f"<function={function.get('name')}>\n" + "".join(
                         f"<parameter={key}>\n{value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}\n</parameter>\n"
                         for key, value in arguments.items()) + "</function>\n"
@@ -115,7 +147,8 @@ def plain_of(tokenizer):
     """Makes text tokens as a model's own encoder makes what a message says: none of the tokenizer's added tokens
     recognised (a mark in it is text) and nothing normalised. Asking the tokenizer not to read its special tokens is
     not enough: tokens added without being called special (``<think>``, ``<tool_call>``) are read all the same. So it
-    is a copy of the tokenizer without them, which needs the fast tokenizer's backend."""
+    is a copy of the tokenizer without them, which needs the fast tokenizer's backend. A word that is a token whole is
+    that token, as the encoder has it (``ignore_merges``): merging alone does not reach every one."""
     backend = getattr(tokenizer, "backend_tokenizer", None)
     if backend is None:
         raise ValueError("a model's own chat format needs its fast tokenizer here")
@@ -124,6 +157,8 @@ def plain_of(tokenizer):
     from tokenizers import Tokenizer  # (where there is a fast tokenizer, there is this)
     spec = json.loads(backend.to_str())
     spec["added_tokens"], spec["normalizer"] = [], None
+    if spec["model"].get("type") == "BPE":
+        spec["model"]["ignore_merges"] = True
     plain = Tokenizer.from_str(json.dumps(spec))
     return lambda text: plain.encode(text, add_special_tokens=False).ids
 
@@ -144,18 +179,32 @@ def end_tokens_of(tokenizer_end: int, generation: dict) -> frozenset[int]:
 
 
 def generation_of(weights: str) -> dict:
-    """The generation settings a model ships with, from its folder or its repository; ``{}`` where it ships none."""
+    """The generation settings a model ships with, from its folder or its repository. Where it ships none, the end
+    tokens its ``config.json`` names, its own or its text part's, as the library that runs it takes them; ``{}`` where
+    that names none either."""
+    settings = _shipped(weights, "generation_config.json")
+    if settings is not None:
+        return settings
+    config = _shipped(weights, "config.json") or {}
+    named = config.get("eos_token_id")
+    if named is None:
+        named = (config.get("text_config") or {}).get("eos_token_id")
+    return {} if named is None else {"eos_token_id": named}
+
+
+def _shipped(weights: str, name: str) -> dict | None:
+    """What one of a model's JSON files says; None where it ships none of that name."""
     import json
 
     from transformers.utils import cached_file  # only needed where a real model is used
-    path = cached_file(weights, "generation_config.json", _raise_exceptions_for_missing_entries=False)
+    path = cached_file(weights, name, _raise_exceptions_for_missing_entries=False)
     if path is None:
-        return {}
+        return None
     with open(path, encoding="utf-8") as file:
-        settings = json.load(file)
-    if not isinstance(settings, dict):
-        raise ValueError(f"the generation settings of {weights} are not an object")
-    return settings
+        said = json.load(file)
+    if not isinstance(said, dict):
+        raise ValueError(f"the {'generation settings' if name.startswith('generation') else 'settings'} of {weights} are not an object")
+    return said
 
 
 class ChatCodec:

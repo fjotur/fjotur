@@ -106,7 +106,7 @@ class FunctionTags:
             arguments = {}
             for parameter, value in self._PARAMETER.findall(body):
                 parameter = parameter.strip()
-                arguments[parameter] = _of_type((types.get(name, {}).get(parameter) or {}).get("type"), value)
+                arguments[parameter] = _of_type(types.get(name, {}).get(parameter), value)
             calls.append(call_of(name, arguments))
         return calls or None
 
@@ -117,13 +117,39 @@ def _parameters_of(tools: Sequence[dict]) -> dict[str, dict]:
             for t in tools}
 
 
-def _of_type(kind, value: str):
+def _of_type(schema, value: str):
     """A value written as it is where it is a string and as JSON where it is not, read by the type its schema gives
-    (``kind``; None where it gives none): as written, too, where it is not the JSON it should be."""
+    (the first it names besides null, as the makers' own readers take it): as written, too, where it is not the JSON it
+    should be. ``null`` is nothing wherever the schema allows that. ``True``, ``False`` and ``None`` are read where no
+    string is meant: some models' templates write Python's words."""
+    kinds = _types_of(schema)
+    kind = next((k for k in kinds if k != "null"), None)
+    if "null" in kinds and value == "null":
+        return None
     if kind == "string":
         return value
+    if kind == "boolean" and value in ("True", "False"):
+        return value == "True"
+    if "null" in kinds and value == "None":
+        return None
     ok, read = _json(value)
     return read if ok else value
+
+
+def _types_of(schema) -> list[str]:
+    """The types a schema lets a value have, in the order it names them: by its ``type`` (one, or a list), by those of
+    the schemas it is any or one of, or by the values it lists; none where it says none of these."""
+    if not isinstance(schema, dict):
+        return []
+    said = schema.get("type")
+    kinds = [said] if isinstance(said, str) else [k for k in said if isinstance(k, str)] if isinstance(said, list) else []
+    if not kinds:
+        kinds = [k for each in schema.get("anyOf") or schema.get("oneOf") or () for k in _types_of(each)]
+    if not kinds and isinstance(schema.get("enum"), list):
+        kinds = ["null"] if None in schema["enum"] else []
+        if all(isinstance(v, str) for v in schema["enum"] if v is not None):
+            kinds.append("string")
+    return [*kinds, "null"] if schema.get("nullable") is True else kinds
 
 
 def _json(text: str) -> tuple[bool, object]:
@@ -202,7 +228,7 @@ class KeyValueTags:
             name, at, arguments = opened.group(1), opened.end(), {}
             while written := self._PARAMETER.match(text, at):
                 key, at = written.group(1), written.end()
-                arguments[key] = _of_type((types.get(name, {}).get(key) or {}).get("type"), written.group(2))
+                arguments[key] = _of_type(types.get(name, {}).get(key), written.group(2))
             if not text.startswith(self.CLOSE, at):
                 return None
             at += len(self.CLOSE)
@@ -356,7 +382,7 @@ class AddressedCalls:
             name, at, arguments = html.unescape(opened.group(1)), opened.end(), {}
             while written := self._PARAMETER.match(text, at):
                 key, at = html.unescape(written.group(1)), written.end()
-                arguments[key] = _of_type((types.get(name, {}).get(key) or {}).get("type"), written.group(2))
+                arguments[key] = _of_type(types.get(name, {}).get(key), written.group(2))
             closed = self._CLOSES.match(text, at)
             if not closed:
                 return None
@@ -377,16 +403,20 @@ FORMATS = (HarmonyCalls, FunctionTags, KeyValueTags, ToolCallTags, BracedCalls, 
 
 def arguments_as_objects(messages: list[dict]) -> list[dict]:
     """Messages as the templates take them: an earlier call's arguments, which OpenAI sends as JSON text, as the
-    object they say (a template writes them out itself; text would be written as a string in a string)."""
+    object they say (a template writes them out itself; text would be written as a string in a string). A call given
+    none, or only blanks, has an empty object: that is how a call with nothing to say is sent by some."""
     shown = []
     for m in messages:
         if m.get("tool_calls"):
             calls = []
             for c in m["tool_calls"]:
                 function = dict(c.get("function") or {})
-                if isinstance(function.get("arguments"), str):
+                said = function.get("arguments")
+                if said is None or isinstance(said, str) and not said.strip():
+                    function["arguments"] = {}
+                elif isinstance(said, str):
                     try:
-                        function["arguments"] = json.loads(function["arguments"])
+                        function["arguments"] = json.loads(said)
                     except json.JSONDecodeError:
                         pass  # left as given: the model wrote it so
                 calls.append({**c, "function": function})
