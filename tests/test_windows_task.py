@@ -95,14 +95,15 @@ class Stubborn(Machine):
         return super().__call__(words)
 
 
-def test_a_host_that_does_not_end_is_said_and_no_new_one_is_put_in_its_place():
-    """The task would not start a second time while it runs: the old version would go on as if it were the new."""
+def test_a_host_that_does_not_end_is_said_and_the_new_one_waits_for_the_next_login():
+    """The task would not start a second time while it runs: the old version would go on as if it were the new. It is
+    written all the same: whoever goes back to the version before removed it first, and nothing would start at login."""
     machine = Stubborn(processes=[(100, f"\"C:\\envs\\1.10.0\\Scripts\\pythonw.exe\" {ARGS}")])
     waited = []
     with pytest.raises(SystemExit) as stopped:
         WindowsTask(machine, user="PC\\a", sleep=waited.append, patience=3.0).install(JOB)
     assert "process 100" in str(stopped.value) and "restart the computer" in str(stopped.value) and sum(waited) == 3.0
-    assert not [words for words in machine.said if words[1] in ("/Create", "/Run")]
+    assert machine.said[-1][1] == "/Create" and not [words for words in machine.said if words[1] == "/Run"]
 
 
 def test_a_task_still_called_running_with_no_process_seen_is_not_started_over_either():
@@ -113,7 +114,7 @@ def test_a_task_still_called_running_with_no_process_seen_is_not_started_over_ei
     machine = Running()
     with pytest.raises(SystemExit, match="Task Scheduler still calls it running"):
         WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(JOB)
-    assert not [words for words in machine.said if words[1] in ("/Create", "/Run")]
+    assert machine.said[-1][1] == "/Create"
 
 
 def test_a_question_that_fails_once_is_not_taken_for_stopped():

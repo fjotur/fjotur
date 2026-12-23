@@ -94,14 +94,14 @@ class WindowsTask:
         # What runs now is stopped first: writing the task again leaves it running, and a task that runs is not started
         # a second time, so the host would go on with the version and the settings it began with until the next login.
         said, left = self._stop(job.name)
-        if left:
-            raise SystemExit(f"what {job.name} ran before does not end: {left}. Nothing was put in its place, as Windows would "
-                             "not start it beside the old one. End it in Task Manager, or restart the computer, and run this again")
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / "task.xml"
             start = datetime.datetime.now().replace(microsecond=0).isoformat()
             path.write_text(windows_task_xml(job, self.user, start), encoding="utf-16")
             said += self.run(["schtasks", "/Create", "/TN", job.name, "/XML", str(path), "/F"])
+        if left:  # Windows starts no second one beside it; the task as written now is what runs from the next login on
+            raise SystemExit(f"what {job.name} ran before does not end: {left}. The version just installed was not started beside "
+                             "it: restart the computer and log in, and it starts by itself")
         return said + self.run(["schtasks", "/Run", "/TN", job.name])
 
     def uninstall(self, name: str) -> str:
