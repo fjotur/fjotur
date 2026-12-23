@@ -349,6 +349,9 @@ class _OfTools:
             for parameter in properties:
                 if not re.fullmatch(r"[A-Za-z0-9_.\-]+", parameter):
                     raise ValueError(f"{name}: a parameter's name is letters, digits, '_', '.', '-': {parameter!r}")
+            if not isinstance(schema.get("required") or [], list) or not all(
+                    said is None or isinstance(said, Mapping) and isinstance(said.get("enum") or [], list) for said in properties.values()):
+                raise ValueError(f"{name}: its schema is not one a value can be held to here")
             self.functions[name] = (properties, frozenset(schema.get("required") or ()) & frozenset(properties))
         if not self.functions:
             raise ValueError("no tools to call")

@@ -112,9 +112,14 @@ class FunctionTags:
 
 
 def _parameters_of(tools: Sequence[dict]) -> dict[str, dict]:
-    """Each tool's parameters and their schemas, by the tool's name."""
-    return {(t.get("function") or {}).get("name"): ((t.get("function") or {}).get("parameters") or {}).get("properties") or {}
-            for t in tools}
+    """Each tool's parameters and their schemas, by the tool's name; none where what it gives for them is no object."""
+    found = {}
+    for tool in tools:
+        function = tool.get("function") or {}
+        said = function.get("parameters")
+        properties = said.get("properties") if isinstance(said, dict) else None
+        found[function.get("name")] = properties if isinstance(properties, dict) else {}
+    return found
 
 
 def _of_type(schema, value: str):
@@ -144,7 +149,8 @@ def _types_of(schema) -> list[str]:
     said = schema.get("type")
     kinds = [said] if isinstance(said, str) else [k for k in said if isinstance(k, str)] if isinstance(said, list) else []
     if not kinds:
-        kinds = [k for each in schema.get("anyOf") or schema.get("oneOf") or () for k in _types_of(each)]
+        choices = next((c for c in (schema.get("anyOf"), schema.get("oneOf")) if isinstance(c, list)), [])
+        kinds = [k for each in choices for k in _types_of(each)]
     if not kinds and isinstance(schema.get("enum"), list):
         kinds = ["null"] if None in schema["enum"] else []
         if all(isinstance(v, str) for v in schema["enum"] if v is not None):

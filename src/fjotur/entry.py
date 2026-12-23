@@ -297,8 +297,10 @@ def _check_message(message) -> None:
         raise Refused("reasoning_content is the text the model wrote while thinking")
     calls = message.get("tool_calls")
     if calls is not None and (not isinstance(calls, list) or not all(
-            isinstance(c, Mapping) and isinstance((c.get("function") or {}).get("name"), str) for c in calls)):
+            isinstance(c, Mapping) and isinstance(c.get("function"), Mapping) and isinstance(c["function"].get("name"), str) for c in calls)):
         raise Refused("tool_calls is a list of calls, each a function with its name")
+    if any(not isinstance(said, str | None) for said in (message.get("tool_call_id"), *(c.get("id") for c in calls or ()))):
+        raise Refused("a call's id, and the tool_call_id that answers it, are text")
     if not isinstance(message.get("content"), str) and not (calls and message.get("content") is None):
         raise Refused("a message is a role and a content, both text")
 
@@ -316,9 +318,13 @@ def _effort(model: str, codec, effort: str | None) -> dict:
 
 def _check_tools(tools) -> None:
     if not isinstance(tools, Sequence) or isinstance(tools, str) or not tools or not all(
-            isinstance(t, Mapping) and t.get("type") == "function" and isinstance((t.get("function") or {}).get("name"), str)
-            for t in tools):
+            isinstance(t, Mapping) and t.get("type") == "function" and isinstance(t.get("function"), Mapping)
+            and isinstance(t["function"].get("name"), str) for t in tools):
         raise Refused("tools is a list of functions, each {type: function, function: {name, description, parameters}}")
+    for tool in tools:
+        said = tool["function"].get("parameters")
+        if not isinstance(said, Mapping | None) or not isinstance((said or {}).get("properties"), Mapping | None):
+            raise Refused(f"{tool['function']['name']}: a function's parameters are a JSON schema of an object, its properties an object too")
 
 
 def _named(choice, tools: Sequence[Mapping]) -> str | None:

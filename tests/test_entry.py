@@ -322,3 +322,22 @@ def test_harmony_messages_to_a_tool_come_back_as_calls_with_the_tools_named_and_
     [calls] = [p for p in given if isinstance(p, Calls)]
     assert [(c["function"]["name"], c["function"]["arguments"]) for c in calls.calls] == [("get_weather", '{"a":1}'), ("get_time", "{}")]
     assert not [p for p in given if isinstance(p, str)] and [p for p in given if isinstance(p, Thought)]
+
+
+def test_a_conversation_or_a_tool_of_the_wrong_shape_is_refused_in_words_not_with_a_mistake():
+    asks = dict(kind="batch", equivalence="quality", max_tokens=4)
+    call = {"id": "a", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    turns = lambda made, answer: [{"role": "user", "content": "x"}, {"role": "assistant", "content": None, "tool_calls": [made]},  # noqa: E731
+                                  {"role": "tool", "content": "1", **answer}]
+    for bad in ([], {}, 5):
+        with pytest.raises(Refused, match="are text"):
+            an_entry().submit("m", turns({**call, "id": bad}, {}), **asks)
+        with pytest.raises(Refused, match="are text"):
+            an_entry().submit("m", turns(call, {"tool_call_id": bad}), **asks)
+    with pytest.raises(Refused, match="a function with its name"):
+        an_entry().submit("m", turns({**call, "function": 5}, {}), **asks)
+    with pytest.raises(Refused, match="list of functions"):
+        an_entry().submit("m", "x", tools=[{"type": "function", "function": 5}], **asks)
+    for parameters in (5, [1], {"properties": 5}, {"properties": ["a"]}):
+        with pytest.raises(Refused, match="JSON schema of an object"):
+            an_entry().submit("m", "x", tools=[{"type": "function", "function": {"name": "f", "parameters": parameters}}], **asks)

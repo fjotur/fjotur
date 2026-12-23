@@ -54,6 +54,9 @@ def test_a_value_is_read_by_the_first_type_its_schema_names_and_as_json_where_it
     assert read_of({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "null") is None
     assert read_of({"type": ["integer", "string"]}, "7") == 7 and read_of({"type": ["integer", "string"]}, "seven") == "seven"
     assert read_of({"enum": [1, 2]}, "1") == 1 and read_of({}, "7") == 7 and read_of(True, "7") == 7
+    for said in ({"anyOf": 5}, {"oneOf": "string"}, {"anyOf": {"type": "string"}}, {"anyOf": [5, None]}, {"type": 5}, {"type": [5]}, {"enum": 5}):
+        assert read_of(said, "7") == 7  # (no schema anything goes by: as where it says nothing)
+    assert read_of({"anyOf": 5, "oneOf": [{"type": "string"}]}, "7") == "7"
     assert read_of({"type": "string"}, "null") == "null" and read_of({"enum": ["null", "x"]}, "null") == "null"
 
 
@@ -67,3 +70,11 @@ def test_true_and_none_as_a_template_that_writes_python_s_words_has_them():
 def test_an_earlier_call_that_was_given_nothing_has_no_arguments(nothing):
     [shown] = arguments_as_objects([{"role": "assistant", "content": None, "tool_calls": [{"function": {"name": "f", **nothing}}]}])
     assert shown["tool_calls"][0]["function"] == {"name": "f", "arguments": {}}
+
+
+@pytest.mark.parametrize("schema, required", [(True, []), (5, []), ({"enum": 5}, []), ({"type": "string"}, 5)])
+def test_a_schema_no_value_can_be_held_to_makes_no_grammar_and_the_call_is_still_read(schema, required):
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {"properties": {"a": schema}, "required": required}}}]
+    with pytest.raises(ValueError, match="held to"):
+        FunctionTags().grammar(tools)
+    assert FunctionTags().read("<tool_call>\n<function=f>\n<parameter=a>\nx\n</parameter>\n</function>\n</tool_call>", tools)
