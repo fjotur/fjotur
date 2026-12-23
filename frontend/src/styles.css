@@ -236,7 +236,7 @@ input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 
 /* Unseen, not gone: the Tab key still comes to them, and then they show. */
 .hover-actions .actions > :not(.shown) { opacity: 0; }
 .hover-actions:hover .actions > *, .hover-actions:focus-within .actions > * { opacity: 1; }
-@media (hover: none) { .hover-actions .actions > * { opacity: 1; } }
+@media (hover: none) { .hover-actions .actions > :not(.shown) { opacity: 1; } } /* a finger has no hover to show them by */
 
 .links { display: flex; flex-wrap: wrap; gap: 16px 48px; font-size: 14px; }
 .links a { padding: 12px 0; }
