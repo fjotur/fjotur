@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fjotur — Connect your devices. Run LLMs none of them can run alone.</title>
-<meta name="description" content="Fjotur connects the Mac, Windows and Linux computers you already have to run an LLM too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.">
+<meta name="description" content="Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together, and shares a big batch of work across them. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.">
 <link rel="canonical" href="https://fjotur.com/">
 <link rel="alternate" hreflang="en" href="https://fjotur.com/">
 <link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/">
@@ -15,14 +15,14 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Fjotur">
 <meta property="og:title" content="Fjotur — Connect your devices. Run LLMs none of them can run alone.">
-<meta property="og:description" content="Fjotur connects the Mac, Windows and Linux computers you already have to run an LLM too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.">
+<meta property="og:description" content="Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together, and shares a big batch of work across them. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.">
 <meta property="og:url" content="https://fjotur.com/">
 <meta property="og:locale" content="en_US">
 <meta property="og:image" content="https://fjotur.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur connects the Mac, Windows and Linux computers you already have to run an LLM too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.", "url": "https://fjotur.com/", "inLanguage": "en", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "1.10.1", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Fjotur", "description": "Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together, and shares a big batch of work across them. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.", "url": "https://fjotur.com/", "inLanguage": "en", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "1.10.1", "downloadUrl": "https://github.com/fjotur/fjotur/releases/latest", "license": "https://www.apache.org/licenses/LICENSE-2.0", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "sameAs": ["https://github.com/fjotur/fjotur"]}</script>
 <link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
@@ -82,7 +82,7 @@
 
   .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
   .hero h1 { font-size: 72px; line-height: 1.12; letter-spacing: -0.035em; max-width: 880px; margin: 120px 0 0; }
-  html[lang^="zh"] .hero h1 { word-break: keep-all; }
+  html[lang^="zh"] .hero h1 { word-break: keep-all; overflow-wrap: anywhere; } /* a clause longer than a phone is wide still breaks */
   /* The model strip: the Mac's layers dark, the PC's light, and a word in blue passing through all forty. */
   .flow { margin-top: 96px; }
   .who, .bar { display: grid; grid-template-columns: repeat(40, minmax(0, 1fr)); gap: 4px; }
@@ -262,11 +262,11 @@
 
   <div class="story">
     <div class="scenes">
-      <div class="scene" data-scene="1"><h2 data-t="f1t">Run LLMs that don't fit</h2><p data-t="f1">Fjotur splits the LLM into parts and has each machine run its own part, so as long as their memory adds up, one as big as Qwen4-35B-A3B runs, with a context of up to 128K.</p></div>
-      <div class="scene" data-scene="2"><h2 data-t="f2t">Lose a machine, keep the answer</h2><p data-t="f2">If a machine leaves halfway through an answer and another has room for its part, that one picks it up and finishes it, and not a single word changes.</p></div>
-      <div class="scene" data-scene="3"><h2 data-t="f3t">Different vendors, same text</h2><p data-t="f3">As long as the question, temperature and seed are the same, a Mac, an NVIDIA card and a processor all write exactly the same text.</p></div>
-      <div class="scene" data-scene="4"><h2 data-t="f5t">Steps aside when you need it</h2><p data-t="f5">When you have a game or video in full screen, or unplug a laptop so it runs on its battery, that machine steps aside for you, and once you leave full screen or plug it back in, it picks up again.</p></div>
-      <div class="scene" data-scene="5"><h2 data-t="f4t">Plug in your apps</h2><p data-t="f4">Fjotur gives you an OpenAI-compatible URL and key, so chat apps, code editors and your own programs can connect to it directly.</p></div>
+      <div class="scene" data-scene="1"><h2 data-t="f1t">Put their memory together</h2><p data-t="f1">Fjotur splits the LLM into parts and has each machine run its own part. The more memory they lend between them, the bigger the LLM they can run and the longer its context, up to 128K for Qwen4-35B-A3B.</p></div>
+      <div class="scene" data-scene="2"><h2 data-t="f2t">Lose a machine, keep the answer</h2><p data-t="f2">If a machine leaves halfway through an answer and another can take over its part, the answer pauses, then carries on without a single word changed. Only the machine that runs the pool has to stay on.</p></div>
+      <div class="scene" data-scene="3"><h2 data-t="f3t">Different vendors, same text</h2><p data-t="f3">As long as the question, temperature and seed are the same, Qwen4-35B-A3B writes exactly the same text on a Mac's processor, a PC's processor and an NVIDIA card.</p></div>
+      <div class="scene" data-scene="4"><h2 data-t="f5t">Steps aside when you need it</h2><p data-t="f5">When a Mac or Windows PC has a game or video in full screen, or a laptop is unplugged and runs on its battery, that machine steps aside for you, and once you leave full screen or plug it back in, it picks up again.</p></div>
+      <div class="scene" data-scene="5"><h2 data-t="f4t">Plug in your apps</h2><p data-t="f4">Fjotur gives you an OpenAI-compatible URL and key, so chat apps and your own programs can connect to it.</p></div>
     </div>
     <div class="stage" id="stage" data-scene="1" aria-hidden="true">
       <div class="rows">
@@ -292,7 +292,7 @@
       <button role="tab" data-os="linux" aria-selected="false">Linux</button>
     </div>
     <div class="cmd"><code id="cmd"></code><button class="copy" id="copy" data-t="copy">Copy</button></div>
-    <p class="note" data-t="installNote">Paste this one line on every machine; you don't need admin rights.</p>
+    <p class="note" data-t="installNote">Paste this one line on every machine; installing needs no admin rights.</p>
     <p class="note" id="linuxNote" data-t="linuxNote" hidden>If it says curl is not found, as on a freshly installed Ubuntu desktop, run sudo apt install curl first, then paste the line again. Only that step asks for an administrator's password.</p>
     <details id="check" hidden>
       <summary data-t="checkTitle">Check it before running it</summary>
@@ -302,10 +302,10 @@
   </div></section>
 
   <section class="reveal">
-    <h2 data-t="stepsTitle">About 15 minutes</h2>
+    <h2 data-t="stepsTitle">About 15 minutes, plus the model download</h2>
     <ol class="steps">
       <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg></span><span data-t="step1">First, put every machine on the same network: the same Wi-Fi or cable.</span></li>
-      <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></span><span data-t="step2">Next, paste the line above on the machine that is usually on. When it finishes, Fjotur's page opens by itself: pick an LLM and click Create to start the pool.</span></li>
+      <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></span><span data-t="step2">Next, paste the line above on the machine that is usually on. When it finishes, Fjotur's page opens by itself: pick an LLM and click Create to start the pool. If this machine runs Windows, it asks once for an administrator's approval; click Yes.</span></li>
       <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg></span><span data-t="step3">Then click Add device on that page to get an invite code.</span></li>
       <li><span class="si"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m11 6 1.5-1.5a5 5 0 0 1 8.415 3.51A5 5 0 0 1 19.5 11.5L18 13"/><path d="m13 18-1.5 1.5a5 5 0 0 1-8.415-3.51A5 5 0 0 1 4.5 12.5L6 11"/><path d="m9 15 6-6"/></svg></span><span data-t="step4">Finally, paste the same line on each other machine, then run fjotur join and paste the invite code.</span></li>
     </ol>
@@ -313,14 +313,14 @@
 
   <section class="reveal">
     <h2 data-t="needTitle">You need</h2>
-    <p data-t="need">You need two or more computers on one network: Macs with Apple silicon, Windows PCs or Linux machines (tested on Ubuntu 24.04). NVIDIA cards are put to work too; AMD and Intel cards aren't supported yet. There is nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.</p>
+    <p data-t="need">One computer is enough to start: a Mac with Apple silicon, a Windows PC or a Linux machine (tested on Ubuntu 24.04). For a bigger LLM or a longer context, add more on the same network. NVIDIA cards are put to work too; AMD and Intel cards aren't supported yet. There is nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now.</p>
   </section>
 
   <section id="pricing"><div class="reveal">
     <h2 class="big" data-t="priceTitle">Pricing</h2>
     <div class="plans">
       <div><h3 data-t="freeTitle">Personal: free</h3><p data-t="free">Pooling your own machines stays free: the pool, the local page, the OpenAI-compatible endpoint and the MCP server will not be taken out of the free edition and sold back to you. The engine and the personal pool stay Apache 2.0, with no account to sign up for.</p></div>
-      <div><h3 data-t="teamTitle">Teams and companies</h3><p data-t="team">Run work on the Macs and PCs your company already has, with the data staying on your own machines.</p><p class="pays" data-t="teamPays">Teams will pay for what they use together:</p><ul class="feats"><li data-t="teamF1">A job queue and history the whole team shares</li><li data-t="teamF2">Pinned LLMs and settings, so everyone uses the same ones</li><li data-t="teamF3">Rerunning a job on another machine in one click</li><li data-t="teamF4">Checking results against each other on different devices, as a step in your workflow</li><li data-t="teamF5">Usage across the team</li></ul><p data-contact hidden data-t="teamAsk">If you'd like to use it in your team, write to us.</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">Email us</a></div>
+      <div><h3 data-t="teamTitle">Teams and companies</h3><p data-t="team">Run work on the Macs and PCs your company already has, with the data staying on your own machines.</p><p class="pays" data-t="teamPays">Not available yet. Teams will pay for what they use together:</p><ul class="feats"><li data-t="teamF1">A job queue and history the whole team shares</li><li data-t="teamF2">Pinned LLMs and settings, so everyone uses the same ones</li><li data-t="teamF3">Rerunning a job on another machine in one click</li><li data-t="teamF4">Checking results against each other on different devices, as a step in your workflow</li><li data-t="teamF5">Usage across the team</li></ul><p data-contact hidden data-t="teamAsk">If you'd like to use it in your team, write to us.</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">Email us</a></div>
     </div>
   </div></section>
   </div>

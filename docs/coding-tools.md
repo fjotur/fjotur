@@ -109,7 +109,12 @@ about 3,000, its tools `exec_command` and `write_stdin` and its question to the 
   2.1.337 (`CLAUDE_CODE_SIMPLE=1`, its compaction off) got all four right in 26.3, 6.4, 25.3 and 7.3 seconds, and
   OpenCode 1.19.6 (the `fjotur` agent) in 58.6, 11.0, 33.8 and 9.7 seconds, its first turn including the request that
   names the conversation, and Codex 0.177.4 (`--profile fjotur`) in 34.4, 5.5, 10.9 and 5.6 seconds. On Qwen2.5 1.5B Claude Code's turns took 0.9 to 5.3 seconds, but the model is too small to
-  write code: it called a tool that does not exist, said it had no permission to write, and wrote no file.
-- **Speed decides how usable it is.** An agent sends many turns, each one reading what is new and then writing, so a
-  turn takes as long as your machines take to write its answer; a model that thinks before it answers takes longer per
+  write code: it called a tool that does not exist, said it had no permission to write, and wrote no file. Four short turns are a check that the tools connect, not a
+  measure of everyday coding.
+- **Look whether your pool remembers the conversation.** A coding tool sends its whole conversation with every turn.
+  While the pool remembers it, a turn reads only what is new; otherwise every turn reads all of it again, and the wait
+  grows with the conversation. As installed, a pool often remembers none:
+  [how to see it, and how to have it remember one](host.md#remembering-conversations).
+- **Speed decides how usable it is.** An agent sends many turns, each one read and then answered, so a
+  turn takes as long as your machines take to do both; a model that thinks before it answers takes longer per
   turn.

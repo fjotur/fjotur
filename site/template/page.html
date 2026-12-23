@@ -64,7 +64,7 @@
 
   .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
   .hero h1 { font-size: 72px; line-height: 1.12; letter-spacing: -0.035em; max-width: 880px; margin: 120px 0 0; }
-  html[lang^="zh"] .hero h1 { word-break: keep-all; }
+  html[lang^="zh"] .hero h1 { word-break: keep-all; overflow-wrap: anywhere; } /* a clause longer than a phone is wide still breaks */
   /* The model strip: the Mac's layers dark, the PC's light, and a word in blue passing through all forty. */
   .flow { margin-top: 96px; }
   .who, .bar { display: grid; grid-template-columns: repeat(40, minmax(0, 1fr)); gap: 4px; }

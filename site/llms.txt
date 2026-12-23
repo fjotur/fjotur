@@ -2,15 +2,15 @@
 
 > Connect your devices. Run LLMs none of them can run alone.
 
-Fjotur connects the Mac, Windows and Linux computers you already have to run an LLM too big for any one of them, and shares a big batch of work across them. Whichever device does the work, it writes the same words, and if one is switched off mid-answer while another has room for its part, the answer carries on with the same words. It is open source and free, and your data stays on your own machines the whole time.
+Fjotur connects the Mac, Windows and Linux computers you already have to run one LLM together, and shares a big batch of work across them. If one is switched off mid-answer and another can take over its part, the answer carries on with the same words. It is open source and free, and it all runs on your own machines.
 
-- Run LLMs that don't fit: Fjotur splits the LLM into parts and has each machine run its own part, so as long as their memory adds up, one as big as Qwen4-35B-A3B runs, with a context of up to 128K.
-- Lose a machine, keep the answer: If a machine leaves halfway through an answer and another has room for its part, that one picks it up and finishes it, and not a single word changes.
-- Different vendors, same text: As long as the question, temperature and seed are the same, a Mac, an NVIDIA card and a processor all write exactly the same text.
-- Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps, code editors and your own programs can connect to it directly.
-- Steps aside when you need it: When you have a game or video in full screen, or unplug a laptop so it runs on its battery, that machine steps aside for you, and once you leave full screen or plug it back in, it picks up again.
+- Put their memory together: Fjotur splits the LLM into parts and has each machine run its own part. The more memory they lend between them, the bigger the LLM they can run and the longer its context, up to 128K for Qwen4-35B-A3B.
+- Lose a machine, keep the answer: If a machine leaves halfway through an answer and another can take over its part, the answer pauses, then carries on without a single word changed. Only the machine that runs the pool has to stay on.
+- Different vendors, same text: As long as the question, temperature and seed are the same, Qwen4-35B-A3B writes exactly the same text on a Mac's processor, a PC's processor and an NVIDIA card.
+- Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps and your own programs can connect to it.
+- Steps aside when you need it: When a Mac or Windows PC has a game or video in full screen, or a laptop is unplugged and runs on its battery, that machine steps aside for you, and once you leave full screen or plug it back in, it picks up again.
 
-You need: You need two or more computers on one network: Macs with Apple silicon, Windows PCs or Linux machines (tested on Ubuntu 24.04). NVIDIA cards are put to work too; AMD and Intel cards aren't supported yet. There is nothing else to install and nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now. If you only have one computer, Fjotur can't help you.
+You need: One computer is enough to start: a Mac with Apple silicon, a Windows PC or a Linux machine (tested on Ubuntu 24.04). For a bigger LLM or a longer context, add more on the same network. NVIDIA cards are put to work too; AMD and Intel cards aren't supported yet. There is nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now.
 
 Personal: free. Pooling your own machines stays free: the pool, the local page, the OpenAI-compatible endpoint and the MCP server will not be taken out of the free edition and sold back to you. The engine and the personal pool stay Apache 2.0, with no account to sign up for.
 
