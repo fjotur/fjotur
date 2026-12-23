@@ -28,8 +28,15 @@ TIMEOUT_S = 120
 def fetch(opener: Callable, url: str, into: pathlib.Path) -> None:
     try:
         with opener(url, timeout=TIMEOUT_S) as answer, open(into, "wb") as f:
+            said = getattr(answer, "headers", None) and answer.headers.get("Content-Length")
+            had = 0
             while chunk := answer.read(1 << 20):
                 f.write(chunk)
+                had += len(chunk)
+            # A connection that ends early ends the reading as if that were all: told apart here, by the length the server
+            # said, from a file that is not the one signed. Whatever came whole is still checked against the signature.
+            if said is not None and had < int(said):
+                raise OSError(f"the download of {into.name} broke off ({had} of {int(said)} bytes)")
     except http.client.HTTPException as e:  # not an OSError: the connection ended before all of it was here, say
         raise OSError(f"the download of {into.name} broke off ({type(e).__name__})") from e
 

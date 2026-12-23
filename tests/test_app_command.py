@@ -1076,3 +1076,38 @@ def test_the_machine_that_made_a_pool_does_not_give_its_place_in_it_to_an_invite
         assert code == 2 and "this machine made a pool" in said and not hosts
         assert (settings.read_text(), (tmp_path / "secrets" / "credential.json").read_text()) == before
         assert joining.pending(tmp_path) is None  # and the invite is still good, for the machine it is for
+
+
+def test_a_pool_whose_own_machine_lends_nothing_says_what_it_waits_for_and_how_the_others_join(tmp_path):
+    def waited(seconds):
+        raise AssertionError("waited for what only another machine can bring")
+
+    code, said = run(["pool", "create", "--settings", str(tmp_path / "host.toml")], tmp_path, reach=Reach(), stock=lambda: A_MAC,
+                     ask=lambda prompt: "n", sleep=waited)
+    assert code == 0 and "this machine lends nothing" in said and "fjotur invite" in said
+
+
+def test_a_request_that_comes_while_its_owner_is_asked_keeps_the_model_it_needs(tmp_path):
+    settings, small, larger = tmp_path / "host.toml", "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct"
+    run(["pool", "create", "--yes", "--no-wait", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    made = settings.read_text()
+    pool = lambda working: snapshot.write(tmp_path / "pool.json", {"models": {small: {"layout": "24 layers", "working": working}}})  # noqa: E731
+    pool(False)
+
+    def asked(prompt):
+        pool(True)
+        return "y"
+
+    code, said = run(["pool", "create", "--no-wait", "--model", larger, "--settings", str(settings)], tmp_path, ask=asked)
+    assert code == 2 and "being answered" in said and settings.read_text() == made
+
+
+def test_stopping_the_host_is_noted_for_an_upgrade_until_it_is_kept_running_again(tmp_path):
+    from fjotur.install_release import STOPPED
+
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "mbp"\n')
+    run(["uninstall", "--settings", str(settings)], tmp_path)
+    assert (tmp_path / STOPPED).exists()
+    run(["install", "--settings", str(settings)], tmp_path)
+    assert not (tmp_path / STOPPED).exists()

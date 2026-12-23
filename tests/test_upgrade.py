@@ -175,3 +175,20 @@ def test_a_download_that_breaks_off_is_said_and_the_version_here_goes_on(tmp_pat
 
     with pytest.raises(OSError, match="broke off"):  # what an upgrade says and goes on from, as any failure to download
         fetch(lambda url, timeout: BreaksOff(), "https://example.invalid/manifest.json", tmp_path / "manifest.json")
+
+
+def test_a_connection_that_ends_early_is_a_download_that_broke_off_and_a_whole_file_that_differs_is_not(tmp_path):
+    """The first is the network's doing, and to be tried again; what came whole goes on to be checked as it is."""
+    from fjotur.upgrade import fetch
+
+    class Answer(io.BytesIO):
+        def __init__(self, data, length):
+            super().__init__(data)
+            self.headers = {} if length is None else {"Content-Length": str(length)}
+
+    into = tmp_path / "fjotur.whl"
+    with pytest.raises(OSError, match="broke off .3 of 10 bytes."):
+        fetch(lambda url, timeout: Answer(b"abc", 10), "https://example.invalid/x", into)
+    for length in (3, None):
+        fetch(lambda url, timeout, length=length: Answer(b"abc", length), "https://example.invalid/x", into)
+        assert into.read_bytes() == b"abc"

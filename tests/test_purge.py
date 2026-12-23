@@ -58,8 +58,9 @@ def test_purge_lists_asks_and_removes_only_on_a_yes(tmp_path):
     calls = []
     code, said = run(["uninstall", "--purge"], home, environ=environ, run_host=calls.append, ask=lambda prompt: "")
     assert code == 1 and "nothing removed" in said and settings.exists() and "Fjotur.app" in said
+    assert calls == []  # what ran runs on
+    code, said = run(["uninstall", "--purge"], home, environ=environ, run_host=calls.append, ask=lambda prompt: "y")
     assert calls == [["uninstall-service", "--settings", str(settings / "host.toml")]]
-    code, said = run(["uninstall", "--purge"], home, environ=environ, ask=lambda prompt: "y")
     assert code == 0 and not settings.exists() and not command.is_symlink()
     assert not (home / ".local" / "share" / "fjotur").exists() and (home / ".cache" / "uv").exists()
     code, said = run(["uninstall", "--purge", "--yes"], home, environ=environ)

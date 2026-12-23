@@ -41,7 +41,7 @@ import sys
 import time
 from typing import Callable
 
-from . import snapshot
+from . import install_release, snapshot
 
 def _version() -> str:
     """The version of the code that runs: the source's own when it runs from a checkout (a deployed copy may sit beside
@@ -126,7 +126,7 @@ def _ago(seconds: float) -> str:
     return f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
-LEFT = "left-pool"  # beside the settings: this machine left its pool (``fjotur leave``), until it joins one again
+LEFT, STOPPED = install_release.LEFT, install_release.STOPPED
 
 
 def status_lines(state: dict | None, age: float | None, settings: pathlib.Path) -> list[str]:
@@ -319,8 +319,11 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
                      later=remove_later, stop=lambda: run_host(["uninstall-service", "--settings", str(settings)]))
     if args.what in ("install", "uninstall"):
         run_host([f"{args.what}-service", "--settings", str(settings), *args.rest])
+        if args.what == "uninstall" and settings.parent.exists():
+            (settings.parent / STOPPED).write_text("", encoding="utf-8")
         if args.what == "install":
-            (settings.parent / LEFT).unlink(missing_ok=True)
+            for mark in install_release.NOT_KEPT:
+                (settings.parent / mark).unlink(missing_ok=True)
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "settings-path").write_text(str(settings), encoding="utf-8")  # so that every later `fjotur` finds them
         return 0
@@ -693,7 +696,8 @@ def _keep_running(settings: pathlib.Path, rest: list[str], say, run_host, folder
         say("not kept running (--no-install): `fjotur install` when ready")
         return False
     run_host(["install-service", "--settings", str(settings)])
-    (settings.parent / LEFT).unlink(missing_ok=True)
+    for mark in install_release.NOT_KEPT:
+        (settings.parent / mark).unlink(missing_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "settings-path").write_text(str(settings), encoding="utf-8")
     return True
@@ -922,7 +926,10 @@ def _new_pool(settings: pathlib.Path, rest: list[str], say, *, reach, stock, ask
     say(f"pool {pool}: {machine} is its driver, serving {model}; its settings are {settings}")
     kept = _keep_running(settings, rest, say, run_host, folder)
     needs = needs_gib(models[model], units, shelf)
-    if units and named and lendable is not None and needs is not None and needs > lendable:  # to be made up by the others
+    if not units:
+        say(f"this machine lends nothing: the pool answers once other machines of it lend enough for {model}"
+            + (f" (some {needs:.1f} GiB)" if needs is not None else ""))
+    elif named and lendable is not None and needs is not None and needs > lendable:  # to be made up by the others
         say(f"{model} needs some {needs:.1f} GiB lent and this machine can lend {lendable:.1f} GiB now: it starts once other machines "
             "of the pool lend the rest")
     elif kept and follow_after:
@@ -993,13 +1000,21 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
     if served and "--also" in before.front.args:
         say("this pool serves several models: choose them on its page (`fjotur open`)")
         return 2
-    try:
-        batches = open_in(settings.parent / "batches.db")
-    except sqlite3.Error as e:
-        say(f"nothing changed: whether a batch still needs the model served now cannot be read ({e})")
-        return 2
-    if any(m.get("working") for m in served.values()) or batches:
-        say("a request is being answered, or a batch runs or waits: the model it needs stays; try again once they end")
+
+    def needed_now() -> bool:
+        """Whether something still needs the model served now, with what it is said; looked at anew each time."""
+        found, _ = snapshot.read(settings.parent / "pool.json", clock)
+        working = any(m.get("working") for name, m in ((found or {}).get("models") or {}).items() if name in served)
+        try:
+            batches = open_in(settings.parent / "batches.db")
+        except sqlite3.Error as e:
+            say(f"nothing changed: whether a batch still needs the model served now cannot be read ({e})")
+            return True
+        if working or batches:
+            say("a request is being answered, or a batch runs or waits: the model it needs stays; try again once they end")
+        return bool(working or batches)
+
+    if needed_now():
         return 2
     units, reading = before.units, _reading(memory_now)
     shelf = catalog.Shelf(settings.parent / "models")
@@ -1032,6 +1047,8 @@ def _serve_instead(settings: pathlib.Path, rest: list[str], say, run_host, folde
             say("(no answer: no; add --yes to change without being asked)")
         if answer not in ("y", "yes"):
             say("nothing changed")
+            return 2
+        if needed_now():  # one that came while its owner was asked
             return 2
     # A length or a type its owner chose for the model before stays, for when it is served again: the host leaves out
     # of what it starts the front with whatever is for a model not served (``plan.args_for_served``).

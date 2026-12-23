@@ -148,7 +148,7 @@ def swap():
             os.replace(old, command)
         raise
 try:
-    for _ in range(1200):
+    for _ in range(3600):
         if not still():
             break
         try:
@@ -178,19 +178,43 @@ def once_ended(words: list[str]) -> None:
 
 def link(places: Places, env: pathlib.Path, later: Callable = once_ended) -> bool:
     """Point the ``fjotur`` command at ``env``'s: in one step on macOS and Linux. On Windows it is a copy, put in its
-    place now, or, where the command is the one doing this, once that has ended (``later``). Whether it is done."""
-    done = True
+    place now, or, where the command is the one doing this, once that has ended (``later``). Whether it is done.
+
+    Which environment is the one here is written down before what is left running is started: that looks whether it is
+    still this one, and would go away for good if it looked first. The copy is made whole beside the command before
+    anything of the command is moved, so that a disk that is full leaves the command there was."""
+    done, before = True, places.current()
+    noted = places.envs / "command"
     places.bin.mkdir(parents=True, exist_ok=True)
     command = places.command()
     if places.windows:
+        stamp = time.time_ns()
+        whole, old = (command.with_name(f"fjotur.{stamp}.{end}") for end in ("new", "old"))
         try:
-            if command.exists():
-                command.replace(command.with_name(f"fjotur.{time.time_ns()}.old"))
-            shutil.copy2(places.in_env(env), command)
+            shutil.copy2(places.in_env(env), whole)
+            noted.write_text(str(env), encoding="utf-8")
+            moved = command.exists()
+            if moved:
+                command.replace(old)
+            try:
+                whole.replace(command)
+            except OSError:
+                if moved:
+                    old.replace(command)
+                raise
         except PermissionError:
+            whole.unlink(missing_ok=True)
+            noted.write_text(str(env), encoding="utf-8")
             later([str(env / "Scripts" / "python.exe"), "-I", "-c", SWAP, str(places.in_env(env)), str(command),
                    str(places.envs / "command"), str(env)])
             done = False
+        except OSError:
+            whole.unlink(missing_ok=True)
+            if before is None:
+                noted.unlink(missing_ok=True)
+            else:
+                noted.write_text(before, encoding="utf-8")
+            raise
         for old in places.bin.glob("fjotur.*.old"):
             try:
                 old.unlink()
@@ -201,7 +225,7 @@ def link(places: Places, env: pathlib.Path, later: Callable = once_ended) -> boo
         partial.unlink(missing_ok=True)
         partial.symlink_to(places.in_env(env))
         partial.replace(command)
-    (places.envs / "command").write_text(str(env), encoding="utf-8")
+        noted.write_text(str(env), encoding="utf-8")
     return done
 
 
@@ -260,6 +284,16 @@ def came_up(places: Places, env: pathlib.Path, *, clock=time.monotonic, sleep=ti
         sleep(1.0)
 
 
+LEFT = "left-pool"  # beside the settings: this machine left its pool (``fjotur leave``), until it joins one again
+STOPPED = "not-kept"  # beside the settings: its owner stopped keeping its host running (``fjotur uninstall``)
+NOT_KEPT = (LEFT, STOPPED)
+
+
+def host_kept(places: Places) -> bool:
+    """Whether this machine's host was ever kept running: ``fjotur install`` notes where its settings are."""
+    return (places.settings / "settings-path").exists()
+
+
 def started_file(places: Places) -> pathlib.Path:
     noted = places.settings / "settings-path"  # where this machine's settings are, as `fjotur install` noted it
     return pathlib.Path(noted.read_text(encoding="utf-8").strip()).parent / STARTED
@@ -280,6 +314,7 @@ def _back_to(places: Places, previous: str | None, env: pathlib.Path, why: str, 
         run([str(places.in_env(env)), "uninstall"])  # its host ended, and not started again by the system meanwhile
     except (OSError, subprocess.CalledProcessError):
         pass  # (the version before writes the same service, whatever is left of this one)
+    (started_file(places).parent / STOPPED).unlink(missing_ok=True)  # stopped by this, not by its owner
     try:
         link(places, before)
         run([str(places.in_env(before)), "install"])
@@ -307,7 +342,11 @@ def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: b
     previous = places.current()
     if not link(places, env):
         say("the fjotur command itself is changed for the new one a moment after this one ends")
-    if (places.settings / "settings-path").exists():  # its host is kept running: from now on, from the new environment
+    stopped = next((mark for mark in NOT_KEPT if host_kept(places) and (started_file(places).parent / mark).exists()), None)
+    if stopped is not None:  # its owner stopped its host: a new version is no reason to start it
+        say("Fjotur is not kept running on this machine, and stays so"
+            + (": it left its pool" if stopped == LEFT else "") + " (`fjotur install` starts it)")
+    elif host_kept(places):  # from now on, from the new environment
         try:
             started_file(places).unlink(missing_ok=True)
             run([str(places.in_env(env)), "install"])

@@ -398,3 +398,50 @@ def test_a_release_is_remembered_where_it_is_the_one_that_is_here_afterwards(tmp
     assert (code in (None, 0)) is (came == "up")
     found = release_manifest.Seen(places["settings"] / "release-seen.json").newest("stable")
     assert (found and found[0]) == seen
+
+
+def test_which_version_is_here_is_noted_before_what_changes_the_command_is_started(tmp_path, monkeypatch):
+    """What is left running looks whether this is still the version here: started first, it would find the one before."""
+    places = windows_places(tmp_path)
+    install_release.link(places, places.envs / "1.0")
+    real = pathlib.Path.replace
+
+    def in_use(self, target):
+        if self == places.command():
+            raise PermissionError(13, "in use", str(self), 32)
+        return real(self, target)
+
+    monkeypatch.setattr(pathlib.Path, "replace", in_use)
+    seen = []
+    install_release.link(places, places.envs / "1.1", lambda words: seen.append((places.envs / "command").read_text()))
+    assert seen == [str(places.envs / "1.1")]
+    assert there(places) == {"fjotur.exe": "1.0"}  # nothing half made is left beside it
+
+
+def test_a_disk_that_is_full_leaves_the_windows_command_there_was(tmp_path, monkeypatch):
+    places = windows_places(tmp_path)
+    install_release.link(places, places.envs / "1.0")
+
+    def full(source, target):
+        pathlib.Path(target).write_text("ha")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(install_release.shutil, "copy2", full)
+    with pytest.raises(OSError, match="No space left"):
+        install_release.link(places, places.envs / "1.1", lambda words: pytest.fail("nothing to wait for"))
+    assert there(places) == {"fjotur.exe": "1.0"} and places.current() == str(places.envs / "1.0")
+
+
+@pytest.mark.parametrize("mark", install_release.NOT_KEPT)
+def test_a_new_version_does_not_start_a_host_its_owner_stopped(tmp_path, mark):
+    places, ran, said = windows_places(tmp_path), [], []
+    install_release.link(places, places.envs / "1.0")
+    here = tmp_path / "here"
+    here.mkdir()
+    places.settings.mkdir()
+    (places.settings / "settings-path").write_text(str(here / "host.toml"))
+    (here / mark).write_text("")
+    install_release.switch(places, places.envs / "1.1", uv="uv", run=ran.append, tool=False, say=said.append,
+                           up=lambda *args, **more: pytest.fail("no host was started"))
+    assert ran == [] and places.current() == str(places.envs / "1.1") and (here / mark).exists()
+    assert any("not kept running" in line for line in said)
