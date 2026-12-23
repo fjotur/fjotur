@@ -76,6 +76,23 @@ def test_what_stopping_the_host_took_away_itself_is_not_said_to_be_left(tmp_path
     assert code == 0 and str(app) in said and "left " not in said and not settings.exists() and not command.is_symlink()
 
 
+def test_what_the_host_made_after_the_list_and_before_it_stopped_goes_too(tmp_path):
+    import shutil
+
+    home, settings, command = made(tmp_path)
+    models = home / "Library" / "Caches" / "fjotur"
+    shutil.rmtree(models)
+    listed = []
+
+    def ask(prompt):
+        listed.append(models.exists())
+        return "y"
+
+    code, said = run(["uninstall", "--purge"], home, environ={"PATH": str(command.parent)}, ask=ask,
+                     run_host=lambda words: (models / "models").mkdir(parents=True))
+    assert listed == [False] and code == 0 and not models.exists() and said.count(str(models)) == 1
+
+
 def test_a_file_that_goes_while_its_folder_is_removed_does_not_hide_that_the_folder_is_still_there(tmp_path):
     def rmtree(path):
         raise FileNotFoundError(2, "No such file or directory", str(path / "host.log"))

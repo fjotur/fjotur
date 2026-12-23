@@ -691,6 +691,11 @@ def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, comman
             say("nothing removed, and Fjotur runs on as it did (to stop it and keep everything: `fjotur uninstall`)")
             return 1
     stop()
+    listed = {place.path for place in found}
+    for place in places_of.places(system, environ, home, folder, command):  # made by the host after the list, before it stopped
+        if place.path not in listed:
+            say(f"  {place.path}: {place.what}")
+            found.append(place)
     left = []
     for place in found:
         why = places_of.remove(place, rmtree, pathlib.Path.unlink)
