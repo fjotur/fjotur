@@ -141,7 +141,7 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
           </p>
           {error?.code === "cannot_join" ? (
             // Turned away by the meeting point: trying again gives the same answer, so the way on is a report.
-            <a className="btn" href="https://github.com/fjotur/fjotur/issues/new" target="_blank" rel="noreferrer">{t("setup.report")}</a>
+            <div className="row"><a className="button" href="https://github.com/fjotur/fjotur/issues/new" target="_blank" rel="noreferrer">{t("setup.report")}</a></div>
           ) : error && error.code !== "nothing_to_lend" ? (
             <div className="row">
               <button className="primary" disabled={busy} onClick={retry}>{t("retry")}</button>

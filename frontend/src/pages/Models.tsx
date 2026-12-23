@@ -4,7 +4,7 @@ import { useApi, useAct, useNotice, usePoolView } from "../data";
 import { useArrangement } from "../arrangement";
 import * as view from "../view";
 import { plain } from "../i18n";
-import { UpdateLinked, measuringText, paceText, useDownloadPace } from "../parts";
+import { UpdateLinked, measuringText, paceText, shortText, useDownloadPace } from "../parts";
 import { Download, FolderPlus, GripVertical, Icon, MODEL_ICONS, Pencil, Play, RotateCcw, Trash2, X } from "../icons";
 
 // A handle is a focusable element, not a <button>: Firefox starts no drag from a button.
@@ -182,6 +182,7 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
   const act = useAct();
   // Only what the pool serves can differ, so this comes before its running: here the machine takes no part in it.
   // Until devices report how far they have loaded, loading has no percentage to show.
+  const unplaced = view.unplacedLine(m);
   const state = m.different ? plain(t("m.different"))
     : m.measuring ? measuringText(t, m.measuring)
     : m.running ? (m.warmth ? (m.warmth.state === "warming" && m.warmth.progress == null ? t("unitLoadingUnknown") : t(`m.${m.warmth.state}`, { pct: m.warmth.progress ?? 0 })) : t("m.running"))
@@ -189,7 +190,8 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
     : m.downloading ? t("m.downloading", { pct: m.downloading.pct ?? 0 })
     : m.failed ? (m.failed.noRoom ? t("m.noRoom", { missing: view.gib(m.failed.missingBytes) }) : t("m.failed"))
     : m.switching?.state === "went_back" ? t("serve.wentBack", { model: view.shortName(m.switching.to) })
-    : m.short ? (m.short.machine ? t("m.lendMore", { machine: labelOf(m.short.machine), more: view.gib(m.short.bytes) }) : t("m.anotherMachine", { more: view.gib(m.short.bytes) }))
+    : m.short ? shortText(t, m.short, labelOf)
+    : unplaced ? t(unplaced.key)
     : m.ready.length ? t("m.ready") : t("m.unknown");
   // On a member the buttons stay: pressing one says which machine the change is made on.
   const canChange = !m.downloading;
@@ -198,7 +200,9 @@ function ModelRow({ m, fit, scale, singleMax, dropBefore, handle, onDragOver, on
   const need = fit.bytes == null ? null : t(fit.atLeast ? "fit.atLeast" : "fit.need", { size: view.gib(fit.bytes) });
   const share = fit.share == null ? null : t("fit.share", { pct: Math.round(fit.share * 100) });
   const back = !m.different && !m.measuring && !m.running && !m.downloading && !m.failed && m.switching?.state === "went_back" ? m.switching.reason : null;
-  const why = !back ? null
+  const why = m.failed && !m.failed.noRoom && !m.different && !m.running && !m.measuring && !m.downloading && !m.switching ? m.failed.error
+    : unplaced?.words && !m.different && !m.downloading && !m.failed && !m.switching ? unplaced.words
+    : !back ? null
     : back.kind === "lend" ? t("m.lendMore", { machine: back.unit ? unitOf(back.machine, back.unit) : labelOf(back.machine), more: view.gib(back.bytes) })
     : back.kind === "machine" ? t("m.anotherMachine", { more: view.gib(back.bytes) })
     : back.kind === "code" ? t(`serve.why.${back.code}`) : back.words;

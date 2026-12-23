@@ -100,10 +100,30 @@ const POOL_GONE: PoolGone[] = ["driver_unreachable", "not_allowed", "not_driver"
 
 // The host's local interface on this machine. Every request but the plain reads carries the token the host put in
 // the page; the chat goes through the same interface, which adds the front's key, so the page never holds it.
-export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl?: typeof fetch }): Api {
+// The host makes a new token each time it starts, and many settings start it again: a page still open reads the new one
+// from the page the host serves now, and asks once more.
+export function hostApi({ token: first, fetchImpl = fetch }: { token: string; fetchImpl?: typeof fetch }): Api {
+  let token = first;
+  const renewed = async (): Promise<boolean> => {
+    const page = await fetchImpl("/", { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
+    const now = page.match(/<meta\s+name="fjotur-token"\s+content="([^"]+)"/)?.[1];
+    if (!now || now === token) return false;
+    token = now;
+    return true;
+  };
+  const refusedToken = (e: unknown) => e instanceof ApiError && e.code === "bad_token";
   const headers = (signed: boolean) => ({ "Content-Type": "application/json", ...(signed ? { "X-Fjotur-Token": token } : {}) });
 
   async function call<T>(method: string, path: string, body?: unknown, signed = method !== "GET"): Promise<T> {
+    try {
+      return await callOnce<T>(method, path, body, signed);
+    } catch (e) {
+      if (!refusedToken(e) || !(await renewed())) throw e;
+      return callOnce<T>(method, path, body, signed);
+    }
+  }
+
+  async function callOnce<T>(method: string, path: string, body: unknown, signed: boolean): Promise<T> {
     let response: Response;
     try {
       response = await fetchImpl(path, { method, headers: headers(signed), body: body === undefined ? undefined : JSON.stringify(body) });
@@ -147,7 +167,15 @@ export function hostApi({ token, fetchImpl = fetch }: { token: string; fetchImpl
     newKey: () => call("POST", "/api/endpoint/key"),
     leave: (purge = false) => call("POST", "/api/leave", { purge }),
     rename: (machine, displayName) => call("PUT", `/api/machines/${encodeURIComponent(machine)}`, { display_name: displayName }),
-    chat: (args) => streamChat({ ...args, url: "/v1/chat/completions", headers: headers(true), fetchImpl }),
+    chat: async (args) => {
+      const ask = () => streamChat({ ...args, url: "/v1/chat/completions", headers: headers(true), fetchImpl });
+      try {
+        return await ask();
+      } catch (e) {
+        if (!refusedToken(e) || !(await renewed())) throw e;
+        return ask();
+      }
+    },
     catalogReport: () => call("POST", "/api/catalog/report", {}),
     setIdle: (minutes) => call("PUT", "/api/idle", { minutes }),
     usage: async () => {

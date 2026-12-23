@@ -67,6 +67,15 @@ export function failureOf(err: unknown): Failure {
     const after = Number(err.data.retry_after);
     return after > 0 ? { key: "chatBusy", vars: { count: Math.ceil(after / 60) } } : { key: "chatBusyLater" };
   }
+  // Not served now, or not one the entry knows (its refusal of a model has no code of its own).
+  if (err instanceof ApiError && (err.code === "not_served" || err.code === "http_404")) return { key: "chatNotServed" };
+  if (err instanceof ApiError && err.code === "unreachable") return { key: "offlineHost" };
+  if (err instanceof ApiError && err.code === "driver_unreachable") return { key: "chatNoPool" };
+  // The entry behind the page did not answer: it is being started again, or not up yet.
+  if (err instanceof ApiError && err.status === 502) return { key: "chatNotReady" };
+  // The entry gives this no code of its own; words it no longer writes so are shown as they are.
+  const long = (err as Error).message.match(/^the prompt is (\d+) tokens; .* at most (\d+), the prompt and the answer together/);
+  if (long) return { key: "chatTooLong", vars: { tokens: Number(long[1]).toLocaleString(), most: Number(long[2]).toLocaleString() } };
   return { key: "errorGeneric", vars: { msg: (err as Error).message } };
 }
 
@@ -140,8 +149,8 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
         put(chatId, history);
         setWaiting({ chatId, history, ask, at: now() + after * 1000 });
       } else
-      // Broken off after something was written: what was written stays, as a stopped reply.
-      put(chatId, [...history, ended({ ...reply(), ...(written || reasoning ? { stopped: true } : { failed: failureOf(err) }) })]);
+      // Broken off after something was written: what was written stays, and it is said that it broke off.
+      put(chatId, [...history, ended({ ...reply(), ...(written || reasoning ? { broken: true } : { failed: failureOf(err) }) })]);
     }
     if (writingRef.current === w) writingRef.current = null;
     setReading(null);

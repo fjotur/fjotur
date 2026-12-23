@@ -158,6 +158,15 @@ test("a model this machine's app has other files for is told apart; another mach
   expect(of(status, pool)).toBe(false);
 });
 
+test("the pool's model that nothing holds says so, unless how much memory is missing says it better", () => {
+  const of = (whyNot: string | null, short: view.ModelView["short"] = null, running = false) => view.unplacedLine({ whyNot, short, running });
+  expect(of("no device has come yet")).toEqual({ key: "m.waitingDevices", words: null });
+  expect(of("cannot begin on any of these devices")).toEqual({ key: "serve.why.cannot", words: "cannot begin on any of these devices" });
+  expect(of("does not fit", { machine: "mini", bytes: G })).toBeNull();
+  expect(of(null)).toBeNull();
+  expect(of("x", null, true)).toBeNull();
+});
+
 describe("summary", () => {
   test("counts only machines online and names the largest model that fits", () => {
     const list = view.machines(status, pool, NOW);

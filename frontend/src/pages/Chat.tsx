@@ -5,7 +5,7 @@ import { titleOf } from "../chats";
 import { useChats } from "../chatState";
 import { usePoolView } from "../data";
 import * as view from "../view";
-import { CopyButton, PoolStrip, measuringText, warmthText } from "../parts";
+import { CopyButton, PoolStrip, measuringText, shortText, warmthText } from "../parts";
 import { ArrowUp, Brain, Clock, Dices, Gauge, Icon, Layers, Plus, RotateCcw, Square, SquareTerminal, Trash2, X } from "../icons";
 
 const Markdown = lazy(() => import("../Markdown"));
@@ -13,11 +13,13 @@ const canCopy = typeof navigator !== "undefined" && !!navigator.clipboard;
 
 export function Chat() {
   const { t } = useTranslation();
-  const { models, machines } = usePoolView();
+  const { models, machines, labelOf, noPool } = usePoolView();
   const { chats, openId, open, writing, reading, progress, waiting, queued, dropQueued, openChat, removeChat, send, again, stop } = useChats();
   const held = view.holding(machines);
   const runnable = models.filter((m) => m.running);
   const measuring = models.find((m) => m.measuring) || null;
+  // The pool's model that does not fit: what would make it.
+  const short = models.find((m) => m.whyNot && m.short) || null;
   const [model, setModel] = useState<string>("");
   const [think, setThink] = useState(true);
   const input = useRef<HTMLInputElement>(null);
@@ -74,7 +76,12 @@ export function Chat() {
               </button>
             ) : null}
           </div>
-        ) : <p className="muted">{held.length ? t("noModelHeld", { names: held.join(t("listSep")) }) : measuring?.measuring ? measuringText(t, measuring.measuring) : t("noModel")}</p>}
+        ) : (
+          <div className="stack tight muted">
+            <span>{noPool === "driver_unreachable" ? t("chatNoPool") : held.length ? t("noModelHeld", { names: held.join(t("listSep")) }) : measuring?.measuring ? measuringText(t, measuring.measuring) : t("noModel")}</span>
+            {short?.short ? <span>{view.shortName(short.name)} · {shortText(t, short.short, labelOf)}</span> : null}
+          </div>
+        )}
         {!messages.length && runnable.length ? <a className="with-icon muted small coding-link" href="#/api?tab=coding"><Icon of={SquareTerminal} />{t("chatUseCoding")}</a> : null}
         <div className="chat-log">
           {messages.map((m, i) => (m.role === "user"
@@ -137,6 +144,7 @@ function Answer({ message, writing, onAgain }: { message: ChatMessage; writing: 
   const marks: { icon: typeof Gauge; text: string; key?: boolean }[] = [];
   const served = message.extra?.served_by;
   if (message.stopped) bits.push(t("chatStopped"));
+  if (message.broken) bits.push(t("chatBroken"));
   if (message.extra?.cutShort) bits.push(t("cutShort"));
   if (served?.layers?.length) marks.push({ icon: Layers, text: served.layers.map((r) => `${labelOf(r.device.split(".")[0])} ${r.first}–${r.last}`).join(" · ") });
   if (served?.carries) bits.push(t("handedOver"));

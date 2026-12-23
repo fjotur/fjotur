@@ -81,7 +81,9 @@ export function Overview() {
           return units.map((u, i) => {
             // A machine that lends nothing is in the pool but has nothing to be idle or busy with.
             const rowState = view.unitState(m, u);
-            const state = m.stale && m.reportedAt ? t("lastKnown", { ago: ago(t, now - m.reportedAt) }) : m.units.length ? t(`state.${rowState}`) : t("notSharing");
+            // It holds layers of the model, and is not done loading them.
+            const loading = rowState === "loaded" && !u.commands && running?.warmth?.state === "warming" && running.warmth.devices[u.name] && !view.unitLoad(running.warmth.devices[u.name]).ready;
+            const state = loading ? t("unitLoadingUnknown") : m.stale && m.reportedAt ? t("lastKnown", { ago: ago(t, now - m.reportedAt) }) : m.units.length ? t(`state.${rowState}`) : t("notSharing");
             const jobs = rowState === "jobs" ? u.jobs : null;
             const label = u.name === m.name ? m.label : `${m.label} · ${names[i]}`;
             const held = running?.layerRanges && !u.commands ? running.layerRanges.filter((r) => r.device === u.name) : [];

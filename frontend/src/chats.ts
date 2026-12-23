@@ -11,6 +11,7 @@ export interface ChatMessage {
   perSecond?: number | null;
   extra?: ReplyExtra;
   stopped?: boolean; // stopped by the person before it ended
+  broken?: boolean; // broken off after something was written, by nobody's wish
   failed?: Failure; // why there is no answer: shown in its place, never sent back to the model
 }
 

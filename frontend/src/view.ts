@@ -449,6 +449,13 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
   });
 }
 
+// The pool's own model that no device holds, where nothing says how much memory is missing: that devices are still to
+// come, or that those here cannot run it, with the front's words. Null for every other model.
+export function unplacedLine(m: Pick<ModelView, "whyNot" | "short" | "running">): { key: string; words: string | null } | null {
+  if (!m.whyNot || m.short || m.running) return null;
+  return /^no device/.test(m.whyNot) ? { key: "m.waitingDevices", words: null } : { key: "serve.why.cannot", words: m.whyNot };
+}
+
 // How many answered conversations a model keeps, as a line of the page's words: keeping none has its own, since every
 // turn then reads the whole conversation again. Null where the pool does not say.
 export function keptLine(kept: number | null): { key: string; vars?: { count: number } } | null {

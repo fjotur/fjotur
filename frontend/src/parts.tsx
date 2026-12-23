@@ -43,7 +43,8 @@ export function ago(t: TFunction, seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   if (s < 60) return t("secondsAgo", { n: s });
   if (s < 3600) return t("minutesAgo", { n: Math.round(s / 60) });
-  return t("hoursAgo", { n: Math.round(s / 3600) });
+  if (s < 48 * 3600) return t("hoursAgo", { n: Math.round(s / 3600) });
+  return t("daysAgo", { n: Math.round(s / 86400) });
 }
 
 // Fjotur's mark: one block cut in two, the halves apart, one stitch across the cut holding them together.
@@ -72,6 +73,11 @@ export function warmthText(t: TFunction, w: WarmthView | null): string | null {
 export function UpdateLinked({ line, values }: { line: string; values?: Record<string, unknown> }) {
   const { i18n } = useTranslation();
   return <Trans i18nKey={line} values={values} components={{ update: <a href={updateGuide(i18n.language)} target="_blank" rel="noopener" /> }} />;
+}
+
+// What would make a model fit: one machine lending more, or one more machine.
+export function shortText(t: TFunction, short: NonNullable<ModelView["short"]>, labelOf: (name: string) => string): string {
+  return short.machine ? t("m.lendMore", { machine: labelOf(short.machine), more: view.gib(short.bytes) }) : t("m.anotherMachine", { more: view.gib(short.bytes) });
 }
 
 // While a pool's first start measures its devices; minutes left only where the host can tell.

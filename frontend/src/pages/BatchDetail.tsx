@@ -32,7 +32,7 @@ export function PieceTable({ shape, pieces, limit = SHOWN, home }: { shape: Batc
   const done = pieces.filter((p) => p.state === "done").slice(0, limit);
   const columns = shape.kind === "fields" ? shape.names : [t("batch.text")];
   return (
-    <div className="pieces" role="table" style={{ ["--cols" as string]: columns.length }}>
+    <div className={columns.length === 1 ? "pieces one" : "pieces"} role="table" style={{ ["--cols" as string]: columns.length }}>
       <div className="prow th" role="row"><span role="columnheader">{t("batch.place")}</span>{columns.map((c) => <span key={c} role="columnheader">{c}</span>)}</div>
       {done.map((p) => (
         <div className="prow" role="row" key={p.n}>
@@ -184,7 +184,7 @@ function PlanBeside({ plan, pieces, yielded, home }: { plan: import("../host").P
   const shape = method.shape?.kind === "fields" ? method.shape.names.join(sep) : t("batch.shape.text");
   return (
     <section className="sides">
-      <div className="side stack">
+      <div className="stack">
         <h2>{t("plan.approved")}</h2>
         <div className="facts">
           <span className="k">{t("plan.id")}</span><span className="mono">{plan.spec_hash.slice(0, 8)}{plan.state === "superseded" ? <span className="muted small"> · {t("plan.superseded")}</span> : null}</span>
@@ -196,7 +196,7 @@ function PlanBeside({ plan, pieces, yielded, home }: { plan: import("../host").P
           <span className="k">{t("plan.where")}</span><span>{allowed.length ? allowed.join(sep) : t("batch.where.pool")}</span>
         </div>
       </div>
-      <div className="side stack">
+      <div className="stack">
         <h2>{t("plan.actual")}</h2>
         <div className="facts">
           <span className="k">{t("plan.wentTo")}</span><span>{went.length ? went.join(sep) : "—"}{outside.length ? <b> · {t("plan.outside", { names: outside.join(sep) })}</b> : null}</span>
@@ -220,7 +220,7 @@ function CommandBeside({ plan, pieces }: { plan: CommandPlan; pieces: BatchPiece
   const r = plan.resources ?? {};
   return (
     <section className="sides">
-      <div className="side stack">
+      <div className="stack">
         <h2>{t("plan.approved")}</h2>
         <div className="facts">
           <span className="k">{t("batch.command")}</span><span className="mono">{view.commandText(plan)}</span>
@@ -231,7 +231,7 @@ function CommandBeside({ plan, pieces }: { plan: CommandPlan; pieces: BatchPiece
           <span className="k">{t("plan.outputs")}</span><span className="mono">{Object.keys(plan.outputs ?? {}).join(sep) || "—"}</span>
         </div>
       </div>
-      <div className="side stack">
+      <div className="stack">
         <h2>{t("plan.actual")}</h2>
         <div className="facts">
           <span className="k">{t("plan.wentTo")}</span><span>{went.length ? went.join(sep) : "—"}</span>

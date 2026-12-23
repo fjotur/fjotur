@@ -253,3 +253,46 @@ describe("the speed of a reply relayed in pieces", () => {
     expect(seen).toEqual([2, 6]);
   });
 });
+
+describe("a page left open while its host started again", () => {
+  const host = (now: string) => {
+    const asked: { path: string; token: string | null }[] = [];
+    const fetchImpl = (async (path: string, init: RequestInit = {}) => {
+      const token = new Headers(init.headers).get("X-Fjotur-Token");
+      asked.push({ path, token });
+      if (path === "/") return new Response(`<html><meta name="fjotur-token" content="${now}"></html>`);
+      if (token !== "new") return new Response(JSON.stringify({ code: "bad_token", error: "this request does not carry the page's token" }), { status: 403 });
+      return path.startsWith("/v1") ? new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n') : new Response("{}");
+    }) as typeof fetch;
+    return { asked, api: hostApi({ token: "old", fetchImpl }) };
+  };
+  test("takes the token the host serves now, asks once more, and keeps it", async () => {
+    const { asked, api } = host("new");
+    await api.pause();
+    await api.resume();
+    expect(asked.map((a) => [a.path, a.token])).toEqual([["/api/pause", "old"], ["/", null], ["/api/pause", "new"], ["/api/resume", "new"]]);
+  });
+  test("a question is asked again too", async () => {
+    const { api } = host("new");
+    const got: string[] = [];
+    await api.chat({ model: "m", messages: [], onToken: (t) => got.push(t) });
+    expect(got).toEqual(["hi"]);
+  });
+  test("where the host serves the same token, the refusal stands and is not asked for ever", async () => {
+    const { asked, api } = host("old");
+    await expect(api.pause()).rejects.toMatchObject({ code: "bad_token" });
+    expect(asked.length).toBe(2);
+  });
+});
+
+test("why a question had no answer is said in the page's words where it has them", async () => {
+  const { failureOf } = await import("./chatState");
+  const long = "the prompt is 21160 tokens; 'Qwen/Qwen2.5-0.5B-Instruct' is served here for at most 8192, the prompt and the answer together";
+  expect(failureOf(new ApiError("http_400", long, {}, 400))).toEqual({ key: "chatTooLong", vars: { tokens: (21160).toLocaleString(), most: (8192).toLocaleString() } });
+  expect(failureOf(new ApiError("not_served", "this model is not served right now", {}, 503)).key).toBe("chatNotServed");
+  expect(failureOf(new ApiError("http_404", "no model called 'm' is served here", {}, 404)).key).toBe("chatNotServed");
+  expect(failureOf(new ApiError("failed", "the entry did not answer: refused", {}, 502)).key).toBe("chatNotReady");
+  expect(failureOf(new ApiError("unreachable", "Failed to fetch")).key).toBe("offlineHost");
+  expect(failureOf(new ApiError("driver_unreachable", "x", {}, 503)).key).toBe("chatNoPool");
+  expect(failureOf(new ApiError("http_400", "something else", {}, 400))).toEqual({ key: "errorGeneric", vars: { msg: "something else" } });
+});
