@@ -2,7 +2,7 @@
 
 # Fjotur:把你的幾台電腦合成一台
 
-大約 15 分鐘。你需要:兩台以上的電腦(Apple 晶片的 Mac、Windows 電腦或 Linux 機器；Windows 和 Linux 上有 NVIDIA 顯示卡會比較快),接在同一個網路上(同一個 Wi-Fi 或網路線)。
+大約 15 分鐘。你需要:一台電腦就能開始(Apple 晶片的 Mac、Windows 電腦或 Linux 機器；Windows 和 Linux 上有 NVIDIA 顯示卡會比較快)。想跑更大的模型或更長的上下文,就在同一個網路(同一個 Wi-Fi 或網路線)上多接幾台。
 
 不用註冊，也不用另外裝其他東西(Linux 上可能要先裝 `curl`，見第 1 步)。想在外面也連回家裡的池子，看最後的「用 Tailscale」。
 

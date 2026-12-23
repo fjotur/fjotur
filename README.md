@@ -22,15 +22,15 @@
 ---
 
 Fjotur joins the machines you already have, a Mac
-and a Windows PC with an NVIDIA card for example, into one AI machine behind one OpenAI-compatible endpoint, so a model
-too large for any one of them, or a big batch of work, is shared across all of them. Whichever device does the work, it
-writes the same text for the same request, and if one is switched off mid-answer while another has room for its part,
-the answer carries on with the same text after a pause.
+and a Windows PC with an NVIDIA card for example, into one AI machine behind one OpenAI-compatible endpoint, so they
+run one model together, each lending the memory it can spare. For the [models compared so far](#same-text-measured),
+whichever device does the work writes the same text for the same request, and if one is switched off mid-answer while
+another has room for its part, the answer carries on with the same text after a pause.
 
 ## Install
 
-You need two or more computers (Macs with Apple silicon, Windows PCs or Linux machines: see [what it runs on](#what-it-runs-on-and-how-fast))
-on the same network (the same Wi-Fi or cable). With only one computer, Fjotur can't help. On a Mac, macOS asks once whether Fjotur may find
+One computer is enough to start: a Mac with Apple silicon, a Windows PC or a Linux machine (see [what it runs on](#what-it-runs-on-and-how-fast)).
+Add more on the same network (the same Wi-Fi or cable) for a bigger model or a longer context. On a Mac, macOS asks once whether Fjotur may find
 devices on the local network; allow it. Using the pool from outside the home still needs a free Tailscale account,
 signed in with the same account on each machine, and `fjotur pool create --network tailnet`.
 

@@ -2,7 +2,7 @@
 
 # Fjotur: turn your computers into one
 
-About 15 minutes. You need: two or more computers (Macs with Apple silicon, Windows PCs or Linux machines; on Windows and Linux, an NVIDIA graphics card makes it faster), connected to the same network (the same Wi-Fi or network cable).
+About 15 minutes. You need: one computer to start (a Mac with Apple silicon, a Windows PC or a Linux machine; on Windows and Linux, an NVIDIA graphics card makes it faster). For a bigger model or a longer context, add more on the same network (the same Wi-Fi or network cable).
 
 No sign-up, and nothing else to install (on Linux, perhaps `curl`: see step 1). If you also want to reach your pool at home from outside, see "Using Tailscale" at the end.
 

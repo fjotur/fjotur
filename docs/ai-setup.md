@@ -10,9 +10,9 @@ The install commands fetch the latest GitHub release.
 
 ## What you need from the person
 
-- **Two or more computers.** Macs with Apple silicon, Windows PCs or Linux machines; on Windows and Linux an
-  NVIDIA card makes it faster, but is not required. With one computer Fjotur does not
-  help; say so and stop.
+- **One computer to start, or several.** Macs with Apple silicon, Windows PCs or Linux machines; on Windows and Linux an
+  NVIDIA card makes it faster, but is not required. With one, make the pool there and skip the joining step; more
+  machines can join later, for a bigger model or a longer context.
 - **A terminal on each computer** that you can run commands in, or the person runs the commands you give them.
 - **All of them on the same network** (the same Wi-Fi or cable). A pool is on the home network unless asked otherwise.
   On a Mac, macOS asks once whether Fjotur may find devices on the local network; the person allows it themselves.
