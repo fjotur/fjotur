@@ -1061,3 +1061,18 @@ def test_an_invite_whose_address_is_not_one_is_not_whole_and_does_not_end_the_ho
     with pytest.raises(HostWaits):  # it waits for another invite, as for any the pool refuses; it does not end
         joining.until_joined(tmp_path / "host.toml", lambda line: None, sleep=waits)
     assert joining.pending(tmp_path) is None and "not whole" in snapshot.read(tmp_path / joining.RESULT)[0]["why"]
+
+
+def test_the_machine_that_made_a_pool_does_not_give_its_place_in_it_to_an_invite(tmp_path):
+    from fjotur import joining, members
+
+    settings = tmp_path / "host.toml"
+    run(["pool", "create", "--yes", "--no-wait", "--name", "mini", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    before = settings.read_text(), (tmp_path / "secrets" / "credential.json").read_text()
+    own = members.invite(tmp_path / "secrets" / "pool", "laptop", "driver.example:47311")  # pasted on the wrong machine
+    for text in (own, members.encode_invite(AN_INVITE)):  # or another's pool
+        hosts = []
+        code, said = run(["join", text, "--no-wait", "--settings", str(settings)], tmp_path, run_host=hosts.append)
+        assert code == 2 and "this machine made a pool" in said and not hosts
+        assert (settings.read_text(), (tmp_path / "secrets" / "credential.json").read_text()) == before
+        assert joining.pending(tmp_path) is None  # and the invite is still good, for the machine it is for

@@ -310,14 +310,13 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
     if args.what == "uninstall" and "--purge" in args.rest:
         import shutil
 
-        run_host(["uninstall-service", "--settings", str(settings)])
         found = shutil.which("fjotur", path=environ.get("PATH", ""))
         here = system or platform.system()
         if remove_later is None and here == "Windows":
             from .purge import remove_after_exit as remove_later  # noqa: N806
         return purge(here, environ, home or pathlib.Path.home(), folder,
                      pathlib.Path(found) if found else None, say, ask, yes="--yes" in args.rest, rmtree=rmtree or shutil.rmtree,
-                     later=remove_later)
+                     later=remove_later, stop=lambda: run_host(["uninstall-service", "--settings", str(settings)]))
     if args.what in ("install", "uninstall"):
         run_host([f"{args.what}-service", "--settings", str(settings), *args.rest])
         if args.what == "install":
@@ -635,11 +634,13 @@ def _lend(stock, ask, say, rest, fitted: Callable[[tuple], tuple] = lambda units
 
 
 def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, command: pathlib.Path | None, say, ask, *,
-          yes: bool, rmtree, later: Callable[[list[pathlib.Path]], str | None] | None = None) -> int:
+          yes: bool, rmtree, later: Callable[[list[pathlib.Path]], str | None] | None = None,
+          stop: Callable[[], object] = lambda: None) -> int:
     """Take Fjotur off this machine whole, once its owner says yes: what is there is listed first, with its size,
     because the settings of a machine that made a pool hold the pool's keys, which nothing gives back. What cannot
     be removed while this runs (on Windows, the command doing this and the Python it runs on) is given to ``later``,
-    which removes it once this has ended."""
+    which removes it once this has ended. ``stop``: stops keeping its host running, once the answer is yes: on a no,
+    what ran runs on."""
     from . import purge as places_of
 
     found = places_of.places(system, environ, home, folder, command)
@@ -655,8 +656,9 @@ def purge(system: str, environ, home: pathlib.Path, folder: pathlib.Path, comman
         except EOFError:  # no one to ask: nothing is removed without a yes
             answer = ""
         if answer not in ("y", "yes"):
-            say("nothing removed")
+            say("nothing removed, and Fjotur runs on as it did (to stop it and keep everything: `fjotur uninstall`)")
             return 1
+    stop()
     left = []
     for place in found:
         why = places_of.remove(place, rmtree, pathlib.Path.unlink)
@@ -1122,6 +1124,9 @@ def join(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib
     except (ValueError, KeyError) as e:
         say(f"not joined: {e}")
         return 2
+    if why := _drives_a_pool(settings, invite):
+        say(f"not joined: {why}")
+        return 2
     if (already := joining.taken(settings, text)) is not None:
         say("this machine took this invite already: asking the pool whether it is still in it")
         if "--no-install" in rest:
@@ -1182,6 +1187,24 @@ def _trade_by_host(settings: pathlib.Path, text: str, rest: list[str], say, run_
         say(f"not joined{' yet' if (said or {}).get('state') != 'refused' else ''}: {why}")
         return 2
     return _joined(said, settings, rest, say, clock=clock, sleep=sleep)
+
+
+def _drives_a_pool(settings: pathlib.Path, invite: dict) -> str | None:
+    """Why this machine cannot take ``invite``, where it made a pool of its own: the credential and the name it would get
+    would take the place of the ones its pool knows it by. Its own invite, for the name it has, only renews them."""
+    from . import members
+
+    try:
+        data = _settings_data(settings)
+    except (OSError, ValueError):
+        return None
+    if "front" not in data or "pool" not in data:
+        return None
+    own = members._read(settings.parent / data["pool"].get("folder", "secrets/pool") / "members.json") or {}
+    if invite["p"] == own.get("pool") and invite["m"] == data.get("machine"):
+        return None
+    return ("this machine made a pool, and is the one the others join. Run `fjotur join` on the other machine. To give this pool up and "
+            "join another one instead, take Fjotur off this machine first (`fjotur uninstall --purge`: the pool ends)")
 
 
 def _joined(said: dict, settings: pathlib.Path, rest: list[str], say, *, clock, sleep) -> int:

@@ -156,3 +156,24 @@ def test_on_windows_what_was_not_a_release_is_found_by_uv_s_record_of_it_and_ano
     found = [p.path for p in purge.places("Windows", environ, home, settings, command)]
     assert found == [settings, tool, command]
 
+
+def test_a_no_leaves_fjotur_running_and_a_yes_stops_it_before_anything_goes(tmp_path):
+    import io
+
+    from fjotur.app import main
+
+    home, order = tmp_path, []
+    settings = home / ".config" / "fjotur" / "host.toml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('machine = "mini"\n')
+
+    def uninstall(answer):
+        out = io.StringIO()
+        code = main(["uninstall", "--purge"], environ={}, out=out, system="Linux", home=home, ask=lambda prompt: answer,
+                    run_host=lambda words: order.append(words[0]), rmtree=lambda path: order.append(path.name))
+        return code, out.getvalue()
+
+    code, said = uninstall("")
+    assert code == 1 and order == [] and settings.exists() and "runs on" in said
+    code, said = uninstall("y")
+    assert code == 0 and order[0] == "uninstall-service" and "fjotur" in order[1:]
