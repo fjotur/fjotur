@@ -7,7 +7,7 @@ Fjotur connects the Mac, Windows and Linux computers you already have to run one
 - Put their memory together: Fjotur splits the LLM into parts and has each machine run its own part. The more memory they lend between them, the bigger the LLM they can run and the longer its context, up to 128K for Qwen4-35B-A3B.
 - Lose a machine, keep the answer: If a machine leaves halfway through an answer and another can take over its part, the answer pauses, then carries on without a single word changed. Only the machine that runs the pool has to stay on.
 - Different vendors, same text: As long as the question, temperature and seed are the same, Qwen4-35B-A3B writes exactly the same text on a Mac's processor, a PC's processor and an NVIDIA card.
-- Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps and your own programs can connect to it.
+- Plug in your apps: Fjotur gives you an OpenAI-compatible URL and key, so chat apps and your own programs on the machine that runs the pool can connect to it.
 - Steps aside when you need it: When a Mac or Windows PC has a game or video in full screen, or a laptop is unplugged and runs on its battery, that machine steps aside for you, and once you leave full screen or plug it back in, it picks up again.
 
 You need: One computer is enough to start: a Mac with Apple silicon, a Windows PC or a Linux machine (tested on Ubuntu 24.04). For a bigger LLM or a longer context, add more on the same network; a Mac and a Windows PC can share one pool. NVIDIA cards are put to work too; AMD and Intel cards aren't supported yet. There is nothing to sign up for. To reach them from outside the home, you need a free Tailscale account for now.
