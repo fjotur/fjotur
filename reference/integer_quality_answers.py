@@ -293,7 +293,7 @@ def prepare(args):
     codec = codec_of(args.prepare, args.format)
     tasks = {"format": args.format, "ends": sorted(int(token) for token in codec.end_tokens), "tasks": {}}
     if args.thinking:
-        tasks["thinks_until"] = the_one_token(codec._tokenizer, "</think>")
+        tasks.update(marks_of(codec))
     for name, task in TASKS.items():
         tokens = codec.encode(task["messages"], thinking=args.thinking, tools=TOOLS if task["kind"] == "call" else None)
         tasks["tasks"][name] = {"tokens": [int(token) for token in tokens]}
@@ -313,19 +313,28 @@ def prepare(args):
     args.tasks.write_text(json.dumps(tasks, ensure_ascii=False), encoding="utf-8")
 
 
-def the_one_token(tokenizer, mark):
-    tokens = tokenizer.encode(mark, add_special_tokens=False)
-    if len(tokens) != 1:
-        raise SystemExit(f"{mark} is {len(tokens)} tokens to this tokenizer: where the thinking ends could not be told")
-    return int(tokens[0])
+def marks_of(codec):
+    """The tokens a model's thinking lies between: the one that ends it (``thinks_until``), and the one the model
+    begins it with (``thinks_from``) where a prompt has not begun it already, since it may then leave it out."""
+    until = codec.format.answer_after() if codec.format is not None else None
+    if until is None or len(until) != 1:
+        raise SystemExit("this model's thinking is not ended by one token of its own: where it ends could not be told")
+    marks = {"thinks_until": int(next(iter(until)))}
+    if not codec.format.thinks(codec.encode("?", thinking=True)):
+        marks["thinks_from"] = int(codec.format.opens)
+    return marks
 
 
 def after_thinking(tasks, tokens):
-    """How many of ``tokens`` are thinking (its closing mark with it), and those after it: all of them where the
-    tasks did not ask for thinking, none where the thinking never ends."""
+    """How many of ``tokens`` are thinking (its marks with it), and those after it: all of them where the tasks did
+    not ask for thinking or the model answered without beginning any, none where the thinking never ends."""
     if "thinks_until" not in tasks:
         return 0, tokens
-    thought = tokens.index(tasks["thinks_until"]) + 1 if tasks["thinks_until"] in tokens else len(tokens)
+    if tasks["thinks_until"] in tokens:
+        thought = tokens.index(tasks["thinks_until"]) + 1
+    else:
+        left_out = "thinks_from" in tasks and tasks["thinks_from"] not in tokens and bool(tokens) and tokens[-1] in tasks["ends"]
+        thought = 0 if left_out else len(tokens)
     return thought, tokens[thought:]
 
 
@@ -527,7 +536,6 @@ def of_two_files(tasks, decode, calls, first, second):
 
 def judge_two(args):
     """``--judge DIR --against OTHER``: the whole numbers' own answers in each, the other's named first."""
-    from fjotur.tool_calls import FunctionTags
     from transformers import AutoTokenizer
 
     tasks = json.loads(args.tasks.read_text(encoding="utf-8"))
@@ -539,7 +547,7 @@ def judge_two(args):
         if (state / "questions_written.json").exists():
             kept[who]["questions"] = json.loads((state / "questions_written.json").read_text(encoding="utf-8"))["answers"]
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
-    report = of_two_files(tasks, tokenizer.decode, FunctionTags(), kept["first"], kept["second"])
+    report = of_two_files(tasks, tokenizer.decode, codec_of(args.tokenizer, tasks["format"]).calls, kept["first"], kept["second"])
     print(f"the first: {args.against}; the second: {args.judge}")
     for kind, found in report.items():
         if kind in ("tasks", "questions", "each question's letters"):
@@ -565,7 +573,6 @@ def judge_two(args):
 
 
 def judge(args):
-    from fjotur.tool_calls import FunctionTags
     from transformers import AutoTokenizer
 
     tasks = json.loads(args.tasks.read_text(encoding="utf-8"))
@@ -575,7 +582,7 @@ def judge(args):
     whole, state = json.loads((args.judge / "whole.json").read_text(encoding="utf-8")), json.loads((args.judge / "passes.json").read_text(encoding="utf-8"))
     if state["open"]:
         print(f"{len(state['open'])} of floating point's answers are not written to the end yet: they are left out")
-    report, calls = {"tasks": {}}, FunctionTags()
+    report, calls = {"tasks": {}}, codec_of(args.tokenizer, tasks["format"]).calls
     for number, name in enumerate(whole["names"]):
         if number in state["open"]:
             continue

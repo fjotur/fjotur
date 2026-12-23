@@ -218,6 +218,43 @@ def test_a_question_thought_about_is_answered_by_the_letter_after_the_thinking()
     assert found["questions"]["thought"]["first"]["in all"] == 5 and found["questions"]["thinking that never ended"] == {"first": 0, "second": 1}
 
 
+def test_a_model_that_begins_its_thinking_itself_may_leave_it_out():
+    """Where the prompt has not begun the thinking, an answer without it is an answer, not thinking that never ends."""
+    tasks = {"ends": [99], "thinks_from": 1, "thinks_until": 2}
+    assert answers.after_thinking(tasks, [1, 7, 2, 8, 99]) == (3, [8, 99])
+    assert answers.after_thinking(tasks, [8, 99]) == (0, [8, 99])
+    assert answers.after_thinking(tasks, [1, 7, 7]) == (3, [])  # begun and never ended
+    assert answers.after_thinking(tasks, [8, 8]) == (2, [])  # (cut off: nothing says what it was)
+    assert answers.after_thinking({"ends": [99], "thinks_until": 2}, [8, 99]) == (2, [])  # the prompt had begun it
+
+
+def test_where_the_thinking_lies_is_read_from_the_models_own_format():
+    class Marks:
+        opens = 5
+
+        def __init__(self, begun, until):
+            self.begun, self.until = begun, until
+
+        def thinks(self, prompt):
+            return self.begun
+
+        def answer_after(self):
+            return self.until
+
+    class Codec:
+        def __init__(self, format):
+            self.format = format
+
+        def encode(self, prompt, thinking):
+            return [0]
+
+    assert answers.marks_of(Codec(Marks(True, frozenset({6})))) == {"thinks_until": 6}
+    assert answers.marks_of(Codec(Marks(False, frozenset({6})))) == {"thinks_until": 6, "thinks_from": 5}
+    for without in (None, Marks(True, None)):
+        with pytest.raises(SystemExit, match="could not be told"):
+            answers.marks_of(Codec(without))
+
+
 def test_answers_are_kept_one_by_one_and_the_writing_goes_on_after_the_last_kept(tmp_path):
     asked, clock = [], iter(range(100))
 
