@@ -1146,3 +1146,30 @@ def test_an_invite_given_while_another_is_being_traded_is_kept_and_traded_next(t
         joining.keep(tmp_path, first)
         joining.until_joined(settings, lambda line: None, take=take)
         assert traded == [first, second] and joining.pending(tmp_path) is None
+
+
+@pytest.mark.parametrize("words", ["invite pc", "invite", "leave", "endpoint", "connect opencode", "pause", "resume", "pool remove pc"])
+def test_a_command_of_a_pool_on_a_machine_in_none_says_how_one_is_made(tmp_path, words):
+    code, said = run(words.split(), tmp_path, run_host=lambda words: pytest.fail("nothing is started"))
+    assert code == 2 and "in no pool yet" in said and "fjotur pool create" in said and "fjotur join" in said
+
+
+@pytest.mark.parametrize("words", ["invite pc", "leave", "endpoint", "connect opencode", "pool create --yes", "open --no-browser"])
+def test_settings_with_a_mistake_in_them_are_said_to_be_that_with_the_line(tmp_path, words):
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "mbp"\njoin = \n')
+    code, said = run([*words.split(), "--settings", str(settings)], tmp_path)
+    assert code == 2 and "host.toml" in said and "line 2" in said and settings.read_text() == 'machine = "mbp"\njoin = \n'
+
+
+def test_settings_the_host_cannot_use_are_said_with_why(tmp_path):
+    def host(words):
+        raise ValueError("the settings need 'machine'")
+    (tmp_path / "host.toml").write_text("")
+    code, said = run(["pause", "--settings", str(tmp_path / "host.toml")], tmp_path, run_host=host)
+    assert code == 2 and "the settings need 'machine'" in said
+
+
+def test_a_model_not_named_after_the_word_for_it_is_asked_for(tmp_path):
+    code, said = run(["pool", "create", "--model"], tmp_path)
+    assert code == 2 and "name of the model is missing" in said

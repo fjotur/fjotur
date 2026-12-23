@@ -221,6 +221,18 @@ def log_lines(log: pathlib.Path, unit: str | None, count: int) -> list[str]:
     return lines[-count:]
 
 
+def _by_the_host(run_host, words: list[str], say) -> int:
+    """One of the host's own commands that reads the settings whole: what is wrong with them is said."""
+    try:
+        run_host(words)
+    except ValueError as e:
+        if type(e) is not ValueError:  # (not whole at all: said by ``main``)
+            raise
+        say(f"this machine's settings, host.toml, cannot be used as they are: {e}")
+        return 2
+    return 0
+
+
 def _port_free(port: int) -> bool:
     from .host.__main__ import _port_free as free
 
@@ -228,7 +240,9 @@ def _port_free(port: int) -> bool:
 
 
 def main(argv=None, environ=os.environ, out=sys.stdout, **given) -> int:
-    """``fjotur``: stopped by hand (Ctrl-C), it ends in a sentence."""
+    """``fjotur``: stopped by hand (Ctrl-C), or on settings that cannot be read, it ends in a sentence."""
+    import tomllib
+
     if hasattr(out, "reconfigure"):  # written to a file on Windows, in a code page that lacks some of what is said
         out.reconfigure(errors="replace")
     try:
@@ -237,6 +251,14 @@ def main(argv=None, environ=os.environ, out=sys.stdout, **given) -> int:
         print("\nstopped waiting; Fjotur goes on in the background: `fjotur status` says where it stands", file=out, flush=True)
     except KeyboardInterrupt:
         print("\nstopped", file=out, flush=True)
+    except tomllib.TOMLDecodeError as e:  # the one TOML file a command reads without looking for this itself
+        print(f"this machine's settings, host.toml, are not whole or have a mistake in them: {e}. Put that line right, or put back "
+              "the file as it was; `fjotur logs` and `fjotur status` still work", file=out, flush=True)
+        return 2
+    except PermissionError as e:
+        print(f"this account may not read or write {e.filename or 'a file it needs'}: give it that right, or run fjotur as the account that "
+              "installed it", file=out, flush=True)
+        return 2
     return 130
 
 
@@ -297,16 +319,23 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
         if run_jobs is None:
             from .job.__main__ import main as run_jobs  # noqa: N806
         return run_jobs(args.rest, environ=environ, out=out)
+    of_a_pool = args.what in ("invite", "leave", "endpoint", "connect", "pause", "resume") or (args.what == "pool" and args.rest[:1] == ["remove"])
+    if of_a_pool and not settings.exists():
+        say("this machine is in no pool yet: run `fjotur pool create` on the first machine, or `fjotur join` on another"
+            + (f" (no settings at {settings})" if args.settings else ""))
+        return 2
+    if args.what == "pool" and args.rest[-1:] == ["--model"]:
+        say("--model: the name of the model is missing, as in `fjotur pool create --model Qwen/Qwen3.5-4B`; without --model, one that fits "
+            "this machine is chosen")
+        return 2
     if args.what in ("pause", "resume"):
-        run_host([args.what, "--settings", str(settings)])
-        return 0
+        return _by_the_host(run_host, [args.what, "--settings", str(settings)], say)
     if args.what == "lend" and not settings.exists():
         say("this machine is in no pool yet: `fjotur pool create` on the first machine, or `fjotur join` on another, shows what it "
             "would lend and asks")
         return 2
     if args.what == "lend":
-        run_host(["plan", "--settings", str(settings)])
-        return 0
+        return _by_the_host(run_host, ["plan", "--settings", str(settings)], say)
     if args.what == "uninstall" and "--purge" in args.rest:
         import shutil
 
