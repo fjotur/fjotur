@@ -97,8 +97,8 @@ The first time on a Windows PC, `fjotur pool create` and `fjotur join` build the
 minutes in which nothing is printed. Let it finish.
 
 For Qwen4-35B-A3B, a larger mixture-of-experts model, name it instead. It downloads about 30 GB once and needs about
-20 GiB lent across your devices, for example a Mac lending 11 GiB and a PC with a 12 GB NVIDIA card; if it doesn't fit,
-the local page says how much more memory it needs, and *This device* is where a machine lends more. The first start
+20 GiB lent in all. One machine that lends enough runs it by itself; or, for example, a Mac lending 11 GiB and a PC
+with a 12 GB NVIDIA card run it together. If it doesn't fit, the local page says how much more memory it needs, and *This device* is where a machine lends more. The first start
 measures each device for a few minutes before it answers.
 
 ```bash
