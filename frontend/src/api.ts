@@ -104,21 +104,26 @@ const POOL_GONE: PoolGone[] = ["driver_unreachable", "not_allowed", "not_driver"
 // from the page the host serves now, and asks once more.
 export function hostApi({ token: first, fetchImpl = fetch }: { token: string; fetchImpl?: typeof fetch }): Api {
   let token = first;
-  const renewed = async (): Promise<boolean> => {
-    const page = await fetchImpl("/", { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
-    const now = page.match(/<meta\s+name="fjotur-token"\s+content="([^"]+)"/)?.[1];
-    if (!now || now === token) return false;
-    token = now;
-    return true;
+  // Whether there is a newer token than `sent`, which a refused request carried: another one refused beside it may have
+  // brought it already. The page is asked for more than once, since a host that has just started may not answer at first.
+  const renewed = async (sent: string): Promise<boolean> => {
+    for (let tries = 0; token === sent && tries < 3; tries += 1) {
+      const page = await fetchImpl("/", { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
+      const now = page.match(/<meta\s+name="fjotur-token"\s+content="([^"]+)"/)?.[1];
+      if (now === sent) return false;
+      if (now && token === sent) token = now;
+    }
+    return token !== sent;
   };
   const refusedToken = (e: unknown) => e instanceof ApiError && e.code === "bad_token";
   const headers = (signed: boolean) => ({ "Content-Type": "application/json", ...(signed ? { "X-Fjotur-Token": token } : {}) });
 
   async function call<T>(method: string, path: string, body?: unknown, signed = method !== "GET"): Promise<T> {
+    const sent = token;
     try {
       return await callOnce<T>(method, path, body, signed);
     } catch (e) {
-      if (!refusedToken(e) || !(await renewed())) throw e;
+      if (!refusedToken(e) || !(await renewed(sent))) throw e;
       return callOnce<T>(method, path, body, signed);
     }
   }
@@ -169,10 +174,11 @@ export function hostApi({ token: first, fetchImpl = fetch }: { token: string; fe
     rename: (machine, displayName) => call("PUT", `/api/machines/${encodeURIComponent(machine)}`, { display_name: displayName }),
     chat: async (args) => {
       const ask = () => streamChat({ ...args, url: "/v1/chat/completions", headers: headers(true), fetchImpl });
+      const sent = token;
       try {
         return await ask();
       } catch (e) {
-        if (!refusedToken(e) || !(await renewed())) throw e;
+        if (!refusedToken(e) || !(await renewed(sent))) throw e;
         return ask();
       }
     },

@@ -559,6 +559,27 @@ describe("downloadPace", () => {
   });
 });
 
+describe("what a model's need is weighed against", () => {
+  const list = view.machines(status, pool, NOW);
+  test("what the pool lends, where the pool says who is in it", () => {
+    expect(view.lentByPool(pool, list)).toBe(view.lendingNow(list));
+  });
+  test("nothing while the front starts or measures, off the pool, or from a copy gone old: this machine alone is no pool", () => {
+    expect(view.lentByPool(null, list)).toBe(null);
+    expect(view.lentByPool({ models: pool.models }, list)).toBe(null);
+    expect(view.lentByPool({ ...pool, stale: true }, list)).toBe(null);
+    expect(view.memoryFit({ size: 40 * G, fits: null, shortfall: null, placedBytes: null }, null)).toMatchObject({ share: null, tone: "none" });
+  });
+  test("a unit the host gave up on is not idle", () => {
+    const gone = { ...status, lent: { "mini.gpu": { state: "gave up", memory_bytes: 48 * G } } } as Status;
+    expect(view.machines(gone, null, NOW)[0].state).toBe("stalled");
+  });
+});
+
+test("Enter that takes an input method's words is not the field's own", () => {
+  expect([{ isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }, { isComposing: false, keyCode: 13 }].map(view.composing)).toEqual([true, true, false]);
+});
+
 describe("switching the model the pool runs", () => {
   const of = (state: "loading" | "served" | "went_back") =>
     view.models(catalog, view.machines(status, pool, NOW), pool, { to: "m72", from: "m14", state, at: NOW, why: state === "went_back" ? "does not fit" : null });
@@ -581,10 +602,10 @@ describe("switching the model the pool runs", () => {
     expect(of({ why: null })).toBeNull();
     for (const words of Object.values(RESOURCES) as Record<string, string>[]) for (const c of view.WENT_BACK_CODES) expect(words[`serve.why.${c}`]).toBeTruthy();
   });
-  test("a model gone back from for want of memory does not fit, by as much as was missing", () => {
+  test("a model gone back from for want of memory does not fit, and no need is worked out from what was lent then", () => {
     const list = view.machines(status, pool, NOW);
     const fit = (more: object) => { const m = view.models(catalog, list, pool, { to: "m72", from: "m14", state: "went_back", at: NOW, why: "x", ...more }).find((x) => x.name === "m72")!; return [m.fits, m.shortfall]; };
-    expect(fit({ code: "no_room", missing: { lend_more: { "pc.card": 1.2 * G } } })).toEqual([false, 1.2 * G]);
+    expect(fit({ code: "no_room", missing: { lend_more: { "pc.card": 1.2 * G } } })).toEqual([false, null]);
     expect(fit({ code: "timeout", missing: null })).toEqual([null, null]);
   });
   test("the one model served is not offered again, laid out or not; one of two served is", () => {

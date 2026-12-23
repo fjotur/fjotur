@@ -12,7 +12,7 @@ const ApiContext = createContext<Api | null>(null);
 export interface Notice {
   key: string;
   vars?: Record<string, unknown>;
-  since?: number; // for a restart: when it was asked, in the host's seconds
+  since?: number; // for a restart, or a host not reached: when it was asked, in the host's seconds
 }
 const NoticeContext = createContext<{ notice: Notice | null; setNotice: (n: Notice | null) => void }>({ notice: null, setNotice: () => {} });
 // Names the host has just confirmed, kept beside the reports until the pool's copy says them too (view.withGivenNames).
@@ -51,7 +51,7 @@ export function usePoolView() {
   const api = useApi();
   const status = useQuery({ queryKey: ["status"], queryFn: () => api.status(), refetchInterval: POLL_MS });
   const pool = useQuery({ queryKey: ["pool"], queryFn: () => api.pool(), refetchInterval: POLL_MS });
-  const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => api.catalog(), staleTime: Infinity });
+  const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => api.catalog(), staleTime: Infinity, refetchInterval: (q) => (q.state.error ? POLL_MS : false) }); // read once, and again only until it answers
   const { given } = useContext(NamesContext);
   const now = Date.now() / 1000;
   const realPool = pool.data && !isNoPool(pool.data) ? pool.data : null;
@@ -66,6 +66,7 @@ export function usePoolView() {
     // A machine as the person named it: everything else keeps using its own name.
     labelOf: (name: string) => list.find((m) => m.name === name)?.label ?? name,
     models: modelList,
+    lent: view.lentByPool(realPool, list),
     summary: view.summary(list, modelList),
     // Where the pool lives, and why this page may not have it: what the overview says above the list.
     driver: (realPool?.driver ?? realPool?.via ?? (isNoPool(pool.data) ? pool.data.driver : null)) || null,
@@ -94,7 +95,7 @@ export function useAct() {
       else if (e instanceof ApiError && e.code === "not_built") setNotice({ key: "leaveInTerminal" });
       else if (e instanceof ApiError && e.code === "not_driver") setNotice({ key: "onDriver", vars: { driver: String(e.data.driver || "") || "?" } });
       else if (e instanceof ApiError && (e.code === "not_allowed" || e.code === "refused")) setNotice({ key: "notAllowed" });
-      else if (e instanceof ApiError && e.code === "unreachable") setNotice({ key: "unreachable" });
+      else if (e instanceof ApiError && e.code === "unreachable") setNotice({ key: "unreachable", since: Date.now() / 1000 });
       else setNotice({ key: "errorGeneric", vars: { msg: (e as Error).message } });
       return null;
     } finally {

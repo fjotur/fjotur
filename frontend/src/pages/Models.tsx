@@ -19,7 +19,7 @@ export function Models() {
   const api = useApi();
   const act = useAct();
   const { setNotice } = useNotice();
-  const { machines, models, labelOf } = usePoolView();
+  const { machines, models, lent, labelOf } = usePoolView();
   const [kept, keep] = useArrangement();
   const groups = view.arrange(models, kept);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -119,7 +119,7 @@ export function Models() {
   };
   const singleMax = machines.reduce((n, m) => Math.max(n, m.lentBytes || 0), 0) || null;
   // What fits is weighed against what is lent now: a machine closed outside its hours or in its owner's use lends nothing.
-  const lent = view.lendingNow(machines);
+  // Null where the pool does not say who is in it now: then no share and no colour is made up.
   const fits = new Map(models.map((m) => [m.name, view.memoryFit(m, lent)]));
   // A bar is drawn against what is lent, as its share is: a model that does not fit fills it.
   const scale = lent || Math.max(...[...fits.values()].map((f) => f.bytes || 0)) || 1;
@@ -132,7 +132,7 @@ export function Models() {
             {kept ? <button className="small-button" onClick={backToFamilies}><Icon of={RotateCcw} />{t("arrange.reset")}</button> : null}
             <button className="small-button" onClick={addGroup}><Icon of={FolderPlus} />{t("arrange.add")}</button>
           </div>
-          <span className="muted small">{lent ? t("capacity", { lent: view.gib(lent), disk: view.gib(own?.diskFree) ?? "—" }) : t("capacityNone", { disk: view.gib(own?.diskFree) ?? "—" })}</span>
+          <span className="muted small">{lent !== 0 ? t("capacity", { lent: view.gib(lent) ?? "—", disk: view.gib(own?.diskFree) ?? "—" }) : t("capacityNone", { disk: view.gib(own?.diskFree) ?? "—" })}</span>
         </div>
       </section>
       <p className="sr" aria-live="polite">{said}</p>
@@ -148,7 +148,7 @@ export function Models() {
               <input className="group-name" autoFocus defaultValue={g.label} aria-label={t("arrange.name")} id={`group-${gi}`}
                 onFocus={(e) => e.currentTarget.select()}
                 onBlur={(e) => rename(g.id, e.currentTarget.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") setRenaming(null); }} />
+                onKeyDown={(e) => { if (view.composing(e.nativeEvent)) return; if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") setRenaming(null); }} />
             ) : <h2 className="group-name" id={`group-${gi}`}>{g.label}</h2>}
             <div className="actions">
               <button className="small-button" onClick={() => setRenaming(g.id)}><Icon of={Pencil} />{t("arrange.rename")}</button>

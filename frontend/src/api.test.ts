@@ -278,6 +278,21 @@ describe("a page left open while its host started again", () => {
     await api.chat({ model: "m", messages: [], onToken: (t) => got.push(t) });
     expect(got).toEqual(["hi"]);
   });
+  test("where the page itself is not had at first, it is asked for again", async () => {
+    const asked: { path: string; token: string | null }[] = [];
+    let pages = 0;
+    const fetchImpl = (async (path: string, init: RequestInit = {}) => {
+      asked.push({ path, token: new Headers(init.headers).get("X-Fjotur-Token") });
+      if (path === "/") return (pages += 1) === 1 ? new Response("", { status: 503 }) : new Response('<meta name="fjotur-token" content="new">');
+      return asked.at(-1)!.token === "new" ? new Response("{}") : new Response(JSON.stringify({ code: "bad_token", error: "x" }), { status: 403 });
+    }) as typeof fetch;
+    await hostApi({ token: "old", fetchImpl }).setIdle(5);
+    expect(asked.map((a) => a.path)).toEqual(["/api/idle", "/", "/", "/api/idle"]);
+  });
+  test("several refused at once are all asked again", async () => {
+    const { api } = host("new");
+    await expect(Promise.all([api.pause(), api.setIdle(5), api.resume()])).resolves.toHaveLength(3);
+  });
   test("where the host serves the same token, the refusal stands and is not asked for ever", async () => {
     const { asked, api } = host("old");
     await expect(api.pause()).rejects.toMatchObject({ code: "bad_token" });

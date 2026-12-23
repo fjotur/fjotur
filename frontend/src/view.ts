@@ -149,7 +149,7 @@ export function machineState(m: { stale: boolean; paused: boolean; held: boolean
   if (m.stale) return "offline";
   if (m.paused) return "paused";
   if (m.held) return "yielded";
-  if (m.unitStates.some((s) => s === "failed" || s === "gave_up")) return "stalled";
+  if (m.unitStates.some((s) => s === "failed" || s === "gave up" || s === "gave_up")) return "stalled";
   if (m.computing) return "computing";
   if (m.runningJobs) return "jobs";
   if (m.downloading) return "downloading";
@@ -442,8 +442,9 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
         fileMost: c.fits ? null : c.file_positions ?? null,
         why: c.fits ? null : c.why ?? null,
       })).sort((a, b) => a.tokens - b.tokens),
-      // A model the pool went back from for want of memory was weighed too, though it is placed no more.
-      ...(!placed && change?.to === name && change.state === "went_back" && shortOf(change.missing) ? { fits: false, shortfall: leastShort(change.missing) } : fitOf(placed)),
+      // A model the pool went back from for want of memory was weighed too, though it is placed no more. What it was
+      // short of was short of what was lent then, which nothing says now: no need is worked out from it.
+      ...(!placed && change?.to === name && change.state === "went_back" && shortOf(change.missing) ? { fits: false, shortfall: null } : fitOf(placed)),
       placedBytes: placedOf(placed),
     };
   });
@@ -504,6 +505,12 @@ export function lendingNow(list: MachineView[]): number | null {
     }
   }
   return list.length ? lent : null;
+}
+
+// What the pool lends, where the pool itself says who is in it. While the front starts or measures, on a machine that may
+// not see the pool, or from a copy gone old, only this machine is known: a share of that would be a wrong number.
+export function lentByPool(pool: Pool | null, list: MachineView[]): number | null {
+  return pool?.machines === undefined || pool.stale ? null : lendingNow(list);
 }
 
 // One cell per layer of the running model: true where this device holds the layer.
@@ -946,4 +953,10 @@ export function readArrangement(text: string | null): Arrangement | null {
   } catch {
     return null;
   }
+}
+
+// Whether a key belongs to an input method still turning what was typed into words: Enter then takes the words, and does
+// not end the field.
+export function composing(e: { isComposing?: boolean; keyCode?: number }): boolean {
+  return Boolean(e.isComposing) || e.keyCode === 229;
 }

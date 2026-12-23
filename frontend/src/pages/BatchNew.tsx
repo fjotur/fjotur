@@ -113,7 +113,7 @@ export function BatchNew() {
               <button key={n} type="button" className="chip on" aria-label={t("batch.removeField", { name: n })} onClick={() => { setNames(names.filter((x) => x !== n)); setTrialId(""); }}>{n} ×</button>
             ))}
             <input className="chip-input" value={field} placeholder={t("batch.addField")} aria-label={t("batch.addField")}
-              onChange={(e) => setField(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addField(); setTrialId(""); } }} onBlur={addField} />
+              onChange={(e) => setField(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !view.composing(e.nativeEvent)) { e.preventDefault(); addField(); setTrialId(""); } }} onBlur={addField} />
           </div>
         ) : null}
       </section>

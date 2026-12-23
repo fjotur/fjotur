@@ -70,7 +70,7 @@ export function App() {
   const hasRecord = record !== null || (recordError instanceof ApiError && !["unreachable", "not_allowed"].includes(recordError.code));
   // A restart is over once a host started after it was asked writes its status (the old one writes until it stops).
   useEffect(() => {
-    if (notice?.key === "restarting" && notice.since && status && status.at > notice.since + 10 && (status.age_s ?? 0) < 5) setNotice(null);
+    if ((notice?.key === "restarting" || notice?.key === "unreachable") && notice.since && status && status.at > notice.since + 10 && (status.age_s ?? 0) < 5) setNotice(null);
   }, [notice, status, setNotice]);
   useEffect(() => {
     const onHash = () => setScreen(currentScreen());

@@ -27,7 +27,8 @@ async function start() {
   const lang = pickLanguage(localStorage.getItem("fjotur.lang"), navigator.language);
   await startI18n(lang);
   document.documentElement.lang = lang;
-  const client = new QueryClient({ defaultOptions: { queries: { retry: (count, error) => count < 1 && worthRetrying(error), refetchOnWindowFocus: true } } });
+  // The host is on this machine: it answers with no network at all.
+  const client = new QueryClient({ defaultOptions: { queries: { networkMode: "always", retry: (count, error) => count < 1 && worthRetrying(error), refetchOnWindowFocus: true } } });
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <QueryClientProvider client={client}>

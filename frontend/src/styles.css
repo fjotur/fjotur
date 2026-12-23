@@ -235,7 +235,8 @@ input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 /* Unseen, not gone: the Tab key still comes to them, and then they show. */
 .hover-actions .actions > :not(.shown) { opacity: 0; }
-.hover-actions:hover .actions > *, .hover-actions:focus-within .actions > * { opacity: 1; }
+.hover-actions:hover .actions > :not(:disabled), .hover-actions:focus-within .actions > :not(:disabled) { opacity: 1; }
+.hover-actions:hover .actions > :disabled, .hover-actions:focus-within .actions > :disabled { opacity: 0.4; }
 @media (hover: none) { .hover-actions .actions > :not(.shown) { opacity: 1; } } /* a finger has no hover to show them by */
 
 .links { display: flex; flex-wrap: wrap; gap: 16px 48px; font-size: 14px; }
@@ -288,6 +289,7 @@ input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin: 0 0 16px; }
 /* A line the model ends is a line: a poem, an address. A list item that holds paragraphs or a list has line ends of its own between them. */
+.plain { white-space: pre-wrap; }
 .md p, .md li { white-space: pre-line; }
 .md li:has(> :is(p, ul, ol, pre, blockquote, table)) { white-space: normal; }
 .md h1, .md h2, .md h3, .md h4 { font-size: 16px; font-weight: 600; margin: 24px 0 8px; }

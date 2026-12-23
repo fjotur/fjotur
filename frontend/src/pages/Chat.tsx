@@ -8,7 +8,19 @@ import * as view from "../view";
 import { CopyButton, PoolStrip, measuringText, shortText, warmthText } from "../parts";
 import { ArrowUp, Brain, Clock, Dices, Gauge, Icon, Layers, Plus, RotateCcw, Square, SquareTerminal, Trash2, X } from "../icons";
 
-const Markdown = lazy(() => import("../Markdown"));
+// Until that piece is here an answer is drawn as plain text, and it stays so where the piece cannot be had: the host may
+// be starting again, or be a newer version that no longer has this page's own.
+const Plain = ({ text }: { text: string }) => <p className="plain">{text}</p>;
+const Markdown = lazy(async () => {
+  for (let tries = 0; tries < 5; tries += 1) {
+    try {
+      return await import("../Markdown");
+    } catch {
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+  return { default: Plain };
+});
 const canCopy = typeof navigator !== "undefined" && !!navigator.clipboard;
 
 export function Chat() {
@@ -168,7 +180,7 @@ function Answer({ message, writing, onAgain }: { message: ChatMessage; writing: 
         </details>
       ) : null}
       {message.failed ? <p>{t(message.failed.key, message.failed.vars ?? {})}</p>
-        : parts.answer ? <Suspense fallback={<p>{parts.answer}</p>}><Markdown text={parts.answer} /></Suspense>
+        : parts.answer ? <Suspense fallback={<Plain text={parts.answer} />}><Markdown text={parts.answer} /></Suspense>
         : parts.thinking === null && writing ? <p /> : null}
       {bits.length || marks.length || (!writing && (parts.answer || onAgain)) ? (
         <div className="answer-foot">
