@@ -35,8 +35,8 @@ class CgroupLimits:
         if self._places is None:
             try:
                 self._places = self._find()
-            except (OSError, ValueError, IndexError):  # not Linux as we know it: nothing said, so nothing limited
-                self._places = {}
+            except (OSError, ValueError, IndexError):  # not Linux as we know it, or not read just now: looked for again next time
+                return 0, []
         return self._places.get(kind, (0, []))
 
     def _find(self) -> dict[str, tuple[int, list[pathlib.Path]]]:

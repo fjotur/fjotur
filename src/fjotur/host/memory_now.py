@@ -230,7 +230,7 @@ class LinuxMemory:
 
     def holds(self, pid: int) -> int | None:
         try:
-            for line in (self.proc / str(pid) / "status").read_text().splitlines():
+            for line in (self.proc / str(pid) / "status").read_text(errors="replace").splitlines():
                 if line.startswith("RssAnon:"):  # its own pages, not the files it maps
                     return int(line.split()[1]) * 1024
         except OSError:
@@ -242,8 +242,8 @@ class LinuxMemory:
         started: dict[int, list[int]] = {}
         for entry in self.proc.iterdir():
             if entry.name.isdigit():
-                try:  # "pid (its name, which may hold anything) state parent …"
-                    parent = int((entry / "stat").read_text().rpartition(")")[2].split()[1])
+                try:  # "pid (its name, which may hold anything, a character cut short too) state parent …"
+                    parent = int((entry / "stat").read_text(errors="replace").rpartition(")")[2].split()[1])
                 except (OSError, ValueError, IndexError):  # ended meanwhile
                     continue
                 started.setdefault(parent, []).append(int(entry.name))

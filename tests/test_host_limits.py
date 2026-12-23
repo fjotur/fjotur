@@ -309,3 +309,62 @@ def test_a_limit_never_reached_changes_nothing_that_is_decided():
                 steps.append((lent.held(), lent.short, lent.take_new, lent.room_gib))
         seen.append((steps, [{k: v for k, v in word.items() if k not in ("why", "stop")} for word in told]))
     assert seen[0] == seen[1] and any(held for held, *_ in seen[0][0]) and not seen[0][0][-1][0]
+
+
+def test_a_job_s_copies_of_itself_ending_one_after_another_is_no_filling():
+    """Each of a job's processes says it holds what they all share: the sum falls as they end, and nothing was taken."""
+    reader = Reader(limit_gib=16, others_gib=2, model_gib=4)
+    reader.jobs = 14.1  # seven that share 2 GiB, by what each says; the limit has it once
+    reader.now = lambda: Reading(64 * GIB, 50 * GIB, "normal", limit_bytes=16 * GIB, limit_left_bytes=8 * GIB)
+    lent, clock, told = lending(reader, 4, jobs=("jobs",))
+    run(lent, clock, 10)
+    for said in (10.1, 6.1, 2.1, 0.1):
+        reader.jobs = said
+        run(lent, clock, 2)
+        assert not lent.held() and lent.short is None and all("stop" not in word for word in told)
+
+
+def test_a_limit_its_owner_lowers_is_no_filling_and_too_low_a_one_still_is_short():
+    reader = Reader(limit_gib=32, others_gib=4, model_gib=4)
+    lent, clock, _ = lending(reader, 4)
+    run(lent, clock, 10)
+    for limit in (24, 16, 12):
+        reader.limit = limit
+        run(lent, clock, 2)
+        assert not lent.held() and lent.short is None
+    reader.limit = 8.05  # 0.05 left: under a hundredth
+    run(lent, clock, 4)
+    assert lent.held() and lent.short["code"] == "limit"
+
+
+def test_something_else_filling_it_as_a_job_s_copies_end_is_still_given_way_to():
+    reader = Reader(limit_gib=16, others_gib=0.4, model_gib=8)
+    reader.jobs = 0.0
+    lent, clock, _ = lending(reader, 8)
+    run(lent, clock, 10)
+    while not lent.held():
+        reader.others += 1.2
+        assert reader.others < 8, "the limit was reached with the unit still there"
+        run(lent, clock, 2)
+
+
+def test_a_process_whose_name_is_cut_inside_a_character_is_counted_with_what_it_started(tmp_path):
+    cut = "ab訓練模型測試".encode()[:15]  # Linux keeps 15 bytes of a name, wherever in a character that falls
+    for pid, parent, name, kib in ((10, 1, b"python", 100), (11, 10, cut, 3000), (12, 11, b"sh", 20)):
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "stat").write_bytes(b"%d (%s) S %d 1 1 0" % (pid, name, parent))
+        (tmp_path / str(pid) / "status").write_bytes(b"Name:\t%s\nRssAnon: %d kB\n" % (name, kib))
+    assert LinuxMemory(tmp_path, CgroupLimits(tmp_path)).holds_with_all_it_started(10) == 3120 * 1024
+
+
+def test_a_limit_that_could_not_be_looked_for_once_is_looked_for_again(tmp_path):
+    limits = CgroupLimits(tmp_path / "proc", tmp_path)
+    assert limits.memory() is None  # nothing can be read yet
+    group = tmp_path / "sys/fs/cgroup"
+    group.mkdir(parents=True)
+    (tmp_path / "proc/self").mkdir(parents=True)
+    (tmp_path / "proc/self/cgroup").write_text("0::/\n")
+    (tmp_path / "proc/self/mountinfo").write_text("30 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n")
+    (group / "memory.max").write_text(f"{6 * GIB}\n")
+    (group / "memory.current").write_text(f"{GIB}\n")
+    assert limits.memory().limit_bytes == 6 * GIB

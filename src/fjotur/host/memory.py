@@ -54,9 +54,9 @@ def limit_margin_bytes(limit: int) -> int:
 
 def least_left_bytes(limit: int) -> tuple[int, int]:
     """What is to be left under such a limit whatever is promised: with less than the first the units step aside as
-    where memory is short, with less than the second at once. A loaded model's share is all taken, so what is promised
-    says nothing of a limit filling up beside it, and past the limit the system ends programs. Both are under the
-    margin, so that what stepped aside does not come back only to go again."""
+    where memory is short, with less than the second at two looks running, without waiting longer. A loaded model's
+    share is all taken, so what is promised says nothing of a limit filling up beside it, and past the limit the system
+    ends programs. Both are under the margin, so that what stepped aside does not come back only to go again."""
     return limit // 40, limit // 100
 
 
@@ -92,7 +92,8 @@ class Lending:
         self._working: dict[str, bool] = {}
         self._no_jobs_since: float | None = None  # the job workers said none of theirs runs here
         self._far = False
-        self._under: tuple[float, int] | None = None  # the last look's time, and what the limit left beyond what is promised
+        # The last look's time, the limit then, what it left beyond what is promised, and that with what the jobs held.
+        self._under: tuple[float, int, int, int] | None = None
         self.last: tuple[str, float] | None = None  # what was last done, and when
 
     # -- settings, changed from the page ---------------------------------------------------------------------------
@@ -154,8 +155,12 @@ class Lending:
             # told what room there is; what they take of it is theirs to take however fast, and each is held to its own
             # amount by its service. So what is left to lower this is something else's.
             others = left + sum(self.reader.holds_with_all_it_started(pid) for pid in map(self.process_of, self.jobs) if pid is not None)
-            before, self._under = self._under, (now, others)
-            taken = (before[1] - others) / (now - before[0]) if before is not None and now > before[0] else 0.0
+            # Never more than what is left has itself gone down by: processes that share memory each say they hold it, so
+            # what the jobs hold goes down as they end though nothing was taken. A limit just changed is no measure of it.
+            before, self._under = self._under, (now, r.limit_bytes, left, others)
+            taken = 0.0
+            if before is not None and now > before[0] and before[1] == r.limit_bytes:
+                taken = min(before[2] - left, before[3] - others) / (now - before[0])
             soon = taken > 0 and r.limit_left_bytes < taken * FULL_SOON_S
             filling = r.limit_left_bytes < little or soon
             far_short = far_short or soon or r.limit_left_bytes < least or left < -r.limit_bytes // 10  # (as half of a fifth is, of a machine)
