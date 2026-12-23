@@ -121,15 +121,22 @@ def test_a_whole_folder_listed_while_all_in_it_is_public_waits_too_though_nothin
     assert place.sync().returncode == 0
 
 
-def test_the_script_that_follows_the_rules_is_held_to_the_same(place):
+@pytest.mark.parametrize("how", [(), ("--squash",)], ids=["commit by commit", "as one commit"])
+def test_the_script_that_follows_the_rules_is_not_run_before_a_person_has_read_it(place, how):
     script = (place.private / "bin" / "publish-tree.sh").read_text()
-    changed = script.replace("mkdir -p \"$OUT\"\n", "mkdir -p \"$OUT\"\nspecs+=(open/x.md)\n")
+    changed = script.replace("mkdir -p \"$OUT\"\n", f"mkdir -p \"$OUT\"\ntouch {place.root}/ran\n")
     assert changed != script
+    place.commit("docs: before it", {"README.md": "two\n"})
     place.commit("chore: the script", {"bin/publish-tree.sh": changed})
-    done = place.sync()
-    assert done.returncode == 1 and "LETS OUT: open/x.md\n" in done.stdout and "NEEDS A PERSON: bin/publish-tree.sh in " in done.stdout, done.stdout + done.stderr
+    place.commit("docs: after it", {"README.md": "three\n"})
+    done = place.sync(*how)
+    assert done.returncode == 1 and "NEEDS A PERSON: bin/publish-tree.sh in " in done.stdout, done.stdout + done.stderr
+    assert not (place.root / "ran").exists()
+    if not how:
+        assert "PARTIAL: 1 commits" in done.stdout
     place.approve("bin/publish-tree.sh")
-    assert place.sync().returncode == 0
+    done = place.sync(*how)
+    assert done.returncode == 0 and (place.root / "ran").exists(), done.stdout + done.stderr
 
 
 SAME = {
