@@ -31,6 +31,7 @@ export interface Conversation {
 export interface ChatStore {
   load(): Conversation[];
   save(chats: Conversation[]): void;
+  watch?(changed: () => void): () => void; // told when another tab of the page saved; gives what ends it
 }
 
 const VERSION = 1;
@@ -41,11 +42,49 @@ export function trimmed(chats: Conversation[]): Conversation[] {
   return [...chats].sort((a, b) => b.at - a.at).slice(0, MOST_CHATS);
 }
 
+// What one tab knows of the conversations kept, which every open tab of the page shares.
+export interface Known {
+  stored: ReadonlySet<string>; // seen in the store when it was last read
+  changed: ReadonlySet<string>; // changed by this tab, and not saved yet
+  removed: ReadonlySet<string>; // removed by this tab, and not taken out of the store yet
+}
+
+// Whether another tab removed a conversation: it was in the store and is not now. One this tab has changed since may
+// also have been the oldest of a full list, so there it is kept.
+export function removedElsewhere(id: string, latest: Conversation[], known: Known): boolean {
+  return known.stored.has(id) && !latest.some((c) => c.id === id) && !(known.changed.has(id) && latest.length >= MOST_CHATS);
+}
+
+// The conversations a tab shows once it has read the store anew: its own changes, everything else as the store has it.
+export function joined(mine: Conversation[], latest: Conversation[], known: Known): Conversation[] {
+  const there = new Map(latest.map((c) => [c.id, c]));
+  const kept = mine.filter((c) => !known.removed.has(c.id) && !removedElsewhere(c.id, latest, known))
+    .map((c) => (known.changed.has(c.id) ? c : there.get(c.id) ?? c));
+  const ids = new Set(mine.map((c) => c.id));
+  return trimmed([...kept, ...latest.filter((c) => !ids.has(c.id) && !known.removed.has(c.id))]);
+}
+
+// What a tab writes: the store as it is now, with only this tab's own changes made to it.
+export function toSave(mine: Conversation[], latest: Conversation[], known: Known): Conversation[] {
+  const changed = mine.filter((c) => known.changed.has(c.id) && !known.removed.has(c.id) && !removedElsewhere(c.id, latest, known));
+  const ids = new Set(changed.map((c) => c.id));
+  return trimmed([...changed, ...latest.filter((c) => !ids.has(c.id) && !known.removed.has(c.id))]);
+}
+
 // Conversations in a Storage (localStorage) under one key, with the shape's version beside them. A shape it does not
 // know is read as no conversations, not as an error. When the storage is full, the oldest are dropped until the rest
 // fit; if not even one fits, nothing is kept rather than failing the page.
-export function storageChats(storage: Storage, key = "fjotur.chats"): ChatStore {
+// `tabs` is where the browser says that another tab wrote (its window).
+export function storageChats(storage: Storage, key = "fjotur.chats", tabs: EventTarget | null = null): ChatStore {
   return {
+    watch(changed) {
+      const heard = (e: Event) => {
+        const wrote = (e as StorageEvent).key;
+        if (wrote === key || wrote === null) changed(); // null: all of it was cleared
+      };
+      tabs?.addEventListener("storage", heard);
+      return () => tabs?.removeEventListener("storage", heard);
+    },
     load() {
       try {
         const kept = JSON.parse(storage.getItem(key) || "null");

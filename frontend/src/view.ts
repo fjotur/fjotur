@@ -806,6 +806,10 @@ export interface MemoryFit {
   tone: FitTone;
 }
 
+// How much of what is lent a model's weights may take: the host's own measure when it is asked to run one
+// (host/no_pool.py, HEADROOM).
+const FILLS = 0.9;
+
 // What a model needs and how that sits in what the pool lends. A served model takes what its layout counts on, its
 // context included. Where the pool's layout says a model does not fit, the need is what the pool lends now and the
 // least that would make it fit, which counts its context too. Elsewhere only its weights are known, so the figure is
@@ -814,7 +818,10 @@ export function memoryFit(m: Pick<ModelView, "size" | "fits" | "shortfall" | "pl
   const short = m.fits === false && m.shortfall != null && lentBytes != null;
   const bytes = m.placedBytes != null ? m.placedBytes : short ? Math.max(m.size ?? 0, lentBytes + m.shortfall!) : m.size;
   const share = bytes != null && lentBytes ? bytes / lentBytes : null;
-  return { bytes, atLeast: m.placedBytes == null && !short, share, tone: fitTone(share, lentBytes, m.fits) };
+  const atLeast = m.placedBytes == null && !short;
+  // Where only the weights are known, the host turns a model down that they alone would fill the pool with.
+  const refused = atLeast && share != null && share > FILLS;
+  return { bytes, atLeast, share, tone: refused ? "red" : fitTone(share, lentBytes, m.fits) };
 }
 
 export function fitTone(share: number | null, lentBytes: number | null, fits: boolean | null): FitTone {

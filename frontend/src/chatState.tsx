@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, type Progress } from "./api";
 import type { ChatMessage, ChatStore, Conversation, Failure } from "./chats";
-import { sentBack, trimmed } from "./chats";
+import { joined, removedElsewhere, sentBack, toSave, trimmed } from "./chats";
 import { useApi } from "./data";
 import type { Reading } from "./host";
 import * as view from "./view";
@@ -93,13 +93,48 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
   waitingRef.current = waiting;
   const dropped = useRef(new Set<string>()); // removed while being written: its last words are not kept
 
-  // Kept whenever nothing is being written: once when an answer ends or is stopped, not at every word.
+  // Other tabs of the page keep their conversations in the same store: this one writes only what it changed itself.
+  const stored = useRef<ReadonlySet<string>>(new Set(chats.map((c) => c.id)));
+  const changed = useRef(new Set<string>());
+  const removed = useRef(new Set<string>());
+
+  // Kept whenever nothing is being written: once when an answer ends or is stopped, not at every word. What is removed
+  // is taken out at once.
   useEffect(() => {
-    if (!writing) store.save(chats);
+    if (!removed.current.size && (writing || !changed.current.size)) return;
+    const known = { stored: stored.current, changed: new Set(writing ? [] : changed.current), removed: new Set(removed.current) };
+    const latest = store.load();
+    store.save(toSave(chats, latest, known));
+    const shown = { ...known, changed: new Set(changed.current) };
+    setChats((all) => joined(all, latest, shown));
+    stored.current = new Set(store.load().map((c) => c.id));
+    removed.current.clear();
+    if (!writing) changed.current.clear();
   }, [chats, writing, store]);
+
+  // Takes a conversation off this tab, with what is being written or waits to be asked in it.
+  const forget = useCallback((id: string) => {
+    if (writingRef.current?.chatId === id) {
+      dropped.current.add(id);
+      writingRef.current.stop.abort();
+    }
+    if (waitingRef.current?.chatId === id) setWaiting(null);
+    setQueued((q) => (q?.chatId === id ? null : q));
+    setOpenId((o) => (o === id ? null : o));
+  }, []);
+
+  // Another tab saved: its conversations come here, and what it removed goes.
+  useEffect(() => store.watch?.(() => {
+    const latest = store.load();
+    const known = { stored: stored.current, changed: new Set(changed.current), removed: new Set(removed.current) };
+    for (const id of known.stored) if (removedElsewhere(id, latest, known)) forget(id);
+    setChats((all) => joined(all, latest, known));
+    stored.current = new Set(latest.map((c) => c.id));
+  }), [store, forget]);
 
   const put = useCallback((id: string, messages: ChatMessage[], model?: string) => {
     if (dropped.current.has(id)) return;
+    changed.current.add(id);
     setChats((all) => {
       const had = all.find((c) => c.id === id);
       const chat: Conversation = { id, model: model ?? had?.model ?? "", at: had?.at ?? now(), messages };
@@ -112,6 +147,7 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
     const w: Writing = { chatId, stop };
     writingRef.current = w;
     setWriting(w);
+    changed.current.add(chatId);
     setChats((all) => all.map((c) => (c.id === chatId ? { ...c, at: now() } : c)));
     let written = "";
     let reasoning = "";
@@ -206,15 +242,10 @@ export function ChatProvider({ store, children, newId = () => crypto.randomUUID(
   }, [put]);
 
   const removeChat = useCallback((id: string) => {
-    if (writingRef.current?.chatId === id) {
-      dropped.current.add(id);
-      writingRef.current.stop.abort();
-    }
-    if (waitingRef.current?.chatId === id) setWaiting(null);
-    setQueued((q) => (q?.chatId === id ? null : q));
+    forget(id);
+    removed.current.add(id);
     setChats((all) => all.filter((c) => c.id !== id));
-    setOpenId((o) => (o === id ? null : o));
-  }, []);
+  }, [forget]);
 
   const state: ChatState = {
     chats,

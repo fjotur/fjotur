@@ -707,11 +707,14 @@ describe("memory fit", () => {
   const fit = (size: number, lent: number | null, fits: boolean | null = null, shortfall: number | null = null, placed: number | null = null) =>
     view.memoryFit({ size: size * G, fits, shortfall: shortfall == null ? null : shortfall * G, placedBytes: placed == null ? null : placed * G }, lent == null ? null : lent * G);
   test("green to half of what the pool lends, yellow above half, orange above 80%, red from 95%, which fills it", () => {
-    expect([10, 20, 20.4, 32, 32.4, 37.6, 38, 40, 50].map((gb) => fit(gb, 40).tone)).toEqual(["green", "green", "yellow", "yellow", "orange", "orange", "red", "red", "red"]);
+    expect([10, 20, 20.4, 32, 32.4, 37.6, 38, 40, 50].map((gb) => fit(gb, 40, true, null, gb).tone)).toEqual(["green", "green", "yellow", "yellow", "orange", "orange", "red", "red", "red"]);
     // As the page rounds it: 32.3 of 34 shows as 95%, and is red.
     expect(fit(32.3, 34).tone).toBe("red");
     expect(fit(20.1, 40).tone).toBe("green"); // shown as 50%
     expect(fit(20, 40)).toEqual({ bytes: 20 * G, atLeast: true, share: 0.5, tone: "green" });
+  });
+  test("where only the weights are known, red from where the host turns the model down: over nine tenths of what is lent", () => {
+    expect([10, 20.4, 32.4, 36, 36.1, 37.6].map((gb) => fit(gb, 40).tone)).toEqual(["green", "yellow", "orange", "orange", "red", "red"]);
   });
   test("where the layout says it does not fit, it is red whatever its share, and its need counts the context", () => {
     // Weights 10 GB in 40 lent, but its context wants 6 GB more than one machine has: 46 GB, which is more than the weights.

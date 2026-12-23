@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MOST_CHATS, memoryChats, sentBack, storageChats, titleOf, type Conversation } from "./chats";
+import { MOST_CHATS, joined, memoryChats, removedElsewhere, sentBack, storageChats, titleOf, toSave, type Conversation, type Known } from "./chats";
 import Markdown from "./Markdown";
 
 function fakeStorage(room = Infinity): Storage {
@@ -102,5 +102,45 @@ describe("an answer's Markdown", () => {
   });
   test("a code block still open while being written is drawn as code", () => {
     expect(html("```js\nconst a = 1")).toContain("<pre>");
+  });
+});
+
+describe("two tabs of the page", () => {
+  const ids = (list: Conversation[]) => list.map((c) => c.id).sort();
+  const known = (k: Partial<Record<keyof Known, string[]>>): Known => ({ stored: new Set(k.stored), changed: new Set(k.changed), removed: new Set(k.removed) });
+  const a = chat("a", 1), b = chat("b", 2), c = chat("c", 3);
+  test("a tab saves its own conversation beside the one another tab saved meanwhile", () => {
+    expect(ids(toSave([b], [a], known({ changed: ["b"] })))).toEqual(["a", "b"]);
+    expect(ids(joined([b], [a], known({ changed: ["b"] })))).toEqual(["a", "b"]);
+  });
+  test("one that another tab removed is not written back, and goes here too", () => {
+    const k = known({ stored: ["a", "b"], changed: ["c"] });
+    expect(ids(toSave([a, b, c], [b], k))).toEqual(["b", "c"]);
+    expect(ids(joined([a, b, c], [b], k))).toEqual(["b", "c"]);
+    expect(ids(toSave([a, b], [b], known({ stored: ["a", "b"], changed: ["a"] })))).toEqual(["b"]); // not even while this tab wrote in it
+  });
+  test("one that this tab removes leaves what another tab saved", () => {
+    expect(ids(toSave([b], [a, b, c], known({ stored: ["a", "b"], removed: ["a"] })))).toEqual(["b", "c"]);
+  });
+  test("one that another tab went on with is taken as it stands there, and this tab's own change is kept", () => {
+    const longer = chat("a", 5, "more");
+    expect(joined([a], [longer], known({ stored: ["a"] }))[0]).toBe(longer);
+    expect(joined([longer], [a], known({ stored: ["a"], changed: ["a"] }))[0]).toBe(longer);
+  });
+  test("one pushed out of a full list while this tab writes in it was not removed by anybody", () => {
+    const full = Array.from({ length: MOST_CHATS }, (_, i) => chat(`n${i}`, 10 + i));
+    expect(removedElsewhere("a", full, known({ stored: ["a"], changed: ["a"] }))).toBe(false);
+    expect(removedElsewhere("a", full.slice(1), known({ stored: ["a"], changed: ["a"] }))).toBe(true);
+  });
+  test("a tab is told when another wrote these conversations, and not of anything else", () => {
+    const tabs = new EventTarget();
+    let told = 0;
+    const end = storageChats(fakeStorage(), "k", tabs).watch!(() => void (told += 1));
+    const wrote = (key: string | null) => tabs.dispatchEvent(Object.assign(new Event("storage"), { key }));
+    wrote("k"), wrote("other"), wrote(null);
+    expect(told).toBe(2);
+    end();
+    wrote("k");
+    expect(told).toBe(2);
   });
 });
