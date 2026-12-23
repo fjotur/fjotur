@@ -80,8 +80,8 @@ notify: info                                        # 做完寄信的種類:info
     單一檔案的 `path` 輸入，工作被放到別台機器時由我們自己搬過去(打包送去、到了再驗雜湊)。哪一方開了沙盒以後怎麼辦,brunna 有草稿
     (它的 docs/design/shared-data.md:產出方宣告讀者、讀取方由維護者准),到時再照著做。
 - **拿回的輸出**:
-  - 小的(`return: true` 的那幾個加起來最多 16 MB)直接經 `job_result` 回,因為 MCP 工具與 `brunna service run` 都只帶得回這麼多。
-  - 大的寫在**我們自己的**資料夾 工作資料夾裡的 `jobs/<呼叫的人>/<工作的 key>/out/`(寫完再改名),做完的信裡帶每個輸出的路徑與 sha256;呼叫的人要留
+  - 小的(`return: true` 的那幾個加起來最多 16 MB)指名去拿(MCP 的 `output`、指令的 `--output`)就經 `job_result` 回,因為 MCP 工具與 `brunna service run` 都只帶得回這麼多。
+  - 大的寫在**我們自己的**資料夾 工作資料夾裡的 `jobs/<呼叫的人>/<工作的 key>/out/`(寫完再改名),做完的信裡帶每個輸出的路徑、大小與 sha256 的前 12 碼(完整的在紀錄裡);呼叫的人要留
     就自己複製一份。同一台機器上這樣就交得回去;也都可以當下一份工作的輸入。
 - **執行緒數是 `command` 工作引擎身分的一部分**(呼叫的人自己的程式;這個系統的整數引擎不是:它的結果跟執行緒數無關,測試用 1 與 3 個執行緒比對逐位元相同,雜湊只由模型檔決定)。研究專案量過:GEARS 用 8 與 14 個執行緒,訓練結果不同;同一個數重跑相同。所以
   `threads` 是「剛好這麼多」,不是上限;裝置上同時設好 `OMP_NUM_THREADS` 這一類變數,並記進紀錄。
@@ -100,7 +100,7 @@ notify: info                                        # 做完寄信的種類:info
 model: Qwen/Qwen2.5-14B-Instruct
 messages: [{role: user, content: "…"}]
 max_tokens: 512
-temperature: 0           # 整數引擎目前只收 0
+temperature: 0           # 預設 0;大於 0 時照種子抽字,每台整數引擎的裝置都一樣
 equivalence: distribution   # distribution | quality(單位契約的兩級等價)
 ```
 
@@ -119,12 +119,14 @@ equivalence: distribution   # distribution | quality(單位契約的兩級等價
 | `cannot_meet` | 沒有裝置符合 `requires` 或 `resources`,或趕不上 `deadline` |
 | `input_mismatch` | 下載的輸入跟雜湊不符,或下載不到 |
 | `environment` | 照 `uv.lock` 建不出環境 |
-| `exit` | 指令以非 0 結束 |
+| `exit` | 指令以非 0 結束,或沒有做出該有的輸出 |
 | `timeout` | 超過 `max_minutes` |
 | `memory` | 超過 `memory_gib`,而這台要回記憶體時被停掉;或是就算沒超過 `memory_gib`,也因為機器要回記憶體被停了四次(說明裡會寫每次它用了多少):那台機器這段時間放不下它 |
 | `output_too_large` | 輸出超過 `max_bytes` |
 | `device_lost` | 裝置中途離開,而且重做也失敗了(會先自動重做) |
 | `refused` | 這個呼叫的人不能交這種工作 |
+| `unknown` | `effects: external` 的工作在指令開始之後被打斷:不知道它做了什麼,所以不會重跑(見下面) |
+| `replaced` | 只出現在 `cancelled` 的工作:另一份接手了它在隊伍裡的位置(`replaces`,見下面) |
 | `runner` | 我們這邊出了錯(指令還沒開始或跟指令無關),說明裡有錯誤;不是工作本身的問題,可以再交一次(換一個 key) |
 
 ### 失敗後怎麼重交
@@ -140,7 +142,7 @@ runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner �
 
 ### 記憶體怎麼量
 
-`resources.memory_gib` 是申請的量：跑的時候大約每秒量一次。量到的超過它時，工作不會馬上停(2026-12-14 起;以前是馬上以 `memory` 失敗):狀態多一項 `warning`,log 寫一行警告，工作繼續跑;但這台要回記憶體時，它是第一個被停的，而且會以 `memory` 失敗、不自動重試(用同樣的量重試只會再被停),要調高 `memory_gib` 重交。量的是**整個程序群組**
+`resources.memory_gib` 是申請的量：跑的時候大約每秒量一次。量到的超過它時，工作不會馬上停(2026-12-14 起;以前是馬上以 `memory` 失敗):狀態多一項 `warning`,log 寫一行警告，工作繼續跑;但這台要回記憶體時，它是第一個被停的，而且會以 `memory` 失敗、不自動重試(用同樣的量重試只會再被停),要調高 `memory_gib` 重交。這是收件那台機器上的做法;在別台的程式單位上只有 log 會警告，因為記憶體被停的會重試，最多到上面說的四次。量的是**整個程序群組**
 (指令和它開的所有子程序)加起來:
 
 - **Mac**:每個程序的 `phys_footprint` 加總(活動監視器顯示的「記憶體」),包括被壓縮與放到 swap 的頁。所以會比
@@ -169,6 +171,6 @@ runner 重開),服務會用同一個 `key` 自己再試，不用重交;runner �
 | `engine` | 實際用的引擎與版本;`command` 是平台、處理器型號、執行緒數與相關的環境變數(`OMP_NUM_THREADS` 等)、建出來的環境裡每個套件的版本、Python 版本、有顯示卡時的型號與驅動與 CUDA 版本;`chat` 是哪個引擎、哪些裝置、數值規格 |
 | `command` | 代入路徑之後實際執行的指令 |
 | `inputs` | 每個輸入比對過的雜湊 |
-| `outputs` | 每個輸出的雜湊與大小;小的直接附上 |
+| `outputs` | 每個輸出的雜湊、大小與路徑;標了 `return` 的,指名(`output`、`--output`)才送回位元組 |
 | `log` | 指令的標準輸出與錯誤的最後一段;完整的另外拿 |
 | `checked` | 抽查過的話:另一台做出來的雜湊相同與否 |

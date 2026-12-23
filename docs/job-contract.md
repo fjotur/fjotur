@@ -2,7 +2,7 @@
 
 # Job contract (draft)
 
-Last updated: 2026-11-30. Status: the first version of `command` is done; the mapping to the three nouns and the seven things to confirm are in "Mapping to the three nouns" (see "How far the first version goes" at the end), said on 2026-11-30 to be done; the first user is expected to be the research project. Based on the research project's letter of 2026-11-28,
+Last updated: 2026-12-23. Status: the first version of `command` is done; the mapping to the three nouns and the seven things to confirm are in "Mapping to the three nouns" (see "How far the first version goes" at the end), said on 2026-11-30 to be done; the first user is expected to be the research project. Based on the research project's letter of 2026-11-28,
 its comments after reading the first draft, and two replies from brunna.
 
 This contract answers: **how another project (or any caller) hands a piece of computation to this system, and once handed in, how it knows it is done and what it gets back.**
@@ -13,6 +13,32 @@ It and [unit-contract.md](unit-contract.md) are two layers:
 - **The unit contract faces inward**: once a job comes in, how the system cuts it into work chunks and which slots it puts them in. Callers don't see this layer.
 
 The ways of calling (MCP tools, CLI, HTTP, brunna's adapter) are all just entry points to this contract, and none carries rules of its own.
+
+## Turning command jobs on
+
+A pool takes no command jobs until its owner turns them on. In the settings file (`host.toml`) of the machine that runs
+the pool, add:
+
+```toml
+[commands]
+threads = 4           # processor threads lent to command jobs
+memory_gib = 8        # and memory
+callers = ["owner"]   # who may hand jobs in: "owner" is you, at this machine
+```
+
+Then start Fjotur on that machine again: restart the computer and log in, or run `fjotur uninstall` and then
+`fjotur install` (never with `--purge`, which deletes the settings and the models too). The jobs are kept in the folder
+`jobs` beside the settings file, and `fjotur run`, `wait`, `get`, `cancel` and `jobs` have to be told so, as they look in
+another place otherwise: give them `--folder <that folder>`, or put a file `jobs.toml` in the folder you run them from,
+with the line `folder = "<that folder>"`, and keep it out of version control.
+
+```bash
+fjotur run --memory 0.5 --each 'data/*.txt' -- python count.py {each}
+```
+
+`{each}` in the command becomes each file in turn. A project with a `pyproject.toml` needs its `uv.lock` beside it. The
+command runs as you, on your machines, with no sandbox. (Checked on a Mac with the program of 1.10.1: the job service
+and `fjotur run` given the same folder, two items, both done. Not tried from an installed settings file.)
 
 ## Kinds of job
 
@@ -107,8 +133,8 @@ notify: info                                        # the kind of letter sent wh
     A single-file `path` input is moved over by us when the job is placed on another machine (packed and sent, hash verified on arrival). What to do once either side has a sandbox: brunna has a draft
     (its docs/design/shared-data.md: the producer declares readers, the reader is approved by the maintainer), to be followed when the time comes.
 - **Outputs you get back**:
-  - Small ones (those with `return: true`, at most 16 MB together) come back directly through `job_result`, because MCP tools and `brunna service run` can only carry back that much.
-  - Large ones are written in **our own** folder, `jobs/<caller>/<job key>/out/` in the jobs folder (renamed after writing), and the letter on completion carries each output's path and sha256; a caller that wants to keep them
+  - Small ones (those with `return: true`, at most 16 MB together) come back through `job_result` when it is asked for them by name (`output` in MCP, `--output` on the command line), because MCP tools and `brunna service run` can only carry back that much.
+  - Large ones are written in **our own** folder, `jobs/<caller>/<job key>/out/` in the jobs folder (renamed after writing), and the letter on completion carries each output's path, size and the first 12 characters of its sha256 (the whole one is in the record); a caller that wants to keep them
     copies them itself. On the same machine this is how they are handed back; they can all also be inputs to the next job.
 - **The thread count is part of a `command` job's engine identity** (the caller's own program; this system's whole-number engine is not: its results don't depend on the thread count, a test comparing 1 and 3 threads is bit-identical, and the hash is decided only by the model file). The research project measured: GEARS with 8 and 14 threads gives different training results; rerunning with the same number gives the same. So
   `threads` is "exactly this many", not a ceiling; on the device, variables like `OMP_NUM_THREADS` are set accordingly at the same time, and recorded.
@@ -127,7 +153,7 @@ notify: info                                        # the kind of letter sent wh
 model: Qwen/Qwen2.5-14B-Instruct
 messages: [{role: user, content: "…"}]
 max_tokens: 512
-temperature: 0           # the whole-number engine takes only 0 for now
+temperature: 0           # 0 by default; above 0, tokens are drawn by a seed, the same on every whole-number device
 equivalence: distribution   # distribution | quality (the unit contract's two levels of equivalence)
 ```
 
@@ -146,12 +172,14 @@ A failure always carries a reason, chosen from a fixed few, plus a description:
 | `cannot_meet` | No device meets `requires` or `resources`, or the `deadline` can't be met |
 | `input_mismatch` | A downloaded input doesn't match its hash, or can't be downloaded |
 | `environment` | The environment can't be built from `uv.lock` |
-| `exit` | The command ended with a non-zero code |
+| `exit` | The command ended with a non-zero code, or did not make an output it was to make |
 | `timeout` | Exceeded `max_minutes` |
 | `memory` | Exceeded `memory_gib`, and was stopped when this machine needed the memory back; or was stopped four times because the machine needed its memory back, even within `memory_gib` (the description says how much it held each time): that machine cannot hold it at this time |
 | `output_too_large` | An output exceeded `max_bytes` |
 | `device_lost` | The device left midway, and redoing also failed (it is redone automatically first) |
 | `refused` | This caller may not hand in this kind of job |
+| `unknown` | A job with `effects: external` was interrupted after its command had begun: what it did is not known, so it is not run again (see below) |
+| `replaced` | Only on a `cancelled` job: another took its place in line (`replaces`, see below) |
 | `runner` | Something went wrong on our side (the command hadn't started, or it is unrelated to the command), with the error in the description; not a problem with the job itself, so it can be handed in again (with a different key) |
 
 ### How to resubmit after a failure
@@ -167,7 +195,7 @@ the runner restarted) are retried by the service itself with the same `key`, wit
 
 ### How memory is measured
 
-`resources.memory_gib` is the amount asked: while running it is measured about once a second. When the measurement exceeds it, the job is not stopped at once (from 2026-12-14; before, it failed with `memory` at once): its state gains a `warning`, its log a line of warning, and it goes on; but when this machine needs the memory back, it is the first stopped, and it fails with `memory` and is not retried by itself (retried asking the same, it would only be stopped again): hand it in again with a higher `memory_gib`. What is measured is **the whole process group**
+`resources.memory_gib` is the amount asked: while running it is measured about once a second. When the measurement exceeds it, the job is not stopped at once (from 2026-12-14; before, it failed with `memory` at once): its state gains a `warning`, its log a line of warning, and it goes on; but when this machine needs the memory back, it is the first stopped, and it fails with `memory` and is not retried by itself (retried asking the same, it would only be stopped again): hand it in again with a higher `memory_gib`. This holds on the machine that took the job in; on another machine's program unit only its log warns, and a job stopped for memory is retried, up to the four stops above. What is measured is **the whole process group**
 (the command and all the child processes it starts) together:
 
 - **Mac**: the sum of each process's `phys_footprint` (the "Memory" shown in Activity Monitor), including compressed pages and pages put in swap. So it is larger than
@@ -198,7 +226,7 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 | `engine` | The engine and version actually used; for `command`, the platform, processor model, thread count and related environment variables (`OMP_NUM_THREADS` and so on), the version of every package in the built environment, the Python version, and when there is a graphics card its model, driver and CUDA version; for `chat`, which engine, which devices, the numeric specification |
 | `command` | The command actually run, after paths were substituted |
 | `inputs` | The hash each input was checked against |
-| `outputs` | Each output's hash and size; small ones attached directly |
+| `outputs` | Each output's hash, size and path; the bytes of one marked `return` are fetched by naming it (`output`, `--output`) |
 | `log` | The last part of the command's standard output and error; the full ones are fetched separately |
 | `checked` | If spot-checked: whether the hash produced by another machine was the same |
 
@@ -206,10 +234,12 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 
 | Action | MCP tool | CLI |
 | --- | --- | --- |
-| Hand in (one job or a batch) | `submit_job` (not done yet) | `… submit <file>` (JSON; `-` is standard input; a list is a batch) |
-| Look at status (one job, a group or a batch; the environment's package list is left out by default, only how many is said; add `--full` for it) | `job_status` (not done yet) | `… status <key, group or batch> [--full]` |
-| Get the record and the outputs to take back (at most 16 MB) | `job_result` (not done yet) | `… result <key>`; `--output <name>` sends back that output's bytes (a folder as tar) |
-| Cancel | `cancel_job` (not done yet) | `… cancel <key>` |
+| Hand in (one job or a batch) | `submit_job`, or `start_job` with `command` | `… submit <file>` (JSON; `-` is standard input; a list is a batch) |
+| Look at status (one job, a group or a batch; the environment's package list is left out by default, only how many is said; add `--full` for it) | `job_status` | `… status <key, group or batch> [--full]` |
+| Get the record and the outputs to take back (at most 16 MB) | `job_result` | `… result <key>`; `--output <name>` sends back that output's bytes (a folder as tar) |
+| Cancel | `cancel_job` | `… cancel <key>` |
+| The sha256 to give for an input by path: a file's, or a folder's (with each file's too, when asked) | `hash_path` | `… hash <path> [--files]` |
+| How a job is written: its fields, states and record | `job_format` | `… format` |
 | How much memory command jobs may have on this machine: now (`now_gib`, beside the jobs running, less what they may still grow to), usually (`usual_gib`, what they could have with no command job running, the median of a point a minute over the last day, since `usual_since`), and at most (`most_gib`, with nothing else running on the machine); given an amount, how many jobs asking it fit at once in each | `job_room` | `… room [--memory <GiB>]` (from 2026-12-14) |
 | Hand in this folder and a command directly, with no job file to write (the caller is owner, and it runs only here; the folder is given as a folder input and the command runs in a copy; `--out name` is a folder the command writes into as `{out:name}`) | — | `… run --memory <GiB> [--threads N] [--minutes M] [--key K] [--out name] -- <command>` (from 2026-12-14) |
 | The jobs running and queued here now, one line each (memory asked, what a running one held at its last point, why a queued one waits; this machine's owner sees every caller's) | — | `… status` (no key; from 2026-12-13) |
@@ -239,14 +269,14 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 
 ## Not settled yet
 
-- **The caller's files reaching another machine**: on the same machine giving the location is enough (see "Inputs"); when a job must run on another machine (for example the PC), how files are moved there, where they go once moved and how long they stay,
-  is our own business, not done yet. Before 2026-11-30 this blocked the research project's first batch of jobs (its code is in a private repo, with no public URL); now jobs on the same machine
+- ~~The caller's files reaching another machine~~: done. On the same machine giving the location is enough (see "Inputs"); when a job runs on another machine (for example the PC), files cross in parts and are deleted there when the attempt ends
+  (see "Files travel between machines in chunks" below). Before 2026-11-30 this blocked the research project's first batch of jobs (its code is in a private repo, with no public URL); now jobs on the same machine
   are no longer blocked.
 - On which machine outputs in the pool are kept, for how long, and how they count in backups (intermediate products of hundreds of MB, GEARS's model folders).
 - Each device's memory is different: one GEARS training run on Replogle takes about 35 GB; mini (64 GB) and the PC (63.7 GB) can hold it, the MacBook (16 GB) can't; placement must exclude by
   `memory_gib`.
 - ~~How many `command` jobs one device runs at once~~: done on 2026-12-05, counted by the threads and memory lent (see "Done" below).
-- `chat` with sampling (`temperature` above 0): the whole-number engine refuses it for now; to do it, seeds and random numbers must be reproducible for spot checks to mean anything.
+- ~~`chat` with sampling (`temperature` above 0)~~: done (2026-12-01). The whole-number engine draws by the temperature and the seed, and the same seed gives the same text on every whole-number device, so spot checks still mean something.
 - Streaming processing (the research project says data of hundreds of millions of cells will come in the long run).
 
 ## Mapping to the three nouns, and what to confirm with the research project (2026-11-30)
@@ -355,7 +385,7 @@ Not done, rejected on receipt or stated:
 
 - The MacBook (no program unit yet), graphics cards (`gpu: cuda` is rejected with `cannot_meet`). When `requires.platform` is a platform the pool doesn't have now, it isn't rejected,
   but queued until a unit of that platform connects in, with the status's `waiting` saying what it waits for; the PC takes `linux-x86_64` jobs through WSL, see the previous section.
-- `chat` isn't handed in here yet; it is rejected with a request to use the HTTP entry point instead. MCP tools aren't done yet, only the CLI.
+- `chat` isn't handed in here yet; it is rejected with a request to use the HTTP entry point instead. (The MCP tools for `command` are done; see [mcp.md](mcp.md).)
 - **"May write only to its own job folder" isn't enforced**: commands run as the host agent, not shut in a sandbox; pointing `HOME` and `TMPDIR` at the job folder only makes ordinary programs
   write there. So only callers on the allowlist (the maintainer's own projects) are accepted.
 - Spot checks (`checked`) aren't done yet, and the record has no such item; `deterministic` is only recorded.

@@ -51,7 +51,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 
 The installer needs no administrator rights. It downloads a fixed version of `uv` (Python's installer) and checks its SHA-256, then sets up a fixed Python, Fjotur
 and what this machine's
-engine needs, waits for this machine to have an address on the network, and ends by keeping Fjotur running and opening
+engine needs, and ends by keeping Fjotur running and opening
 its local page in the browser (over ssh, it prints the page's address instead). The step-by-step guide,
 with what to do when stuck, is [docs/install-guide.md](docs/install-guide.md).
 
@@ -154,12 +154,12 @@ needs is in [docs/coding-tools.md](docs/coding-tools.md).
 | `fjotur open` | Opens the local page |
 | `fjotur status` | What this machine is doing now |
 | `fjotur endpoint` | The endpoint's address, the models it serves and where its key is (on the driver) |
-| `fjotur connect <tool>` | Sets Claude Code (`claude-code`), OpenCode (`opencode`) or Codex CLI (`codex`) to use the pool: [docs/coding-tools.md](docs/coding-tools.md) |
+| `fjotur connect <tool> --write` | Sets Claude Code (`claude-code`), OpenCode (`opencode`) or Codex CLI (`codex`) to use the pool: [docs/coding-tools.md](docs/coding-tools.md) |
 | `fjotur pause` / `fjotur resume` | Stop lending this machine / lend it again |
 | `fjotur leave` | This machine leaves the pool |
 | `fjotur logs` | This machine's recent log |
 | `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does. On Windows, run the install command again instead: see [Updating](#updating) |
-| `fjotur run [--each 'data/*'] -- <command>` | Hands this folder and a command to the pool as command jobs, one for each file `--each` matches; it shows the plan first |
+| `fjotur run --memory <GiB> [--each 'data/*'] -- <command>` | Hands this folder and a command to the pool as command jobs, one for each file `--each` matches; `--memory` is the most one of them needs, and it shows the plan first. Command jobs have to be [turned on](docs/job-contract.md#turning-command-jobs-on) first |
 | `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | Follows a batch of command jobs / fetches what is done into `./fjotur-out/` / stops it |
 | `fjotur jobs status` | The command jobs running and queued on this machine |
 
@@ -179,14 +179,18 @@ needs is in [docs/coding-tools.md](docs/coding-tools.md).
   Ollama's, for a tool that lets you enter a key, such as Open WebUI. An MCP server for agents is included
   ([docs/mcp.md](docs/mcp.md)).
 - **Your coding tool on your own machines.** `fjotur connect` sets up Claude Code, OpenCode or Codex CLI to use the
-  pool's model instead of a provider's ([docs/coding-tools.md](docs/coding-tools.md)).
+  pool's model instead of a provider's ([docs/coding-tools.md](docs/coding-tools.md)). Claude Code needs the model served
+  for at least 8,192 tokens. As installed, a pool often [remembers no conversation](docs/host.md#remembering-conversations),
+  and then every turn reads the whole conversation again.
 - **Models switched on the page.** Download a model on the Models screen and press Run: the pool serves it in
   place of the one before. It is refused, with nothing changed, while the pool has work or the model doesn't fit; there is [one more thing to know](#status-and-known-limitations) if you chose a length before.
 - **Batches.** Hand in many documents or a table's rows with one instruction on the local page, or use OpenAI's batch
-  API ([docs/web-api.md](docs/web-api.md)). Your own programs can be shared out too: `fjotur run` hands a folder and a
-  command to the pool, one job for each file.
+  API ([docs/web-api.md](docs/web-api.md)). Your own programs can be shared out too, once
+  command jobs are [turned on](docs/job-contract.md#turning-command-jobs-on): `fjotur run` hands a folder and a command
+  to the pool, one job for each file.
 - **The same text on every kind of device.** Fjotur's own engine computes in whole numbers, so the same request (the
-  same temperature and seed) writes the same text whichever devices run it. Another machine can recompute an answer and
+  same temperature and seed) writes the same text whichever devices run it. Which models this has been checked for, and on which devices, is in
+  [the table below](#same-text-measured). Another machine can recompute an answer and
   compare it word for word.
 - **Whole-number weights, measured against the original.** Each open-weight model is turned into whole numbers
   once, and the result is checked against the original model on the same questions:
@@ -311,7 +315,7 @@ from, computed in floating point, is itself at 86.8% and 89.4%, so nearly all of
 that file, the whole-number model is the same at 94.4% of the answer positions. Against the same 4-bit weights computed in floating
 point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
 loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). A 4-bit
-file of it is also listed, as Qwen4-35B-A3B-4bit (35.5 GiB in place of 28.4): made from a community 4-bit file, it
+file of it is also listed, as Qwen4-35B-A3B-4bit (35.5 GiB in place of 28.3): made from a community 4-bit file, it
 is the original's at 89.5% of the 1,802 positions and at 92.5% of the 1,316 in the answers, against the 3-bit file's
 89.5% there, and on one Mac mini it needs 26 GiB lent where the 3-bit file needs 20. Long answers have not been
 measured for any model.
@@ -394,7 +398,7 @@ services:
 ## Device catalog
 
 The device catalog is to show which machines, pooled, run which model, and how fast. From the local page, *Make a device
-catalog report* runs one standard test (about a minute) and shows the report it would share: each device's kind,
+catalog report* runs one standard test (about a minute, while the pool serves Qwen2.5 1.5B or 14B) and shows the report it would share: each device's kind,
 model and memory, the system's major version, the speed and the hash of the answer; never machine names, addresses,
 keys or anything you asked. In this release the report stays with you: you can copy it, and nothing sends it anywhere.
 Sending opens once the catalog's terms say what is collected, who keeps it, what it is used for and how to have an

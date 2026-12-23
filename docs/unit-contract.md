@@ -82,9 +82,12 @@ A slot is a place on a device that can hold model chunks and take work chunks.
 
 | Field | Meaning |
 | --- | --- |
-| `slot_id` | The identifier, including which device it is on |
+| `name` | The identifier, unique in its device's table (the records further down refer to it as `slot_id`) |
 | `memory_bytes` | The memory allowance |
 | `max_concurrency` | How many work chunks it can take at once |
+| `chunks` | Which model chunks are in this slot |
+| `writable` | Which of those chunks decide here what updates they take (training); of all the copies of a chunk, only one may be writable |
+| `room` | How many positions one job in this slot may fill, its prompt and what it writes together; left out, the device's own default |
 | `batch` | [Proposed] (added 2026-11-25, not decided yet) Whether the several jobs generating in this slot share each computation. Turned on, the whole slot writes more tokens per second, each job is slower on its own, and a job's scores differ slightly depending on "who it is computed with this time". Off by default |
 | `isolation` | How far compute is kept apart: `none` (sharing compute and memory read speed), `compute` (separate compute cores, memory read speed still shared), `full` |
 | `pools` | (extension) Which **physical resource pools** this slot takes resources from: on the Mac the processor and the graphics chip share one memory (one pool); on the PC, system memory and graphics card memory are one pool each; the cores are one pool; the disk is one pool. Reservations and charges are counted per pool |
@@ -147,10 +150,10 @@ Each work chunk also carries:
 | `continue` | A request, plus the text written so far | The rest of the answer | Works on MLX (using the model directly, not through a server's interface); whether the two native servers' interfaces support it still has to be tested |
 | `prefill` | A prompt | The state left after reading the prompt | Works on MLX: one set of keys and values per layer, the number of tokens read, and the first token chosen when reading ends; not tried across engines |
 | `layers` | An intermediate result | The intermediate result after these layers | Works on MLX: an array plus its shape and number type; the cross-engine format is not decided yet |
-| `verify` | The tokens to read plus a guess | How many tokens the guess got right, and the next token | Works on MLX, all of it text, |
+| `verify` | The tokens to read plus a guess | How many tokens the guess got right, and the next token | Works on MLX, all of it text |
 | `train_step` | A batch of data (or several batches for several steps in a row), plus some version of the model chunk | An update | A one-step version works on the PyTorch engine (2026-11-26); several steps in a row does not |
 | `evaluate` | A set of test data, plus some version of the model chunk | A score | Works: the average loss at each position, see the same section |
-| `program` | (extension) An environment, code and input files (operand chunks), a command | Output files | Works on the mini (2026-11-30, `job/`, one at a time), not across machines yet; for the fields see `command` in [job-contract.md](job-contract.md) |
+| `program` | (extension) An environment, code and input files (operand chunks), a command | Output files | Works on the driver and on other machines' program units (`job/`), as many at once as the threads and memory lent have room for; for the fields see `command` in [job-contract.md](job-contract.md) |
 
 "Only a shape" means: what the input and output are is known, but no format is fixed. For the reason, see "Handoffs".
 
@@ -196,7 +199,7 @@ The last three have no fixed format because there are no grounds for one: their 
 
 ## Operations
 
-A device agent must support the operations below. On 2026-11-25 the device agent was implemented (`src/fjotur/`), and the implementation added three that were not in the table: **export state**, **import state** (the state a job left on a model chunk, by layer number, moved elsewhere to carry on), and **forget a job** (free the memory it takes). These three are not decided yet. "Apply an update" is not implemented, and calling it reports a clear error.
+A device agent must support the operations below. On 2026-11-25 the device agent was implemented (`src/fjotur/`), and the implementation added three that were not in the table: **export state**, **import state** (the state a job left on a model chunk, by layer number, moved elsewhere to carry on), and **forget a job** (free the memory it takes). These three are not decided yet. "Apply an update" works on the PyTorch engine; an engine that does not train reports a clear error.
 
 Later one more was added: **hand to the next device**. A device that has computed some layers can hand the intermediate result straight to the next device on the list, without going back to the side that gave the command. This is not decided yet either.
 
@@ -210,7 +213,7 @@ As of 2026-11-25, the things added or rewritten after the maintainer read the co
 
 Placement now decides, besides the main line, who acts as a helper (each device the main line does not use that can hold the whole model) and how many seats each has (the number of seats is given for now); this is not decided yet either.
 
-The capability description now has real data and a file format (`src/fjotur/capability.py`), [proposed], not decided yet. It takes only the few items someone currently writes and someone reads: the time per layer, the model size, the concurrency curve, the connections, and the cost of guessing; each entry records its source (when, whether the machine was steady, measured or filled in by hand). The other fields in this section's table are not there yet. The device also gained an operation: measuring its own concurrency curve (across a connection, the other end cannot measure it accurately).
+The capability description now has real data and a file format (`src/fjotur/capability.py`), [proposed], not decided yet. It takes only the few items someone currently writes and someone reads: the time per layer, the model size, the concurrency curve, the connections, the cost of guessing, each device's numerics on a model with the result of its tolerance test, and the build fingerprint of the process that was measured; each entry records its source (when, whether the machine was steady, measured or filled in by hand). The other fields in this section's table are not there yet. The device also gained an operation: measuring its own concurrency curve (across a connection, the other end cannot measure it accurately).
 
 The concurrency curve of the capability description (`decode_tps_at`) is [proposed] to become two: one for running each job side by side in a slot of its own, and one for batching; the results of the two are different in nature (the former does not change at all), and one cannot stand in for the other. The first set was measured on 2026-11-25; not decided yet.
 
@@ -298,9 +301,9 @@ What to check depends on how the helper's work is used:
 
 This limit exists only in the one cell "distribution level, without checking". Guess and check is not limited by it, and neither is the quality level.
 
-**How the prompt is read in pieces affects the numbers.** Tested (, one small model, three prompt lengths, the same machine and the same engine): reading the prompt in one go, compared with "first reading up to the second-to-last token, then reading the last token", the scores differed by at most 0.05 to 0.11, and twice a different token was chosen where two tokens were nearly tied. With the cut point placed after the whole prompt is read, there is no such difference. So the baseline used for comparison must read in pieces the same way as the system; whether other approaches that keep state (taking over, caching) show the same thing has not been measured yet.
+**How the prompt is read in pieces affects the numbers.** Tested (one small model, three prompt lengths, the same machine and the same engine): reading the prompt in one go, compared with "first reading up to the second-to-last token, then reading the last token", the scores differed by at most 0.05 to 0.11, and twice a different token was chosen where two tokens were nearly tied. With the cut point placed after the whole prompt is read, there is no such difference. So the baseline used for comparison must read in pieces the same way as the system; whether other approaches that keep state (taking over, caching) show the same thing has not been measured yet.
 
-For requests with sampling (temperature above 0), the two copies differ anyway, and so does running again on the same device. Such requests only require the two copies to use the same sampling settings; different output is allowed, because what the user gets is still a valid sample of the same model under the same settings.
+For requests with sampling (temperature above 0), whole-number engines write the same text from the same seed, on any device; across different floating point engines the two copies may differ. There such requests only require the two copies to use the same sampling settings; different output is allowed, because what the user gets is still a valid sample of the same model under the same settings.
 
 ### Evidence of equivalence
 
@@ -326,7 +329,7 @@ For a slot to declare that it and the same model chunk on another engine can use
 
 The common reference precision goes up to float32 at most, because Metal does not support float64 (this is a fact of the test bench, from the previous round of searching, and was not checked again this time).
 
-**Thresholds (added 2026-11-26):** the first three steps are implemented, and the thresholds use the [proposed] approach: no fixed numbers; instead, how far an independent reference implementation at the same precision is from a high-precision reference is the yardstick, and the one under test may be no more than 1.5 times that. The method and the numbers measured on the Mac; the original explanation below is kept:
+**Thresholds (added 2026-11-26):** the first three steps are implemented, and the thresholds use the [proposed] approach: no fixed numbers; instead, how far an independent reference implementation at the same precision is from a high-precision reference is the yardstick, and the one under test may be no more than 1.5 times that. The original explanation is kept below:
 
 **The thresholds are not decided yet.** This draft deliberately writes no numbers: no formally published measurement of Metal against CUDA was found, and a threshold set off the cuff would mean nothing. The thresholds are to be filled in once the cross-engine error has been measured. Until then `numeric_profile.tolerance_suite` is empty, and using work across engines without checking can only be an experiment, not a guarantee that holds. The details and sources are in the RQ4 section of the literature search report.
 

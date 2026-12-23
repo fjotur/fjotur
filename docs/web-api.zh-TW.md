@@ -2,13 +2,13 @@
 
 # 本機網頁與它的介面
 
-最後更新:2026-12-01。狀態:照下面做;埠 47315,`fjotur open` 打開。設計稿(私有)是「個人版本機網頁」。
+最後更新:2026-12-23。狀態:照下面做;埠 47315,`fjotur open` 打開。設計稿(私有)是「個人版本機網頁」。
 
 ## 網頁與本機介面
 
 - **網頁本身**(畫面、四種語言、所有前端程式):原始碼在 repo 根目錄的 `frontend/`(React、TypeScript、Vite、i18next、TanStack Query);`npm run build` 把產出寫進 `src/fjotur/web/`(`index.html` 加上檔名帶雜湊的 `assets/`),產出與原始碼一起提交,所以安裝 app 的人不需要 Node。改了前端就要重新建置再提交。`frontend/` 裡 `npm test` 跑資料整理與四種語言的測試,`npm run typecheck` 做型別檢查。之後的團隊版主控台與市場網站另開 repo,共用的元件與視覺規範等穩定了再抽成套件。
 - **網頁背後的本機介面**(讀狀態、改設定、產生邀請):在主機裡。介面是網頁與主機之間唯一的接點;網頁不直接讀主機的檔案,主機也不知道網頁長什麼樣子。
-- 對話頁呼叫同一個埠的 `POST /v1/chat/completions`(帶本機權杖),介面替它加上前台的金鑰再轉過去,串流照樣逐段傳回;網頁拿不到金鑰,也不用開跨來源的權限。只有驅動上有 `/v1`,其他機器回 404、代號 `not_driver`。
+- 對話頁呼叫同一個埠的 `POST /v1/chat/completions`(帶本機權杖),介面替它加上前台的金鑰再轉過去,串流照樣逐段傳回;網頁拿不到金鑰,也不用開跨來源的權限。在成員上,介面經會合點把問題交給驅動,答案照樣傳回來,逐段或整份都可以;交過去的只有 `model`、`messages`、`temperature`、`max_tokens`、`seed`、`top_k`、`top_p`、兩種懲罰與 `enable_thinking`,其他欄位不會帶過去。角色不能問的機器回 403 `not_allowed`,沒有池子憑證的機器回 404 `not_driver`。
 
 ## 只給這台的瀏覽器用,而且要防別的網站
 
@@ -37,11 +37,11 @@
 
 **顯示名稱與每個單位的硬體(2026-12-09):** `machines` 的每一台多一個可選的 `display_name`:有人替這台取的名字(1 到 40 個字元，沒取就不帶),網頁有它就顯示它，沒有就顯示機器本身的名字。機器本身的名字(`machines` 的鍵、單位名稱的前半)不會變，憑證、成員資格、紀錄都照舊用它。每台的 `units` 裡，每個單位多 `kind`(`nvidia`、`mac`、`cpu`)與 `model`(系統報的型號原字串，例如 `"NVIDIA GeForce RTX 4070 Ti"`、`"Apple M4"`、處理器的型號);看不出來就不帶。有兩張以上的卡時，每張卡是自己的單位(`card0`、`card1`…),各帶自己的型號;只有一張時單位還是叫 `card`。網頁顯示型號，不顯示單位名稱;型號要不要縮短(例如只寫 RTX 4070 Ti)由網頁決定。
 
-**單位借出去做什麼(2026-12-10):** `units` 裡的每個單位，以及本機 `status` 的 `lent` 裡的每一項，多一個 `does`:`commands` 是借給指令工作的單位(設定裡 `engine = "program"`),`model` 是借給模型層的單位。兩種單位可能用同一顆處理器(例如 PC 的 `pc.cpu` 與 `pc.programs` 都報 `kind: cpu` 和同一個型號),網頁靠 `does` 分開，不把它們當成兩顆處理器編號。`lendable` 說的是這台的硬體能借多少，跟用途無關，所以沒有這個欄位。主機的版本比這次舊時不帶 `does`。
+**單位借出去做什麼(2026-12-10):** `units` 裡的每個單位，以及本機 `status` 的 `lent` 裡的每一項，多一個 `does`:`commands` 是借給指令工作的單位(設定裡 `engine = "program"`),`model` 是借給模型層的單位。兩種單位可能用同一顆處理器(例如 PC 的 `pc.cpu` 與 `pc.programs` 都報 `kind: cpu` 和同一個型號),網頁靠 `does` 分開，不把它們當成兩顆處理器編號。`lendable` 說的是這台的硬體能借多少，跟用途無關，所以沒有這個欄位。主機的版本比這次舊時不帶 `does`。只在某段時間借出的單位(2026-12-16 起)另外有 `hours`(時段，例如 `"22:00-07:00"`)、`open`(現在有沒有借出)、`closes_at`(沒借出時是 null)與 `opens_at`,後兩個是從 epoch 起算的秒數;見 [host.md](host.zh-TW.md)。
 
-**主控也在 `machines` 裡，指令工作也是單位(2026-12-10):** 主控沒有自己的憑證，不會像其他機器那樣透過交會點回報，所以以前 `pool.machines` 沒有它。現在主控的主機把自己的回報寫進 `status.json`,前台再交給交會點，所以主控也出現在 `machines`,帶 `os`、`version`、`hardware`、`units`,`role` 是 `owner`,有人替它取名就帶 `display_name`,其他機器沒借出單位時也一樣。主控的 `units` 只有它借出的單位，不含前台、交會點與指令工作服務本身。主控設定裡的 `[commands]`(它自己跑指令工作，借出 `threads` 與 `memory_gib`)回報成單位 `<主控>.commands`,`does: commands`,`kind`/`model` 是處理器的，`memory_bytes` 是借出的量;status 的 `lent` 也有這一項。它跟其他機器的 program 單位用途相同，只是由主控的指令工作服務自己跑，所以多了 `callers`(誰可以送指令工作),這一項不在單位裡。改名：在主控自己的頁面可以替池子裡任何一台改名，包括主控;在其他機器的頁面，角色看得到池子的也可以替主控改名。
+**主控也在 `machines` 裡，指令工作也是單位(2026-12-10):** 早期建的池子，主控沒有自己的憑證(現在 `fjotur pool create` 會給它一份),不會像其他機器那樣透過交會點回報，所以以前 `pool.machines` 沒有它。現在主控的主機把自己的回報寫進 `status.json`,前台再交給交會點，所以主控也出現在 `machines`,帶 `os`、`version`、`hardware`、`units`,`role` 是 `owner`,有人替它取名就帶 `display_name`,其他機器沒借出單位時也一樣。主控的 `units` 只有它借出的單位，不含前台、交會點與指令工作服務本身。主控設定裡的 `[commands]`(它自己跑指令工作，借出 `threads` 與 `memory_gib`)回報成單位 `<主控>.commands`,`does: commands`,`kind`/`model` 是處理器的，`memory_bytes` 是借出的量;status 的 `lent` 也有這一項。它跟其他機器的 program 單位用途相同，只是由主控的指令工作服務自己跑，所以多了 `callers`(誰可以送指令工作),這一項不在單位裡。改名：在主控自己的頁面可以替池子裡任何一台改名，包括主控;在其他機器的頁面，角色看得到池子的也可以替主控改名。
 
-**最多借出多少，以及在跑的模型用了多少(2026-12-22):** `GET /api/pool` 多一個 `lent_most`:`{"bytes": 56908316672, "from": 1798020000.0, "until": 1798041600.0}`,是接下來 24 小時裡，照各單位設定的時段，所有機器同時借給模型最多的量，以及這段時間第一次從什麼時候開始、到什麼時候結束(Unix 秒)。現在就是最多時 `from` 是 null，一整天都這樣時 `until` 是 null。只是因為主人在用而暫時不借的單位算在內;超過 45 秒沒回報或暫停的機器、`supplier` 的機器、借給指令工作的單位不算。沒有借出任何東西時是 null，前台還沒說有哪些機器時沒有這一欄。它只是加總，放不放得下仍以排法為準。`models` 裡每個模型有 `holds`,照裝置列:`planned_gib` 是放在那裡的權重，加上對話在服務長度下最多要記的量,`loaded_gib` 是現在已經載入的量;各裝置的 `planned_gib` 加起來，就是在跑的模型用了多少。這兩個的意思之後不變。
+**最多借出多少，以及在跑的模型用了多少(2026-12-22):** `GET /api/pool` 多一個 `lent_most`:`{"bytes": 56908316672, "from": 1798020000.0, "until": 1798041600.0}`,是接下來 24 小時裡，照各單位設定的時段，所有機器同時借給模型最多的量，以及這段時間第一次從什麼時候開始、到什麼時候結束(Unix 秒)。現在就是最多時 `from` 是 null，一整天都這樣時 `until` 是 null。只是因為主人在用而暫時不借的單位算在內;超過 45 秒沒回報或暫停的機器、`supplier` 的機器、借給指令工作的單位不算。沒有借出任何東西時是 null，前台還沒說有哪些機器時沒有這一欄。它只是加總，放不放得下仍以排法為準。`models` 裡每個模型有 `holds`,照裝置列:`planned_gib` 是放在那裡的權重，加上對話在服務長度下最多要記的量,`loaded_gib` 是現在已經載入的量(裝置說得出來時另有 `room_gib`,是它說現在最多放得下多少);各裝置的 `planned_gib` 加起來，就是在跑的模型用了多少。這兩個的意思之後不變。
 
 網頁每 2 秒重讀一次(TanStack Query);`reported_at` 超過 45 秒的機器標成「最後已知」。之後如果要更即時,再加一個 `GET /api/events`(Server-Sent Events),不是第一版的必要。
 
@@ -52,19 +52,19 @@
 | `POST /api/pause`、`POST /api/resume` | 無 | `fjotur pause`、`fjotur resume` |
 | `PUT /api/lend` | `{"units": {"<單位>": {"memory_gib": 48, "threads": "8"}}}` | `fjotur lend` |
 | `PUT /api/yield` | `{"full_screen": true, "on_battery": true, "input": false, "active_seconds": 60, "away_minutes": 10, "keep_free_gib": 8, "lend_at_most_gib": null, "short_of_memory": "by_busy"}`(只送要改的) | 設定檔的 `[yield]` |
-| `POST /api/invite` | `{"name": "macbook"}` → `{"join": "fjotur join fj1.…", "expires_at": <Unix 秒>, "role": "owner", "sees_content": true}`;`sees_content` 為 false(`supplier`)時,網頁提醒那台不會讓池子變快 | `fjotur invite` |
+| `POST /api/invite` | `{"name": "macbook"}` → `{"invite": "fj1.…", "join": "fjotur join fj1.…", "expires_at": <Unix 秒>, "role": "owner", "sees_content": true}`;`invite` 只有邀請本身,`fjotur join` 問的時候貼上就好,`join` 是整句指令;`sees_content` 為 false(`supplier`)時,網頁提醒那台不會讓池子變快 | `fjotur invite` |
 | `POST /api/models/<模型名>/download`、`DELETE /api/models/<模型名>` | 無 | 模型自動下載 |
 | `POST /api/endpoint/key` | 無 → 新的 `{"url", "key"}`,舊的立刻失效 | `fjotur endpoint --new-key` |
-| `POST /api/leave` | `{"purge": false}` | `fjotur leave` |
+| `POST /api/leave` | 還沒做:回 501 `not_built`,請在終端機用 `fjotur leave` | `fjotur leave` |
 | `PUT /api/machines/<機器本身的名字>` | `{"display_name": "書房的 Mac"}` → `{"machine": "mbp", "display_name": "書房的 Mac"}`;送空字串就拿掉，回 `"display_name": null`,改回顯示機器本身的名字 | 無 |
 
 只在驅動上做的寫入(邀請、模型、換金鑰)與 `GET /api/endpoint`,在成員上回 409 `not_driver`,body 多 `"driver": "<驅動的名字>"`,網頁說「這要在 <驅動> 上做」。`POST /api/invite` 可帶 `"role"`(預設 `owner`)。
 
-改名在驅動和成員上都能做：這台的主機用自己的憑證把請求交給池子的會合點，由驅動那邊記下來(存在池子的成員資料夾裡的 `names.json`),所以兩邊走的是同一條路，改完立刻出現在 `pool.json`。每台都能改自己的名字;角色是 `owner` 的機器也能改別台，角色是 `supplier` 的只能改自己。錯誤的代號:`bad_request`(內容不對、超過 40 個字元、含換行之類的控制字元)、`refused`(403,例如改別台但角色不行、池子裡沒有這台)、`unreachable`(502,連不到驅動，什麼都沒改)、`not_member`(409,這台不在任何池子裡)。
+改名在驅動和成員上都能做：在成員上，主機用自己的憑證向池子的會合點提出;在驅動上，主機直接記下來。兩邊最後都寫進池子的成員資料夾裡的 `names.json`,改完立刻出現在 `pool.json`。每台都能改自己的名字;角色是 `owner` 的機器也能改別台，角色是 `supplier` 的只能改自己。錯誤的代號:`bad_request`(內容不對、超過 40 個字元、含換行之類的控制字元)、`refused`(403,例如改別台但角色不行、池子裡沒有這台)、`unreachable`(502,連不到驅動，什麼都沒改)、`not_member`(409,這台不在任何池子裡)。
 
 **借多少跟著機器的狀況變(2026-12-11):** `[yield]` 多了三項，改了立刻生效，不用重啟。`keep_free_gib` 是至少留給主人多少 GiB,`null` 就是用這台的預設，也就是總記憶體的五分之一，至少 4 GiB。`lend_at_most_gib` 是模型和指令工作加起來最多借多少，`null` 就是不設上限。`short_of_memory` 決定空間不夠時誰先讓，有三個值:`by_busy`(預設，看模型忙不忙：模型在回答時先停指令工作，閒著時先讓模型交出)、`stop_commands`(先停指令工作)、`move_model`(先讓模型交出)。這幾項在網頁上的用字見 product.md「借多少跟著機器的狀況變」。
 
-status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 null)、`keep_free_default_gib`(這台的預設)、`lend_at_most_gib`、`short_of_memory`、`total_gib`、`available_gib`(可用的記憶體，檔案快取算在內;有上限時，不超過上限還剩的)、`limit_gib`(Linux:Fjotur 所在的容器或服務最多能用多少;沒有上限是 null)、`pressure`(macOS 與 Linux 的系統壓力:`normal`、`warn`、`critical`,Windows 是 null)、`models_gib`(借給模型單位的量;交出去時也照樣留著，指令工作不會佔到它的位置)、`room_gib`(指令工作現在還能多用多少)、`taking_jobs`(是否收新的指令工作)、`short`(空間不夠的原因，空間一回來就是 null,但要等空間撐過 30 秒,`taking_jobs` 才會變回 true;是代碼加數字:`{"code": "pressure", "level": "warn"|"critical"}` 系統說壓力高、`{"code": "commit", "left_gib": 1.5}` 還能承諾給程式的記憶體快用完(Windows)、`{"code": "below_keep", "short_gib": 3.8}` 比留給主人的少了多少、`{"code": "limit", "short_gib": 0.6, "limit_gib": 6.0}` 在那個上限之下還差多少)、`stepped_aside`(因為記憶體交出去的模型單位：已經多少秒、再多少秒才能回來)、`last`(最近一次做了什麼，也是代碼:`stepped_aside` 與 `came_back` 帶 `units`,`stopped_jobs` 帶 `jobs`,`nothing_left`;加上 `ago_s` 多少秒前)。模型單位因為記憶體交出去、而主人沒有讓這台讓出時,`yielding` 是 `{"held": true, "for": "memory"}`,網頁與選單列照 `heldFor.memory` 顯示。主機沒辦法讀記憶體時 `yield.memory` 是 null。
+status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 null)、`keep_free_default_gib`(這台的預設)、`lend_at_most_gib`、`short_of_memory`、`total_gib`、`available_gib`(可用的記憶體，檔案快取算在內;有上限時，不超過上限還剩的)、`limit_gib`(Linux:Fjotur 所在的容器或服務最多能用多少;沒有上限是 null)、`pressure`(macOS 與 Linux 的系統壓力:`normal`、`warn`、`critical`,Windows 是 null)、`models_gib`(借給模型單位的量;交出去時也照樣留著，指令工作不會佔到它的位置)、`room_gib`(指令工作現在還能多用多少)、`taking_jobs`(是否收新的指令工作)、`short`(空間不夠的原因，空間一回來就是 null,但要等空間撐過 30 秒,`taking_jobs` 才會變回 true;是代碼加數字:`{"code": "pressure", "level": "warn"|"critical"}` 系統說壓力高、`{"code": "commit", "left_gib": 1.5}` 還能承諾給程式的記憶體快用完(Windows)、`{"code": "below_keep", "short_gib": 3.8}` 比留給主人的少了多少、`{"code": "limit", "short_gib": 0.6, "limit_gib": 6.0}` 在那個上限之下還差多少)、`stepped_aside`(因為記憶體交出去的模型單位：已經多少秒、再多少秒才能回來)、`last`(最近一次做了什麼，也是代碼:`stepped_aside`、`came_back` 與 `opened`(單位的時段開始了，在等空間)帶 `units`,`stopped_jobs` 帶 `jobs`,`nothing_left`;加上 `ago_s` 多少秒前)。模型單位因為記憶體交出去、而主人沒有讓這台讓出時,`yielding` 是 `{"held": true, "for": "memory"}`,網頁與選單列照 `heldFor.memory` 顯示。主機沒辦法讀記憶體時 `yield.memory` 是 null。
 
 指令工作不再需要固定的量:`[commands]` 和 program 單位的 `memory_gib` 都可以不寫，不寫就是照當下的空間收工作，`lent` 與 pool.json 的單位這時回報的 `memory_bytes` 是現在的空間(取整數 GiB)。寫了就是它們的上限，舊的設定照常。
 
@@ -85,24 +85,24 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
 - `state`:`cold`(排好了,沒載入)、`warming`(載入中)、`warm`(載入好了)。驅動是舊版時沒有 `warmth`,當成 `warm`。
-- `working`:現在有沒有請求正在回答(`true`/`false`)。網頁只在它是 `true` 時把那些裝置標成「運算中」、格子用強調色;載入著但沒在回答是「已載入」。主機沒給這個欄位時當成 `false`。
+- `models.<模型>.working`(在 `warmth` 旁邊,不在裡面):現在有沒有請求正在回答(`true`/`false`)。網頁只在它是 `true` 時把那些裝置標成「運算中」、格子用強調色;載入著但沒在回答是「已載入」。主機沒給這個欄位時當成 `false`。
 - `idle_after_s`:最後一個請求之後多久放掉;`cold_at`:`warm` 時預計幾點放掉(Unix 秒)。
-- `warming` 時多 `devices` 與 `eta_s`:`devices.<單位>` 是 `{"done": 已在記憶體的位元組, "total": 全部的位元組}`,那台是舊版、不回報進度時兩個都是 `null`(顯示「載入中」不帶百分比);載入好的那台 `done` 等於 `total`。`eta_s` 是估的剩餘秒數(由最慢的那台決定),有一台不回報就是 `null`。進度每半秒更新一次,`pool.json` 在前台每一輪 look 時寫,所以網頁看到的會落後一兩秒。
-- `measuring`:池子第一次啟動時，前台在開放請求之前先量來的裝置(先量每層的時間，再量好幾份同時跑),要好幾分鐘;這段時間是 `{"since": 開始量的 Unix 秒, "step": "layers" 或 "together", "eta_s": null}`,其他欄位都不是現在的狀態，前台的 port 也還沒開。「together」那一步從 4 份起，量到每份每字超過預算(預設 50 毫秒)就停，所以慢的裝置很快就量完。量完、開始服務後是 `null`;已經在服務時才來的裝置也會量，但不算 `measuring`。`eta_s` 目前一律是 `null`。主機每次啟動前台時會先刪掉上一個前台留下的 `pool.json`,所以量之前的幾秒 `GET /api/pool` 只有 `age_s: null`。
+- `warming` 時多 `devices` 與 `eta_s`:`devices.<單位>` 是 `{"done": 已在記憶體的位元組, "total": 全部的位元組, "ready": 載入好了沒有}`,那台是舊版、不回報進度時,`done` 與 `total` 都是 `null`(顯示「載入中」不帶百分比),載入好了也還是 `null`,所以好了沒有要看 `ready`;知道大小的,載入好時 `done` 等於 `total`。`eta_s` 是估的剩餘秒數(由最慢的那台決定),有一台不回報就是 `null`。進度每半秒更新一次,`pool.json` 在前台每一輪 look 時寫,所以網頁看到的會落後一兩秒。
+- `models.<模型>.measuring`(也在 `warmth` 旁邊):池子第一次啟動時，前台在開放請求之前先量來的裝置(先量每層的時間，再量好幾份同時跑),要好幾分鐘;這段時間是 `{"since": 開始量的 Unix 秒, "step": "layers" 或 "together", "eta_s": null}`,其他欄位都不是現在的狀態，前台的 port 也還沒開。「together」那一步從 4 份起，量到每份每字超過預算(預設 50 毫秒)就停，所以慢的裝置很快就量完。量完、開始服務後是 `null`;已經在服務時才來的裝置也會量，但不算 `measuring`。`eta_s` 目前一律是 `null`。主機每次啟動前台時會先刪掉上一個前台留下的 `pool.json`,所以量之前的幾秒 `GET /api/pool` 只有 `age_s: null`。
 - 問題的回答 `metrics` 多 `load_ms`:這一題等模型載入的毫秒(沒等就是 null);`first_token_ms` 從模型就緒才開始算。
 
 `PUT /api/idle`(帶本機權杖,只在驅動上):body `{"minutes": 5}`(0 到 1440;0 = 答完就放),回 `{"idle_minutes": 5, "restarting": true}`。寫進設定的 `[front] idle_minutes`,主機重開讓前台用新的值(約十幾秒內網頁會短暫連不到前台)。不是數字或超出範圍回 400 `bad_request`;不是驅動回 409 `not_driver`。
 
-`PUT /api/context`(帶本機權杖，只在驅動上):body `{"model": "Qwen/Qwen3.5-4B", "tokens": 32768}`,是這個模型一個請求最多能用幾個位置(提示加上回答),只能是 2048、4096、8192、16384、32768、65536、131072 其中之一。回 `{"model": …, "tokens": 32768, "restarting": false}`。它會以 `--context-of MODEL=TOKENS` 寫進設定的 `[front] args`,並告訴正在跑的前台;前台不重開、也不重新載入任何東西，直接把這個模型重排。只有沒有前台可以告訴時，主機才會重開(`"restarting": true`)。有沒有生效，看池子的狀態：每個模型有 `context`(現在照多少位置服務)和 `contexts`(8192 到 131072 每一檔，在現在這些裝置上放不放得下:`{"fits": true, "seats": 2, "devices": [...]}` 或 `{"fits": false, "why": "..."}`,排版算得出缺什麼時另有 `missing`)。放不下的長度前台會拒絕，並保留原本的長度。2026-12-16 起每個模型還有 `context_asked`(選的長度)和 `context_back_at`:如果因為只在時段內借出的機器已經收回、或十分鐘內要收回，使得 `context` 比選的短，這裡是又能照 `context_asked` 服務的時間(從 epoch 起算的秒數),否則是 null;這段期間比 `context` 長的請求會馬上被拒，並附上這個時間。池子沒服務這個模型回 404 `unknown_model`;其他數字回 400 `bad_request`;不是驅動回 409 `not_driver`。
+`PUT /api/context`(帶本機權杖，只在驅動上):body `{"model": "Qwen/Qwen3.5-4B", "tokens": 32768}`,是這個模型一個請求最多能用幾個位置(提示加上回答),只能是 2048、4096、8192、16384、32768、65536、131072 其中之一。回 `{"model": …, "tokens": 32768, "restarting": false}`。它會以 `--context-of MODEL=TOKENS` 寫進設定的 `[front] args`,並告訴正在跑的前台;前台不重開、也不重新載入任何東西，直接把這個模型重排。只有沒有前台可以告訴時，主機才會重開(`"restarting": true`)。有沒有生效，看池子的狀態：每個模型有 `context`(現在照多少位置服務)和 `contexts`(8192 到 131072 每一檔，在現在這些裝置上放不放得下:`{"fits": true, "seats": 2, "kept": 4, "devices": [...]}`,`kept` 是會留住幾段答完的對話;或 `{"fits": false, "why": "..."}`,排版算得出缺什麼時另有 `missing`,是模型檔本身不夠長時另有 `file_positions`,也就是那個檔最多幾個位置)。放不下的長度前台會拒絕，並保留原本的長度。2026-12-16 起每個模型還有 `context_asked`(選的長度)和 `context_back_at`:如果因為只在時段內借出的機器已經收回、或十分鐘內要收回，使得 `context` 比選的短，這裡是又能照 `context_asked` 服務的時間(從 epoch 起算的秒數),否則是 null;這段期間比 `context` 長的請求會馬上被拒，並附上這個時間。池子沒服務這個模型回 404 `unknown_model`;其他數字回 400 `bad_request`;不是驅動回 409 `not_driver`。
 
-## 換池子服務的模型(2026-12-20 定的約定，還沒做)
+## 換池子服務的模型(2026-12-20 起;`serve_change` 的 `code` 與 `missing` 在 1.10.1 之後才有)
 
 `PUT /api/serve`(帶本機權杖，只在驅動上):body `{"model": "Qwen/Qwen3.8-27B"}`,名稱要是這一版清單裡有的(`GET /api/catalog`)。池子之後只服務這一個模型，取代現在服務的那一個或幾個;這裡不提供同時服務兩個。長度照使用者替這個模型選過的;沒選過就照清單裡它的 `context`。主機會先檢查，任何一項不過就什麼都不改，現在的模型照常跑:
 
 | 拒絕的代碼 | 狀態碼 | 什麼時候，body 多帶什麼 |
 | --- | --- | --- |
 | `unknown_model` | 404 | 這一版的清單沒有這個模型。`available`:清單裡有的名稱 |
-| `busy` | 409 | 有請求正在回答，或有批次在跑、在排隊。`requests`:還開著的請求數;`batches`:在跑或排隊的批次 id;等它們結束再試 |
+| `busy` | 409 | 有請求正在回答，或有批次在跑、在排隊。`requests`:現在正在回答的模型有幾個;`batches`:在跑或排隊的批次 id;等它們結束再試 |
 | `not_downloaded` | 409 | 驅動自己有借出單位，卻還沒下載這個模型的檔。`download`:`POST /api/models/<name>/download`,下載完再試;其他機器在換過去以後會自己下載，跟現在一樣 |
 | `does_not_fit` | 409 | 池子裡各台現在借出的放不下這個模型。`needs_gib`:模型的權重除以單位放模型時會用的九成，跟 `/api/catalog` 估一台機器放不放得下的算法一樣;`lent_gib`:這裡的單位加起來借出多少;`short_gib`:差多少。這是載入前照清單的大小算的，所以過了這關的模型還是可能排不進去：見下面的 `went_back` |
 | `not_driver` | 409 | 這台不是驅動;`driver`:驅動的名字 |
@@ -116,7 +116,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
 - `state`:`loading`(前台已為新模型重開)、`served`(已經排好、開始接請求),或 `went_back`(排不進去：主機把原本的模型寫回去，並為它重開前台;`why` 是前台說的原因，例如「does not fit however it is cut」,照前台寫的英文;如果是記憶體不夠，前面會先說哪個裝置要再多借多少，`missing` 是同一件事的位元組數，格式和池子狀態裡模型的 `missing` 一樣;不是這個原因就是 null。`code` 是原因的種類:`no_room`(記憶體不夠，差多少看 `missing`)、`cannot`(前台說服務不了，原因看 `why`)、`timeout`(30 分鐘內沒排好)、`starts`(主機重開太多次))。前台說它服務不了這個模型、而且之後 5 分鐘都沒排好(還沒等到每台機器回來就先排，可能先失敗、之後才排得進去),或是 30 分鐘內一直沒排好，或是載入時主機自己又啟動了三次，主機就會退回去。
-- 主人沒替它選過長度的模型，照池子的規則自己挑，跟其他模型一樣(host.md)。
+- 主人沒替它選過長度的模型，用清單裡它的 `context`(1.10.1 之後);裝置放不下時，用放得下的最長的那一檔(host.md)。
 
 ## 機器圖鑑的報告
 
@@ -153,6 +153,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 | `no_standard_model` | 409 | 池子沒服務 14B 也沒服務 1.5B;`next` 說加哪個 |
 | `yielded` | 409 | 測試途中有裝置讓給主人或離開了;不送半份數字,`next` 說之後再跑 |
 | `timeout` | 504 | 15 分鐘還沒跑完 |
+| `failed` | 500 | 測試以失敗結束,或沒有跑完;`next` 說再跑一次 |
 | `not_allowed`、`not_driver` | 403、409 | 這台的角色不能問模型 |
 
 ## 使用統計
@@ -178,7 +179,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```json
 {
   "since": 1763424000,
-  "level": {"level": 6, "reached": 9, "from": 8, "next": 10},
+  "level": {"level": 6, "reached": 9, "from": 9, "next": 10},
   "kinds": {"mac": 2, "nvidia": 1, "cpu": 1},
   "badges": [{"id": "combined", "at": 1763600000}, {"id": "mac_nvidia", "at": 1764300000}],
   "events": [
@@ -209,6 +210,21 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 - **可以指定想得多用力(已做)。** 請求可以帶 `reasoning_effort`(OpenAI 的欄位),值是這個模型的對話範本認得的字;不帶就照範本的預設。`/api/pool` 的模型把認得的字列在 `efforts`,由少到多(Muse Glimmer 1.5 是 `low`、`medium`、`high`、`xhigh`);沒有 `efforts` 的模型不能這樣指定。給別的字,或模型不收這個設定,都回 400。
 - 對話紀錄的「第一個字」從第一個思考的字算起,跟 vLLM 量首字時間的方式一樣;所以會思考的模型,第一個字來得跟不思考時一樣快,答案的第一個字則要等思考寫完。
 
+## 主機留著的提問(`/api/asks`)
+
+從這裡問的題目，問的人離開之後還會在驅動的主機裡繼續跑，答案也留著，之後再來拿。MCP 伺服器就是這樣問的([mcp.md](mcp.zh-TW.md)),成員的對話頁也是。五個請求都要帶本機權杖(`X-Fjotur-Token`);`X-Fjotur-Caller` 說是誰在問(1 到 64 個英文字母、數字、`.`、`_` 或 `-`;不帶就是 `owner`),每個呼叫者只看得到自己的。在成員上會經會合點交給驅動，回答都一樣。紀錄留 7 天，過期的在主機啟動時刪掉。
+
+| 介面 | 內容 |
+| --- | --- |
+| `POST /api/asks` | `{"model", "messages"}`,也可以用 `prompt`(一句問題，純文字)代替 `messages`;選填:`system`、`temperature`(預設 0)、`max_tokens`(預設 1024)、`seed`、`thinking`(true 或 false)、`top_k`、`top_p`、`presence_penalty`、`frequency_penalty`、`kind`(`interactive`,預設，或 `batch`)。其他的鍵會被拒絕。→ `{"job_id": "ask-…", "state": "queued"}`,馬上回 |
+| `GET /api/asks` | `{"jobs": [{"job_id", "state", "created_at", "model"}]}`,新的在前;`?state=` 只列那個狀態的 |
+| `GET /api/asks/<id>` | `{"job_id", "state", "chars", "thinking_chars", "created_at", "error"}`,寫出字之後另有 `written_tokens`。`?wait=` 最多等這麼多秒(上限 60),等狀態改變。帶 `from_char` 與 `from_thought` 時另外回 `text` 與 `thinking`,也就是從那個字元之後寫出的內容，而且一有新的就不再等 |
+| `GET /api/asks/<id>/result` | 回答，形狀跟 `ask_model` 給的一樣(mcp.md) |
+| `DELETE /api/asks/<id>` | 取消，回的內容跟 `GET /api/asks/<id>` 一樣;已經寫出的留著,`result` 照樣拿得到 |
+
+- `state`:`queued`、`running`、`done`、`failed`、`cancelled`,或 `lost`(跑到一半主機重開了)。`error` 平常是 null,失敗或 `lost` 時是 `{"code", "message"}`。
+- 錯誤:400 `bad_request`;403 `not_allowed`(這台的角色不能問);404 `unknown_model`(在驅動上附 `available`)與 `not_found`(這個呼叫者沒有這一題);409 `not_finished`(還沒結束就拿 `result`)與 `not_driver`(這台沒有路可以到驅動);503 `driver_unreachable`;500 `failed`。失敗的那一題，拿 `result` 會回它失敗的原因;如果是池子當時沒空接，就是 503 `busy`,前台有說要等幾秒時,body 附 `retry_after`,標頭附 `Retry-After`。
+
 ## Anthropic 的 Messages 格式
 
 前台的 LLM 入口在 OpenAI 的路徑旁邊,也收 Anthropic 的格式,讓 Claude Code 這類工具把池子的模型當成自己的模型用(程式在 `entry_anthropic.py`,每一欄怎麼處理寫在它開頭的說明)。
@@ -218,7 +234,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 | `POST /v1/messages` | 一個請求,`stream: true` 時用事件串流回(`message_start`、每個區塊的 `content_block_start`/`_delta`/`_stop`、`message_delta`、`message_stop`;出錯時一定送 `error` 事件),否則整份回 |
 | `POST /v1/messages/count_tokens` | 同樣的請求(不用 `max_tokens`)→ `{"input_tokens": N}`,是模型實際讀到的長度 |
 
-- 路徑:查詢字串(Claude Code 送的 `?beta=true`)不看,`/v1/v1/messages` 與不帶 `/v1` 的 `/messages` 也收。請求最大 32 MB(OpenAI 的路徑是 4 MB),因為寫程式的工具每輪都把讀過的檔案與看過的圖片再送一次。
+- 路徑:查詢字串(Claude Code 送的 `?beta=true`)不看,`/v1/v1/messages` 與不帶 `/v1` 的 `/messages` 也收。請求最大 32 MB(`/v1/chat/completions` 是 4 MB,`/v1/responses` 是 32 MB),因為寫程式的工具每輪都把讀過的檔案與看過的圖片再送一次。
 - 金鑰:`x-api-key: <金鑰>` 或 `Authorization: Bearer <金鑰>`。
 - `model`:池子服務的模型名稱;只服務一個模型時,任何名字都由它回答(Claude Code 送的是 Claude 的名字)。
 - usage:`input_tokens` 是提示減掉從留著的開頭接著讀、沒有重讀的字數(那部分是 `cache_read_input_tokens`),`cache_creation_input_tokens` 是 0,加起來剛好是提示的長度一次。
@@ -281,12 +297,12 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
 - `shape`:`{"kind": "text"}`(每份一段文字)或 `{"kind": "fields", "names": [...]}`(固定的欄位)。
-- `files`:檔案原樣交給主機,主機讀出文字。`.txt`、`.md`、`.pdf`、`.docx` 一個檔一份;`.csv`、`.xlsx`(第一張表)一列一份,第一列當欄名。讀不出的(掃描的 PDF、不支援的格式、編碼不對)整個檔是一份 `unreadable`,原因寫在 `reason`。
+- `files`:檔案原樣交給主機,主機讀出文字。`.txt`、`.md`、`.pdf`、`.docx` 一個檔一份;`.csv`、`.xlsx`(第一張表)一列一份,第一列當欄名。讀不出的(掃描的 PDF、不支援的格式、編碼不對)整個檔是一份 `unreadable`,原因寫在 `reason`;超過 50 MB 的檔案不會打開,也是這樣。一批最多 10,000 份,超過就拒絕。
 - `trial: true`:只做 3 份;回的進度多一個 `trial_of`:那些檔案總共有幾份(`counts.total` 是 3)。`chosen` 是要試的那幾份的序號(全部的份裡從 0 數,最多 3 個,要讀得出來);不給就挑第一份、中間一份、最後一份。之後交整批時,指示、欄位、模型、設定都沒改的那幾份,直接沿用試做的結果(結果頁算在裡面,所以開始的按鈕可以寫「開始其餘 N 份」)。
 - `start_at`:最早開始的時間(1970 起的秒數,UTC);不給就是現在。之前狀態是 `scheduled`。
 - `destination`:可以不給,不給就是 `{"scope": "own"}`:交進來那一刻池子裡的機器(池子只會把內容給主人的機器;別人借進來的機器本來就不會拿到)。`{"scope": "named", "machines": ["mini", "pc"]}`:只在點名的這幾台,每一台都要是池子裡的。可以去的機器在交進來時記下,之後才加入池子的機器不會拿到這一批;一條線(或幫手)經過名單外的機器時,那一份就等,不會放寬。其他的 scope(陌生人、遠端證明)還不開,一律 400。
 - `intent`:可以不給。畫出卡(或確認的畫面)時產生的一個字串(1 到 128 個字);同一個呼叫者帶同一個 `intent` 再交一次(按兩次、斷線重送),拿回的是第一次建的那一批,不會多建一批。要「再跑一次」就換一個新的。
-- `settings`:可以不給。`max_tokens` 預設文字 1,024、欄位 512;一直思考的模型(`thinking: "always"`)預設 4,096。欄位的工作在模型可以關思考時自動關掉。
+- `settings`:可以不給。`max_tokens` 預設文字 1,024、欄位 512;一直思考的模型(`thinking: "always"`)預設 4,096。欄位的工作在模型可以關思考時自動關掉。`temperature` 預設 0,也可以給 `seed`;其他的鍵會被拒絕。
 - 每份在交進來時就跟前端數過長度:提示加上留給回答的字數超過模型的上下文,那份是 `too_long`,`reason` 寫兩個數字。前端剛好不在時不先標,輪到它時前端照樣會拒。
 - 回這一批的進度(見下)。錯誤:400 `bad_request`(原因在 `error`)、404 `unknown_model`(帶 `available`)。
 
@@ -324,7 +340,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
   - `refused`:前端拒絕了這份(例如提示太長而事先沒數到)
   - `unreadable`:檔案讀不出文字;`too_long`:提示加上留給回答的字數超過上下文
   - `pool_error`:池子本身出錯三次;`bad_request`:這份的請求送不出去
-- `GET /api/batches/{id}/export`:檔案下載。用一般的連結下載時帶不了標頭,所以這一個可以把本機權杖放在網址裡:`/api/batches/{id}/export?token=<權杖>`;其他路徑還是要標頭。欄位是 CSV(UTF-8 帶 BOM,Excel 直接開;欄是 source、state、每個欄位、why),文字是 JSON Lines(每行 `{source, state, text, why}`)。
+- `GET /api/batches/{id}/export`:檔案下載。用一般的連結下載時帶不了標頭,所以這一個可以把本機權杖放在網址裡:`/api/batches/{id}/export?token=<權杖>`;其他路徑還是要標頭。欄位是 CSV(UTF-8 帶 BOM,Excel 直接開;欄是 source、state、每個欄位、why),文字是 JSON Lines(每行 `{source, state, text, why, plan}`)。
 
 **改:**
 
@@ -333,7 +349,7 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
   - **換個做法**(`{"instruction": "…", "draft": true}`):不馬上重做,回一份計畫草稿 `{plan, replaces, spec_hash, items: [{n, place, code}], diff: {instruction: [舊, 新]}}`。改了指示就是另一份計畫,要另外按開始:`POST /api/plans/{plan}/start`,body `{"intent": "…"}`(可以不給;同一個 intent 再按一次拿回同一批)。開始後建一批新的,只含那幾份,`plan.replaces` 指回原本的計畫。草稿接在做草稿當下算數的答案後面：如果之後已經有別的計畫重做過那幾份，再按開始會回 400 `bad_request`(請從現在算數的答案重新做草稿),所以兩份草稿不會從同一個答案分岔出去。不帶 `pieces` 時拿失敗的份;帶 `pieces` 時，指名的份裡已經做完、但有欄位沒找到(null)的，也一起拿(欄位的工作,2026-12-16)。
   - 帶 `instruction` 卻不帶 `draft` 的回 400(改了指示就是另一份計畫,要用草稿)。
 - `GET /api/plans/{plan}`:一份計畫:`{id, spec_hash, spec, labels, proposed_by, replaces, state, at}`(`state`:proposed、approved、superseded)。
-- **接續的批次併回原本那一批**:原本那一批的 `results` 與 `export` 每份給「最後的狀態」(跟著換做法重做的那一批追下去),每份多 `plan`(哪一份計畫做的)與 `batch`(在哪一批做的);匯出的 CSV 最後多一欄 `plan`。`counts` 也照接上去之後算(原本失敗、後來做完的算做完)。原本那一批多一個 `continued_by: [批次…]`。哪一個答案算數(2026-12-16):後來的答案找到的欄位一樣多或更多，才取代前一個(失敗算沒找到;文字做完算找到一個),所以重做永遠不會把已經找到的弄丟;重做還沒回來時，做完的答案留著。每一份都說有幾個答案 `tries`,現在用的是第幾個 `used`(從 1 算),畫面就能說「用的是重試前的答案」;每個答案都留在紀錄裡。
+- **接續的批次併回原本那一批**:原本那一批的 `results` 與 `export` 每份給「最後的狀態」(跟著換做法重做的那一批追下去),每份多 `plan`(哪一份計畫做的)與 `batch`(在哪一批做的);匯出的 CSV 最後多一欄 `plan`,JSON Lines 每行也有 `plan`。`counts` 也照接上去之後算(原本失敗、後來做完的算做完)。原本那一批多一個 `continued_by: [批次…]`。哪一個答案算數(2026-12-16):後來的答案找到的欄位一樣多或更多，才取代前一個(失敗算沒找到;文字做完算找到一個),所以重做永遠不會把已經找到的弄丟;重做還沒回來時，做完的答案留著。每一份都說有幾個答案 `tries`,現在用的是第幾個 `used`(從 1 算),畫面就能說「用的是重試前的答案」;每個答案都留在紀錄裡。
 - `POST /api/batches/{id}/cancel`:不再送新的,正在做的停掉;做完的留著,可以匯出。回進度。
 - `DELETE /api/batches/{id}`:連內容、結果一起刪掉。
 
@@ -370,15 +386,15 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 ```
 
   - `label`:那一份從哪裡來(`--each` 對到的檔案,從交件的資料夾算);只有一份的批次是 `"1"`。
-  - `code`(只在 `failed`):`exit`(指令的結束碼不是 0)、`timeout`、`memory`(超過給的記憶體)、`output_too_large`、`input_mismatch`(輸入的雜湊不對,例如交出去之後檔案被改了)、`environment`(環境建不起來)、`cannot_meet`(條件做不到)、`device_lost`(機器一再失聯)、`runner`。`reason` 是英文的原句。
-  - `attempts`:每一次嘗試在哪台、什麼時候、怎麼結束(`done`、`failed`、`yielded`(主人拿回機器,不算)、`device lost`、`cancelled`、`busy`)。
+  - `code`(只在 `failed`):`exit`(指令的結束碼不是 0)、`timeout`、`memory`(超過給的記憶體,又遇到機器要回記憶體而被停;或因記憶體被停了四次)、`output_too_large`、`input_mismatch`(輸入的雜湊不對,例如交出去之後檔案被改了)、`environment`(環境建不起來)、`cannot_meet`(條件做不到)、`device_lost`(機器一再失聯)、`runner`、`refused`(這個呼叫者不能交指令工作,或這份工作不合規定)、`unknown`(`effects: external` 的工作在指令開始之後被打斷:不知道它做了什麼,所以不會自己重跑)。`reason` 是英文的原句。
+  - `attempts`:每一次嘗試在哪台、什麼時候、怎麼結束(`done`、`failed`、`yielded`(主人拿回機器,不算)、`device lost`、`cancelled`、`busy`、`memory`(機器要回記憶體)、`runner stopped`(工作服務停下或重開))。
   - `outputs`:輸出放在哪一台(`where`)、多大。`keep_until` 現在都是 null:還沒有保存期限,留到刪掉為止。拿回來用終端機的 `fjotur get <批次>`。
 - `POST /api/batches/run-…/cancel`:還沒做完的都取消,回進度。
 - 重做、匯出、刪除還不接受指令的批次:回 400 `bad_request`。
 
 ### OpenAI 批次 API
 
-腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files/{id}/content`。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
+腳本照 OpenAI 的批次 API 交,網址就是入口(`/v1`),金鑰是入口的金鑰:`POST /v1/files`(`purpose=batch`)、`POST /v1/batches`、`GET /v1/batches/{id}`、`POST /v1/batches/{id}/cancel`、`GET /v1/batches`、`GET /v1/files`、`GET /v1/files/{id}`、`GET /v1/files/{id}/content`、`DELETE /v1/files/{id}`。一個檔案最大 200 MB,一批最多 50,000 個請求。用 OpenAI 自己的 Python 套件(3.63)測過上傳、建立、查、取消、下載結果檔與錯誤檔。跟 OpenAI 不同的地方:檔案的某一行不對時,建立就回 400 並說是第幾行(OpenAI 是先收下再在 `validating` 失敗);一批的請求都要是同一個模型;`completion_window` 只收 `24h`,到期真的會到期(做完的留著)。它交進來的批次也在 `/api/batches` 看得到(`source: "openai"`),進度與結果一樣;每份是一個完整的請求,原樣送、原樣存。
 
 ### 批次合約
 
@@ -415,12 +431,12 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 - `stage`:`no_pool`(還沒有池子，畫建立的畫面)、`creating`(按下建立之後，看 `creating`)、`ready`(池子好了，可以問了，網頁轉到總覽)、`member`(這台已經加入別人的池子，不畫建立)、`driver`(這台已經是主控，但模型還沒排好;例如重開機後，網頁照一般的總覽畫)。
 - `machine`:這台的名字(池子裡用的名字，之後可以在網頁另外取顯示名稱)、系統、總記憶體、現在可用的記憶體。
-- `memory`:跟 `PUT /api/yield` 同一組設定。`keep_free_default_gib` 是這台的預設留量;`keep_free_gib`、`lend_at_most_gib` 沒設時是 null;`lendable_now_gib` 是照現在的空閒，扣掉留給主人的之後能借多少(會一直變，網頁每 2 秒重讀);建立時，處理器(或 Apple 晶片)的單位照這時的這個量借出，但最多只借選的模型的 `needs_gib`(2026-12-13 起):多的留給前台、交會點與主人，免得小機器一建好，前台與交會點一跑起來就不夠，馬上讓出。`cards_gib` 是顯示卡借出的量，跟留給主人的無關(顯示卡的記憶體是它自己的);主機還在盤點這台時是 null,幾秒到幾分鐘後才有。放不放得下要拿 `needs_gib` 跟「`lendable_now_gib` + `cards_gib`」比。
+- `memory`:跟 `PUT /api/yield` 同一組設定。`keep_free_default_gib` 是這台的預設留量;`keep_free_gib`、`lend_at_most_gib` 沒設時是 null;`lendable_now_gib` 是照現在的空閒，扣掉留給主人的之後能借多少(會一直變，網頁每 2 秒重讀);建立時，處理器(或 Apple 晶片)的單位照這時的這個量借出，但最多只借選的模型的 `needs_gib`(2026-12-13 起),1.10.1 之後再加 1 GiB 給請求用:多的留給前台、交會點與主人，免得小機器一建好，前台與交會點一跑起來就不夠，馬上讓出。`cards_gib` 是顯示卡借出的量，跟留給主人的無關(顯示卡的記憶體是它自己的);主機還在盤點這台時是 null,幾秒到幾分鐘後才有。放不放得下要拿 `needs_gib` 跟「`lendable_now_gib` + `cards_gib`」比。
 - `network.ready` 為 false 時，`problems` 是 `[{"code": "...", "message": "..."}]`,網頁照代號顯示四種語言，建立的按鈕先不能按。代號:`no_address`(這台在網路上還沒有位址，例如 Wi-Fi 還沒連上)、`port_taken`(交會點要用的埠被別的程式佔住，`message` 會說可能是哪種程式)。建立時不查 macOS 的區域網路權限：主控是別台連進來，它自己不用找區網裡的裝置(docs/connect-design.md),而且一查，macOS 會在網頁一打開時就跳出詢問。這個權限留到加入別人的池子時才用得到。
 - `models`:這一版附的模型。`size_gib` 是下載的大小;`needs_gib` 是只用這台時，這台要借出多少才放得下，網頁直接跟能借的量比。它是估的：權重的大小除以 0.9(排模型時每台只填借出量的九成)。每份工作要的記憶體要等第一次啟動量過才知道，所以估得放得下、量完還是可能不夠，這時建立會停在 `not_enough_memory`;`fits_here` 是只靠這台、照「`lendable_now_gib` + `cards_gib`」放不放得下(放不下時，網頁寫「要再加機器」,還是可以選);`downloaded` 是這台已經有這個檔;`default` 是沒選時用的那個。
 - `creating`:`stage` 是 `creating` 時才有，見下。
 - 這台已經在池子裡(`stage` 是 `creating`、`ready`、`driver`、`member`)時，只回 `stage`、`machine.name`、`models`(空的清單)與 `creating`,其他欄位不帶。
-- 還沒有池子時，除了這兩個介面和 `GET /api/status`(回 `{"machine", "system", "stage", "processes": {}}`),其他介面都回 409 `no_pool`。
+- 還沒有池子時，除了這兩個介面和 `GET /api/status`(回 `{"machine", "system", "stage", "processes": {}}`),其他介面都回 409 `no_pool`(`/api/usage` 回 404 `not_found`、`POST /v1/…` 回 404 `not_driver` 除外)。
 
 ### `POST /api/pool/create`(寫，要本機權杖)
 
@@ -456,9 +472,8 @@ status 的 `yield.memory` 回報現況:`keep_free_gib`(設定值，沒設是 nul
 
 ## 網頁從哪裡開
 
-主機在啟動時開這個介面與網頁,印出網址(例如 `http://127.0.0.1:47313/`);`fjotur open` 打開瀏覽器到那裡。
+主機在啟動時開這個介面與網頁,印出網址(例如 `http://127.0.0.1:47315/`);`fjotur open` 打開瀏覽器到那裡。
 
 ## 還沒定的
 
-- 成員上的對話(經會合點轉到驅動的前台)還沒做;在那之前成員上的 `/v1` 回 `not_driver`,對話頁說「對話目前要在 <驅動> 上使用」。
 - 對話紀錄要不要存:第一版不存,關掉就沒了。
