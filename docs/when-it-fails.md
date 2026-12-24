@@ -238,10 +238,8 @@ depends on the words that follow:
 
 How to upgrade, on every machine of the pool:
 
-- **macOS and Linux:** run `fjotur upgrade`.
-- **Windows, from 1.11.0 on:** run `fjotur upgrade`.
-- **Windows, from 1.10.1 or earlier:** `fjotur upgrade` can fail there. Paste the [install command](../README.md#install)
-  in PowerShell instead.
+- **From 1.11.0 on:** run `fjotur upgrade`.
+- **From 1.10.1 or earlier:** paste the [install command](../README.md#install) again. On Windows, `fjotur upgrade` can fail there.
 
 **If it still fails, attach:** everything the command printed, the version before (`fjotur version`), and what
 `fjotur logs -n 100` prints.
@@ -314,6 +312,18 @@ From the API: "this model is not served right now", with the reason in brackets.
 4. If "Different version; update first" stands beside the model, [upgrade](#upgrading) every machine to the same version.
 
 **If it still fails, attach:** what `fjotur pool` prints, and `fjotur status` from each machine.
+
+### "this model is not served right now", and `fjotur status` says "stepping aside"
+
+**What it means:** Fjotur took memory to be short, and stopped the model to leave it to you. In 1.11.0 and earlier this can
+happen on a computer with 16 GB or less although the model fits, and the model may not come back by itself.
+
+**What to do:** run `fjotur install` on that computer. When we tried it, the model came back (macOS and Linux; not
+tried on Windows), though it may be stopped again. Lending
+less memory helped where we tried it (on Linux): on the local page, This device > Lend, then Apply. The model came back by
+itself and was not stopped again.
+
+**If it still fails, attach:** `fjotur status`, and what `fjotur logs -n 100` prints.
 
 ## Slow answers
 

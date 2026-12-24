@@ -213,9 +213,8 @@ fjotur logs -n 100
 
 運算池裡的每一台都要更新，做法是：
 
-- **macOS 和 Linux**：執行 `fjotur upgrade`。
-- **Windows，原本是 1.11.0 或之後的版本**：執行 `fjotur upgrade`。
-- **Windows，原本是 1.10.1 或更早的版本**：`fjotur upgrade` 在這些版本上可能會失敗，請改成在 PowerShell 貼上[安裝指令](../README.zh-TW.md#安裝)。
+- **原本是 1.11.0 或之後的版本**：執行 `fjotur upgrade`。
+- **原本是 1.10.1 或更早的版本**：請再貼一次[安裝指令](../README.zh-TW.md#安裝)。在 Windows 上，那些版本的 `fjotur upgrade` 可能會失敗。
 
 **還是不行的話，請附上**：指令印出來的全部內容、原本的版本（`fjotur version`），以及 `fjotur logs -n 100` 印出來的內容。
 
@@ -282,6 +281,14 @@ fjotur logs -n 100
 4. 模型旁邊寫著「版本不同，請先更新」的話，把每一台都[更新](#更新)到同一版。
 
 **還是不行的話，請附上**：`fjotur pool` 印出來的內容，以及每一台的 `fjotur status`。
+
+### 「this model is not served right now」，而且 `fjotur status` 寫著「stepping aside」
+
+**代表什麼**：Fjotur 認為記憶體不夠，先把模型停掉，留給你自己用。1.11.0 和更早的版本，在 16 GB 以下的電腦上，模型明明放得下也可能這樣，而且可能不會自己回來。
+
+**怎麼做**：在那台電腦執行 `fjotur install`。我們試的時候模型會回來（macOS 和 Linux；Windows 沒試過），但之後可能再停。把借出的記憶體調小也有效（在 Linux 上試過）：在本機網頁的「本機設定」>「借出」調小，再按「套用」。模型自己回來，之後也沒有再停。
+
+**還是不行的話，請附上**：`fjotur status`，以及 `fjotur logs -n 100` 印出來的內容。
 
 ## 回答很慢
 

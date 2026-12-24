@@ -81,7 +81,7 @@ If you want "stop while I'm using it", you can turn it on later in the settings 
 | `fjotur pause` / `fjotur resume` | Stop lending this machine / lend it again |
 | `fjotur leave` | This machine leaves the pool; Fjotur and the models stay on it |
 | `fjotur logs` | This machine's recent log |
-| `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does. On Windows with 1.10.1 or earlier, run the install command again instead: see [Updating](../README.md#updating) |
+| `fjotur upgrade` | Installs the newest release, checked against its owner's signature as the installer does. With 1.10.1 or earlier, run the install command again instead: see [Updating](../README.md#updating) |
 | `fjotur run --memory <GiB> [--each 'data/*'] -- <command>` | Hands this folder and a command to the pool as command jobs, one for each file `--each` matches; `--memory` is the most one of them needs, and it shows the plan first. Command jobs have to be [turned on](job-contract.md#turning-command-jobs-on) first |
 | `fjotur lend commands` | Lets this machine run command jobs, after saying what that means: they run as you, with no sandbox. `--off` turns it off. macOS and Linux |
 | `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | Follows a batch of command jobs / fetches what is done into `./fjotur-out/` / stops it |

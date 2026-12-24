@@ -87,14 +87,8 @@ Every command is in [docs/install-guide.md](docs/install-guide.md#common-command
 
 ## Updating
 
-Update each machine in the pool, the first computer first:
-
-```bash
-fjotur upgrade
-```
-
-On a Windows PC with 1.10.1 or earlier, run the [install command](#install) again instead. Nothing has to be invited
-again. To take Fjotur off a machine, see [the guide](docs/install-guide.md#taking-fjotur-off-a-machine).
+Update each machine in the pool, the first computer first. With 1.10.1 or earlier, run the [install command](#install)
+again; from 1.11.0 on, `fjotur upgrade` does it. Nothing has to be invited again. To take Fjotur off a machine, see [the guide](docs/install-guide.md#taking-fjotur-off-a-machine).
 
 ## Features
 

@@ -81,7 +81,7 @@ $answer.choices[0].message.content
 | `fjotur pause` / `fjotur resume` | 停止借出這台機器 / 再借出它 |
 | `fjotur leave` | 這台機器離開運算池，Fjotur 和模型都留著 |
 | `fjotur logs` | 這台機器最近的紀錄 |
-| `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過。Windows 上是 1.10.1 或更早的版本時，請改成重跑一次安裝指令，見[更新](../README.zh-TW.md#更新) |
+| `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過。1.10.1 或更早的版本，請改成重跑一次安裝指令，見[更新](../README.zh-TW.md#更新) |
 | `fjotur run --memory <GiB> [--each 'data/*'] -- <指令>` | 把這個資料夾和一個指令交給運算池當指令工作，`--each` 對到的每個檔案各一個；`--memory` 是一份最多要多少記憶體，交出去之前先列出計畫。指令工作要先[打開](job-contract.zh-TW.md#打開指令工作) |
 | `fjotur lend commands` | 讓這台機器執行指令工作；會先說明這代表什麼：它們用你的帳號執行，沒有沙箱。`--off` 關掉。macOS 與 Linux |
 | `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | 追蹤一批指令工作 / 把做完的拿回 `./fjotur-out/` / 停掉它 |

@@ -78,13 +78,7 @@ fjotur connect claude-code --write --check
 
 ## 更新
 
-運算池裡的每一台都要更新，先更新第一台：
-
-```bash
-fjotur upgrade
-```
-
-Windows 上是 1.10.1 或更早的版本時，請改成重跑一次[安裝指令](#安裝)。不用重新邀請。要從機器上移除 Fjotur，請看[說明](docs/install-guide.zh-TW.md#從機器上移除)。
+運算池裡的每一台都要更新，先更新第一台。1.10.1 或更早的版本，請重跑一次[安裝指令](#安裝)；1.11.0 起，執行 `fjotur upgrade` 就好。不用重新邀請。要從機器上移除 Fjotur，請看[說明](docs/install-guide.zh-TW.md#從機器上移除)。
 
 ## 功能
 
