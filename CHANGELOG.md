@@ -67,6 +67,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 - An earlier tool call sent back with no arguments (left out, `null` or an empty string) is taken as one with none; before, such a request could fail. One whose arguments are not a JSON object is refused with a sentence that says so.
 - Qwen4 reads about 200 rarer words as its makers' tokenizer does (加拿大 is one token, not three). With the same seed, an answer to a prompt that has one of them can differ from 1.10.1's.
 - A model whose makers publish no generation settings (Qwen3.5 4B) also ends its answer at the end token its `config.json` names.
+- On a laptop with a touch screen, the buttons that show only under the mouse are always there, as on a phone. A finger used to press ones that could not be seen: the one beside a conversation deleted it without asking.
 
 ## v1.10.1 (2026-12-22)
 

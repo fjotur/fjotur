@@ -220,9 +220,9 @@ input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 
 .handle { position: absolute; left: -36px; top: 50%; transform: translateY(-50%); width: 28px; height: 36px; padding: 0; border: none; border-radius: 8px;
   background: none; color: var(--faint); display: grid; place-items: center; cursor: grab; opacity: 0; }
 .hover-actions:hover > .handle, .handle:focus-visible { opacity: 1; }
-@media (hover: none) { .handle { opacity: 1; } }
+@media (hover: none), (any-pointer: coarse) { .handle { opacity: 1; } }
 /* On a narrow screen the heading's hidden buttons would hold a line of their own between the title and the amount. */
-@media (max-width: 720px) and (hover: hover) {
+@media (max-width: 720px) and (hover: hover) and (not (any-pointer: coarse)) {
   .models-head:not(:hover):not(:focus-within) .actions { position: absolute; }
   .model:not(:hover):not(:focus-within) .actions > :not(.shown) { position: absolute; }
 }
@@ -237,7 +237,8 @@ input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 
 .hover-actions .actions > :not(.shown) { opacity: 0; }
 .hover-actions:hover .actions > :not(:disabled), .hover-actions:focus-within .actions > :not(:disabled) { opacity: 1; }
 .hover-actions:hover .actions > :disabled, .hover-actions:focus-within .actions > :disabled { opacity: 0.4; }
-@media (hover: none) { .hover-actions .actions > :not(.shown) { opacity: 1; } } /* a finger has no hover to show them by */
+/* A finger has no hover to show them by, and would press what it cannot see, also on a laptop with a mouse beside it. */
+@media (hover: none), (any-pointer: coarse) { .hover-actions .actions > :not(.shown) { opacity: 1; } .hover-actions .actions > :not(.shown):disabled { opacity: 0.4; } }
 
 .links { display: flex; flex-wrap: wrap; gap: 16px 48px; font-size: 14px; }
 .links a { padding: 12px 0; }
@@ -282,7 +283,7 @@ input.group-name { font: inherit; font-size: 18px; font-weight: 600; padding: 0 
 .chip .icon { margin: 0; }
 .chip.on { border-color: var(--ink); background: var(--ink); color: var(--bg); }
 .small-button .icon { margin-right: 6px; width: 16px; height: 16px; }
-@media (hover: none) { .answer-foot .acts, .chats .remove { opacity: 1; } }
+@media (hover: none), (any-pointer: coarse) { .answer-foot .acts, .chats .remove { opacity: 1; } }
 
 /* An answer's Markdown, and its code shaded in greys only. */
 .md > :first-child { margin-top: 0; }

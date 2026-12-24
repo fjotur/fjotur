@@ -31,3 +31,12 @@ test("a list item that holds blocks of its own does not show the line ends betwe
 test("every block of an answer has room below it", () => {
   for (const s of [".md p", ".md ul", ".md ol", ".md pre", ".md table", ".md blockquote"]) expect(said(s).margin, s).toBe("0 0 16px");
 });
+
+test("whatever is unseen until the mouse is over it is seen wherever a finger can press it", () => {
+  const plain = sheet.replace(/\/\*[\s\S]*?\*\//g, "");
+  const touch = [...plain.matchAll(/@media ([^{]+)\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g)].filter(([, when]) => when.split(",").some((q) => q.trim() === "(any-pointer: coarse)")).map(([, , rules]) => rules).join("\n");
+  const unseen = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /(^|;|\s)(opacity: 0|visibility: hidden)\s*(;|$)/.test(body)).flatMap(([, selectors]) => selectors.split(",").map((s) => s.trim()));
+  expect(unseen).toEqual(expect.arrayContaining([".handle", ".hover-actions .actions > :not(.shown)", ".chats .remove", ".answer-foot .acts"]));
+  const shown = [...touch.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => body.includes("opacity: 1")).flatMap(([, selectors]) => selectors.split(",").map((s) => s.trim()));
+  for (const s of unseen) expect(shown, s).toContain(s);
+});
