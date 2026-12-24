@@ -439,3 +439,39 @@ def test_a_unit_stops_its_newest_job_when_its_host_asks_for_memory_back_and_the_
     assert program._free() == min(1.5, program.tools.free_memory_gib())
     desk.cancel("owner", "roomy")
     drive(runner, folder, "owner", "roomy")
+
+
+def test_only_the_pools_job_service_reaches_a_unit_that_runs_command_jobs(tmp_path):
+    """Units of a model hand work to one another by way of the meeting point; no machine has anything to hand a unit
+    that runs command jobs, whatever its role: jobs come to it from the pool's job service."""
+    from fjotur import members
+    from fjotur.transport import MeetingPoint
+
+    folder = tmp_path / "pool"
+    members.create(folder)
+    point = MeetingPoint(None, members=members.Members(folder), coordinators={"c:jobs": b"of the job service"})
+    at = f"127.0.0.1:{point.address[1]}"
+    lender, _ = members.take_invite(members.invite(folder, "lender", at))
+    unit = ProgramUnit("lender.commands", "lender", 2, 2, tmp_path / "lender", Here("lender"), say=lambda line: None)
+    serving = threading.Thread(target=unit.serve, args=(point.address, lender.secret.encode(), lender.identity()), daemon=True)
+    early, _ = members.take_invite(members.invite(folder, "early", at))
+    told = []
+    asking = threading.Thread(target=lambda: told.append(members.ask(point.address, early.identity(), early.secret, {"to": "lender.commands"})))
+    asking.start()  # asked for before it is here, and before what it is can be known
+    time.sleep(0.5)
+    serving.start()
+    try:
+        assert point.came("lender.commands", 30)
+        asking.join(30)
+        assert told and "ok" not in told[0]
+        for role in ("owner", "supplier"):
+            other, _ = members.take_invite(members.invite(folder, f"other-{role}", at, role=role))
+            said = members.ask(point.address, other.identity(), other.secret, {"to": "lender.commands"})
+            assert "ok" not in said and "message" in said, role
+        said = members.ask(point.address, lender.identity(), lender.secret, {"to": "lender.commands"})  # not even its own machine
+        assert "ok" not in said
+        assert members.ask(point.address, "c:jobs", "of the job service", {"to": "lender.commands"}) == {"ok": True}
+    finally:
+        unit.ending.set()
+        serving.join(30)
+        point.close()

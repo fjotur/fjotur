@@ -685,7 +685,7 @@ class MeetingPoint:
                 return
             if not self._agreed(link, hello, f"whoever asked for {name}"):
                 return
-            return self._put_through(link, name)
+            return self._put_through(link, name, identity)
         instance = hello.get("id", "")
         why = None
         if self._members:
@@ -1000,17 +1000,42 @@ class MeetingPoint:
         with self._came:
             return self._ids.get(name)
 
-    def _put_through(self, caller: _Link, name: str) -> None:
+    def _reaches(self, identity: str, name: str) -> bool:
+        """Whether whoever came in by ``identity`` may be put through to the unit ``name``: a coordinator, to any. To a
+        model's unit also a member whose role has it work on what is asked, as units hand it to one another this way,
+        and, where the pool still takes them, a machine on the pool's shared secret. No one else, a kind of identity or
+        of unit not known here included: what runs command jobs has them from the pool's job service."""
+        if identity in self._coordinators or (self._members is None and not self._coordinators):
+            return True
+        if self.kind_of(name) != "model":
+            return False
+        if self._members is None:
+            return True
+        if identity.startswith("m:"):
+            return self._members.may(identity, "sees_content")
+        return ":" not in identity
+
+    def _put_through(self, caller: _Link, name: str, identity: str) -> None:
         """One device asks for another that came here: join the caller's
         connection to one the other has waiting, and pass everything on both
         ways until either ends. The two then talk as if directly connected.
         Devices that came here cannot connect to each other; this is how one
-        hands a hidden state or a job's state to another."""
+        hands a hidden state or a job's state to another. Whether the caller
+        may is looked at before, and again once the other is in hand: what a
+        unit is, is known only when it has come, which may be after it was
+        asked for."""
+        other = None
         try:
+            if not self._reaches(identity, name):
+                raise TransportError(f"this machine's role in the pool does not reach {name}")
             # A device that is here keeps connections waiting, so this does not take long; one
             # that is not here should be found out well before the caller's own patience ends.
             other = self._take(name, min(self._timeout, 5.0))
+            if not self._reaches(identity, name):
+                raise TransportError(f"this machine's role in the pool does not reach {name}")
         except TransportError as error:
+            if other is not None:
+                other.close()  # the unit opens another in its place
             try:
                 caller.send({"error": "TransportError", "message": str(error)})
             except (OSError, ssl.SSLError):

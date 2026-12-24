@@ -294,6 +294,42 @@ def test_a_machine_lent_in_by_someone_else_is_given_nothing_that_holds_what_is_a
         point.close()
 
 
+def test_a_member_is_put_through_to_the_pools_units_only_where_its_role_has_it_so(tmp_path):
+    """A unit of the pool is reached by the pool's coordinators and by the machines of its owner, which hand work to one
+    another by way of the meeting point; by no one else, whatever they say of themselves."""
+    from fake_engine import FakeEngine
+
+    from fjotur.agent import DeviceAgent
+    from fjotur.transport import AgentServer
+
+    folder = tmp_path / "pool"
+    members.create(folder)
+    point = MeetingPoint(None, members=Members(folder), coordinators={"c:front": b"front-secret"})
+    unit = None
+    try:
+        mbp, at = members.take_invite(members.invite(folder, "mbp", address(point)))
+        pc, _ = members.take_invite(members.invite(folder, "pc", address(point)))
+        lent, _ = members.take_invite(members.invite(folder, "rented", address(point), role="supplier"))
+        unit = AgentServer(DeviceAgent("mbp.cpu", FakeEngine(), 1000), mbp.secret.encode(), allowed_weights={"m"}, join=point.address,
+                           machine="mbp", identity=mbp.identity())
+        assert point.came("mbp.cpu", 30)
+        said = members.ask(point.address, lent.identity(), lent.secret, {"to": "mbp.cpu"})
+        assert "ok" not in said and "role" in said["message"]
+        assert members.ask_pool(at, lent)["role"] == "supplier"  # what its role has, it still has
+        assert members.ask(point.address, pc.identity(), pc.secret, {"to": "mbp.cpu"}) == {"ok": True}
+        assert members.ask(point.address, "c:front", "front-secret", {"to": "mbp.cpu"}) == {"ok": True}
+        invite = members.decode_invite(members.invite(folder, "new", address(point)))
+        with pytest.raises(Exception):  # an invite: nothing is answered
+            members.ask(point.address, f"j:{invite['c']}", invite["k"], {"to": "mbp.cpu"})["ok"]
+        members.remove(folder, "pc")
+        with pytest.raises(Exception):
+            members.ask(point.address, pc.identity(), pc.secret, {"to": "mbp.cpu"})["ok"]
+    finally:
+        if unit is not None:
+            unit.close()
+        point.close()
+
+
 def test_only_an_owner_sees_content_and_a_machine_from_before_roles_is_one():
     assert members.sees_content("owner") and members.sees_content(None)
     assert not members.sees_content("supplier") and not members.sees_content("anything-else")
