@@ -467,4 +467,6 @@ def test_graphics_no_engine_uses_yet_are_named_not_called_no_card(tmp_path):
     assert graphics_unused("linux", lambda words: "", drm) == ["an Intel graphics card", "an AMD graphics card"]
     assert graphics_unused("linux", lambda words: "", tmp_path / "none") == [] == graphics_unused("darwin", lambda words: "AMD", drm)
     windows = "NVIDIA GeForce RTX 4070 Ti\r\nAMD Radeon(TM) Graphics\r\nIntel(R) UHD Graphics 770\r\nMicrosoft Basic Display Adapter\r\n"
-    assert graphics_unused("win32", lambda words: windows, drm) == ["AMD Radeon(TM) Graphics", "Intel(R) UHD Graphics 770"]
+    started = []
+    assert graphics_unused("win32", lambda words: started.append(words[0]) or windows, drm) == ["AMD Radeon(TM) Graphics", "Intel(R) UHD Graphics 770"]
+    assert started[0].endswith("\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") and ":" in started[0]  # not whatever is called so nearby

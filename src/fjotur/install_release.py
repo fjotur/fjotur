@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import ntpath
 import os
 import pathlib
 import re
@@ -94,7 +95,8 @@ def graphics_unused(system: str = sys.platform, run: Callable[[list[str]], str] 
     be told that they are there and not used yet; empty where there are none, or the system does not say."""
     found = []
     if system == "win32":
-        said = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).Name"])
+        # By its whole path: a program started by its name alone is looked for in the folder this is run in first.
+        said = run([ntpath.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).Name"])
         found = [line.strip() for line in said.splitlines() if re.search(r"\b(AMD|Radeon|Intel)\b", line, re.IGNORECASE)]
     elif system.startswith("linux"):
         try:
