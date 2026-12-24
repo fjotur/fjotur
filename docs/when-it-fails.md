@@ -315,13 +315,15 @@ From the API: "this model is not served right now", with the reason in brackets.
 
 ### "this model is not served right now", and `fjotur status` says "stepping aside"
 
-**What it means:** Fjotur took memory to be short, and stopped the model to leave it to you. In 1.11.0 and earlier this can
-happen on a computer with 16 GB or less although the model fits, and the model may not come back by itself.
+**What it means:** Fjotur took memory to be short, and stopped the model to leave it to you. In 1.11.0 this can happen on a
+computer with 16 GB or less although the model fits, and the model may not come back by itself.
 
-**What to do:** run `fjotur install` on that computer. When we tried it, the model came back (macOS and Linux; not
-tried on Windows), though it may be stopped again. Lending
-less memory helped where we tried it (on Linux): on the local page, This device > Lend, then Apply. The model came back by
-itself and was not stopped again.
+**What to do:** these helped when we tried them, on macOS and on Linux; neither was tried on Windows.
+
+1. Lend less memory: on the local page, This device > Lend, then Apply. The model came back within half a minute, and the same
+   shortage did not stop it again (with the smallest model, lending 2 GB on macOS and 1 GB on Linux; other models were not
+   tried). Lend enough for the model you run.
+2. Or run `fjotur install`. The model came back too, though it may be stopped again.
 
 **If it still fails, attach:** `fjotur status`, and what `fjotur logs -n 100` prints.
 
