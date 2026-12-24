@@ -19,6 +19,7 @@ def a_report(path, of, **changed):
 
 
 def test_what_was_measured_is_kept_with_the_files_pin_and_leaves_the_model_the_same_to_the_pool(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")  # what is pinned is looked into for a table read from the disk
     monkeypatch.setattr(pin, "original_files", lambda repo, revision: {})
     path, size, sha = whole(tmp_path)
     pinned, flags = tmp_path / "catalog.json", ["o/m", "--revision", REV, "--layers", "2", "--whole", str(path)]
@@ -50,6 +51,7 @@ def test_what_was_measured_is_kept_with_the_files_pin_and_leaves_the_model_the_s
 
 
 def test_a_report_of_another_file_or_of_no_file_is_not_said_of_this_one(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")  # what is pinned is looked into for a table read from the disk
     monkeypatch.setattr(pin, "original_files", lambda repo, revision: {})
     path, size, sha = whole(tmp_path)
     flags = ["o/m", "--revision", REV, "--layers", "2", "--whole", str(path), "--catalog", str(tmp_path / "catalog.json")]

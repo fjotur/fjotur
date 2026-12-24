@@ -231,7 +231,7 @@ def test_the_models_with_a_table_read_from_the_disk_say_what_they_hold():
 
 
 def test_how_much_of_a_file_is_held_is_read_from_the_file_as_it_is_pinned(tmp_path):
-    import numpy as np
+    np = pytest.importorskip("numpy")
 
     from fjotur.models.pin import in_memory_of
 

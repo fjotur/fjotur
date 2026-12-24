@@ -107,6 +107,7 @@ def test_a_model_without_a_layer_is_wanted_as_before(tmp_path):
 
 
 def test_pinning_writes_the_layer_beside_the_whole_number_file_and_keeps_how_conversations_are_written(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")  # what is pinned is looked into for a table read from the disk
     monkeypatch.setattr(pin, "original_files", lambda repo, revision: {})
     whole, layer, pinned = tmp_path / "m.npz", tmp_path / "layer.guessing.npz", tmp_path / "catalog.json"
     whole.write_bytes(WHOLE)
@@ -127,6 +128,7 @@ def test_pinning_writes_the_layer_beside_the_whole_number_file_and_keeps_how_con
 
 
 def test_a_second_file_of_a_model_is_pinned_under_a_name_of_its_own_and_the_first_stays(tmp_path, monkeypatch):
+    pytest.importorskip("numpy")  # what is pinned is looked into for a table read from the disk
     monkeypatch.setattr(pin, "original_files", lambda repo, revision: {})
     whole, pinned = tmp_path / "m.npz", tmp_path / "catalog.json"
     whole.write_bytes(WHOLE)
