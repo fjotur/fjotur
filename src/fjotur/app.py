@@ -415,6 +415,9 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
         json_out = "--json" in args.rest
         if json_out:
             say(json.dumps({"state": status, "age_s": status_age}, ensure_ascii=False, indent=1))
+        elif status is None and not settings.exists() and not (here / LEFT).exists() and (page_answers or _page_answers)(PAGE_PORT):
+            say("Fjotur runs, and this machine is in no pool yet: make one on its page (`fjotur open`) or with `fjotur pool create`, "
+                "or join one with `fjotur join`")
         else:
             for line in status_lines(status, status_age, settings):
                 say(line)

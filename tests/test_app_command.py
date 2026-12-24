@@ -6,7 +6,7 @@ import ssl
 import pytest
 
 from fjotur import snapshot
-from fjotur.app import config_folder, main, settings_path
+from fjotur.app import LEFT, config_folder, main, settings_path
 from fjotur.host.supervise import Supervisor
 
 
@@ -35,6 +35,7 @@ def run(argv, tmp, **more):
     more.setdefault("memory_now", lambda: None)  # nor its memory: how much it lends now is not known
     more.setdefault("port_free", lambda port: True)  # nor its ports, where a pool may run
     more.setdefault("listening", lambda port: False)
+    more.setdefault("page_answers", lambda port: False)  # nor a page of its own
     code = main(argv, environ={}, out=out, system="Darwin", home=tmp, run_host=more.pop("run_host", lambda words: None), **more)
     return code, out.getvalue()
 
@@ -72,6 +73,12 @@ def test_status_shows_now_and_a_stale_state_as_the_last_known(tmp_path):
     assert "LAST KNOWN, 10 min ago: the host is not running" in later
     _, nothing = run(["status", "--settings", str(tmp_path / "none" / "host.toml")], tmp_path)
     assert "no host has run" in nothing
+    # Installed, and no pool made yet: the host keeps no state then, and its page is up.
+    _, no_pool = run(["status", "--settings", str(tmp_path / "none" / "host.toml")], tmp_path, page_answers=lambda port: port == 47315)
+    assert no_pool.startswith("Fjotur runs, and this machine is in no pool yet") and "`fjotur open`" in no_pool and "`fjotur join`" in no_pool
+    (tmp_path / "left").mkdir()
+    (tmp_path / "left" / LEFT).write_text("")
+    assert "left its pool" in run(["status", "--settings", str(tmp_path / "left" / "host.toml")], tmp_path, page_answers=lambda port: True)[1]
 
 
 def test_the_pool_view_is_the_drivers_and_says_so_elsewhere(tmp_path):
@@ -799,7 +806,7 @@ def test_a_machine_kept_out_of_the_pool_is_not_said_to_be_ready():
 
 def test_what_is_said_into_a_file_whose_code_page_lacks_a_letter_is_still_said(tmp_path):
     file = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
-    assert main(["status", "--settings", str(tmp_path / "\u2192.toml")], environ={}, out=file, system="Windows", home=tmp_path) == 0
+    assert main(["status", "--settings", str(tmp_path / "\u2192.toml")], environ={}, out=file, system="Windows", home=tmp_path, page_answers=lambda port: False) == 0
     file.flush()
     assert b"?.toml" in file.buffer.getvalue()
 
