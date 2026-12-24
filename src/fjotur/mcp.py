@@ -207,7 +207,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {**ASK_PROPERTIES, "timeout_seconds": {"type": "integer", "description": "default 300, at most 800"}},
                      "required": ["model"]}},
     {"name": "start_job", "description": "Returns {job_id, state} at once. Starts an ask (the same as ask_model's arguments) or a command "
-     "job (docs/job-contract.md), one of the two; then job_status and job_result. Use it to ask several questions at once.",
+     "job (docs/job-contract.md), one of the two; then job_status and job_result. A command job is taken only from a project its owner let in, not as the owner. Use it to ask several questions at once.",
      "inputSchema": {"type": "object", "properties": {"ask": {"type": "object", "properties": ASK_PROPERTIES},
                                                        "command": {"description": "a command job as JSON: an object, or a list of them"}}}},
     {"name": "job_status", "description": "Returns a job's state (queued, running, done, failed, cancelled, lost) and how far it is; "
