@@ -350,7 +350,7 @@ def test_a_machine_taken_out_has_everything_it_has_open_ended_within_seconds(tmp
         point.close()
 
 
-def test_a_list_of_members_that_cannot_be_read_takes_no_one_out(pool):
+def test_a_list_of_members_that_cannot_be_read_takes_no_one_out(pool, monkeypatch):
     folder, point = pool
     credential, _ = members.take_invite(members.invite(folder, "mbp", address(point)))
     assert hello(point, credential.identity(), credential.secret.encode(), "mbp.cpu") is None and wait_here(point, "mbp.cpu")
@@ -358,6 +358,17 @@ def test_a_list_of_members_that_cannot_be_read_takes_no_one_out(pool):
     (folder / "members.json").write_text("")
     assert point.drop_revoked() == [] and point.came("mbp.cpu", 0)
     (folder / "members.json").write_text(whole)
+    reads, real = [], members._read
+
+    def fails_later(path):  # read once, and being replaced as it is read again (Windows)
+        reads.append(path)
+        if len(reads) > 1:
+            raise PermissionError(13, "in use", str(path))
+        return real(path)
+
+    monkeypatch.setattr(members, "_read", fails_later)
+    assert point.drop_revoked() == [] and point.came("mbp.cpu", 0) and len(reads) > 1
+    monkeypatch.setattr(members, "_read", real)
     members.remove(folder, "mbp")
     assert point.drop_revoked() == ["mbp.cpu"]
 

@@ -922,12 +922,20 @@ class MeetingPoint:
         """End what devices that may no longer come in still have open: machines taken out, and devices on the
         shared secret whose machine now has a credential. Every connection of theirs, waiting or put through to
         another with something on its way, from whichever side it was asked for. The names dropped."""
-        if not self._members or not self._members.known():  # a list that cannot be read just now takes no one out
+        if not self._members:
+            return []
+        with self._came:
+            here = {*self._identities.values(), *self._open.values()}
+        try:  # all of it looked up before anything is ended: a list that cannot be read just now takes no one out
+            if not self._members.known():
+                return []
+            gone = {identity for identity in here if self._members.secret_for(identity) is None}
+        except (OSError, ValueError, KeyError):
             return []
         dropped = []
         with self._came:
             for name, identity in list(self._identities.items()):
-                if self._members.secret_for(identity) is not None:
+                if identity not in gone:
                     continue
                 for link in [*self._links.pop(name, []), *filter(None, [self._probe.pop(name, None)])]:
                     link.close()
@@ -937,7 +945,6 @@ class MeetingPoint:
                 dropped.append(name)
             self._came.notify_all()
             still_open = list(self._open.items())
-        gone = {identity for identity in {identity for _, identity in still_open} if self._members.secret_for(identity) is None}
         for link, identity in still_open:
             if identity in gone:
                 link.abort()  # whoever carries it wakes, and ends the other side with it
