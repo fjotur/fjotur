@@ -16,32 +16,36 @@ The ways of calling (MCP tools, CLI, HTTP, brunna's adapter) are all just entry 
 
 ## Turning command jobs on
 
-A pool takes no command jobs until its owner turns them on. In the settings file (`host.toml`) of the machine that runs
-the pool, add:
+A pool takes no command jobs until its owner turns them on. On the machine that runs the pool (its driver):
 
-```toml
-[commands]
-threads = 4           # processor threads lent to command jobs
-memory_gib = 8        # and memory
-callers = ["owner"]   # who may hand jobs in: "owner" is you, at this machine
+```bash
+fjotur lend commands
 ```
 
-Then start Fjotur on that machine again: restart the computer and log in, or run `fjotur uninstall` and then
-`fjotur install` (never with `--purge`, which deletes the settings and the models too). The jobs are kept in the folder
-`jobs` beside the settings file, and `fjotur run`, `wait`, `get`, `cancel` and `jobs` have to be told so, as they look in
-another place otherwise: give them `--folder <that folder>`, or put a file `jobs.toml` in the folder you run them from,
-with the line `folder = "<that folder>"`, and keep it out of version control.
+It says what turning them on means and asks: a command runs as you, on your machine, with no sandbox, so it can read,
+change and delete whatever your account can, and use the network. `--threads` and `--memory` (GiB) set what they may use
+together (by default half the processor threads, and the memory that is free less what you keep); `--off` turns them off.
+It works on macOS and Linux. Then, on that machine, from the folder the command works in:
 
 ```bash
 fjotur run --memory 0.5 --each 'data/*.txt' -- python count.py {each}
 ```
 
-`{each}` in the command becomes each file in turn. A project with a `pyproject.toml` needs its `uv.lock` beside it. A
-command job runs under your account with no sandbox: it can read, change and delete whatever your account can, and use
-the network. Every project named in `callers` can hand one in. On another machine that lends itself to command jobs (a
-unit with `engine = "program"` in its settings; there is none unless its owner adds it), the pool's driver can run
-programs under that machine's account. (Checked on a Mac with the program of 1.10.1: the job service
-and `fjotur run` given the same folder, two items, both done. Not tried from an installed settings file.)
+`{each}` in the command becomes each file in turn. A project with a `pyproject.toml` needs its `uv.lock` beside it.
+
+The same `fjotur lend commands` on another machine of the pool lets that machine run some of the jobs handed in on the
+driver: they then run there as you, so do it only where you trust every person and program that can hand jobs in on the
+driver. A job too big for one machine goes to one that lends as much.
+
+An assistant connected through MCP cannot hand in a command job as you: it is refused, and says to use `fjotur run`.
+
+Every project named in `callers` can hand a job in, and on another machine that lends itself, the pool's driver can run
+programs under that machine's account. Which project is calling is what brunna says.
+
+The command writes `[commands]` in the settings file (`host.toml`), where `callers` says who may hand jobs in (`owner` is
+you, at this machine). The jobs are kept in the folder `jobs` beside that file, unless `folder` there names another;
+`fjotur run`, `wait`, `get`, `cancel` and `jobs` find it by the same settings.
+
 
 ## Kinds of job
 

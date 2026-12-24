@@ -89,6 +89,9 @@ Why they exist: several synchronous calls an agent sends at once get run one aft
 - **`cancel_job`**: returns the `state` after cancelling. A command job may be given by `key` in place of `job_id`.
 - **`list_jobs`**: returns this caller's jobs and the `state` of each, newest first. Parameter `state` is optional.
 
+A command job is taken through MCP only from a project the owner has let in by name (`callers`), as brunna says who calls. As the owner it
+is refused, since it would run as you with no sandbox: hand it in yourself with `fjotur run`.
+
 For command jobs there are four more tools:
 
 - **`job_format`**: returns how a command job is written: its fields, its states and the record `job_result` gives (in Traditional Chinese). Parameters: none.
