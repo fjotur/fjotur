@@ -306,6 +306,10 @@ class Tools:
         return self.submit_job({"job": arguments["command"]})
 
     def submit_job(self, arguments: dict):
+        from .job.callers import NOT_BY_AN_ASSISTANT, assistant_may_hand_in
+
+        if not assistant_may_hand_in(self.caller):
+            raise ToolFailed("refused", NOT_BY_AN_ASSISTANT, "give the owner the command to run")
         job = arguments.get("job")
         if isinstance(job, str):
             try:

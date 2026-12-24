@@ -492,7 +492,7 @@ def lend_commands(settings: pathlib.Path, rest: list[str], say, ask, run_host, f
     """``fjotur lend commands [--threads N] [--memory GIB] [--yes]``, and ``--off``: whether this machine runs command jobs.
     Off until its owner says yes, once told what it means: a program handed in runs as them, and nothing holds it."""
     from .host.actions import remove_unit, set_in_section
-    from .job.where import PROGRAMS
+    from .job.where import PROGRAMS, driver_of
 
     parser = argparse.ArgumentParser(prog="fjotur lend commands", description="Let this machine run command jobs (`fjotur run`).")
     parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="threads they may use together (default: half)")
@@ -517,9 +517,9 @@ def lend_commands(settings: pathlib.Path, rest: list[str], say, ask, run_host, f
         if a.threads < 1 or (a.memory is not None and a.memory <= 0):
             say("--threads is a whole number above 0, and --memory GiB above 0")
             return 2
-        whose = "you hand in with `fjotur run` on this machine" if driver else "the pool's driver hands on, from whoever uses that machine"
+        whose = "you hand in with `fjotur run` on this machine" if driver else f"the pool's driver{f', {named},' if (named := driver_of(settings)) else ''} hands on: from every person and program that can hand jobs in on that machine"
         say(f"Command jobs are programs {whose}. They run here as you, with no sandbox: such a program can read, change and delete "
-            "whatever your account can on this machine, and use the network.")
+            "whatever your account can on this machine, and use the network. An AI assistant connected through MCP cannot hand them in as you.")
         say(f"They may use {a.threads} threads together and " + (f"{a.memory:g} GiB of memory" if a.memory else "the memory that is free, less what you keep")
             + "; `fjotur lend commands --off` turns them off again.")
         if not a.yes:

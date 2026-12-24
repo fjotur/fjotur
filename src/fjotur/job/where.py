@@ -31,6 +31,14 @@ def settings_here(environ) -> pathlib.Path:
     return settings_path(None, environ, settings_folder(platform.system(), environ, pathlib.Path.home()))
 
 
+def driver_of(settings: pathlib.Path) -> str | None:
+    """The name of the pool's driver, as this machine's host last heard it."""
+    try:
+        return json.loads((settings.parent / "pool.json").read_text(encoding="utf-8")).get("via")
+    except (OSError, ValueError):
+        return None
+
+
 def no_one_takes(settings: pathlib.Path) -> str | None:
     """Why a job handed in on this machine would never be run, and what its owner does about it, on which machine; None
     where a job service runs here by the settings."""
@@ -43,9 +51,6 @@ def no_one_takes(settings: pathlib.Path) -> str | None:
     if "front" in data:
         return ("no machine of this pool takes command jobs, so it would wait for ever. They are off until you turn them on, since they "
                 f"run as you, with no sandbox: `fjotur lend commands` on this machine ({data.get('machine')}) says what that means and asks")
-    try:
-        driver = json.loads((settings.parent / "pool.json").read_text(encoding="utf-8")).get("via")
-    except (OSError, ValueError):
-        driver = None
+    driver = driver_of(settings)
     return (f"command jobs are handed in on the pool's driver{f', {driver}' if driver else ''}, not here: run it there. (There, "
             "`fjotur lend commands` turns them on; here, it lets this machine run some of them)")

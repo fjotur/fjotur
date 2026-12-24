@@ -271,7 +271,8 @@ def work(folder: Folder, args, environ) -> int:
     runner = Runner(folder, lend, tools_here(args.machine, uv=args.uv), say=say, units=units, held=held, memory=memory,
                     why_stopped=lambda: ended.why or "the runner was stopped")
     say(f"TAKING JOBS from {', '.join(lend.callers)} in {folder.root}: {lend.threads} threads, "
-        + (f"{lend.memory_gib:g} GiB" if lend.memory_gib is not None else "the memory its host says is free"))
+        + (f"{lend.memory_gib:g} GiB" if lend.memory_gib is not None else "the memory its host says is free")
+        + f"; environments are built with {args.uv}")
     try:
         runner.run(until=ended.is_set, sleep=lambda s: ended.wait(s))
     finally:

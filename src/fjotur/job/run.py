@@ -343,7 +343,9 @@ class Runner:
                     waiting="in line")
         self.say(f"JOB {caller}/{key} QUEUED")
         why = self._cannot_meet(job)
-        if why:
+        if why and self._elsewhere(job):  # too much for this machine, and another of the pool lends as much
+            self._write(caller, key, too_big_here=why)
+        elif why:
             self._end(caller, key, "failed", "cannot_meet", why)
 
     def _here(self, job: Command) -> bool:
@@ -356,6 +358,13 @@ class Runner:
     def _folders(job: Command) -> list[str]:
         """The caller's folders the job reads where they are: it runs only on this machine, the one they are on."""
         return [s.path for s in job.sources.values() if s.path and pathlib.Path(s.path).is_dir()]
+
+    def _elsewhere(self, job: Command) -> bool:
+        """Whether a machine connected now lends as much as the job asks, however busy it is."""
+        return not self._folders(job) and any(
+            job.may_run_on(u.platform) and not u.leaving and job.threads <= u.threads
+            and all(most is None or job.memory_gib <= most for most in (u.memory_gib, u.cap_gib))
+            for u in (self.units.connected() if self.units else []))
 
     def _cannot_meet(self, job: Command) -> str | None:
         if not self._here(job):
@@ -448,6 +457,9 @@ class Runner:
                 lends = f"{unit.memory_gib:g} GiB" if unit.memory_gib is not None else "what memory is free"
                 return f"{unit.name} lends {unit.threads} threads and {lends}; this job asks {job.threads} and {job.memory_gib:g}"
             return unit.room(job.threads, job.memory_gib)
+        if (too_big := (self.folder.state(caller, key) or {}).get("too_big_here")) and self._cannot_meet(job):
+            return (f"waiting for room on another machine ({too_big})" if self._elsewhere(job)
+                    else f"waiting for a machine that lends as much to connect again ({too_big})")
         here = list(self.here.values())
         seats = self.lend.seats or self.lend.threads
         if len(here) >= seats:

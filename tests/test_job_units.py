@@ -398,6 +398,37 @@ def test_a_unit_that_does_not_say_how_many_takes_one_and_memory_counts_what_its_
     assert unit.room(2, 6) == "waiting for 6 GiB on pc.programs (5 of 16 GiB are not given out)"
 
 
+def test_a_job_too_big_for_this_machine_goes_to_one_that_lends_as_much(pool):
+    folder, desk, runner, program, units, tmp, lines = pool
+    runner.lend = Lend(2, 4, ("owner",))
+    either = {"requires": {"platform": ["macos-arm64", "linux-x86_64"]}}
+    for key, threads, memory in (("threads", 3, 1), ("memory", 1, 6)):
+        desk.submit("owner", job(key, ["/usr/bin/true"], **either, resources={"threads": threads, "memory_gib": memory, "max_minutes": 1}))
+        state = drive(runner, folder, "owner", key)
+        assert state["state"] == "done" and state["attempts"][-1]["device"] == "pc", (state, lines)
+    desk.submit("owner", job("no-one", ["/usr/bin/true"], **either, resources={"threads": 9, "memory_gib": 1, "max_minutes": 1}))
+    state = drive(runner, folder, "owner", "no-one")  # and what no machine lends still ends at once, saying so
+    assert state["state"] == "failed" and state["detail"] == "9 threads asked, 2 lent here"
+
+
+def test_it_waits_for_that_machine_when_it_is_busy_or_has_gone(pool):
+    folder, desk, runner, program, units, tmp, lines = pool
+    runner.lend = Lend(2, 4, ("owner",))
+    [unit] = units.connected()
+    unit.take("other", 8, 1)
+    desk.submit("owner", job("big", ["/usr/bin/true"], requires={"platform": ["macos-arm64", "linux-x86_64"]},
+                             resources={"threads": 3, "memory_gib": 1, "max_minutes": 1}))
+    runner.step()
+    assert folder.state("owner", "big")["state"] == "queued"
+    units.connected = lambda: []
+    runner.step()
+    state = folder.state("owner", "big")
+    assert state["state"] == "queued" and state["waiting"] == "waiting for a machine that lends as much to connect again (3 threads asked, 2 lent here)"
+    del units.connected
+    unit.let_go("other")
+    assert drive(runner, folder, "owner", "big")["attempts"][-1]["device"] == "pc"
+
+
 def test_a_job_naming_several_platforms_runs_here_and_on_units_wherever_there_is_room(pool):
     folder, desk, runner, program, units, tmp, lines = pool
     marks = [f"41.{secrets.randbelow(10**6)}" for _ in range(4)]

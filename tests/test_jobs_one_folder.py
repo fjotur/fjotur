@@ -10,6 +10,7 @@ from fjotur import app, setup
 from fjotur.host.plan import plan, read_settings, with_uv
 from fjotur.job.__main__ import folder_from
 from fjotur.job.command_run import main as command_run
+from fjotur.job.spec import Refused
 from fjotur.job.store import Desk, Folder
 from fjotur.job.where import no_one_takes
 from fjotur.models import catalog
@@ -133,7 +134,7 @@ def test_on_a_member_it_lends_to_the_drivers_jobs_which_are_handed_in_there(memb
     code, said = run(member, work)
     assert code == 2 and "on the pool's driver, mini, not here" in said
     code, said, _, _ = lend(member, "--threads", "2", "--yes", "--no-install")
-    assert code == 0 and "whoever uses that machine" in said
+    assert code == 0 and "the pool's driver, mini, hands on: from every person and program" in said
     [worker] = [w for w in plan(read_settings(member.read_text()), STOCK).workers if w.module == "fjotur.job"]
     assert worker.device == "mac.programs" and worker.args[:3] == ("unit", "--join", "driver.example:47311")
     lend(member, "--threads", "3", "--yes", "--no-install")  # again: changed, not a second one
@@ -167,3 +168,20 @@ def test_the_job_service_is_told_where_uv_is_since_what_starts_the_host_has_next
     own.parent.mkdir(parents=True)
     own.write_text("")
     assert uv_here(env, which=lambda name: "/path/uv", **nowhere) == str(own)  # the installer's own first
+
+
+def test_an_assistant_hands_in_no_command_job_as_the_owner(driver, work, tmp_path):
+    """What it reads can talk it into things, and the job would run as the owner with nothing holding it."""
+    from fjotur import mcp
+    from fjotur.job import mcp as jobs_mcp
+
+    lend(driver, "--yes", "--no-install")
+    desk = Desk(Folder(folder_from(None, work, driver)))
+    job = {"key": "x", "command": ["/usr/bin/true"], "resources": {"threads": 1, "memory_gib": 1, "max_minutes": 1}}
+    for name, given in (("submit_job", {"job": job}), ("start_job", {"command": job}), ("submit_job", {"job": json.dumps([job])})):
+        with pytest.raises(mcp.ToolFailed) as raised:
+            mcp.Tools(None, desk, "owner").call(name, given)
+        assert raised.value.code == "refused" and "fjotur run" in str(raised.value)
+    with pytest.raises(Refused, match="fjotur run"):
+        jobs_mcp.call(desk, "owner", "submit_job", {"job": job})
+    assert not (driver.parent / "jobs" / "requests").exists() or not list((driver.parent / "jobs" / "requests").iterdir())

@@ -17,7 +17,7 @@ import sys
 
 from .__main__ import folder_from
 from .where import settings_here
-from .callers import WAYS
+from .callers import NOT_BY_AN_ASSISTANT, WAYS, assistant_may_hand_in
 from .spec import Refused
 from .store import Desk, Folder
 
@@ -64,6 +64,8 @@ def call(desk: Desk, caller: str | None, name: str, arguments: dict):
     if caller is None:
         raise Refused("refused", "the caller is not known (brunna named none): nothing is taken in no one's name")
     if name == "submit_job":
+        if not assistant_may_hand_in(caller):
+            raise Refused("refused", NOT_BY_AN_ASSISTANT)
         job = arguments.get("job")
         if isinstance(job, str):
             job = json.loads(job)
