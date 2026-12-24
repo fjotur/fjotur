@@ -1,0 +1,56 @@
+# Something that does not work. The fields are those of docs/when-it-fails.md, "Reporting it": a change to one goes into both.
+name: Problem
+description: Something does not work / 回報問題
+title: "Problem: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This is public.** Look first in [When something fails](https://github.com/fjotur/fjotur/blob/main/docs/when-it-fails.md):
+        your message may be there, with what to do. A security problem goes in a
+        [private report](https://github.com/fjotur/fjotur/security/policy), not here.
+
+        **Leave out:** invites (the line starting with `fj1.`), keys, your conversations and the text of your files, and
+        names and addresses you would rather not show (write `driver.example` and `192.0.2.7`).
+
+        可以用繁體中文寫。這裡是公開的，請不要貼邀請碼（`fj1.` 開頭）、金鑰、對話和檔案內容。
+  - type: textarea
+    id: message
+    attributes:
+      label: The message on your screen
+      description: Copied whole. If there is none, say what you see.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `fjotur version` prints. If Fjotur was not installed, write "not installed".
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: macOS, Windows or Linux, and its version, for each machine.
+    validations:
+      required: true
+  - type: textarea
+    id: machines
+    attributes:
+      label: Machines
+      description: Each machine's processor, graphics card and memory, and which one made the pool.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: What `fjotur status` prints
+      description: On the machine with the problem. Read it through before you post it; it names your machines. Leave this empty if Fjotur was not installed.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: What you did just before, and what the entry asks you to attach
+      description: The entry for your message in "When something fails" says what helps.

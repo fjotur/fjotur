@@ -19,7 +19,9 @@ The install commands fetch the latest GitHub release.
   Reaching the pool from outside the home still needs Tailscale on every machine, signed in with the same account.
   Then the person signs in to Tailscale themselves; never type, ask for or store their password or a
   sign-in code; and the pool is made with `fjotur pool create --network tailnet`.
-- **Which computer stays on most.** It becomes the driver, the one that takes requests.
+- **Which is the first computer** (the pool's driver), the one that makes the pool and takes requests. To use the pool from
+  a coding tool or the person's own programs, the computer they work on, since for now they reach the pool only there; to
+  only chat on the page, the one that stays on most. While it is off or asleep, the whole pool stops.
 
 ## 1. Install, on every computer
 
@@ -50,13 +52,13 @@ memory) and ask `lend these? [Y/n]`.
 - After they agree you may pass `--yes`.
 - `fjotur setup --check` prints what this machine could lend and lends nothing; use it to show the person first.
 
-## 3. Create the pool, on the driver
+## 3. Create the pool, on the first computer
 
 ```bash
 fjotur pool create
 ```
 
-The first time it downloads a model (by default Qwen3.5 4B, about 5 GB, where the machine lends 7 GiB or more, otherwise Qwen2.5 1.5B, about 2 GB) and shows progress. It ends by printing the
+The first time it downloads a model (by default Qwen3.5 4B, about 5 GB, where the machine can lend 8.1 GiB or more; Qwen2.5 1.5B, about 2 GB, from 4.9 GiB; Qwen2.5 0.5B, about 0.6 GB, below that) and shows progress. It ends by printing the
 endpoint's address and the key itself: do not repeat the key in the conversation.
 
 On Windows the first `pool create` asks once for an administrator's approval, to let machines on the same network
@@ -64,7 +66,7 @@ reach this one (TCP 47311, the local network only). The person approves it thems
 
 ## 4. Invite and join, one machine at a time
 
-On the driver (the name is the person's choice):
+On the first computer (the name is the person's choice):
 
 ```bash
 fjotur invite macbook
@@ -87,7 +89,7 @@ A command that ends without an error is not proof. Check each of these:
 
 1. On the joining machine, `fjotur status` names this machine and the pool it joins, and lists its units as running.
    `PAUSED` or `stepping aside` means it is not lending right now; say why to the person.
-2. On the driver, `fjotur pool` lists units with `(machine <name>)` for every machine that joined. A machine missing
+2. On the first computer, `fjotur pool` lists units with `(machine <name>)` for every machine that joined. A machine missing
    here has not joined, whatever its own terminal said.
 3. Ask the pool something. `fjotur endpoint` prints the address, the models (one of them is `<model>`) and the file that holds the key. Read the key from that
    file into the request; do not print it in the conversation.
@@ -114,7 +116,7 @@ A reply with text means the pool works. Tell the person the address and where th
 | What it says | What to do |
 | --- | --- |
 | `this card's driver runs CUDA …; Fjotur needs a driver that runs 12.6 or newer` | The NVIDIA driver is too old. Ask the person to update it (the NVIDIA App or NVIDIA's site), then run the installer again. Do not install a driver yourself. |
-| `Windows Firewall does not let the other machines on this network reach port 47311` | The administrator's prompt on the Windows driver was declined or closed. Tell the person what it is for (the same network only, TCP 47311), run `fjotur pool create` again and let them approve it. |
+| `Windows Firewall does not let the other machines on this network reach port 47311` | The administrator's prompt on the first computer, on Windows, was declined or closed. Tell the person what it is for (the same network only, TCP 47311), run `fjotur pool create` again and let them approve it. |
 | `Fjotur is not allowed on the local network` (on a Mac) | macOS was told no when it asked whether Fjotur may find devices on the local network. Ask the person to turn Fjotur on in System Settings > Privacy & Security > Local Network; joining carries on by itself once it is on. |
 | Joining cannot reach the first machine | Check both are on the same network; a router's guest network often keeps machines apart. |
 | `Tailscale is not logged in` | Ask the person to open Tailscale and sign in, with the same account as the other machines. |

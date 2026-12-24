@@ -1,0 +1,364 @@
+[中文](when-it-fails.zh-TW.md)
+
+# When something fails
+
+Look for the words on your screen in the headings below; `…` stands for the part that differs from machine to machine.
+Each entry says what the message means, what to do, in order, and what to attach if you report it. The messages are
+those of version 1.11.0; `fjotur version` says which one you have. If `fjotur` is not found, open a new terminal window
+first: the one used to install may not know the command yet.
+
+Two commands help with nearly everything here, and are the same on macOS, Linux and Windows:
+
+```bash
+fjotur status
+```
+
+says how this machine stands, and why something is waiting or has stopped.
+
+```bash
+fjotur logs -n 100
+```
+
+prints the last 100 lines of the log.
+
+## Installing
+
+### "not installed: this card's driver runs CUDA …; Fjotur needs a driver that runs 12.6 or newer"
+
+**What it means:** the NVIDIA card's driver is too old, so Fjotur was not installed. A version already here goes on running.
+
+**What to do:**
+
+1. Update the driver.
+   - Windows: use the NVIDIA App, or download the driver from NVIDIA's website.
+   - Linux: use your distribution's own driver tool. On Ubuntu that is "Additional Drivers".
+2. Restart the computer.
+3. Run `nvidia-smi`. The "CUDA Version" at the top right must be 12.6 or newer.
+4. Paste the [install command](../README.md#install) again.
+
+**If it still fails, attach:** the whole line starting with `not installed`, and what `nvidia-smi` prints.
+
+### "not installed: uv could not install it (it says why above)"
+
+**What it means:** the download or the installing of one of the packages Fjotur needs stopped part way. `uv`, the
+program that installs them, says why in the lines above this one.
+
+**What to do:**
+
+1. Read the lines above. The usual reasons are a connection that broke off and a full disk.
+2. Free some space on the disk, or wait until the connection is back.
+3. Paste the [install command](../README.md#install) again. Settings and models already on this machine stay.
+
+**If it still fails, attach:** everything the installer printed, from the install command to the end.
+
+### "Fjotur is kept running, but its page does not answer yet"
+
+**What it means:** Fjotur is installed, and its local page had not opened after two minutes. If the message says instead
+that the port "is another program's on this machine", another program has taken the place where the page opens.
+
+**What to do:**
+
+1. If it names a port, stop the program that uses it; the page then opens within seconds.
+2. Otherwise wait a minute, then run `fjotur open`.
+3. If the page still does not open, run `fjotur status`. If it says `the host is not running`, run `fjotur install`.
+
+**If it still fails, attach:** what `fjotur status` and `fjotur logs -n 100` print.
+
+## Creating the pool
+
+### "Windows Firewall needs an administrator to allow Fjotur"
+
+In a terminal: "not yet: Windows Firewall does not let the other machines on this network reach port …".
+
+**What it means:** Windows asked for an administrator's approval, and the window was closed or "No" was pressed. The
+other machines cannot reach this one without it. It only lets in computers on the same network.
+
+**What to do:**
+
+1. On the page, press "Retry". In a terminal, run `fjotur pool create` again.
+2. Press "Yes" when Windows asks.
+
+**If it still fails, attach:** the whole message, and whether the administrator window appeared.
+
+### "Not enough disk space" or "The download failed"
+
+On the Models page: "… more disk needed" or "Download failed". In a terminal: "… cannot be had here: …".
+
+**What it means:** the model could not be downloaded to this machine. The words after the message say how much room it
+needs and how much there is, or why the download stopped.
+
+**What to do:**
+
+1. If the disk is short, free that much space. If the connection broke off, check that this machine is on the internet.
+2. Wait: Fjotur tries again by itself, every few minutes at first and later up to half an hour apart, and goes on from
+   what it already has. To have it try at once, run `fjotur install`, which starts it again.
+3. If you would rather not free the space, choose a smaller model.
+4. If the message says a file's `sha256` is not the pinned one, the file that came is not the one Fjotur expects. It is
+   not used, and waiting does not help: report it.
+
+**If it still fails, attach:** the whole message, and the lines with `DOWNLOAD FAILED` from `fjotur logs -n 100`.
+
+### "This machine has stepped aside for now"
+
+In a terminal: "stepping aside: …", or "not started: this machine is short of memory".
+
+**What it means:** nothing is broken. This machine is keeping itself for you: something fills the screen, it runs on
+its battery, you paused it or are using it, or less memory is free than you keep for yourself. The words in the message say which.
+
+**What to do:**
+
+1. Leave the full screen, plug the machine in, or run `fjotur resume` if you paused it. Fjotur then goes on by itself.
+2. If it is memory, close some programs.
+3. If it is still short, lower "Keep for myself" under Memory on this machine's page, or choose a smaller model.
+
+**If it still fails, attach:** what `fjotur status` prints, and how much memory the machine has.
+
+## Joining
+
+### "Cannot reach …: it may be off, or on another network; still trying"
+
+**What it means:** this machine cannot find the first computer, the one that made the pool (the pool's driver, as the messages call it). The invite is not used up, and
+Fjotur keeps trying.
+
+**What to do:**
+
+1. On the first computer (the one that made the pool), check that it is on and awake, and that `fjotur status` there does not say `the host is not running`.
+2. Connect both machines to the same network. A router's guest network often keeps computers from reaching each other:
+   use the normal one.
+3. If the first computer is a Windows PC, check that you allowed the firewall when the pool was created (above).
+4. If the machines are in different places, the pool needs [Tailscale](install-guide.md#using-tailscale).
+
+You need not run `fjotur join` again if the first computer can be reached before the invite ends, an hour after it was made.
+After that, make a new invite on the first computer, and run `fjotur join` with it.
+
+**If it still fails, attach:** what `fjotur status` prints on both machines, and how each one is connected (cable, Wi-Fi
+or Tailscale).
+
+### "Fjotur is not allowed on the local network" (Mac)
+
+**What it means:** macOS asked whether Fjotur may find devices on your local network, and it was not allowed.
+
+**What to do:**
+
+1. Open System Settings > Privacy & Security > Local Network.
+2. Turn Fjotur on. It then goes on joining by itself.
+
+**If it still fails, attach:** the macOS version, and what `fjotur status` prints.
+
+### "not joined: the pool did not take the invite: it is used up, has ended, or is not this pool's"
+
+**What it means:** an invite works once, and only for a limited time. If the message says instead that the invite "is
+not whole", a part of it was not copied.
+
+**What to do:**
+
+1. If it is not whole, copy all of it, from `fj1.` to the end, and run `fjotur join` again.
+2. Otherwise make a new one on the first computer: "Add device" on its page, or `fjotur invite <machine>` in a terminal.
+3. On the machine that is joining, run `fjotur join` and paste the new invite when it asks.
+
+**If it still fails, attach:** the message, and what `fjotur status` prints on the first computer. Leave the invite out.
+
+## Coding tools
+
+### "this machine runs no LLM entry; the pool's is on its driver …"
+
+On the API access page: "The API is on …. Open this page there." A coding tool on another computer may only say that it
+cannot connect.
+
+**What it means:** the pool answers programs only on the first computer, the one that made the pool ("its driver" in the message). A coding tool on another
+computer cannot reach it, even when that computer is in the pool.
+
+**What to do:**
+
+1. Go to the first computer.
+2. Run `fjotur connect claude-code --write --check` there. For OpenCode or Codex CLI, put `opencode` or `codex` in place
+   of `claude-code`.
+3. Start the tool on that machine too.
+
+**If it still fails, attach:** the lines starting with `check:`, and what `fjotur status` prints on the first computer.
+
+### "window: failed, … positions; Claude Code needs at least 8192"
+
+`fjotur connect claude-code` also says "The window is too small for Claude Code", and Claude Code itself "Prompt is too
+long".
+
+**What it means:** the model is served for too short a text. A pool made with version 1.10.1 or earlier may still have a
+length of 2,048.
+
+**What to do:**
+
+1. On the first computer's Models page, set the model's context length to 8K or more. 8K is enough to
+   connect; for work on a project, choose 64K if it fits. If it does not fit, lend more memory or
+   choose a smaller model. Qwen2.5 14B and 32B hold 2,048 at most, so they cannot be used from a coding tool.
+2. On the first computer, set the tool up again, as it does not follow the new length by itself. For OpenCode or Codex CLI, put
+   `opencode` or `codex` in place of `claude-code`:
+
+   ```bash
+   fjotur connect claude-code --write --check
+   ```
+
+3. If "Prompt is too long" comes only after a long conversation, the length is used up: start a new one with `/clear`.
+
+**If it still fails, attach:** the lines starting with `check:`, the tool and its version, and the model's name.
+
+### "This pool remembers no conversation between turns"
+
+On the Models page: "Rereads chats".
+
+**What it means:** the tool works, and every turn is slow. A coding tool sends the whole conversation with every turn,
+and the pool has no memory left to remember it, so it reads all of it again.
+
+**What to do:**
+
+1. Look at the end of the message: where a shorter context would leave room, it names the length. Set that length on
+   the Models page, but not below 8K for Claude Code.
+2. Lend more memory, or choose a smaller model.
+3. Or have the pool keep room for one conversation: [how](host.md#remembering-conversations).
+
+**If it still fails, attach:** the message, what `fjotur pool` prints, and how long the first and second turns took.
+
+## Upgrading
+
+### "not upgraded: …"
+
+When you pasted the install command, most of these messages start with "not installed: …" instead. If the download page
+cannot be reached or the download breaks off, you see the error of `curl` (macOS, Linux) or PowerShell (Windows).
+
+**What it means:** the new version did not take the place of the old one. Your settings and models stay. What to do
+depends on the words that follow:
+
+| The message says | What to do |
+| --- | --- |
+| "the download page cannot be reached", or "broke off" | Check that this machine is on the internet, then upgrade again later |
+| "the Fjotur that ran here did not end, so the new version was not started" | Restart the computer, log in, and run the same command again. Until then the old version goes on running |
+| "the new version's host did not come up", and "is put back" | The version before is running again. Run `fjotur status` to check, and report it. The message also offers the install command, which most likely ends the same way |
+| "uv could not install it (it says why above)" | Do what [that entry](#not-installed-uv-could-not-install-it-it-says-why-above) says, then upgrade again |
+| "could not be started again either" | Restart the computer, log in, and run `fjotur install` |
+| "What was offered is not what Fjotur's owner signed", or "is not the file release … signed" | Do not install Fjotur again for now, and [report it privately](../SECURITY.md) |
+
+How to upgrade, on every machine of the pool:
+
+- **macOS and Linux:** run `fjotur upgrade`.
+- **Windows, from 1.11.0 on:** run `fjotur upgrade`.
+- **Windows, from 1.10.1 or earlier:** `fjotur upgrade` can fail there. Paste the [install command](../README.md#install)
+  in PowerShell instead.
+
+**If it still fails, attach:** everything the command printed, the version before (`fjotur version`), and what
+`fjotur logs -n 100` prints.
+
+## Models
+
+### "Couldn't run; back to …"
+
+**What it means:** the pool could not run the model you chose, and went back to the one before. The line beside it says
+why: "Fits if … lends … more", "The devices here can't run this model", or "Not ready within 30 minutes".
+
+**What to do:**
+
+1. If it says how much more is needed, lend that much more on that machine's page, or add another machine, then choose
+   the model again.
+2. If the devices can't run it, choose a smaller model.
+3. If it was not ready in time, check that every machine is on and not paused, then choose it again.
+
+**If it still fails, attach:** the model's name, the line beside it, and what `fjotur pool` prints.
+
+### "The pool still has work. Switch models once it's done."
+
+In a terminal: "a request is being answered, or a batch runs or waits: the model it needs stays; try again once they end".
+
+**What it means:** something still needs the model that is running. In 1.11.0 and earlier it is also said by mistake for up
+to 30 days after a batch has finished (7 for a trial). Nothing is lost, and the model goes on answering.
+
+**What to do:**
+
+1. Look at Work. If something is still running, wait for it, or cancel it.
+2. If nothing is running, export the results you need: the page does not open while Fjotur is stopped.
+3. On the first computer, stop Fjotur, move all the files whose names begin with `batches.db` together, and start it again.
+   `fjotur uninstall` only stops Fjotur and deletes nothing; do not add `--purge`.
+
+   On a Mac:
+
+   ```bash
+   fjotur uninstall
+   mkdir -p ~/fjotur-batches
+   mv ~/Library/Application\ Support/fjotur/batches.db* ~/fjotur-batches/
+   fjotur install
+   ```
+
+   On Linux:
+
+   ```bash
+   fjotur uninstall
+   mkdir -p ~/fjotur-batches
+   mv ~/.config/fjotur/batches.db* ~/fjotur-batches/
+   fjotur install
+   ```
+
+   On Windows (not tried yet), do the same in `%APPDATA%\fjotur`.
+4. Change the model. The list of batches is empty after this. To see the old ones again, run `fjotur uninstall`, move the
+   new `batches.db` files away, put all the old ones back and run `fjotur install`; the model then cannot be changed again.
+
+**If it still fails, attach:** `fjotur version`, a picture of Work, and when the last batch finished.
+
+### "This model isn't running right now."
+
+From the API: "this model is not served right now", with the reason in brackets.
+
+**What it means:** the pool has no machine, or not enough memory, to run this model now.
+
+**What to do:**
+
+1. Look at the Overview: turn on the machines that are offline, and resume the ones that are paused.
+2. On the first computer, run `fjotur pool`. Beside `not served` it says why.
+3. If memory is short, lend more or choose a smaller model.
+4. If "Different version; update first" stands beside the model, [upgrade](#upgrading) every machine to the same version.
+
+**If it still fails, attach:** what `fjotur pool` prints, and `fjotur status` from each machine.
+
+## Slow answers
+
+### "found …: Fjotur does not use it yet, and computes on the processor here"
+
+The installer says this, and goes on. Answers can be slow without any message too.
+
+**What it means:** this graphics card is one Fjotur cannot use yet, such as an AMD or Intel one, so the processor does
+the work. With an NVIDIA card, the parts of a model that do not fit on the card run on the processor as well.
+
+**What to do:**
+
+1. Look at the Overview: it shows which device holds which layers.
+2. If much of the model is on a processor, choose a smaller model, or add a machine with an NVIDIA card or a Mac with
+   Apple silicon.
+3. If only the first word is slow, the pool is reading a long text. If that happens on every turn of a conversation, see
+   ["This pool remembers no conversation between turns"](#this-pool-remembers-no-conversation-between-turns).
+
+**If it is slower than you would expect, attach:** what `fjotur pool` prints, each machine's processor, graphics card and
+memory, the model's name, and the tokens per second.
+
+## Reporting it
+
+Fill in the [problem form](https://github.com/fjotur/fjotur/issues/new?template=problem.yml) in English or Traditional
+Chinese. What you send is public. It asks for:
+
+- the message on your screen, copied whole;
+- the version: what `fjotur version` prints;
+- the system: macOS, Windows or Linux, and its version, for each machine;
+- the machines: each one's processor, graphics card and memory, and which one made the pool;
+- what `fjotur status` prints on the machine with the problem;
+- what you did just before, and what the entry above asks you to attach.
+
+**Before you post, read through what you paste, and take these out:**
+
+- invites: the line starting with `fj1.`;
+- keys: the one `fjotur pool create` prints at the end, and the one in a coding tool's settings file;
+- your conversations, and the text of your files;
+- from the log, more than you may expect: it holds machine names, addresses, and folder names with your account's name.
+  Where something failed, it can hold a piece of what was being worked on;
+- names and addresses you would rather not show. Write `driver.example` for a machine's name and `192.0.2.7` for its
+  address.
+
+If you did paste an invite or a key, deleting it is not enough. For an API key, press "Regenerate" on the API access
+page: the old one stops working at once, and the tools that use it have to be set up again. For an invite nobody has
+used, take that machine out on the first computer with `fjotur pool remove <machine>`.
+
+A security problem goes in a [private report](../SECURITY.md), not in an issue.

@@ -2,9 +2,9 @@
 
 # Fjotur:把你的幾台電腦合成一台
 
-大約 15 分鐘。你需要:一台電腦就能開始(Apple 晶片的 Mac、Windows 電腦或 Linux 機器；Windows 和 Linux 上有 NVIDIA 顯示卡會比較快)。想跑更大的模型或更長的上下文,就在同一個網路(同一個 Wi-Fi 或網路線)上多接幾台。
+一台電腦就能開始(Apple 晶片的 Mac、Windows 電腦或 Linux 機器；Windows 和 Linux 上有 NVIDIA 顯示卡會比較快)。安裝大約 15 分鐘，下載模型的時間另外算。想跑更大的模型或更長的上下文(一次能讀進多少文字，用 token 算;1,000 個 token 大約是 750 個英文單字),就在同一個網路(同一個 Wi-Fi 或網路線)上多接幾台。
 
-不用註冊，也不用另外裝其他東西(Linux 上可能要先裝 `curl`，見第 1 步)。想在外面也連回家裡的池子，看最後的「用 Tailscale」。
+不用註冊，也不用另外裝其他東西(Linux 上可能要先裝 `curl`，見第 1 步)。想在外面也連回家裡的運算池，看最後的「用 Tailscale」。
 
 ## 1. 每一台都裝 Fjotur
 
@@ -25,22 +25,22 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 它會自己裝好 Fjotur 與需要的東西(不需要管理員權限),讓 Fjotur 在背景一直開著，最後在瀏覽器打開這台的**本機網頁**。
 之後要再打開網頁，開一個**新的**終端機視窗打 `fjotur open`(安裝用的那個可能找不到 `fjotur`)。透過 ssh 安裝時不會開瀏覽器，改成印出網頁的位址。
 
-Mac 上會跳一則「背景活動」的通知，寫著 Fjotur,這是它在背景借出用的。之後在 Mac 上加入池子時，系統會問一次要不要讓 Fjotur 尋找區域網路上的裝置，按「允許」。
+Mac 上可能會跳一則 Fjotur 的「背景活動」通知。這是正常的，這樣它才能在背景執行。之後在 Mac 上加入運算池時，系統會問一次要不要讓 Fjotur 尋找區域網路上的裝置，按「允許」。
 
-## 2. 第一台:建立你的池子
+## 2. 第一台:建立你的運算池
 
-挑一台當「主機」(最好是最常開著的那台),在它的網頁上建立運算池:
+先挑**第一台**,之後問題都由它接。要用 coding 工具或自己的程式接，就挑你平常工作的那台，因為目前只有在第一台上才接得到;只用網頁對話，就挑最常開著的那台。它關機或睡眠時，整個運算池都不能用，要等它回來。在它的網頁上建立運算池:
 
-- 選一個模型。每個模型旁邊會寫下載多大、這台放不放得下;放不下的寫「要再加機器」,還是可以選，等其他台加入就夠了。
+- 選一個模型。每個模型旁邊會寫下載多大、這台放不放得下;放不下的寫「要再加機器」,還是可以選，等其他台加入、借出的夠多就放得下(每台在自己網頁的「本機設定」調高借出的記憶體)。
 - 「留給自己」是這台要留給你自己用的記憶體，網頁會寫出這樣能借出多少。不確定就用預設的。
 - 按「建立」。如果這台是 Windows,第一次會跳出一個要系統管理員核准的視窗，按「是」。它只讓同一個網路裡的電腦連進來。
-- 第一次會下載模型(這台借得出 7 GiB 以上，預設是 Qwen3.5 4B，約 5 GB；不到的話是 Qwen2.5 1.5B，約 2 GB),網頁會顯示進度，接著第一次啟動會先測速度，好了就跳到總覽。
+- 第一次會下載模型(這台借得出 8.1 GiB 以上，預設是 Qwen3.5 4B，約 5 GB；4.9 GiB 以上是 Qwen2.5 1.5B，約 2 GB；再少就是 Qwen2.5 0.5B，約 0.6 GB),網頁會顯示進度，接著第一次啟動會先測速度，好了就會打開「對話」。網頁上「能借出」寫的 GB，就是這裡的 GiB。
 
 ## 3. 其他台:加入
 
 在**第一台**的網頁上按「新增裝置」,替第二台取個名字，按「產生邀請碼」。它會給你一個邀請碼，是一行以 `fj1.` 開頭的文字，
 複製起來。到**第二台**開一個**新的**終端機視窗(或新的 PowerShell;安裝時開著的那個找不到 `fjotur`),打 `fjotur join` 按 Enter，問的時候貼上邀請碼。
-它會等到這台真的加入、開始幫忙算才說好;第一台的網頁也會寫「已加入」。邀請碼只能用一次，過了網頁上寫的時間就失效。
+它說加入了就完成了，第一台的網頁上也看得到。邀請碼只能用一次，過了網頁上寫的時間就失效。
 
 也可以都在終端機做：在第一台打 `fjotur invite macbook`(`macbook` 換成第二台的名字),在第二台打 `fjotur join`,問的時候貼上。
 
@@ -51,23 +51,41 @@ Mac 上會跳一則「背景活動」的通知，寫著 Fjotur,這是它在背�
 第一台網頁的「API 存取」頁上有「端點」和「API 金鑰」,旁邊有「複製」:在第一台上，任何支援 OpenAI 格式的 app 都可以接，網頁的「設定方式」寫了怎麼填。
 在終端機打 `fjotur endpoint` 會印出位址，以及金鑰存在哪個檔案。
 
-**接 coding 工具**:Claude Code、OpenCode 和 Codex CLI 都能把池子當成它們的模型。請先在「模型」頁把長度選成 8K 或更長：預設的模型一開始只有 2,048,而 Claude Code 少於 8K 就不能用。接著在第一台打 `fjotur connect claude-code --write --check`,另外兩個工具就把 `claude-code` 換成 `opencode` 或 `codex`;工具也要在第一台上開。剛裝好的池子常常記不住對話，每一輪都要等整段重讀一次;怎麼看、怎麼改，寫在 [coding-tools.zh-TW.md](coding-tools.zh-TW.md)。
+從 Windows 的 PowerShell 問一題（`<port>`、`<key>`、`<model>` 換成上面看到的）：
+
+```powershell
+$body = @{ model = "<model>"; messages = @(@{ role = "user"; content = "Hello" }); temperature = 0.8; seed = 7 } | ConvertTo-Json -Depth 5
+$answer = Invoke-RestMethod "http://127.0.0.1:<port>/v1/chat/completions" -Method Post -ContentType "application/json; charset=utf-8" -Headers @{ Authorization = "Bearer <key>" } -Body $body
+$answer.choices[0].message.content
+```
+
+**接 coding 工具**:Claude Code、OpenCode 和 Codex CLI 都能把運算池當成它們的模型。
+
+1. 在「模型」頁看現在用的是哪個模型。寫程式建議用 Qwen4-35B-A3B：在 1.10.1 上，7 件專案修改改對 6 件（每件只做一次，用 64K 的上下文長度，運算池也記得住對話）；Qwen2.5 1.5B 接得上，但寫不出程式。大的工作請拆成小步驟，它寫好後，請自己執行一次再採用。新的運算池一開始是 8K,只夠確認接得上，不夠真的改專案;放得下的話，請在同一頁選 64K。1.11.0 之前建立的運算池可能比 8K 短，那樣 Claude Code 不能用。
+2. 在第一台執行 `fjotur connect claude-code --write --check`;OpenCode 和 Codex 就把 `claude-code` 換成 `opencode` 或 `codex`。
+3. 在那台上照平常的方式打開工具。其他電腦目前連不到端點。
+
+如果每一輪都很慢，到「模型」頁看上下文長度旁邊的字：寫「每輪重讀」就是運算池記不住對話，每次都要整段重讀，剛裝好時常常是這樣。要改得編輯第一台的設定檔：[做法在這裡](host.zh-TW.md#記住對話)。
 
 裝好的機器預設**不會**因為你在打字或動滑鼠而停;有東西全螢幕(遊戲、影片)或筆電用電池時才會停下來,插上電、離開全螢幕就恢復。
 想要「我在用就停」,之後可以在本機網頁的設定裡打開。
-
-M4 的 Mac 如果沒裝 Xcode 命令列工具,整數引擎不會用到晶片的矩陣單元,讀很長的前文、同時算好幾個回答時會慢一些;
-裝了工具(終端機打 `xcode-select --install`)就用得到。
 
 ## 常用的
 
 | 指令 | 做什麼 |
 | --- | --- |
-| `fjotur open` | 打開這台的本機網頁 |
-| `fjotur status` | 這台現在在做什麼 |
-| `fjotur pause` / `fjotur resume` | 先不要借出 / 再借出 |
-| `fjotur leave` | 這台離開池子 |
-| `fjotur upgrade` | 更新到最新版，跟安裝時一樣先驗過簽章。在 Windows 上目前可能會失敗：請改成重貼一次安裝指令，再把電腦重新啟動並登入 |
+| `fjotur open` | 打開本機網頁 |
+| `fjotur status` | 這台機器現在在做什麼 |
+| `fjotur endpoint` | 端點的位址、它提供的模型，以及金鑰放在哪裡（在第一台上用） |
+| `fjotur connect <工具> --write` | 讓 Claude Code（`claude-code`）、OpenCode（`opencode`）或 Codex CLI（`codex`）改用這個運算池：[docs/coding-tools.zh-TW.md](coding-tools.zh-TW.md) |
+| `fjotur pause` / `fjotur resume` | 停止借出這台機器 / 再借出它 |
+| `fjotur leave` | 這台機器離開運算池，Fjotur 和模型都留著 |
+| `fjotur logs` | 這台機器最近的紀錄 |
+| `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過。Windows 上是 1.10.1 或更早的版本時，請改成重跑一次安裝指令，見[更新](../README.zh-TW.md#更新) |
+| `fjotur run --memory <GiB> [--each 'data/*'] -- <指令>` | 把這個資料夾和一個指令交給運算池當指令工作，`--each` 對到的每個檔案各一個；`--memory` 是一份最多要多少記憶體，交出去之前先列出計畫。指令工作要先[打開](job-contract.zh-TW.md#打開指令工作) |
+| `fjotur lend commands` | 讓這台機器執行指令工作；會先說明這代表什麼：它們用你的帳號執行，沒有沙箱。`--off` 關掉。macOS 與 Linux |
+| `fjotur wait` / `fjotur get` / `fjotur cancel` `<batch>` | 追蹤一批指令工作 / 把做完的拿回 `./fjotur-out/` / 停掉它 |
+| `fjotur jobs status` | 這台機器上正在跑與排隊中的指令工作 |
 
 ## 卡住了
 
@@ -76,21 +94,49 @@ M4 的 Mac 如果沒裝 Xcode 命令列工具,整數引擎不會用到晶片的�
 - **加入時說「連不到 …:那台可能沒開」**:第一台沒開，或兩台不在同一個網路。打開第一台、接到同一個網路就好，它會一直試。
 - **加入時連不到第一台**:確認兩台接在同一個網路。有些路由器的「訪客網路」不讓電腦互相連線，換成一般的網路再試。
 - **「this card's driver runs CUDA …; Fjotur needs a driver that runs 12.6 or newer」**:顯示卡的驅動太舊了。用 NVIDIA App 或到 NVIDIA 官網更新驅動，再貼一次安裝指令。
-- **Mac 上 `fjotur leave` 說連不到第一台**:可能是系統問「終端機」要不要找區域網路上的裝置時按了不允許。在第一台打 `fjotur pool remove <這台的名字>`,一樣能把它移出池子。
+- **Mac 上 `fjotur leave` 說連不到第一台**:可能是系統問「終端機」要不要找區域網路上的裝置時按了不允許。在第一台打 `fjotur pool remove <這台的名字>`,一樣能把它移出運算池。
 - **回答比想像中慢**:看「總覽」,上面有每個裝置放了哪幾層。顯示卡放不下的層會由處理器算，比較慢。AMD 和 Intel 的顯示卡目前還用不到。很長的新問題也要先讀完才會開始寫：在一台 PC 上，由 12 GB 的 NVIDIA 顯示卡和處理器一起跑 Qwen4-35B-A3B,讀約 8,000 個 token 花了 44 秒。
+- **M4 的 Mac 讀長文比較慢**:在終端機執行 `xcode-select --install`,會快一點;不裝也能用。
 - **下載很久**:模型第一次要下載，網頁上看得到進度。
 - **網頁一直停在「第一次啟動，正在測速度」,寫著這台暫時停下來了**:這台在讓給你自己用(全螢幕、用電池，或記憶體比「留給自己」的少)。原因消失後會自己接著測;是記憶體不夠的話，就在同一頁把「留給自己」調低。
 - **網頁打不開**:Fjotur 可能還在啟動，等一分鐘再打 `fjotur open`;還是不行，`fjotur status` 會說它現在怎麼樣。
-- 其他問題:把 `fjotur status` 印出來的貼給我們。
+- **其他問題**:先在[出問題時怎麼辦](when-it-fails.zh-TW.md)裡找你看到的訊息。沒有的話，填[回報問題的表單](https://github.com/fjotur/fjotur/issues/new?template=problem.yml),附上 `fjotur status` 印出來的內容。表單是公開的，不想讓人看到的名稱和位址請先拿掉。
 
 ## 用 Tailscale
 
-在外面也要連回家裡的池子，現在要用 Tailscale,之後會內建，不用另外裝。
+在外面也要連回家裡的運算池，現在要用 Tailscale,之後會內建，不用另外裝。
 
 做法:
 1. 每一台都到 <https://tailscale.com/download> 下載安裝，打開它，用**同一個帳號**登入(Google、Apple、Microsoft 帳號都可以)。
-2. 第一台的池子改在終端機建立：打 `fjotur pool create --network tailnet`(網頁上還不能選 Tailscale)。其他台加入照上面，網頁的「新增裝置」也會提醒新裝置要裝 Tailscale、用同一個帳號登入。
+2. 第一台的運算池改在終端機建立：打 `fjotur pool create --network tailnet`(網頁上還不能選 Tailscale)。其他台加入照上面，網頁的「新增裝置」也會提醒新裝置要裝 Tailscale、用同一個帳號登入。
 
 卡住的話:
 - **「Tailscale is not logged in」**:打開 Tailscale,登入，跟其他台同一個帳號。
 - **「Tailscale would not forward port 47311」**:打開 Tailscale 的管理頁，確認沒有關掉 Serve。把它說的那一行完整貼給我們。
+
+## 從機器上移除
+
+有三種做法，看你想做到哪裡：
+
+| 指令 | 結果 | 想再回來 |
+| --- | --- | --- |
+| `fjotur leave` | 這台離開運算池，Fjotur 也停下來。程式和下載的模型都留著 | 在這台執行 `fjotur join`，貼上新的邀請碼 |
+| `fjotur uninstall` | 只是停下來，這台仍然屬於運算池 | 執行 `fjotur install`，不用新的邀請碼 |
+| `fjotur uninstall --purge` | 整個移除，會先列出清單問過你 | 重新安裝，再加入 |
+
+要整個移除時，請先執行 `fjotur leave`，再執行 `fjotur uninstall --purge`，因為 `--purge` 不會通知第一台。忘了的話，在第一台執行 `fjotur pool remove <那台的名字>`。
+
+第一台不能用 `fjotur leave`。在第一台執行 `fjotur uninstall --purge`，整個運算池就結束了。
+
+`--purge` 會移除 Fjotur 放進來的所有東西：它的設定（在建立運算池的那台機器上，也包括運算池的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。另外有兩項設定會留著：
+
+- `PATH` 裡放 `fjotur` 指令的資料夾（`~/.local/bin`）。用 `uv` 安裝的其他程式也會用到它，留著沒有壞處。
+- 在 Linux 上，「沒登入時服務也繼續執行」的設定。沒有別的服務需要的話，執行 `loginctl disable-linger` 就能關掉。
+
+移除一台之後，第一台的「總覽」會把它顯示成離線，它已經連不進來了。第一台的 Fjotur 重新啟動後（例如那台電腦重新開機），就不會再出現。在「對話」問一題，有回答就是正常的。如果剩下的機器放不下模型，「模型」頁會寫還差多少，要多借一些，或換小一點的模型。
+
+## 系統與驅動程式
+
+- **系統**：在 Apple 晶片的 macOS、有 NVIDIA 顯示卡的 Windows、有 NVIDIA 顯示卡的 Ubuntu 24.04，以及沒有顯示卡的 Ubuntu 24.04（x86_64 與 Arm）上測試過。在 Linux 上，Fjotur 裝成你自己的背景服務，不用 `sudo`，重開機後會自己起來。
+- **Linux 桌機**：沒有螢幕的 Linux 機器會一直出借。打字或移動游標時要不要停下來，由你決定：預設不會，要的話在本機網頁的「本機設定」打開「偵測到使用者操作時」。GNOME 和 X11 上的 KDE 看得出你在操作，Wayland 上的 KDE 還看不出來。Wayland 上也看不到全螢幕的視窗，所以會一直出借，直到你暫停它。在跑 GNOME 46 和 KDE Plasma 5.27 的虛擬機上試過，還沒在有人實際使用的 Linux 桌機上試過。
+- **NVIDIA 驅動程式**：安裝程式會讀顯示卡的驅動程式支援哪個 CUDA（`nvidia-smi`，右上角）。13.2 以上會裝為 CUDA 13.2 建置的 PyTorch 2.15.0，已在實體顯示卡上檢查過；12.6 到 13.1 會裝為 CUDA 12.6 建置的 PyTorch 2.14.1，還沒在實體顯示卡上檢查；更舊的驅動程式會讓安裝停下，請你先更新驅動程式。

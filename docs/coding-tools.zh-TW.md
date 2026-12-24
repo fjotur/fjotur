@@ -1,23 +1,37 @@
 [English](coding-tools.md)
 
-# 從寫程式的工具使用池子
+# 用 coding 工具接運算池
 
-像 Claude Code 這樣寫程式的代理，可以把你池子提供的模型當成它自己的模型：它規劃的每一步、每一次編輯和每一次工具呼叫，都在你的機器上計算。不會有任何東西送到 Anthropic 或其他供應商，你也不需要在它們那裡開帳號。這和 [MCP 伺服器](mcp.zh-TW.md)不同，在那種用法裡，代理保留它自己的模型，只把池子當成它的工具之一來問。
+Claude Code 這類 coding 工具，可以改用你運算池裡的模型。不管是想下一步、改檔案還是呼叫工具，都是你自己的電腦在算，不會送到 Anthropic 或其他公司，也不用有它們的帳號。這跟 [MCP 伺服器](mcp.zh-TW.md)不一樣：那種用法是工具照舊用自己的模型，只把運算池當成一個可以問的工具。
 
-`fjotur connect` 會幫你設定一個工具。在驅動者上執行它，也就是建立池子、提供端點的那台機器（`fjotur endpoint` 會告訴你是哪一台）。**寫程式的工具本身也要在那台上開**：家裡網路的池子，端點只在那台上回應，設定也寫在那台：
+**工具要在第一台（建立運算池的那台）上用。** 家用網路的運算池，端點只在那台上回應，設定也寫在那台，其他電腦目前連不到。想在平常寫程式的電腦上用，就用那台建立運算池。
+
+**寫程式建議用 Qwen4-35B-A3B。** 我們在 1.10.1 上用 OpenCode 讓它做了 7 件專案裡的修改，每件一次，用 64K 的上下文長度，運算池記得住一段對話。它改對 6 件，其中一件改對了，但到時限還沒有自己結束。次數還少，只能當參考；所需時間還在重量。
+
+**大的工作請拆成小步驟交代，結果請自己執行一次再採用，** 就算它說做完了、測試都過也一樣。我們另外請它從頭寫一支約 100 行的小工具，換了幾種設定做五次，只有一次的結果能用。Qwen2.5 1.5B 接得上，但寫不出程式。其他模型我們還沒有在 Fjotur 上用來改過專案。
+
+新的運算池一開始是 8K，只夠確認接得上，不夠真的改專案；放得下的話，請在「模型」頁選 64K。選好後看旁邊的字，如果寫「每輪重讀」，每一輪都會很慢，要先[讓它記住一段對話](host.zh-TW.md#記住對話)。
+
+用 Qwen4-35B-A3B 加 64K 要借出多少，我們在一台電腦的處理器加 RTX 4070 Ti 上量過：一共 27 GiB 跑得動，但一段對話也記不住；一共 35 GiB，設定之後記得住兩段。一台 Mac 借 11 GiB 加同一張卡，最長只到 32K。
+
+在第一台執行 `fjotur connect`，它會幫你設定好工具（`fjotur endpoint` 會說是哪一台）：
 
 ```bash
 fjotur connect claude-code
 ```
 
-它會問端點，模型提供的文字長度是多少，然後印出工具需要的設定。有兩個旗標：
+它會先問端點，模型的上下文長度是多少（模型一次能讀進去多少內容，單位是 token），再印出工具需要的設定。有兩個選項：
 
-- `--write` 會把設定寫進工具自己的設定檔。原本的檔案會先複製一份放在旁邊，只合併進 Fjotur 自己的鍵，而且檔案會改成只有你讀得到，因為它之後會存著端點的金鑰。
-- `--check` 會用那個工具的送法，送出一個問題和一個會呼叫工具的請求，並說明拿回了什麼。看到 `question: 200` 和 `tool call: called …` 就是兩樣都成功;有 `failed` 的那一行會說哪裡出錯;`answered without calling the tool` 表示接得通，只是模型那次沒有用工具。
+- `--write` 把設定寫進工具自己的設定檔。原本的檔案會先複製一份放在旁邊，只會加上 Fjotur 需要的設定，其他的不動。因為裡面有端點的金鑰，檔案會改成只有你能讀。
+- `--check` 照那個工具的方式，送出一個問題和一個要呼叫工具的請求，再告訴你結果。看到 `question: 200` 和 `tool call: called …` 就是接好了。有 `failed` 的那一行會說哪裡出錯。如果是 `answered without calling the tool`，表示連線正常，只是模型這次沒有用工具。
 
-池子提供不只一個模型時，加上 `--model <name>`。
+運算池有好幾個模型時，加上 `--model <名稱>`。
 
-它問到的長度會以數字寫進工具的設定，所以池子之後換長度時，工具不會跟著變。換過長度後要再跑一次 `fjotur connect <工具> --write`:長度變長時，不重跑的話工具會太早壓縮對話，多出來的空間用不到;長度變短時，工具送出的請求會因為太長被拒。長度在 40,960 個 token 以下時，設定還會把工具自己的提示換成短的(見下面各工具),換到更長的長度再跑一次，OpenCode 和 Codex CLI 就會用回自己的提示；Claude Code 要先從 `~/.claude/settings.json` 的 `env` 拿掉 `CLAUDE_CODE_SIMPLE` 和 `DISABLE_AUTO_COMPACT`，因為這兩項不會自動移除。
+上下文長度是以數字寫進工具的設定，所以之後運算池改了長度，工具不會自己跟著變，要再執行一次 `fjotur connect <工具> --write`：
+
+- **改長之後**沒有重跑，工具會太早壓縮對話，多出來的空間用不到。
+- **改短之後**沒有重跑，請求會因為太長被拒絕。
+- **從 40,960 個 token 以下改到以上**：40,960 以下時，工具的系統提示（工具一開始就送給模型的說明）也會換成短的。改長再執行一次，OpenCode 和 Codex CLI 會恢復原本的；Claude Code 則要先到 `~/.claude/settings.json` 的 `env`，把 `CLAUDE_CODE_SIMPLE` 和 `DISABLE_AUTO_COMPACT` 刪掉，因為這兩項不會自動移除。
 
 ## Claude Code
 
@@ -25,24 +39,24 @@ fjotur connect claude-code
 fjotur connect claude-code --write --check
 ```
 
-這會寫進 `~/.claude/settings.json` 的 `env` 部分（舊檔案保留為 `settings.json.before-fjotur-<time>`）：
+設定會寫進 `~/.claude/settings.json` 的 `env`（舊檔案留成 `settings.json.before-fjotur-<time>`）：
 
 | 設定 | 值 |
 | --- | --- |
 | `ANTHROPIC_BASE_URL` | 端點的位址，不含 `/v1` |
 | `ANTHROPIC_AUTH_TOKEN` | 端點的金鑰 |
-| `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | 池子的模型，讓 Claude Code 發出的每個請求都送到它 |
-| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | 模型提供的長度。沒有它的話，Claude Code 會用猜的，然後在錯誤的時機壓縮對話 |
-| `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | 那個長度的八分之一，至少 4,096，而且絕不超過它的一半。它的壓縮關掉時（見下），則是八分之一、至少 1,024：在 8,192 時是 1,024 |
+| `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` | 運算池的模型，讓 Claude Code 的每個請求都送到它 |
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | 模型的上下文長度。沒有寫的話，Claude Code 會自己猜，結果在不對的時候壓縮對話 |
+| `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | 上下文長度的八分之一，至少 4,096，最多不超過一半。關掉自動壓縮時（見下）改成八分之一、至少 1,024：上下文長度是 8,192 時就是 1,024 |
 | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1` |
-| `DISABLE_AUTO_COMPACT` | `1`，只在視窗小到 Claude Code 自己的壓縮幫不上忙時才設：不設的話，它會每一輪都壓縮對話（在 8,192 和 16,384 時就是這樣，每一輪要花 10 到 40 秒） |
-| `CLAUDE_CODE_SIMPLE` | `1`，只在模型提供的長度是 40,960 個 token 以下時才設：Claude Code 完整的提示在對話開始前就大約佔了 12,000 個 Qwen 的 token，會留下太少空間 |
+| `DISABLE_AUTO_COMPACT` | `1`，只在上下文太短、自動壓縮幫不上忙時才設。不設的話，每一輪都會壓縮一次對話（在 8,192 和 16,384 時就是這樣，每一輪要多花 10 到 40 秒） |
+| `CLAUDE_CODE_SIMPLE` | `1`，只在上下文長度是 40,960 個 token 以下時才設。Claude Code 完整的系統提示，在對話開始前就佔掉大約 12,000 個 Qwen 的 token，剩下的空間會太少 |
 
-接著照常啟動 Claude Code。它啟動時會印出 `[claude-code:unrecognized_model]`，因為它不認得池子裡模型的名字；這是正常的。
+接著照平常的方式打開 Claude Code。它一開始會印出 `[claude-code:unrecognized_model]`，因為它不認得這個模型的名字，不用理它。
 
-Claude Code 需要模型提供至少 8,192 個 token。告訴它的長度比這少時，它會在視窗還沒滿之前就自己停下來：在 2,048 到 3,584 時，它會拒絕第一個提示；在 4,096 時，它會在第一輪中途停下。端點提供的長度不夠時，`--check` 會帶著這個原因失敗。壓縮關掉時，對話到達視窗減掉留給回答的空間（在 8,192 時大約是 4,100 個位置）時，會以「Prompt is too long」結束；`connect` 會說在哪裡結束，而 `/clear` 會開始一段新的對話。
+Claude Code 需要至少 8,192 個 token 的上下文。比這短的話，還沒用完它就會自己停下來：2,048 到 3,584 時，第一個問題就會被它拒絕；4,096 時，做到第一輪的中間就停了。端點給的長度不夠時，`--check` 會失敗，並告訴你是這個原因。關掉自動壓縮時，對話把留給回答以外的空間用完（8,192 時大約是 4,100 個 token），就會出現「Prompt is too long」。`connect` 會先說大約在哪裡會停，輸入 `/clear` 就能開始新的對話。
 
-要回到 Anthropic 的模型，就把 `--write` 留在檔案旁邊的那份複本放回去，或把那些鍵移除。
+要改回 Anthropic 的模型，把 `--write` 留在旁邊的那份舊檔案放回去，或把那些設定刪掉就好。
 
 ## OpenCode
 
@@ -50,13 +64,13 @@ Claude Code 需要模型提供至少 8,192 個 token。告訴它的長度比這�
 fjotur connect opencode --write --check
 ```
 
-這會在 `~/.config/opencode/opencode.json` 裡加入一個名叫 `fjotur` 的供應商（相容 OpenAI，端點的位址加上 `/v1`，端點的金鑰），設定模型的 context、輸入與輸出上限，並把 `fjotur/<model>` 設成預設模型。舊檔案和 Claude Code 一樣，保留在旁邊。
+它會在 `~/.config/opencode/opencode.json` 加一個叫 `fjotur` 的供應商（相容 OpenAI 格式，用端點加上 `/v1` 的位址和端點的金鑰），設好模型的上下文長度、輸入和輸出上限，並把 `fjotur/<model>` 設成預設模型。舊檔案跟 Claude Code 一樣留在旁邊。
 
-模型提供的長度是 40,960 個 token 以下時，它還會加入一個名叫 `fjotur` 的代理，並把它設成預設。OpenCode 自己的提示在對話開始前就大約佔了 11,000 個 Qwen 的 token（OpenCode 1.19.6，帶著它的十個工具，並列出它在 `~/.claude` 底下找到的 skills），比 8,192 的視窗裝得下的還多，所以端點會拒絕它的第一個請求。`fjotur` 代理有它自己的短提示，而且只有讀、改和執行檔案的工具（`bash`、`edit`、`glob`、`grep`、`read`、`write`）；少了子代理、待辦清單、抓網頁和 skills，它的提示大約是 3,400 個 token。回答限制在視窗的八分之一、至少 1,024，而 OpenCode 會在提示碰到剩下的空間之前壓縮對話。OpenCode 的其他代理（Tab）仍然會送出它完整的提示。視窗比較大時，`connect` 會再把 `fjotur` 代理拿掉。
+上下文長度在 40,960 個 token 以下時，它還會加一個叫 `fjotur` 的代理，設成預設。OpenCode 自己的系統提示，在對話開始前就佔掉大約 11,000 個 Qwen 的 token（OpenCode 1.19.6，含它的十個工具，以及在 `~/.claude` 底下找到的 skills 清單），比 8,192 還多，所以第一個請求就會被端點拒絕。`fjotur` 代理用自己的短系統提示，只留下讀檔、改檔和執行的工具（`bash`、`edit`、`glob`、`grep`、`read`、`write`），沒有子代理、待辦清單、抓網頁和 skills，系統提示大約是 3,400 個 token。每次回答最多用上下文的八分之一，至少 1,024；快用到剩下的空間之前，OpenCode 會先壓縮對話。用 Tab 切到 OpenCode 的其他代理時，送出的還是完整的系統提示。上下文改長之後再執行 `connect`，就會把 `fjotur` 代理拿掉。
 
 以上在 OpenCode 1.19.6 試過。OpenCode 2（npm 套件 `@opencode/cli`）讀的是同樣的設定，這是看 2.6.7 的原始碼得知的，還沒有實際試過。它多了一些 `fjotur` 代理沒有關掉的工具，所以長度在 40,960 個 token 以下時，提示可能比上面寫的長。
 
-`opencode run` 在 stdin 不是終端機時，會等 stdin 的輸入：從 script 執行時，給它 `< /dev/null`。
+`opencode run` 不是在終端機裡執行時，會停下來等輸入。寫在 script 裡的話，要加上 `< /dev/null`。
 
 ## Codex CLI
 
@@ -65,14 +79,22 @@ fjotur connect codex --write --check
 codex --profile fjotur
 ```
 
-Codex 只講 OpenAI 的 Responses 格式（`/v1/responses`），而端點有提供這個格式。`connect` 會寫一個它自己的 profile，也就是放在 Codex 的 `config.toml` 旁邊的 `fjotur.config.toml`（在 `~/.codex`，或 `$CODEX_HOME`），並保持 `config.toml` 原樣：Codex 只有在用 `--profile fjotur` 啟動時才會用池子。這個 profile 指定一個名叫 `fjotur` 的供應商（端點的位址加上 `/v1`、Responses 格式、端點的金鑰；檔案只有你讀得到）、模型、模型提供的長度，以及 Codex 在哪裡壓縮對話：在提示到達視窗減掉八分之一之前，而且至少 1,024。
+Codex 只支援 OpenAI 的 Responses 格式（`/v1/responses`），端點也有提供。`connect` 不會動 Codex 的 `config.toml`，而是在旁邊另外寫一個 `fjotur.config.toml`（在 `~/.codex`，或 `$CODEX_HOME`），所以只有用 `--profile fjotur` 啟動時才會用到運算池。裡面寫了一個叫 `fjotur` 的供應商（端點加上 `/v1` 的位址、Responses 格式、端點的金鑰；檔案只有你能讀）、模型、上下文長度，以及什麼時候壓縮對話：上下文只剩大約八分之一（至少 1,024 個 token）的時候。
 
-模型提供的長度是 40,960 個 token 以下時，這個 profile 還會把 Codex 自己的提示換成一個短的（`fjotur-instructions.md`，放在 profile 旁邊），並關掉它的子代理、目標、網路搜尋、apps、外掛、圖片工具、瀏覽器和電腦操作。不這樣做的話，Codex 0.177.4 的第一個請求大約是 10,000 個 token；關掉之後大約是 3,000，只剩它的工具 `exec_command` 與 `write_stdin`，以及它向使用者提問的功能。
+上下文長度在 40,960 個 token 以下時，還會把 Codex 自己的系統提示換成短的（`fjotur-instructions.md`，放在同一個資料夾），並關掉子代理、目標、網路搜尋、apps、外掛、圖片工具、瀏覽器和電腦操作。不這樣做的話，Codex 0.177.4 的第一個請求大約是 10,000 個 token；關掉之後大約是 3,000，只留下 `exec_command`、`write_stdin` 兩個工具，以及問你問題的功能。
 
-`codex exec` 的 `--profile` 與 `--sandbox` 要放在 `resume` 之前，不是之後：`codex exec --profile fjotur --sandbox workspace-write resume --last "..."`。
+用 `codex exec` 時，`--profile` 和 `--sandbox` 要放在 `resume` 前面：`codex exec --profile fjotur --sandbox workspace-write resume --last "..."`。
 
 ## 實際用起來如何
 
-- **目前檢查過的**：在模型提供 8,192 個 token 的情況下，三個工具都在一個真實的池子上跑完同一段對話的四輪：建立 `hello.py`、執行它、改成印出日期、再執行一次。在 Qwen4-35B-A3B（3-bit）上，Claude Code 2.1.337（`CLAUDE_CODE_SIMPLE=1`，壓縮關掉）四輪全對，分別花了 26.3、6.4、25.3 和 7.3 秒；OpenCode 1.19.6（`fjotur` 代理）花了 58.6、11.0、33.8 和 9.7 秒，它的第一輪包含了替對話命名的那個請求；Codex 0.177.4（`--profile fjotur`）則花了 34.4、5.5、10.9 和 5.6 秒。在 Qwen2.5 1.5B 上，Claude Code 每一輪花 0.9 到 5.3 秒，但這個模型太小，寫不了程式：它呼叫了一個不存在的工具，說它沒有寫入的權限，最後一個檔案也沒寫出來。這四輪很短，只能確認工具接得上，不代表平常寫程式的情況。
-- **先看你的池子記不記得住對話**。寫程式的工具每一輪都會送出整段對話。池子記得住時，每一輪只讀新的部分；記不住的話，每一輪都要整段重讀，對話越長就等越久。剛裝好的池子常常一段都記不住：[怎麼看，以及怎麼讓它記住一段](host.zh-TW.md#記住對話)。
-- **速度決定它有多好用**。代理會送出很多輪，每一輪都是先讀再寫，所以一輪要花的時間，就是你的機器讀完加上寫完所花的時間；會先思考再回答的模型，每一輪要花得更久。
+- **三個工具都接得上，也做完了四輪的小練習**。這只能確認接得上，不代表平常寫程式的情況。練習是同一段對話，在真的運算池上做，上下文長度 8,192：建立 `hello.py`、執行、改成印出日期、再執行一次。用 Qwen4-35B-A3B（3-bit）時四輪全對，每一輪花的秒數是：
+
+  | 工具 | 第一輪 | 第二輪 | 第三輪 | 第四輪 |
+  | --- | --- | --- | --- | --- |
+  | Claude Code 2.1.337（`CLAUDE_CODE_SIMPLE=1`，關掉自動壓縮） | 26.3 | 6.4 | 25.3 | 7.3 |
+  | OpenCode 1.19.6（`fjotur` 代理；第一輪包含替對話取名字） | 58.6 | 11.0 | 33.8 | 9.7 |
+  | Codex 0.177.4（`--profile fjotur`） | 34.4 | 5.5 | 10.9 | 5.6 |
+
+  用 Qwen2.5 1.5B 時，Claude Code 每一輪 0.9 到 5.3 秒，但這個模型太小，寫不了程式：它呼叫不存在的工具，說自己沒有寫入的權限，最後一個檔案也沒寫出來。
+- **先看運算池記不記得住對話**。coding 工具每一輪都會送出整段對話。運算池記得住的話，每一輪只要讀新的部分；記不住的話，每一輪都要整段重讀，對話越長等越久。到「模型」頁看上下文長度旁邊的字，寫「每輪重讀」就是記不住。剛裝好的運算池常常是這樣，要改得編輯第一台的設定檔：[做法在這裡](host.zh-TW.md#記住對話)。
+- **好不好用，要看速度**。coding 工具會來回很多輪，每一輪都要先讀完再回答，所以一輪要多久，就看你的電腦讀和寫要多久。會先思考再回答的模型，每一輪會更久。

@@ -202,7 +202,7 @@ memory_gib = 16
 While the pool still remembers a conversation, its next turn reads only what is new; otherwise every turn reads the whole
 conversation again. The pool remembers up to four, as many as fit in memory beside the model, and that can be none: on
 our own pool, with a 32K context and four requests at once, none fit. To see how many yours remembers, look at the Models
-page, which says "Remembers 2 conversations", for example, beside the context length and nothing where it is none, or at
+page, which says "Keeps 2 chats", for example, beside the context length, and "Rereads chats" where it is none, or at
 `kept` in `pool.json`, beside the settings file on the machine that runs the pool: 0 means every turn is read whole.
 
 Left to itself, the pool never moves a layer off a device to remember a conversation, so a graphics card filled with
@@ -212,6 +212,10 @@ that machine again: restart the computer and log in, or run `fjotur uninstall` a
 `--purge`, which deletes the settings and the models too). That number is then kept to: where the model no longer fits
 beside it, the context gets shorter (from 1.10.1; 1.10.0 may stop serving the model), and where not even 8K fits, the
 model is not served until you lower the number or lend more memory.
+
+`host.toml` is in `~/Library/Application Support/fjotur` on a Mac (Finder hides `Library`: choose Go > Go to Folder and
+paste that), in `%APPDATA%\fjotur` on Windows, and in `~/.config/fjotur` on Linux (in `$XDG_CONFIG_HOME/fjotur` where
+that is set).
 
 Measured on 2026-12-22 with version 1.10.1: the layers on one PC, its RTX 4070 Ti lending 11 GiB, a 64K context set, and
 the pool run from a Mac. The writing speed is the middle one of three runs:

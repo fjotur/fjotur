@@ -1,0 +1,323 @@
+[English](when-it-fails.md)
+
+# 出問題時
+
+先在下面的標題裡找你畫面上看到的那句話，`…` 是每台機器不一樣的部分。每一條會說這句話代表什麼、照順序該做什麼，以及要回報時該附上什麼。這裡的訊息以 1.11.0 版為準，你裝的是哪一版，執行 `fjotur version` 就知道。如果終端機說找不到 `fjotur`，請先開一個新的終端機視窗，因為安裝時用的那個可能還不認得這個指令。
+
+終端機裡的訊息是英文的，所以標題照原文寫；網頁上的訊息則寫中文。
+
+有兩個指令幾乎每種狀況都用得到，在 macOS、Linux 和 Windows 上都一樣：
+
+```bash
+fjotur status
+```
+
+會說這台機器現在怎麼樣，以及某個部分為什麼在等或停了。
+
+```bash
+fjotur logs -n 100
+```
+
+會印出紀錄檔的最後 100 行。
+
+## 安裝
+
+### 「not installed: this card's driver runs CUDA …; Fjotur needs a driver that runs 12.6 or newer」
+
+**代表什麼**：NVIDIA 顯示卡的驅動程式太舊，所以 Fjotur 沒有裝起來。如果這台原本就有舊版，舊版會繼續執行。
+
+**怎麼做**：
+
+1. 更新驅動程式。
+   - Windows：用 NVIDIA App，或到 NVIDIA 官網下載。
+   - Linux：用發行版自己的驅動程式工具，在 Ubuntu 上是「Additional Drivers」（額外的驅動程式）。
+2. 重新啟動電腦。
+3. 執行 `nvidia-smi`，右上角的「CUDA Version」要是 12.6 或更新。
+4. 再貼一次[安裝指令](../README.zh-TW.md#安裝)。
+
+**還是不行的話，請附上**：`not installed` 開頭的那一整行，以及 `nvidia-smi` 印出來的內容。
+
+### 「not installed: uv could not install it (it says why above)」
+
+**代表什麼**：Fjotur 需要的某個套件下載或安裝到一半停了。負責安裝的程式 `uv` 會在這一行的上面說明原因。
+
+**怎麼做**：
+
+1. 看上面那幾行。常見的原因是網路斷了，或磁碟滿了。
+2. 清出一些磁碟空間，或等網路恢復。
+3. 再貼一次[安裝指令](../README.zh-TW.md#安裝)。這台機器上原有的設定和模型都會留著。
+
+**還是不行的話，請附上**：從安裝指令開始到最後，安裝程式印出來的全部內容。
+
+### 「Fjotur is kept running, but its page does not answer yet」
+
+**代表什麼**：Fjotur 已經裝好，但等了兩分鐘，本機網頁還沒打開。如果訊息說的是某個連接埠「is another program's on this machine」，那就是網頁要用的位置被別的程式佔住了。
+
+**怎麼做**：
+
+1. 訊息有寫連接埠的話，把佔用它的程式關掉，網頁幾秒內就會打開。
+2. 沒寫的話，等一分鐘再執行 `fjotur open`。
+3. 網頁還是打不開，就執行 `fjotur status`。如果它說 `the host is not running`，請執行 `fjotur install`。
+
+**還是不行的話，請附上**：`fjotur status` 和 `fjotur logs -n 100` 印出來的內容。
+
+## 建立運算池
+
+### 「Windows 防火牆要系統管理員同意，才會放行 Fjotur」
+
+在終端機裡是「not yet: Windows Firewall does not let the other machines on this network reach port …」。
+
+**代表什麼**：Windows 跳出視窗請系統管理員同意，但視窗被關掉，或按了「否」。沒有同意的話，其他機器連不到這一台。這項許可只讓同一個網路裡的電腦連進來。
+
+**怎麼做**：
+
+1. 在網頁上按「重試」。用終端機的話，再執行一次 `fjotur pool create`。
+2. Windows 詢問時按「是」。
+
+**還是不行的話，請附上**：完整的訊息，以及系統管理員的視窗有沒有出現。
+
+### 「磁碟空間不夠」或「下載失敗」
+
+在「模型」頁是「磁碟還差 …」或「下載失敗」，在終端機裡是「… cannot be had here: …」。
+
+**代表什麼**：模型沒辦法下載到這台機器。訊息後面會寫需要多少空間、現在有多少，或是下載為什麼停了。
+
+**怎麼做**：
+
+1. 磁碟不夠的話，清出那麼多空間。連線中斷的話，確認這台機器能上網。
+2. 等一下。Fjotur 會自己再試，一開始隔幾分鐘，之後最長隔半小時，並從已經下載的地方接著下載。想讓它馬上再試，就執行 `fjotur install`，它會重新啟動。
+3. 不想清空間的話，換一個比較小的模型。
+4. 如果訊息說檔案的 `sha256` 不是預期的那個（not the pinned），代表下載到的檔案跟 Fjotur 要的不一樣。這個檔案不會被拿來用，等下去也不會好，請回報。
+
+**還是不行的話，請附上**：完整的訊息，以及 `fjotur logs -n 100` 裡有 `DOWNLOAD FAILED` 的那幾行。
+
+### 「這台暫時停下來了」
+
+在終端機裡是「stepping aside: …」，或「not started: this machine is short of memory」。
+
+**代表什麼**：東西沒有壞，是這台機器先讓給你自己用。可能是有程式在全螢幕、正在用電池、你按了暫停或正在使用這台，也可能是剩下的記憶體比你留給自己的少。訊息裡會寫是哪一種。
+
+**怎麼做**：
+
+1. 離開全螢幕、接上電源；如果是你暫停的，就執行 `fjotur resume`。之後 Fjotur 會自己接著做。
+2. 如果是記憶體不夠，先關掉一些程式。
+3. 還是不夠的話，到這台的網頁，把「記憶體」底下的「留給自己」調低，或換一個比較小的模型。
+
+**還是不行的話，請附上**：`fjotur status` 印出來的內容，以及這台機器有多少記憶體。
+
+## 加入
+
+### 「連不到 …：那台可能沒開，或不在同一個網路上；會繼續試」
+
+**代表什麼**：這台找不到建立運算池的那一台（下面叫它「第一台」）。邀請碼還沒有用掉，Fjotur 也會一直試。
+
+**怎麼做**：
+
+1. 到第一台確認它開著、沒有睡著，而且在那台執行 `fjotur status` 時沒有出現 `the host is not running`。
+2. 把兩台接到同一個網路。路由器的訪客網路常常不讓電腦互相連線，請改用一般的網路。
+3. 第一台是 Windows 的話，確認建立運算池時有同意放行防火牆（見上面）。
+4. 兩台不在同一個地方的話，運算池需要 [Tailscale](install-guide.zh-TW.md#用-tailscale)。
+
+邀請碼從產生起一小時內有效。在這之前連得到第一台的話，不用再執行一次 `fjotur join`，它會自己加入。超過一小時，就要在第一台產生新的邀請碼，再用它執行 `fjotur join`。
+
+**還是不行的話，請附上**：兩台各自的 `fjotur status` 印出來的內容，以及它們各用什麼方式連線（網路線、Wi-Fi 或 Tailscale）。
+
+### 「Fjotur 沒有區域網路的權限」（Mac）
+
+**代表什麼**：macOS 問過要不要讓 Fjotur 尋找區域網路上的裝置，但沒有得到允許。
+
+**怎麼做**：
+
+1. 打開「系統設定 > 隱私權與安全性 > 區域網路」。
+2. 把 Fjotur 打開，它就會自己接著加入。
+
+**還是不行的話，請附上**：macOS 的版本，以及 `fjotur status` 印出來的內容。
+
+### 「not joined: the pool did not take the invite: it is used up, has ended, or is not this pool's」
+
+**代表什麼**：一個邀請碼只能用一次，而且有時間限制。如果訊息說的是邀請碼「is not whole」，那就是有一部分沒複製到。
+
+**怎麼做**：
+
+1. 沒複製完整的話，從 `fj1.` 開始到最後全部複製，再執行一次 `fjotur join`。
+2. 不是的話，到第一台（建立運算池的那一台）產生新的：在網頁按「新增裝置」，或在終端機執行 `fjotur invite <machine>`，`<machine>` 是要加入的那台的名字。
+3. 在要加入的那台執行 `fjotur join`，它問的時候貼上新的邀請碼。
+
+**還是不行的話，請附上**：那句訊息，以及第一台上 `fjotur status` 印出來的內容。邀請碼不要附。
+
+## 寫程式的工具
+
+### 「this machine runs no LLM entry; the pool's is on its driver …」
+
+在「API 存取」頁是「API 在 … 上，請到那台電腦打開這一頁」。工具開在別台電腦上時，它可能只會說連不上。
+
+**代表什麼**：運算池只在建立它的那一台上回應其他程式。寫程式的工具開在別台電腦上就連不到，就算那台也在運算池裡也一樣。
+
+**怎麼做**：
+
+1. 到建立運算池的那一台。
+2. 在那台執行 `fjotur connect claude-code --write --check`。用 OpenCode 或 Codex CLI 的話，把 `claude-code` 換成 `opencode` 或 `codex`。
+3. 工具也要在那台上打開。
+
+**還是不行的話，請附上**：`check:` 開頭的那幾行，以及那台的 `fjotur status` 印出來的內容。
+
+### 「window: failed, … positions; Claude Code needs at least 8192」
+
+`fjotur connect claude-code` 也會說「The window is too small for Claude Code」，Claude Code 自己則會說「Prompt is too long」。
+
+**代表什麼**：模型一次能讀的長度太短。用 1.10.1 或更早的版本建立的運算池，長度可能還是 2,048。
+
+**怎麼做**：
+
+1. 到建立運算池的那一台，打開「模型」頁，把這個模型的上下文長度設成 8K 以上。8K 只夠確認接得上，要真的改專案的話，放得下就選 64K。放不下的話，多借一些記憶體，或換一個比較小的模型。Qwen2.5 14B 和 32B 最多只有 2,048，所以寫程式的工具沒辦法用它們。
+2. 工具不會自己跟著改成新的長度，所以要在同一台上重新設定一次。用 OpenCode 或 Codex CLI 的話，把 `claude-code` 換成 `opencode` 或 `codex`：
+
+   ```bash
+   fjotur connect claude-code --write --check
+   ```
+
+3. 如果是聊了很久才出現「Prompt is too long」，那是長度用完了，請用 `/clear` 開始新的對話。
+
+**還是不行的話，請附上**：`check:` 開頭的那幾行、工具的名稱和版本，以及模型的名稱。
+
+### 「This pool remembers no conversation between turns」
+
+在「模型」頁是「每輪重讀」。
+
+**代表什麼**：工具可以用，但每一輪都很慢。寫程式的工具每一輪都會把整段對話送過來，而運算池沒有多的記憶體把對話記住，所以每次都要從頭讀過。
+
+**怎麼做**：
+
+1. 看訊息的最後面。如果把上下文長度改短就有空間，那裡會寫出是多長。到「模型」頁改成那個長度，但要給 Claude Code 用的話，不要低於 8K。
+2. 多借一些記憶體，或換一個比較小的模型。
+3. 也可以要求運算池固定留下一段對話的空間，[做法在這裡](host.zh-TW.md#記住對話)。
+
+**還是不行的話，請附上**：那句訊息、`fjotur pool` 印出來的內容，以及第一輪和第二輪各花了多久。
+
+## 更新
+
+### 「not upgraded: …」
+
+如果是貼安裝指令，這些訊息大多會改以「not installed: …」開頭。連不到下載頁面或下載中斷時，看到的則是 `curl`（macOS、Linux）或 PowerShell（Windows）自己的錯誤訊息。
+
+**代表什麼**：新版沒有換上去。你的設定和模型都還在。該做什麼要看後面接的是哪一句：
+
+| 訊息裡寫的 | 怎麼做 |
+| --- | --- |
+| 「the download page cannot be reached」或「broke off」 | 確認這台機器能上網，晚一點再更新一次 |
+| 「the Fjotur that ran here did not end, so the new version was not started」 | 重新啟動電腦並登入，再執行一次同樣的指令。在那之前舊版會繼續執行 |
+| 「the new version's host did not come up」，而且有「is put back」 | 已經換回原本的版本。執行 `fjotur status` 確認，並且回報。訊息最後也會請你貼安裝指令，但結果多半一樣 |
+| 「uv could not install it (it says why above)」 | 照[前面那一條](#not-installed-uv-could-not-install-it-it-says-why-above)做，再更新一次 |
+| 「could not be started again either」 | 重新啟動電腦並登入，再執行 `fjotur install` |
+| 「What was offered is not what Fjotur's owner signed」或「is not the file release … signed」 | 先不要再安裝 Fjotur，並且[私下回報](../SECURITY.zh-TW.md) |
+
+運算池裡的每一台都要更新，做法是：
+
+- **macOS 和 Linux**：執行 `fjotur upgrade`。
+- **Windows，原本是 1.11.0 或之後的版本**：執行 `fjotur upgrade`。
+- **Windows，原本是 1.10.1 或更早的版本**：`fjotur upgrade` 在這些版本上可能會失敗，請改成在 PowerShell 貼上[安裝指令](../README.zh-TW.md#安裝)。
+
+**還是不行的話，請附上**：指令印出來的全部內容、原本的版本（`fjotur version`），以及 `fjotur logs -n 100` 印出來的內容。
+
+## 模型
+
+### 「跑不起來，已換回 …」
+
+**代表什麼**：運算池跑不動你選的模型，所以換回原本的那個。旁邊那行會說原因：「… 再借 … 就放得下」、「現在這些裝置跑不了這個模型」，或「30 分鐘內沒有準備好」。
+
+**怎麼做**：
+
+1. 有寫還差多少的話，到那台的網頁多借那麼多，或再加一台機器，然後重新選這個模型。
+2. 這些裝置跑不了的話，換一個比較小的模型。
+3. 時間內沒有準備好的話，確認每一台都開著、沒有暫停，再選一次。
+
+**還是不行的話，請附上**：模型的名稱、旁邊那行字，以及 `fjotur pool` 印出來的內容。
+
+### 「運算池還有工作在跑，等做完再換模型。」
+
+在終端機看到的是「a request is being answered, or a batch runs or waits: the model it needs stays; try again once they end」。
+
+**代表什麼**：還有工作要用現在這個模型。1.11.0 和更早的版本，批次做完之後最久 30 天（試做的是 7 天）也會誤說成這樣。資料不會壞，模型也照常回答。
+
+**怎麼做**：
+
+1. 看「工作」頁，還有在跑的就等它做完，或取消它。
+2. 沒有東西在跑的話，先匯出需要的結果，因為 Fjotur 停掉之後網頁打不開。
+3. 在第一台停掉 Fjotur，把檔名以 `batches.db` 開頭的檔案全部一起移走，再啟動。`fjotur uninstall` 只會停掉 Fjotur，什麼都不刪；不要加 `--purge`。
+
+   Mac：
+
+   ```bash
+   fjotur uninstall
+   mkdir -p ~/fjotur-batches
+   mv ~/Library/Application\ Support/fjotur/batches.db* ~/fjotur-batches/
+   fjotur install
+   ```
+
+   Linux：
+
+   ```bash
+   fjotur uninstall
+   mkdir -p ~/fjotur-batches
+   mv ~/.config/fjotur/batches.db* ~/fjotur-batches/
+   fjotur install
+   ```
+
+   Windows（還沒試過）：在 `%APPDATA%\fjotur` 做同樣的事。
+4. 換模型。之後批次清單會是空的。想再看舊的批次，就執行 `fjotur uninstall`，把新的 `batches.db` 檔案移開，把舊的全部移回去，再執行 `fjotur install`；之後又會換不了模型。
+
+**還是不行的話，請附上**：`fjotur version`、「工作」頁的畫面，以及最後一個批次是什麼時候做完的。
+
+### 「這個模型現在沒有在執行。」
+
+從 API 用的話是「this model is not served right now」，括號裡會寫原因。
+
+**代表什麼**：現在沒有機器可以跑這個模型，或是記憶體不夠。
+
+**怎麼做**：
+
+1. 看「總覽」，把離線的機器打開，暫停的恢復提供。
+2. 在建立運算池的那一台執行 `fjotur pool`，`not served` 的旁邊會寫原因。
+3. 記憶體不夠的話，多借一些，或換一個比較小的模型。
+4. 模型旁邊寫著「版本不同，請先更新」的話，把每一台都[更新](#更新)到同一版。
+
+**還是不行的話，請附上**：`fjotur pool` 印出來的內容，以及每一台的 `fjotur status`。
+
+## 回答很慢
+
+### 「found …: Fjotur does not use it yet, and computes on the processor here」
+
+這是安裝程式說的，說完會繼續安裝。沒有任何訊息時，回答也可能很慢。
+
+**代表什麼**：Fjotur 還不能用這張顯示卡，例如 AMD 或 Intel 的，所以改由處理器計算。就算是 NVIDIA 顯示卡，模型在卡上放不下的部分也會由處理器計算。
+
+**怎麼做**：
+
+1. 看「總覽」，上面有每個裝置放了哪幾層。
+2. 如果模型有很多層在處理器上，換一個比較小的模型，或加一台有 NVIDIA 顯示卡的機器，或 Apple 晶片的 Mac。
+3. 如果只有第一個字很慢，那是運算池在讀很長的內容。要是對話的每一輪都這樣，請看[「This pool remembers no conversation between turns」](#this-pool-remembers-no-conversation-between-turns)。
+
+**比預期慢很多的話，請附上**：`fjotur pool` 印出來的內容，每台機器的處理器、顯示卡和記憶體，模型的名稱，以及每秒幾個 token。
+
+## 回報
+
+請填[回報問題的表單](https://github.com/fjotur/fjotur/issues/new?template=problem.yml)，用英文或繁體中文都可以。送出的內容是公開的。表單會問：
+
+- 畫面上的那句話，要完整複製；
+- 版本，也就是 `fjotur version` 印出來的內容；
+- 系統，也就是每台機器用的是 macOS、Windows 還是 Linux，以及它的版本；
+- 機器，也就是每一台的處理器、顯示卡和記憶體，以及哪一台建立了運算池；
+- 出問題的那台上，`fjotur status` 印出來的內容；
+- 出現之前你做了什麼，以及上面那一條請你附的東西。
+
+**送出前，把要貼的內容從頭看過一遍，並拿掉這些**：
+
+- 邀請碼，也就是 `fj1.` 開頭的那一行；
+- 金鑰，包括 `fjotur pool create` 最後印出來的那個，和寫程式工具設定檔裡的那個；
+- 你的對話，以及你檔案裡的內容；
+- 紀錄檔裡你可能沒想到的內容：它會有機器名稱、位址，以及含有你帳號名稱的資料夾路徑。出錯的地方還可能帶到當時正在處理的一小段內容；
+- 不想公開的名稱和位址。機器名稱可以改寫成 `driver.example`，位址改寫成 `192.0.2.7`。
+
+如果已經把邀請碼或金鑰貼出去，只刪掉是不夠的。API 金鑰請到「API 存取」頁按「重新產生」。舊的會立刻失效，連著的工具要再設定一次。還沒有人用過的邀請碼，請在建立運算池的那一台執行 `fjotur pool remove <machine>`，把那台移出去。
+
+安全問題請[私下回報](../SECURITY.zh-TW.md)，不要開 issue。

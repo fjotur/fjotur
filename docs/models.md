@@ -123,3 +123,138 @@ Another way (not done yet): the machine in the pool with enough memory converts,
 On each round the host writes the download status into `status.json`'s `models` (for each model, by role: `state` is `ready`, `downloading`, `waiting`,
 `failed`, `staged` (a new version has come and waits to take the earlier one's place), or `unknown` (not in the list); `done_bytes`, `total_bytes`, `error`).
 `disk_free_bytes` stands beside `models`, once for the whole machine.
+
+## Speed, measured
+
+Measured on 2026-12-21 with version 1.10 and Qwen4-35B-A3B, the 3-bit file this release serves: one request at a
+time, a new text each time, thinking on, so a prompt counts as read when the first thinking token appears. Nothing
+else used the pool meanwhile; the Mac mini's load average before each run was between 0.5 and 8.2. Each cell gives the
+time to read the new prompt, then how fast the answer was written, from the median time between its pieces. About 1K, 8K and the shorter prompts below are the
+median of three runs, leaving out the first request, which also loads the model; the longer ones are one run each.
+
+| Machines (layers each holds) | About 1K | About 8K | About 32K | About 64K | About 128K |
+| --- | --- | --- | --- | --- | --- |
+| A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC (22 + 18; 21 + 19 for 32K) | 1,081 tokens in 4.5 s; 32 tokens/s | 8,003 in 26.0 s; 27/s | 31,901 in 99.3 s; 22/s | Does not fit | Does not fit |
+| A Mac mini lending 18 GiB to its processor, and the RTX 4070 Ti (35 + 5; 33 + 7 for 128K) | | | | 64,464 in 334 s; 26/s | 127,925 in 667 s; 21/s |
+| One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (21 + 19) | 1,081 in 6.5 s; 14/s | 8,003 in 44.2 s; 13/s | 31,901 in 184 s; 10/s | | |
+| The Mac mini's processor alone, lending 30 GiB (40) | | | | 64,464 in 392 s; 38/s | 127,925 in 808 s; 34/s |
+
+The three setups with the Mac mini were measured with Fjotur started from a terminal. Installed, it runs as a service that
+starts at login, and macOS may hold down the speed of the Mac's processor for it: with 1.11.0, on one pool of the Mac mini
+and the RTX 4070 Ti, reading about 8,000 tokens took about 1.7 times as long that way, and writing was about 12% slower.
+
+These pools were laid out by writing alone, as a pool is when its devices have not all been timed for reading; one
+whose devices have been may split the layers otherwise, and read long prompts at another speed.
+
+Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on the one-PC setup, 4.3 s and 10.9 s.
+
+With 1.10.1, that one PC also answered a prompt of 64,456 tokens, its first token after 436 s, and one of 127,916, after
+1,194 s.
+
+Reading a long new prompt is the slow part. While the pool still remembers a conversation, its next turn reads only what
+is new: on that PC, the first token of a second turn came after 0.6 s when it was remembered, and after 23 s when it was
+read whole. The pool remembers
+up to four conversations, as many as fit in memory beside the model, and **as installed that is often none**. The Models
+page says how many, beside the context length. How to have it remember one, and what that costs, is in
+[docs/host.md](host.md#remembering-conversations).
+
+Only a small result passes between the machines for each token, never the weights. The one-PC setup is slower because
+the layers that don't fit on the card run on the PC's processor, which is slower at this than the Mac's.
+
+## Split across machines, measured
+
+| Model | Split across machines |
+| --- | --- |
+| `Qwen/Qwen3.6-35B-A3B` | yes: served with 28 layers on a Mac mini's processor and 12 on an RTX 4070 Ti; whether that text is one machine's has not been checked |
+| `Qwen/Qwen4-35B-A3B` | yes |
+| `Qwen/Qwen4-35B-A3B-4bit` | served on one Mac mini lending 26 GiB; across two machines not measured yet |
+| `ornith-ai/Ornith-1.5-35B-A3B` | yes: served with 35 layers on a Mac mini's processor and 5 on an RTX 4070 Ti; whether that text is one machine's has not been checked |
+| `Qwen/Qwen3.8-27B` | yes: served with 45 layers on a Mac mini's processor and 19 on an RTX 4070 Ti; whether that text is one machine's has not been checked |
+| `Qwen/Qwen3.5-4B` | between two units on one machine (7 and 25 layers), with the same text; across two machines not checked yet |
+| `Qwen/Qwen2.5-0.5B-Instruct` | yes |
+| `Qwen/Qwen2.5-1.5B-Instruct` | yes |
+| `Qwen/Qwen2.5-14B-Instruct` | yes |
+| `Qwen/Qwen2.5-32B-Instruct` | not yet (one machine's processor) |
+
+## Same text, measured
+
+For the same model and the same request, these devices gave identical hashes of the scores, of the text written, of
+its scores and of the saved state (— means not recorded):
+
+| Model | Apple M4 Pro, processor | x86 processor (Windows) | NVIDIA RTX 4070 Ti | Apple GPU (Metal) |
+| --- | --- | --- | --- | --- |
+| Qwen3.6-35B-A3B | not checked yet | not checked yet | not checked yet | — |
+| Qwen4-35B-A3B | same | same | same (layers 2 to 39 on the card, in four parts; the rest on the x86 processor) | not supported yet |
+| Ornith-1.5-35B-A3B | not checked yet | not checked yet | not checked yet | — |
+| Qwen3.8-27B | not checked yet | not checked yet | not checked yet | — |
+| Qwen3.5 4B | same | — | — | — |
+| Qwen2.5 0.5B | same | same | same | same |
+| Qwen2.5 1.5B | same | same | same | — |
+| Qwen2.5 14B | same | same | same (24 layers on the card) | — |
+
+How the whole-number model is defined, step by step, is in [reference/integer_spec.py](../reference/integer_spec.py);
+every engine core is checked against it bit for bit. Qwen3.5 4B was also run on a rented NVIDIA T4: the card's scores
+matched the definition bit for bit, and the text written through the front matched the M4 Pro processor's turn by turn.
+Qwen3.8-27B has not been compared between devices yet: on the M4 Pro processor its scores after a short text matched
+the definition bit for bit, and that is all that is recorded.
+
+## Close to the original model
+
+Fjotur turns a model's weights into integers once: 8-bit for Qwen2.5 and Qwen3.5 4B; Qwen3.8-27B keeps the bits of the community 4-bit file it is made from; for Qwen4-35B-A3B, so that it fits on home
+machines, experts mostly at 3 bits (a few at 4 or 5), its large word table at 4 and the rest at 6 to 8. That makes a model close to the original, not the same. Against
+the original model run in 32-bit floating point:
+
+| Model | Multiple-choice answers right: original → whole-number | Same answer as the original |
+| --- | --- | --- |
+| Qwen2.5 0.5B | 235 → 227 of 600 | 551 of 600 |
+| Qwen2.5 1.5B | 165 → 159 of 300 | 277 of 300 |
+
+The questions are answered by their first letter, with no examples, so the numbers can't be compared with published
+scores; with 300 questions, a difference under about 5 points is noise. Over eight conversations in the model's own
+chat format, the next word the model scores highest is the original's at 94.3% of 1,624 positions for 0.5B and 93.5%
+for 1.5B. Qwen3.5 4B, made from the original's own files and read the same way against those weights run in 64-bit
+floating point, is the original's at 97.1% of 1,718 positions, and at 97.4% of the 1,332 positions in the answers; its multiple-choice questions have not
+been asked yet. The 14B and 32B files are to be made again, and their numbers are left out until then.
+
+Qwen3.8-27B, read the same way against its original weights, is the original's at 92.0% of 2,050 positions over
+eight conversations, and at 95.6% of the 1,332 positions in the answers. The community 4-bit file it is made from,
+computed in floating point, is itself at 93.7% and 96.1%; against that file, the whole-number model is the same at
+98.7% of the answer positions. One known limit: 54 of its 248,320 tokens, and about 900 more slightly, are read
+differently from the original (fragments of web-page boilerplate and of rare words, which ordinary prose and code
+seldom contain), so a text that has one may be answered differently.
+
+Qwen4-35B-A3B, read the same way against its original weights, is the original's at 86.7% of 1,802 positions over
+eight conversations, and at 89.5% of the 1,316 positions in the answers. The community 3-bit file it is made
+from, computed in floating point, is itself at 86.8% and 89.4%, so nearly all of that gap is the 3-bit file's; against
+that file, the whole-number model is the same at 94.4% of the answer positions. Against the same 4-bit weights computed in floating
+point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
+loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). A 4-bit
+file of it is also listed, as Qwen4-35B-A3B-4bit (35.5 GiB in place of 28.3): made from a community 4-bit file, it
+is the original's at 89.5% of the 1,802 positions and at 92.5% of the 1,316 in the answers, against the 3-bit file's
+89.5% there, and on one Mac mini it needs 26 GiB lent for an 8K context, where the 3-bit file needs 20. Long answers have not been
+measured for any model.
+
+Qwen3.6-35B-A3B, made from a community 4-bit file and read the same way against its original weights, is the original's at 95.9% of 1,718 positions over eight conversations, and at 96.1% of the 1,332 positions in the answers. Ornith-1.5-35B-A3B, made from its publisher's 4-bit file, is at 89.2% and 92.6%; that 4-bit file, computed in floating point, is itself at 88.7% and 91.7%, so its gap is the file's, not the whole numbers'. On both, the scores after a short text matched the definition bit for bit on the M4 Pro processor.
+
+## Limits of these models
+
+- **Models:** only the [models](../README.md#models) in the table, all from one family so far. Qwen4-35B-A3B: a 12 GB card
+  can't hold all of it, so the card's column was checked a part at a time; on a Mac it runs on the processor, because
+  the Mac GPU core doesn't compute its kinds of layer.
+- **Long thinking:** Qwen4-35B-A3B thinks before it answers, and the prompt, the thinking and the answer share the
+  context length the pool serves (8K to 128K, chosen on the page). Everyday questions fit in 8K; there, one hard
+  counting problem used all of it thinking and gave no answer. The chat
+  says when a reply hit that limit; turning Think off there leaves the positions to the answer.
+- **"Same text on every device" holds between Fjotur's whole-number engines,** not for floating-point engines such
+  as MLX or PyTorch, which a pool can also use.
+- **Sampling:** temperature, seed, `top_k`, `top_p`, `presence_penalty` and `frequency_penalty`. A device running an
+  older Fjotur than the first computer turns away a request that asks for the last four.
+
+## Device catalog
+
+The device catalog is to show which machines, pooled, run which model, and how fast. From the local page, *Make a device
+catalog report* runs one standard test (about a minute, while the pool serves Qwen2.5 1.5B or 14B) and shows the report it would share: each device's kind,
+model and memory, the system's major version, the speed and the hash of the answer; never machine names, addresses,
+keys or anything you asked. In this release the report stays with you: you can copy it, and nothing sends it anywhere.
+Sending opens once the catalog's terms say what is collected, who keeps it, what it is used for and how to have an
+entry removed.
