@@ -485,7 +485,7 @@ def main(argv=None, lines=None, out=None, environ=os.environ, cwd: pathlib.Path 
             refusal, settings = str(e), None
             print(f"fjotur MCP: {e}", file=sys.stderr)
         if settings is not None:
-            desk = Desk(Folder(folder_from(None, cwd or pathlib.Path.cwd())))
+            desk = Desk(Folder(folder_from(None, cwd or pathlib.Path.cwd(), settings)))
             tools = Tools(Host(settings, caller, lambda: client[0]), desk, caller)
     Server(tools, protocol_out, refusal, on_client=lambda name: client.__setitem__(0, name)).serve(lines or sys.stdin)
 

@@ -309,6 +309,18 @@ def _engine_check(stock: dict, name: str) -> dict:
     return next((e for e in stock["engines"] if e["engine"] == name), {"usable": False, "reason": f"{name} was not looked at"})
 
 
+def with_uv(planned: Plan, uv: str | None) -> Plan:
+    """The plan with the ``uv`` that builds command jobs' environments said by its path, where the settings name none:
+    whatever keeps the host running starts it with next to nothing on its PATH. Inside WSL it is WSL's own."""
+    if uv is None:
+        return planned
+
+    def said(args: tuple[str, ...]) -> tuple[str, ...]:
+        return args if "--uv" in args else (*args, "--uv", uv)
+    return dataclasses.replace(planned, jobs=said(planned.jobs) if planned.jobs else None, workers=tuple(
+        dataclasses.replace(w, args=said(w.args)) if w.unit.program is not None and not w.unit.program.wsl else w for w in planned.workers))
+
+
 def _program_args(settings: Settings, unit: Unit, device: str) -> tuple[str, ...]:
     run = unit.program
     words = ["unit", "--join", settings.join, "--name", device, "--machine", settings.machine, "--threads", str(unit.threads or 1),

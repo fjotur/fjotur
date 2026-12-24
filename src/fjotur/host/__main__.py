@@ -30,7 +30,7 @@ from typing import Callable
 from ..job.run import HELD_FILE
 from .owner import Holding, Yielding, conditions_for, driver_needed, idle_clock_for
 from .watchdog import FrontWatch
-from .plan import COMMANDS, lendable, on_card, pause_file_of, plan, propose, read_settings, unknown_left_out
+from .plan import COMMANDS, lendable, on_card, pause_file_of, plan, propose, read_settings, unknown_left_out, with_uv
 from .. import snapshot
 from ..app import versions
 from .service import HOST_PROCESS, Job, StillRuns, manager_for
@@ -284,7 +284,9 @@ def main(argv=None) -> None:
     # Each unit keeps the port chosen here for as long as this host runs, so a worker started again is where its
     # peers were told it is.
     stock = take_stock(args.build, kept_stock_file(settings_path.parent, args.build))
-    planned = plan(settings, stock, {unit.name: free_port() for unit in settings.units})
+    from ..upgrade import uv_here
+
+    planned = with_uv(plan(settings, stock, {unit.name: free_port() for unit in settings.units}), uv_here(pathlib.Path(sys.prefix), sys.platform == "win32"))
     lendable_here = lendable(stock)
     if planned.proposed:
         print("PROPOSED (the settings name no units; lend them by writing them into the settings):")

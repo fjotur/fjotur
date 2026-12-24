@@ -29,17 +29,21 @@ import tomllib
 from .spec import Refused
 from .callers import BRUNNA_PROJECT, WAYS
 from .store import Desk, Folder
+from .where import folder_by, settings_here
 
 DEFAULT_FOLDER = f"~/services/{BRUNNA_PROJECT}/jobs"
 
 
-def folder_from(given: str | None, cwd: pathlib.Path) -> pathlib.Path:
-    """--folder, else `folder` in jobs.toml where this runs (kept out of version control), else the runtime's."""
+def folder_from(given: str | None, cwd: pathlib.Path, host: pathlib.Path | None = None) -> pathlib.Path:
+    """--folder, else `folder` in jobs.toml where this runs (kept out of version control), else the one this machine's
+    job service has by its host's settings (``host``), else the runtime's."""
     if given:
         return pathlib.Path(given).expanduser()
     settings = cwd / "jobs.toml"
     if settings.exists():
         return pathlib.Path(tomllib.loads(settings.read_text(encoding="utf-8-sig"))["folder"]).expanduser()
+    if host is not None and host.exists():
+        return folder_by(host)
     return pathlib.Path(DEFAULT_FOLDER).expanduser()
 
 
@@ -61,7 +65,7 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     parser = argparse.ArgumentParser(description="Jobs handed in to fjotur.")
     parser.add_argument("what", choices=["submit", "run", "status", "result", "cancel", "room", "format", "hash", "work", "unit"])
     parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch (none: every job running or queued here); result, cancel: a key")
-    parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else " + DEFAULT_FOLDER + ")")
+    parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else where this machine's job service keeps them, by its settings)")
     parser.add_argument("--files", action="store_true", help="hash: a folder's files too, each with its sha256")
     parser.add_argument("--full", action="store_true", help="status: the environment's whole package list too (left out by default)")
     parser.add_argument("--memory", type=float, help="run: GiB the command asks; room: how many jobs asking this many fit")
@@ -86,7 +90,7 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     parser.add_argument("--join", default=None, help="unit: HOST:PORT of the pool's meeting point")
     parser.add_argument("--name", default=None, help="unit: what this unit is called (machine.unit)")
     args = parser.parse_args(argv)
-    folder = Folder(folder_from(args.folder, cwd or pathlib.Path.cwd()))
+    folder = Folder(folder_from(args.folder, cwd or pathlib.Path.cwd(), settings_here(environ)))
     if args.what == "work":
         return work(folder, args, environ)
     if args.what == "unit":

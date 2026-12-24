@@ -50,6 +50,20 @@ def uv_beside(envs: pathlib.Path, windows: bool) -> str | None:
     return str(found[-1]) if found else None
 
 
+def uv_here(prefix: pathlib.Path, windows: bool, which: Callable[[str], str | None] | None = None, home: pathlib.Path | None = None) -> str | None:
+    """A uv on this machine, by its path: the installer's own where one put this here, else the one on the PATH, else
+    where uv's installer and Homebrew put theirs (a service's PATH has neither). None where none is found."""
+    import shutil
+
+    if prefix.resolve().parent.name == "envs" and (own := uv_beside(prefix.resolve().parent, windows)):
+        return own
+    if found := (which or shutil.which)("uv"):
+        return found
+    name, home = "uv.exe" if windows else "uv", home or pathlib.Path.home()
+    return next((str(at / name) for at in (home / ".local" / "bin", home / ".cargo" / "bin", pathlib.Path("/opt/homebrew/bin"), pathlib.Path("/usr/local/bin"))
+                 if (at / name).exists()), None)
+
+
 def bin_of(uv: str) -> pathlib.Path:
     """Where the installer put the ``fjotur`` command: uv's folder for commands."""
     return pathlib.Path(subprocess.run([uv, "tool", "dir", "--bin"], capture_output=True, text=True, check=True).stdout.strip())

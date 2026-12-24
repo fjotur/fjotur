@@ -277,7 +277,8 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
     if words[:1] and words[0] in ("run", "wait", "get", "cancel"):  # its own words, `--` and all, untouched
         from .job.command_run import main as command_run
 
-        return command_run(words, out=out)
+        folder = settings_folder(system or platform.system(), environ, home or pathlib.Path.home())
+        return command_run(words, out=out, host=settings_path(None, environ, folder))
 
     parser = argparse.ArgumentParser(prog=NAME, description="Fjotur: lend this machine to a pool, and use the pool.")
     parser.add_argument("what", choices=["open", "setup", "status", "pool", "invite", "join", "leave", "logs", "endpoint", "connect", "lend", "pause", "resume",
@@ -334,6 +335,8 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
         say("this machine is in no pool yet: `fjotur pool create` on the first machine, or `fjotur join` on another, shows what it "
             "would lend and asks")
         return 2
+    if args.what == "lend" and args.rest[:1] == ["commands"]:
+        return lend_commands(settings, args.rest[1:], say, ask, run_host, folder, system or platform.system())
     if args.what == "lend":
         return _by_the_host(run_host, ["plan", "--settings", str(settings)], say)
     if args.what == "uninstall" and "--purge" in args.rest:
@@ -483,6 +486,80 @@ def connect(rest: list[str], data: dict, here: pathlib.Path, pool: dict | None, 
     return connecting.run(connecting.TOOLS[words[0]], connecting.Target(url, key, model, context), say,
                           do_write="--write" in rest, do_check="--check" in rest, post=post, home=home, environ=environ, clock=clock,
                           also=[rereads] if rereads else [])
+
+
+def lend_commands(settings: pathlib.Path, rest: list[str], say, ask, run_host, folder: pathlib.Path, system: str) -> int:
+    """``fjotur lend commands [--threads N] [--memory GIB] [--yes]``, and ``--off``: whether this machine runs command jobs.
+    Off until its owner says yes, once told what it means: a program handed in runs as them, and nothing holds it."""
+    from .host.actions import remove_unit, set_in_section
+    from .job.where import PROGRAMS
+
+    parser = argparse.ArgumentParser(prog="fjotur lend commands", description="Let this machine run command jobs (`fjotur run`).")
+    parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="threads they may use together (default: half)")
+    parser.add_argument("--memory", type=float, default=None, metavar="GIB", help="memory they may use together (default: what is free, less what you keep)")
+    parser.add_argument("--off", action="store_true", help="run none here any more")
+    parser.add_argument("--yes", action="store_true", help="do not ask")
+    parser.add_argument("--no-install", action="store_true", help="only write the settings")
+    a = parser.parse_args(rest)
+    text = settings.read_text(encoding="utf-8-sig")
+    data = _settings_data(settings)
+    driver = "front" in data
+    here = "commands" in data if driver else any(u.get("engine") == "program" for u in data.get("unit", []))
+    if a.off:
+        if not here:
+            say("this machine runs no command jobs already")
+            return 0
+        text = remove_table(text, "[commands]") if driver else remove_unit(text, PROGRAMS)
+    else:
+        if system == "Windows":
+            say("command jobs do not run on Windows itself yet, only on macOS and Linux (inside WSL: docs/job-contract.md)")
+            return 2
+        if a.threads < 1 or (a.memory is not None and a.memory <= 0):
+            say("--threads is a whole number above 0, and --memory GiB above 0")
+            return 2
+        whose = "you hand in with `fjotur run` on this machine" if driver else "the pool's driver hands on, from whoever uses that machine"
+        say(f"Command jobs are programs {whose}. They run here as you, with no sandbox: such a program can read, change and delete "
+            "whatever your account can on this machine, and use the network.")
+        say(f"They may use {a.threads} threads together and " + (f"{a.memory:g} GiB of memory" if a.memory else "the memory that is free, less what you keep")
+            + "; `fjotur lend commands --off` turns them off again.")
+        if not a.yes:
+            try:
+                answer = ask("run command jobs on this machine? [y/N] ").strip().lower()
+            except EOFError:
+                answer = ""
+                say("(no answer: no; add --yes to turn them on without being asked)")
+            if answer not in ("y", "yes"):
+                say("nothing changed: this machine runs no command jobs" if not here else "nothing changed")
+                return 2
+        lent = {"threads": a.threads, **({"memory_gib": a.memory} if a.memory else {})}
+        if driver:
+            kept = data.get("commands") or {}
+            text = set_in_section(remove_table(text, "[commands]"), "[commands]", {**lent, "callers": kept.get("callers", ["owner"]),
+                                                                                  **({"folder": kept["folder"]} if "folder" in kept else {})})
+        else:
+            text = remove_unit(text, PROGRAMS).rstrip() + "\n\n" + "\n".join([
+                "[[unit]]", f'name = "{PROGRAMS}"', 'engine = "program"', f'folder = {json.dumps(str(settings.parent / "programs"))}',
+                f"threads = {json.dumps(str(a.threads))}", *([f"memory_gib = {a.memory:g}"] if a.memory else [])]) + "\n"
+    part = settings.with_name(settings.name + ".part")
+    part.write_text(text, encoding="utf-8")
+    part.replace(settings)
+    say("command jobs are off on this machine from now on" if a.off else "command jobs are on: this machine runs them from now on")
+    if not a.no_install:
+        _keep_running(settings, rest, say, run_host, folder)
+    if not a.off and driver:
+        say("hand one in from the folder it works in: `fjotur run --memory 1 -- <command>`")
+    return 0
+
+
+def remove_table(text: str, header: str) -> str:
+    """The settings without the table ``header`` (from its header to the next table)."""
+    kept, inside = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("["):
+            inside = line.strip() == header
+        if not inside:
+            kept.append(line)
+    return "\n".join(kept).rstrip() + "\n"
 
 
 def set_top(text: str, key: str, value: str) -> str:

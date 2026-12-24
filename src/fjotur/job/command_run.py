@@ -543,9 +543,11 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: Callable[[str], str] = input,
          interactive: bool | None = None, run=subprocess.run, here_platform: str | None = None, sleep=time.sleep,
-         caller: str = "owner") -> int:
-    """``what``: run, wait, get, cancel (the first word)."""
+         caller: str = "owner", host: pathlib.Path | None = None) -> int:
+    """``what``: run, wait, get, cancel (the first word). ``host``: this machine's host's settings, whose job service the
+    jobs go to where neither --folder nor a jobs.toml says another."""
     from .__main__ import folder_from
+    from .where import no_one_takes
 
     say = lambda line="": print(line, file=out, flush=True)  # noqa: E731
     what, argv = argv[0], argv[1:]
@@ -557,7 +559,7 @@ def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: 
         p.add_argument("--dest", default="fjotur-out")
         p.add_argument("--folder", default=None)
         a = p.parse_args(argv)
-        folder = Folder(folder_from(a.folder, cwd))
+        folder = Folder(folder_from(a.folder, cwd, host))
         desk = Desk(folder)
         try:
             if what == "wait":
@@ -581,10 +583,12 @@ def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: 
         if extra:
             raise Stop(f"{len(extra)} words before -- that are not options ({' '.join(extra[:3])} …): "
                        "a glob the shell expanded? put it in quotes: --each 'data/*.h5ad'")
+        if host is not None and a.folder is None and not (cwd / "jobs.toml").exists() and (why := no_one_takes(host)):
+            raise Stop(f"not handed in: {why}")  # before anything is packed: it would only wait
         root = _git_root(cwd, run)
         listing: Listing = GitListing(run) if root else NamedListing(tuple(a.include))
         root = root or cwd
-        folder = Folder(folder_from(a.folder, cwd))
+        folder = Folder(folder_from(a.folder, cwd, host))
         untracked = True if a.include_untracked else False if a.exclude_untracked else None
         if here_platform is None:
             from .here import tools_here

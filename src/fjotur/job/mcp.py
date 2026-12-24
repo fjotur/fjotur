@@ -16,6 +16,7 @@ import pathlib
 import sys
 
 from .__main__ import folder_from
+from .where import settings_here
 from .callers import WAYS
 from .spec import Refused
 from .store import Desk, Folder
@@ -116,7 +117,7 @@ def answer(request: dict, desk: Desk, caller: str) -> dict | None:
 
 
 def main(lines=sys.stdin, out=sys.stdout, environ=os.environ, cwd: pathlib.Path | None = None, caller_from: str = "local") -> None:
-    desk = Desk(Folder(folder_from(None, cwd or pathlib.Path.cwd())))
+    desk = Desk(Folder(folder_from(None, cwd or pathlib.Path.cwd(), settings_here(environ))))
     caller = WAYS[caller_from](environ)
     for line in lines:
         if not line.strip():
