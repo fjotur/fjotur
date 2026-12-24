@@ -1040,3 +1040,50 @@ def test_a_change_from_the_page_writes_out_whether_the_input_is_watched_as_it_is
     assert read_settings(path.read_text()).yield_units != ()
     actions.set_yield({"keep_free_gib": 4})
     assert "input = true" in path.read_text() and read_settings(path.read_text()).yield_units != ()
+
+
+def _raw(server, *requests):
+    """What comes back on one connection for ``requests``, sent one after another, until it is closed."""
+    import socket
+
+    link = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+    link.sendall(b"".join(requests))
+    said = b""
+    try:
+        while piece := link.recv(1 << 16):
+            said += piece
+    finally:
+        link.close()
+    return said
+
+
+def _request(server, first, body=b"", **headers):
+    lines = {"Host": f"127.0.0.1:{server.port}", **({"Content-Length": str(len(body))} if body else {}), **headers}
+    return "\r\n".join([f"{first} HTTP/1.1", *(f"{name}: {value}" for name, value in lines.items()), "", ""]).encode() + body
+
+
+@pytest.mark.parametrize("first, headers", [
+    ("POST /api/pause", {"Host": "other.example"}), ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Origin": "https://other.example"}),
+    ("POST /api/pause", {}), ("PUT /api/lend", {"X-Fjotur-Token": "wrong"}), ("DELETE /api/batches/b1", {}), ("GET /api/endpoint", {}),
+    ("GET /api/status", {}), ("GET /nothing", {}), ("POST /v1/files", {}), ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Transfer-Encoding": "chunked"}),
+    ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Content-Length": "many"}), ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Content-Length": "-1"})])
+def test_a_request_that_is_not_taken_whole_is_the_last_of_its_connection(page, first, headers):
+    server, actions = page
+    after = _request(server, "POST /api/resume", **{"X-Fjotur-Token": TOKEN, "Connection": "close"})
+    said = _raw(server, _request(server, first, after, **headers))
+    assert said.count(b"HTTP/1.1 ") == 1 and actions.done == []
+
+
+def test_a_refused_request_ends_its_connection_and_a_good_one_does_not(page):
+    server, actions = page
+    after = _request(server, "POST /api/resume", **{"X-Fjotur-Token": TOKEN, "Connection": "close"})
+    said = _raw(server, _request(server, "POST /api/pause", b"{}", **{"X-Fjotur-Token": "wrong"}), after)
+    assert said.count(b"HTTP/1.1 ") == 1 and b"Connection: close" in said and actions.done == []
+    said = _raw(server, _request(server, "POST /api/pause", b"{}", **{"X-Fjotur-Token": TOKEN}), after)
+    assert said.count(b"HTTP/1.1 200") == 2 and actions.done == ["pause", "resume"]
+
+
+def test_one_that_sends_too_much_still_reads_why_it_was_refused(page):
+    server, _ = page
+    status, raw = ask(server, "PUT", "/api/lend", {"x": "y" * (3 << 20)}, {"X-Fjotur-Token": TOKEN})
+    assert status == 413 and "too large" in json.loads(raw)["error"]

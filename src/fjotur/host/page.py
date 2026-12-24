@@ -26,7 +26,9 @@ from urllib.parse import parse_qs
 import mimetypes
 import pathlib
 import re
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from typing import Callable, Protocol
 
@@ -38,6 +40,7 @@ TOKEN_HEADER = "X-Fjotur-Token"
 CALLER_HEADER = "X-Fjotur-Caller"  # who an ask is for, as the local program that holds the token says (the page: the owner)
 CLIENT_HEADER = "X-Fjotur-Client"
 MOST_BODY = 1 << 20
+LET_GO_S = 2.0  # how long the rest of a request that was not taken is dropped, before its connection is closed
 # The batches' token: for a program on this machine that hands in batches for several people (a team's own service),
 # not the owner's whole page. It opens only these paths, and every request it makes names who it is for, kept apart from
 # the owner and the pool's machines as ``local:<name>``: a ':' is in no machine's name, so no caller it names can be
@@ -200,9 +203,48 @@ def _handler(page: PageServer):
             self.wfile.write(data)
 
         def _error(self, error: PageError) -> None:
+            """A request refused: said, and the connection ends with it."""
             after = error.more.get("retry_after")  # a busy pool: when to send it again, as the entry's Retry-After says
             self._json(error.status, {"error": str(error), "code": error.code, **error.more},
-                       {"Retry-After": str(after)} if after is not None else None)
+                       {"Connection": "close", **({"Retry-After": str(after)} if after is not None else {})})
+
+        def _failed(self, error: Exception) -> None:
+            self._json(500, {"error": f"{type(error).__name__}: {error}", "code": "failed"}, {"Connection": "close"})
+
+        def _take(self, most: int) -> bytes:
+            """The request's body, whole."""
+            said = self.headers.get("Content-Length") or "0"
+            if not (said.isascii() and said.isdigit()) or self.headers.get("Transfer-Encoding"):
+                raise PageError("bad_request", "a request says how long its body is, in Content-Length")
+            if int(said) > most:
+                raise PageError("bad_request", "the request is too large", 413)
+            body = self.rfile.read(int(said))
+            self._took = True
+            return body
+
+        def _answer(self, how: Callable[[], None]) -> None:
+            """One request, answered. A connection carries another only after one whose body was taken whole."""
+            self._took = self.headers.get("Content-Length") in (None, "0") and not self.headers.get("Transfer-Encoding")
+            try:
+                how()
+            finally:
+                if not self._took:
+                    self.close_connection = True
+                    self._let_go()
+
+        def _let_go(self) -> None:
+            """The answer is out: what is still on its way is dropped for a moment, so that whoever sends it reads the answer
+            and not a connection that broke."""
+            until = time.monotonic() + LET_GO_S
+            try:
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                while (left := until - time.monotonic()) > 0:
+                    self.connection.settimeout(left)
+                    if not self.connection.recv(1 << 16):
+                        return
+            except OSError:  # it ended, or went on for too long
+                pass
 
         def _checked(self, writes: bool, path: str = "") -> None:
             self._program = False
@@ -223,10 +265,7 @@ def _handler(page: PageServer):
                 raise PageError("bad_token", "this request does not carry the page's token", 403)
 
         def _body(self, most: int = MOST_BODY) -> dict:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > most:
-                raise PageError("bad_request", "the request is too large", 413)
-            raw = self.rfile.read(length) if length else b""
+            raw = self._take(most)
             try:
                 body = json.loads(raw) if raw else {}
             except ValueError:
@@ -256,10 +295,7 @@ def _handler(page: PageServer):
                 given = (self.headers.get("Authorization") or "").encode()
                 if found is None or api is None or not hmac.compare_digest(given, b"Bearer " + found[1].encode()):
                     raise PageError("not_found", "the batch API is the entry's, on the pool's driver", 404)
-                length = int(self.headers.get("Content-Length") or 0)
-                if length > MOST_UPLOAD:
-                    raise PageError("bad_request", "the request is too large", 413)
-                body = self.rfile.read(length) if length else b""
+                body = self._take(MOST_UPLOAD)
                 status, kind, data = api.handle("api", self.command, path, query, self.headers.get("Content-Type", ""), body)
                 self.send_response(status)
                 self.send_header("Content-Type", kind)
@@ -271,6 +307,9 @@ def _handler(page: PageServer):
             return True
 
         def do_GET(self) -> None:
+            self._answer(self._read)
+
+        def _read(self) -> None:
             if self._batch_api():
                 return
             path, _, query = self.path.partition("?")
@@ -322,7 +361,7 @@ def _handler(page: PageServer):
             except PageError as error:
                 self._error(error)
             except Exception as error:  # noqa: BLE001 - said, and the server goes on
-                self._json(500, {"error": f"{type(error).__name__}: {error}", "code": "failed"})
+                self._failed(error)
 
         def _write(self, method: str) -> None:
             if self._batch_api():
@@ -397,16 +436,16 @@ def _handler(page: PageServer):
             except PageError as error:
                 self._error(error)
             except Exception as error:  # noqa: BLE001
-                self._json(500, {"error": f"{type(error).__name__}: {error}", "code": "failed"})
+                self._failed(error)
 
         def do_POST(self) -> None:
-            self._write("POST")
+            self._answer(lambda: self._write("POST"))
 
         def do_PUT(self) -> None:
-            self._write("PUT")
+            self._answer(lambda: self._write("PUT"))
 
         def do_DELETE(self) -> None:
-            self._write("DELETE")
+            self._answer(lambda: self._write("DELETE"))
 
         def _file(self, path: str) -> None:
             name = "index.html" if path in ("", "/") else path.lstrip("/")
@@ -517,10 +556,7 @@ def _handler(page: PageServer):
             if found is None:
                 raise PageError("not_driver", "this machine runs no entry: ask on the pool's driver", 404)
             port, key = found
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MOST_BODY:
-                raise PageError("bad_request", "the request is too large", 413)
-            body = self.rfile.read(length) if length else b""
+            body = self._take(MOST_BODY)
             link = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
             try:
                 link.request("POST", path, body, {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
