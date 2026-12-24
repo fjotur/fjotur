@@ -76,6 +76,21 @@ def _file(path: pathlib.Path, named: str | None, repo: str | None, revision: str
     return pinned
 
 
+def in_memory_of(path: pathlib.Path) -> int | None:
+    """How much of a whole-number file is held in memory: all but the rows of a table by tokens, which the core reads from
+    the file as they are asked for (``forward.table_mapped``). None where there is no such table."""
+    import zipfile
+
+    from ..engines.whole.table import AS_IT_LIES
+
+    if not zipfile.is_zipfile(path):  # no arrays, so no table among them
+        return None
+    rows = {f"{name}.npy" for name in (*AS_IT_LIES, "m")}
+    with zipfile.ZipFile(path) as arrays:
+        read = [a.file_size for a in arrays.infolist() if ".table." in a.filename and a.filename.split(".table.", 1)[1] in rows]
+    return path.stat().st_size - sum(read) if read else None
+
+
 def measured_of(report: pathlib.Path, sha256: str) -> Measured:
     """What the measuring program wrote (its ``--out``) of the file with this sha256. A report that does not say
     which file it read or which texts is of no file, and one of another file is not of this one: both are refused.
@@ -115,6 +130,8 @@ def main(argv=None) -> None:
     entry = {"layers": args.layers, "original": {"repo": args.repo, "revision": args.revision, "files": original_files(args.repo, args.revision)}}
     if args.whole:
         entry["whole"] = _file(args.whole, args.whole_path, args.whole_repo, args.whole_revision, "--whole")
+        if (held := in_memory_of(args.whole)) is not None:
+            entry["whole"]["in_memory"] = held
     if args.guessing:
         entry["guessing"] = _file(args.guessing, args.guessing_path, args.guessing_repo, args.guessing_revision, "--guessing")
     name = args.named or args.repo

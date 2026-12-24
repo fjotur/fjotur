@@ -353,3 +353,10 @@ def test_a_pool_made_with_memory_kept_for_the_owner_does_not_hold_for_the_owners
               network="home network", keep_free_gib=8)
     text = (tmp_path / "host.toml").read_text()
     assert "[yield]" in text and "input = false" in text and read_settings(text).yield_units == ()
+
+
+def test_what_a_model_needs_lent_is_what_it_holds_in_memory_and_what_is_downloaded_is_the_whole_file(tmp_path):
+    actions, _, _, _ = no_pool(tmp_path)
+    models = {m["name"]: m for m in actions.setup()["models"]}
+    tabled = models["Qwen/Qwen4-35B-A3B"]
+    assert tabled["needs_gib"] == 19.5 and tabled["size_gib"] > 28  # it runs with some 20 GiB lent

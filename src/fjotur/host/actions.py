@@ -491,9 +491,9 @@ class HostActions:
                             download=f"POST /api/models/{name}/download")
         lent = sum(unit.get("memory_bytes") or 0 for machine in (pool.get("machines") or {}).values()
                    for unit in (machine.get("units") or {}).values() if unit.get("does", "model") == "model") / 2**30
-        # weighed as the page weighs it (``no_pool.HEADROOM``): the weights over what placement fills of what is lent;
+        # weighed as the page weighs it (``no_pool.HEADROOM``): the weights held in memory over what placement fills of what is lent;
         # the front weighs the real layout once the model is loaded
-        needs = (whole.get("size") or 0) / 2**30 / HEADROOM
+        needs = (whole.get("in_memory") or whole.get("size") or 0) / 2**30 / HEADROOM
         if needs > lent:
             raise PageError("does_not_fit", f"{name} needs some {needs:.1f} GiB and the pool's machines lend {lent:.1f} GiB", 409,
                             needs_gib=round(needs, 1), lent_gib=round(lent, 1), short_gib=round(needs - lent, 1))

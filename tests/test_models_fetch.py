@@ -210,3 +210,34 @@ def test_every_pinned_model_names_its_weights_and_the_two_ways_cannot_be_taken_f
     reordered = catalog.Model(split.name, split.layers, split.original, tuple(reversed(split.files)))
     assert reordered.weights_digest() == bare.weights_digest()  # the order they are listed in says nothing
     assert catalog.Model(split.name, split.layers, split.original, ()).weights_digest() is None
+
+
+def test_what_a_file_has_read_from_the_disk_is_not_memory_and_no_part_of_which_model_it_is():
+    entry = {"layers": 2, "original": {"repo": "o/m", "revision": "a" * 40, "files": {"config.json": {"size": 1, "sha256": "b" * 64}}},
+             "whole": {"path": "o--m.npz", "size": 1000, "sha256": "d" * 64}}
+    of = lambda **more: catalog.parse(json.dumps({"models": {"o/m": {**entry, "whole": {**entry["whole"], **more}}}}))["o/m"]  # noqa: E731
+    all_of_it, part = of(), of(in_memory=600)
+    assert part.fingerprint == all_of_it.fingerprint and part.whole == all_of_it.whole  # a pool with older machines goes on
+    assert all_of_it.held(all_of_it.whole) == 1000 and part.held(part.whole) == 600 and part.held(part.files[0]) == 1
+    for wrong in (0, -1, 1001):
+        with pytest.raises(ValueError, match="held in memory"):
+            of(in_memory=wrong)
+
+
+def test_the_models_with_a_table_read_from_the_disk_say_what_they_hold():
+    models = catalog.shipped()
+    gib = {name: round(model.held(model.whole) / 2**30, 1) for name, model in models.items() if model.in_memory is not None}
+    assert gib == {"Qwen/Qwen4-35B-A3B": 17.6, "Qwen/Qwen4-35B-A3B-4bit": 22.4}  # of files of 28.3 and 35.5
+
+
+def test_how_much_of_a_file_is_held_is_read_from_the_file_as_it_is_pinned(tmp_path):
+    import numpy as np
+
+    from fjotur.models.pin import in_memory_of
+
+    arrays = {"embed.w": np.zeros(500, np.int8), "1.table.sizes": np.zeros(4, np.int64)}
+    np.savez(tmp_path / "plain.npz", **arrays)
+    np.savez(tmp_path / "tabled.npz", **arrays, **{"1.table.five": np.zeros(9000, np.uint8), "1.table.m": np.zeros(1000, np.uint8)})
+    assert in_memory_of(tmp_path / "plain.npz") is None
+    whole = (tmp_path / "tabled.npz").stat().st_size
+    assert whole - 10_300 < in_memory_of(tmp_path / "tabled.npz") < whole - 10_000

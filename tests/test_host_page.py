@@ -1087,3 +1087,21 @@ def test_one_that_sends_too_much_still_reads_why_it_was_refused(page):
     server, _ = page
     status, raw = ask(server, "PUT", "/api/lend", {"x": "y" * (3 << 20)}, {"X-Fjotur-Token": TOKEN})
     assert status == 413 and "too large" in json.loads(raw)["error"]
+
+
+def test_a_model_read_partly_from_the_disk_is_weighed_by_what_it_holds_and_one_the_devices_cannot_run_goes_back(tmp_path):
+    """The check here only keeps back what cannot fit: whether it does is for the front to lay out, and where it cannot,
+    the pool goes back to the model before."""
+    restarts = []
+    actions, path, _ = serving_actions(tmp_path, restarts)
+    whole = {"path": "small.npz", "size": 3 * 2**30, "in_memory": int(0.9 * 2**30)}
+    known = json.dumps({"models": {"o/tabled": {"layers": 24, "whole": whole}, "Qwen/Qwen2.5-1.5B-Instruct": {"layers": 28}}})
+    actions._catalog = lambda: known
+    actions._whole_here = lambda whole: True
+    _serving_pool(tmp_path, lent_gib=0.5)
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "o/tabled"})
+    assert refused.value.more == {"needs_gib": 1.0, "lent_gib": 0.5, "short_gib": 0.5}
+    _serving_pool(tmp_path, lent_gib=1.2)  # of a file of 3 GiB
+    assert actions.serve({"model": "o/tabled"})["restarting"] and actions._front().model == "o/tabled"
+    assert actions.go_back("the devices here cannot hold it") and actions._front().model == "Qwen/Qwen2.5-1.5B-Instruct" and len(restarts) == 2

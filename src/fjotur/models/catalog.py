@@ -97,10 +97,17 @@ class Model:
     # create``) or changed to it (``Actions._set_models``); None: the front's default, 2,048, which a few turns fill and a
     # coding tool cannot start with. Never more than the whole-number file has positions for: it would not be laid out.
     context: int | None = None
+    # How much of the whole-number file is held in memory, in bytes, where part of it is read from the disk as it is asked
+    # for (a table by tokens, ``engines.whole.table``): no unit holds that part, so none need lend for it. None: all of it.
+    in_memory: int | None = None
     fingerprint: str = field(default="", compare=False)
 
     def is_weights(self, file: Pinned) -> bool:
         return file.path.endswith(".safetensors") or file.path.endswith(".safetensors.index.json")
+
+    def held(self, file: Pinned) -> int:
+        """How many bytes of memory ``file`` takes where it is run."""
+        return self.in_memory if self.in_memory is not None and file == self.whole else file.size
 
     def weights_digest(self) -> str | None:
         """Which weights this version runs for the model, as one string: ``whole:`` and the sha256 of its whole-number
@@ -121,14 +128,23 @@ def _fingerprint(entry: dict) -> str:
     guesses is checked by the model before anything is kept, so the text is the same with it, with another, or
     without, and an app that pins one agrees with an app that does not. How long a request may be in a new pool
     (``context``) is left out as well: it is what the pool is set to, not what the model is. So is what was measured
-    of the whole-number file (``measured``): it is said of the file, and the file is the same file before and after."""
+    of the whole-number file (``measured``), and how much of it is held in memory (``in_memory``): they are said of the
+    file, and the file is the same file before and after."""
     import hashlib
 
     entry = {k: v for k, v in entry.items() if k not in ("guessing", "context")}
     whole = entry.get("whole")
     if whole:
-        entry = {**entry, "whole": {k: v for k, v in whole.items() if k not in ("repo", "revision", "measured")}}
+        entry = {**entry, "whole": {k: v for k, v in whole.items() if k not in ("repo", "revision", "measured", "in_memory")}}
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _in_memory(name: str, whole: dict) -> int | None:
+    if whole.get("in_memory") is None:
+        return None
+    if not 0 < int(whole["in_memory"]) <= int(whole["size"]):
+        raise ValueError(f"{name}: {whole['in_memory']} bytes held in memory of a file of {whole['size']}")
+    return int(whole["in_memory"])
 
 
 def parse(text: str) -> dict[str, Model]:
@@ -149,6 +165,7 @@ def parse(text: str) -> dict[str, Model]:
             chat_format=entry.get("chat_format"),
             guessing=Pinned(guessing["path"], int(guessing["size"]), guessing["sha256"]) if guessing else None,
             guessing_from=Origin(guessing["repo"], guessing["revision"]) if guessing and guessing.get("repo") else None,
+            in_memory=_in_memory(name, whole) if whole else None,
             context=int(entry["context"]) if entry.get("context") is not None else None,
             fingerprint=_fingerprint(entry),
         )

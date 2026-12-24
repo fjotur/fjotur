@@ -796,6 +796,7 @@
     "revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7"
    },
    "whole": {
+    "in_memory": 18890340982,
     "measured": {
      "answer_positions": 1316,
      "answer_same": 1178,
@@ -889,6 +890,7 @@
     "revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7"
    },
    "whole": {
+    "in_memory": 24082389586,
     "measured": {
      "answer_positions": 1316,
      "answer_same": 1217,

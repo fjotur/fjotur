@@ -75,9 +75,10 @@ def wanted(model: catalog.Model, units, shelf: catalog.Shelf) -> tuple[list, lis
 
 
 def needs_gib(model: catalog.Model, units, shelf: catalog.Shelf) -> float | None:
-    """What must be lent for ``model``: its weights as the units hold them, over what placement fills of a unit."""
+    """What must be lent for ``model``: its weights as the units hold them (what is read from the disk as it is asked for
+    left out), over what placement fills of a unit."""
     runs = wanted(model, units, shelf)[1]
-    return sum(w.file.size for w in runs) / HEADROOM / GIB if runs else None
+    return sum(model.held(w.file) for w in runs) / HEADROOM / GIB if runs else None
 
 
 class NoPool:
