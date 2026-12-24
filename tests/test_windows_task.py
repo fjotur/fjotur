@@ -102,7 +102,7 @@ def test_a_host_that_does_not_end_is_said_and_the_new_one_waits_for_the_next_log
     waited = []
     with pytest.raises(SystemExit) as stopped:
         WindowsTask(machine, user="PC\\a", sleep=waited.append, patience=3.0).install(JOB)
-    assert "process 100" in str(stopped.value) and "restart the computer" in str(stopped.value) and sum(waited) == 3.0
+    assert "process 100" in str(stopped.value) and "the computer is restarted" in str(stopped.value) and sum(waited) == 3.0
     assert machine.said[-1][1] == "/Create" and not [words for words in machine.said if words[1] == "/Run"]
 
 

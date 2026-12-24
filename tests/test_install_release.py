@@ -282,12 +282,15 @@ def test_a_new_version_whose_host_does_not_come_up_is_put_back_for_the_one_befor
     assert places.command().read_text() == "1.0" and places.current() == str(places.envs / "1.0") and not (places.envs / "1.1").exists()
 
 
-def test_where_the_version_before_does_not_end_the_new_one_stays_for_the_next_login_and_is_not_gone_back_on(moving):
+@pytest.mark.parametrize("before", [{}, {("1.0", "install"): subprocess.CalledProcessError(install_release.STARTS_AT_LOGIN, ["fjotur", "install"])}],
+                         ids=["one that does not look", "one that says so too"])
+def test_where_the_version_before_does_not_end_it_stays_and_that_is_what_is_said(moving, before):
     places, ran, go = moving
-    (places.envs / "0.9").mkdir()  # which may be the one that still runs
-    go(False, {("1.1", "install"): subprocess.CalledProcessError(install_release.STARTS_AT_LOGIN, ["fjotur", "install"])})
-    assert ran == [("1.1", "install")] and places.command().read_text() == "1.1" and places.current() == str(places.envs / "1.1")
-    assert (places.envs / "1.0").exists() and (places.envs / "0.9").exists()
+    with pytest.raises(install_release.NotFinished, match="did not end.*1.0 is still the version here.*restart the computer.*the same command") as said:
+        go(False, {("1.1", "install"): subprocess.CalledProcessError(install_release.STARTS_AT_LOGIN, ["fjotur", "install"]), **before})
+    assert "did not come up" not in str(said.value)
+    assert ran == [("1.1", "install"), ("1.0", "install")]  # what runs is not told to end again
+    assert places.command().read_text() == "1.0" and places.current() == str(places.envs / "1.0") and not (places.envs / "1.1").exists()
 
 
 def test_where_the_one_before_cannot_be_started_either_that_is_said_once_and_nothing_is_tried_again(moving):

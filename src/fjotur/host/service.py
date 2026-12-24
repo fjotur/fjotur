@@ -104,8 +104,8 @@ class WindowsTask:
             path.write_text(windows_task_xml(job, self.user, start), encoding="utf-16")
             said += self.run(["schtasks", "/Create", "/TN", job.name, "/XML", str(path), "/F"])
         if left:  # Windows starts no second one beside it; the task as written now is what runs from the next login on
-            raise StillRuns(f"what {job.name} ran before does not end: {left}. The version just installed was not started beside "
-                             "it: restart the computer and log in, and it starts by itself")
+            raise StillRuns(f"what {job.name} ran before does not end: {left}. Nothing is started beside it: "
+                             "what is installed starts at the next login, once the computer is restarted")
         return said + self.run(["schtasks", "/Run", "/TN", job.name])
 
     def uninstall(self, name: str) -> str:

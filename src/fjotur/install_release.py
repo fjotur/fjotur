@@ -314,7 +314,7 @@ def install(release: release_manifest.Release, files: pathlib.Path, places: Plac
     return env
 
 
-STARTS_AT_LOGIN = 75  # how ``fjotur install`` ends where what ran before does not: this version runs from the next login on
+STARTS_AT_LOGIN = 75  # how ``fjotur install`` ends where what ran before does not: nothing was started beside it
 STARTED = "host-started.json"  # what a host says once it is up, beside its settings (``host.started``)
 UP_FOR_S = 10.0  # it has turned this long: not one that ends as it begins
 WAIT_FOR_S = 600.0  # a slow machine builds its engine and takes stock before its host turns
@@ -355,25 +355,32 @@ def started_file(places: Places) -> pathlib.Path:
     return pathlib.Path(noted.read_text(encoding="utf-8").strip()).parent / STARTED
 
 
-def _back_to(places: Places, previous: str | None, env: pathlib.Path, why: str, *, run: Callable) -> NotFinished:
+def _back_to(places: Places, previous: str | None, env: pathlib.Path, why: str, *, run: Callable, still_runs: bool = False) -> NotFinished:
     """After ``env``'s host did not come up: the version before is the one that runs again, its host too, and ``env`` is
-    taken away. Tried once; what came of it, to be raised.
+    taken away. Tried once; what came of it, to be raised. ``still_runs``: it is because the version before does not end
+    that ``env``'s host was not started, so that one goes on, and is only written down again as what runs here.
 
     The version before then reads what the new one may have written beside the settings by then (``host.toml``,
     ``measured.json``, ``batches.db``, ``pool.json``). A change of form in any of them has to be one the version before
     can read or passes over, or it could not start again (1.10.1 was seen to read this version's, 2026-12-22)."""
-    why = f"the new version's host did not come up ({why}); its log says more (`fjotur logs`)"
+    why = "the Fjotur that ran here did not end, so the new version was not started" if still_runs else \
+        f"the new version's host did not come up ({why}); its log says more (`fjotur logs`)"
     before = pathlib.Path(previous) if previous else None
     if before is None or before == env or not places.in_env(before).exists():
         return NotFinished(f"{why}. There is no version before to go back to: {env.name} stays, and its host is not running")
     try:
-        run([str(places.in_env(env)), "uninstall"])  # its host ended, and not started again by the system meanwhile
+        if not still_runs:
+            run([str(places.in_env(env)), "uninstall"])  # its host ended, and not started again by the system meanwhile
     except (OSError, subprocess.CalledProcessError):
         pass  # (the version before writes the same service, whatever is left of this one)
     (started_file(places).parent / STOPPED).unlink(missing_ok=True)  # stopped by this, not by its owner
     try:
         link(places, before)
-        run([str(places.in_env(before)), "install"])
+        try:
+            run([str(places.in_env(before)), "install"])
+        except subprocess.CalledProcessError as error:
+            if not still_runs or error.returncode != STARTS_AT_LOGIN:  # (it says the same of itself: it runs)
+                raise
     except (OSError, subprocess.CalledProcessError) as error:
         try:
             link(places, env)
@@ -384,6 +391,9 @@ def _back_to(places: Places, previous: str | None, env: pathlib.Path, why: str, 
                            f"computer and log in, then run `fjotur install`: until then Fjotur may not run here, or an earlier one may still. "
                            f"The command is {now}'s, and settings and models are as they were")
     shutil.rmtree(env, ignore_errors=True)
+    if still_runs:
+        return NotFinished(f"{why}. {before.name} is still the version here, and goes on running. To try again, restart the computer, log in, "
+                           "and run the same command")
     return NotFinished(f"{why}. The version before ({before.name}) is put back, and its host asked to start again (`fjotur status` says where it stands)")
 
 
@@ -410,9 +420,7 @@ def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: b
             why = None if up(places, env, say=say) else f"it did not say so within {WAIT_FOR_S / 60:.0f} minutes"
         except subprocess.CalledProcessError as error:
             if error.returncode == STARTS_AT_LOGIN:
-                # Nothing is wrong with the new version, and going back would not end the old one either.
-                say(f"{env.name} is the version here from now on; the one before runs until this computer is restarted and logged in to")
-                return  # (every environment stays: the one that still runs is among them)
+                raise _back_to(places, previous, env, str(error), run=run, still_runs=True) from None
             why = str(error)
         except OSError as error:  # the program itself could not be run
             why = str(error)
