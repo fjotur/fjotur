@@ -476,7 +476,9 @@ def take_stock(prober: Prober, looks: Looks, disk_path: str, build: bool = False
 
 def system_run(words: list[str]) -> str:
     """Run a system tool and give what it printed (the one place a command is really run)."""
-    return subprocess.run(words, capture_output=True, text=True, errors="replace", check=True, timeout=60).stdout
+    from ..install_release import whole_path
+
+    return subprocess.run(whole_path(words), capture_output=True, text=True, errors="replace", check=True, timeout=60).stdout
 
 
 def main(argv=None):

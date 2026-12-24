@@ -467,6 +467,16 @@ def test_graphics_no_engine_uses_yet_are_named_not_called_no_card(tmp_path):
     assert graphics_unused("linux", lambda words: "", drm) == ["an Intel graphics card", "an AMD graphics card"]
     assert graphics_unused("linux", lambda words: "", tmp_path / "none") == [] == graphics_unused("darwin", lambda words: "AMD", drm)
     windows = "NVIDIA GeForce RTX 4070 Ti\r\nAMD Radeon(TM) Graphics\r\nIntel(R) UHD Graphics 770\r\nMicrosoft Basic Display Adapter\r\n"
-    started = []
-    assert graphics_unused("win32", lambda words: started.append(words[0]) or windows, drm) == ["AMD Radeon(TM) Graphics", "Intel(R) UHD Graphics 770"]
-    assert started[0].endswith("\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") and ":" in started[0]  # not whatever is called so nearby
+    assert graphics_unused("win32", lambda words: windows, drm) == ["AMD Radeon(TM) Graphics", "Intel(R) UHD Graphics 770"]
+
+
+def test_windows_programs_are_started_where_they_belong_not_from_the_folder_one_is_in():
+    from fjotur.install_release import whole_path
+
+    environ = {"SystemRoot": "D:\\Win", "ProgramFiles": "D:\\Programs"}
+    at = lambda name, *here: whole_path([name, "-x"], "win32", environ, lambda path: path in here)  # noqa: E731
+    older = "D:\\Programs\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe"
+    assert at("nvidia-smi", older) == [older, "-x"]
+    assert at("nvidia-smi") == ["D:\\Win\\System32\\nvidia-smi.exe", "-x"]  # there or not: never one lying nearby
+    assert at("powershell") == ["D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-x"]
+    assert at("C:\\envs\\python.exe") == ["C:\\envs\\python.exe", "-x"] and whole_path(["nvidia-smi"], "linux") == ["nvidia-smi"]

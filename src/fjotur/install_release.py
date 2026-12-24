@@ -70,10 +70,25 @@ def pack(folder: pathlib.Path) -> bytes:
     return out.getvalue()
 
 
+def whole_path(words: list[str], system: str = sys.platform, environ=os.environ, there: Callable[[str], bool] = os.path.isfile) -> list[str]:
+    """``words`` with a program of Windows' own, or its NVIDIA driver's, named by its whole path. Windows looks for one
+    named by its name alone in the folder this is run in first (Downloads, say), where anything may have been put. One
+    not found where it belongs is named where it would be, so that starting it fails as for a program that is not there."""
+    if system != "win32" or ntpath.dirname(words[0]):
+        return words
+    folder = ntpath.join(environ.get("SystemRoot", "C:\\Windows"), "System32")
+    name = words[0].lower().removesuffix(".exe")
+    places = {"powershell": [ntpath.join(folder, "WindowsPowerShell", "v1.0", "powershell.exe")],
+              "nvidia-smi": [ntpath.join(folder, "nvidia-smi.exe"),
+                             ntpath.join(environ.get("ProgramFiles", "C:\\Program Files"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe")],
+              }.get(name, [ntpath.join(folder, f"{name}.exe")])
+    return [next((place for place in places if there(place)), places[0]), *words[1:]]
+
+
 def nvidia_smi() -> str | None:
     """What ``nvidia-smi`` says, or None on a machine with no NVIDIA card (or no driver)."""
     try:
-        done = subprocess.run(["nvidia-smi"], capture_output=True, text=True, errors="replace", timeout=60)
+        done = subprocess.run(whole_path(["nvidia-smi"]), capture_output=True, text=True, errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout if done.returncode == 0 else None
@@ -84,7 +99,7 @@ MAKERS = {"0x1002": "AMD", "0x8086": "Intel"}  # by PCI vendor number: whose gra
 
 def _ran(words: list[str]) -> str:
     try:
-        done = subprocess.run(words, capture_output=True, text=True, errors="replace", timeout=30)
+        done = subprocess.run(whole_path(words), capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return done.stdout if done.returncode == 0 else ""
@@ -95,8 +110,7 @@ def graphics_unused(system: str = sys.platform, run: Callable[[list[str]], str] 
     be told that they are there and not used yet; empty where there are none, or the system does not say."""
     found = []
     if system == "win32":
-        # By its whole path: a program started by its name alone is looked for in the folder this is run in first.
-        said = run([ntpath.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).Name"])
+        said = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_VideoController).Name"])
         found = [line.strip() for line in said.splitlines() if re.search(r"\b(AMD|Radeon|Intel)\b", line, re.IGNORECASE)]
     elif system.startswith("linux"):
         try:
@@ -113,7 +127,7 @@ def graphics_unused(system: str = sys.platform, run: Callable[[list[str]], str] 
                 model = fields[2] if len(fields) > 2 and not re.fullmatch(r"Device [0-9a-fA-F]{4}|", fields[2]) else None
                 sold_as = re.search(r"\[([^\]]+)\]\s*$", model or "")
                 found.append(f"{maker} {sold_as.group(1) if sold_as else model}" if model else f"an {maker} graphics card")
-    return list(dict.fromkeys(found))
+    return list(dict.fromkeys("".join(letter for letter in name if letter.isprintable()) for name in found))
 
 
 def backend(said: str | None) -> str:
