@@ -316,7 +316,8 @@ From the API: "this model is not served right now", with the reason in brackets.
 ### "this model is not served right now", and `fjotur status` says "stepping aside"
 
 **What it means:** Fjotur took memory to be short, and stopped the model to leave it to you. In 1.11.0 this can happen on a
-computer with 16 GB or less although the model fits, and the model may not come back by itself.
+computer with 16 GB or less although the model fits, and the model may not come back by itself. We saw it on pools made by
+1.10.1, which go on lending as much after the update; pools made new by 1.11.0 were not tried on their own.
 
 **What to do:** these helped when we tried them, on macOS and on Linux; neither was tried on Windows.
 
