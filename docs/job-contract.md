@@ -16,6 +16,10 @@ The ways of calling (MCP tools, CLI, HTTP, brunna's adapter) are all just entry 
 
 ## Turning command jobs on
 
+This is how it is done from 1.11.0 on. In 1.10.1 there is no `fjotur lend commands`: add `[commands]` to `host.toml` by hand
+(`threads`, `memory_gib`, `callers = ["owner"]`), start Fjotur again, and give `fjotur run`, `wait`, `get`, `cancel` and
+`jobs` the same folder with `--folder <the folder jobs beside host.toml>`.
+
 A pool takes no command jobs until its owner turns them on. On the machine that runs the pool (its driver):
 
 ```bash

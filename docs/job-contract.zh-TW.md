@@ -16,6 +16,8 @@
 
 ## 打開指令工作
 
+以下的做法從 1.11.0 起才有。1.10.1 沒有 `fjotur lend commands`：要自己在 `host.toml` 加上 `[commands]`（`threads`、`memory_gib`、`callers = ["owner"]`），重開 Fjotur，並且每次用 `--folder <host.toml 旁邊的 jobs 資料夾>`，讓 `fjotur run`、`wait`、`get`、`cancel` 和 `jobs` 都指到同一個資料夾。
+
 池子要等主人打開之後，才會收指令工作。在跑池子的那台機器（主控）上執行：
 
 ```bash
