@@ -2,6 +2,7 @@
 import io
 import json
 import pathlib
+import time
 import tomllib
 
 import pytest
@@ -185,3 +186,18 @@ def test_an_assistant_hands_in_no_command_job_as_the_owner(driver, work, tmp_pat
     with pytest.raises(Refused, match="fjotur run"):
         jobs_mcp.call(desk, "owner", "submit_job", {"job": job})
     assert not (driver.parent / "jobs" / "requests").exists() or not list((driver.parent / "jobs" / "requests").iterdir())
+
+
+def test_a_job_service_that_runs_with_its_settings_elsewhere_still_takes_jobs(tmp_path, work, monkeypatch):
+    """A host started by hand or by brunna, whose settings no one noted: its job service says every few seconds that it is there."""
+    from fjotur.job import __main__ as jobs
+
+    monkeypatch.setattr(jobs, "DEFAULT_FOLDER", str(tmp_path / "service" / "jobs"))
+    (tmp_path / "service" / "jobs").mkdir(parents=True)
+    said = tmp_path / "service" / "jobs" / "machines.json"
+    nowhere = tmp_path / "none" / "host.toml"
+    said.write_text(json.dumps({"at": time.time() - 3600, "machines": []}))  # one that ran once, and does no more
+    assert run(nowhere, work)[0] == 2
+    said.write_text(json.dumps({"at": time.time(), "machines": []}))
+    code, out = run(nowhere, work)
+    assert code == 0 and "handed in" in out, out

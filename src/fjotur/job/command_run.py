@@ -547,7 +547,7 @@ def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: 
     """``what``: run, wait, get, cancel (the first word). ``host``: this machine's host's settings, whose job service the
     jobs go to where neither --folder nor a jobs.toml says another."""
     from .__main__ import folder_from
-    from .where import no_one_takes
+    from .where import no_one_takes, service_runs
 
     say = lambda line="": print(line, file=out, flush=True)  # noqa: E731
     what, argv = argv[0], argv[1:]
@@ -583,7 +583,8 @@ def main(argv: list[str], cwd: pathlib.Path | None = None, out=sys.stdout, ask: 
         if extra:
             raise Stop(f"{len(extra)} words before -- that are not options ({' '.join(extra[:3])} …): "
                        "a glob the shell expanded? put it in quotes: --each 'data/*.h5ad'")
-        if host is not None and a.folder is None and not (cwd / "jobs.toml").exists() and (why := no_one_takes(host)):
+        if host is not None and a.folder is None and not (cwd / "jobs.toml").exists() and (why := no_one_takes(host)) \
+                and (host.exists() or not service_runs(folder_from(None, cwd))):  # one may run by settings no one noted
             raise Stop(f"not handed in: {why}")  # before anything is packed: it would only wait
         root = _git_root(cwd, run)
         listing: Listing = GitListing(run) if root else NamedListing(tuple(a.include))

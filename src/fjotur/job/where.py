@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import time
 import tomllib
 
 PROGRAMS = "programs"  # the unit a member lends to the driver's command jobs (``fjotur lend commands``)
@@ -37,6 +38,14 @@ def driver_of(settings: pathlib.Path) -> str | None:
         return json.loads((settings.parent / "pool.json").read_text(encoding="utf-8")).get("via")
     except (OSError, ValueError):
         return None
+
+
+def service_runs(folder: pathlib.Path) -> bool:
+    """Whether a job service runs on this folder now: it writes the machines it has there every few seconds."""
+    from .run import MACHINES_FILE
+    from .store import read_json
+
+    return time.time() - float((read_json(folder / MACHINES_FILE) or {}).get("at", 0)) < 60
 
 
 def no_one_takes(settings: pathlib.Path) -> str | None:
