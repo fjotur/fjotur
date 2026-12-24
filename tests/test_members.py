@@ -294,6 +294,74 @@ def test_a_machine_lent_in_by_someone_else_is_given_nothing_that_holds_what_is_a
         point.close()
 
 
+@pytest.mark.parametrize("taken_out", ["the one that asked", "the one whose unit it is"])
+def test_a_machine_taken_out_has_everything_it_has_open_ended_within_seconds(tmp_path, taken_out):
+    """Also what was put through to another machine before, with something on its way: it does not run on until it ends."""
+    import threading
+
+    from fjotur import wire
+    from fjotur.meet import DROPS_EVERY_S
+
+    folder, ended = tmp_path / "pool", threading.Event()
+    members.create(folder)
+    point = MeetingPoint(None, members=Members(folder), coordinators={"c:front": b"front-secret"})
+
+    def come(credential, message):
+        raw = socket.create_connection(point.address, timeout=10)
+        link = _Link(_context(credential.secret.encode(), server=False, identity=credential.identity()).wrap_socket(raw), 2**20)
+        link.send({**wire.hello_versions(), **message})
+        return link
+
+    def look():  # as the meeting point's program does
+        while not ended.wait(DROPS_EVERY_S):
+            point.drop_revoked()
+
+    looking = threading.Thread(target=look, daemon=True)
+    try:
+        mbp, at = members.take_invite(members.invite(folder, "mbp", address(point)))
+        pc, _ = members.take_invite(members.invite(folder, "pc", address(point)))
+        other, _ = members.take_invite(members.invite(folder, "other", address(point)))
+        unit, theirs = come(mbp, {"hello": "mbp.cpu", "id": "p1"}), come(other, {"hello": "other.cpu", "id": "p2"})
+        assert wait_here(point, "mbp.cpu") and wait_here(point, "other.cpu")
+        asking = come(pc, {"to": "mbp.cpu"})
+        assert asking.receive() == {"ok": True}
+        bystander = come(pc if taken_out != "the one that asked" else mbp, {"to": "other.cpu"})
+        if taken_out == "the one that asked":
+            assert bystander.receive() == {"ok": True}
+        looking.start()
+        for n in range(3):  # one works through the other, over more than one look
+            asking.send({"n": n})
+            assert unit.receive() == {"n": n}
+            time.sleep(DROPS_EVERY_S / 2)
+        members.remove(folder, "pc" if taken_out == "the one that asked" else "mbp")
+        began = time.monotonic()
+        for link in (asking, unit):
+            link.sock.settimeout(DROPS_EVERY_S + 3)
+            with pytest.raises(Exception) as why:
+                link.receive()
+            assert not isinstance(why.value, TimeoutError)  # told that it has ended, not left waiting
+        assert time.monotonic() - began < DROPS_EVERY_S + 2
+        if taken_out == "the one that asked":  # and those who stay notice nothing
+            bystander.send({"still": True})
+            assert theirs.receive() == {"still": True}
+            assert members.ask_pool(at, mbp)["role"] == "owner"
+    finally:
+        ended.set()
+        point.close()
+
+
+def test_a_list_of_members_that_cannot_be_read_takes_no_one_out(pool):
+    folder, point = pool
+    credential, _ = members.take_invite(members.invite(folder, "mbp", address(point)))
+    assert hello(point, credential.identity(), credential.secret.encode(), "mbp.cpu") is None and wait_here(point, "mbp.cpu")
+    whole = (folder / "members.json").read_text()
+    (folder / "members.json").write_text("")
+    assert point.drop_revoked() == [] and point.came("mbp.cpu", 0)
+    (folder / "members.json").write_text(whole)
+    members.remove(folder, "mbp")
+    assert point.drop_revoked() == ["mbp.cpu"]
+
+
 def test_a_member_is_put_through_to_the_pools_units_only_where_its_role_has_it_so(tmp_path):
     """A unit of the pool is reached by the pool's coordinators and by the machines of its owner, which hand work to one
     another by way of the meeting point; by no one else, whatever they say of themselves."""

@@ -52,6 +52,9 @@ def page_relay(token_file: pathlib.Path, timeout: float = 90.0):
     return relay
 
 
+DROPS_EVERY_S = 1.0  # how soon a machine taken out of the pool has nothing open here any more
+
+
 def port_taken(bind: str, port: int) -> str:
     """Why the meeting point cannot listen, said so its owner can find what holds the port. A program that listens on
     one address of this machine only (``tailscale serve --tcp``, which listens on the tailnet's address) keeps every
@@ -68,7 +71,7 @@ def main(argv=None, environ=os.environ) -> None:
     parser.add_argument("--allow-non-loopback", action="store_true")
     parser.add_argument("--members", default=None, help="the pool's members folder: each machine comes in by its own credential")
     parser.add_argument("--accept-shared-secret", action="store_true", help="with --members: still take machines on the shared secret")
-    parser.add_argument("--every", type=float, default=5.0, help="seconds between drops of machines taken out")
+    parser.add_argument("--every", type=float, default=DROPS_EVERY_S, help="seconds between drops of machines taken out")
     parser.add_argument("--page-token", default=None, help="the driver host's page token file: members' asks are handed to its interface")
     parser.add_argument("--home-network", action="store_true",
                         help="listen on every address of this machine, for the machines on its home network to come to without a tailnet; "

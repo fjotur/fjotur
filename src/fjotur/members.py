@@ -204,6 +204,13 @@ class Members:
     def _members(self) -> dict:
         return (_read(self.folder / "members.json") or {}).get("members", {})
 
+    def known(self) -> bool:
+        """Whether the list of members can be read now, and holds any."""
+        try:
+            return bool(self._members())
+        except (OSError, ValueError):
+            return False
+
     def revoked_machines(self) -> set[str]:
         folder = self.folder / "revoked"
         return {p.name for p in folder.iterdir()} if folder.exists() else set()

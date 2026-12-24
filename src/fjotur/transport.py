@@ -36,6 +36,7 @@ import ssl
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
 from . import wire
@@ -600,6 +601,8 @@ class MeetingPoint:
         self.address = self._listener.getsockname()[:2]
         self._came = threading.Condition()
         self._links: dict[str, list[_Link]] = {}
+        # Every connection a machine has open here, waiting or put through, by who came in on it: for as long as it is.
+        self._open: weakref.WeakKeyDictionary[_Link, str] = weakref.WeakKeyDictionary()
         self._closed = False
         self._unverified = _Unverified()
         threading.Thread(target=self._accept, name="meeting-point", daemon=True).start()
@@ -655,6 +658,9 @@ class MeetingPoint:
             late.cancel()
             greeted_now()
             link.max_message = self._max_message
+            if self._members and not identity.startswith("j:") and identity not in self._coordinators:
+                with self._came:
+                    self._open[link] = identity
             if self._members and identity.startswith(("j:", "m:")) and ("join" in hello or "leave" in hello or "models" in hello or "display_name" in hello):
                 return self._joining(link, identity, hello)
             if self._members and identity.startswith("m:") and "asks" in hello:
@@ -812,6 +818,8 @@ class MeetingPoint:
                 link.send({"machine": machine, "display_name": shown})
             elif identity.startswith("m:") and "leave" in hello:
                 self._members.leave(identity)
+                with self._came:
+                    self._open.pop(link, None)  # the one it is told on that it has left
                 self.drop_revoked()
                 link.send({"left": True})
             else:
@@ -911,9 +919,10 @@ class MeetingPoint:
             self.reports[driver] = {**report, "role": "owner", "reported_at": time.time(), **({"display_name": shown} if shown else {})}
 
     def drop_revoked(self) -> list[str]:
-        """Close what devices that may no longer come in still have open: machines taken out, and devices on the
-        shared secret whose machine now has a credential. The names dropped."""
-        if not self._members:
+        """End what devices that may no longer come in still have open: machines taken out, and devices on the
+        shared secret whose machine now has a credential. Every connection of theirs, waiting or put through to
+        another with something on its way, from whichever side it was asked for. The names dropped."""
+        if not self._members or not self._members.known():  # a list that cannot be read just now takes no one out
             return []
         dropped = []
         with self._came:
@@ -927,6 +936,11 @@ class MeetingPoint:
                 self._seen.pop(name, None)
                 dropped.append(name)
             self._came.notify_all()
+            still_open = list(self._open.items())
+        gone = {identity for identity in {identity for _, identity in still_open} if self._members.secret_for(identity) is None}
+        for link, identity in still_open:
+            if identity in gone:
+                link.abort()  # whoever carries it wakes, and ends the other side with it
         return dropped
 
     def _answers(self, link: _Link) -> bool:
