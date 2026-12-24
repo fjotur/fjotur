@@ -53,8 +53,10 @@ PYTHON_UTF8 = {"PYTHONIOENCODING": "utf-8"}
 
 def _printed(words: list[str]) -> str:
     """What a short system command printed; OSError when it could not be run or did not end in time."""
+    from ..install_release import whole_path
+
     try:
-        return subprocess.run(words, capture_output=True, text=True, errors="replace", timeout=20, **NO_WINDOW).stdout
+        return subprocess.run(whole_path(words), capture_output=True, text=True, errors="replace", timeout=20, **NO_WINDOW).stdout
     except subprocess.TimeoutExpired as e:
         raise OSError(f"{words[0]} did not end within 20 s") from e
 
@@ -1010,8 +1012,10 @@ def _free_of(folder: pathlib.Path) -> int | None:
 
 def service(args, settings_path: pathlib.Path) -> None:
     """Install or remove the service that keeps this host running, with this Python and this code."""
+    from ..install_release import whole_path
+
     def run(words):
-        done = subprocess.run(words, capture_output=True, text=True, errors="replace")
+        done = subprocess.run(whole_path(words), capture_output=True, text=True, errors="replace")
         if done.returncode:  # what the tool said is the reason; it must reach whoever installs
             raise SystemExit(f"{' '.join(words[:2])} failed ({done.returncode}): {(done.stderr or done.stdout).strip()}")
         return done.stdout

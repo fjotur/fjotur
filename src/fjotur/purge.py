@@ -17,6 +17,7 @@ import subprocess
 from typing import Callable, Mapping, Sequence
 
 from .host.keep import cache_folder
+from .install_release import whole_path
 
 
 @dataclasses.dataclass(frozen=True)
@@ -149,8 +150,8 @@ def remove_after_exit(paths: Sequence[pathlib.Path], start: Callable[[list[str]]
     """Have ``paths`` removed once the programs running from them have ended; why not, where that could not start."""
     encoded = base64.b64encode(after_exit_script(paths).encode("utf-16-le")).decode("ascii")
     try:
-        start(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
-               "-EncodedCommand", encoded])
+        start(whole_path(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
+                          "-EncodedCommand", encoded]))
     except OSError as error:
         return str(error)
     return None

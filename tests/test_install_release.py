@@ -480,3 +480,23 @@ def test_windows_programs_are_started_where_they_belong_not_from_the_folder_one_
     assert at("nvidia-smi") == ["D:\\Win\\System32\\nvidia-smi.exe", "-x"]  # there or not: never one lying nearby
     assert at("powershell") == ["D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-x"]
     assert at("C:\\envs\\python.exe") == ["C:\\envs\\python.exe", "-x"] and whole_path(["nvidia-smi"], "linux") == ["nvidia-smi"]
+
+
+def test_no_windows_program_is_started_by_its_name_alone():
+    """Every start of one goes by ``whole_path``, or by a runner that does (``run`` handed in where the host is put
+    together): one that asks for an administrator's rights above all."""
+    import ast
+
+    source, bare = pathlib.Path(install_release.__file__).parent, []
+    runners = {"host/inventory.py", "host/network.py", "host/service.py", "install_release.py"}  # what they are given goes by it
+    for path in source.rglob("*.py"):
+        name = path.relative_to(source).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        whole = {id(arg) for call in ast.walk(tree) if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "whole_path" for arg in call.args}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant) and id(node) not in whole and name not in runners:
+                if str(node.elts[0].value).lower().removesuffix(".exe") in {"powershell", "schtasks", "taskkill", "nvidia-smi", "netsh", "reg", "cmd"}:
+                    bare.append(f"{name}:{node.lineno}")
+        if "Start-Process powershell" in path.read_text(encoding="utf-8"):
+            bare.append(f"{name}: Start-Process by name")
+    assert bare == []

@@ -189,6 +189,6 @@ def test_a_connection_that_ends_early_is_a_download_that_broke_off_and_a_whole_f
     into = tmp_path / "fjotur.whl"
     with pytest.raises(OSError, match="broke off .3 of 10 bytes."):
         fetch(lambda url, timeout: Answer(b"abc", 10), "https://example.invalid/x", into)
-    for length in (3, None):
+    for length in (3, None, "", "many", "-1"):  # and what is no length says nothing of it
         fetch(lambda url, timeout, length=length: Answer(b"abc", length), "https://example.invalid/x", into)
         assert into.read_bytes() == b"abc"

@@ -174,6 +174,8 @@ def end_one(process: subprocess.Popen) -> None:
 
 def end_tree(process: subprocess.Popen) -> None:
     """Windows, where a virtual environment's ``python.exe`` starts the real one: the process and all it started."""
-    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+    from ..install_release import whole_path
+
+    subprocess.run(whole_path(["taskkill", "/PID", str(process.pid), "/T", "/F"]), capture_output=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     process.kill()

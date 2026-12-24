@@ -18,6 +18,8 @@ import shutil
 import subprocess
 from typing import Callable, Protocol, Sequence
 
+from .install_release import whole_path
+
 DOWNLOAD = "https://tailscale.com/download"
 
 
@@ -88,10 +90,11 @@ class WindowsFirewall:
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         if elevated:
             # Start-Process -Verb RunAs is how a program asks for the administrator's approval (the system's own prompt).
-            script = (f"Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden "
+            itself = whole_path(["powershell"])[0].replace("'", "''")
+            script = (f"Start-Process '{itself}' -Verb RunAs -Wait -WindowStyle Hidden "
                       f"-ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'")
             encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-        return self._run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        return self._run(whole_path(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]),
                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
 
     def allowed(self, port: int) -> bool:
