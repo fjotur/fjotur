@@ -181,9 +181,12 @@ describe("summary", () => {
     const lendsNothing: Status = { ...status, lent: {} };
     const none = view.machines(lendsNothing, pool, NOW);
     expect(view.summary(none, view.models(catalog, none, pool)).devices).toBe(3); // a machine lending nothing is still one row
-    const roomy: Status = { ...status, lent: { "mini.gpu": { state: "running", memory_bytes: 64 * G } } };
-    const more = view.machines(roomy, pool, NOW);
-    expect(view.summary(more, view.models(catalog, more, pool)).largest).toBe("m72");
+    const largest = (gib: number) => {
+      const more = view.machines({ ...status, lent: { "mini.gpu": { state: "running", memory_bytes: gib * G } } }, pool, NOW);
+      return view.summary(more, view.models(catalog, more, pool)).largest;
+    };
+    expect(largest(64)).toBe("m14"); // with the PC's 10, the 70 GB model would leave less than a tenth of 74: the host turns it down
+    expect(largest(68)).toBe("m72");
   });
 
   test("says nothing it does not know when memory is not reported", () => {
@@ -700,6 +703,22 @@ describe("model families", () => {
     expect(view.readArrangement("{")).toBeNull();
     expect(view.readArrangement(JSON.stringify({ v: 2, groups: [] }))).toBeNull();
     expect(view.readArrangement(JSON.stringify({ v: 1, groups: [{ id: "x", name: 3, models: [] }] }))).toBeNull();
+  });
+});
+
+describe("a model that keeps a part of its file on the disk", () => {
+  const file = 28.3 * G, kept = 17.6 * G;
+  const split: Catalog = { models: { q: { layers: 40, whole: { size: file, in_memory: kept } }, all: { layers: 40, whole: { size: file } } } };
+  const [q, all] = view.models(split, [], null);
+  test("is weighed by what it takes in memory; one without that figure by its whole file", () => {
+    expect([q.size, all.size]).toEqual([kept, file]);
+    expect(view.memoryFit(q, 26 * G)).toMatchObject({ bytes: kept, tone: "yellow" });
+    expect(view.memoryFit(all, 26 * G).tone).toBe("red");
+  });
+  test("the largest model the pool is said to run is one the host takes: it leaves a tenth of what is lent", () => {
+    const lends = (gib: number) => view.machines({ ...status, lent: { "mini.gpu": { state: "running", memory_bytes: gib * G } } }, null, NOW);
+    expect(view.summary(lends(20), [q, all]).largest).toBe("q");
+    expect(view.summary(lends(19), [q, all]).largest).toBe(null);
   });
 });
 

@@ -200,7 +200,9 @@ export interface NoPool {
 }
 
 export interface Catalog {
-  models: Record<string, { layers: number; whole?: { size: number } }>;
+  // `size` is the file, which is what a download takes; `in_memory` what of it a device keeps in memory, where a part
+  // is read from the disk as it is needed. Without it, all of the file is.
+  models: Record<string, { layers: number; whole?: { size: number; in_memory?: number } }>;
 }
 
 export interface Endpoint {

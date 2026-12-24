@@ -386,7 +386,8 @@ export async function mockApi({ base = "./mock", fetchImpl = fetch, clock = () =
     // The model is served six seconds after it is asked for; one larger than what is lent is refused, as the host does.
     serveModel: async (name) => {
       const was = Object.keys(pool.models || {}).find((n) => !pool.models![n].why_not) ?? "";
-      const size = catalog.models?.[name]?.whole?.size ?? 0;
+      const whole = catalog.models?.[name]?.whole;
+      const size = (whole?.in_memory ?? whole?.size ?? 0) / 0.9;
       const lent = 28 * 2 ** 30;
       if (size > lent) throw new ApiError("does_not_fit", "does not fit", { short_gib: (size - lent) / 2 ** 30 }, 409);
       const placed = pool.models![was];

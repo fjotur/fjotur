@@ -54,7 +54,7 @@ export interface MachineView {
 export interface ModelView {
   name: string;
   layers: number;
-  size: number | null;
+  size: number | null; // what its weights take in memory
   ready: string[];
   downloading: (ModelOnMachine & { machine: string }) | null;
   failed: (ModelOnMachine & { machine: string }) | null;
@@ -415,7 +415,7 @@ export function models(catalog: Catalog | null, list: MachineView[], pool: Pool 
     return {
       name,
       layers: m.layers,
-      size: m.whole?.size ?? null,
+      size: m.whole?.in_memory ?? m.whole?.size ?? null,
       ready: where.filter((w) => w.state === "ready").map((w) => w.machine),
       downloading: where.find((w) => w.state === "downloading") || null,
       failed: where.find((w) => w.state === "failed") || null,
@@ -483,7 +483,7 @@ export interface Summary {
 export function summary(list: MachineView[], modelList: ModelView[]): Summary {
   const online = list.filter((m) => m.state !== "offline");
   const lent = lendingNow(list);
-  const fits = lent == null ? null : modelList.filter((m) => m.size != null && m.size <= lent).sort((a, b) => (b.size || 0) - (a.size || 0))[0] || null;
+  const fits = lent == null ? null : modelList.filter((m) => m.size != null && m.size <= lent * FILLS).sort((a, b) => (b.size || 0) - (a.size || 0))[0] || null;
   // A device is a card, a processor or a machine that lends nothing: the same rows the overview lists under it.
   const devices = list.reduce((n, m) => n + Math.max(1, m.units.length), 0);
   return { devices, online: online.length, lentBytes: lent, largest: fits ? fits.name : null };
