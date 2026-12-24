@@ -33,7 +33,7 @@ from .watchdog import FrontWatch
 from .plan import COMMANDS, lendable, on_card, pause_file_of, plan, propose, read_settings, unknown_left_out
 from .. import snapshot
 from ..app import versions
-from .service import HOST_PROCESS, Job, manager_for
+from .service import HOST_PROCESS, Job, StillRuns, manager_for
 from .started import Started
 from .supervise import Supervisor
 from . import again
@@ -1014,7 +1014,7 @@ def _free_of(folder: pathlib.Path) -> int | None:
 
 def service(args, settings_path: pathlib.Path) -> None:
     """Install or remove the service that keeps this host running, with this Python and this code."""
-    from ..install_release import whole_path
+    from ..install_release import STARTS_AT_LOGIN, whole_path
 
     def run(words):
         done = subprocess.run(whole_path(words), capture_output=True, text=True, errors="replace")
@@ -1041,12 +1041,22 @@ def service(args, settings_path: pathlib.Path) -> None:
     job = Job(args.name, str(program), ("-m", "fjotur.host", "run", "--forever", "--settings", str(settings_path),
                                         "--log", str(log)), str(code), alone=HOST_PROCESS)
     print(f"INSTALLING {job.name}: {job.program} {' '.join(job.arguments)} (in {job.workdir})")
-    print(manager.install(job))
+    still = None
+    try:
+        print(manager.install(job))
+    except StillRuns as said:
+        still = said
     if tray_here(platform.system()):  # the icon beside it, from the next login and now
         icon = Job(TRAY, str(program), ("-m", "fjotur.tray", "--settings", str(settings_path)), str(code), stays=False,
                    what="fjotur's icon: how this machine stands, and a way to its page")
         print(f"INSTALLING {icon.name}: {icon.program} {' '.join(icon.arguments)}")
-        print(manager.install(icon))
+        try:
+            print(manager.install(icon))
+        except StillRuns as said:
+            still = still or said
+    if still is not None:
+        print(still, file=sys.stderr)
+        raise SystemExit(STARTS_AT_LOGIN)  # told apart from a host that could not be installed, by whoever upgrades
 
 
 TRAY = "fjotur tray"

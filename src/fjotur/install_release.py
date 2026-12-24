@@ -314,6 +314,7 @@ def install(release: release_manifest.Release, files: pathlib.Path, places: Plac
     return env
 
 
+STARTS_AT_LOGIN = 75  # how ``fjotur install`` ends where what ran before does not: this version runs from the next login on
 STARTED = "host-started.json"  # what a host says once it is up, beside its settings (``host.started``)
 UP_FOR_S = 10.0  # it has turned this long: not one that ends as it begins
 WAIT_FOR_S = 600.0  # a slow machine builds its engine and takes stock before its host turns
@@ -407,7 +408,13 @@ def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: b
             started_file(places).unlink(missing_ok=True)
             run([str(places.in_env(env)), "install"])
             why = None if up(places, env, say=say) else f"it did not say so within {WAIT_FOR_S / 60:.0f} minutes"
-        except (OSError, subprocess.CalledProcessError) as error:  # (OSError: the program itself could not be run)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == STARTS_AT_LOGIN:
+                # Nothing is wrong with the new version, and going back would not end the old one either.
+                say(f"{env.name} is the version here from now on; the one before runs until this computer is restarted and logged in to")
+                return  # (every environment stays: the one that still runs is among them)
+            why = str(error)
+        except OSError as error:  # the program itself could not be run
             why = str(error)
         except KeyboardInterrupt:  # whoever waits had enough of it, which says nothing of the host
             say(f"not waited for any longer: {env.name} is the version here now, and its host may still be starting (`fjotur status`)")

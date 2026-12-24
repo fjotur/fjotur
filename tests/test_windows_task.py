@@ -148,3 +148,28 @@ def test_removing_one_that_does_not_end_says_so_and_still_removes_the_task():
     machine = Stubborn(processes=[(100, f"\"C:\\env\\Scripts\\pythonw.exe\" {ARGS}")])
     said = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).uninstall("fjotur host")
     assert "process 100" in said and machine.said[-1][1] == "/Delete"
+
+
+def test_installing_where_the_version_before_does_not_end_says_so_in_its_own_way(monkeypatch, capsys, tmp_path):
+    """Whoever upgrades tells it from a host that could not be installed, and does not go back for it."""
+    from types import SimpleNamespace
+
+    from fjotur import install_release
+    from fjotur.host import __main__ as host
+    from fjotur.host.service import StillRuns
+
+    installed = []
+
+    class Manager:
+        def install(self, job):
+            installed.append(job.name)
+            if job.name == "fjotur host":
+                raise StillRuns("what fjotur host ran before does not end")
+            return "installed"
+
+    monkeypatch.setattr(host, "manager_for", lambda *given: Manager())
+    monkeypatch.setattr(host, "tray_here", lambda system: True)
+    with pytest.raises(SystemExit) as ended:
+        host.service(SimpleNamespace(what="install-service", name="fjotur host", log=None), tmp_path / "host.toml")
+    assert ended.value.code == install_release.STARTS_AT_LOGIN and "does not end" in capsys.readouterr().err
+    assert installed == ["fjotur host", host.TRAY]

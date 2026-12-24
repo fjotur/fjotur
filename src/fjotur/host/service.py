@@ -81,6 +81,10 @@ def windows_task_xml(job: Job, user: str, start: str) -> str:
 """
 
 
+class StillRuns(SystemExit):
+    """What ran before does not end, so the new one is written down to run and not started: it starts at the next login."""
+
+
 class WindowsTask:
     """Task Scheduler, through ``schtasks``, as the user who runs this (no administrator rights)."""
 
@@ -100,7 +104,7 @@ class WindowsTask:
             path.write_text(windows_task_xml(job, self.user, start), encoding="utf-16")
             said += self.run(["schtasks", "/Create", "/TN", job.name, "/XML", str(path), "/F"])
         if left:  # Windows starts no second one beside it; the task as written now is what runs from the next login on
-            raise SystemExit(f"what {job.name} ran before does not end: {left}. The version just installed was not started beside "
+            raise StillRuns(f"what {job.name} ran before does not end: {left}. The version just installed was not started beside "
                              "it: restart the computer and log in, and it starts by itself")
         return said + self.run(["schtasks", "/Run", "/TN", job.name])
 
