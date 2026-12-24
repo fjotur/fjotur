@@ -495,7 +495,7 @@ def test_no_windows_program_is_started_by_its_name_alone():
         whole = {id(arg) for call in ast.walk(tree) if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "whole_path" for arg in call.args}
         for node in ast.walk(tree):
             if isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant) and id(node) not in whole and name not in runners:
-                if str(node.elts[0].value).lower().removesuffix(".exe") in {"powershell", "schtasks", "taskkill", "nvidia-smi", "netsh", "reg", "cmd"}:
+                if str(node.elts[0].value).lower().removesuffix(".exe") in {"powershell", "schtasks", "taskkill", "nvidia-smi", "netsh", "reg", "cmd", "wsl"}:
                     bare.append(f"{name}:{node.lineno}")
         if "Start-Process powershell" in path.read_text(encoding="utf-8"):
             bare.append(f"{name}: Start-Process by name")

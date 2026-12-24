@@ -137,8 +137,10 @@ def launch(worker, python: str) -> list[str]:
     settings name (WSL on Windows), as its own user; its standard input passes through, so it stops with the host."""
     run = getattr(worker.unit, "program", None)
     if run is not None and run.wsl:
-        return ["wsl.exe", "-d", run.wsl, *(["-u", run.wsl_user] if run.wsl_user else []), "--",
-                "env", f"PYTHONPATH={run.code}", run.python, "-m", worker.module, *worker.args]
+        from ..install_release import whole_path
+
+        return whole_path(["wsl.exe", "-d", run.wsl, *(["-u", run.wsl_user] if run.wsl_user else []), "--",
+                           "env", f"PYTHONPATH={run.code}", run.python, "-m", worker.module, *worker.args])
     return [python, "-m", worker.module, *worker.args]
 
 
