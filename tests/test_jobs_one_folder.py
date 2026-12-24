@@ -201,3 +201,18 @@ def test_a_job_service_that_runs_with_its_settings_elsewhere_still_takes_jobs(tm
     said.write_text(json.dumps({"at": time.time(), "machines": []}))
     code, out = run(nowhere, work)
     assert code == 0 and "handed in" in out, out
+
+
+def test_where_git_is_not_installed_a_folder_outside_it_goes_as_it_is_named(driver, work, monkeypatch):
+    """A new Ubuntu has none."""
+    def no_git(words, **more):
+        raise FileNotFoundError(2, "No such file or directory", words[0])
+    lend(driver, "--yes", "--no-install")
+    out = io.StringIO()
+    words = ["run", "--memory", "1", "--detach", "--yes", "--include", "count.sh", "--", "sh", "count.sh"]
+    assert command_run(words, cwd=work, out=out, interactive=False, here_platform="macos-arm64", host=driver, run=no_git) == 0, out.getvalue()
+    assert "1 files" in out.getvalue() and "handed in" in out.getvalue()
+    (work.parent / ".git").mkdir()  # and in a repository it cannot be told which files are its own
+    out = io.StringIO()
+    assert command_run(words, cwd=work, out=out, interactive=False, here_platform="macos-arm64", host=driver, run=no_git) == 2
+    assert "git is not installed" in out.getvalue()

@@ -124,7 +124,13 @@ class Hashes:
 
 
 def _git_root(cwd: pathlib.Path, run) -> pathlib.Path | None:
-    done = run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    try:
+        done = run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except FileNotFoundError:  # not installed: a folder outside any repository needs none
+        if any((at / ".git").exists() for at in (cwd, *cwd.parents)):
+            raise Stop("this folder is in a git repository, and git is not installed here, so which files are its own cannot be "
+                       "told: install git, or run this from a copy of the folder outside it") from None
+        return None
     return pathlib.Path(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip() else None
 
 
