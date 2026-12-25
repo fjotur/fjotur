@@ -118,28 +118,30 @@ its battery, you paused it or are using it, or less memory is free than you keep
 Or it stays at "First start: measuring speed".
 
 **What it means:** less memory is free than you keep for yourself, so Fjotur stopped the model, and the page fails to show
-it. We saw it on a computer with 6 GB; it can happen on others too. The pool is there, but it does not start.
+it. We saw it on computers with 6 and 8 GB; it can happen on others too. The pool is there, but it does not start.
 
 **What to do:**
 
 1. Close the programs that take the memory. Then open the file `host.toml` in a text editor. It is in `~/.config/fjotur` on
    Linux, `~/Library/Application Support/fjotur` on macOS, and `%APPDATA%\fjotur` on Windows.
-2. Add these two lines at the end. If the file already has a line `[yield]`, change `keep_free_gib` below it instead.
+2. Look at `memory_gib` under `[[unit]]`. What was free beside what you keep when you pressed Create is written there, and
+   closing programs later does not change it. For the smallest model, make it 1.2 if it is less; for another, the size of
+   its download, a sixth more, and half a GB (tried only with the smallest).
+3. On a computer with about 6 GB, also add these two lines at the end of the file. If it already has a line `[yield]`,
+   change `keep_free_gib` below it instead.
 
    ```toml
    [yield]
    keep_free_gib = 2.5
    ```
 
-3. In the same file, look at `memory_gib` under `[[unit]]`. If little memory was free beside what you keep when you pressed
-   Create, it is 0 or very small, and closing programs later does not change it. Write 1.2 there for the smallest model; for another,
-   the size of its download, a sixth more, and half a GB (tried only with the smallest).
 4. Open a new terminal window and run `fjotur install`, which starts Fjotur again. The page comes back, and the model
    answers about half a minute later.
 
-2.5 was enough with 6 GB and the smallest model. If the page goes blank again, use a smaller number; your other programs
-then have less. (tried on Ubuntu 24.04 with 6 GB. In a virtual Mac with 8 GB, for a pool made in a terminal, keeping 2 and
-lending 1.7 worked, and keeping less alone did not; both were set there without editing the file. Not tried on Windows)
+If the page goes blank again, add the lines of step 3, or use a smaller number in them; your other programs then have less.
+(tried on Ubuntu 24.04 with the smallest model: with 6 GB all four steps, with 8 GB without step 3. In a virtual Mac with 8 GB,
+for a pool made in a terminal, keeping 2 and lending 1.7 worked, and keeping less alone did not; both were set there without
+editing the file. Not tried on Windows)
 
 **To avoid it:** before pressing Create, type a smaller number in "Keep for myself" on the same page. With 6 GB, 1 was
 enough for the smallest model.
@@ -382,8 +384,8 @@ model about as large as what is lent, it may still happen.
    have less; 1 GB in place of 4 was enough when we tried, and nothing between was tried.
 
 Then run `fjotur install`, which starts Fjotur again: with room, the model is back within a minute. Without room it does
-not help: the model was stopped again after 23 seconds. If `fjotur status` says `0 GiB`, or very little, in the line of the
-processor, little was free when the pool was made, and what is lent has to be raised as well: do the
+not help: the model was stopped again after 23 seconds. If `fjotur status` says less than the model takes in the line of
+the processor (1.2 GiB for the smallest), little was free when the pool was made, and what is lent has to be raised as well: do the
 [steps for the blank page](#the-page-goes-blank-while-the-pool-is-being-created), also where the page is not blank.
 
 Do not wait for the model to come back by itself on a computer with little memory. It does so only with about 2 GB to
