@@ -90,6 +90,7 @@ def test_linux_takes_stock_from_proc_and_its_cards_from_nvidia_smi():
     prober = inv.prober_for("Linux", canned(smi), "x86_64")
     prober.read, prober.allowed, prober._nodes = files.__getitem__, lambda: {0, 1, 2, 3, 4, 5}, TwoNodes()
     prober.listdir = lambda path: []  # (no other cards)
+    prober.limits = types.SimpleNamespace(memory=lambda: None, processors=lambda: None)  # (none here, whatever the tests are held to)
     cpu = prober.processor()
     assert cpu == inv.Processor("Linux", "x86_64", "Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz", 4, 6,
                                 16070000 * 1024, (4, 4))  # the logical processors this process may run on: 6 of 8
