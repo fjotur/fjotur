@@ -32,7 +32,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..contract import Array, ChunkRef, JobState, LayerState, Output, Sampling, Update, version_after
-from ..engine import EngineError, by_a_temperature_alone
+from ..engine import EngineError, by_a_temperature_alone, last_fits, read_fits, taken_back_fits, tokens_fit
 from .layout import pieces, same_weights
 
 STEP = 256  # what a layer remembers grows by this many tokens at a time
@@ -314,8 +314,12 @@ class TorchEngine:
         for inputs, targets in examples:
             if isinstance(inputs, Array) == chunk.reads_tokens:
                 raise EngineError("this chunk reads " + ("tokens" if chunk.reads_tokens else "a hidden state"))
+            targets = list(targets)
+            tokens_fit(targets, int((source.held["table"]["table"] if source.tied else named["scores.head"]).shape[0]))  # (the rows a loss is read at)
             if chunk.reads_tokens:
-                h = source.held["table"]["table"][torch.tensor(list(inputs), device=self._device)][None]
+                inputs = list(inputs)
+                tokens_fit(inputs, int(source.held["table"]["table"].shape[0]))
+                h = source.held["table"]["table"][torch.tensor(inputs, device=self._device)][None]
             else:
                 h = self._from_array(inputs)
             length = h.shape[1]
@@ -330,7 +334,7 @@ class TorchEngine:
             x = _norm(h, named["scores.norm"], source.eps)
             out = source.held["table"]["table"] if source.tied else named["scores.head"]
             logits = (x @ out.T)[0].float()
-            total = total + F.cross_entropy(logits, torch.tensor(list(targets), device=self._device), reduction="sum")
+            total = total + F.cross_entropy(logits, torch.tensor(targets, device=self._device), reduction="sum")
             positions += length
         return total, positions
 
@@ -515,8 +519,7 @@ class TorchEngine:
     def _rewind(self, ref: ChunkRef, job: str, count: int) -> None:
         chunk = self._chunk(ref)
         self._state(chunk, job)
-        if count > chunk.read[job]:
-            raise EngineError(f"cannot take back {count} tokens of {job}: only {chunk.read[job]} were read")
+        taken_back_fits(count, chunk.read[job], job)
         chunk.read[job] -= count  # what lies beyond is written over by the next pass
 
     def _run(self, ref, job, tokens, hidden, rewind, last, sampling, with_scores) -> Output:
@@ -527,6 +530,18 @@ class TorchEngine:
             raise EngineError("pass either tokens or a hidden state")
         if (tokens is not None) != chunk.reads_tokens:
             raise EngineError("this chunk reads " + ("tokens" if chunk.reads_tokens else "a hidden state"))
+        if tokens is not None:  # (refused before anything of the job is touched: a card takes a row past the table's end its own way)
+            tokens = list(tokens)
+            tokens_fit(tokens, int(chunk.source.held["table"]["table"].shape[0]))
+            length = len(tokens)
+        else:  # (likewise: what is not one job's stream of this model's width is not computed on)
+            wide = int(chunk.source.width)
+            if not isinstance(hidden, Array) or len(hidden.shape) != 3 or hidden.shape[0] != 1 or hidden.shape[2] != wide or hidden.dtype != self._dtype_name:
+                raise EngineError(f"a hidden state of {getattr(hidden, 'shape', None)} in {getattr(hidden, 'dtype', None)}, "
+                                  f"where this chunk reads (1, positions, {wide}) in {self._dtype_name}")
+            length = hidden.shape[1]
+        if chunk.gives_scores:
+            last_fits(last, length)
         self._rewind(ref, job, rewind)
         state, source, before = self._state(chunk, job), chunk.source, chunk.read[job]
         with torch.inference_mode():
@@ -654,6 +669,7 @@ class TorchEngine:
             chunk = self._chunk(ref)
             if not state.same_model_as(ref):
                 raise EngineError(f"state for {job} comes from a different model chunk")
+            read_fits(state.tokens_read, job)
             missing = [n for n in chunk.numbers if n not in state.layers]
             if missing:
                 raise EngineError(f"state for {job} lacks layers {missing}")

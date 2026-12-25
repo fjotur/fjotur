@@ -9,6 +9,9 @@ after it, for several read in one pass, and after some are taken back. Skipped u
 is already on this machine.
 """
 
+import dataclasses
+import math
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -113,3 +116,79 @@ def test_sizes_are_in_the_number_type_held_in_memory():
     assert wide.used_bytes() == 0  # asking loaded nothing
     wide.close()
     narrow.close()
+
+
+def graphics():
+    """The graphics device torch can compute on here, if any."""
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cuda" if torch.cuda.is_available() else None
+
+
+@pytest.mark.parametrize("where", ["cpu", "graphics"])
+def test_a_token_the_model_has_not_and_a_count_that_is_no_count_are_refused_before_the_job_is_touched(where):
+    on_this_machine(REPO)
+    device = graphics() if where == "graphics" else "cpu"
+    if device is None:
+        pytest.skip("no graphics device torch computes on here")
+    engine = TorchEngine(device, "float32" if device == "cpu" else "bfloat16")
+    engine.load(WHOLE)
+    tokens = int(engine._chunks[WHOLE].source.held["table"]["table"].shape[0])
+    prompt = [785, 6722, 315, 9625, 374]
+    try:
+        for job in ("asked", "never asked"):
+            engine.run(WHOLE, job, tokens=prompt)
+        for token in (tokens, tokens + 1, 10**6, 2**31, 2**40, -1, -tokens - 1, True, 1.0, "3", None):
+            with pytest.raises(EngineError, match="not a token of this model"):
+                engine.run(WHOLE, "asked", tokens=[token])  # one position: the step a card plays back
+            with pytest.raises(EngineError, match="not a token of this model"):
+                engine.run(WHOLE, "asked", tokens=[9, token])  # several
+            with pytest.raises(EngineError, match="not a token of this model"):
+                engine.run(WHOLE, "asked", tokens=[token], rewind=len(prompt))  # (nothing is taken back for a pass that is refused)
+            with pytest.raises(EngineError, match="not a token of this model"):
+                list(engine.generate(WHOLE, "writes", [3, token], 2))
+        for count in (-1, -len(prompt), -(2**40), True, 1.0, "1", None):
+            with pytest.raises(EngineError, match="that is not a number of tokens"):
+                engine.rewind(WHOLE, "asked", count)
+            with pytest.raises(EngineError, match="that is not a number of tokens"):
+                engine.run(WHOLE, "asked", tokens=[9], rewind=count)
+        for last in (0, 3, -1, 1.5, True, "1", None, 2**40):
+            with pytest.raises(EngineError, match="asked for the last"):
+                engine.run(WHOLE, "asked", tokens=[9, 9], rewind=2, last=last, with_scores=True)  # (nor for one asked about positions it has not)
+        front, back = (dataclasses.replace(WHOLE, part=part) for part in (Part(0, 3, True, False), Part(3, None, False, True)))
+        engine.load(front), engine.load(back)
+        stream = engine.run(front, "fed", tokens=prompt).hidden
+        engine.run(back, "fed", hidden=stream)
+        one, positions, wide = stream.shape
+        each = len(stream.data) // (positions * wide)
+        for shape in ((2, positions, wide), (1, positions, wide * 2), (1, positions, wide + 1), (positions * wide,), (1, 1, positions, wide), (0,)):
+            with pytest.raises(EngineError, match="where this chunk reads"):
+                engine.run(back, "fed", hidden=Array(shape, stream.dtype, bytes(math.prod(shape) * each)), rewind=1)
+        with pytest.raises(EngineError, match="where this chunk reads"):
+            engine.run(back, "fed", hidden=Array(stream.shape, "int16" if each == 2 else "int32", stream.data), rewind=1)
+        assert engine.tokens_read(back, "fed") == len(prompt)
+        state = engine.export_state(WHOLE, "asked")
+        for read in (-1, True, 1.0, None):
+            with pytest.raises(EngineError, match="that is not a number of tokens"):
+                engine.import_state(WHOLE, "wrong", dataclasses.replace(state, tokens_read=read))
+        # It stands as it stood: what it reads next is what a job that was never asked reads.
+        assert engine.tokens_read(WHOLE, "asked") == len(prompt)
+        assert np.array_equal(scores(engine.run(WHOLE, "asked", tokens=[9], with_scores=True)), scores(engine.run(WHOLE, "never asked", tokens=[9], with_scores=True)))
+    finally:
+        engine.close()
+
+
+def test_a_loss_is_taken_on_tokens_the_model_has_and_no_others():
+    on_this_machine(REPO)
+    engine = TorchEngine("cpu", "float32")
+    engine.load(WHOLE)
+    tokens = int(engine._chunks[WHOLE].source.held["table"]["table"].shape[0])
+    try:
+        assert engine.evaluate(WHOLE, [([785, 6722, 315], [6722, 315, 9625])])[1] == 3
+        for token in (tokens, 10**6, -1, True, 1.0):
+            with pytest.raises(EngineError, match="not a token of this model"):
+                engine.evaluate(WHOLE, [([785, token, 315], [6722, 315, 9625])])
+            with pytest.raises(EngineError, match="not a token of this model"):
+                engine.evaluate(WHOLE, [([785, 6722, 315], [6722, token, 9625])])
+    finally:
+        engine.close()

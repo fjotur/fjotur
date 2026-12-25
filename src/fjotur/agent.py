@@ -15,6 +15,7 @@ Loading and unloading happen while the agent's bookkeeping is locked, so
 from __future__ import annotations
 
 import inspect
+from numbers import Integral
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
@@ -651,6 +652,8 @@ class DeviceAgent:
         wrong after position ``at``; the text goes on like this". Refused if
         the job has not read that far."""
         _counts_what_it_is_given(sampling, ref, tokens, None)
+        if not isinstance(max_tokens, Integral) or isinstance(max_tokens, bool):  # (said before the job is touched: an engine counts by it only after it has read)
+            raise TypeError(f"max_tokens is a whole number, not {str(max_tokens)[:40]!r}")
         if at is not None:
             self.stop(job, ref)
             if not self.idle(job, ref, wait):
@@ -663,9 +666,9 @@ class DeviceAgent:
         work = self._begin(chunk_id, ref, job, "generate")
         with self._lock:
             self._stood.pop((ref, job), None)
-        work.read = len(tokens)
         shared = any(slot.batch for slot in self._table if slot.name == work.slot)
         try:
+            work.read = len(tokens)  # (under the same care as the engine's refusal: what came as tokens may be nothing that has a length)
             source = self._engine.generate(
                 ref, job, tokens, max_tokens, sampling, frozenset(stop), shared=shared, lane=work.slot
             )

@@ -613,3 +613,16 @@ def test_how_long_a_job_may_grow_reaches_the_engine_with_the_rows_that_say_it():
     assert engine.rooms == {"0": 8192}
     agent.assign([one_slot(WHOLE)])  # a row that says nothing: the engine's own default
     assert engine.rooms == {}
+
+
+def test_asked_to_write_after_what_is_no_list_of_tokens_the_seat_is_given_back():
+    agent, _ = agent_with(one_slot(WHOLE, seats=2))
+    for n, tokens in enumerate((1, None, True, 1.5) * 3):  # more often than there are seats
+        with pytest.raises(TypeError):
+            agent.generate(f"g{n}", WHOLE, "job", tokens, 2)
+    assert not agent._working
+    for n, most in enumerate((1.5, "2", None, [2]) * 3):  # (nor after how many to write that is no whole number: nothing of the job is read first)
+        with pytest.raises(TypeError, match="max_tokens is a whole number"):
+            list(agent.generate(f"m{n}", WHOLE, "job", PROMPT, most))
+    assert not agent._working and agent.tokens_read(WHOLE, "job") == 0
+    assert len(list(agent.generate("g", WHOLE, "job", PROMPT, 2))) == 2

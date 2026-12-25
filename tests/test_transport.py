@@ -327,6 +327,26 @@ def test_a_request_that_is_not_well_formed_is_refused_and_the_device_keeps_servi
     assert alone(remote, "after") == alone(net.agents["z"], "local")
 
 
+def test_asked_to_write_with_what_is_not_well_formed_the_caller_is_told_and_the_seat_is_free(net):
+    """Also what an engine only looks at when it is asked for the first token: told as of any other request, and
+    not by a connection that ends without a word."""
+    remote = net.device("z", WHOLE, seats=2)
+    for _ in range(3):  # (more often than there are seats)
+        for most in ("3", None, [3], {"a": 3}, 1.5):
+            with pytest.raises(AgentError, match="not well formed"):
+                list(remote.generate("c", WHOLE, "j", PROMPT, most))
+    assert not net.agents["z"]._working and not net.servers["z"].failures
+    assert alone(remote, "after") == alone(net.agents["z"], "local")
+
+
+def test_weights_named_by_what_is_no_name_are_not_allowed_and_the_device_keeps_serving(net):
+    remote = net.device("z", WHOLE)
+    for no_name in ([1], {"a": 1}, ["m"], 1, None, True):
+        with pytest.raises(AgentError, match="weights not allowed on this device"):
+            remote.run("c", dataclasses.replace(WHOLE, weights=no_name), "j", tokens=PROMPT)
+    assert alone(remote, "after") == alone(net.agents["z"], "local")
+
+
 def test_a_device_hands_on_only_to_peers_it_was_told_about(net):
     x = net.device("x", BACK)
     y = net.device("y", FRONT)

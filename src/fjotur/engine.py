@@ -14,6 +14,7 @@ about each job, and ``rewind`` takes back the last tokens it read.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping, Sequence
+from numbers import Integral
 from typing import Protocol
 
 from .contract import Allowed, Array, ChunkRef, JobState, Output, Sampling, Update
@@ -49,6 +50,55 @@ def allowed_fit(allowed, last: int, gives_scores: bool) -> None:
     for mask in allowed.masks:
         if mask.dtype != "uint8" or tuple(mask.shape) != (len(mask.data),):
             raise EngineError(f"a set of allowed tokens of shape {tuple(mask.shape)} in {mask.dtype}: it is one row of bytes (uint8)")
+
+
+def _whole_number(n) -> bool:
+    return isinstance(n, Integral) and not isinstance(n, bool)
+
+
+def tokens_fit(tokens, table: int) -> None:
+    """Refuses tokens a model whose token table has ``table`` rows does not have: anything but whole numbers from
+    0 to the last row's. For an engine to ask before a pass touches anything of the job: a token is the number of
+    a row, and not every library an engine computes with looks whether the table has the row it is asked for."""
+    for token in tokens:
+        if not _whole_number(token) or not 0 <= token < table:
+            raise EngineError(f"not a token of this model: {str(token)[:40]!r} (its tokens are 0 to {table - 1})")
+
+
+def last_fits(last, length: int) -> None:
+    """The last positions a pass is asked about are some of its own: a whole number, 1 to as many as it reads.
+    Held before anything of the job is touched: a pass refused leaves the job as it stood."""
+    if not _whole_number(last) or not 1 <= last <= length:
+        raise EngineError(f"asked for the last {str(last)[:40]} positions of a pass over {length}")
+
+
+def taken_back_fits(count, read: int, job: str) -> None:
+    """Refuses to take back what is not a number of tokens a job that has read ``read`` can give back: anything
+    but a whole number from 0 to that many."""
+    if not _whole_number(count) or count < 0:
+        raise EngineError(f"cannot take back {str(count)[:40]!r} tokens of {job}: that is not a number of tokens")
+    if count > read:
+        raise EngineError(f"cannot take back {count} tokens of {job}: only {read} were read")
+
+
+def read_fits(read, job: str) -> None:
+    """Refuses a state that says its job has read anything but a whole number of tokens, zero or more
+    (``contract.JobState.tokens_read``): an engine stands a job where its state says, and reads on from there."""
+    if not _whole_number(read) or read < 0:
+        raise EngineError(f"state for {job} says it has read {str(read)[:40]!r} tokens: that is not a number of tokens")
+
+
+def written_fits(written, read: int, table: int, room: int, job: str) -> None:
+    """What a state says its job has written, for a penalty to count by (``JobState.written``): where the answer
+    begins, a position the job has room for, and the tokens read from there, each one of the model's and none past
+    what the job has read. (A job taken back to before its answer began counts none, from a position past what it
+    has read: that one is held to the room alone.) Held with the count itself, before anything of the job is touched."""
+    begins, tokens = written
+    tokens = list(tokens)
+    tokens_fit(tokens, table)
+    if not _whole_number(begins) or not 0 <= begins <= room or (tokens and begins + len(tokens) > read):
+        raise EngineError(f"state for {job} counts {len(tokens)} tokens written from position {str(begins)[:40]} on, "
+                          f"where it has read {read} and has room for {room}")
 
 
 class NoRoom(EngineError):

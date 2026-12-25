@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..contract import Allowed, Array, ChunkRef, JobState, LayerState, MatrixState, Output, Sampling
-from ..engine import CannotTakeBack, EngineError, allowed_fit, by_a_temperature_alone
+from ..engine import CannotTakeBack, EngineError, allowed_fit, by_a_temperature_alone, last_fits, read_fits, taken_back_fits, tokens_fit
 from .gathering import Gathering
 from .layout import pieces, same_weights
 
@@ -96,6 +96,10 @@ class _Model:
     def scored(self) -> int:
         """How many tokens are given a score."""
         return int((self.inner.embed_tokens if self.tied else self.text.lm_head).weight.shape[0])
+
+    def tokens(self) -> int:
+        """How many tokens the token table has a row for: the table's own rows, whatever the model's settings say."""
+        return int(self.inner.embed_tokens.weight.shape[0])
 
     def memory(self) -> list:
         """A job's memory of every layer, empty, as the library makes it for this family."""
@@ -191,6 +195,7 @@ class _Chunk:
     read: dict[str, int] = field(default_factory=dict)  # job -> tokens read so far
     together: list[str] = field(default_factory=list)  # jobs kept in one batched state, in row order
     batched: list = field(default_factory=list)  # that state: one batched cache per layer
+    kept_as: list | None = None  # what a job's memory of each layer is handed over as (``_kept_as``), once it was asked
 
     def memory(self) -> list:
         """A job's memory of this chunk's layers, empty."""
@@ -633,8 +638,7 @@ class MlxEngine:
     def _rewind(self, ref: ChunkRef, job: str, count: int) -> None:
         chunk = self._chunk(ref)
         caches = self._caches(chunk, job)
-        if count > chunk.read[job]:
-            raise EngineError(f"cannot take back {count} tokens of {job}: only {chunk.read[job]} were read")
+        taken_back_fits(count, chunk.read[job], job)
         if not count:
             return
         if chunk.stands:
@@ -678,21 +682,31 @@ class MlxEngine:
         if (tokens is not None) != chunk.reads_tokens:
             raise EngineError("this chunk reads " + ("tokens" if chunk.reads_tokens else "a hidden state"))
         among = self._among(chunk, allowed, last)  # (refused here, where they do not fit: before anything of the job is touched)
+        if tokens is not None:  # (the library takes a row past the table's end without a word)
+            tokens = list(tokens)
+            tokens_fit(tokens, chunk.source.tokens())
+            length = len(tokens)
+        else:  # (... and computes on whatever it is given: more jobs' streams than one, or whole numbers)
+            norm = chunk.source.inner.norm.weight  # (the stream is as wide as the last norm, and of its kind of number)
+            wide, kind = norm.shape[-1], str(norm.dtype).rsplit(".", 1)[-1]
+            if not isinstance(hidden, Array) or len(hidden.shape) != 3 or hidden.shape[0] != 1 or hidden.shape[2] != wide or hidden.dtype != kind:
+                raise EngineError(f"a hidden state of {getattr(hidden, 'shape', None)} in {getattr(hidden, 'dtype', None)}, "
+                                  f"where this chunk reads (1, positions, {wide}) in {kind}")
+            length = hidden.shape[1]
+        if chunk.gives_scores:
+            last_fits(last, length)
         self._rewind(ref, job, rewind)
         caches = self._caches(chunk, job)
         inner = chunk.source.inner
         if tokens is not None:
-            h = inner.embed_tokens(mx.array(list(tokens))[None])
+            h = inner.embed_tokens(mx.array(tokens)[None])
         else:
             h = _from_array(hidden)
-        length = h.shape[1]
         h = _through(chunk.layers, caches, h)
         chunk.read[job] += length
         if not chunk.gives_scores:
             mx.eval(h, [c.state for c in caches])
             return Output(hidden=_to_array(h), read=chunk.read[job])
-        if not 1 <= last <= length:
-            raise EngineError(f"asked for the last {last} positions of a pass over {length}")
         # Scores for every position, then the ones asked for: computing only
         # the last positions gives slightly different numbers.
         logits = chunk.source.scores(inner.norm(h))[0, -last:]
@@ -759,6 +773,12 @@ class MlxEngine:
         # A job this chunk no longer remembers fails by itself, not the pass.
         known = self._chunks[ref].read if ref in self._chunks else {}
         answers: dict = {job: EngineError(f"nothing remembered for {job}") for job in wants if not known.get(job)}
+        for job, (token, _) in wants.items():  # (a token that is none is its job's own error too, and the others' pass goes on)
+            if job not in answers:
+                try:
+                    tokens_fit([token], self._chunks[ref].source.tokens())
+                except EngineError as error:
+                    answers[job] = error
         rest = {job: want for job, want in wants.items() if job not in answers}
         if rest:
             answers.update(self._write_together(ref, rest))
@@ -900,25 +920,61 @@ class MlxEngine:
         self._apart(chunk, job, keep=False)
         if not state.same_model_as(ref):
             raise EngineError(f"state for {job} comes from a different model chunk")
+        read_fits(state.tokens_read, job)
         numbers = range(chunk.first_layer, chunk.first_layer + len(chunk.layers))
         missing = [n for n in numbers if n not in state.layers]
         if missing:
             raise EngineError(f"state for {job} lacks layers {missing}")
-        caches = chunk.memory()
-        for number, cache in zip(numbers, caches):
+        # Every array is held against what this engine's own job keeps of the layer before any is taken: the library
+        # computes with whatever it is given, and arrays of another shape or kind of number are not this model's memory.
+        taken = []
+        for number, mine in zip(numbers, self._kept_as(chunk)):
             layer = state.layers[number]
-            if cache.is_trimmable():
-                if not isinstance(layer, LayerState) or layer.keys.shape[2] != state.tokens_read:
+            if isinstance(mine, LayerState):
+                if not isinstance(layer, LayerState):
                     raise EngineError(f"state for {job} does not hold {state.tokens_read} tokens in every layer that looks back")
-                cache.keys, cache.values = _from_array(layer.keys), _from_array(layer.values)
-                cache.offset = state.tokens_read
+                should = mine.keys.shape[:2] + (state.tokens_read,) + mine.keys.shape[3:]
+                arrays = ((layer.keys, should, mine.keys.dtype, "keys"), (layer.values, should, mine.values.dtype, "values"))
             else:
                 if not isinstance(layer, MatrixState) or layer.layout != STANDS:
                     raise EngineError(f"state for {job}: layer {number} keeps a state as it stands, and what came for it is not one "
                                       f"laid out as this engine lays it ({STANDS!r})")
+                arrays = ((layer.last, mine.last.shape, mine.last.dtype, "last"), (layer.matrix, mine.matrix.shape, mine.matrix.dtype, "matrix"))
+            for array, shape, dtype, what in arrays:
+                if not isinstance(array, Array) or tuple(array.shape) != tuple(shape) or array.dtype != dtype:
+                    if (isinstance(mine, LayerState) and isinstance(array, Array) and array.dtype == dtype and len(array.shape) == len(shape)
+                            and (*array.shape[:2], *array.shape[3:]) == (*shape[:2], *shape[3:])):  # (this layer's memory, of another count of positions)
+                        raise EngineError(f"state for {job} does not hold {state.tokens_read} tokens in every layer that looks back")
+                    raise EngineError(f"state for {job}, layer {number}, its {what}: {tuple(getattr(array, 'shape', ()))} in "
+                                      f"{getattr(array, 'dtype', None)}, where this engine remembers {tuple(shape)} in {dtype}")
+            taken.append(layer)
+        caches = chunk.memory()
+        for layer, cache in zip(taken, caches):
+            if isinstance(layer, LayerState):
+                cache.keys, cache.values = _from_array(layer.keys), _from_array(layer.values)
+                cache.offset = state.tokens_read
+            else:
                 cache[0], cache[1] = _from_array(layer.last), _from_array(layer.matrix)
         mx.eval([cache.state for cache in caches])
         chunk.jobs[job], chunk.read[job] = caches, state.tokens_read
+
+    @staticmethod
+    def _kept_as(chunk: _Chunk) -> list:
+        """What a job's memory of each of the chunk's layers is handed over as, by the shapes and the kind of number
+        this engine's own job keeps them in: for a layer that looks back, its keys and values of one position; for a
+        layer that keeps a state as it stands, that state. Read off a job made for it that reads one position (the
+        library says what a layer remembers only by remembering), once for the chunk."""
+        import mlx.core as mx
+
+        if chunk.kept_as is None:
+            norm = chunk.source.inner.norm.weight  # (the stream is as wide as the last norm, and of its kind of number)
+            caches = chunk.memory()
+            _through(chunk.layers, caches, mx.zeros((1, 1, norm.shape[-1]), dtype=norm.dtype))
+            mx.eval([cache.state for cache in caches])
+            chunk.kept_as = [
+                LayerState(_to_array(cache.keys[..., :1, :]), _to_array(cache.values[..., :1, :])) if cache.is_trimmable()
+                else MatrixState(_to_array(cache[1]), _NOTHING, _NOTHING, _to_array(cache[0]), STANDS) for cache in caches]
+        return chunk.kept_as
 
     def fork(self, ref: ChunkRef, job: str, as_job: str, upto: int | None = None) -> None:
         if job == as_job:

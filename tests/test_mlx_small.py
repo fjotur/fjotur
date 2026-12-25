@@ -452,3 +452,178 @@ def test_a_closed_engine_leaves_nothing_that_changes_the_stream_of_a_later_threa
         gc.enable()
     if not same:
         pytest.skip("no later thread was given the id of the closed engine's thread")
+
+
+# -- what the engine is handed by whoever asks: tokens, how many to take back, a job's state ----------------------
+
+NOT_TOKENS = (TOKENS, TOKENS + 1, 10**6, 2**31, 2**40, -1, -TOKENS, -TOKENS - 1, True, 1.0, "3", None)
+
+
+@pytest.mark.parametrize("which", ["stands", "looks_back"])
+def test_a_token_the_model_has_not_is_refused_before_anything_of_the_job_is_touched(which, request):
+    engine, whole, *_ = request.getfixturevalue(which)
+    for job in ("asked", "never asked"):
+        engine.run(whole, job, tokens=PROMPT)
+    for token in NOT_TOKENS:
+        with pytest.raises(EngineError, match="not a token of this model"):
+            engine.run(whole, "asked", tokens=[9, token])
+        with pytest.raises(EngineError, match="not a token of this model"):
+            engine.run(whole, "asked", tokens=[token], rewind=len(PROMPT))  # (nothing is taken back for a pass that is refused)
+        with pytest.raises(EngineError, match="not a token of this model"):
+            list(engine.generate(whole, "writes", [3, token], 2))
+    # It stands as it stood: what it reads next is what a job that was never asked reads.
+    assert engine.tokens_read(whole, "asked") == len(PROMPT)
+    assert np.array_equal(scores(engine.run(whole, "asked", tokens=[9], with_scores=True)), scores(engine.run(whole, "never asked", tokens=[9], with_scores=True)))
+    for job in ("asked", "never asked", "writes"):
+        engine.drop(whole, job)
+
+
+def test_in_a_pass_several_jobs_share_a_token_that_is_none_is_its_own_jobs_error(looks_back):
+    engine, whole = looks_back
+    for job in ("a", "b", "b alone"):
+        engine.run(whole, job, tokens=PROMPT)
+    alone = engine.run(whole, "b alone", tokens=[9]).tokens[0]
+    for token in (TOKENS, 10**6, -1, True):
+        answers = engine._in_lane(whole, None, engine._written_together, whole, {"a": (token, Sampling()), "b": (9, Sampling())})
+        assert isinstance(answers["a"], EngineError) and "not a token of this model" in str(answers["a"])
+        assert answers["b"] == alone
+        engine.rewind(whole, "b", 1)
+    assert engine.tokens_read(whole, "a") == len(PROMPT)
+    for job in ("a", "b", "b alone"):
+        engine.drop(whole, job)
+
+
+@pytest.mark.parametrize("which", ["stands", "looks_back"])
+def test_what_is_taken_back_is_a_number_of_tokens_the_job_has_read(which, request):
+    engine, whole, *_ = request.getfixturevalue(which)
+    for job in ("asked", "never asked"):
+        engine.run(whole, job, tokens=PROMPT)
+    for count in (-1, -len(PROMPT), -(2**40), True, 1.0, "1", None):
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.rewind(whole, "asked", count)
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.run(whole, "asked", tokens=[9], rewind=count)
+    with pytest.raises(EngineError, match="only 12 were read"):
+        engine.rewind(whole, "asked", len(PROMPT) + 1)
+    assert engine.tokens_read(whole, "asked") == len(PROMPT)
+    assert np.array_equal(scores(engine.run(whole, "asked", tokens=[9], with_scores=True)), scores(engine.run(whole, "never asked", tokens=[9], with_scores=True)))
+    for job in ("asked", "never asked"):
+        engine.drop(whole, job)
+
+
+def other_than(array: Array, shape=None, dtype=None) -> Array:
+    """An array of another shape or kind of number, its bytes as many as that takes."""
+    shape, dtype = tuple(array.shape if shape is None else shape), dtype or array.dtype
+    return Array(shape, dtype, bytes(int(np.prod(shape)) * (2 if "16" in dtype else 4)))
+
+
+def test_a_state_handed_over_is_held_against_what_the_engine_itself_remembers_before_any_of_it_is_taken(stands):
+    engine, whole, _, _ = stands
+    engine.run(whole, "s", tokens=PROMPT)
+    state = engine.export_state(whole, "s")
+    stood, looked = state.layers[0], state.layers[3]
+    one, heads, read, wide = looked.keys.shape
+    assert (one, read) == (1, len(PROMPT)) and looked.keys.dtype == looked.values.dtype
+    another = "float16" if looked.keys.dtype != "float16" else "float32"
+    wrong = {
+        "its keys in other heads": {3: replace(looked, keys=other_than(looked.keys, (1, heads * 2, read, wide // 2)))},
+        "its values wider": {3: replace(looked, values=other_than(looked.values, (1, heads, read, wide * 2)))},
+        "its keys not one job's": {3: replace(looked, keys=other_than(looked.keys, (2, heads, read, wide)))},
+        "its keys of fewer positions": {3: replace(looked, keys=other_than(looked.keys, (1, heads, read - 1, wide)))},
+        "its values of more positions": {3: replace(looked, values=other_than(looked.values, (1, heads, read + 1, wide)))},
+        "its keys flat": {3: replace(looked, keys=other_than(looked.keys, (heads * read * wide,)))},
+        "its values in another kind of number": {3: replace(looked, values=other_than(looked.values, dtype=another))},
+        "its keys as whole numbers": {3: replace(looked, keys=other_than(looked.keys, dtype="int32"))},
+        "a state of another shape": {0: replace(stood, matrix=other_than(stood.matrix, stood.matrix.shape[:-1] + (stood.matrix.shape[-1] * 2,)))},
+        "a state of more jobs": {0: replace(stood, matrix=other_than(stood.matrix, (2,) + tuple(stood.matrix.shape[1:])))},
+        "a state in another kind of number": {0: replace(stood, matrix=other_than(stood.matrix, dtype=another))},
+        "what the convolution read of more positions": {0: replace(stood, last=other_than(stood.last, (stood.last.shape[0], stood.last.shape[1] + 1) + tuple(stood.last.shape[2:])))},
+        "what the convolution read in another kind of number": {0: replace(stood, last=other_than(stood.last, dtype=another))},
+        "a later layer's, where the first are right": {7: replace(state.layers[7], keys=other_than(state.layers[7].keys, (1, heads, read, wide + 1)))},
+    }
+    for what, layers in wrong.items():  # (a layer's own memory of another count of positions is said as it always was)
+        with pytest.raises(EngineError, match="does not hold 12 tokens in every layer" if "positions" in what and 3 in layers else "where this engine remembers"):
+            engine.import_state(whole, "wrong", replace(state, layers={**state.layers, **layers}))
+        with pytest.raises(EngineError, match="nothing remembered"):  # (none of it was taken: no job is left of what was refused)
+            engine.export_state(whole, "wrong")
+    for read in (-1, -len(PROMPT), True, 1.0, None):
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.import_state(whole, "wrong", replace(state, tokens_read=read))
+    with pytest.raises(EngineError, match="does not hold 13 tokens in every layer"):  # (more tokens read than its layers hold)
+        engine.import_state(whole, "wrong", replace(state, tokens_read=len(PROMPT) + 1))
+    # ... and the state as it came is taken, after all that was refused: the job reads on as the one it came from.
+    engine.import_state(whole, "came", state)
+    assert np.array_equal(scores(engine.run(whole, "came", tokens=[4], with_scores=True)), scores(engine.run(whole, "s", tokens=[4], with_scores=True)))
+    for job in ("s", "came"):
+        engine.drop(whole, job)
+
+
+def test_on_the_processor_too_a_token_the_model_has_not_is_refused_and_nothing_stops(tmp_path):
+    """In a process of its own: the library, asked on the processor for a row past a table's end, ends the process."""
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    import fjotur
+
+    ours = {**os.environ, "PYTHONPATH": str(pathlib.Path(fjotur.__file__).parents[1])}  # (the program this test is of, not another copy of it)
+    asks = (
+        "import sys\n"
+        "import mlx.core as mx\n"
+        "mx.set_default_device(mx.cpu)\n"
+        "from fjotur.contract import ChunkRef\n"
+        "from fjotur.engine import EngineError\n"
+        "from fjotur.engines.mlx import MlxEngine\n"
+        "engine, ref = MlxEngine(), ChunkRef(sys.argv[1])\n"
+        "engine.load(ref)\n"
+        "engine.run(ref, 'j', tokens=[5, 17, 200])\n"
+        "for token in (int(n) for n in sys.argv[2:]):\n"
+        "    try:\n"
+        "        engine.run(ref, 'j', tokens=[token])\n"
+        "        print('READ', token, flush=True)\n"
+        "    except EngineError as error:\n"
+        "        print('REFUSED', token, flush=True)\n"
+        "print('read', engine.tokens_read(ref, 'j'), flush=True)\n"
+        "engine.close()\n")
+    folder = made(tmp_path / "qwen2", QWEN2, "qwen2")
+    ran = subprocess.run([sys.executable, "-c", asks, folder, str(TOKENS), str(10**6), str(2**40), str(-TOKENS - 1)], capture_output=True, text=True, timeout=300, env=ours)
+    assert ran.returncode == 0, (ran.returncode, ran.stdout, ran.stderr[-400:])
+    assert ran.stdout.split("\n")[:5] == [f"REFUSED {TOKENS}", f"REFUSED {10**6}", f"REFUSED {2**40}", f"REFUSED {-TOKENS - 1}", "read 3"]
+
+
+@pytest.mark.parametrize("which", ["stands", "looks_back"])
+def test_a_pass_asked_about_more_positions_than_it_has_or_fed_a_stream_not_the_chunks_leaves_the_job_as_it_stood(which, request):
+    engine, whole, *cut = request.getfixturevalue(which)
+    for job in ("asked", "never asked"):
+        engine.run(whole, job, tokens=PROMPT)
+    for last in (0, -1, 3, 2**40, -(2**40), 1.5, True, "1", None, [1]):
+        with pytest.raises(EngineError, match="asked for the last"):
+            engine.run(whole, "asked", tokens=[9, 9], rewind=2, last=last, with_scores=True)
+    assert engine.tokens_read(whole, "asked") == len(PROMPT)
+    assert np.array_equal(scores(engine.run(whole, "asked", tokens=[9], with_scores=True)), scores(engine.run(whole, "never asked", tokens=[9], with_scores=True)))
+    for job in ("asked", "never asked"):
+        engine.drop(whole, job)
+    if not cut:
+        return
+    front, back = cut
+    stream = engine.run(front, "fed", tokens=PROMPT).hidden
+    one, positions, wide = stream.shape
+    for job in ("fed", "never fed"):
+        engine.run(back, job, hidden=stream)
+    another = "float32" if stream.dtype != "float32" else "float16"
+    for what, other in {"two jobs'": (2, positions, wide), "wider": (1, positions, wide * 2), "narrower": (1, positions, wide // 2), "one number wider": (1, positions, wide + 1),
+                        "flat": (positions * wide,), "of a dimension more": (1, 1, positions, wide), "of none": (0,)}.items():
+        with pytest.raises(EngineError, match="where this chunk reads"):
+            engine.run(back, "fed", hidden=other_than(stream, other))
+    for dtype in (another, "int16", "int32", "int64", "uint8", "bool"):
+        with pytest.raises(EngineError, match="where this chunk reads"):
+            engine.run(back, "fed", hidden=Array(stream.shape, dtype, bytes(positions * wide * {"int64": 8, "float32": 4, "int32": 4, "float16": 2, "int16": 2}.get(dtype, 1))))
+    for last in (0, positions + 1):
+        with pytest.raises(EngineError, match="asked for the last"):
+            engine.run(back, "fed", hidden=stream, last=last, with_scores=True)
+    assert engine.tokens_read(back, "fed") == len(PROMPT)
+    assert np.array_equal(scores(engine.run(back, "fed", hidden=stream, with_scores=True)), scores(engine.run(back, "never fed", hidden=stream, with_scores=True)))
+    for job in ("fed", "never fed"):
+        engine.drop(back, job)
+    engine.drop(front, "fed")

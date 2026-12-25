@@ -17,6 +17,7 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from fjotur.agent import DeviceAgent  # noqa: E402
+from memory_held import within_memory  # noqa: E402, F401 (a fixture)
 from fjotur.contract import ChunkRef, Part, Sampling, Slot  # noqa: E402
 
 CUT = 12
@@ -455,3 +456,39 @@ def test_a_version_the_files_do_not_hold_is_refused_not_read_from_them(device):
     with pytest.raises(Exception, match="is not held here"):
         agent.assign([*before, Slot("trained", 1, None, frozenset({trained}))])
     agent.assign(before)
+
+
+def test_a_token_the_model_has_not_is_refused_and_the_job_stands_as_it_stood(device, prompt, within_memory):
+    """What a device is asked by another machine comes this way. Whatever computes here, a token the model has
+    not, or a count that is none, is refused before anything of the job is touched: the job reads on as one
+    that was never asked."""
+    from fjotur.engine import EngineError
+
+    agent, engine = device
+    kind = agent.kind
+    has = 151936  # the rows of this model's token table, in every form of it above
+    for job in ("bad-asked", "bad-never"):
+        whole_pass(agent, job, prompt)
+    agent.run(name(), kind.front, "bad-front", tokens=prompt)
+    for token in (has, has + 1, 10**6, 2**31, 2**40, -1, -has, -has - 1, True, 1.0, "3", None):
+        with pytest.raises(EngineError, match="not a token of this model"):
+            whole_pass(agent, "bad-asked", [token])
+        with pytest.raises(EngineError, match="not a token of this model"):
+            whole_pass(agent, "bad-asked", [8, token, 9], last=3)
+        with pytest.raises(EngineError, match="not a token of this model"):
+            whole_pass(agent, "bad-asked", [token], rewind=2)  # (nothing is taken back for a pass that is refused)
+        with pytest.raises(EngineError, match="not a token of this model"):
+            agent.run(name(), kind.front, "bad-front", tokens=[token])
+        with pytest.raises(EngineError, match="not a token of this model"):
+            list(agent.generate(name(), kind.whole, "bad-writes", [8, token], 2))
+    for count in (-1, -len(prompt), -(2**40), True, 1.0):  # (what is no number at all is told "not well formed" on the way in)
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            whole_pass(agent, "bad-asked", [8], rewind=count)
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            agent.rewind(kind.whole, "bad-asked", count)
+    state = agent.export_state(kind.whole, "bad-asked")
+    for read in (-1, True, 1.0):
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            agent.import_state(kind.whole, "bad-came", replace(state, tokens_read=read))
+    assert agent.tokens_read(kind.whole, "bad-asked") == agent.tokens_read(kind.front, "bad-front") == len(prompt)
+    assert gap(whole_pass(agent, "bad-asked", [1]), whole_pass(agent, "bad-never", [1])) == 0.0

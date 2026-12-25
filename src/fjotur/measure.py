@@ -147,7 +147,11 @@ def time_layers(
     conditions = [machine_state()] if machine_state else []
     try:
         agent.assign([*before, Slot(slot, 1, None, frozenset({one, many, scorer} | ({feed} if feed else set())))])
-        prompt = list(range(1000, 1016))
+        # The tokens the probes read: a thousand ordinary ones, from the thousandth on; of a model that has not that
+        # many (a small one made to try something on), its first ones. An engine refuses a token its model has not.
+        has = agent.scored_tokens(scorer)
+        first, some = (1000, 1000) if has is None or has >= 2000 else (0, max(has, 1))
+        prompt = [first + i % some for i in range(16)]
 
         def given(tokens) -> dict:  # what a probe is given: the tokens, or what the token table makes of them
             if feed is None:
@@ -159,8 +163,8 @@ def time_layers(
         samples: dict = {"one_layer": [], "many_layers": [], "score": []}
         hidden = None
         for round_ in range(warmup + repeats):
-            a, out = timed(one, **given([1000]))
-            b, _ = timed(many, **given([1000]))
+            a, out = timed(one, **given([first]))
+            b, _ = timed(many, **given([first]))
             c, _ = timed(scorer, hidden=out.hidden)
             hidden = out.hidden
             if round_ >= warmup:
@@ -171,7 +175,7 @@ def time_layers(
         for gap in waits_ms:
             times = []
             for _ in range(WAIT_REPEATS):
-                kwargs = given([1000])
+                kwargs = given([first])
                 sleep(gap / 1000)
                 times.append(timed(many, **kwargs)[0])
             samples[f"many_after_{gap:g}ms"] = times
@@ -204,7 +208,7 @@ def time_layers(
         # is kept apart for whoever asks what beginning to read costs). A device whose jobs have no room to read
         # ``READ_PIECES[0]`` pieces on says so and is weighed by writing alone: read from nothing each time, a
         # piece took twice what reading on takes, and a layout weighed by that put too few layers on a card.
-        piece = [1000 + i % 1000 for i in range(READ_PIECE)]
+        piece = [first + i % some for i in range(READ_PIECE)]
         read_not_timed = None
 
         def from_nothing(chunk: ChunkRef) -> None:  # (a job is told how many tokens to forget: all it has read)

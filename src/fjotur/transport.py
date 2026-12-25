@@ -378,7 +378,7 @@ class AgentServer:
                 raise AgentError("request is not well formed")
             named = [args["weights"]] if isinstance(args.get("weights"), str) else []  # a request that names weights in so many words
             for weights in (*named, *_weights_in(request)):
-                if weights not in self._allowed:
+                if not isinstance(weights, str) or weights not in self._allowed:  # (what is no name is none of the allowed)
                     raise AgentError(f"weights not allowed on this device: {weights}")
             if op == "generate":
                 return self._generate(link, args)
@@ -506,21 +506,31 @@ class AgentServer:
         raise NotImplementedError(f"unknown request: {op}")  # said as its own kind, so that no caller reads the text
 
     def _generate(self, link: _Link, args: dict) -> None:
+        """What goes wrong is sorted as for any other request (``_answer``), also once the writing has begun: an
+        engine looks at some of what it was given only when it is asked for the first token."""
+        stream = None
         try:
-            stream = self._agent.generate(
-                args["chunk_id"], args["ref"], args["job"], args["tokens"], args["max_tokens"], args.get("sampling") or Sampling(),
-                args.get("stop", ()), at=args.get("at"),
-            )
-        except (KeyError, TypeError, ValueError) as error:  # an argument missing or of the wrong kind
-            raise AgentError(f"request is not well formed: {error!r}") from None
-        try:
-            for token in stream:
-                link.send({"token": token})
-                if link.other_end_gone():
-                    return  # nobody is listening: do not write the rest
+            try:
+                stream = self._agent.generate(
+                    args["chunk_id"], args["ref"], args["job"], args["tokens"], args["max_tokens"], args.get("sampling") or Sampling(),
+                    args.get("stop", ()), at=args.get("at"),
+                )
+                for token in stream:
+                    link.send({"token": token})
+                    if link.other_end_gone():
+                        return  # nobody is listening: do not write the rest
+            except (KeyError, TypeError, ValueError) as error:  # an argument missing or of the wrong kind
+                raise AgentError(f"request is not well formed: {error!r}") from None
+            except (AgentError, EngineError, NotImplementedError, TransportError, wire.WireError, OSError):
+                raise  # (the last three: the caller's end of it, which whoever answers on this connection sees to)
+            except Exception as error:
+                why = f"{type(error).__name__}: {str(error).splitlines()[0][:200] if str(error) else ''}"
+                self.failures[why] = self.failures.get(why, 0) + 1
+                raise AgentError(f"{self._agent.name} could not do this (generate): {why}") from None
             link.send({"end": True})
         finally:
-            stream.close()  # a caller that went away gives the seat back
+            if stream is not None:
+                stream.close()  # a caller that went away gives the seat back
 
 
 class MeetingPoint:

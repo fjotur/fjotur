@@ -421,3 +421,30 @@ def test_a_library_older_than_it_has_been_run_with_is_refused(monkeypatch):
         else:
             with pytest.raises(EngineError, match="5.24 or later"):
                 TransformersEngine("cpu", "float32")
+
+
+@pytest.mark.parametrize("family", ["Qwen2", "Qwen3.5"])
+def test_a_token_the_model_has_not_and_a_count_that_is_no_count_are_refused_before_the_job_is_touched(made, opened, family):
+    engine, ref = opened(made(family))
+    right = read(engine, ref, "never asked", TEXT[:60])
+    read(engine, ref, "asked", TEXT[:60])
+    for token in (TOKENS, TOKENS + 1, 10**6, 2**31, 2**40, -1, -TOKENS - 1, True, 1.0, "3", None):
+        with pytest.raises(EngineError, match="not a token of this model"):
+            engine.run(ref, "asked", tokens=[9, token])
+        with pytest.raises(EngineError, match="not a token of this model"):
+            engine.run(ref, "asked", tokens=[token], rewind=60)  # (nothing is taken back for a pass that is refused)
+        with pytest.raises(EngineError, match="not a token of this model"):
+            list(engine.generate(ref, "writes", [3, token], 2))
+    for count in (-1, -60, -(2**40), True, 1.0, "1", None):
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.rewind(ref, "asked", count)
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.run(ref, "asked", tokens=[9], rewind=count)
+    with pytest.raises(EngineError, match="only 60 were read"):
+        engine.rewind(ref, "asked", 61)
+    for last in (0, 3, -1, 1.5, True, "1", None, 2**40):
+        with pytest.raises(EngineError, match="asked for the last"):
+            engine.run(ref, "asked", tokens=[9, 9], rewind=2, last=last, with_scores=True)  # (nor for one asked about positions it has not)
+    # It stands as it stood: what it reads next is what a job that was never asked reads.
+    assert engine.tokens_read(ref, "asked") == 60
+    assert np.array_equal(read(engine, ref, "asked", TEXT[60:]), read(engine, ref, "never asked", TEXT[60:])) and len(right) == 60

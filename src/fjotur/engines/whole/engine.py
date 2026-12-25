@@ -38,7 +38,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ...contract import Allowed, Array, ChosenState, ChunkRef, JobState, LayerState, MatrixState, Output, Sampling, TableState
-from ...engine import CannotTakeBack, EngineError, NoRoom, allowed_fit
+from ...engine import CannotTakeBack, EngineError, NoRoom, allowed_fit, last_fits, read_fits, taken_back_fits, tokens_fit, written_fits
 from . import chance
 from .drafts import Drafting, remembered
 from ..gathering import Gathering
@@ -563,8 +563,7 @@ class WholeEngine:
 
     def _take_back(self, chunk: _Chunk, job: str, count: int):
         memory = self._job(chunk, job)
-        if count > memory.read:
-            raise EngineError(f"cannot take back {count} tokens of {job}: only {memory.read} were read")
+        taken_back_fits(count, memory.read, job)
         try:
             memory.take_back(count)
         except ValueError as error:  # (the job's memory is the one that knows: some or all of these positions are not kept to be given back)
@@ -604,6 +603,8 @@ class WholeEngine:
         with self._one:
             chunk = self._chunk(ref)
             among = self._allowed(chunk, allowed, last)  # (refused here, where they do not fit: before anything of the job is touched)
+            if tokens is not None:  # (and these, as every engine asks: the cores look again at what they are handed)
+                tokens_fit(tokens, chunk.source.whole.vocab)
             if draft is not None:
                 if chunk.layer is None:
                     raise EngineError("asked for drafts of a chunk with no layer for guessing (guesses_itself says which has one)")
@@ -702,8 +703,8 @@ class WholeEngine:
         length = len(tokens) if tokens is not None else len(stream)
         if length < 1:
             raise EngineError("a pass needs at least one position")
-        if chunk.gives_scores and not 1 <= last <= length:
-            raise EngineError(f"asked for the last {last} positions of a pass over {length}")
+        if chunk.gives_scores:  # (said here for every core alike: one takes true for 1, another does not)
+            last_fits(last, length)
         if counts and (counted is None or len(counted) != length):
             raise EngineError(f"{job}: a penalty for what was written needs the tokens at the {length} positions of the pass, to count them")
         if followed is not None and len(followed) != length:
@@ -1093,6 +1094,10 @@ class WholeEngine:
                 raise EngineError(f"nothing remembered for {job}")
             self._settle(chunk, ref, job)
             memory, whole = chunk.jobs[job], chunk.source.whole
+            # What is handed out is what the job has room for and no more, wherever its count came from: a count
+            # past it would hand out, as the job's, what lies after the job in memory.
+            if not 0 <= memory.read <= memory.room:
+                raise EngineError(f"{job} says it has read {memory.read} tokens, and has room for {memory.room}: its state is not handed out")
             keeping = chunk.keeping()
             before, choosing = self._table_before(chunk), chunk.choosing()
             layers, tables, chosen = {}, {}, {}
@@ -1122,10 +1127,17 @@ class WholeEngine:
         with self._one:
             chunk = self._chunk(ref)
             self._settle(chunk, ref, job)
-            chunk.drafting.pop(job, None)  # (what comes says nothing of what a layer for guessing remembered: the job has no drafts)
             whole = chunk.source.whole
+            # A state that is refused leaves the job of that name as it stood: everything is held against what this
+            # engine keeps before anything of the job is let go.
             if not state.same_model_as(ref):
                 raise EngineError(f"state for {job} comes from a different model chunk")
+            read_fits(state.tokens_read, job)  # (a job stands where its state says, whatever its layers are: nothing below holds a count under 0 against them)
+            room = self._room_for(chunk, job)
+            if state.tokens_read > room:
+                raise EngineError(f"state for {job} holds {state.tokens_read} tokens; there is room for {room}")
+            if state.written is not None:
+                written_fits(state.written, state.tokens_read, whole.vocab, room, job)
             numbers = list(range(chunk.first, chunk.last))
             missing = [n for n in numbers if n not in state.layers]
             if missing:
@@ -1183,9 +1195,12 @@ class WholeEngine:
                         raise EngineError(f"state for {job}, layer {n}: {shape} in {array.dtype}, where this engine "
                                           f"remembers {tuple(should)} in {dtype}"
                                           + (f" (or of its last positions only, {least} of them at least)" if window else ""))
+            # Here the state is taken, and what the job was is let go: with it what a layer for guessing remembered
+            # of it (what comes says nothing of that: the job has no drafts until it reads its text again).
+            chunk.drafting.pop(job, None)
             self._forgotten(chunk.jobs.pop(job, None))
             memory = self._job(chunk, job)
-            if state.tokens_read > memory.room:
+            if state.tokens_read > memory.room:  # (a core that has less room for a job just now than its lane was planned with)
                 del chunk.jobs[job]
                 raise EngineError(f"state for {job} holds {state.tokens_read} tokens; there is room for {memory.room}")
             try:

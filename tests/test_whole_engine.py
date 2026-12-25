@@ -15,6 +15,7 @@ torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 pytest.importorskip("safetensors")
 
+from memory_held import within_memory  # noqa: E402, F401 (a fixture)
 from test_integer_forward import LAYERS, LONG, SHORT, VOCAB, WIDTH, exported, exported_choosing, exported_in_runs, exported_mixture, exported_other_heads, exported_several_streams, exported_two_kinds, exported_with_a_table, its_text, its_tokens, random_mixture, random_weights, tokens  # noqa: E402, F401  (it puts the spec's folder on the path)
 
 import integer_model  # noqa: E402, I001
@@ -5331,3 +5332,92 @@ def test_layers_that_keep_a_matrix_read_in_pieces_of_any_size_stand_where_one_pa
         assert engine.export_state(ref, "pieces") == engine.export_state(ref, "whole")
     finally:
         engine.close()
+
+
+def test_tokens_counts_and_where_a_state_says_its_job_stands_are_held_to_be_numbers_of_tokens(two_kinds, within_memory):
+    """What another machine hands a device: asked of whatever layers the chunk has, also where every one keeps a
+    state as it stands and none holds a count against what it remembers."""
+    engine = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128)
+    try:
+        whole, stands = ChunkRef("two_kinds"), ChunkRef("two_kinds", Part(0, 3, reads_tokens=True, gives_scores=False))
+        for ref in (whole, stands):
+            engine.load(ref)
+        has = engine.scored_tokens(whole)
+        for ref in (whole, stands):
+            engine.run(ref, "asked", tokens=SHORT)
+            for token in (has, has + 1, 10**9, 2**40, -1, -has - 1, True, 1.0, "3", None):
+                with pytest.raises(EngineError, match="not a token of this model"):
+                    engine.run(ref, "asked", tokens=[SHORT[0], token])
+            for count in (-1, -len(SHORT), -(2**40), True, 1.0, "1", None):
+                with pytest.raises(EngineError, match="that is not a number of tokens"):
+                    engine.rewind(ref, "asked", count)
+                with pytest.raises(EngineError, match="that is not a number of tokens"):
+                    engine.run(ref, "asked", tokens=[SHORT[0]], rewind=count)
+            assert engine.tokens_read(ref, "asked") == len(SHORT)
+            state = engine.export_state(ref, "asked")
+            for read in (-1, -len(SHORT), -(2**40), True, 1.0, None):
+                with pytest.raises(EngineError, match="that is not a number of tokens"):
+                    engine.import_state(ref, "wrong", replace(state, tokens_read=read))
+                with pytest.raises(EngineError):
+                    engine.export_state(ref, "wrong")  # (none of it was taken)
+            with pytest.raises(EngineError):
+                engine.import_state(ref, "wrong", replace(state, tokens_read=129))  # (more than a job here has room for)
+            engine.import_state(ref, "came", state)
+            assert engine.export_state(ref, "came") == state
+    finally:
+        engine.close()
+
+
+def test_where_every_layer_looks_back_too_a_count_below_none_is_not_taken_back_nor_taken_with_a_state(held, within_memory):
+    engine, name, _ = held
+    ref = ChunkRef(name)
+    engine.load(ref)
+    for job in ("counted", "never counted"):
+        engine.run(ref, job, tokens=SHORT)
+    for count in (-1, -len(SHORT), -(2**40), True, 1.0, "1", None):
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.rewind(ref, "counted", count)
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.run(ref, "counted", tokens=[SHORT[0]], rewind=count)
+    for token in (True, 1.0, "3", None, -1, 2**40):
+        with pytest.raises(EngineError, match="not a token of this model"):
+            engine.run(ref, "counted", tokens=[SHORT[0], token])
+    for last in (0, len(SHORT) + 1, -1, True, False, 1.5, "1", None, 2**40):  # (every core alike: one took true for 1)
+        with pytest.raises(EngineError, match="asked for the last"):
+            engine.run(ref, "counted", tokens=SHORT, rewind=len(SHORT), last=last, with_scores=True)
+    state = engine.export_state(ref, "counted")
+    for read in (-1, -len(SHORT), True, 1.0, None):
+        with pytest.raises(EngineError, match="that is not a number of tokens"):
+            engine.import_state(ref, "wrong", replace(state, tokens_read=read))
+    # What a state says was written, for a penalty to count by: the model's tokens, none past what the job has read.
+    has = engine._chunk(ref).source.whole.vocab
+    for token in (has, has + 1, 2**40, -1, True, 1.0, "3", None):
+        with pytest.raises(EngineError, match="not a token of this model"):
+            engine.import_state(ref, "counted", replace(state, written=(2, (SHORT[2], token))))
+    room = engine._chunk(ref).jobs["counted"].room
+    for read in (room + 1, 2**40):  # (more than there is room for: said before the job of that name is let go)
+        with pytest.raises(EngineError, match=f"there is room for {room}"):
+            engine.import_state(ref, "counted", replace(state, tokens_read=read))
+    for begins, tokens in ((len(SHORT), SHORT[:1]), (len(SHORT) - 1, SHORT[:2]), (2**40, SHORT[:1]), (0, [*SHORT, SHORT[0]]), (-1, SHORT[:1]), (True, SHORT[:1]),
+                           (1.0, SHORT[:1]), ("1", SHORT[:1]), (None, SHORT[:1]), (room + 1, ()), (2**40, ()), (-1, ())):
+        with pytest.raises(EngineError, match="tokens written from position"):
+            engine.import_state(ref, "counted", replace(state, written=(begins, tuple(tokens))))
+    for written in ((2, tuple(SHORT[2:])), (0, tuple(SHORT)), (len(SHORT), ()), (len(SHORT) + 5, ()), (room, ())):  # (the last two: a job taken back to before its answer began)
+        engine.import_state(ref, "taken", replace(state, written=written))
+        assert engine.export_state(ref, "taken").written == written
+    engine.drop(ref, "taken")
+    assert engine.tokens_read(ref, "counted") == len(SHORT) and engine.export_state(ref, "counted") == engine.export_state(ref, "never counted")
+    # And a second time, where it is handed out: a job whose count stands past its room, however it came to (here
+    # by the core's own way of remembering again what was just taken back, which nothing from outside reaches),
+    # hands out no state. Put back, it is the job it was.
+    memory = engine._chunk(ref).jobs["counted"]
+    for past in (memory.room + 1 - len(SHORT), 200, 10**6):
+        memory.take_back(-past)
+        with pytest.raises(EngineError, match="its state is not handed out"):
+            engine.export_state(ref, "counted")
+        with pytest.raises(EngineError, match="its state is not handed out"):
+            engine.fork(ref, "counted", "copied")
+        memory.take_back(past)
+    assert engine.export_state(ref, "counted") == engine.export_state(ref, "never counted")
+    for job in ("counted", "never counted"):
+        engine.drop(ref, job)

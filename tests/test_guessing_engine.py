@@ -4,6 +4,7 @@ drafts by it (``Engine.run``'s ``draft``), what it drafts is what the layer gues
 with the chunk's, and a job the layer could not follow has no drafts. Writing alone (``generate``), the engine
 reads the layer's guesses itself, and writes what a token at a time writes."""
 
+import dataclasses
 import pathlib
 import sys
 import warnings
@@ -186,6 +187,49 @@ def test_drafts_stop_before_one_the_layer_is_not_sure_enough_of_and_none_are_ask
     assert quiet.drafts == () and quiet.sure == () and quiet.drafted_after is None and quiet.tokens == out.tokens
     on = engine.run(WHOLE, "j", tokens=[quiet.tokens[0]], draft=2)
     assert (on.drafts, on.sure) == after([*prompt, quiet.tokens[0]], on.tokens[0], 2) and on.drafted_after == len(prompt) + 2
+
+
+def test_how_many_drafts_and_how_sure_are_whole_numbers_and_a_pass_refused_for_them_leaves_the_job_as_it_stood(kept):
+    engine, _ = kept
+    engine = engine()
+    engine.load(WHOLE)
+    prompt = its_tokens(18, 4)
+    for job in ("asked", "never asked"):
+        first = engine.run(WHOLE, job, tokens=prompt, draft=4)
+    for draft in (-1, -(2**40), True, False, 1.5, -0.5, "1", [1], {"a": 1}):
+        with pytest.raises(EngineError, match="draft is a whole number from 0"):
+            engine.run(WHOLE, "asked", tokens=prompt, rewind=len(prompt), draft=draft)
+    for sure_above in (-1, -(2**40), (1 << chance.SURE) + 1, 2**40, 2**63, True, False, 1.5, "1", None, [1]):
+        with pytest.raises(EngineError, match="sure_above is a whole number from 0"):
+            engine.run(WHOLE, "asked", tokens=prompt, rewind=len(prompt), draft=4, sure_above=sure_above)
+    for more_than_there_is_room_for in (ROOM, 2**31, 2**40, 2**63):  # (asked for: given as many as the job has room to read)
+        many = engine.run(WHOLE, "asked", tokens=prompt, rewind=len(prompt), draft=more_than_there_is_room_for)
+        assert many.tokens == first.tokens and len(many.drafts) <= ROOM - len(prompt)
+    assert engine.tokens_read(WHOLE, "asked") == len(prompt)
+    after_it = [engine.run(WHOLE, job, tokens=[first.tokens[0]], draft=3) for job in ("asked", "never asked")]
+    assert (after_it[0].tokens, after_it[0].drafts, after_it[0].sure) == (after_it[1].tokens, after_it[1].drafts, after_it[1].sure)
+
+
+def test_a_state_that_is_refused_leaves_the_job_its_drafts(kept):
+    """What is refused changes nothing of the job, what its layer for guessing remembers of it included: its next
+    pass drafts what the pass of a job never handed a state drafts."""
+    engine, _ = kept
+    engine = engine()
+    engine.load(WHOLE)
+    prompt = its_tokens(18, 4)
+    for job in ("handed", "never handed"):
+        first = engine.run(WHOLE, job, tokens=prompt, draft=4)
+    assert len(first.drafts) == 4
+    state = engine.export_state(WHOLE, "handed")
+    for wrong, said in ((dict(tokens_read=-1), "not a number of tokens"), (dict(tokens_read=ROOM + 1), "there is room for"), (dict(weights="another model"), "different model chunk"),
+                        (dict(layers={}), "lacks layers"), (dict(written=(0, (10**9,))), "not a token of this model"), (dict(written=(ROOM + 1, ())), "tokens written from position")):
+        with pytest.raises(EngineError, match=said):
+            engine.import_state(WHOLE, "handed", dataclasses.replace(state, **wrong))
+    assert engine.tokens_read(WHOLE, "handed") == len(prompt)
+    after_it = [engine.run(WHOLE, job, tokens=[first.tokens[0]], draft=3) for job in ("handed", "never handed")]
+    assert len(after_it[1].drafts) == 3 and (after_it[0].tokens, after_it[0].drafts, after_it[0].sure) == (after_it[1].tokens, after_it[1].drafts, after_it[1].sure)
+    engine.import_state(WHOLE, "handed", state)  # ... and one that is taken does let them go, as it always did
+    assert engine.run(WHOLE, "handed", tokens=[first.tokens[0]], draft=3).drafts == ()
 
 
 def test_a_job_the_layer_did_not_follow_has_no_drafts_until_it_reads_its_text_again(kept, after, written):  # noqa: F811

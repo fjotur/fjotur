@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..contract import Allowed, Array, ChunkRef, JobState, Output, Part, Sampling
-from ..engine import CannotTakeBack, EngineError, NoRoom, allowed_fit, by_a_temperature_alone
+from ..engine import CannotTakeBack, EngineError, NoRoom, allowed_fit, by_a_temperature_alone, last_fits, taken_back_fits, tokens_fit
 
 OLDEST = (5, 24)  # of the library, with which this has been run
 _BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
@@ -236,10 +236,12 @@ class TransformersEngine:
         held = self._loaded(ref)
         if tokens is None or hidden is not None:
             raise EngineError("this engine runs the whole model: it reads tokens, not a hidden state")
-        if not 1 <= last <= len(tokens):
-            raise EngineError(f"asked for the last {last} positions of a pass over {len(tokens)}")
+        last_fits(last, len(tokens))
         among = self._among(ref, allowed, last)  # (refused here, where they do not fit: before anything of the job is touched)
+        tokens = list(tokens)
+        tokens_fit(tokens, int(held.model.get_input_embeddings().weight.shape[0]))  # (and these: a card takes a row past the table's end its own way)
         most, read = self._source(ref).positions, held.jobs.get(job, _Job()).read
+        taken_back_fits(rewind, read, job)
         if most is not None and read - rewind + len(tokens) > most:
             raise EngineError(f"{job}: {read - rewind + len(tokens)} positions, and this model reads {most} at most")
         self._rewind(ref, job, rewind)
@@ -298,8 +300,7 @@ class TransformersEngine:
     def _rewind(self, ref: ChunkRef, job: str, count: int) -> None:
         held = self._loaded(ref)
         kept = held.jobs.setdefault(job, _Job())
-        if count > kept.read:
-            raise EngineError(f"cannot take back {count} tokens of {job}: only {kept.read} were read")
+        taken_back_fits(count, kept.read, job)
         if not count:
             return
         if count == kept.read:

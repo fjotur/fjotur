@@ -241,6 +241,8 @@ def _unpack(value, payload: bytes):
                     or not isinstance(written[1], list) or not all(type(t) is int and t >= 0 for t in written[1])):
                 raise WireError("what a penalty counts is [where the answer begins, the tokens read from there]")
             written = (written[0], tuple(written[1]))
+        if type(value["read"]) is not int or value["read"] < 0:
+            raise WireError("how many tokens a job has read is a whole number, zero or more")
         return JobState(value["read"], layers, *value["v"], tables=tables, chosen=chosen, written=written)
     if kind == "slot":
         name, seats, memory, batch = value["v"]
@@ -292,9 +294,10 @@ def read_frame(read_exactly: Callable[[int], bytes], max_payload: int):
     payload = read_exactly(carried) if carried else b""
     try:
         return _unpack(json.loads(described_bytes, parse_constant=_not_a_number), payload)
-    except (KeyError, TypeError, ValueError, IndexError, RecursionError) as error:
+    except (KeyError, TypeError, ValueError, IndexError, RecursionError, ArithmeticError) as error:
         # A description that parses but is not shaped like our values (a field
-        # missing, the wrong count of fields, nesting too deep) is malformed too.
+        # missing, the wrong count of fields, nesting too deep, a number past
+        # every number where a whole one is read) is malformed too.
         raise WireError(f"message description is not valid: {error!r}") from None
 
 
