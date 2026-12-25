@@ -11,9 +11,18 @@ import tempfile
 
 import pytest
 
-from fjotur.engines.whole import built, forward
+from fjotur.engines.whole import built
 
 posix = pytest.mark.skipif(os.name == "nt", reason="a folder is opened and asked whose it is where the system has users' numbers and modes")
+
+
+def the_c_side():
+    """What builds it, for the tests that build: it reads numpy, which the folder's own rules do not, so those are
+    looked at where numpy is not installed too."""
+    pytest.importorskip("numpy")
+    from fjotur.engines.whole import forward
+
+    return forward
 
 
 def mode(path) -> int:
@@ -37,14 +46,14 @@ def mask():
 def built_once(tmp_path_factory):
     """The C side built once into a folder of its own: where it is kept, and the name it is kept under."""
     folder = tmp_path_factory.mktemp("kept") / "fjotur" / "built"
-    forward.build(keeping=lambda: keeper(folder)).arithmetic()
+    the_c_side().build(keeping=lambda: keeper(folder)).arithmetic()
     (name,) = libraries(folder)
     return folder, name
 
 
 def libraries(folder):
     """The libraries in a folder (a linker may leave files of its own beside one it makes)."""
-    suffix = forward.compiling()[3]
+    suffix = the_c_side().compiling()[3]
     return sorted(name for name in os.listdir(folder) if name.endswith(suffix))
 
 
@@ -243,7 +252,7 @@ def test_the_c_side_is_built_once_into_the_folder_and_loaded_from_there_after(bu
         return pytest.fail("built again, where it was kept") if "-shared" in command else run(command, **how)
 
     monkeypatch.setattr(subprocess, "run", not_compiling)
-    lib = forward.build(keeping=lambda: keeper(folder))
+    lib = the_c_side().build(keeping=lambda: keeper(folder))
     assert lib.arithmetic() >= 2 and libraries(folder) == [name]
 
 
@@ -260,15 +269,15 @@ def test_a_build_that_fails_leaves_nothing_in_the_folder(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fails)
     with pytest.raises(subprocess.CalledProcessError):
-        forward.build(keeping=lambda: keeper(folder))
+        the_c_side().build(keeping=lambda: keeper(folder))
     assert os.listdir(folder) == []
 
 
 def test_two_forms_of_the_c_side_are_two_libraries_under_two_names(built_once):
     folder, name = built_once
-    as_it_is = forward.build(keeping=lambda: keeper(folder))
-    plain = forward.build(plain=True, keeping=lambda: keeper(folder))
-    again = forward.build(keeping=lambda: keeper(folder))
+    as_it_is = the_c_side().build(keeping=lambda: keeper(folder))
+    plain = the_c_side().build(plain=True, keeping=lambda: keeper(folder))
+    again = the_c_side().build(keeping=lambda: keeper(folder))
     assert len(libraries(folder)) == 2 and name in libraries(folder)
     assert plain._handle != as_it_is._handle and again._handle == as_it_is._handle
     assert plain.matrix_unit_bits() == 0  # (the form without vector instructions says it has no matrix unit, whatever the processor)
@@ -281,14 +290,14 @@ def test_a_file_where_temporary_files_are_kept_is_never_loaded(built_once, tmp_p
     shared = tmp_path / "temporary"
     shared.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(shared))
-    source = pathlib.Path(forward.__file__).with_suffix(".c")
-    compiler, for_this_processor, system, suffix = forward.compiling()
-    said = hashlib.sha256(source.read_bytes() + forward.ROUNDING.read_bytes() + " ".join(compiler + for_this_processor + system).encode()).hexdigest()[:16]
+    source = pathlib.Path(the_c_side().__file__).with_suffix(".c")
+    compiler, for_this_processor, system, suffix = the_c_side().compiling()
+    said = hashlib.sha256(source.read_bytes() + the_c_side().ROUNDING.read_bytes() + " ".join(compiler + for_this_processor + system).encode()).hexdigest()[:16]
     assert built_once[1] == f"integer_forward_{said}{suffix}"  # (the name is of this form of it)
     there = [shared / f"integer_forward_{getattr(os, 'getuid', lambda: 0)()}_{said}{suffix}", shared / built_once[1]]
     for file in there:
         file.write_bytes(b"not the C side")
-    assert forward.build(keeping=lambda: keeper(folder)).arithmetic() >= 2
+    assert the_c_side().build(keeping=lambda: keeper(folder)).arithmetic() >= 2
     assert libraries(folder) == [built_once[1]] and all(file.read_bytes() == b"not the C side" for file in there)
 
 
