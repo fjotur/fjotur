@@ -129,11 +129,15 @@ it. We saw it on a computer with 6 GB; it can happen on others too. The pool is 
    keep_free_gib = 2.5
    ```
 
-3. Open a new terminal window and run `fjotur install`, which starts Fjotur again. The page comes back, and the model
+3. In the same file, look at `memory_gib` under `[[unit]]`. If little memory was free beside what you keep when you pressed
+   Create, it is 0 or very small, and closing programs later does not change it. Write 1.2 there for the smallest model; for another,
+   the size of its download, a sixth more, and half a GB (tried only with the smallest).
+4. Open a new terminal window and run `fjotur install`, which starts Fjotur again. The page comes back, and the model
    answers about half a minute later.
 
 2.5 was enough with 6 GB and the smallest model. If the page goes blank again, use a smaller number; your other programs
-then have less. (tried on Ubuntu 24.04; not on macOS or Windows)
+then have less. (tried on Ubuntu 24.04 with 6 GB. In a virtual Mac with 8 GB, for a pool made in a terminal, keeping 2 and
+lending 1.7 worked, and keeping less alone did not; both were set there without editing the file. Not tried on Windows)
 
 **To avoid it:** before pressing Create, type a smaller number in "Keep for myself" on the same page. With 6 GB, 1 was
 enough for the smallest model.
@@ -375,9 +379,16 @@ model about as large as what is lent, it may still happen.
 3. Keep less for yourself: on the local page, This device > Memory, lower "Keep for myself". Your other programs then
    have less; 1 GB in place of 4 was enough when we tried, and nothing between was tried.
 
-The model then comes back by itself after about 12 minutes, or within seconds if you run `fjotur install`. Without room,
-`fjotur install` does not help: the model was stopped again after 23 seconds. (tried with the smallest model on macOS,
-in a virtual machine with 16 GB; not on Windows or Linux)
+Then run `fjotur install`, which starts Fjotur again: with room, the model is back within a minute. Without room it does
+not help: the model was stopped again after 23 seconds. If `fjotur status` says `0 GiB`, or very little, in the line of the
+processor, little was free when the pool was made, and what is lent has to be raised as well: do the
+[steps for the blank page](#the-page-goes-blank-while-the-pool-is-being-created), also where the page is not blank.
+
+Do not wait for the model to come back by itself on a computer with little memory. It does so only with about 2 GB to
+spare beside the model and what you keep, and with 8 GB or less there may never be that much, even with every other
+program closed: on 8 GB, with nothing changed in the settings, it was still stopped 18 minutes after the other program was
+closed. With 16 GB it came back after about 12 minutes. (tried with the smallest model, in virtual machines: 16 GB with
+macOS, 6 and 8 GB with Ubuntu; not on Windows)
 
 **What to do in 1.11.0:** these helped when we tried them, on macOS and on Linux; neither was tried on Windows.
 
