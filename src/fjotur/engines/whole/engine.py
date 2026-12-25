@@ -1122,14 +1122,17 @@ class WholeEngine:
                             None if written is None else (written.counted_from, tuple(written.tokens)))
 
     def import_state(self, ref: ChunkRef, job: str, state: JobState) -> None:
+        """A state that is refused leaves the job of that name as it stood, with one exception: where this device
+        has not the memory for it just now (``NoRoom``; or a core that gives the job less room than its lane was
+        planned with, and the state holds more), the job of that name was let go before that could be known, and
+        is gone."""
         import numpy as np
 
         with self._one:
             chunk = self._chunk(ref)
             self._settle(chunk, ref, job)
             whole = chunk.source.whole
-            # A state that is refused leaves the job of that name as it stood: everything is held against what this
-            # engine keeps before anything of the job is let go.
+            # Everything the state says is held against what this engine keeps before anything of the job is let go.
             if not state.same_model_as(ref):
                 raise EngineError(f"state for {job} comes from a different model chunk")
             read_fits(state.tokens_read, job)  # (a job stands where its state says, whatever its layers are: nothing below holds a count under 0 against them)
