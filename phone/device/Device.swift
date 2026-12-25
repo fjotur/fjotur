@@ -486,12 +486,14 @@ final class Device {
         var hiddenBytes = 0, stateBytes = 0
         do {
             try assign(before + [Slot(name: slot, seats: 1, memory: nil, batch: false, chunks: [one, many, scorer], writable: [])])
-            let prompt = Array(1000 ..< 1016)
+            // Ordinary tokens, from the thousandth on; of a model that has not that many (a small one made to try something on), its first ones.
+            let (first, some) = engine.vocab >= 2000 ? (1000, 1000) : (0, max(engine.vocab, 1))
+            let prompt = (0 ..< 16).map { first + $0 % some }
             _ = try timed(one, tokens: prompt)
             _ = try timed(many, tokens: prompt)
             for round in 0 ..< warmup + repeats {
-                let (a, out) = try timed(one, tokens: [1000])
-                let (b, _) = try timed(many, tokens: [1000])
+                let (a, out) = try timed(one, tokens: [first])
+                let (b, _) = try timed(many, tokens: [first])
                 let (c, _) = try timed(scorer, hidden: out.hidden)
                 hiddenBytes = out.hidden?.data.count ?? 0
                 if round >= warmup {

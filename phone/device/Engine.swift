@@ -193,6 +193,9 @@ final class WholeEngine {
              sampling: Sampling = Sampling(), withScores: Bool = false) throws -> Output {
         one.lock(); defer { one.unlock() }
         let chunk = try loaded(ref)
+        for token in tokens ?? [] where !(0 ..< vocab).contains(token) {  // (said as every engine says it, engine.tokens_fit, before anything of the job is touched)
+            throw Refused.engine("not a token of this model: '\(token)' (its tokens are 0 to \(vocab - 1))")
+        }
         if (tokens == nil) == (hidden == nil) { throw Refused.engine("pass either tokens or a hidden state") }
         if (tokens != nil) != chunk.readsTokens { throw Refused.engine("this chunk reads " + (chunk.readsTokens ? "tokens" : "a hidden state")) }
         // Anything but 0 is a temperature to draw at (Chance); one that is no temperature is refused there, not taken for 0.

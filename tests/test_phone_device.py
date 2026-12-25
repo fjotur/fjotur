@@ -154,12 +154,12 @@ def test_they_say_they_compute_the_same_model(pair):
 
 def test_what_a_front_asks_of_a_device_that_has_just_come(pair):
     both, _, _ = pair
-    # Timing itself reads tokens numbered from 1000, which this small model does not have: both refuse alike, having
-    # gone the same way up to there, and both put their table back. (With a real model the two were set side by side
-    # by hand: the same bytes a layer remembers per token and the same bytes of a hidden state, which is what a front
-    # compares before it cuts a model between two devices.)
-    timed = asked(both, lambda one: one.time_layers(NAME, LAYERS))
-    assert timed["py"][0] == "EngineError" and timed["py"] == timed["sw"], timed
+    # Each times itself, on this small model with the first of its tokens, and puts its table back. What a front compares
+    # before it cuts a model between two devices is the same of both: the bytes a layer remembers for a token, and those
+    # of a hidden state.
+    timed = {name: one.time_layers(NAME, LAYERS) for name, one in both.items()}
+    assert timed["py"].state_bytes == timed["sw"].state_bytes > 0 and timed["py"].hidden_bytes == timed["sw"].hidden_bytes > 0, timed
+    assert timed["py"].positions == timed["sw"].positions and all(one.ms_per_layer >= 0 and one.ms_per_pass >= 0 for one in timed.values()), timed
     parts = [[ChunkRef(NAME, Part(0, 0, True, False))], [ChunkRef(NAME, Part(LAYERS, None, False, True))],
              [ChunkRef(NAME, Part(0, 0, True, False)), ChunkRef(NAME, Part(LAYERS, None, False, True))], [ChunkRef(NAME, Part(0, LAYERS, False, False))], [WHOLE]]
     sizes = {name: [one.size_of(refs) for refs in parts] for name, one in both.items()}
