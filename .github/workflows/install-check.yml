@@ -22,6 +22,13 @@ on:
         description: "Install a wheel built from this commit, not a release"
         type: boolean
         default: false
+      from:
+        description: 'The releases Windows is upgraded from, each on a machine of its own: ["v1.11.0", "v1.10.1"]; empty: the one before'
+        required: false
+      watch:
+        description: "Once Windows is upgraded, ask it for fifteen minutes"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -268,11 +275,18 @@ jobs:
   # After a release, from the one before it, by `fjotur upgrade`. With `checkout`, before the commit is tagged, from the
   # newest release to this commit by its own installer (install/try_release.py says what is other than in a release), after
   # releases it must refuse. What that cannot see, the owner's signature and GitHub's own addresses, the first way sees.
+  # After a release (or with `watch`) it is asked every minute for fifteen more: 1.11.0 answered right after an upgrade,
+  # and on some computers stopped two minutes later.
   windows-upgrade:
-    # The machine is a member of a pool that something else drives, as most are.
+    # The machine is a member of a pool that something else drives, as most are. The driver lends nothing, so what
+    # answers is this machine's.
     if: github.repository == 'fjotur/fjotur'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        from: ${{ fromJSON(inputs.from || '[""]') }}
     permissions:
       contents: read  # the list of releases; the checkout, when it goes to this commit
     defaults:
@@ -280,6 +294,7 @@ jobs:
         shell: pwsh
     env:
       CHECKOUT: ${{ inputs.checkout && 'yes' || '' }}
+      FROM: ${{ matrix.from }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
         if: env.CHECKOUT
@@ -303,6 +318,10 @@ jobs:
             $before = $versions[0]
             $new = [regex]::Match((Get-Content -Raw pyproject.toml), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
           } else { $before = $versions[1]; $new = $versions[0].TrimStart('v') }
+          if ($env:FROM) {
+            if ($versions -notcontains $env:FROM) { throw "$env:FROM is no release" }
+            $before = $env:FROM
+          }
           if (-not $before -or -not $new) { throw "no release to come from, or no version to go to" }
           "from $before to $new"
           powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/download/$before/install.ps1 | iex"
@@ -320,7 +339,7 @@ jobs:
           $was = $env:APPDATA, $env:LOCALAPPDATA
           $env:APPDATA = "$drive\roaming"; $env:LOCALAPPDATA = "$drive\local"
           $settings = "$drive\host.toml"
-          & "$drive\env\Scripts\python.exe" -m fjotur.app pool create --settings $settings --model $env:MODEL --address "127.0.0.1:47311" --name driver --yes --no-install
+          "n" | & "$drive\env\Scripts\python.exe" -m fjotur.app pool create --settings $settings --model $env:MODEL --address "127.0.0.1:47311" --name driver --no-install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Add-Content $settings "`n[yield]`nkeep_free_gib = 0.5"
           Start-Process "$drive\env\Scripts\python.exe" -ArgumentList "-m", "fjotur.host", "run", "--forever", "--settings", $settings, "--log", "$drive\host.log" -WindowStyle Hidden
@@ -407,6 +426,34 @@ jobs:
           $now = & "$env:RUNNER_TEMP\owned.ps1"; $was = Get-Content "$env:RUNNER_TEMP\owned.txt"
           $now
           if (Compare-Object $was $now) { throw "its settings, its credential or its models are not as they were" }
+      - name: It answers, and still does fifteen minutes later, with the same programs
+        if: github.event_name == 'release' || inputs.watch
+        timeout-minutes: 25
+        run: |
+          function Programs { (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.' -and $_.CommandLine -match 'fjotur\\envs' } | Sort-Object ProcessId | ForEach-Object { "$($_.ProcessId)@$($_.CreationDate.Ticks)" }) -join ' ' }
+          $key = (Get-Content -Raw "$env:RUNNER_TEMP\driver\secrets\key").Trim()
+          $body = @{ model = $env:MODEL; messages = @(@{ role = "user"; content = "Say hello." }); max_tokens = 8 } | ConvertTo-Json -Depth 4
+          function Ask {  # with nobody else asking, a refusal of any kind is no answer
+            try {
+              $a = Invoke-RestMethod -Method Post http://127.0.0.1:47312/v1/chat/completions -Headers @{ Authorization = "Bearer $key" } -ContentType "application/json" -Body $body -TimeoutSec 50
+              if (-not "$($a.choices[0].message.content)".Trim()) { throw "an empty answer" }
+              $on = @($a.served_by.layers.device | Sort-Object -Unique) -join ', '
+              if ($on -ne "member.cpu") { throw "answered on '$on', not on the machine that was upgraded" }
+              return $true
+            } catch { Write-Host "  not answered: $_ $($_.ErrorDetails.Message)"; return $false }
+          }
+          $began = Get-Date
+          while (-not (Ask)) { if (((Get-Date) - $began).TotalSeconds -gt 300) { throw "no answer within five minutes" }; Start-Sleep 5 }
+          $first = Get-Date; $was = Programs; $asked = 1
+          "the first answer after $([int]($first - $began).TotalSeconds) s; programs $was"
+          if (-not $was) { throw "none of this machine's programs was seen" }
+          while (((Get-Date) - $first).TotalMinutes -lt 15) {
+            Start-Sleep 60
+            $asked++
+            if (-not (Ask)) { throw "answered at first, and no more after $([int]((Get-Date) - $first).TotalSeconds) s" }
+            if ((Programs) -ne $was) { throw "other programs than at first, after $([int]((Get-Date) - $first).TotalSeconds) s: $(Programs)" }
+          }
+          "$asked questions in $([int]((Get-Date) - $first).TotalMinutes) minutes, each answered by the same programs of this machine's"
       - name: Again, with the fjotur command in use, as `fjotur upgrade` has it
         if: env.CHECKOUT
         timeout-minutes: 15
@@ -423,6 +470,12 @@ jobs:
           Start-Sleep 20
           & "$env:RUNNER_TEMP\one-version.ps1" $env:NEW
           & "$env:RUNNER_TEMP\in-the-pool.ps1"
+      - name: How it stood
+        if: failure()
+        run: |
+          fjotur status
+          foreach ($f in "$env:APPDATA\fjotur\status.json", "$env:RUNNER_TEMP\driver\pool.json") { "== $f"; Get-Content $f -ErrorAction SilentlyContinue }
+          foreach ($f in "$env:APPDATA\fjotur\host.log", "$env:RUNNER_TEMP\driver\host.log") { "== $f"; Get-Content $f -Tail 200 -ErrorAction SilentlyContinue }
 
   upgrade:
     # The same on a Mac and on Linux, on a machine in no pool yet.
