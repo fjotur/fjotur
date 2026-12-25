@@ -573,6 +573,11 @@ def main(argv=None) -> None:
             names = names_of(worker)
             ready = [name for name in names if keeper.ready(name, catalog.WHOLE)]
             missing = [name for name in names if name not in ready]
+            if lending_memory is not None and worker in processor_workers:
+                if ready:
+                    lending_memory.files[worker.device] = sum(pathlib.Path(keeper.where(name, catalog.WHOLE)).stat().st_size for name in ready)
+                else:
+                    lending_memory.files.pop(worker.device, None)
             command = launch(dataclasses.replace(worker, args=with_weights(worker.args, ready)), sys.executable) if ready else None
             if worker in processor_workers and (supervisor.pid_of(worker.device) is None or command != supervisor.workers[worker.device].command):
                 # About to start, or to start again with another model: after the model is laid out, not before and then again.

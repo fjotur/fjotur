@@ -290,3 +290,45 @@ def test_a_stop_says_when_and_the_numbers_it_was_made_on_to_the_jobs_and_in_the_
     lent.heard("jobs", f"MEMORY STOPPED {told[-1][1]['stop']['id']} a1")
     lent.look()
     assert said[-1] == f"MEMORY: stopped command job a1: {why}"
+
+
+def test_a_model_smaller_than_what_is_lent_stays_where_the_owner_has_theirs_and_steps_aside_once_that_is_touched():
+    """A Mac of 16 GiB lends 4 and keeps 4: idle, with a model of 0.6 GiB, 0.1 was said to be short, and the model was gone
+    for ten minutes. By what the model can need there is room; the owner's own part is kept for them as before."""
+    reader = Reader(total_gib=16, available_gib=7.9, holds_gib=0)
+    lent, clock, told, said = lending(reader, models={"mac.cpu": 4 * GIB})
+    run(lent, clock, 30)
+    assert lent.held() == {"mac.cpu"}  # what the unit was given is not known: all that is lent is counted
+    lent, clock, told, said = lending(reader, models={"mac.cpu": 4 * GIB})
+    lent.files["mac.cpu"] = int(0.6 * GIB)
+    run(lent, clock, 60)
+    assert lent.held() == frozenset() and not said
+    assert told[-1][1]["room_gib"] == 0  # none for command jobs: they are told of the room beside all that is lent
+    reader.available = 5.5  # less than the owner's 4 and what the model can still take
+    run(lent, clock, 30)
+    assert lent.held() == {"mac.cpu"} and "short of what the owner keeps" in said[-1]
+    reader.available = 7.9
+    run(lent, clock, OUT_S + BACK_S + 10)
+    assert lent.held() == frozenset()  # and it finds room to come back, which it never did beside all that is lent
+
+
+def test_a_model_as_large_as_what_is_lent_is_counted_as_before():
+    reader = Reader(total_gib=64, available_gib=28)
+    for files in ({}, {"pc.cpu": 28 * GIB}, {"pc.cpu": int(15.5 * GIB)}):
+        lent, clock, _, _ = lending(reader)
+        lent.files.update(files)
+        assert lent.needs("pc.cpu") == 16 * GIB
+        run(lent, clock, 30)
+        assert lent.held() == {"pc.cpu"}, files  # 28 less 16 less 12.8 is short
+
+
+def test_what_a_model_takes_beyond_what_it_was_looked_to_need_is_seen_in_what_is_available():
+    reader = Reader(total_gib=16, available_gib=7.0)
+    lent, clock, _, _ = lending(reader, models={"mac.cpu": 4 * GIB})
+    lent.files["mac.cpu"] = int(0.6 * GIB)
+    reader.holds_gib = 3.5  # more than its file and what is counted for answers: nothing of it is set aside any more
+    run(lent, clock, 30)
+    assert lent.held() == frozenset()
+    reader.available = 3.9
+    run(lent, clock, 30)
+    assert lent.held() == {"mac.cpu"}

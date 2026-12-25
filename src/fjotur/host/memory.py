@@ -6,6 +6,11 @@ stopped (stepped aside, or held for the owner), so jobs never fill a model's pla
 Of a running model's share, what it holds already is missing from what the system says is available; the rest is still
 counted there (its mapped weights, on macOS and Linux, and what it has yet to take), and is set aside.
 
+A model smaller than what is lent will not take all of it. Whether memory is short, and whether a model that stepped
+aside may come back, goes by what the models can need (``needs``): their files and ``FOR_ANSWERS``, never more than is
+lent. Command jobs are still told only of the room beside the whole of what is lent. Should a model take more than that
+after all, what it takes is gone from what is available, and is seen there.
+
 When memory runs short, in this order: new command jobs stop being taken at once; if it lasts, either the newest command
 job here is stopped (it goes back in the line, maybe to another machine) or the model units step aside (the front places
 the model on the other machines), as ``short_of_memory`` says, and the other after that if it still lasts. Each stop is
@@ -35,6 +40,7 @@ LOW_FOR_S = 6.0  # short this long before anything running is stopped: a moment'
 SETTLE_S = 30.0  # the longest a stop is waited for; then memory is looked at again
 AFTER_STOP_S = 20.0  # short again this long after a stop has settled before the next one (WSL gives memory back slowly)
 TAKE_AGAIN_S = 30.0  # room this long before new jobs are taken again
+FOR_ANSWERS = GIB  # beside a model's file: what it remembers of the conversations it answers
 OUT_S = 600.0  # a model that stepped aside stays out this long: each hand-over pauses the model about a minute
 FULL_SOON_S = 5.0  # a limit that would be full this soon, at the rate something else fills it, is not waited on
 BACK_S = 120.0  # and comes back once there has been room for it this long
@@ -75,6 +81,7 @@ class Lending:
         self._seen: tuple | None = None  # what the last look read and worked out: (reading, keep, reserved, headroom)
         self.out: dict[str, float] = {}  # model units stepped aside for memory, since when
         self.away: frozenset[str] = frozenset()  # model units outside their hours: not lent, no share set aside
+        self.files: dict[str, int] = {}  # model units -> the bytes of the model files they were given; not there: not known
         self.part_time: frozenset[str] = frozenset()  # model units that give hours: away some of every day
         self.opening: dict[str, float | None] = {}  # their hours begun, waiting for room: since when there has been room
         self.take_new, self.why = True, ""
@@ -143,8 +150,9 @@ class Lending:
         now = self.clock()
         r = self.reading = self.reader.now()
         keep, margin = self.keep_bytes(r.total_bytes), margin_bytes(r.total_bytes)
-        reserved = sum(self._unclaimed(name, lent) for name, lent in self.models.items()
-                       if name not in self.away and name not in self.opening)
+        here = [name for name in self.models if name not in self.away and name not in self.opening]
+        reserved = sum(self._unclaimed(name, self.needs(name)) for name in here)
+        beyond = sum(self._unclaimed(name, self.models[name]) for name in here) - reserved  # lent, and not looked to be needed
         headroom = r.available_bytes - reserved - keep  # what is left once the owner and the models have theirs
         far_short = headroom < -keep // 2  # of the machine and of the limit each by its own size: either is far
         at_limit = filling = False
@@ -199,7 +207,12 @@ class Lending:
         self._maybe_back(now, low, headroom, margin)
         self._maybe_open(now, low, headroom, margin)
         # A model waiting for room as its hours begin stops no job, and no new one takes its room meanwhile.
-        self._tell_jobs(r, headroom - sum(self.models[name] for name in self.opening), margin, reserved)
+        self._tell_jobs(r, headroom - beyond - sum(self.models[name] for name in self.opening), margin, reserved)
+
+    def needs(self, name: str) -> int:
+        """The most a model unit is looked to need: what it is lent, or less where the models it was given are smaller."""
+        files = self.files.get(name)
+        return self.models[name] if files is None else min(self.models[name], files + FOR_ANSWERS)
 
     def _unclaimed(self, name: str, lent: int) -> int:
         """What of a model unit's share the system still counts as available: all of it while it is stopped."""
