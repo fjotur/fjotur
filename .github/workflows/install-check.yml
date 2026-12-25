@@ -133,6 +133,7 @@ jobs:
           fjotur endpoint
           key_file="$(fjotur endpoint | sed -n 's/^key: in \(.*\); send it as.*/\1/p')"
           key="$(cat "$key_file")"
+          echo "::add-mask::$key"
           body="{\"model\": \"$MODEL\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}], \"temperature\": 0.8, \"seed\": 7}"
           for i in $(seq 60); do
             if curl -fsS http://127.0.0.1:47312/v1/chat/completions -H "Authorization: Bearer $key" \
@@ -144,13 +145,14 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          fjotur status || true
+          hide() { sed -E -e 's/fj1\.[A-Za-z0-9_-]+/fj1.…/g' -e 's/([Kk]ey|[Tt]oken|[Ss]ecret|[Cc]redential|[Pp]assword|[Ii]nvite)([A-Za-z_]*"? *[:=] *"?)[^", ]+/\1\2…/g' -e 's/[A-Za-z0-9_-]{40,}/…/g'; }
+          fjotur status 2>&1 | hide || true
           cd "$HOME/Library/Application Support/fjotur" || exit 0
           ls -la
-          for f in host.toml status.json pool.json front-alive.json; do echo "== $f"; cat "$f" || true; echo; done
+          for f in host.toml status.json pool.json front-alive.json; do echo "== $f"; hide < "$f" || true; echo; done
           # where each of the front's threads stands, into its log: a front that stopped looking shows where
           pkill -USR1 -f "fjotur.front" && sleep 2 || true
-          echo "== host.log"; tail -n 300 host.log || true
+          echo "== host.log"; tail -n 300 host.log | hide || true
       - name: Take it off the machine
         run: |
           fjotur uninstall --purge --yes
@@ -215,6 +217,7 @@ jobs:
           $said
           $keyFile = ($said | Select-String '^key: in (.*); send it as').Matches[0].Groups[1].Value
           $key = (Get-Content -Raw $keyFile).Trim()
+          Write-Host "::add-mask::$key"
           $body = @{ model = $env:MODEL; messages = @(@{ role = "user"; content = "Hello" }); temperature = 0.8; seed = 7 } | ConvertTo-Json -Depth 4
           $answer = $null
           foreach ($i in 1..60) {
@@ -252,11 +255,12 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          fjotur status
+          filter Hide { $_ -replace 'fj1\.[\w-]+', 'fj1.…' -replace '(?i)((?:key|token|secret|credential|password|invite)[a-z_]*"?\s*[:=]\s*"?)[^",\s]+', '$1…' -replace '[A-Za-z0-9_-]{40,}', '…' }
+          fjotur status 2>&1 | ForEach-Object { "$_" } | Hide
           Set-Location "$env:APPDATA\fjotur"
           Get-ChildItem
-          foreach ($f in "host.toml", "status.json", "pool.json") { "== $f"; Get-Content $f -ErrorAction SilentlyContinue }
-          "== host.log"; Get-Content host.log -Tail 300 -ErrorAction SilentlyContinue
+          foreach ($f in "host.toml", "status.json", "pool.json") { "== $f"; Get-Content $f -ErrorAction SilentlyContinue | Hide }
+          "== host.log"; Get-Content host.log -Tail 300 -ErrorAction SilentlyContinue | Hide
       - name: Take it off the machine
         # Windows keeps a running program's own files: the fjotur command doing this, and the Python it runs on, are
         # removed a moment after it has ended, by a program it starts for that. Anything left is a failure.
@@ -432,6 +436,7 @@ jobs:
         run: |
           function Programs { (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.' -and $_.CommandLine -match 'fjotur\\envs' } | Sort-Object ProcessId | ForEach-Object { "$($_.ProcessId)@$($_.CreationDate.Ticks)" }) -join ' ' }
           $key = (Get-Content -Raw "$env:RUNNER_TEMP\driver\secrets\key").Trim()
+          Write-Host "::add-mask::$key"
           $body = @{ model = $env:MODEL; messages = @(@{ role = "user"; content = "Say hello." }); max_tokens = 8 } | ConvertTo-Json -Depth 4
           function Ask {  # with nobody else asking, a refusal of any kind is no answer
             try {
@@ -473,9 +478,10 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          fjotur status
-          foreach ($f in "$env:APPDATA\fjotur\status.json", "$env:RUNNER_TEMP\driver\pool.json") { "== $f"; Get-Content $f -ErrorAction SilentlyContinue }
-          foreach ($f in "$env:APPDATA\fjotur\host.log", "$env:RUNNER_TEMP\driver\host.log") { "== $f"; Get-Content $f -Tail 200 -ErrorAction SilentlyContinue }
+          filter Hide { $_ -replace 'fj1\.[\w-]+', 'fj1.…' -replace '(?i)((?:key|token|secret|credential|password|invite)[a-z_]*"?\s*[:=]\s*"?)[^",\s]+', '$1…' -replace '[A-Za-z0-9_-]{40,}', '…' }
+          fjotur status 2>&1 | ForEach-Object { "$_" } | Hide
+          foreach ($f in "$env:APPDATA\fjotur\status.json", "$env:RUNNER_TEMP\driver\pool.json") { "== $f"; Get-Content $f -ErrorAction SilentlyContinue | Hide }
+          foreach ($f in "$env:APPDATA\fjotur\host.log", "$env:RUNNER_TEMP\driver\host.log") { "== $f"; Get-Content $f -Tail 200 -ErrorAction SilentlyContinue | Hide }
 
   upgrade:
     # The same on a Mac and on Linux, on a machine in no pool yet.
@@ -618,6 +624,7 @@ jobs:
           fjotur endpoint
           key_file="$(fjotur endpoint | sed -n 's/^key: in \(.*\); send it as.*/\1/p')"
           key="$(cat "$key_file")"
+          echo "::add-mask::$key"
           body="{\"model\": \"$MODEL\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}], \"temperature\": 0.8, \"seed\": 7}"
           for i in $(seq 60); do
             if curl -fsS http://127.0.0.1:47312/v1/chat/completions -H "Authorization: Bearer $key" \
@@ -629,14 +636,15 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          fjotur status || true
-          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user status fjotur-host.service --no-pager || true
+          hide() { sed -E -e 's/fj1\.[A-Za-z0-9_-]+/fj1.…/g' -e 's/([Kk]ey|[Tt]oken|[Ss]ecret|[Cc]redential|[Pp]assword|[Ii]nvite)([A-Za-z_]*"? *[:=] *"?)[^", ]+/\1\2…/g' -e 's/[A-Za-z0-9_-]{40,}/…/g'; }
+          fjotur status 2>&1 | hide || true
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user status fjotur-host.service --no-pager 2>&1 | hide || true
           cd "${XDG_CONFIG_HOME:-$HOME/.config}/fjotur" || exit 0
           ls -la
-          for f in host.toml status.json pool.json front-alive.json; do echo "== $f"; cat "$f" || true; echo; done
+          for f in host.toml status.json pool.json front-alive.json; do echo "== $f"; hide < "$f" || true; echo; done
           # where each of the front's threads stands, into its log: a front that stopped looking shows where
           pkill -USR1 -f "fjotur.front" && sleep 2 || true
-          echo "== host.log"; tail -n 300 host.log || true
+          echo "== host.log"; tail -n 300 host.log | hide || true
       - name: Take it off the machine
         run: |
           fjotur uninstall --purge --yes
