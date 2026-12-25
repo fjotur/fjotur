@@ -105,9 +105,18 @@ prompt is about 3,400 tokens. Answers are kept to one eighth of the context and 
 conversation before the prompt reaches the rest. OpenCode's other agents (Tab) still send its full prompt. With a longer
 context `connect` takes the `fjotur` agent out again.
 
-This was tried with OpenCode 1.19.6. OpenCode 2 (the npm package `@opencode/cli`) reads the same settings, going by its
-source at 2.6.7, but has not been tried yet. It has tools that the `fjotur` agent does not leave out, so with 40,960 tokens
-or fewer its prompt may be longer than said above.
+This was tried with OpenCode 1.19.6. OpenCode 2 (the npm package `@opencode/cli`) reads the same settings: 2.6.7, with
+Qwen4-35B-A3B and a context of 64K, read files, ran commands and wrote files with them. It was not tried at 40,960
+tokens or fewer; it has some tools the `fjotur` agent does not turn off, so its prompt may be longer there than said above.
+
+Two things seen with 2.6.7:
+
+- **While the model thinks, the screen says only `Thinking…`**, for several minutes when it thinks for long. To see what
+  it thinks, press Ctrl+P, type `thinking`, and in the settings that open change Thinking to `show` and Verbosity to
+  `medium` with the right arrow key. `opencode run --thinking` prints it too, but only once the model has stopped thinking.
+- **It gives a job up after three answers in a row that reach the output limit** (8,192 tokens at 64K), and says
+  `Response still truncated after two output token limit continuations`. Qwen4-35B-A3B at times spends a whole answer
+  thinking. In our few tries it got further when asked for one small step at a time.
 
 `opencode run` waits for input on stdin when it is not a terminal: from a script, give it `< /dev/null`.
 

@@ -68,7 +68,12 @@ fjotur connect opencode --write --check
 
 上下文長度在 40,960 個 token 以下時，它還會加一個叫 `fjotur` 的代理，設成預設。OpenCode 自己的系統提示，在對話開始前就佔掉大約 11,000 個 Qwen 的 token（OpenCode 1.19.6，含它的十個工具，以及在 `~/.claude` 底下找到的 skills 清單），比 8,192 還多，所以第一個請求就會被端點拒絕。`fjotur` 代理用自己的短系統提示，只留下讀檔、改檔和執行的工具（`bash`、`edit`、`glob`、`grep`、`read`、`write`），沒有子代理、待辦清單、抓網頁和 skills，系統提示大約是 3,400 個 token。每次回答最多用上下文的八分之一，至少 1,024；快用到剩下的空間之前，OpenCode 會先壓縮對話。用 Tab 切到 OpenCode 的其他代理時，送出的還是完整的系統提示。上下文改長之後再執行 `connect`，就會把 `fjotur` 代理拿掉。
 
-以上在 OpenCode 1.19.6 試過。OpenCode 2（npm 套件 `@opencode/cli`）讀的是同樣的設定，這是看 2.6.7 的原始碼得知的，還沒有實際試過。它多了一些 `fjotur` 代理沒有關掉的工具，所以長度在 40,960 個 token 以下時，提示可能比上面寫的長。
+以上在 OpenCode 1.19.6 試過。OpenCode 2（npm 套件 `@opencode/cli`）讀的是同樣的設定：我們用 2.6.7 接 Qwen4-35B-A3B、64K 的上下文長度，它能讀檔、執行指令、寫檔。40,960 個 token 以下還沒有試過；它有一些 `fjotur` 代理沒有關掉的工具，所以提示可能比上面寫的長。
+
+在 2.6.7 看到的兩件事：
+
+- **模型思考時，畫面只顯示 `Thinking…`**，想得久的時候會持續好幾分鐘。想看它在想什麼，按 Ctrl+P，輸入 `thinking`，在打開的設定裡用右方向鍵把 Thinking 改成 `show`、Verbosity 改成 `medium`。`opencode run --thinking` 也會印出來，但要等模型想完才印。
+- **連續三個回答都寫到輸出上限時，它會放棄整件工作**（64K 時上限是 8,192 個 token），並顯示 `Response still truncated after two output token limit continuations`。Qwen4-35B-A3B 有時會把整個回答都用在思考上。我們試的幾次裡，一次只交代一小步，比較做得下去。
 
 `opencode run` 不是在終端機裡執行時，會停下來等輸入。寫在 script 裡的話，要加上 `< /dev/null`。
 
