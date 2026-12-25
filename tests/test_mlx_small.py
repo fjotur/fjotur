@@ -592,6 +592,33 @@ def test_on_the_processor_too_a_token_the_model_has_not_is_refused_and_nothing_s
     assert ran.stdout.split("\n")[:5] == [f"REFUSED {TOKENS}", f"REFUSED {10**6}", f"REFUSED {2**40}", f"REFUSED {-TOKENS - 1}", "read 3"]
 
 
+def test_a_state_that_is_refused_leaves_a_job_in_the_pass_it_shares_with_others(looks_back):
+    engine, whole = looks_back
+    for job in ("a", "b", "alone"):
+        engine.run(whole, job, tokens=PROMPT)
+    state = engine.export_state(whole, "alone")
+
+    def together(token_a, token_b):
+        return engine._in_lane(whole, None, engine._written_together, whole, {"a": (token_a, Sampling()), "b": (token_b, Sampling())})
+
+    first = together(9, 9)
+    assert "a" in engine._chunks[whole].together  # (what this is about: the job is in the pass the two share)
+    for wrong, said in ((replace(state, tokens_read=-1), "not a number of tokens"), (replace(state, weights="another model"), "different model chunk"),
+                        (replace(state, layers={}), "lacks layers"), (replace(state, tokens_read=len(PROMPT) + 3), "does not hold")):
+        with pytest.raises(EngineError, match=said):
+            engine.import_state(whole, "a", wrong)
+    assert "a" in engine._chunks[whole].together and engine.tokens_read(whole, "a") == len(PROMPT) + 1
+    second = together(first["a"], first["b"])
+    one = engine.run(whole, "alone", tokens=[9]).tokens[0]
+    two = engine.run(whole, "alone", tokens=[one]).tokens[0]
+    assert (first["a"], first["b"], second["a"], second["b"]) == (one, one, two, two)
+    engine.import_state(whole, "a", state)  # ... and one that is taken does take it out of that pass, as it always did
+    assert "a" not in engine._chunks[whole].together and engine.tokens_read(whole, "a") == len(PROMPT)
+    assert engine.run(whole, "a", tokens=[9]).tokens[0] == one
+    for job in ("a", "b", "alone"):
+        engine.drop(whole, job)
+
+
 @pytest.mark.parametrize("which", ["stands", "looks_back"])
 def test_a_pass_asked_about_more_positions_than_it_has_or_fed_a_stream_not_the_chunks_leaves_the_job_as_it_stood(which, request):
     engine, whole, *cut = request.getfixturevalue(which)
@@ -622,7 +649,10 @@ def test_a_pass_asked_about_more_positions_than_it_has_or_fed_a_stream_not_the_c
     for last in (0, positions + 1):
         with pytest.raises(EngineError, match="asked for the last"):
             engine.run(back, "fed", hidden=stream, last=last, with_scores=True)
-    assert engine.tokens_read(back, "fed") == len(PROMPT)
+    for chunk, nothing in ((front, {"tokens": []}), (back, {"hidden": Array((1, 0, wide), stream.dtype, b"")}), (whole, {"tokens": []})):
+        with pytest.raises(EngineError, match="a pass needs at least one position"):  # (and nothing is taken back for it)
+            engine.run(chunk, "fed", rewind=1, **nothing)
+    assert (engine.tokens_read(front, "fed"), engine.tokens_read(back, "fed")) == (len(PROMPT), len(PROMPT))
     assert np.array_equal(scores(engine.run(back, "fed", hidden=stream, with_scores=True)), scores(engine.run(back, "never fed", hidden=stream, with_scores=True)))
     for job in ("fed", "never fed"):
         engine.drop(back, job)

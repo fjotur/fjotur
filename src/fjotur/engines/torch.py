@@ -540,6 +540,8 @@ class TorchEngine:
                 raise EngineError(f"a hidden state of {getattr(hidden, 'shape', None)} in {getattr(hidden, 'dtype', None)}, "
                                   f"where this chunk reads (1, positions, {wide}) in {self._dtype_name}")
             length = hidden.shape[1]
+        if length < 1:  # (said before anything is taken back: of no positions there is nothing to compute)
+            raise EngineError("a pass needs at least one position")
         if chunk.gives_scores:
             last_fits(last, length)
         self._rewind(ref, job, rewind)

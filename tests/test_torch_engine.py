@@ -167,6 +167,10 @@ def test_a_token_the_model_has_not_and_a_count_that_is_no_count_are_refused_befo
         with pytest.raises(EngineError, match="where this chunk reads"):
             engine.run(back, "fed", hidden=Array(stream.shape, "int16" if each == 2 else "int32", stream.data), rewind=1)
         assert engine.tokens_read(back, "fed") == len(prompt)
+        for chunk, nothing in ((front, {"tokens": []}), (back, {"hidden": Array((1, 0, wide), stream.dtype, b"")}), (WHOLE, {"tokens": []})):
+            with pytest.raises(EngineError, match="a pass needs at least one position"):  # (and nothing is taken back for it)
+                engine.run(chunk, "asked" if chunk is WHOLE else "fed", rewind=1, **nothing)
+        assert (engine.tokens_read(front, "fed"), engine.tokens_read(back, "fed"), engine.tokens_read(WHOLE, "asked")) == (len(prompt),) * 3
         state = engine.export_state(WHOLE, "asked")
         for read in (-1, True, 1.0, None):
             with pytest.raises(EngineError, match="that is not a number of tokens"):

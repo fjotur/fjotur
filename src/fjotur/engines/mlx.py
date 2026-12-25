@@ -693,6 +693,8 @@ class MlxEngine:
                 raise EngineError(f"a hidden state of {getattr(hidden, 'shape', None)} in {getattr(hidden, 'dtype', None)}, "
                                   f"where this chunk reads (1, positions, {wide}) in {kind}")
             length = hidden.shape[1]
+        if length < 1:  # (said before anything is taken back: of no positions there is nothing to compute)
+            raise EngineError("a pass needs at least one position")
         if chunk.gives_scores:
             last_fits(last, length)
         self._rewind(ref, job, rewind)
@@ -917,7 +919,6 @@ class MlxEngine:
         import mlx.core as mx
 
         chunk = self._chunk(ref)
-        self._apart(chunk, job, keep=False)
         if not state.same_model_as(ref):
             raise EngineError(f"state for {job} comes from a different model chunk")
         read_fits(state.tokens_read, job)
@@ -956,6 +957,7 @@ class MlxEngine:
             else:
                 cache[0], cache[1] = _from_array(layer.last), _from_array(layer.matrix)
         mx.eval([cache.state for cache in caches])
+        self._apart(chunk, job, keep=False)  # (here, where the state is taken: one that was refused left the job in the pass it shares)
         chunk.jobs[job], chunk.read[job] = caches, state.tokens_read
 
     @staticmethod
