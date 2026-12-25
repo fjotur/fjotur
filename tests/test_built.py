@@ -90,6 +90,19 @@ def test_the_folder_is_made_for_the_user_alone_whatever_the_mask(tmp_path, mask,
 
 
 @posix
+@pytest.mark.parametrize("under", [0o000, 0o002, 0o022, 0o300])
+def test_the_folders_above_it_that_are_not_there_are_made_for_the_user_alone_too_and_one_that_is_there_is_left(tmp_path, mask, under):
+    there = tmp_path / "there already"
+    there.mkdir()
+    os.chmod(there, 0o755)
+    mask(under)
+    folder = there / "not there" / "cache" / "fjotur" / "built"
+    built.Own(folder, os.getuid()).close()
+    assert [mode(each) for each in (folder, folder.parent, folder.parent.parent, folder.parent.parent.parent)] == [0o700] * 4
+    assert mode(there) == 0o755  # (not the keeper's to change)
+
+
+@posix
 def test_a_folder_already_there_is_not_changed_and_one_others_may_write_to_is_refused(tmp_path):
     folder = tmp_path / "fjotur" / "built"
     folder.mkdir(parents=True)

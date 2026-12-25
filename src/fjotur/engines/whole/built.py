@@ -46,11 +46,12 @@ def to_keep_it_elsewhere(system: str | None = None) -> str:
 
 
 def _making(folder: pathlib.Path) -> None:
-    """Make the folder where there is none, and the one it lies in, each for this user alone. One that is there
-    already is left as it is: whether it will do is for whoever opens it to say."""
+    """Make the folder where there is none, and every folder above it that is not there either, each for this user
+    alone (the XDG Base Directory Specification asks that of a folder made for it): under a mask that lets others
+    write, one made by the mask could have the folder in it put aside by another user. One that is there already is
+    left as it is: whether it will do is for whoever opens it to say."""
     try:
-        folder.parent.parent.mkdir(parents=True, exist_ok=True)
-        for each in (folder.parent, folder):
+        for each in reversed([each for each in (folder, *folder.parents) if not os.path.lexists(each)]):
             try:
                 os.mkdir(each, FOR_THE_USER_ALONE)
             except FileExistsError:
