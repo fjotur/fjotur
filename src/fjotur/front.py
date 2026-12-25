@@ -179,7 +179,7 @@ KEEP_COMMON = 2
 def not_served_briefly(error: Exception | None, context: int | None) -> str:
     """Why nothing serves a model, for whoever asks with a key: the kind of cause in a sentence, with how much
     memory is short or how long the context is where that is the matter, and no machine's name nor what any one
-    of them holds. ``error``: what failed the layout (None: no device has come); "" where it is of no such kind."""
+    of them holds. ``error``: what failed the layout (None: no device is here); "" where it is of no such kind."""
     if error is None:
         return "no device is in the pool"
     positions = getattr(error, "file_positions", None)
@@ -902,7 +902,7 @@ class Pool:
             except Exception as error:
                 self.made, self.queue, self.why_not = None, None, str(error) or type(error).__name__
                 self.missing = getattr(error, "missing", None)
-                self.why_not_briefly = not_served_briefly(error, self.asked_context)
+                self.why_not_briefly = not_served_briefly(error if agents else None, self.asked_context)  # (the last one left: as before any came)
                 # Every shorter context was weighed, and none is held: said of the shortest. Only where not fitting is
                 # what failed the layout: one that fails otherwise (a device that will not take its table, a queue that
                 # cannot be opened) keeps its own words. And only where it is a matter of length: a reason that reads

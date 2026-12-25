@@ -910,6 +910,7 @@ def test_a_request_for_a_model_nothing_serves_is_told_so_with_why_apart_from_a_l
     is told so, by a code and with the kind of cause and how much: a request as it comes (to a pool no layout
     stands for, whole and in a stream), and one that asks first how the pool draws. The pool's own words are not
     sent: they name its machines and what each holds, and a key may have been handed to another program or person."""
+    from fjotur.assemble import NotAssembled
     from fjotur.front import Pool, not_served_briefly
     from fjotur.jobs import NotServed
     from fjotur.place import NoPlacement
@@ -918,6 +919,11 @@ def test_a_request_for_a_model_nothing_serves_is_told_so_with_why_apart_from_a_l
     error = NoPlacement(why, missing={"lend_more": {"pc.card": 9 << 30}, "another_machine": 7 << 30})
     pool = Pool("m", 4, [[1, 2]] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=2048)
     with pytest.raises(NotServed, match="no layout of m stands: no device has come yet") as told:  # a pool as it begins
+        pool.draws_narrowed()
+    assert told.value.brief == "no device is in the pool"
+    with pytest.raises(NotAssembled, match="no device is here"):  # laid out again with none there, as when the last one has left
+        pool.lay_out()
+    with pytest.raises(NotServed, match="no layout of m stands: no device is here") as told:
         pool.draws_narrowed()
     assert told.value.brief == "no device is in the pool"
     # (as a pool whose devices do not hold the model: nothing is laid out)
