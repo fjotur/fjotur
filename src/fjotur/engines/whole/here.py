@@ -20,7 +20,7 @@ import platform
 import subprocess
 import tempfile
 
-from . import forward
+from . import built, forward
 
 # what the C side asks the compiler about, by a short name -> the compiler's own name for it
 FEATURES = {"neon": "__ARM_NEON", "dotprod": "__ARM_FEATURE_DOTPROD", "i8mm": "__ARM_FEATURE_MATMUL_INT8", "sme": "__ARM_FEATURE_SME",
@@ -61,9 +61,10 @@ def _compiler(compiling, run):
     return told, {name: macro in defined for name, macro in FEATURES.items()}, ""
 
 
-def _no_programs_from(folder: str, asked=getattr(os, "statvfs", None)) -> str:
-    """Where ``folder``, in which the C side is built, may hold no programs (mounted ``noexec``, as Docker's
-    ``--tmpfs`` does unless told otherwise): that, and what to do. Nothing where it may, or the system does not say."""
+def _no_programs_from(folder: str, asked=getattr(os, "statvfs", None), elsewhere: str = "") -> str:
+    """Where ``folder``, in which the C side is built and kept, may hold no programs (mounted ``noexec``, as Docker's
+    ``--tmpfs`` does unless told otherwise): that, and what to do. ``elsewhere``: what a user sets to have it kept in
+    another folder (``built.to_keep_it_elsewhere``). Nothing where it may, or the system does not say."""
     flag = getattr(os, "ST_NOEXEC", None)
     try:
         if flag is None or asked is None or not asked(folder).f_flag & flag:
@@ -71,7 +72,8 @@ def _no_programs_from(folder: str, asked=getattr(os, "statvfs", None)) -> str:
     except OSError:
         return ""
     return (f" ({folder} is mounted so that nothing in it may run: mount it to allow that, in Docker with "
-            f"`--tmpfs {folder}:exec`, or set TMPDIR to a folder that does)")
+            f"`--tmpfs {folder}:exec,mode=0700,uid={getattr(os, 'getuid', lambda: 0)()}` (the folder has to be this user's alone)"
+            + (f", or {elsewhere} that does" if elsewhere else "") + ")")
 
 
 def processor(build: bool = False, compiling=forward.compiling, run=subprocess.run, building=forward.build) -> dict:
@@ -90,7 +92,7 @@ def processor(build: bool = False, compiling=forward.compiling, run=subprocess.r
         try:
             lib = building()
         except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
-            cannot = f"the C side could not be built here: {error}" + _no_programs_from(tempfile.gettempdir())
+            cannot = f"the C side could not be built here: {error}" + _no_programs_from(str(built.where()), elsewhere=built.to_keep_it_elsewhere())
     if lib is None:
         if cannot != NEEDS_BUILDING:
             own.update(usable=False, why_not=cannot)

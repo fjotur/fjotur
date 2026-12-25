@@ -8,10 +8,11 @@ same whole numbers; which one a model's products go is settled when it is loaded
 
 ``reference/integer_forward.py`` sets this against the reference and times it.
 """
-import ctypes, dataclasses, hashlib, os, pathlib, platform, subprocess, sys, tempfile, time, warnings
+import ctypes, dataclasses, hashlib, os, pathlib, platform, subprocess, sys, time, warnings
 from typing import Callable
 import numpy as np
 
+from . import built
 from . import chance as by_chance
 from . import runs as by_runs
 from . import shifts as by_grids
@@ -187,27 +188,31 @@ def compiling(system: str | None = None, environ=os.environ, has_system_cc=_syst
     return ["cc"], native, ["-fPIC"], ".so"
 
 
-def build(plain=False, less=()) -> ctypes.CDLL:
+def build(plain=False, less=(), keeping=built.own) -> ctypes.CDLL:
     """The C side, built for this processor; or, with ``plain``, with none of its vector instructions used, which is
     what a processor that has none would run (for checking that those lines give the same numbers); or with
-    ``less``, told that this processor lacks something it has (as ``WITHOUT_FOUR_PRODUCTS``, ``WITHOUT_BYTE_SUMS``)."""
+    ``less``, told that this processor lacks something it has (as ``WITHOUT_FOUR_PRODUCTS``, ``WITHOUT_BYTE_SUMS``).
+    ``keeping``: what gives the keeper of what is built (``built``): it is made once and loaded from there after,
+    and a keeper that will not have its folder or the file in it says why (``built.Refused``)."""
     source = pathlib.Path(__file__).with_suffix(".c")
     extra = (list(PLAIN) if plain else []) + list(less)
     compiler, for_this_processor, system, suffix = compiling()
     # kept by what the source says (and the steps that round, which it includes), not by when it was written: two
     # copies written in the same second are two builds
     said = hashlib.sha256(source.read_bytes() + ROUNDING.read_bytes() + " ".join(compiler + for_this_processor + system + extra).encode()).hexdigest()[:16]
-    out = pathlib.Path(tempfile.gettempdir()) / f"integer_forward_{getattr(os, 'getuid', lambda: 0)()}_{said}{suffix}"
-    if not out.exists():
-        made = out.with_name(f"{out.stem}.{os.getpid()}{suffix}")  # under a name of its own, then given its name: another process never loads half of one
-        subprocess.run(compiler + ["-O3", "-shared", "-o", str(made), str(source), "-lm", "-lpthread"] + for_this_processor + system + extra, check=True)
-        try:
-            os.replace(made, out)
-        except OSError:  # another process built it meanwhile and has it open (Windows will not have it replaced): theirs is the same
-            if not out.exists():
+    name, kept = f"integer_forward_{said}{suffix}", keeping()
+    try:
+        if not kept.has(name):
+            made = kept.being_made(name)
+            try:
+                subprocess.run(compiler + ["-O3", "-shared", "-o", str(made), str(source), "-lm", "-lpthread"] + for_this_processor + system + extra, check=True)
+            except BaseException:
+                kept.discard(made)  # (nothing half made stays)
                 raise
-            made.unlink(missing_ok=True)
-    lib = ctypes.CDLL(str(out))
+            kept.take(made, name)
+        lib = kept.load(name)
+    finally:
+        kept.close()
     lib.step.argtypes, lib.step.restype = [ptr, ptr, c_int64, ptr, ptr], c_int64
     lib.read_tokens.argtypes, lib.read_tokens.restype = [ptr, ptr, ptr, c_int64, c_int64, ptr, ptr, ptr], c_int64
     lib.read_part.argtypes, lib.read_part.restype = [ptr, ptr, c_int64, c_int64, ptr, ptr, c_int64, c_int64, ptr, ptr, ptr, ptr], c_int64

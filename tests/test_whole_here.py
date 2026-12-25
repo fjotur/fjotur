@@ -146,6 +146,8 @@ def test_a_folder_that_may_hold_no_programs_is_said_with_what_to_do(monkeypatch)
     import types
 
     monkeypatch.setattr(here.os, "ST_NOEXEC", 8, raising=False)
-    said = here._no_programs_from("/tmp", lambda folder: types.SimpleNamespace(f_flag=8 | 2))
-    assert "--tmpfs /tmp:exec" in said and "TMPDIR" in said
-    assert here._no_programs_from("/tmp", lambda folder: types.SimpleNamespace(f_flag=2)) == ""
+    said = here._no_programs_from("/kept/built", lambda folder: types.SimpleNamespace(f_flag=8 | 2), elsewhere="set XDG_CACHE_HOME to a folder of this user's own")
+    assert "--tmpfs /kept/built:exec,mode=0700,uid=" in said and "set XDG_CACHE_HOME to a folder of this user's own that does" in said
+    assert "TMPDIR" not in said  # (the C side is not kept among temporary files: that folder is not this user's alone everywhere)
+    assert "or set" not in here._no_programs_from("/kept/built", lambda folder: types.SimpleNamespace(f_flag=8))  # (no such setting on this system: none is named)
+    assert here._no_programs_from("/kept/built", lambda folder: types.SimpleNamespace(f_flag=2)) == ""
