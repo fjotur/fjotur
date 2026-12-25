@@ -143,8 +143,10 @@ If the page goes blank again, add the lines of step 3, or use a smaller number i
 for a pool made in a terminal, keeping 2 and lending 1.7 worked, and keeping less alone did not; both were set there without
 editing the file. Not tried on Windows)
 
-**To avoid it:** before pressing Create, type a smaller number in "Keep for myself" on the same page. With 6 GB, 1 was
-enough for the smallest model.
+**To avoid it:** before pressing Create, type a smaller number in "Keep for myself" on the same page. For the
+smallest model, 1 was enough with 6 GB, and 1.5 on a Mac with 8 GB. Make the pool on the page, then: `fjotur pool create` does
+not ask this, and on such a Mac makes a pool that does not start. (6 GB: Ubuntu 24.04; the Mac: macOS 27 in a virtual machine
+with Safari open)
 
 **If it still fails, attach:** what `fjotur status` prints, and how much memory the machine has.
 
