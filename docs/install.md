@@ -75,7 +75,7 @@ lends nothing, leaving the user to write `[[unit]]` themselves. Change them to:
 
 ### Models
 
-`pool create --model <name>`, default 1.5B (fits on two machines with 8 GB each). Whole-number model files are downloaded from
+`pool create --model <name>`, default chosen by the memory this machine can lend: Qwen3.5-4B from 8.1 GiB, Qwen2.5-1.5B from 4.9 GiB, Qwen2.5-0.5B below that (a machine with 8 GB gets 0.5B). Whole-number model files are downloaded from
 `fjotur` on Hugging Face ([models.md](models.md) "Where the whole-number model files come from"); until those repos are public, new machines cannot get whole-number model files, and the bar cannot be met.
 
 ## How to verify

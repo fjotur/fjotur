@@ -75,7 +75,7 @@
 
 ### 模型
 
-`pool create --model <名字>`,預設 1.5B(兩台各 8 GB 就放得下)。整數模型檔從 Hugging Face 的
+`pool create --model <名字>`,預設依這台能借出的記憶體挑:8.1 GiB 以上是 Qwen3.5-4B,4.9 GiB 以上是 Qwen2.5-1.5B,再少是 Qwen2.5-0.5B(8 GB 的電腦是 0.5B)。整數模型檔從 Hugging Face 的
 `fjotur` 下載([models.md](models.zh-TW.md)「整數模型檔從哪裡來」);那幾個 repo 公開之前,新機器拿不到整數模型檔,過關標準做不到。
 
 ## 怎麼驗
