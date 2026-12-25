@@ -145,7 +145,7 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          hide() { sed -E -e 's/fj1\.[A-Za-z0-9_-]+/fj1.…/g' -e 's/([Kk]ey|[Tt]oken|[Ss]ecret|[Cc]redential|[Pp]assword|[Ii]nvite)([A-Za-z_]*"? *[:=] *"?)[^", ]+/\1\2…/g' -e 's/[A-Za-z0-9_-]{40,}/…/g'; }
+          hide() { sed -E -e 's/fj1\.[A-Za-z0-9_-]+/fj1.…/g' -e 's/([Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ii][Nn][Vv][Ii][Tt][Ee])([A-Za-z_]*"? *[:=] *"?)[^", ]+/\1\2…/g' -e 's#[A-Za-z0-9_+/=-]{32,}#…#g'; }
           fjotur status 2>&1 | hide || true
           cd "$HOME/Library/Application Support/fjotur" || exit 0
           ls -la
@@ -255,7 +255,7 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          filter Hide { $_ -replace 'fj1\.[\w-]+', 'fj1.…' -replace '(?i)((?:key|token|secret|credential|password|invite)[a-z_]*"?\s*[:=]\s*"?)[^",\s]+', '$1…' -replace '[A-Za-z0-9_-]{40,}', '…' }
+          filter Hide { $_ -replace 'fj1\.[\w-]+', 'fj1.…' -replace '(?i)((?:key|token|secret|credential|password|invite)[a-z_]*"?\s*[:=]\s*"?)[^",\s]+', '$1…' -replace '[A-Za-z0-9_+/=-]{32,}', '…' }
           fjotur status 2>&1 | ForEach-Object { "$_" } | Hide
           Set-Location "$env:APPDATA\fjotur"
           Get-ChildItem
@@ -478,7 +478,7 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          filter Hide { $_ -replace 'fj1\.[\w-]+', 'fj1.…' -replace '(?i)((?:key|token|secret|credential|password|invite)[a-z_]*"?\s*[:=]\s*"?)[^",\s]+', '$1…' -replace '[A-Za-z0-9_-]{40,}', '…' }
+          filter Hide { $_ -replace 'fj1\.[\w-]+', 'fj1.…' -replace '(?i)((?:key|token|secret|credential|password|invite)[a-z_]*"?\s*[:=]\s*"?)[^",\s]+', '$1…' -replace '[A-Za-z0-9_+/=-]{32,}', '…' }
           fjotur status 2>&1 | ForEach-Object { "$_" } | Hide
           foreach ($f in "$env:APPDATA\fjotur\status.json", "$env:RUNNER_TEMP\driver\pool.json") { "== $f"; Get-Content $f -ErrorAction SilentlyContinue | Hide }
           foreach ($f in "$env:APPDATA\fjotur\host.log", "$env:RUNNER_TEMP\driver\host.log") { "== $f"; Get-Content $f -Tail 200 -ErrorAction SilentlyContinue | Hide }
@@ -636,7 +636,7 @@ jobs:
       - name: How it stood
         if: failure()
         run: |
-          hide() { sed -E -e 's/fj1\.[A-Za-z0-9_-]+/fj1.…/g' -e 's/([Kk]ey|[Tt]oken|[Ss]ecret|[Cc]redential|[Pp]assword|[Ii]nvite)([A-Za-z_]*"? *[:=] *"?)[^", ]+/\1\2…/g' -e 's/[A-Za-z0-9_-]{40,}/…/g'; }
+          hide() { sed -E -e 's/fj1\.[A-Za-z0-9_-]+/fj1.…/g' -e 's/([Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ii][Nn][Vv][Ii][Tt][Ee])([A-Za-z_]*"? *[:=] *"?)[^", ]+/\1\2…/g' -e 's#[A-Za-z0-9_+/=-]{32,}#…#g'; }
           fjotur status 2>&1 | hide || true
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user status fjotur-host.service --no-pager 2>&1 | hide || true
           cd "${XDG_CONFIG_HOME:-$HOME/.config}/fjotur" || exit 0
