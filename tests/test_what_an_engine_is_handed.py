@@ -104,3 +104,10 @@ def test_within_held_to_a_process_that_takes_far_more_memory_ends_itself_and_one
     assert far_more.returncode == 70 and "went on" not in far_more.stdout and "ended" in far_more.stderr
     little = subprocess.run([sys.executable, "-c", takes, here, "1"], capture_output=True, text=True, timeout=120)
     assert little.returncode == 0 and little.stdout.strip() == "went on"
+    # (started by a process that has itself held far more, as a test late in a long run is: it is ended all the same)
+    held_much = ("import subprocess, sys\n"
+                 "held = bytearray(b'x') * (600 * 2**20)\n"
+                 "del held\n"
+                 "sys.exit(subprocess.run([sys.executable, '-c', *sys.argv[1:]]).returncode)")
+    after_much = subprocess.run([sys.executable, "-c", held_much, takes, here, "64"], capture_output=True, text=True, timeout=120)
+    assert after_much.returncode == 70 and "went on" not in after_much.stdout and "ended" in after_much.stderr
