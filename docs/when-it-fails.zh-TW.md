@@ -107,11 +107,13 @@ fjotur logs
 
 ### 建立運算池的途中，網頁變成空白
 
+也可能一直停在「第一次啟動，正在測速度」。
+
 **代表什麼**：剩下的記憶體比你留給自己的少，所以 Fjotur 先把模型停下來，但網頁沒辦法顯示這個狀況。我們在 6 GB 的電腦上看過，其他電腦也可能會這樣。運算池已經建好，只是沒有開始運作。
 
 **怎麼做**：
 
-1. 用文字編輯器打開 `host.toml`。這個檔案在 Linux 的 `~/.config/fjotur`、macOS 的 `~/Library/Application Support/fjotur`，或 Windows 的 `%APPDATA%\fjotur`。
+1. 先關掉佔記憶體的程式，再用文字編輯器打開 `host.toml`。這個檔案在 Linux 的 `~/.config/fjotur`、macOS 的 `~/Library/Application Support/fjotur`，或 Windows 的 `%APPDATA%\fjotur`。
 2. 在檔案最後加上這兩行。如果檔案裡已經有 `[yield]` 這一行，就改它下面的 `keep_free_gib`，不要再加一次。
 
    ```toml

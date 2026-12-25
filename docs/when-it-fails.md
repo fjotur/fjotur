@@ -115,13 +115,15 @@ its battery, you paused it or are using it, or less memory is free than you keep
 
 ### The page goes blank while the pool is being created
 
+Or it stays at "First start: measuring speed".
+
 **What it means:** less memory is free than you keep for yourself, so Fjotur stopped the model, and the page fails to show
 it. We saw it on a computer with 6 GB; it can happen on others too. The pool is there, but it does not start.
 
 **What to do:**
 
-1. Open the file `host.toml` in a text editor. It is in `~/.config/fjotur` on Linux, `~/Library/Application Support/fjotur`
-   on macOS, and `%APPDATA%\fjotur` on Windows.
+1. Close the programs that take the memory. Then open the file `host.toml` in a text editor. It is in `~/.config/fjotur` on
+   Linux, `~/Library/Application Support/fjotur` on macOS, and `%APPDATA%\fjotur` on Windows.
 2. Add these two lines at the end. If the file already has a line `[yield]`, change `keep_free_gib` below it instead.
 
    ```toml
