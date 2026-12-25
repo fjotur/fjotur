@@ -113,6 +113,33 @@ its battery, you paused it or are using it, or less memory is free than you keep
 
 **If it still fails, attach:** what `fjotur status` prints, and how much memory the machine has.
 
+### The page goes blank while the pool is being created
+
+**What it means:** less memory is free than you keep for yourself, so Fjotur stopped the model, and the page fails to show
+it. We saw it on a computer with 6 GB; it can happen on others too. The pool is there, but it does not start.
+
+**What to do:**
+
+1. Open the file `host.toml` in a text editor. It is in `~/.config/fjotur` on Linux, `~/Library/Application Support/fjotur`
+   on macOS, and `%APPDATA%\fjotur` on Windows.
+2. Add these two lines at the end. If the file already has a line `[yield]`, change `keep_free_gib` below it instead.
+
+   ```toml
+   [yield]
+   keep_free_gib = 2.5
+   ```
+
+3. Open a new terminal window and run `fjotur install`, which starts Fjotur again. The page comes back, and the model
+   answers about half a minute later.
+
+2.5 was enough with 6 GB and the smallest model. If the page goes blank again, use a smaller number; your other programs
+then have less. (tried on Ubuntu 24.04; not on macOS or Windows)
+
+**To avoid it:** before pressing Create, type a smaller number in "Keep for myself" on the same page. With 6 GB, 1 was
+enough for the smallest model.
+
+**If it still fails, attach:** what `fjotur status` prints, and how much memory the machine has.
+
 ## Joining
 
 ### "Cannot reach …: it may be off, or on another network; still trying"
