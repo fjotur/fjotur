@@ -4,7 +4,7 @@
 
 Look for the words on your screen in the headings below; `…` stands for the part that differs from machine to machine.
 Each entry says what the message means, what to do, in order, and what to attach if you report it. The messages are
-those of version 1.11.0; `fjotur version` says which one you have. If `fjotur` is not found, open a new terminal window
+those of version 1.11.1; `fjotur version` says which one you have. If `fjotur` is not found, open a new terminal window
 first: the one used to install may not know the command yet.
 
 Two commands help with nearly everything here, and are the same on macOS, Linux and Windows:
@@ -16,10 +16,10 @@ fjotur status
 says how this machine stands, and why something is waiting or has stopped.
 
 ```bash
-fjotur logs -n 100
+fjotur logs
 ```
 
-prints the last 100 lines of the log.
+prints the last 40 lines of the log.
 
 ## Installing
 
@@ -62,7 +62,7 @@ that the port "is another program's on this machine", another program has taken 
 2. Otherwise wait a minute, then run `fjotur open`.
 3. If the page still does not open, run `fjotur status`. If it says `the host is not running`, run `fjotur install`.
 
-**If it still fails, attach:** what `fjotur status` and `fjotur logs -n 100` print.
+**If it still fails, attach:** what `fjotur status` and `fjotur logs` print.
 
 ## Creating the pool
 
@@ -96,7 +96,7 @@ needs and how much there is, or why the download stopped.
 4. If the message says a file's `sha256` is not the pinned one, the file that came is not the one Fjotur expects. It is
    not used, and waiting does not help: report it.
 
-**If it still fails, attach:** the whole message, and the lines with `DOWNLOAD FAILED` from `fjotur logs -n 100`.
+**If it still fails, attach:** the whole message, and what `fjotur logs FAILED -n 100` prints.
 
 ### "This machine has stepped aside for now"
 
@@ -242,7 +242,26 @@ How to upgrade, on every machine of the pool:
 - **From 1.10.1 or earlier:** paste the [install command](../README.md#install) again. On Windows, `fjotur upgrade` can fail there.
 
 **If it still fails, attach:** everything the command printed, the version before (`fjotur version`), and what
-`fjotur logs -n 100` prints.
+`fjotur logs` prints.
+
+## Removing
+
+### Fjotur is removed, but the system still tries to start it (Linux)
+
+**What it means:** `fjotur uninstall --purge` deleted the files but could not stop the background service, and did not say
+so. Nothing of Fjotur runs, but the system tries to start it again every 30 seconds.
+
+**What to do:** see whether `systemctl --user list-units --all | grep fjotur` shows it. If it does:
+
+```bash
+systemctl --user stop fjotur-host.service
+rm -f ~/.config/systemd/user/default.target.wants/fjotur-host.service
+systemctl --user daemon-reload
+```
+
+(We made the stop fail on purpose, on Ubuntu 24.04, and these commands ended it.)
+
+**If it still fails, attach:** what the first command prints, and your version of Linux.
 
 ## Models
 
@@ -270,7 +289,8 @@ to 30 days after a batch has finished (7 for a trial). Nothing is lost, and the 
 **What to do:**
 
 1. Look at Work. If something is still running, wait for it, or cancel it.
-2. If nothing is running, export the results you need: the page does not open while Fjotur is stopped.
+2. If nothing is running, [upgrade](#upgrading) to 1.11.1 or later: the model can then be changed. To stay on the version
+   you have, export the results you need, since the page does not open while Fjotur is stopped, and do step 3.
 3. On the first computer, stop Fjotur, move all the files whose names begin with `batches.db` together, and start it again.
    `fjotur uninstall` only stops Fjotur and deletes nothing; do not add `--purge`.
 
@@ -317,16 +337,40 @@ From the API: "this model is not served right now", with the reason in brackets.
 
 **What it means:** Fjotur took memory to be short, and stopped the model to leave it to you. In 1.11.0 this can happen on a
 computer with 16 GB or less although the model fits, and the model may not come back by itself. We saw it on pools made by
-1.10.1, which go on lending as much after the update; pools made new by 1.11.0 were not tried on their own.
+1.10.1, which go on lending as much after the update; a pool made new by 1.11.0 was tried once, with the smallest model,
+and was not stopped. 1.11.1 stops a model much smaller than the memory lent less often; on a computer with 8 GB, or with a
+model about as large as what is lent, it may still happen.
 
-**What to do:** these helped when we tried them, on macOS and on Linux; neither was tried on Windows.
+**What to do, from 1.11.1 on:** lending less no longer helps. Make room first, in one of these ways:
+
+1. Close some programs.
+2. Change to a smaller model on the Models screen (download it first).
+3. Keep less for yourself: on the local page, This device > Memory, lower "Keep for myself". Your other programs then
+   have less; 1 GB in place of 4 was enough when we tried, and nothing between was tried.
+
+The model then comes back by itself after about 12 minutes, or within seconds if you run `fjotur install`. Without room,
+`fjotur install` does not help: the model was stopped again after 23 seconds. (tried with the smallest model on macOS,
+in a virtual machine with 16 GB; not on Windows or Linux)
+
+**What to do in 1.11.0:** these helped when we tried them, on macOS and on Linux; neither was tried on Windows.
 
 1. Lend less memory: on the local page, This device > Lend, then Apply. The model came back within half a minute, and the same
    shortage did not stop it again (with the smallest model, lending 2 GB on macOS and 1 GB on Linux; other models were not
    tried). Lend enough for the model you run.
 2. Or run `fjotur install`. The model came back too, though it may be stopped again.
 
-**If it still fails, attach:** `fjotur status`, and what `fjotur logs -n 100` prints.
+**If it still fails, attach:** `fjotur status`, and what `fjotur logs` prints.
+
+### "every seat of … is taken, and the wait for one is reckoned at …"
+
+**What it means:** every place to answer is in use. Where answers take four minutes or more, it can also be said the
+moment an answer ends, though its place is about to be free. Coding tools, which send the next request at once, meet it
+most.
+
+**What to do:** send it again after a second or two. If it is refused again and again, another request is being
+answered: wait for it to end.
+
+**If it still fails, attach:** the whole message, and what `fjotur status` prints.
 
 ## Slow answers
 

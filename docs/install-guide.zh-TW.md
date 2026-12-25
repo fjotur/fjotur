@@ -128,10 +128,12 @@ $answer.choices[0].message.content
 
 第一台不能用 `fjotur leave`。在第一台執行 `fjotur uninstall --purge`，整個運算池就結束了。
 
-`--purge` 會移除 Fjotur 放進來的所有東西：它的設定（在建立運算池的那台機器上，也包括運算池的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。另外有兩項設定會留著：
+`--purge` 會從機器上移除這些東西：它的設定（在建立運算池的那台機器上，也包括運算池的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。另外有些東西會留著：
 
 - `PATH` 裡放 `fjotur` 指令的資料夾（`~/.local/bin`）。用 `uv` 安裝的其他程式也會用到它，留著沒有壞處。
 - 在 Linux 上，「沒登入時服務也繼續執行」的設定。沒有別的服務需要的話，執行 `loginctl disable-linger` 就能關掉。
+- 接上運算池的寫程式工具，設定還會指著運算池。Claude Code 和 OpenCode 要用 `fjotur connect` 留下的那份舊檔案蓋回去：`cp ~/.claude/settings.json.before-fjotur-<時間> ~/.claude/settings.json`，`~/.config/opencode/opencode.json` 也一樣。接過不只一次的話，請用最早的那份；第一次接上之前沒有設定檔的話，就把現在這個檔刪掉。之後你自己在那個檔案裡改過的東西會不見，所以請先比對兩份。Codex 只要刪掉 `~/.codex` 裡的 `fjotur.config.toml` 和 `fjotur-instructions.md`，它原本的設定從來沒被動過。
+- Fjotur 建置引擎時用的工具 Zig，它的快取也會留著：macOS 和 Linux 在 `~/.cache/zig`，Windows 在 `%LOCALAPPDATA%\zig`。如果你自己也用 Zig，這個資料夾裡可能也有你的檔案，不要沒看過就整個刪掉。
 
 移除一台之後，第一台的「總覽」會把它顯示成離線，它已經連不進來了。第一台的 Fjotur 重新啟動後（例如那台電腦重新開機），就不會再出現。在「對話」問一題，有回答就是正常的。如果剩下的機器放不下模型，「模型」頁會寫還差多少，要多借一些，或換小一點的模型。
 

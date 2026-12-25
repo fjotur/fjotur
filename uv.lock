@@ -231,7 +231,7 @@ wheels = [
 
 [[package]]
 name = "fjotur"
-version = "1.11.0"
+version = "1.11.1"
 source = { editable = "." }
 
 [package.optional-dependencies]

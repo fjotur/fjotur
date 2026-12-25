@@ -129,15 +129,24 @@ first computer. If you forgot, run `fjotur pool remove <that machine's name>` on
 
 The first computer can't use `fjotur leave`. `fjotur uninstall --purge` there ends the whole pool.
 
-`--purge` removes what Fjotur put on the machine: its settings (on the machine that made the pool, the pool's keys too), the downloaded models, the
+`--purge` removes these from the machine: its settings (on the machine that made the pool, the pool's keys too), the downloaded models, the
 installed program, the `fjotur` command and, on a Mac, Fjotur.app. It lists each with its size and asks first. The
 Python and the download cache that `uv` keeps are left, as other programs may use them: `uv cache clean` empties the
-cache. Two settings stay as well:
+cache. Some things stay as well:
 
 - The folder with the `fjotur` command (`~/.local/bin`) stays on your `PATH`. Other programs installed with `uv` use it too,
   and it does no harm.
 - On Linux, your services go on running when you are not logged in. If nothing else needs that, turn it off with
   `loginctl disable-linger`.
+- The settings of the coding tools you connected still point at the pool. For Claude Code and OpenCode, copy the file
+  `fjotur connect` kept back over the present one:
+  `cp ~/.claude/settings.json.before-fjotur-<time> ~/.claude/settings.json`, and the same with `~/.config/opencode/opencode.json`. If you connected more than once, take
+  the earliest copy; if you had no settings file before the first time, delete the present one instead. What you changed
+  in that file since is lost, so look at both first. For Codex, delete `fjotur.config.toml` and `fjotur-instructions.md`
+  in `~/.codex`; its own settings were never changed.
+- The cache of Zig, the tool Fjotur builds its engine with, stays too: `~/.cache/zig` on macOS and Linux,
+  `%LOCALAPPDATA%\zig` on Windows. If you use Zig yourself, your own files may be in the same folder, so don't delete
+  all of it without looking.
 
 After a machine has left, the first computer's Overview shows it as offline; it can no longer connect. It is gone from
 the list once Fjotur starts again on the first computer (after that computer restarts, say). Ask something in Chat: if an
