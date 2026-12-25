@@ -57,6 +57,8 @@ def computed_as(holds: str) -> str:
 # says it. Changed with the core's layout, so that a state from a core that lays it out otherwise is refused rather than
 # read in the wrong places (a matrix as wide in keys as in values has the same shape either way).
 MATRIX_LAYOUT = "heads, values, keys"
+# What goes with a matrix, as ``rounding.h`` keeps it: its share, of this (``all_of_it``), and how often it can have been halved (``coarsest``).
+ALL_OF_A_MATRIX, MOST_HALVED = 1 << 31, 12
 
 SCORES_AFTER_THE_POINT = 12  # a score is a whole number of 2^-12ths
 GUESSING = (0, "entering", "table", "scores")  # the pieces of a layer for guessing, in the order they are held
@@ -1198,6 +1200,13 @@ class WholeEngine:
                         raise EngineError(f"state for {job}, layer {n}: {shape} in {array.dtype}, where this engine "
                                           f"remembers {tuple(should)} in {dtype}"
                                           + (f" (or of its last positions only, {least} of them at least)" if window else ""))
+                if n in keeping:  # the core counts by these two: each is within what it leaves them at after any position
+                    share, coarseness = (np.frombuffer(array.data, "int64") for array in (layer.share, layer.coarseness))
+                    counts = (share > ALL_OF_A_MATRIX // 2) & (share <= ALL_OF_A_MATRIX)
+                    if not (counts | (share == 0) & (state.tokens_read == 0)).all():  # (a card's core sets it at a job's first position: 0 until then)
+                        raise EngineError(f"state for {job}, layer {n}: how much of a matrix counts is more than a half and at most all of it")
+                    if ((coarseness < 0) | (coarseness > MOST_HALVED)).any():
+                        raise EngineError(f"state for {job}, layer {n}: a matrix has been halved between 0 and {MOST_HALVED} times")
             # Here the state is taken, and what the job was is let go: with it what a layer for guessing remembered
             # of it (what comes says nothing of that: the job has no drafts until it reads its text again).
             chunk.drafting.pop(job, None)

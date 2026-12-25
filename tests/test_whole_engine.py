@@ -3754,6 +3754,90 @@ def test_a_job_on_layers_that_keep_a_matrix_is_handed_over_and_goes_on_exactly_w
         there.close()
 
 
+@pytest.mark.parametrize("core", sorted(CORES))
+def test_every_state_a_job_with_matrices_can_be_handed_over_in_is_taken_in(two_kinds, core):
+    """Of nothing read, a position, a long text, one token over and over, a fork, and one read on: whatever a core leaves is
+    within what is asked of a state that comes."""
+    engine = WholeEngine(locate_in(two_kinds), CORES[core](), room=700)
+    try:
+        ref = ChunkRef("two_kinds")
+        engine.load(ref)
+        some, reached = np.random.default_rng(3), []
+
+        def taken_in(job):
+            state = engine.export_state(ref, job)
+            for layer in state.layers.values():
+                if type(layer).__name__ == "MatrixState":
+                    share, halved = (np.frombuffer(array.data, "int64") for array in (layer.share, layer.coarseness))
+                    assert (share > 1 << 30).all() and (share <= 1 << 31).all() and (halved >= 0).all() and (halved <= 12).all()
+                    reached.extend(halved.tolist())
+            engine.import_state(ref, "back", state)
+            assert engine.export_state(ref, "back") == state
+
+        engine.run(ref, "a", tokens=[5])
+        taken_in("a")
+        for _ in range(12):
+            engine.run(ref, "a", tokens=[int(token) for token in some.integers(1, 60, 45)])
+            taken_in("a")
+        engine.fork(ref, "a", "b")
+        taken_in("b")
+        engine.run(ref, "b", tokens=[7])
+        taken_in("b")
+        engine.run(ref, "same", tokens=[3] * 400)
+        taken_in("same")
+        ref = ChunkRef("two_kinds", Part(0, 3, reads_tokens=True, gives_scores=False))  # its first layers, that keep a matrix each
+        engine.load(ref)
+        engine.run(ref, "a", tokens=[5])
+        engine.rewind(ref, "a", 1)  # nothing read any more
+        assert engine.export_state(ref, "a").tokens_read == 0
+        taken_in("a")
+        engine._job(engine._chunk(ref), "new")  # and one that never read any
+        new = engine.export_state(ref, "new")
+        assert new.tokens_read == 0
+        engine.import_state(ref, "back", new)
+        assert engine.export_state(ref, "back") == new
+        want = engine.run(ref, "never handed over", tokens=[5, 6, 7]).hidden
+        assert engine.run(ref, "back", tokens=[5, 6, 7]).hidden == want  # it reads on as one that was not handed over
+    finally:
+        engine.close()
+
+
+def test_a_matrix_is_taken_in_only_with_a_share_and_a_count_of_halvings_the_core_itself_leaves(two_kinds):
+    engine = WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128)
+    try:
+        ref = ChunkRef("two_kinds")
+        engine.load(ref)
+        feed = SHORT
+        for _ in range(40):  # what a text leaves, however long: always within
+            feed = list(engine.run(ref, "stands", tokens=feed).tokens)
+            for layer in engine.export_state(ref, "stands").layers.values():
+                if type(layer).__name__ == "MatrixState":
+                    share, halved = (np.frombuffer(array.data, "int64") for array in (layer.share, layer.coarseness))
+                    assert (share > 1 << 30).all() and (share <= 1 << 31).all() and (halved >= 0).all() and (halved <= 12).all()
+        state = engine.export_state(ref, "stands")
+        assert state.tokens_read > 0  # (a share of 0 is a new job's only)
+        matrix, many = state.layers[0], int(np.prod(state.layers[0].share.shape))
+
+        def with_one(what, number):  # the last head's, where every other is as it was
+            array = getattr(matrix, what)
+            numbers = np.frombuffer(array.data, "int64").copy()
+            numbers[many - 1] = number
+            return JobState(state.tokens_read, {**state.layers, 0: replace(matrix, **{what: Array(array.shape, "int64", numbers.tobytes())})}, state.weights)
+
+        for what, numbers, said in (("share", (0, -1, 1, 1 << 30, (1 << 31) + 1, 1 << 62, -(1 << 63)), "how much of a matrix counts"),
+                                    ("coarseness", (-1, 13, 70, 1 << 40, 1 << 62, -(1 << 63)), "halved between 0 and 12 times")):
+            for number in numbers:
+                with pytest.raises(EngineError, match="layer 0: .*" + said):
+                    engine.import_state(ref, "stands", with_one(what, number))
+                assert engine.export_state(ref, "stands") == state, (what, number)  # refused: the job of that name as it stood
+        for what, numbers in (("share", ((1 << 30) + 1, 1 << 31)), ("coarseness", (0, 12))):  # the ends of each are taken, and read on
+            for number in numbers:
+                engine.import_state(ref, "at the end", with_one(what, number))
+                assert engine.run(ref, "at the end", tokens=[9]).tokens
+    finally:
+        engine.close()
+
+
 def test_a_job_on_layers_that_keep_a_matrix_is_taken_back_whole_or_within_a_pass_asked_about_several_positions(two_kinds):
     """A matrix is not kept as it stood at each token: a job on such layers is taken back whole, or not at all. But
     a pass asked about more than its last position may have read guesses, so the processor's core keeps what gives
