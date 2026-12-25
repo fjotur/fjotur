@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from fjotur.batch.ledger import (CANCELLED, DONE, EXPIRED, FAILED, KEEP_S, MOST_STRIKES, TOO_LONG, UNREADABLE, WAITING,
-                                 Ledger, NotFound)
+                                 Ledger, NotFound, open_in)
 
 TEXT = {"kind": "text"}
 SETTINGS = {"max_tokens": 256, "temperature": 0}
@@ -138,6 +138,44 @@ def test_trials_go_first_and_a_batch_waits_for_its_start(tmp_path):
     assert [w.batch for w in book.to_do(10)] == [trial, now] and book.next_start() == 5000.0
     clock.now = 5000.0
     assert tonight in {w.batch for w in book.to_do(10)} and book.next_start() is None
+
+
+def test_a_model_is_needed_by_the_batches_that_still_have_work_and_by_no_other(tmp_path):
+    """What is asked before another model is served, by the page and by the command: a finished batch counted, no pool that
+    ever ran one could change its model."""
+    clock = Clock()
+    book = ledger(tmp_path, clock)
+
+    def needed(*batches):
+        return book.open_batches() == list(batches) and open_in(tmp_path / "batches.db") == len(batches)
+
+    def hand_in(**how):
+        return book.create("alex", "m", "summarize", TEXT, SETTINGS, pieces(2), **how)
+
+    assert needed()
+    done = hand_in()
+    first, second = book.to_do(2)
+    book.commit(first, DONE, "a")
+    assert needed(done)  # one of two is out
+    book.commit(second, FAILED, None, code="error", reason="no")
+    assert needed()  # finished, though a piece of it failed
+    book.retry("alex", done, pieces=[1])
+    assert needed(done)  # it has work again
+    book.commit(book.to_do(1)[0], DONE, "b")
+    assert needed()
+
+    cancelled = hand_in()
+    book.end("alex", cancelled, CANCELLED)
+    assert needed()
+
+    expired = hand_in(expires_at=clock.now + 10)
+    assert needed(expired)
+    clock.now += 11
+    assert book.expire_due() == [expired]
+    assert needed()
+
+    later = hand_in(start_at=clock.now + 1000)
+    assert needed(later)  # waiting for its start: the model has to be there then
 
 
 def test_a_batch_past_its_time_expires_and_old_ones_are_forgotten(tmp_path):

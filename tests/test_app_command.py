@@ -964,15 +964,14 @@ def test_a_machine_too_small_for_a_larger_model_is_not_told_to_free_memory_for_o
 
 
 def test_an_open_batch_is_seen_beside_the_host_that_keeps_it(tmp_path):
-    import sqlite3
-
-    from fjotur.batch.ledger import open_in
+    from fjotur.batch.ledger import DONE, Ledger, open_in
 
     assert open_in(tmp_path / "batches.db") == 0
-    with sqlite3.connect(tmp_path / "batches.db") as link:
-        link.execute("CREATE TABLE batches (id TEXT, state TEXT)")
-        link.executemany("INSERT INTO batches VALUES (?, ?)", [("a", "open"), ("b", "done")])
-    link.close()
+    book = Ledger(str(tmp_path / "batches.db"), lambda: 1000.0)  # the host's own, not tables made up for the test
+    for _ in range(2):
+        book.create("owner", "m", "summarize", {"kind": "text"}, {"max_tokens": 8, "temperature": 0}, [("a.txt", "a")])
+    assert open_in(tmp_path / "batches.db") == 2
+    book.commit(book.to_do(1)[0], DONE, "said")
     assert open_in(tmp_path / "batches.db") == 1
 
 

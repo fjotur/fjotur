@@ -28,6 +28,8 @@ KEEP_FILE_S = 7 * 86400
 MOST_STRIKES = 3  # failures of the pool itself (not refusals, not yielding) before a piece is given up
 
 OPEN, CANCELLED, EXPIRED = "open", "cancelled", "expired"
+# A batch whose every piece came out keeps the state ``open``, since a retry takes it up again, and has its ``ended_at``.
+STILL_OPEN = "state = 'open' AND ended_at IS NULL"
 WAITING, DONE, FAILED, UNREADABLE, TOO_LONG = "waiting", "done", "failed", "unreadable", "too_long"
 ENDED = (DONE, FAILED, UNREADABLE, TOO_LONG)  # a piece in one of these has nothing more to do
 
@@ -129,7 +131,7 @@ def open_in(path) -> int:
         return 0
     link = sqlite3.connect(f"{pathlib.Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
     try:
-        return link.execute("SELECT count(*) FROM batches WHERE state = 'open'").fetchone()[0]
+        return link.execute(f"SELECT count(*) FROM batches WHERE {STILL_OPEN}").fetchone()[0]
     finally:
         link.close()
 
@@ -459,7 +461,7 @@ class Ledger:
 
     def open_batches(self) -> list[str]:
         """Every caller's batches running or waiting for their start, oldest first."""
-        return [r["id"] for r in self._read("SELECT id FROM batches WHERE state = 'open' ORDER BY created_at")]
+        return [r["id"] for r in self._read(f"SELECT id FROM batches WHERE {STILL_OPEN} ORDER BY created_at")]
 
     def batches(self, caller: str) -> list[str]:
         return [r["id"] for r in self._read("SELECT id FROM batches WHERE caller = ? ORDER BY created_at DESC", (caller,))]
