@@ -75,8 +75,8 @@
   ol.steps code { font: 14px ui-monospace, Menlo, monospace; }
   @media (max-width: 600px) { h1 { font-size: 32px; margin-top: 64px; } }
   a { color: inherit; }
-  footer { display: flex; gap: 24px; font-size: 14px; color: var(--muted); padding-top: 48px; padding-bottom: 64px; border-top: 1px solid var(--line); }
-  footer a { color: var(--muted); }
+  footer { display: flex; flex-wrap: wrap; gap: 0 24px; font-size: 14px; color: var(--muted); padding-top: 48px; padding-bottom: 64px; border-top: 1px solid var(--line); }
+  footer a { color: var(--muted); white-space: nowrap; }
   .brand { display: inline-flex; align-items: center; gap: 10px; }
   .mark { width: 32px; height: 32px; }
 
@@ -320,7 +320,7 @@
     <h2 class="big" data-t="priceTitle">价格</h2>
     <div class="plans">
       <div><h3 data-t="freeTitle">个人：免费</h3><p data-t="free">把自己的机器连起来，一直都是免费的：运算池、本机网页、OpenAI 兼容的接口和 MCP，不会被拿出免费版再卖回给你。引擎和个人版一直是 Apache 2.0，也不用注册账号。</p></div>
-      <div><h3 data-t="teamTitle">团队与公司</h3><p data-t="team">用公司里现有的 Mac 和 PC 一起跑工作，数据留在公司自己的机器上。</p><p class="pays" data-t="teamPays">还没推出。之后要收费的是团队一起用的部分：</p><ul class="feats"><li data-t="teamF1">整个团队共用的任务队列和记录</li><li data-t="teamF2">固定大语言模型和设置，大家用的都一样</li><li data-t="teamF3">一键换另一台机器重跑</li><li data-t="teamF4">用不同设备互相核对结果，作为流程里的一道检查</li><li data-t="teamF5">团队的用量</li></ul><p data-contact hidden data-t="teamAsk">想在团队里用，写信跟我们聊聊。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">写信给我们</a></div>
+      <div><h3 data-t="teamTitle">团队与公司</h3><p data-t="team">用公司里现有的 Mac 和 PC 一起跑工作，数据留在公司自己的机器上。</p><p class="pays" data-t="teamPays">还没推出。之后要收费的是团队一起用的部分：</p><ul class="feats"><li data-t="teamF1">整个团队共用的任务队列和记录</li><li data-t="teamF2">固定大语言模型和设置，大家用的都一样</li><li data-t="teamF3">一键换另一台机器重跑</li><li data-t="teamF4">用不同设备互相核对结果，作为流程里的一道检查</li><li data-t="teamF5">团队的用量</li></ul><p data-contact hidden data-t="teamAsk">想在团队里用，写信跟我们聊聊。</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">企业用户咨询</a></div>
     </div>
   </div></section>
   </div>
@@ -329,7 +329,7 @@
 <footer>
   <a data-link="source" href="https://github.com/fjotur/fjotur" data-t="source">源代码</a>
   <a href="/catalog.html?lang=zh-Hans" data-t="catalog">机器图鉴</a>
-  <a data-contact hidden data-link="contact" data-t="teamCta">写信给我们</a>
+  <a data-contact hidden data-link="contact" data-t="teamCta">企业用户咨询</a>
 </footer>
 <script>
 // Everything a release fills in lives here; a blank one is left visibly unfilled, never pointed somewhere made up.

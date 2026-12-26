@@ -75,8 +75,8 @@
   ol.steps code { font: 14px ui-monospace, Menlo, monospace; }
   @media (max-width: 600px) { h1 { font-size: 32px; margin-top: 64px; } }
   a { color: inherit; }
-  footer { display: flex; gap: 24px; font-size: 14px; color: var(--muted); padding-top: 48px; padding-bottom: 64px; border-top: 1px solid var(--line); }
-  footer a { color: var(--muted); }
+  footer { display: flex; flex-wrap: wrap; gap: 0 24px; font-size: 14px; color: var(--muted); padding-top: 48px; padding-bottom: 64px; border-top: 1px solid var(--line); }
+  footer a { color: var(--muted); white-space: nowrap; }
   .brand { display: inline-flex; align-items: center; gap: 10px; }
   .mark { width: 32px; height: 32px; }
 
@@ -320,7 +320,7 @@
     <h2 class="big" data-t="priceTitle">Pricing</h2>
     <div class="plans">
       <div><h3 data-t="freeTitle">Personal: free</h3><p data-t="free">Pooling your own machines stays free: the pool, the local page, the OpenAI-compatible endpoint and the MCP server will not be taken out of the free edition and sold back to you. The engine and the personal pool stay Apache 2.0, with no account to sign up for.</p></div>
-      <div><h3 data-t="teamTitle">Teams and companies</h3><p data-t="team">Run work on the Macs and PCs your company already has, with the data staying on your own machines.</p><p class="pays" data-t="teamPays">Not available yet. Teams will pay for what they use together:</p><ul class="feats"><li data-t="teamF1">A job queue and history the whole team shares</li><li data-t="teamF2">Pinned LLMs and settings, so everyone uses the same ones</li><li data-t="teamF3">Rerunning a job on another machine in one click</li><li data-t="teamF4">Checking results against each other on different devices, as a step in your workflow</li><li data-t="teamF5">Usage across the team</li></ul><p data-contact hidden data-t="teamAsk">If you'd like to use it in your team, write to us.</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">Email us</a></div>
+      <div><h3 data-t="teamTitle">Teams and companies</h3><p data-t="team">Run work on the Macs and PCs your company already has, with the data staying on your own machines.</p><p class="pays" data-t="teamPays">Not available yet. Teams will pay for what they use together:</p><ul class="feats"><li data-t="teamF1">A job queue and history the whole team shares</li><li data-t="teamF2">Pinned LLMs and settings, so everyone uses the same ones</li><li data-t="teamF3">Rerunning a job on another machine in one click</li><li data-t="teamF4">Checking results against each other on different devices, as a step in your workflow</li><li data-t="teamF5">Usage across the team</li></ul><p data-contact hidden data-t="teamAsk">If you'd like to use it in your team, write to us.</p><a class="btn primary" data-contact hidden data-link="contact" data-t="teamCta">Business inquiries</a></div>
     </div>
   </div></section>
   </div>
@@ -329,7 +329,7 @@
 <footer>
   <a data-link="source" href="https://github.com/fjotur/fjotur" data-t="source">Source</a>
   <a href="/catalog.html?lang=en" data-t="catalog">Device catalog</a>
-  <a data-contact hidden data-link="contact" data-t="teamCta">Email us</a>
+  <a data-contact hidden data-link="contact" data-t="teamCta">Business inquiries</a>
 </footer>
 <script>
 // Everything a release fills in lives here; a blank one is left visibly unfilled, never pointed somewhere made up.

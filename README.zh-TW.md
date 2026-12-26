@@ -170,7 +170,7 @@ fjotur connect claude-code --write --check
 
 ## 貢獻與安全
 
-歡迎在同樣的授權下貢獻；每個 commit 都用 `git commit -s` 簽署。請看 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)。問題與想法請發在這個儲存庫的 issues。要回報安全問題，請在這個儲存庫使用 GitHub 的私下漏洞回報，不要開公開的 issue；[SECURITY.zh-TW.md](SECURITY.zh-TW.md) 說明要附上什麼，以及哪些算數。
+歡迎在同樣的授權下貢獻；每個 commit 都用 `git commit -s` 簽署。請看 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)。問題與想法請發在這個儲存庫的 issues。想在公司裡用 Fjotur，可以從 [fjotur.com](https://fjotur.com/#pricing) 寫信給我們。要回報安全問題，請在這個儲存庫使用 GitHub 的私下漏洞回報，不要開公開的 issue；[SECURITY.zh-TW.md](SECURITY.zh-TW.md) 說明要附上什麼，以及哪些算數。
 
 ## 授權
 

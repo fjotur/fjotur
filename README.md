@@ -197,9 +197,9 @@ Every document is in English and in Traditional Chinese (`docs/<name>.zh-TW.md`)
 ## Contributing and security
 
 Contributions are welcome under the same license; sign off each commit with `git commit -s`. See
-[CONTRIBUTING.md](CONTRIBUTING.md). Questions and ideas go in this repository's issues. To report a security problem,
-use GitHub's private vulnerability reporting on this repository rather than a public issue; [SECURITY.md](SECURITY.md)
-says what to send and what counts.
+[CONTRIBUTING.md](CONTRIBUTING.md). Questions and ideas go in this repository's issues; companies that want to use
+Fjotur can email us from [fjotur.com](https://fjotur.com/#pricing). To report a security problem, use GitHub's private
+vulnerability reporting on this repository rather than a public issue; [SECURITY.md](SECURITY.md) says what to send and what counts.
 
 ## License
 
