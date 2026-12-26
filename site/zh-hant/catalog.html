@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>機器圖鑑：哪些 Mac 和 PC 合起來跑得動哪個大型語言模型 · Fjotur</title>
+<meta name="description" content="這裡會收集 Fjotur 使用者自願分享的結果，也就是哪些機器合起來跑得動哪個模型，以及每秒能寫出幾個字。在每一種組合裡，第一個分享的人就是它的發現者。">
+<link rel="canonical" href="https://fjotur.com/zh-hant/catalog.html">
+<link rel="alternate" hreflang="en" href="https://fjotur.com/catalog.html">
+<link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/catalog.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://fjotur.com/zh-hans/catalog.html">
+<link rel="alternate" hreflang="ja" href="https://fjotur.com/ja/catalog.html">
+<link rel="alternate" hreflang="x-default" href="https://fjotur.com/catalog.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Fjotur">
+<meta property="og:title" content="機器圖鑑：哪些 Mac 和 PC 合起來跑得動哪個大型語言模型 · Fjotur">
+<meta property="og:description" content="這裡會收集 Fjotur 使用者自願分享的結果，也就是哪些機器合起來跑得動哪個模型，以及每秒能寫出幾個字。在每一種組合裡，第一個分享的人就是它的發現者。">
+<meta property="og:url" content="https://fjotur.com/zh-hant/catalog.html">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:image" content="https://fjotur.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  /* Same look as the download page; no third-party fonts or scripts. */
+  :root {
+    --text: #181818; --muted: #6A6A6A; --line: #E6E6E6; --bg: #FFFFFF; --soft: #F6F6F6; --accent: #0A6CFF;
+    font-family: "Geist", "Noto Sans TC", "Noto Sans SC", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+    color: var(--text); background: var(--bg);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --text: #F2F2F2; --muted: #9A9A9A; --line: #2A2A2A; --bg: #111111; --soft: #1A1A1A; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-size: 16px; line-height: 1.6; }
+  main, header, footer { max-width: 760px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; justify-content: space-between; align-items: center; height: 72px; }
+  .brand { font-weight: 700; font-size: 18px; letter-spacing: -0.01em; text-decoration: none; color: inherit; }
+  select { font: inherit; font-size: 14px; color: var(--muted); background: transparent; border: 0; cursor: pointer; }
+  h1 { font-size: 32px; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; margin: 64px 0 16px; }
+  h2 { font-size: 18px; font-weight: 600; margin: 0 0 16px; }
+  p { margin: 0 0 16px; }
+  .lead { font-size: 16px; color: var(--muted); max-width: 600px; }
+  .note { font-size: 14px; color: var(--muted); }
+  section { margin: 64px 0; }
+  .cards { display: grid; gap: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 16px; padding: 20px 24px; display: grid; gap: 8px; }
+  .devices { font-weight: 600; }
+  .meta { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 14px; color: var(--muted); }
+  .meta b { color: var(--text); font-weight: 500; }
+  .same { color: var(--accent); }
+  /* One accent colour only: a mismatch is told by its words and weight, not by red. */
+  .differs { color: var(--text); font-weight: 600; }
+  .empty { background: var(--soft); border-radius: 16px; padding: 24px; color: var(--muted); }
+  .wanted { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; }
+  .wanted li { font-size: 14px; background: var(--soft); border-radius: 8px; padding: 4px 10px; color: var(--muted); }
+  footer { display: flex; gap: 24px; font-size: 14px; color: var(--muted); padding-top: 48px; padding-bottom: 64px; border-top: 1px solid var(--line); }
+  footer a { color: var(--muted); }
+  .brand { display: inline-flex; align-items: center; gap: 8px; }
+  .mark { width: 22px; height: 22px; }
+</style>
+<!-- Vercel Web Analytics: page views counted without cookies; the script is served by the site itself. -->
+<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+<script defer src="/_vercel/insights/script.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/zh-hant/"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 6 L6 3.5 H16.5 L3.5 16.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path d="M20.5 7.5 V18 L18 20.5 H7.5 Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path d="M10.2 10.2 L13.8 13.8" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round"/></svg>Fjotur</a>
+  <select id="lang" aria-label="Language">
+    <option value="zh-Hant" selected>繁體中文</option>
+    <option value="zh-Hans">简体中文</option>
+    <option value="en">English</option>
+    <option value="ja">日本語</option>
+  </select>
+</header>
+<main>
+  <h1 data-t="title">機器圖鑑</h1>
+  <p class="lead" data-t="lead">這裡會收集 Fjotur 使用者自願分享的結果，也就是哪些機器合起來跑得動哪個模型，以及每秒能寫出幾個字。在每一種組合裡，第一個分享的人就是它的發現者。</p>
+  <p class="note" data-t="selfReported">這些速度是使用者自己回報的，我們並沒有驗證過。</p>
+
+  <section>
+    <h2 data-t="combosTitle">分享過的組合</h2>
+    <div class="cards" id="cards"><div class="empty">分享還沒有開放：收集的條款訂好之後才會開始，到時候第一個分享的人，就是第一種組合的發現者。</div></div>
+  </section>
+
+  <section>
+    <h2 data-t="wantedTitle">還沒有人分享的機器</h2>
+    <p class="note" data-t="wantedNote">下面這些是常見的 Mac 和 NVIDIA 顯示卡，不過到目前為止，它們還沒有出現在任何組合裡。</p>
+    <ul class="wanted" id="wanted"><li>Apple M1</li><li>Apple M1 Pro</li><li>Apple M1 Max</li><li>Apple M1 Ultra</li><li>Apple M2</li><li>Apple M2 Pro</li><li>Apple M2 Max</li><li>Apple M2 Ultra</li><li>Apple M3</li><li>Apple M3 Pro</li><li>Apple M3 Max</li><li>Apple M3 Ultra</li><li>Apple M4</li><li>Apple M4 Pro</li><li>Apple M4 Max</li><li>Apple M5</li><li>Apple M5 Pro</li><li>Apple M5 Max</li><li>Apple M5 Ultra</li><li>RTX 3060</li><li>RTX 3070</li><li>RTX 3080</li><li>RTX 3090</li><li>RTX 4060</li><li>RTX 4060 Ti</li><li>RTX 4070</li><li>RTX 4070 Ti</li><li>RTX 4080</li><li>RTX 4090</li><li>RTX 5060</li><li>RTX 5070</li><li>RTX 5070 Ti</li><li>RTX 5080</li><li>RTX 5090</li></ul>
+  </section>
+
+  <section>
+    <h2 data-t="howTitle">怎麼分享</h2>
+    <p data-t="how">在 Fjotur 本機網頁的「總覽」頁按「產生機器圖鑑報告」，它會用你的運算池跑一題標準測試，把結果整理成一份留在你機器上的報告。這一版還不能送出，要等收集的條款（收什麼、誰保管、做什麼用、怎麼刪除）訂好才會開放。</p>
+    <p class="note" data-t="privacy">報告裡只有裝置的種類、型號、記憶體、作業系統版本、Fjotur 版本、速度、答案的雜湊，以及你自己填的暱稱，不會包含機器名稱、IP 或你問過的任何東西。</p>
+  </section>
+</main>
+<footer>
+  <a href="/zh-hant/" data-t="home">下載</a>
+  <a data-link="source" href="https://github.com/fjotur/fjotur" data-t="source">原始碼</a>
+</footer>
+<script>
+// Totals only, one entry per combination, made from the shared reports by site/aggregate.py (the terms publish nothing else).
+// Every text field in it came from a stranger, so it is only ever put on the page as text.
+const DATA = "/catalog.json";
+const PAGE = {"lang": "zh-Hant", "paths": {"en": "/catalog.html", "zh-Hant": "/zh-hant/catalog.html", "zh-Hans": "/zh-hans/catalog.html", "ja": "/ja/catalog.html"}, "words": {"title": "機器圖鑑", "lead": "這裡會收集 Fjotur 使用者自願分享的結果，也就是哪些機器合起來跑得動哪個模型，以及每秒能寫出幾個字。在每一種組合裡，第一個分享的人就是它的發現者。", "selfReported": "這些速度是使用者自己回報的，我們並沒有驗證過。", "combosTitle": "分享過的組合", "empty": "分享還沒有開放：收集的條款訂好之後才會開始，到時候第一個分享的人，就是第一種組合的發現者。", "model": "跑得動", "speed": "寫的速度（中位數）", "perSec": "tokens/秒", "reports": "分享次數", "discoverer": "發現者", "anonymous": "匿名", "same": "答案一致", "differs": "答案不同，待查", "wantedTitle": "還沒有人分享的機器", "wantedNote": "下面這些是常見的 Mac 和 NVIDIA 顯示卡，不過到目前為止，它們還沒有出現在任何組合裡。", "howTitle": "怎麼分享", "how": "在 Fjotur 本機網頁的「總覽」頁按「產生機器圖鑑報告」，它會用你的運算池跑一題標準測試，把結果整理成一份留在你機器上的報告。這一版還不能送出，要等收集的條款（收什麼、誰保管、做什麼用、怎麼刪除）訂好才會開放。", "privacy": "報告裡只有裝置的種類、型號、記憶體、作業系統版本、Fjotur 版本、速度、答案的雜湊，以及你自己填的暱稱，不會包含機器名稱、IP 或你問過的任何東西。", "home": "下載", "source": "原始碼", "privacyLink": "隱私", "search": "哪些 Mac 和 PC 合起來跑得動哪個大型語言模型"}};
+const t = PAGE.words;
+
+// Old links name the language with ?lang=; each has its own page now. Without one, the English page, which is the
+// default, sends a reader whose browser asks for another of our languages there, unless they chose one before.
+let want = new URLSearchParams(location.search).get("lang");
+if (!want && PAGE.lang === "en" && !localStorage.getItem("fjotur-lang")) {
+  for (const l of navigator.languages || [navigator.language]) {
+    const s = l.toLowerCase();
+    if (s.startsWith("zh")) { want = /hans|cn|sg/.test(s) ? "zh-Hans" : "zh-Hant"; break; }
+    if (s.startsWith("ja")) { want = "ja"; break; }
+    if (s.startsWith("en")) break;
+  }
+}
+if (want && want !== PAGE.lang && Object.hasOwn(PAGE.paths, want)) location.replace(PAGE.paths[want]);
+
+const shortModel = (name) => String(name || "").split("/").pop();
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+function renderCards(data) {
+  const box = document.getElementById("cards");
+  box.replaceChildren();
+  const combos = data.combos || [];
+  if (!combos.length) { box.append(el("div", "empty", t.empty)); return; }
+  for (const c of combos) {
+    const top = (c.models || [])[0] || {};
+    const card = el("div", "card");
+    card.append(el("div", "devices", c.key));
+    const meta = el("div", "meta");
+    const item = (label, value, cls) => { const s = el("span", cls); s.append(`${label} `); s.append(el("b", null, value)); return s; };
+    meta.append(item(t.model, shortModel(c.largest)));
+    if (top.write_per_s != null) meta.append(item(t.speed, `${Number(top.write_per_s).toFixed(1)} ${t.perSec}`));
+    meta.append(item(t.reports, String(c.reports)));
+    meta.append(item(t.discoverer, c.discoverer || t.anonymous));
+    meta.append(el("span", c.same_answer ? "same" : "differs", c.same_answer ? t.same : t.differs));
+    card.append(meta);
+    box.append(card);
+  }
+}
+
+function renderWanted(data) {
+  const seen = (data.combos || []).flatMap((c) => (c.devices || []).map((d) => String(d.model || "").toLowerCase()));
+  const list = document.getElementById("wanted");
+  list.replaceChildren();
+  // A wanted name counts as seen when a reported model ends with it, so "Apple M4" is not taken by "Apple M4 Pro".
+  for (const w of data.wanted || []) if (!seen.some((m) => m === w.toLowerCase() || m.endsWith(" " + w.toLowerCase()))) list.append(el("li", null, w));
+}
+
+document.getElementById("lang").addEventListener("change", (e) => {
+  localStorage.setItem("fjotur-lang", e.target.value);
+  location.href = PAGE.paths[e.target.value];
+});
+// The page comes with what the file held when it was made; what has been shared since is put in its place.
+fetch(DATA).then((r) => r.json()).then((data) => { renderCards(data); renderWanted(data); }).catch(() => {});
+</script>
+</body>
+</html>

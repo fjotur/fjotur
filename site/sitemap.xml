@@ -30,5 +30,30 @@
   </url>
   <url>
     <loc>https://fjotur.com/catalog.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://fjotur.com/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://fjotur.com/zh-hans/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://fjotur.com/ja/catalog.html"/>
+  </url>
+  <url>
+    <loc>https://fjotur.com/zh-hant/catalog.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://fjotur.com/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://fjotur.com/zh-hans/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://fjotur.com/ja/catalog.html"/>
+  </url>
+  <url>
+    <loc>https://fjotur.com/zh-hans/catalog.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://fjotur.com/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://fjotur.com/zh-hans/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://fjotur.com/ja/catalog.html"/>
+  </url>
+  <url>
+    <loc>https://fjotur.com/ja/catalog.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://fjotur.com/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://fjotur.com/zh-hant/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://fjotur.com/zh-hans/catalog.html"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://fjotur.com/ja/catalog.html"/>
   </url>
 </urlset>
