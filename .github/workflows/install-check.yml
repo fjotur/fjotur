@@ -6,7 +6,10 @@
 # machine installs a wheel built from the commit run instead, as the installer does with FJOTUR_SOURCE: what is on main
 # is checked on each system before it is in a release.
 #
-# What it cannot see: a browser window opening (these machines have no one at the screen), a machine stepping aside
+# One Windows PC more goes from the page to the first answer in a browser (windows-first-answer).
+#
+# What it cannot see: the installer opening the browser by itself, at the desktop of someone logged in (these machines
+# have no one at the screen; the browser above is started here, and led to the address Fjotur gives), a machine stepping aside
 # for its owner, and an NVIDIA card (GitHub's Windows and Linux machines have none).
 name: install-check
 
@@ -206,8 +209,17 @@ jobs:
           $v = fjotur version
           $v
           if (-not $env:CHECKOUT -and $env:TAG -and -not ($v -match [regex]::Escape($env:TAG.TrimStart('v')))) { throw "not $env:TAG" }
-      - name: Its page answers
-        run: Invoke-WebRequest -UseBasicParsing http://127.0.0.1:47315/ | Out-Null
+      # Before there is a pool the host goes another way through the program than after it: that a machine in a pool is
+      # well says nothing of this one.
+      - name: Its page answers, and what it says where there is no pool yet
+        run: |
+          Invoke-WebRequest -UseBasicParsing http://127.0.0.1:47315/ | Out-Null
+          $said = "$(fjotur open --no-browser)"
+          $token = if ($said -match '#token=([\w-]+)') { $Matches[1] } else { "" }  # a release before 1.11.2 asks for none here
+          if ($token) { "::add-mask::$token" }
+          $setup = Invoke-RestMethod http://127.0.0.1:47315/api/setup -Headers @{ "X-Fjotur-Token" = $token }
+          "$($setup.stage), $(@($setup.models).Count) models"
+          if ($setup.stage -ne "no_pool" -or -not $setup.models) { throw "not the page where a pool is made" }
       - name: Make a pool of the smallest model
         timeout-minutes: 30
         run: |
@@ -277,6 +289,112 @@ jobs:
           for ($i = 0; $i -lt 60 -and ($places | Where-Object { Test-Path $_ }); $i++) { Start-Sleep 1 }
           $still = $places | Where-Object { Test-Path $_ }
           if ($still) { Get-Process | Where-Object { $_.Path -like "*fjotur*" } | Format-Table Id, Path; throw "still there a minute on: $still" }
+
+  # The first day as its owner has it, in a real browser: the page is opened, Create pressed, and the first question put in
+  # its chat. That the host answers says nothing of a page that cannot be drawn or pressed. It stops no release while it
+  # is new: a fault of the browser or of this program here is not Fjotur's.
+  windows-first-answer:
+    continue-on-error: true
+    if: github.repository == 'fjotur/fjotur'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read  # the checkout, when it installs this commit
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CHECKOUT: ${{ inputs.checkout && 'yes' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        if: env.CHECKOUT
+        with:
+          persist-credentials: false
+      - name: A wheel of this commit
+        if: env.CHECKOUT
+        run: |
+          python -m pip wheel --no-deps --ignore-requires-python --wheel-dir "$env:RUNNER_TEMP\wheel" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wheel = (Get-ChildItem "$env:RUNNER_TEMP\wheel\fjotur-*.whl" -ErrorAction Stop | Select-Object -First 1).FullName
+          if (-not $wheel) { throw "no wheel of this commit" }
+          "FJOTUR_SOURCE=$wheel" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Install, as the README says
+        timeout-minutes: 20
+        run: |
+          if ($env:CHECKOUT) {
+            # never the package of that name from PyPI, which the installer takes where no wheel is given
+            if (-not ($env:FJOTUR_SOURCE -like "*.whl")) { throw "no wheel of this commit" }
+            powershell -ExecutionPolicy ByPass -File install\install.ps1
+          } else {
+            if ($env:TAG) { $url = "https://github.com/fjotur/fjotur/releases/download/$env:TAG/install.ps1" }
+            else { $url = "https://github.com/fjotur/fjotur/releases/latest/download/install.ps1" }
+            powershell -ExecutionPolicy ByPass -c "irm $url | iex"
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$HOME\.local\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: From the page to the first answer, in Chrome
+        timeout-minutes: 35
+        run: |
+          @'
+          // As its owner on the first day: the page, the smallest model, Create, and the first question in its chat. The page's
+          // address, with what lets the browser in, comes by stdin, and is in nothing this prints.
+          import { readFileSync, writeFileSync } from "node:fs";
+          const [port, shots] = process.argv.slice(2), page = readFileSync(0, "utf8").trim(), wait = (s) => new Promise((r) => setTimeout(r, s * 1000));
+          const tab = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
+          const socket = new WebSocket(tab.webSocketDebuggerUrl), waiting = new Map(); let n = 0;
+          await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = () => no(new Error("no way to the browser")); });
+          socket.onmessage = (m) => { const d = JSON.parse(m.data); waiting.get(d.id)?.(d); waiting.delete(d.id); };
+          const tell = (method, params = {}) => new Promise((ok, no) => {
+            const id = ++n; waiting.set(id, (d) => (d.error ? no(new Error(`${method}: ${d.error.message}`)) : ok(d.result)));
+            socket.send(JSON.stringify({ id, method, params }));
+          });
+          const run = async (js) => {
+            const r = await tell("Runtime.evaluate", { expression: js, returnByValue: true, userGesture: true });
+            if (r.exceptionDetails) throw new Error(`on the page: ${r.exceptionDetails.exception?.description?.split("\n")[0]}`);
+            return r.result.value;
+          };
+          const text = () => run("document.body ? document.body.innerText : ''");
+          const until = async (what, most, js) => {
+            const began = Date.now();
+            while (!(await run(js).catch(() => false))) {  // (the page is between two addresses, or the host starts again)
+              if (Date.now() - began > most * 1000) {
+                writeFileSync(`${shots}/stopped.png`, Buffer.from((await tell("Page.captureScreenshot")).data, "base64"));
+                throw new Error(`not after ${most} s: ${what}. The page says: ${(await text()).replace(/\s*\n\s*/g, " / ").slice(0, 600)}`);
+              }
+              await wait(1);
+            }
+            console.log(`${what}: after ${Math.round((Date.now() - began) / 1000)} s`);
+          };
+          try {
+            await tell("Page.enable");
+            await tell("Page.navigate", { url: page });
+            await until("the page opens where a pool is made", 60, "!!document.querySelector('.setup input[name=model]')");
+            if (await run("location.hash.includes('token')")) throw new Error("the way in is still in the address");
+            await run(`document.querySelector('input[name=model][value="${process.env.MODEL}"]').click()`);
+            await until("Create can be pressed", 60, "!document.querySelector('.setup button.primary').disabled");
+            await run("document.querySelector('.setup button.primary').click()");
+            await until("the page goes on to the pool by itself", 1200, "!document.querySelector('.setup') && !!document.querySelector('a[href=\"#/chat\"], nav a')");
+            await run("location.hash = '#/chat'");
+            await until("the chat takes a question", 120,  // (where the page asks first whether to share how it is used: no)
+              "(document.querySelectorAll('button.choice')[1]?.click(), !!document.querySelector('#msg') && !document.querySelector('#msg').disabled)");
+            await run("(() => { const i = document.querySelector('#msg'); i.value = 'What is the capital of France?'; i.form.requestSubmit(); })()");
+            await until("the first question is answered", 300,  // to its end: the button that stops it is the one that sends again
+              "document.body.innerText.includes('Paris') && !!document.querySelector('.compose button[type=submit]')");
+            writeFileSync(`${shots}/answered.png`, Buffer.from((await tell("Page.captureScreenshot")).data, "base64"));
+          } catch (e) { console.error(`NOT ${e.message}`); process.exitCode = 1; }
+          socket.close();
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\first-answer.mjs"
+          $said = "$(fjotur open --no-browser)"
+          if ($said -match '#token=([\w-]+)') { "::add-mask::$($Matches[1])" }
+          if ($said -notmatch '(http://127\.0\.0\.1:47315/\S*)') { throw "no address of its page" }
+          $page = $Matches[1]
+          $chrome = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          $browser = Start-Process -PassThru $chrome "--headless=new", "--remote-debugging-port=9222", "--user-data-dir=$env:RUNNER_TEMP\chrome", "--no-first-run", "--window-size=1200,800", "about:blank"
+          foreach ($i in 1..30) { try { Invoke-RestMethod http://127.0.0.1:9222/json/version | Out-Null; break } catch { Start-Sleep 1 } }
+          $page | node "$env:RUNNER_TEMP\first-answer.mjs" 9222 "$env:RUNNER_TEMP"
+          $code = $LASTEXITCODE
+          Stop-Process -Id $browser.Id -ErrorAction SilentlyContinue
+          if ($code) { throw "not as far as the first answer" }
 
   # Upgraded from the release before, as its owner does it: what is on the disk and what runs are then both the new one.
   # After a release, from the one before it, by `fjotur upgrade`. With `checkout`, before the commit is tagged, from the
@@ -618,6 +736,10 @@ jobs:
           XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user is-active fjotur-host.service
           for i in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:47315/ && break; sleep 2; done
           curl -fsS -o /dev/null http://127.0.0.1:47315/
+          token="$(fjotur open --no-browser | sed -nE 's/.*#token=([A-Za-z0-9_-]+).*/\1/p')"  # a release before 1.11.2 asks for none here
+          [ -z "$token" ] || echo "::add-mask::$token"
+          curl -fsS http://127.0.0.1:47315/api/setup -H "X-Fjotur-Token: $token" |
+            python3 -c 'import json, sys; s = json.load(sys.stdin); print(s["stage"], len(s["models"]), "models"); assert s["stage"] == "no_pool" and s["models"]'
       - name: Make a pool of the smallest model
         timeout-minutes: 30
         run: fjotur pool create --model "$MODEL" --yes
