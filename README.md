@@ -103,7 +103,7 @@ first; from 1.11.0 on, `fjotur upgrade` does it, in any order. Nothing has to be
   processors together.
 - **The computer you use can lend too.** You decide how much memory. It stops by itself while something fills the screen or
   a laptop runs on its battery.
-- **An answer survives a machine leaving,** where the others have room for its part.
+- **An answer survives a lending machine leaving,** where the others have room for its part. The first computer has to stay on.
 - **One endpoint:** OpenAI's, Anthropic's and Ollama's formats, and an [MCP server](docs/mcp.md) for agents.
 - **Batches:** many documents or a table's rows with one instruction, on the page or by [OpenAI's batch API](docs/web-api.md).
 - **The same text on every kind of device.** The engine computes in whole numbers, so the same request writes the same text
