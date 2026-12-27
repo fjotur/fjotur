@@ -23,7 +23,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 ```
 
 它會自己裝好 Fjotur 與需要的東西(不需要管理員權限),讓 Fjotur 在背景一直開著，最後在瀏覽器打開這台的**本機網頁**。
-之後要再打開網頁，開一個**新的**終端機視窗打 `fjotur open`(安裝用的那個可能找不到 `fjotur`)。透過 ssh 安裝時不會開瀏覽器，改成印出網頁的位址。
+之後要再打開網頁，開一個**新的**終端機視窗打 `fjotur open`(安裝用的那個可能找不到 `fjotur`)。透過 ssh 安裝時不會開瀏覽器，改成印出網頁的位址。如果瀏覽器從沒這樣打開過網頁，只輸入位址是打不開的：請用 `fjotur open`、Fjotur 圖示，或 `fjotur open --no-browser` 印出的位址。
 
 Mac 上可能會跳一則 Fjotur 的「背景活動」通知。這是正常的，這樣它才能在背景執行。之後在 Mac 上加入運算池時，系統會問一次要不要讓 Fjotur 尋找區域網路上的裝置，按「允許」。
 
@@ -100,7 +100,7 @@ $answer.choices[0].message.content
 - **下載很久**:模型第一次要下載，網頁上看得到進度。
 - **網頁一直停在「第一次啟動，正在測速度」,寫著這台暫時停下來了**:這台在讓給你自己用(全螢幕、用電池，或記憶體比「留給自己」的少)。原因消失後會自己接著測。
 - **建立運算池的途中，網頁變成空白**：這台的記憶體不夠。做法見〈[出問題時](when-it-fails.zh-TW.md#建立運算池的途中網頁變成空白)〉。
-- **網頁打不開**:Fjotur 可能還在啟動，等一分鐘再打 `fjotur open`;還是不行，`fjotur status` 會說它現在怎麼樣。
+- **網頁打不開**，或說要從圖示打開:Fjotur 可能還在啟動，等一分鐘再打 `fjotur open`;如果瀏覽器說讀不到檔案，就打 `fjotur open --no-browser`,把印出的位址貼進瀏覽器(拿到這個位址的人就能用這個網頁，不要給別人看);還是不行，`fjotur status` 會說它現在怎麼樣。
 - **其他問題**:先在[出問題時怎麼辦](when-it-fails.zh-TW.md)裡找你看到的訊息。沒有的話，填[回報問題的表單](https://github.com/fjotur/fjotur/issues/new?template=problem.yml),附上 `fjotur status` 印出來的內容。表單是公開的，不想讓人看到的名稱和位址請先拿掉。
 
 ## 用 Tailscale

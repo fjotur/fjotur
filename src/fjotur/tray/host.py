@@ -8,6 +8,7 @@ import time
 from .. import snapshot
 from ..host.page import PAGE_PORT
 from ..host.plan import entry_url, pause_file_of, read_settings
+from ..host.way_in import opening
 
 
 class LocalHost:
@@ -30,8 +31,9 @@ class LocalHost:
         return snapshot.read(self.path.parent / "pool.json", self.clock)
 
     def page(self) -> str:
+        """What opens the page in the owner's browser, with what lets it in."""
         settings = self._settings()
-        return f"http://127.0.0.1:{settings.page_port if settings else PAGE_PORT}/"
+        return opening(self.path, settings.page_port if settings else PAGE_PORT)
 
     def entry(self) -> str | None:
         settings = self._settings()

@@ -98,40 +98,33 @@ export function isNoPool(p: Pool | NoPool | null | undefined): p is NoPool {
 
 const POOL_GONE: PoolGone[] = ["driver_unreachable", "not_allowed", "not_driver"];
 
-// The host's local interface on this machine. Every request but the plain reads carries the token the host put in
-// the page; the chat goes through the same interface, which adds the front's key, so the page never holds it.
-// The host makes a new token each time it starts, and many settings start it again: a page still open reads the new one
-// from the page the host serves now, and asks once more.
-export function hostApi({ token: first, fetchImpl = fetch }: { token: string; fetchImpl?: typeof fetch }): Api {
+// The host's local interface on this machine. Every request carries the token the owner's browser was opened with
+// (``wayIn.ts``); the chat goes through the same interface, which adds the front's key, so the page never holds it.
+// Where a request is refused, the page may have been opened anew in another tab, with a newer token: ``kept`` reads the
+// one the browser keeps now, and the request is asked once more.
+export function hostApi({ token: first, kept = () => "", fetchImpl = fetch }: { token: string; kept?: () => string; fetchImpl?: typeof fetch }): Api {
   let token = first;
-  // Whether there is a newer token than `sent`, which a refused request carried: another one refused beside it may have
-  // brought it already. The page is asked for more than once, since a host that has just started may not answer at first.
-  const renewed = async (sent: string): Promise<boolean> => {
-    for (let tries = 0; token === sent && tries < 3; tries += 1) {
-      const page = await fetchImpl("/", { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
-      const now = page.match(/<meta\s+name="fjotur-token"\s+content="([^"]+)"/)?.[1];
-      if (now === sent) return false;
-      if (now && token === sent) token = now;
-    }
+  const renewed = (sent: string): boolean => {
+    if (token === sent) token = kept() || token;
     return token !== sent;
   };
   const refusedToken = (e: unknown) => e instanceof ApiError && e.code === "bad_token";
-  const headers = (signed: boolean) => ({ "Content-Type": "application/json", ...(signed ? { "X-Fjotur-Token": token } : {}) });
+  const headers = () => ({ "Content-Type": "application/json", "X-Fjotur-Token": token });
 
-  async function call<T>(method: string, path: string, body?: unknown, signed = method !== "GET"): Promise<T> {
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const sent = token;
     try {
-      return await callOnce<T>(method, path, body, signed);
+      return await callOnce<T>(method, path, body);
     } catch (e) {
-      if (!refusedToken(e) || !(await renewed(sent))) throw e;
-      return callOnce<T>(method, path, body, signed);
+      if (!refusedToken(e) || !renewed(sent)) throw e;
+      return callOnce<T>(method, path, body);
     }
   }
 
-  async function callOnce<T>(method: string, path: string, body: unknown, signed: boolean): Promise<T> {
+  async function callOnce<T>(method: string, path: string, body: unknown): Promise<T> {
     let response: Response;
     try {
-      response = await fetchImpl(path, { method, headers: headers(signed), body: body === undefined ? undefined : JSON.stringify(body) });
+      response = await fetchImpl(path, { method, headers: headers(), body: body === undefined ? undefined : JSON.stringify(body) });
     } catch (e) {
       throw new ApiError("unreachable", (e as Error).message);
     }
@@ -154,7 +147,7 @@ export function hostApi({ token: first, fetchImpl = fetch }: { token: string; fe
     // "Not here" is an answer, not a failure: as a failure it would be asked again each time the screen is drawn.
     endpoint: async () => {
       try {
-        return await call<Endpoint>("GET", "/api/endpoint", undefined, true);
+        return await call<Endpoint>("GET", "/api/endpoint");
       } catch (e) {
         if (e instanceof ApiError && e.code === "not_driver") return { elsewhere: String(e.data.driver || "") || "?" };
         throw e;
@@ -173,12 +166,12 @@ export function hostApi({ token: first, fetchImpl = fetch }: { token: string; fe
     leave: (purge = false) => call("POST", "/api/leave", { purge }),
     rename: (machine, displayName) => call("PUT", `/api/machines/${encodeURIComponent(machine)}`, { display_name: displayName }),
     chat: async (args) => {
-      const ask = () => streamChat({ ...args, url: "/v1/chat/completions", headers: headers(true), fetchImpl });
+      const ask = () => streamChat({ ...args, url: "/v1/chat/completions", headers: headers(), fetchImpl });
       const sent = token;
       try {
         return await ask();
       } catch (e) {
-        if (!refusedToken(e) || !(await renewed(sent))) throw e;
+        if (!refusedToken(e) || !renewed(sent)) throw e;
         return ask();
       }
     },
@@ -196,20 +189,19 @@ export function hostApi({ token: first, fetchImpl = fetch }: { token: string; fe
     setUsage: (choice, version) => call("PUT", "/api/usage", { choice, version }),
     batches: async () => {
       try {
-        // Batches hold what people handed in, so even reading them takes the page's token.
-        return (await call<{ batches: Batch[] }>("GET", "/api/batches", undefined, true)).batches ?? [];
+        return (await call<{ batches: Batch[] }>("GET", "/api/batches")).batches ?? [];
       } catch (e) {
         if (e instanceof ApiError && e.code === "not_found") return null;
         throw e;
       }
     },
-    batch: (id) => call("GET", `/api/batches/${encodeURIComponent(id)}`, undefined, true),
-    batchResults: async (id) => (await call<{ pieces: BatchPiece[] }>("GET", `/api/batches/${encodeURIComponent(id)}/results`, undefined, true)).pieces,
+    batch: (id) => call("GET", `/api/batches/${encodeURIComponent(id)}`),
+    batchResults: async (id) => (await call<{ pieces: BatchPiece[] }>("GET", `/api/batches/${encodeURIComponent(id)}/results`)).pieces,
     submitBatch: (batch) => call("POST", "/api/batches", batch),
     retryBatch: (id) => call("POST", `/api/batches/${encodeURIComponent(id)}/retry`, {}),
     retryDraft: (id, instruction) => call("POST", `/api/batches/${encodeURIComponent(id)}/retry`, { instruction, draft: true }),
     startPlan: (plan, intent) => call("POST", `/api/plans/${encodeURIComponent(plan)}/start`, { intent }),
-    plan: (id) => call("GET", `/api/plans/${encodeURIComponent(id)}`, undefined, true),
+    plan: (id) => call("GET", `/api/plans/${encodeURIComponent(id)}`),
     cancelBatch: (id) => call("POST", `/api/batches/${encodeURIComponent(id)}/cancel`),
     // A plain link cannot carry the token header, so the export alone takes it in the address.
     exportUrl: (id) => `/api/batches/${encodeURIComponent(id)}/export?token=${encodeURIComponent(token)}`,

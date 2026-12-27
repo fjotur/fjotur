@@ -8,9 +8,9 @@ Any web site the owner has open can send requests to 127.0.0.1, so:
 
 - the ``Host`` a request names must be this server's (``127.0.0.1:<port>`` or ``localhost:<port>``): a site that
   points its own name at 127.0.0.1 (DNS rebinding) is refused;
-- every request that changes something, reads the key, or goes to the entry carries this run's token
-  (``X-Fjotur-Token``), which is only in the page this server sends (its ``<meta name="fjotur-token">``), and
-  an ``Origin``, when the browser says one, that is this server's;
+- every request but for the page's own files, which hold nothing of this machine's, carries the page's token
+  (``X-Fjotur-Token``), and an ``Origin``, when the browser says one, that is this server's. The token is in no answer:
+  every account of this machine can ask here, and only the owner is to have it (``way_in``);
 - no response allows other origins (no CORS headers), so another site cannot read what comes back.
 
 What the interface does is the host's: it is handed in (``Actions``), and this module knows nothing of settings,
@@ -46,14 +46,15 @@ LET_GO_S = 2.0  # how long the rest of a request that was not taken is dropped, 
 # the owner and the pool's machines as ``local:<name>``: a ':' is in no machine's name, so no caller it names can be
 # the owner's or a member's.
 BATCH_PATHS = ("/api/batches", "/api/plans")
+BATCH_READS = ("/api/models", "/api/pool", "/api/status")  # read, not changed: what is served, and whether it runs
 PROGRAM_CALLER = re.compile(r"[A-Za-z0-9_-]{1,40}")
 PROGRAM_PREFIX = "local:"
 # The version of what a program may count on in the batches' interface (docs/web-api.md, "The batch contract"): said on
 # every answer under CONTRACT_PATHS, as "major.minor". The major part goes up only when something promised there changes
 # or goes away, and a program stops on one it does not know; the minor part goes up when something is added (a path, a
 # field, a state, a code), and a program built for an older one goes on.
-BATCH_API = "1.4"
-CONTRACT_PATHS = (*BATCH_PATHS, "/api/models")  # /api/models: read with no token, as /api/pool is
+BATCH_API = "2.0"
+CONTRACT_PATHS = (*BATCH_PATHS, "/api/models")
 BATCH_API_HEADER = "X-Fjotur-Batch-API"
 MOST_UPLOAD = 256 << 20  # a batch's files, in base64, in one request
 
@@ -109,13 +110,9 @@ class Actions(Protocol):
     def set_usage(self, given: dict) -> dict: ...  # PageError("stale_version", ..., 409) when the page showed another version  # the device catalog's standard test, run now, and its report
 
 
-FALLBACK = (b'<!doctype html><html><head><meta charset="utf-8"><meta name="fjotur-token" content="">'
+FALLBACK = (b'<!doctype html><html><head><meta charset="utf-8">'
             b"<title>Fjotur</title></head><body><p>This version has no page; its interface answers at /api/status.</p>"
             b"</body></html>")
-
-
-def _token_page(html: bytes, token: str) -> bytes:
-    return re.sub(rb'(<meta\s+name="fjotur-token"\s+content=")[^"]*(")', lambda m: m.group(1) + token.encode() + m.group(2), html, count=1)
 
 
 class OpenWhenFree:
@@ -246,11 +243,12 @@ def _handler(page: PageServer):
             except OSError:  # it ended, or went on for too long
                 pass
 
-        def _checked(self, writes: bool, path: str = "") -> None:
+        def _checked(self, owners: bool, path: str = "") -> None:
+            """``owners``: what is asked is the owner's, to change or to read."""
             self._program = False
             if self.headers.get("Host", "") not in page.hosts:
                 raise PageError("bad_host", "this page answers only as 127.0.0.1 or localhost on its own port", 403)
-            if writes:
+            if owners:
                 origin = self.headers.get("Origin")
                 if origin is not None and origin not in page.origins:
                     raise PageError("bad_origin", "a request from another site is not taken", 403)
@@ -258,7 +256,8 @@ def _handler(page: PageServer):
                 if hmac.compare_digest(given, page.token.encode()):
                     return
                 if page.batches_token and hmac.compare_digest(given, page.batches_token.encode()):
-                    if not any(path == p or path.startswith(p + "/") for p in BATCH_PATHS):
+                    opened = BATCH_PATHS + (BATCH_READS if self.command == "GET" else ())
+                    if not any(path == p or path.startswith(p + "/") for p in opened):
                         raise PageError("bad_token", "the batches' token opens only the batches", 403)
                     self._program = True
                     return
@@ -317,7 +316,7 @@ def _handler(page: PageServer):
                 # An export is a download by an ordinary link, which carries no headers: its token is in the link instead.
                 linked = re.fullmatch(r"/api/batches/[A-Za-z0-9_-]+/export", path) and hmac.compare_digest(
                     (parse_qs(query).get("token") or [""])[0].encode(), page.token.encode())
-                self._checked(not linked and (path == "/api/endpoint" or path.startswith(("/api/asks", "/api/batches", "/api/plans"))), path)
+                self._checked(not linked and path.startswith("/api/"), path)
                 if path == "/api/asks":
                     state = (parse_qs(query).get("state") or [None])[0]
                     return self._json(200, {"jobs": page.actions.list_asks(self._caller(), state)})
@@ -451,7 +450,7 @@ def _handler(page: PageServer):
             name = "index.html" if path in ("", "/") else path.lstrip("/")
             target = (page.files / name).resolve()
             if name == "index.html" and not target.is_file():  # a version without the page's files: the interface alone
-                data = _token_page(FALLBACK, page.token)
+                data = FALLBACK
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -462,8 +461,6 @@ def _handler(page: PageServer):
             if page.files not in target.parents or not target.is_file():
                 raise PageError("not_found", f"nothing at {path}", 404)
             data = target.read_bytes()
-            if target.name == "index.html":
-                data = _token_page(data, page.token)
             self.send_response(200)
             self.send_header("Content-Type", (mimetypes.guess_type(target.name)[0] or "application/octet-stream")
                              + ("; charset=utf-8" if target.suffix in (".html", ".css", ".js", ".json", ".svg") else ""))

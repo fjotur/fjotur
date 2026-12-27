@@ -107,6 +107,15 @@ export function App() {
       </button>
     </div>
   );
+  // Not opened by its owner's `fjotur open` or icon, or not since the token changed: the host tells this page nothing.
+  if (error instanceof ApiError && error.code === "bad_token") {
+    return (
+      <>
+        <header className="top"><span className="brand"><Mark />Fjotur</span>{languages}</header>
+        <p className="banner" role="alert">{t("notLetIn")}</p>
+      </>
+    );
+  }
   if (settingUp) {
     return (
       <>

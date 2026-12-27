@@ -186,7 +186,7 @@ def test_the_rest_of_the_page_says_there_is_no_pool_yet_through_the_page_server(
     actions, restarts, _, _ = no_pool(tmp_path)
     files = tmp_path / "web"
     files.mkdir()
-    (files / "index.html").write_text('<html><meta name="fjotur-token" content=""></html>')
+    (files / "index.html").write_text('<html></html>')
     server = PageServer(actions, files, TOKEN, port=0)
 
     def ask(method, path, body=None, token=False):
@@ -199,10 +199,10 @@ def test_the_rest_of_the_page_says_there_is_no_pool_yet_through_the_page_server(
         return found
 
     try:
-        status, said = ask("GET", "/api/setup")
+        status, said = ask("GET", "/api/setup", token=True)
         assert status == 200 and said["stage"] == "no_pool"
-        assert ask("GET", "/api/pool")[0] == 409 and ask("GET", "/api/pool")[1]["code"] == "no_pool"
-        assert ask("GET", "/api/status")[1]["stage"] == "no_pool"
+        assert ask("GET", "/api/pool", token=True)[0] == 409 and ask("GET", "/api/pool", token=True)[1]["code"] == "no_pool"
+        assert ask("GET", "/api/status", token=True)[1]["stage"] == "no_pool"
         assert ask("POST", "/api/pool/create", {"model": "Qwen/Qwen2.5-1.5B-Instruct"})[0] == 403  # not without the token
         assert ask("POST", "/api/pool/create", {"model": "Qwen/Qwen2.5-1.5B-Instruct"}, token=True) == (202, {"stage": "creating"})
         assert restarts

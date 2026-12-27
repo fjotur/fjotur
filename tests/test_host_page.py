@@ -72,7 +72,7 @@ class Fake:
 def page(tmp_path):
     files = tmp_path / "web"
     files.mkdir()
-    (files / "index.html").write_text('<html><meta name="fjotur-token" content=""><body>hi</body></html>')
+    (files / "index.html").write_text('<html><body>hi</body></html>')
     (files / "app.js").write_text("ok()")
     (tmp_path / "secret.txt").write_text("not for the page")
     actions = Fake()
@@ -91,10 +91,10 @@ def ask(server, method, path, body=None, headers=None):
     return answer.status, raw
 
 
-def test_the_page_carries_this_runs_token_and_nothing_outside_its_folder_is_served(page):
+def test_the_page_carries_no_token_and_nothing_outside_its_folder_is_served(page):
     server, _ = page
     status, raw = ask(server, "GET", "/")
-    assert status == 200 and b'content="t0ken"' in raw
+    assert status == 200 and b"hi" in raw and TOKEN.encode() not in raw
     assert ask(server, "GET", "/app.js") == (200, b"ok()")
     assert ask(server, "GET", "/../secret.txt")[0] == 404
     assert ask(server, "GET", "/%2e%2e/secret.txt")[0] == 404
@@ -102,10 +102,19 @@ def test_the_page_carries_this_runs_token_and_nothing_outside_its_folder_is_serv
 
 def test_reads_answer_in_json_and_a_fixed_code_says_what_went_wrong(page):
     server, _ = page
-    status, raw = ask(server, "GET", "/api/status")
+    status, raw = ask(server, "GET", "/api/status", headers={"X-Fjotur-Token": TOKEN})
     assert status == 200 and json.loads(raw) == {"machine": "m"}
-    status, raw = ask(server, "GET", "/api/pool")
+    status, raw = ask(server, "GET", "/api/pool", headers={"X-Fjotur-Token": TOKEN})
     assert status == 404 and json.loads(raw) == {"error": "h:1", "code": "not_driver"}
+
+
+def test_whoever_asks_without_the_token_is_told_nothing_of_this_machine(page):
+    server, actions = page
+    for path in ("status", "pool", "catalog", "models", "usage", "record", "setup", "jobs", "endpoint", "asks", "batches", "plans/x", "nothing"):
+        status, raw = ask(server, "GET", f"/api/{path}")
+        assert status == 403 and json.loads(raw)["code"] == "bad_token", path
+        assert ask(server, "GET", f"/api/{path}", headers={"X-Fjotur-Token": "guessed"})[0] == 403, path
+    assert actions.done == []
 
 
 def test_another_site_can_neither_change_anything_nor_read_the_key(page):

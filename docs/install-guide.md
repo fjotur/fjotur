@@ -23,7 +23,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/rele
 ```
 
 It installs Fjotur and what it needs by itself (no administrator rights needed), keeps Fjotur running in the background, and finally opens this machine's **local web page** in your browser.
-To open the page again later, type `fjotur open` in a **new** terminal window (the one used to install may not find `fjotur`). When you install over ssh, no browser is opened; the page's address is printed instead.
+To open the page again later, type `fjotur open` in a **new** terminal window (the one used to install may not find `fjotur`). When you install over ssh, no browser is opened; the page's address is printed instead. The address alone does not open the page in a browser that was never opened this way: use `fjotur open`, the Fjotur icon, or the address `fjotur open --no-browser` prints.
 
 Your Mac may show a "Background Activity" notification for Fjotur. That's normal: it lets Fjotur run in the background. Later, when you join a pool on a Mac, the system asks once whether Fjotur may find devices on your local network: press "Allow".
 
@@ -100,7 +100,7 @@ If you want "stop while I'm using it", you can turn it on later in the settings 
 - **The download takes a long time**: the model has to be downloaded the first time; the page shows the progress.
 - **The page stays at "First start: measuring speed", saying this machine has stepped aside for now**: it is keeping itself for you (something is full screen, it is on battery, or it has less memory free than "Keep for myself"). It carries on measuring once that goes away.
 - **The page goes blank while the pool is being created**: the computer is short of memory. See [what to do](when-it-fails.md#the-page-goes-blank-while-the-pool-is-being-created).
-- **The page does not open**: Fjotur may still be starting; wait a minute and type `fjotur open`. If it still does not, `fjotur status` says how it stands.
+- **The page does not open**, or says to open it from the icon: Fjotur may still be starting; wait a minute and type `fjotur open`. If the browser says it cannot read a file, type `fjotur open --no-browser` and paste the address it prints; the address lets whoever has it use the page, so show it to nobody. If it still does not, `fjotur status` says how it stands.
 - **Something else**: look for your message in [When something fails](when-it-fails.md). If it isn't there, fill in the [problem form](https://github.com/fjotur/fjotur/issues/new?template=problem.yml) with what `fjotur status` prints. The form is public, so take out names and addresses you don't want seen.
 
 ## Using Tailscale

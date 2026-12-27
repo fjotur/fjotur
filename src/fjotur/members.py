@@ -82,11 +82,16 @@ class Credential:
 
 def write_private(path: pathlib.Path, data: dict) -> None:
     """Written whole, readable by its owner only."""
+    write_private_text(path, json.dumps(data))
+
+
+def write_private_text(path: pathlib.Path, text: str) -> None:
+    """Written whole, readable by its owner only."""
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{path.name}.{secrets.token_hex(4)}.part")
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f)
+        f.write(text)
     os.replace(part, path)
 
 

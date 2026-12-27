@@ -82,12 +82,15 @@ jobs:
         run: |
           curl -fsS -o /dev/null http://127.0.0.1:47315/
           cat > "$RUNNER_TEMP/page.py" <<'EOF'
-          import json, os, re, time, urllib.error, urllib.request
+          import json, os, re, subprocess, time, urllib.error, urllib.request
 
           PAGE = "http://127.0.0.1:47315"
 
           def call(path, body=None, method=None):
-              token = re.search(rb'name="fjotur-token" content="([^"]*)"', urllib.request.urlopen(PAGE + "/").read()).group(1).decode()
+              # As the owner's browser has it; a release before 1.11.2 has it in the page.
+              said = subprocess.run(["fjotur", "open", "--no-browser"], capture_output=True, text=True).stdout
+              token = (re.search(r"#token=([\w-]+)", said)
+                       or re.search(r'name="fjotur-token" content="([^"]*)"', urllib.request.urlopen(PAGE + "/").read().decode())).group(1)
               request = urllib.request.Request(PAGE + path, method=method, data=None if body is None else json.dumps(body).encode(),
                                                headers={"X-Fjotur-Token": token, "Content-Type": "application/json"})
               try:

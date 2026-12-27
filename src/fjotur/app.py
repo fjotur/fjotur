@@ -302,10 +302,14 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
         if (listening or _listening)(port) and not (page_answers or _page_answers)(port):
             say(_anothers(port))
             return 2
-        url = f"http://127.0.0.1:{port}/"
-        say(f"the page: {url}")
-        if "--no-browser" not in args.rest:
-            webbrowser.open(url)
+        from .host.way_in import address, opening
+
+        if "--no-browser" in args.rest:
+            say(f"the page: {address(settings, port)}")
+            return 0
+        say(f"the page: http://127.0.0.1:{port}/")
+        (open_page or webbrowser.open)(opening(settings, port))
+        say("nothing opened, or it cannot be read? `fjotur open --no-browser` prints an address to paste into the browser")
         return 0
     if args.what == "version":
         say(f"fjotur {VERSION}")
@@ -645,6 +649,8 @@ def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: p
                sleep, browser_here: bool, listening: Callable[[int], bool] = lambda port: False, typed: bool = True, wait_s: float = 120.0, every: float = 1.0) -> int:
     """Keep this machine's host running and open its page, where a pool is made or joined: what the installer does
     last, so that its owner goes on in the browser rather than in a terminal. A host that runs already is left as it is."""
+    from .host.way_in import address, opening
+
     port = _page_port(settings)
     url = f"http://127.0.0.1:{port}/"
     if page_answers(port):
@@ -663,10 +669,10 @@ def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: p
                 return 1
             sleep(every)
             waited += every
-    if browser_here and "--no-browser" not in rest and open_page(url):
+    if browser_here and "--no-browser" not in rest and open_page(opening(settings, port)):
         say(f"its page is open in your browser: {url}")
     else:
-        say(f"its page: {url} (open it in a browser on this machine)")
+        say(f"its page: {address(settings, port)} (open it in a browser on this machine)")
     say("there: make a pool on the first machine, and add each other one to it" if not settings.exists() else
         "there: how this machine and its pool stand")
     if not typed:  # the shell the installer ran in was open before the command was put on its path

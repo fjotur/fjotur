@@ -101,6 +101,7 @@
   "stopping": "Stopping",
   "errorGeneric": "Something went wrong: {{msg}}",
   "offlineHost": "Fjotur on this machine can't be reached, so please check that it's still running.",
+  "notLetIn": "Open this page from the Fjotur icon on this machine, or type fjotur open in a terminal.",
   "restarting": "Restarting; it will be back on its own in a moment.",
   "leaveInTerminal": "For now, to leave the pool, run fjotur leave in a terminal.",
   "handedOver": "Finished by another device",

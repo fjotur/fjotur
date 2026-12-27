@@ -790,11 +790,11 @@ def main(argv=None) -> None:
             credential_now = lambda: _member_ask.Credential.from_json(json.loads(pathlib.Path(settings.credential_file).read_text(encoding="utf-8")))  # noqa: E731
             actions.asks = RemoteAsks(lambda caller, method, path, body: _member_ask.relay_asks(settings.join, credential_now(), caller, method, path, body))
         files = pathlib.Path(__file__).resolve().parent.parent / "web"
-        token = secrets.token_urlsafe(24)
         from .. import members as _members
+        from .way_in import PageToken, this_boot
 
-        # for the programs of this machine's owner that speak to the page's interface (the MCP server): owner-only
-        _members.write_private(settings_path.parent / "secrets" / "page-token.json", {"token": token, "port": settings.page_port})
+        # for the owner's browser, and the programs of theirs that speak to the page's interface (the MCP server)
+        page_token = PageToken(settings_path, settings.page_port, boot=this_boot())
         # for a program of this machine's owner that hands in batches for several people (a team's own service): it opens
         # the batches only, under the names that program gives (``page.BATCH_PATHS``); none off the driver, which has none
         batches_token = secrets.token_urlsafe(24) if planned.front else None
@@ -805,8 +805,9 @@ def main(argv=None) -> None:
             batches_file.unlink(missing_ok=True)  # a token of an earlier run, when this machine drove the pool, opens nothing now
         if not files.is_dir():
             print("PAGE: its files are not in this version: only the interface answers", flush=True)
-        page = OpenWhenFree(lambda: PageServer(actions, files, token, port=settings.page_port, say=lambda line: print(line, flush=True),
-                                               batches_token=batches_token),
+        page = OpenWhenFree(lambda: page_token.open(lambda token: PageServer(
+                                actions, files, token, port=settings.page_port, say=lambda line: print(line, flush=True),
+                                batches_token=batches_token)),
                             time.monotonic, say=lambda line: print(line, flush=True), port=settings.page_port)
         page.look()
     except OSError as e:  # what the page needs could not be read: the host goes on without its page
@@ -967,7 +968,8 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
                      restart=restart, clock=time.time)
     files = pathlib.Path(__file__).resolve().parent.parent / "web"
     port = page_module.PAGE_PORT
-    page = OpenWhenFree(lambda: PageServer(actions, files, secrets.token_urlsafe(24), port=port, say=say), time.monotonic, say=say, port=port)
+    page_token = PageToken(settings_path, port, boot=this_boot())
+    page = OpenWhenFree(lambda: page_token.open(lambda token: PageServer(actions, files, token, port=port, say=say)), time.monotonic, say=say, port=port)
     say(f"NO POOL YET: only the page runs, where a pool is made ({settings_path} is not there)")
     came_up = Started(settings_path.parent)
     while not ended.wait(1.0):

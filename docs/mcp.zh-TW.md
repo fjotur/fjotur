@@ -14,7 +14,7 @@
 - **第一版只讀與問。** 不改任何設定;改動以後要開,也要主人在設定檔裡打開,預設關。
 - **永遠不做的工具:** 讀或換 API 金鑰、產生邀請碼。兩者都是憑證,一給 agent 就進了模型的上下文。
 - **身分由環境決定,不是參數。** brunna 啟動它時帶 `--caller-from brunna`,呼叫者就是 `BRUNNA_CALLER` 裡的名字,沒有這個名字就全部拒絕;不帶這個旗標啟動,就是這台的主人自己接的,照常服務。`clientInfo` 的名字只記進紀錄。每次呼叫都記下呼叫者;工具沒有「我是誰」的參數。
-- **只跟這台的主機說話。** MCP 伺服器跑在 agent 那台,走 stdio,只連這台主機的本機介面,跟網頁同一條路;它不拿前台的金鑰。本機介面的權杖與埠號由主機每次啟動時寫在設定檔旁的 `secrets/page-token.json`(`{"token", "port"}`,權限 600),MCP 每次呼叫都重讀,權杖不進 agent 的上下文。stdout 只放協定,日誌一律寫 stderr。找主機的方式:經 brunna 時讀 workspace 裡不進版控的 `mcp.local.toml`;使用者自己接時跟 `fjotur` 同一套(`--settings`、`FJOTUR_SETTINGS`、`fjotur install` 記下的位置)。
+- **只跟這台的主機說話。** MCP 伺服器跑在 agent 那台,走 stdio,只連這台主機的本機介面,跟網頁同一條路;它不拿前台的金鑰。本機介面的權杖與埠號由主機每次啟動時寫在設定檔旁的 `secrets/page-token.json`(`token` 與 `port`,權限 600),MCP 每次呼叫都重讀,權杖不進 agent 的上下文。stdout 只放協定,日誌一律寫 stderr。找主機的方式:經 brunna 時讀 workspace 裡不進版控的 `mcp.local.toml`;使用者自己接時跟 `fjotur` 同一套(`--settings`、`FJOTUR_SETTINGS`、`fjotur install` 記下的位置)。
 - **回答一律是文字(JSON)。** brunna 轉送時只傳文字與圖片,也不傳工具的 annotations,所以「只讀」寫在工具說明裡。伺服器 20 秒內要回 `initialize` 與 `tools/list`。
 - **看得到什麼跟網頁一樣由角色決定。** `supplier` 的機器上,`get_pool` 與 `ask_model` 都回 `not_allowed`。
 

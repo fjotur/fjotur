@@ -110,7 +110,7 @@ def hand(texts, **more):
 def test_handing_in_following_and_reading_back_a_batch_answers_in_the_fields_the_contract_promises(host):
     server, runs = host
     status, batch, version = call(server, "POST", "/api/batches", hand(["一份", "bad"], intent="night-1"))
-    assert status == 200 and version == BATCH_API == "1.4"
+    assert status == 200 and version == BATCH_API == "2.0"
     for key in ("id", "model", "instruction", "shape", "settings", "state", "counts", "created_at", "plan", "weights", "usage"):
         assert key in batch, key
     assert batch["state"] in STATES and batch["counts"]["total"] == 2
@@ -139,7 +139,7 @@ def test_what_the_batches_token_is_refused_is_part_of_the_contract(host):
     owners = call(server, "POST", "/api/batches", hand(["一份"]), caller=None, token=PAGE)[1]["id"]
     for batch in (theirs, owners):  # another name's batch, or the owner's, is not there for this one
         status, said, version = call(server, "GET", f"/api/batches/{batch}")
-        assert (status, said["code"], version) == (404, "not_found", "1.4")
+        assert (status, said["code"], version) == (404, "not_found", "2.0")
     status, said, _ = call(server, "GET", "/api/batches", caller=None)
     assert (status, said["code"]) == (400, "bad_caller")
     status, said, _ = call(server, "DELETE", f"/api/batches/{theirs}", caller="bob")
@@ -152,9 +152,12 @@ def test_what_the_batches_token_is_refused_is_part_of_the_contract(host):
 
 def test_the_models_a_batch_may_name_are_read_like_the_pool_and_written_by_no_one(host):
     server, _ = host
-    for token in (BATCHES, "none"):  # a read that needs no token, as the pool's
-        status, said, version = call(server, "GET", "/api/models", caller=None, token=token)
-        assert (status, version) == (200, "1.4") and said == {"models": [{"id": MODEL, "state": "warm"}]}
+    status, said, version = call(server, "GET", "/api/models", caller=None)
+    assert (status, version) == (200, "2.0") and said == {"models": [{"id": MODEL, "state": "warm"}]}
+    assert call(server, "GET", "/api/pool", caller=None)[0] != 403 and call(server, "GET", "/api/status", caller=None)[0] != 403
+    for path, token in (("/api/models", "none"), ("/api/jobs", BATCHES), ("/api/record", BATCHES)):
+        status, said, _ = call(server, "GET", path, caller=None, token=token)
+        assert (status, said["code"]) == (403, "bad_token"), path
     for method in ("POST", "PUT", "DELETE"):
         status, said, _ = call(server, method, "/api/models", {}, caller=None)
         assert (status, said["code"]) == (403, "bad_token")

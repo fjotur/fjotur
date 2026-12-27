@@ -254,23 +254,22 @@ describe("the speed of a reply relayed in pieces", () => {
   });
 });
 
-describe("a page left open while its host started again", () => {
-  const host = (now: string) => {
+describe("a page whose token was changed", () => {
+  const host = (keptNow: string) => {
     const asked: { path: string; token: string | null }[] = [];
     const fetchImpl = (async (path: string, init: RequestInit = {}) => {
       const token = new Headers(init.headers).get("X-Fjotur-Token");
       asked.push({ path, token });
-      if (path === "/") return new Response(`<html><meta name="fjotur-token" content="${now}"></html>`);
       if (token !== "new") return new Response(JSON.stringify({ code: "bad_token", error: "this request does not carry the page's token" }), { status: 403 });
       return path.startsWith("/v1") ? new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n') : new Response("{}");
     }) as typeof fetch;
-    return { asked, api: hostApi({ token: "old", fetchImpl }) };
+    return { asked, api: hostApi({ token: "old", kept: () => keptNow, fetchImpl }) };
   };
-  test("takes the token the host serves now, asks once more, and keeps it", async () => {
+  test("takes the one the browser keeps now, asks once more, and goes on with it", async () => {
     const { asked, api } = host("new");
     await api.pause();
     await api.resume();
-    expect(asked.map((a) => [a.path, a.token])).toEqual([["/api/pause", "old"], ["/", null], ["/api/pause", "new"], ["/api/resume", "new"]]);
+    expect(asked.map((a) => [a.path, a.token])).toEqual([["/api/pause", "old"], ["/api/pause", "new"], ["/api/resume", "new"]]);
   });
   test("a question is asked again too", async () => {
     const { api } = host("new");
@@ -278,25 +277,21 @@ describe("a page left open while its host started again", () => {
     await api.chat({ model: "m", messages: [], onToken: (t) => got.push(t) });
     expect(got).toEqual(["hi"]);
   });
-  test("where the page itself is not had at first, it is asked for again", async () => {
-    const asked: { path: string; token: string | null }[] = [];
-    let pages = 0;
-    const fetchImpl = (async (path: string, init: RequestInit = {}) => {
-      asked.push({ path, token: new Headers(init.headers).get("X-Fjotur-Token") });
-      if (path === "/") return (pages += 1) === 1 ? new Response("", { status: 503 }) : new Response('<meta name="fjotur-token" content="new">');
-      return asked.at(-1)!.token === "new" ? new Response("{}") : new Response(JSON.stringify({ code: "bad_token", error: "x" }), { status: 403 });
-    }) as typeof fetch;
-    await hostApi({ token: "old", fetchImpl }).setIdle(5);
-    expect(asked.map((a) => a.path)).toEqual(["/api/idle", "/", "/", "/api/idle"]);
-  });
   test("several refused at once are all asked again", async () => {
     const { api } = host("new");
     await expect(Promise.all([api.pause(), api.setIdle(5), api.resume()])).resolves.toHaveLength(3);
   });
-  test("where the host serves the same token, the refusal stands and is not asked for ever", async () => {
-    const { asked, api } = host("old");
-    await expect(api.pause()).rejects.toMatchObject({ code: "bad_token" });
-    expect(asked.length).toBe(2);
+  test("where the browser keeps no newer one, the refusal stands", async () => {
+    for (const same of ["old", ""]) {
+      const { asked, api } = host(same);
+      await expect(api.pause()).rejects.toMatchObject({ code: "bad_token" });
+      expect(asked.length).toBe(1);
+    }
+  });
+  test("a plain read carries the token as well", async () => {
+    const { asked, api } = host("new");
+    await api.status();
+    expect(asked.at(-1)).toEqual({ path: "/api/status", token: "new" });
   });
 });
 
