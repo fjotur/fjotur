@@ -73,7 +73,16 @@ if [ -n "$FJOTUR_RELEASE" ]; then
   # The release's own files, checked against the manifest its owner signed before any of it is installed: the wheel,
   # and the list of every package it needs by its file's sha256 (one list for each kind of graphics card). The rest is
   # done by the code carried here (install_release.py), on the Python just installed.
-  "$UV" python install --managed-python "$PYTHON_VERSION"
+  # uv has install_name_tool write the Python's own place into its library, which Fjotur does not use. On a Mac without
+  # Apple's developer tools that name only opens a window asking to install them: there it is given one that does nothing.
+  QUIET=""
+  if [ "$(uname -s)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then
+    mkdir "$WORK/quiet"
+    printf '#!/bin/sh\nexit 0\n' > "$WORK/quiet/install_name_tool"
+    chmod 755 "$WORK/quiet/install_name_tool"
+    QUIET="$WORK/quiet:"
+  fi
+  PATH="$QUIET$PATH" "$UV" python install --managed-python "$PYTHON_VERSION"
   PYTHON="$("$UV" python find --managed-python "$PYTHON_VERSION")"
   case "$(uname -s)" in
     Darwin) SETTINGS="$HOME/Library/Application Support/fjotur" ;;

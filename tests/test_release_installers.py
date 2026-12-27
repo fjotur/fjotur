@@ -1,6 +1,7 @@
 import importlib.util
 import pathlib
 import subprocess
+import sys
 
 import pytest
 
@@ -73,3 +74,21 @@ def test_the_unpublished_installers_check_nothing_and_say_no_release():
     sh = (ROOT / "install" / "install.sh").read_text()
     assert 'FJOTUR_RELEASE="${FJOTUR_RELEASE-}"' in sh and "FJOTUR_CHECKER=''" in sh
     assert "astral.sh/uv/install" not in sh and "astral.sh/uv/install" not in (ROOT / "install" / "install.ps1").read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the shell installer is for macOS and Linux")
+@pytest.mark.parametrize("system, tools, quiet", [("Darwin", False, True), ("Darwin", True, False), ("Linux", False, False)])
+def test_a_mac_without_the_developer_tools_is_not_asked_to_install_them(tmp_path, system, tools, quiet):
+    text = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
+    part = text[text.index('  QUIET=""\n'):text.index('  PYTHON="$(')]
+    commands = {"uname": f"echo {system}", "xcode-select": f"exit {0 if tools else 2}", "install_name_tool": "echo asked",
+                "uv": 'install_name_tool -id here there; echo "$@"'}
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "work").mkdir()
+    for name, does in commands.items():
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{does}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    done = subprocess.run(["sh", "-eu", "-c", part + '\ninstall_name_tool'], capture_output=True, text=True, check=True, env={
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "UV": str(tmp_path / "bin" / "uv"), "WORK": str(tmp_path / "work"), "PYTHON_VERSION": "3.13"})
+    asked = [] if quiet else ["asked"]
+    assert done.stdout.split("\n")[:-1] == [*asked, "python install --managed-python 3.13", "asked"]  # and only for that one command
