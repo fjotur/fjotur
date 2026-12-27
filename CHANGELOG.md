@@ -9,10 +9,14 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ## Unreleased
 
-- **Security:** another account on the same computer can no longer use the local page. The page's address handed what lets one in to whoever asked for it on that computer, and with it one could read the owner's conversations, change settings and make invites. Only the owner's browser has it now, and nothing is told without it. Computers with a single account were not affected.
-- **After the update, open the page again** with `fjotur open` or the Fjotur icon, once; a page left open says how. From then on, that browser opens the page by its address or a bookmark as before.
-- A program that reads `/api/status`, `/api/pool` or `/api/models` on 127.0.0.1 now has to send the token, and the batch contract's version is 2.0 ([docs/web-api.md](docs/web-api.md)).
-- On a Mac without Apple's developer tools, installing no longer opens a window asking to install them.
+## v1.11.2 (2026-12-27)
+
+A security fix. Only the patch version is raised: no command, option or setting was added or removed, `interface` is still 1, and you have no setting to change. Only those who wrote a program of their own that reads the local interface have to change it (below). Update every machine of the pool: from 1.11.0 or later with `fjotur upgrade`, in any order; from 1.10.1 or earlier by running the install command again, the first computer first. The known issues listed under 1.11.1 are still there. Changes users see:
+
+- **Security:** another account on the same computer could use the local page as its owner. This version fixes it. Computers with a single account were not affected. Who is affected, and what to do until the update, is in [the security advisories](https://github.com/fjotur/fjotur/security/advisories).
+- **After upgrading, open the page again once**, from the menu bar or tray icon or with `fjotur open`. `fjotur upgrade` does not open it, and does not remind you; running the install command again opens it by itself. Do it on each machine, since each has a page of its own; a page left open usually says how; if it does not, reload it. From then on, that browser opens the page by its address or a bookmark as before.
+- A program that reads `/api/status`, `/api/pool` or `/api/models` on 127.0.0.1 now has to send the token. [Where to read it](docs/web-api.md#only-for-this-machines-browser-and-guarded-against-other-websites) is in the document of the interface. The version of the interface for handing in batches (the batch contract) goes up to 2.0 for this.
+- On a Mac without Apple's developer tools, installing no longer opens a window asking to install them. Fjotur does not need them.
 
 ## v1.11.1 (2026-12-25)
 

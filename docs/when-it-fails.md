@@ -4,7 +4,7 @@
 
 Look for the words on your screen in the headings below; `…` stands for the part that differs from machine to machine.
 Each entry says what the message means, what to do, in order, and what to attach if you report it. The messages are
-those of version 1.11.1; `fjotur version` says which one you have. If `fjotur` is not found, open a new terminal window
+those of version 1.11.2; `fjotur version` says which one you have. If `fjotur` is not found, open a new terminal window
 first: the one used to install may not know the command yet.
 
 Two commands help with nearly everything here, and are the same on macOS, Linux and Windows:
