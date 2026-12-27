@@ -10,7 +10,7 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 ## Unreleased
 
 - **Security:** another account on the same computer can no longer use the local page. The page's address handed what lets one in to whoever asked for it on that computer, and with it one could read the owner's conversations, change settings and make invites. Only the owner's browser has it now, and nothing is told without it. Computers with a single account were not affected.
-- **After the update, open the page again** with `fjotur open` or the Fjotur icon; a page left open says it is refused. The same after the computer has been restarted. A bookmark of the address works in a browser that was let in since then.
+- **After the update, open the page again** with `fjotur open` or the Fjotur icon, once; a page left open says how. From then on, that browser opens the page by its address or a bookmark as before.
 - A program that reads `/api/status`, `/api/pool` or `/api/models` on 127.0.0.1 now has to send the token, and the batch contract's version is 2.0 ([docs/web-api.md](docs/web-api.md)).
 
 ## v1.11.1 (2026-12-25)

@@ -105,7 +105,7 @@ def test_the_local_host_reads_the_settings_folder_and_pauses_by_the_hosts_own_fi
     host = LocalHost(settings, clock=lambda: 103.0)
     assert host.status() == ({"at": 100.0, "paused": False}, 3.0) and host.pool() == (None, None)
     assert host.page() == "http://127.0.0.1:47999/"  # no host ran here yet
-    PageToken(settings, 47999, boot="b")
+    PageToken(settings, 47999)
     assert host.page() == (tmp_path / "secrets" / "open-page.html").resolve().as_uri() and host.entry() == "http://127.0.0.1:47400/v1"
     host.pause()
     assert (tmp_path / "pause").exists()
