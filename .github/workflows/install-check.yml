@@ -249,11 +249,15 @@ jobs:
       - name: Installed again, nothing of before still runs
         # Windows goes on running what runs when its task is written again: the host is to be ended and started, by the
         # installer run a second time (a release) or by `fjotur install` (a wheel, which uv cannot replace in use).
+        # A number that has come free is soon given to a new program: one of before has its number and its beginning.
         timeout-minutes: 20
         run: |
           function Running { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m fjotur\.(host|tray|meet|front|serve)' } }
-          $before = @((Running).ProcessId)
+          filter Named { "$($_.ProcessId)@$($_.CreationDate.Ticks)" }
+          $before = @(Running | Named)
+          "before: $($before -join ' ')"
           if (-not $before) { throw "no host ran" }
+          if (-not (Running | Named | Where-Object { $before -contains $_ })) { throw "with nothing installed again yet, none of them is seen to run still: this looks at nothing" }
           if ($env:CHECKOUT) { fjotur install }
           else {
             if ($env:TAG) { $url = "https://github.com/fjotur/fjotur/releases/download/$env:TAG/install.ps1" }
@@ -265,8 +269,8 @@ jobs:
           $now = @(Running)
           $now | Format-Table ProcessId, CreationDate, CommandLine -Wrap
           if (-not $now) { throw "no host runs" }
-          $still = $now | Where-Object { $before -contains $_.ProcessId }
-          if ($still) { throw "still running from before: $($still.ProcessId)" }
+          $still = $now | Named | Where-Object { $before -contains $_ }
+          if ($still) { throw "still running from before: $($still -join ' ')" }
       - name: How it stood
         if: failure()
         run: |
