@@ -112,7 +112,7 @@ export function App() {
     return (
       <>
         <header className="top"><span className="brand"><Mark />Fjotur</span>{languages}</header>
-        <p className="banner" role="alert">{t("notLetIn")}</p>
+        <p className="banner" role="alert">{error.message}</p>
       </>
     );
   }

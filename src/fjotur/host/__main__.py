@@ -791,10 +791,10 @@ def main(argv=None) -> None:
             actions.asks = RemoteAsks(lambda caller, method, path, body: _member_ask.relay_asks(settings.join, credential_now(), caller, method, path, body))
         files = pathlib.Path(__file__).resolve().parent.parent / "web"
         from .. import members as _members
-        from .way_in import PageToken, this_boot
+        from .way_in import PageToken
 
         # for the owner's browser, and the programs of theirs that speak to the page's interface (the MCP server)
-        page_token = PageToken(settings_path, settings.page_port, boot=this_boot())
+        page_token = PageToken(settings_path, settings.page_port)
         # for a program of this machine's owner that hands in batches for several people (a team's own service): it opens
         # the batches only, under the names that program gives (``page.BATCH_PATHS``); none off the driver, which has none
         batches_token = secrets.token_urlsafe(24) if planned.front else None
@@ -807,7 +807,7 @@ def main(argv=None) -> None:
             print("PAGE: its files are not in this version: only the interface answers", flush=True)
         page = OpenWhenFree(lambda: page_token.open(lambda token: PageServer(
                                 actions, files, token, port=settings.page_port, say=lambda line: print(line, flush=True),
-                                batches_token=batches_token)),
+                                batches_token=batches_token, icon=tray_here(platform.system()))),
                             time.monotonic, say=lambda line: print(line, flush=True), port=settings.page_port)
         page.look()
     except OSError as e:  # what the page needs could not be read: the host goes on without its page
@@ -968,8 +968,8 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
                      restart=restart, clock=time.time)
     files = pathlib.Path(__file__).resolve().parent.parent / "web"
     port = page_module.PAGE_PORT
-    page_token = PageToken(settings_path, port, boot=this_boot())
-    page = OpenWhenFree(lambda: page_token.open(lambda token: PageServer(actions, files, token, port=port, say=say)), time.monotonic, say=say, port=port)
+    page_token = PageToken(settings_path, port)
+    page = OpenWhenFree(lambda: page_token.open(lambda token: PageServer(actions, files, token, port=port, say=say, icon=tray_here(system))), time.monotonic, say=say, port=port)
     say(f"NO POOL YET: only the page runs, where a pool is made ({settings_path} is not there)")
     came_up = Started(settings_path.parent)
     while not ended.wait(1.0):

@@ -101,7 +101,6 @@
   "stopping": "正在停止",
   "errorGeneric": "发生错误：{{msg}}",
   "offlineHost": "连不上这台机器上的 Fjotur，请确认它还在运行。",
-  "notLetIn": "请从这台机器上的 Fjotur 图标打开这一页，或在终端输入 fjotur open。",
   "restarting": "正在重新启动，稍等一下就会自动恢复。",
   "leaveInTerminal": "目前要退出运算池，请在终端运行 fjotur leave。",
   "handedOver": "中途由别的设备接手",

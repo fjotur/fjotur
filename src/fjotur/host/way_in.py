@@ -7,9 +7,9 @@ by a second such file: a small page, opened from the disk, that goes on to the p
 a program is started with can be seen by the machine's other accounts too. The page keeps the token in the browser
 (``frontend/src/wayIn.ts``).
 
-The token is kept while the host starts again, as many settings make it do, so that a page left open goes on. It is made
-anew where another may have had it: at the first start of a version that no longer serves it, after the machine itself
-started, and where the page's port was another's for a while.
+The token is kept while the host starts again, as many settings make it do, and while the machine does, so that a page
+left open and a bookmark go on. It is made anew where another may have had it: at the first start of a version that no
+longer serves it, and where the page's port was another's for a while.
 """
 
 from __future__ import annotations
@@ -17,8 +17,6 @@ from __future__ import annotations
 import json
 import pathlib
 import secrets
-import subprocess
-import sys
 import time
 from typing import Callable, TypeVar
 
@@ -28,34 +26,6 @@ FORMAT = 2  # 1 had no "v": its token was in the page itself, for whoever asked
 HELD_BY_ANOTHER_S = 30.0  # longer than a host that ended keeps the port from the one started after it
 
 T = TypeVar("T")
-
-
-def this_boot(platform: str = sys.platform, now: Callable[[], float] = time.time) -> str | None:
-    """What names this start of the machine, and no other; None where it cannot be told."""
-    try:
-        if platform == "linux":
-            return pathlib.Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip() or None
-        if platform == "darwin":
-            return subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True, timeout=5,
-                                  check=True).stdout.strip() or None
-        if platform == "win32":
-            import ctypes
-
-            ticks = ctypes.windll.kernel32.GetTickCount64
-            ticks.restype = ctypes.c_ulonglong
-            return f"at {now() - ticks() / 1000:.0f}"
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    return None
-
-
-def same_boot(one: str | None, other: str | None) -> bool:
-    """Where it is told by the clock (Windows), a clock set right in between moves it a little."""
-    if one is None or other is None:
-        return one is other
-    if one.startswith("at ") and other.startswith("at "):
-        return abs(float(one[3:]) - float(other[3:])) < 120
-    return one == other
 
 
 def token_file(settings: pathlib.Path) -> pathlib.Path:
@@ -73,18 +43,18 @@ def _kept(settings: pathlib.Path) -> dict | None:
 class PageToken:
     """The host's side: the token of its page, kept for the owner's own programs and for the next start."""
 
-    def __init__(self, settings: pathlib.Path, port: int, *, boot: str | None, clock: Callable[[], float] = time.monotonic):
-        self._settings, self._port, self._boot, self._clock = settings, port, boot, clock
+    def __init__(self, settings: pathlib.Path, port: int, *, clock: Callable[[], float] = time.monotonic):
+        self._settings, self._port, self._clock = settings, port, clock
         self._refused_at: float | None = None
         kept = _kept(settings)
-        if kept is not None and kept.get("v") == FORMAT and same_boot(kept.get("boot"), boot):
+        if kept is not None and kept.get("v") == FORMAT:
             self._keep(kept["token"])
         else:
             self._keep(secrets.token_urlsafe(24))
 
     def _keep(self, token: str) -> None:
         self.token = token
-        write_private(token_file(self._settings), {"v": FORMAT, "token": token, "port": self._port, "boot": self._boot})
+        write_private(token_file(self._settings), {"v": FORMAT, "token": token, "port": self._port})
 
     def open(self, server: Callable[[str], T]) -> T:
         """The page's server, made with the token. Where the port was another program's for a while, a browser may have

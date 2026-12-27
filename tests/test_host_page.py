@@ -1114,3 +1114,18 @@ def test_a_model_read_partly_from_the_disk_is_weighed_by_what_it_holds_and_one_t
     _serving_pool(tmp_path, lent_gib=1.2)  # of a file of 3 GiB
     assert actions.serve({"model": "o/tabled"})["restarting"] and actions._front().model == "o/tabled"
     assert actions.go_back("the devices here cannot hold it") and actions._front().model == "Qwen/Qwen2.5-1.5B-Instruct" and len(restarts) == 2
+
+
+def test_a_browser_not_let_in_is_told_how_to_open_the_page_in_its_language_and_a_program_what_was_missing(tmp_path):
+    (tmp_path / "web").mkdir()
+    for icon in (True, False):
+        server = PageServer(Fake(), tmp_path / "web", TOKEN, port=0, icon=icon)
+        try:
+            for languages, word in (("zh-TW,zh;q=0.9,en;q=0.8", "重新打開"), ("zh-CN", "重新打开"), ("ja", "開き直して"), ("fr-FR,en;q=0.5", "Open this page again")):
+                status, raw = ask(server, "GET", "/api/status", headers={"Accept-Language": languages, "X-Fjotur-Token": "old"})
+                said = json.loads(raw)
+                assert status == 403 and said["code"] == "bad_token" and word in said["error"] and "fjotur open" in said["error"]
+                assert any(name in said["error"] for name in ("圖示", "图标", "アイコン", "icon")) is icon
+            assert "does not carry" in json.loads(ask(server, "GET", "/api/status")[1])["error"]
+        finally:
+            server.close()

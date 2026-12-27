@@ -33,6 +33,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Callable, Protocol
 
 from ..own_port import OwnPortServer
+from ..tray.words import words_for
 from .asks import DRAWN
 
 PAGE_PORT = 47315
@@ -142,11 +143,11 @@ class OpenWhenFree:
 
 class PageServer:
     def __init__(self, actions: Actions, files: pathlib.Path, token: str, *, port: int = PAGE_PORT, say: Callable[[str], None] = print,
-                 batches_token: str | None = None):
-        """``batches_token``: the token that opens only the batches (``BATCH_PATHS``), for a program on this machine;
+                 batches_token: str | None = None, icon: bool = True):
+        """``icon``: whether this machine shows Fjotur's icon, which opens the page. ``batches_token``: the token that opens only the batches (``BATCH_PATHS``), for a program on this machine;
         None: there is none."""
         self.actions, self.files, self.token, self.say = actions, files.resolve(), token, say
-        self.batches_token = batches_token
+        self.batches_token, self.icon = batches_token, icon
         handler = _handler(self)
         self._server = OwnPortServer(("127.0.0.1", port), handler)
         self._server.daemon_threads = True
@@ -261,7 +262,15 @@ def _handler(page: PageServer):
                         raise PageError("bad_token", "the batches' token opens only the batches", 403)
                     self._program = True
                     return
-                raise PageError("bad_token", "this request does not carry the page's token", 403)
+                raise PageError("bad_token", self._reopen() or "this request does not carry the page's token", 403)
+
+        def _reopen(self) -> str | None:
+            """What the owner is to do, for a browser that was not let in: in its languages, as it shows an error's words
+            (a page left open from before 1.11.2 does as well). None to a program, which names none."""
+            named = self.headers.get("Accept-Language")
+            if not named:
+                return None
+            return words_for([one.split(";")[0].strip() for one in named.split(",")])("reopen" if page.icon else "reopen.no_icon")
 
         def _body(self, most: int = MOST_BODY) -> dict:
             raw = self._take(most)

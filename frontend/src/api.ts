@@ -101,15 +101,15 @@ const POOL_GONE: PoolGone[] = ["driver_unreachable", "not_allowed", "not_driver"
 // The host's local interface on this machine. Every request carries the token the owner's browser was opened with
 // (``wayIn.ts``); the chat goes through the same interface, which adds the front's key, so the page never holds it.
 // Where a request is refused, the page may have been opened anew in another tab, with a newer token: ``kept`` reads the
-// one the browser keeps now, and the request is asked once more.
-export function hostApi({ token: first, kept = () => "", fetchImpl = fetch }: { token: string; kept?: () => string; fetchImpl?: typeof fetch }): Api {
+// one the browser keeps now, and the request is asked once more. ``language``: the page's, for the words a refusal comes with.
+export function hostApi({ token: first, kept = () => "", language = () => "en", fetchImpl = fetch }: { token: string; kept?: () => string; language?: () => string; fetchImpl?: typeof fetch }): Api {
   let token = first;
   const renewed = (sent: string): boolean => {
     if (token === sent) token = kept() || token;
     return token !== sent;
   };
   const refusedToken = (e: unknown) => e instanceof ApiError && e.code === "bad_token";
-  const headers = () => ({ "Content-Type": "application/json", "X-Fjotur-Token": token });
+  const headers = () => ({ "Content-Type": "application/json", "X-Fjotur-Token": token, "Accept-Language": language() });
 
   async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const sent = token;

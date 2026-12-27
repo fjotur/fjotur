@@ -20,7 +20,7 @@ async function start() {
   const token = takeToken(location, history, localStorage);
   // An address with a token, put into a tab where the page is open already, changes only its hash: opened anew by it.
   window.addEventListener("hashchange", () => { if (tokenIn(location.hash)) location.reload(); });
-  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup"), chatBusy: query.has("busy"), driverElsewhere: query.get("elsewhere") }) : hostApi({ token, kept: () => keptToken(localStorage) });
+  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup"), chatBusy: query.has("busy"), driverElsewhere: query.get("elsewhere") }) : hostApi({ token, kept: () => keptToken(localStorage), language: () => document.documentElement.lang || "en" });
   // Made-up chats stay in memory, apart from the real ones.
   const chats = useMock ? memoryChats() : storageChats(localStorage, undefined, window);
   const arrangement = useMock ? memoryArrangement() : storageArrangement(localStorage);
