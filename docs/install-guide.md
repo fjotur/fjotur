@@ -67,7 +67,7 @@ $answer.choices[0].message.content
 
 If every turn is slow, look at the context length on the Models page: "Rereads chats" beside it means that the pool remembers no conversation and reads all of it again each time, which is often so as installed. To change that you edit a settings file on the first computer: [how](host.md#remembering-conversations).
 
-By default, an installed machine does **not** stop because you are typing or moving the mouse; it stops only when something is full screen (a game, a video) or a laptop is on battery, and goes on again when it is plugged in or leaves full screen.
+By default, an installed machine does **not** stop because you are typing or moving the mouse; it stops only when something is full screen or a laptop is on battery, and goes on again when you leave full screen.
 If you want "stop while I'm using it", you can turn it on later in the settings on the local web page.
 
 ## Common commands
