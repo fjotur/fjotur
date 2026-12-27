@@ -9,7 +9,7 @@
 
 <h1>Fjotur</h1>
 
-<h3>把你的裝置連起來，跑任何一台單獨都跑不動的模型。</h3>
+<h3>把你的裝置連起來，跑任何一台單獨都跑不動的大型語言模型。</h3>
 
 [![Release](https://img.shields.io/github/v/release/fjotur/fjotur)](https://github.com/fjotur/fjotur/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
