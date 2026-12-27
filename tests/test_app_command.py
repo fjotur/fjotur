@@ -645,7 +645,7 @@ def test_a_host_running_already_is_left_as_it_is_and_no_browser_is_opened_over_s
     out = io.StringIO()
     code = main(["setup"], environ={"SSH_CONNECTION": "1 2 3 4"}, out=out, system="Darwin", home=tmp_path, run_host=hosts.append,
                 page_answers=lambda port: True, open_page=lambda url: opened.append(url) or True)
-    assert code == 0 and not hosts and not opened and "http://127.0.0.1:47315/ (open it in a browser" in out.getvalue()
+    assert code == 0 and not hosts and not opened and "its page: http://127.0.0.1:47315/ (`fjotur open --no-browser`" in out.getvalue()
 
 
 def test_a_page_that_never_answers_is_said_rather_than_waited_on_for_ever(tmp_path):

@@ -69,3 +69,16 @@ def test_open_says_the_token_only_where_asked_for_an_address_to_paste(tmp_path):
     assert token not in said.getvalue() and opened == [opening(settings, 47315)]
     assert main(["open", "--no-browser", "--settings", str(settings)], out=said, **here) == 0
     assert f"http://127.0.0.1:47315/#token={token}" in said.getvalue() and len(opened) == 1
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_the_installers_last_words_hold_the_token_only_on_a_terminal(tmp_path, terminal):
+    class Out(io.StringIO):
+        def isatty(self):
+            return terminal
+
+    settings, said = tmp_path / "host.toml", Out()
+    token = PageToken(settings, 47315).token
+    assert main(["setup", "--no-browser", "--settings", str(settings)], out=said, page_answers=lambda port: True, listening=lambda port: True) == 0
+    assert "http://127.0.0.1:47315/" in said.getvalue() and (token in said.getvalue()) is terminal
+    assert ("fjotur open --no-browser" in said.getvalue()) is not terminal

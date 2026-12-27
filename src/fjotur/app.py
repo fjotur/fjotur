@@ -369,7 +369,7 @@ def _command(argv=None, environ=os.environ, out=sys.stdout, system: str | None =
 
         return start_here(settings, args.rest, say, run_host, folder, page_answers=page_answers or _page_answers,
                           open_page=open_page or webbrowser.open, sleep=sleep, listening=listening or _listening,
-                          typed=shutil.which("fjotur", path=environ.get("PATH", "")) is not None,
+                          read=out.isatty(), typed=shutil.which("fjotur", path=environ.get("PATH", "")) is not None,
                           browser_here=_browser_here(system or platform.system(), environ))
     if args.what in ("pool", "join", "setup") and stock is None:
         from .host.__main__ import take_stock
@@ -646,9 +646,10 @@ PAGE_OPENS_S = 10.0  # a page of ours that listens answers well before this
 
 
 def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: pathlib.Path, *, page_answers, open_page,
-               sleep, browser_here: bool, listening: Callable[[int], bool] = lambda port: False, typed: bool = True, wait_s: float = 120.0, every: float = 1.0) -> int:
+               sleep, browser_here: bool, listening: Callable[[int], bool] = lambda port: False, typed: bool = True, read: bool = True, wait_s: float = 120.0, every: float = 1.0) -> int:
     """Keep this machine's host running and open its page, where a pool is made or joined: what the installer does
-    last, so that its owner goes on in the browser rather than in a terminal. A host that runs already is left as it is."""
+    last, so that its owner goes on in the browser rather than in a terminal. A host that runs already is left as it is.
+    ``read``: what is said goes to a terminal, and not into a file or another program, which would keep the address."""
     from .host.way_in import address, opening
 
     port = _page_port(settings)
@@ -671,8 +672,10 @@ def start_here(settings: pathlib.Path, rest: list[str], say, run_host, folder: p
             waited += every
     if browser_here and "--no-browser" not in rest and open_page(opening(settings, port)):
         say(f"its page is open in your browser: {url}")
-    else:
+    elif read:
         say(f"its page: {address(settings, port)} (open it in a browser on this machine)")
+    else:
+        say(f"its page: {url} (`fjotur open --no-browser` prints the address that opens it in a browser on this machine)")
     say("there: make a pool on the first machine, and add each other one to it" if not settings.exists() else
         "there: how this machine and its pool stand")
     if not typed:  # the shell the installer ran in was open before the command was put on its path
