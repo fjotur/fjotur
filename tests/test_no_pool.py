@@ -2,6 +2,7 @@
 its making stands across the host's start as the driver (``host.creating``)."""
 
 import json
+import pathlib
 
 import pytest
 
@@ -15,6 +16,7 @@ from fjotur.new_pool import make_pool
 from fjotur.setup import default_model
 
 GIB = 2**30
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOKEN = "t0ken"
 
 
@@ -360,3 +362,38 @@ def test_what_a_model_needs_lent_is_what_it_holds_in_memory_and_what_is_download
     models = {m["name"]: m for m in actions.setup()["models"]}
     tabled = models["Qwen/Qwen4-35B-A3B"]
     assert tabled["needs_gib"] == 19.5 and tabled["size_gib"] > 28  # it runs with some 20 GiB lent
+
+
+def test_the_host_of_a_machine_in_no_pool_starts_and_keeps_the_token_of_its_page(tmp_path):
+    """The host's own command, as the service starts it on a machine just installed: what is put together only there."""
+    import os
+    import subprocess
+    import sys
+    import urllib.error
+    import urllib.request
+
+    settings = tmp_path / "settings" / "host.toml"
+    started = subprocess.Popen([sys.executable, "-m", "fjotur.host", "run", "--settings", str(settings)], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=tmp_path,
+                               env={**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1"})
+    said = []
+    try:
+        for line in started.stdout:
+            said.append(line)
+            if line.startswith("PAGE "):  # opened, or its port another's on this machine: it was looked at either way
+                break
+        assert any(line.startswith("NO POOL YET") for line in said) and said[-1].startswith("PAGE "), "".join(said)[-2000:]
+        kept = json.loads((settings.parent / "secrets" / "page-token.json").read_text(encoding="utf-8"))
+        assert kept["token"]
+        if said[-1].startswith("PAGE http"):  # its port was free: what the owner's browser then reads
+            for path, token, status in (("/", "", 200), ("/api/setup", "", 403), ("/api/setup", kept["token"], 200)):
+                asked = urllib.request.Request(f"http://127.0.0.1:{kept['port']}{path}", headers={"X-Fjotur-Token": token})
+                try:
+                    answered = urllib.request.urlopen(asked, timeout=60).status
+                except urllib.error.HTTPError as e:
+                    answered = e.code
+                assert answered == status, (path, bool(token))
+    finally:
+        started.stdin.close()
+        started.wait(60)
+        started.stdout.close()

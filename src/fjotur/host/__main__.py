@@ -930,6 +930,7 @@ def _without_pool(args, argv, settings_path: pathlib.Path) -> None:
     from .no_pool import NoPool
     from . import page as page_module
     from .page import OpenWhenFree, PageServer
+    from .way_in import PageToken
 
     say = lambda line: print(line, flush=True)  # noqa: E731
     system = platform.system()
