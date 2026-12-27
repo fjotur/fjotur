@@ -118,6 +118,7 @@ curl -s http://127.0.0.1:47302/v1/chat/completions -H "Authorization: Bearer $FJ
         --whole-models <放整數模型檔的資料夾> --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<會合點的埠>
 
 - 模型還是用原模型的名字;檔案是 `<資料夾>/Qwen--Qwen2.5-0.5B-Instruct.npz`(由 `reference/integer_spec.py` 匯出)。
+- 只載入自己匯出的、或 Fjotur 釋出的模型檔。
 - 溫度 0 取分數最高的字;溫度大於 0 時照溫度與種子抽(沒給種子的請求,前台替它給一個,並在回答的 `seed` 說用了哪個),同一個種子在每台裝置上抽出同樣的字。top_k、top_p 與 presence/frequency penalty 也照抽(2026-12-06 起)。
 - 兩台拿同一個檔的裝置會被當成可互換(可以互相抽查、頂替、切在同一條線上);與浮點引擎的裝置不會。
 - 跑過:mini 一台;mini 與 MacBook 各一台、每個回答互相抽查(8 個全部一致)。

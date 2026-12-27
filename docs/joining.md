@@ -118,6 +118,7 @@ The device program has one more engine, which computes bit-identically on every 
         --whole-models <folder of whole-number model files> --weights Qwen/Qwen2.5-0.5B-Instruct --join 127.0.0.1:<meeting point port>
 
 - The model still goes by the original model's name; the file is `<folder>/Qwen--Qwen2.5-0.5B-Instruct.npz` (exported by `reference/integer_spec.py`).
+- Only load model files you exported yourself or that Fjotur released.
 - At temperature 0 it takes the word with the highest score; at temperature above 0 it samples by temperature and seed (for a request with no seed, the front gives it one and says which in the answer's `seed`), and the same seed samples the same words on every device. top_k, top_p and presence/frequency penalty are also applied when sampling (since 2026-12-06).
 - Two devices with the same file are treated as interchangeable (they can spot-check each other, stand in for each other, and be cut on the same line); with floating point engine devices they are not.
 - Run: one on the mini; one each on the mini and the MacBook, every answer spot-checked by the other (all 8 agreed).
