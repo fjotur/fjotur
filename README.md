@@ -177,7 +177,7 @@ where you say.
 
 Every document is in English and in Traditional Chinese (`docs/<name>.zh-TW.md`).
 
-| | |
+| Document | What it covers |
 | --- | --- |
 | [docs/install-guide.md](docs/install-guide.md) | Step-by-step install, and what to do when stuck |
 | [docs/ai-setup.md](docs/ai-setup.md) | For an AI assistant setting Fjotur up for someone: what to run, what to ask, how to tell it worked |

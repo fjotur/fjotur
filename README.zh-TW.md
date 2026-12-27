@@ -151,7 +151,7 @@ fjotur connect claude-code --write --check
 
 每份文件都有繁體中文版和英文版（英文版在 `docs/<name>.md`）。
 
-| | |
+| 文件 | 內容 |
 | --- | --- |
 | [docs/install-guide.zh-TW.md](docs/install-guide.zh-TW.md) | 一步一步安裝，以及卡住時怎麼辦 |
 | [docs/ai-setup.zh-TW.md](docs/ai-setup.zh-TW.md) | 給幫別人設定 Fjotur 的 AI 助理：要執行什麼、要問什麼、怎麼確認成功了 |
