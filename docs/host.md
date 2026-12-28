@@ -217,19 +217,14 @@ model is not served until you lower the number or lend more memory.
 paste that), in `%APPDATA%\fjotur` on Windows, and in `~/.config/fjotur` on Linux (in `$XDG_CONFIG_HOME/fjotur` where
 that is set).
 
-Measured on 2026-12-22 with version 1.10.1: the layers on one PC, its RTX 4070 Ti lending 11 GiB, a 64K context set, and
-the pool run from a Mac. The writing speed is the middle one of three runs:
+Measured on 2026-12-28 with version 1.11.1, installed and started by the system: the whole pool on one PC, its
+RTX 4070 Ti lending 11 GiB, and a 64K context set. Each number is the middle one of three starts:
 
 | The PC's processor lends | `--keep` | Context served | Second turn: read again, and first token | Writes |
 | --- | --- | --- | --- | --- |
-| 16 GiB | not set: remembers none | 64K | all 3,868 tokens; 23.0 s | 8.4 tokens/s |
-| 16 GiB | 1 | 32K | 21 of 3,868; 0.6 s | 9.3 tokens/s |
-| 24 GiB | 2 | 64K | 21 of 10,375; 1.2 s (the first turn, read whole, took 88.1 s) | 7.4 tokens/s |
-
-The first two write at about the same speed: their runs overlap (8.1 to 8.9 and 8.7 to 9.3 tokens/s). The
-second turn of the last row was read in another run, with a longer prompt and the layers laid out the same way. In the
-other runs the PC was started with a context of 65,536; an install writes 8,192, 2,048 or none, depending on the model, and the layers may then be laid
-out otherwise.
+| 16 GiB | not set: remembers none | 64K | all 3,018 tokens; 28.2 s | 12.1 tokens/s |
+| 16 GiB | 1 | 32K | 23 of 3,018; 1.1 s | 13.0 tokens/s |
+| 24 GiB | 2 | 64K | 23 of 8,018; 1.3 s (the first turn, read whole, took 90.5 s) | 12.0 tokens/s |
 
 Left to itself, that PC lending 16 GiB remembers none at any context from 8K to 128K, and neither does a Mac mini lending
 18 GiB together with the card (64K was served; the others are what the pool reckons).

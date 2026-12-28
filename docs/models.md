@@ -126,33 +126,25 @@ On each round the host writes the download status into `status.json`'s `models` 
 
 ## Speed, measured
 
-Measured on 2026-12-21 with version 1.10 and Qwen4-35B-A3B, the 3-bit file this release serves: one request at a
-time, a new text each time, thinking on, so a prompt counts as read when the first thinking token appears. Nothing
-else used the pool meanwhile; the Mac mini's load average before each run was between 0.5 and 8.2. Each cell gives the
-time to read the new prompt, then how fast the answer was written, from the median time between its pieces. About 1K, 8K and the shorter prompts below are the
-median of three runs, leaving out the first request, which also loads the model; the longer ones are one run each.
+Measured on 2026-12-28 with version 1.11.1 as the [install guide](install-guide.md) leaves it, started by the system, and
+Qwen4-35B-A3B, the 3-bit file this release serves: one request at a time, a new text each time, thinking on, so a prompt
+counts as read when the first thinking token appears. The first question after a start is not counted. Each cell gives the
+time to read the new prompt, then the writing speed: the tokens written over the time it took to write them. Up to 6,186
+tokens it is the median of three starts, for the longer prompts of two. The setups with the Mac mini were asked just
+after the start and again after 15 minutes of work, and the slower reading and the slower writing are given, which may be
+from different times; the longest prompt, and the one PC, were asked just after the start.
 
-| Machines (layers each holds) | About 1K | About 8K | About 32K | About 64K | About 128K |
+| Machines (layers each holds) | 846 tokens | 6,186 tokens | 24,436 tokens | 48,536 tokens | 96,236 tokens |
 | --- | --- | --- | --- | --- | --- |
-| A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC (22 + 18; 21 + 19 for 32K) | 1,081 tokens in 4.5 s; 32 tokens/s | 8,003 in 26.0 s; 27/s | 31,901 in 99.3 s; 22/s | Does not fit | Does not fit |
-| A Mac mini lending 18 GiB to its processor, and the RTX 4070 Ti (35 + 5; 33 + 7 for 128K) | | | | 64,464 in 334 s; 26/s | 127,925 in 667 s; 21/s |
-| One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (21 + 19) | 1,081 in 6.5 s; 14/s | 8,003 in 44.2 s; 13/s | 31,901 in 184 s; 10/s | | |
-| The Mac mini's processor alone, lending 30 GiB (40) | | | | 64,464 in 392 s; 38/s | 127,925 in 808 s; 34/s |
+| A Mac mini (M4 Pro) lending 11 GiB to its processor, and an RTX 4070 Ti 12 GB in a Windows PC (21 + 19) | 6.6 s; 26 tokens/s | 33.5 s; 22/s | Does not fit | Does not fit | Does not fit |
+| A Mac mini lending 18 GiB to its processor, and the RTX 4070 Ti (21 + 19 or 22 + 18) | | | 151 s; 21/s | | |
+| One Windows PC: its processor, lending 16 GiB, and its RTX 4070 Ti (22 + 18 or 21 + 19; 23 + 17 and 24 + 16 for the two longest) | 9.1 s; 13/s | 56.2 s; 13/s | 230 s; 12/s | 499 s; 11/s | 1,111 s; 8.8/s |
+| The Mac mini's processor alone, lending 30 GiB and keeping 8 GiB for its owner (40) | | | | | 1,159 s; 18/s |
 
-The three setups with the Mac mini were measured with Fjotur started from a terminal. Installed, it runs as a service that
-starts at login, and macOS may hold down the speed of the Mac's processor for it: with 1.11.0, on one pool of the Mac mini
-and the RTX 4070 Ti, reading about 8,000 tokens took about 1.7 times as long that way, and writing was about 12% slower.
-
-These pools were laid out by writing alone, as a pool is when its devices have not all been timed for reading; one
-whose devices have been may split the layers otherwise, and read long prompts at another speed.
-
-Shorter prompts on the first setup: 569 tokens in 3.2 s, 1,952 in 7.0 s; on the one-PC setup, 4.3 s and 10.9 s.
-
-With 1.10.1, that one PC also answered a prompt of 64,456 tokens, its first token after 436 s, and one of 127,916, after
-1,194 s.
+Shorter prompts on the first setup: 466 tokens in 3.0 s, 1,516 in 8.2 s; on the one-PC setup, 5.1 s and 14.2 s.
 
 Reading a long new prompt is the slow part. While the pool still remembers a conversation, its next turn reads only what
-is new: on that PC, the first token of a second turn came after 0.6 s when it was remembered, and after 23 s when it was
+is new: on that PC, the first token of a second turn came after 1.1 s when it was remembered, and after 28 s when it was
 read whole. The pool remembers
 up to four conversations, as many as fit in memory beside the model, and **as installed that is often none**. The Models
 page says how many, beside the context length. How to have it remember one, and what that costs, is in

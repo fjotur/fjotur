@@ -106,7 +106,7 @@ fjotur connect claude-code --write --check
 | 沒有 NVIDIA 顯示卡的 Windows 或 Linux，或 Arm 的 Linux | 支援，用處理器跑 |
 | AMD 或 Intel 的顯示卡 | 還不行 |
 
-一台 Mac mini（M4 Pro）加一張 RTX 4070 Ti，用 Qwen4-35B-A3B，從終端機啟動時，讀約 8,000 個 token 的新提示要 26 秒，每秒寫 27 個 token。其他組合和量法在 [docs/models.zh-TW.md](docs/models.zh-TW.md#速度實測過)。
+一台 Mac mini（M4 Pro）加一張 RTX 4070 Ti，用 Qwen4-35B-A3B，讀約 6,200 個 token 的新提示要 34 秒，每秒寫 22 個 token。其他組合和量法在 [docs/models.zh-TW.md](docs/models.zh-TW.md#速度實測過)。
 
 ## 模型
 

@@ -120,8 +120,8 @@ first; from 1.11.0 on, `fjotur upgrade` does it, in any order. Nothing has to be
 | Windows or Linux without one, or Linux on Arm | Supported, on the processor |
 | AMD or Intel graphics cards | Not yet |
 
-A Mac mini (M4 Pro) and an RTX 4070 Ti together read a new prompt of about 8,000 tokens in 26 seconds and write 27 tokens a
-second with Qwen4-35B-A3B, started from a terminal. More setups, and how they were measured, are in
+A Mac mini (M4 Pro) and an RTX 4070 Ti together read a new prompt of about 6,200 tokens in 34 seconds and write 22 tokens a
+second with Qwen4-35B-A3B. More setups, and how they were measured, are in
 [docs/models.md](docs/models.md#speed-measured).
 
 ## Models
