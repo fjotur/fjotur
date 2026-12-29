@@ -404,3 +404,30 @@ def test_keeping_more_again_takes_the_word_back():
     reader.available = 6.0  # 0.8 GiB to spare: enough at its owner's word, and not by the usual margin
     run(lent, clock, OUT_S + BACK_S + 60)
     assert lent.held() == {"small.cpu"} and lent.status()["stepped_aside"]["small.cpu"]["back_after_s"] == 0  # its ten minutes are over
+
+
+def test_keeping_less_gives_a_memory_limit_no_more_room_and_the_page_is_told_so():
+    """Found by simulation: under a limit the model came back at its owner's word, and went again 16 seconds later."""
+    import dataclasses
+
+    class Limited(Reader):
+        limit, others = 32.0, 21.6  # what else runs in the group holds that much of its limit
+
+        def now(self):
+            left = self.limit - self.others - (0.0 if lent.held() else 10.0)
+            return dataclasses.replace(super().now(), limit_bytes=int(self.limit * GIB), limit_left_bytes=int(left * GIB))
+
+        def holds_with_all_it_started(self, pid):
+            return 0
+
+    reader = Limited(total_gib=64, available_gib=44, holds_gib=10.0)
+    lent, clock, told, said = lending(reader, models={"box.cpu": 10 * GIB}, jobs=(), keep_free_gib=4.0)
+    run(lent, clock, 30)
+    assert lent.held() == {"box.cpu"}
+    for keep in (3.0, 2.0, 1.0):
+        lent.change(keep_free_gib=keep)
+        run(lent, clock, 200)
+        assert lent.held() == {"box.cpu"} and lent.status()["short"] == {"code": "limit", "short_gib": 1.2, "limit_gib": 32.0}
+    reader.others = 20.0  # what else ran there ended: the limit has its twentieth beside the model
+    run(lent, clock, 10)
+    assert lent.held() == frozenset()

@@ -18,7 +18,8 @@ waited for until the job's processes are gone, and memory is looked at again bef
 says memory is critical, everything lent goes at once. A model that stepped aside stays out at least ``OUT_S`` and comes
 back once there has been room for it for ``BACK_S``. Where the owner keeps less for themselves meanwhile, that is their
 word to try again: it comes back as soon as it fits beside what they keep now, as it would had the host been started
-again, and once only; should it have to go again, the usual waits hold.
+again, and once only; should it have to go again, the usual waits hold. Their word gives a container's or a service's
+memory limit no more room: under one, its usual margin is asked for all the same.
 
 A model unit held outside its hours (``hours``) is not lent then, and its share is not set aside: command jobs may take
 it. When its hours begin it waits, its share still not set aside (a job running then is not stopped for it), until
@@ -165,6 +166,7 @@ class Lending:
         headroom = r.available_bytes - reserved - keep  # what is left once the owner and the models have theirs
         far_short = headroom < -keep // 2  # of the machine and of the limit each by its own size: either is far
         at_limit = filling = False
+        limit_lacks = 0  # what the limit's own margin lacks
         if r.limit_left_bytes is not None:  # a second ceiling, with what counts as a margin and as far short by its own size
             left, spare = r.limit_left_bytes - reserved, limit_margin_bytes(r.limit_bytes)
             little, least = least_left_bytes(r.limit_bytes)
@@ -183,6 +185,7 @@ class Lending:
             far_short = far_short or soon or r.limit_left_bytes < least or left < -r.limit_bytes // 10  # (as half of a fifth is, of a machine)
             at_limit = filling or left < headroom
             spared = min(headroom - margin, left - spare)  # room enough only where both have theirs
+            limit_lacks = max(0, spare - left)
             if at_limit:
                 headroom = left
             margin = headroom - spared
@@ -206,10 +209,13 @@ class Lending:
         if not low:
             self._no_jobs_since = None
             self.short = None  # says what is short now; taking jobs again still waits for room to last
-        if self.out and self._asked_back and (self.short or {}).get("code", "below_keep") == "below_keep":
+        if self.out and self._asked_back and (self.short or {}).get("code", "below_keep") in ("below_keep", "limit"):
             # Its owner keeps less, and it is not back: what that still waits for, the little it is to have to spare as well.
             lacks = min(margin, ASKED_ROOM) - headroom
-            self.short = {"code": "below_keep", "short_gib": max(0.1, round(lacks / GIB, 1))} if lacks > 0 else None
+            if limit_lacks > 0:  # (which keeping still less does nothing for)
+                self.short = {"code": "limit", "short_gib": max(0.1, round(limit_lacks / GIB, 1)), "limit_gib": round(r.limit_bytes / GIB, 1)}
+            else:
+                self.short = {"code": "below_keep", "short_gib": max(0.1, round(lacks / GIB, 1))} if lacks > 0 else None
 
         self._settle(now)
         if low and self._settling_until is None and self._stop is None:
@@ -217,7 +223,7 @@ class Lending:
                 self._give_all(now)
             elif now - self._low_since >= LOW_FOR_S:
                 self._give_one(now)
-        self._maybe_back(now, low, headroom, margin)
+        self._maybe_back(now, low or (self._asked_back and limit_lacks > 0), headroom, margin)
         self._maybe_open(now, low, headroom, margin)
         # A model waiting for room as its hours begin stops no job, and no new one takes its room meanwhile.
         self._tell_jobs(r, headroom - beyond - sum(self.models[name] for name in self.opening), margin, reserved)
