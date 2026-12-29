@@ -968,12 +968,11 @@ export function composing(e: { isComposing?: boolean; keyCode?: number }): boole
   return Boolean(e.isComposing) || e.keyCode === 229;
 }
 
-// What a model stopped for its owner's memory still lacks, and about when it is tried again (Unix seconds), by the machine's
-// own report. Nothing of a report written before `changedAt`, when the owner set another amount: it speaks of the old one.
-export function heldForMemory(status: Pick<Status, "at" | "yield"> | null, changedAt = 0): { short: MemoryShort | null; againAt: number | null } {
+// What a model stopped for its owner's memory still lacks, by the machine's own report. Nothing of a report written before
+// `changedAt`, when the owner set another amount: it speaks of the old one. (Not when it is tried again: on a small machine
+// there may be too little to spare then as well.)
+export function heldForMemory(status: Pick<Status, "at" | "yield"> | null, changedAt = 0): MemoryShort | null {
   const memory = status?.yield?.memory;
-  if (!status || !memory || !((status.at ?? 0) > changedAt)) return { short: null, againAt: null };
-  const aside = Array.isArray(memory.stepped_aside) ? [] : Object.values(memory.stepped_aside ?? {});
-  const after = Math.max(0, ...aside.map((a) => a.back_after_s));
-  return { short: memory.short ?? null, againAt: after ? status.at + after : null };
+  if (!status || !memory || !((status.at ?? 0) > changedAt)) return null;
+  return memory.short ?? null;
 }

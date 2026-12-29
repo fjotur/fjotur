@@ -438,7 +438,6 @@
   "setup.held": "This machine has stepped aside for now ({{why}}). It carries on measuring by itself once that's over, so there's no need to retry.",
   "setup.heldPlain": "This machine has stepped aside for now. It carries on measuring by itself once that's over, so there's no need to retry.",
   "setup.heldMemory": "If memory stays short, keep less for yourself:",
-  "setup.again": "It tries again at about {{time}}.",
   "setup.err.lost": "Can't reach Fjotur on this machine.",
   "setup.err.firewall": "Windows Firewall needs an administrator to allow Fjotur: {{msg}}",
   "setup.err.failed": "The pool couldn't be created: {{msg}}",

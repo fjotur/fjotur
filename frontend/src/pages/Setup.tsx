@@ -172,7 +172,7 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
 // Held for memory while making the pool: the owner keeps more than is free. The page that holds "Keep for myself" is not
 // reachable until the pool is made, so the field is here; a lower amount lets measuring go on.
 function KeepLess() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const api = useApi();
   const client = useQueryClient();
   // The setup answer says nothing of it once the pool is being made. Where the machine's own report does not either, there is
@@ -180,8 +180,7 @@ function KeepLess() {
   const status = usePoolView().status;
   const memory = status?.yield?.memory ?? null;
   const [changedAt, setChangedAt] = useState(0);
-  const { short, againAt } = heldForMemory(status, changedAt);
-  const clock = new Intl.DateTimeFormat(i18n.language, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const short = heldForMemory(status, changedAt);
   const save = async (text: string) => {
     const v = text.trim() === "" ? null : Number(text);
     if (v !== null && (!Number.isFinite(v) || v < 0 || v > (memory?.total_gib ?? Infinity))) return;
@@ -192,7 +191,6 @@ function KeepLess() {
   };
   return (
     <div className="stack">
-      {againAt !== null ? <p>{t("setup.again", { time: clock.format(againAt * 1000) })}</p> : null}
       <p className="muted">{t("setup.heldMemory")}</p>
       <label className="keep">
         <span className="name">{t("keepFree")}</span>

@@ -29,15 +29,9 @@ test("a model stopped for memory while the pool is made leaves the screen standi
   for (const nothing of [null, { machine: "mini" }, { machine: "mini", yield: { memory: null } }]) expect(page(nothing), JSON.stringify(nothing)).toMatch(/<input(?![^>]*placeholder)[^>]*type="number"/); // no amount to show, and still one to give
 });
 
-test("about when the model is tried again is said, in every language, for as long as that is known", async () => {
-  const at = new Date(2026, 11, 26, 3, 50).getTime() / 1000;
-  const report = (back_after_s: number) => ({ machine: "mini", at, yield: { memory: { keep_free_gib: 2.5, keep_free_default_gib: 4, total_gib: 5.8, stepped_aside: { "mini.cpu": { for_s: 600 - back_after_s, back_after_s } } } } });
-  for (const [lang, said] of [["en", "It tries again at about 04:00."], ["zh-Hant", "大約 04:00 會再試一次。"], ["zh-Hans", "大约 04:00 会再试一次。"], ["ja", "04:00 ごろにもう一度試します。"]] as const) {
-    await i18n.changeLanguage(lang);
-    expect(page(report(600))).toContain(said);
-    expect(page(report(0))).not.toMatch(/\d\d:\d\d/); // then it is only memory it waits for
-  }
-  await i18n.changeLanguage("en");
+test("no time is promised for a model that may lack the memory then as well", () => {
+  const aside = { "mini.cpu": { for_s: 60, back_after_s: 540 } };
+  expect(page({ machine: "mini", at: 1_800_000_000, yield: { memory: { keep_free_gib: 3.5, keep_free_default_gib: 4, total_gib: 5.8, stepped_aside: aside, short: null } } })).not.toMatch(/\d\d:\d\d/);
 });
 
 test("how much is still short is said beside the amount, never as nothing, and why else memory is short in the same place", () => {
@@ -50,11 +44,11 @@ test("how much is still short is said beside the amount, never as nothing, and w
 
 test("once the owner has set another amount, nothing more is said of the one before", () => {
   const said = (at: number, back_after_s: number, short_gib: number | null) => ({ at, yield: { memory: { short: short_gib === null ? null : { code: "below_keep", short_gib }, stepped_aside: { "mini.cpu": { for_s: 60, back_after_s } } } } }) as unknown as Parameters<typeof heldForMemory>[0];
-  expect(heldForMemory(said(1000, 540, 1.2))).toEqual({ short: { code: "below_keep", short_gib: 1.2 }, againAt: 1540 });
-  expect(heldForMemory(said(1000, 540, 1.2), 1001)).toEqual({ short: null, againAt: null }); // written before the change
-  expect(heldForMemory(said(1003, 0, 0.3), 1001)).toEqual({ short: { code: "below_keep", short_gib: 0.3 }, againAt: null });
-  expect(heldForMemory(said(1003, 0, null), 1001)).toEqual({ short: null, againAt: null }); // on its way back
-  expect(heldForMemory(null)).toEqual({ short: null, againAt: null });
+  expect(heldForMemory(said(1000, 540, 1.2))).toEqual({ code: "below_keep", short_gib: 1.2 });
+  expect(heldForMemory(said(1000, 540, 1.2), 1001)).toBeNull(); // written before the change
+  expect(heldForMemory(said(1003, 0, 0.3), 1001)).toEqual({ code: "below_keep", short_gib: 0.3 });
+  expect(heldForMemory(said(1003, 0, null), 1001)).toBeNull(); // on its way back
+  expect(heldForMemory(null)).toBeNull();
 });
 
 test("a pool not begun for want of memory is chosen for again, with how much is short, in every language", async () => {

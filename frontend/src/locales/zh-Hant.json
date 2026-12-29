@@ -438,7 +438,6 @@
   "setup.held": "這台暫時停下來了（{{why}}），等狀況解除就會自己接著測速，不用重試。",
   "setup.heldPlain": "這台暫時停下來了，等狀況解除就會自己接著測速，不用重試。",
   "setup.heldMemory": "記憶體不夠時，可以把留給自己的調低：",
-  "setup.again": "大約 {{time}} 會再試一次。",
   "setup.err.lost": "連不到這台的 Fjotur。",
   "setup.err.firewall": "Windows 防火牆要系統管理員同意，才會放行 Fjotur：{{msg}}",
   "setup.err.failed": "建立失敗：{{msg}}",
