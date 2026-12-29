@@ -389,3 +389,12 @@ def test_the_usual_kept_again_in_place_of_a_larger_amount_is_keeping_less():
     lent.change(keep_free_gib=None)  # 4 GiB, the default: 5.6 - 1.2 - 4 is 0.4
     run(lent, clock, 10)
     assert lent.held() == frozenset()
+
+
+def test_keeping_more_again_takes_the_word_back():
+    reader, lent, clock, said = small_machine()
+    lent.change(keep_free_gib=3.7)  # not enough yet
+    lent.change(keep_free_gib=4.0)
+    reader.available = 6.0  # 0.8 GiB to spare: enough at its owner's word, and not by the usual margin
+    run(lent, clock, OUT_S + BACK_S + 60)
+    assert lent.held() == {"small.cpu"} and lent.status()["stepped_aside"]["small.cpu"]["back_after_s"] == 0  # its ten minutes are over

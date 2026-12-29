@@ -114,8 +114,9 @@ class Lending:
         kept = self.keep_bytes(total) if total is not None else None
         for key, value in values.items():
             setattr(self, key, value)
-        if self.out and kept is not None and self.keep_bytes(total) < kept:
-            self._asked_back, self._back_since = True, None
+        now = self.keep_bytes(total) if total is not None else None
+        if self.out and kept is not None and now != kept:  # (more again: that word is taken back)
+            self._asked_back, self._back_since = now < kept, None
 
     def set_away(self, names) -> None:
         """The model units outside their hours now. One whose hours have begun waits for room like one that stepped
