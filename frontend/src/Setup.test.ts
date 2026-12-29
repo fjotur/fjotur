@@ -72,6 +72,8 @@ test("a pool not begun for want of memory is chosen for again, with how much is 
     expect(drawn(refused)).toContain(said);
     expect(drawn(refused)).toMatch(/<button class="primary">/); // and can be asked for again
     expect(drawn(null)).not.toContain(said);
+    expect(drawn(refused)).toContain(i18n.t("setup.heldMemory")); // and what may be done, above the amount
+    expect(drawn(null)).not.toContain(i18n.t("setup.heldMemory"));
   }
   await i18n.changeLanguage("en");
 });

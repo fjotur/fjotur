@@ -1,6 +1,6 @@
 // A machine with no pool yet: pick a model, say how much memory to keep, and make the pool, without a terminal.
 // Then the same screen follows the host through starting, downloading and measuring (docs/web-api.md, "還沒有池子時").
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../api";
@@ -13,10 +13,14 @@ const STEPS: Creating["step"][] = ["starting", "downloading", "measuring"];
 const GIB = 2 ** 30;
 const gib = (n: number) => (Math.round(n * 10) / 10).toString();
 
+interface Chosen { model: string | null; keepText: string | null } // null: not touched yet
+
 export function Setup() {
   const { setup, answeredAt } = useSetup();
+  // What was chosen stays while the pool is being made: a machine found not to have the memory now goes back to choosing.
+  const chosen = useState<Chosen>({ model: null, keepText: null });
   if (!setup) return null;
-  return setup.stage === "creating" ? <Making setup={setup} answeredAt={answeredAt} /> : <Choose setup={setup} />;
+  return setup.stage === "creating" ? <Making setup={setup} answeredAt={answeredAt} /> : <Choose setup={setup} chosen={chosen} />;
 }
 
 function useCreate() {
@@ -25,29 +29,34 @@ function useCreate() {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const [short, setShort] = useState(false); // refused for want of memory
   const create = async (pool: NewPool) => {
     setBusy(true);
     setFailed(null);
+    setShort(false);
     try {
       await api.createPool(pool);
       await client.invalidateQueries({ queryKey: ["setup"] });
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "";
       const refused = e instanceof ApiError ? serveRefused(code, e.data, pool.model) : null;
+      setShort(code === "does_not_fit");
       setFailed(refused ? t(refused.key, refused.vars ?? {}) : code === "network_not_ready" ? t("setup.net.title") : code === "nothing_to_lend" ? t("setup.err.nothing_to_lend") : t("errorGeneric", { msg: (e as Error).message }));
     } finally {
       setBusy(false);
     }
   };
-  return { create, busy, failed };
+  return { create, busy, failed, short };
 }
 
-function Choose({ setup }: { setup: SetupData }) {
+function Choose({ setup, chosen: [chosen, setChosen] }: { setup: SetupData; chosen: [Chosen, Dispatch<SetStateAction<Chosen>>] }) {
   const { t } = useTranslation();
-  const { create, busy, failed } = useCreate();
-  const fallback = setup.models.find((m) => m.default) ?? setup.models[0];
-  const [model, setModel] = useState(fallback?.name ?? "");
-  const [keepText, setKeepText] = useState(setup.memory.keep_free_gib === null ? "" : String(setup.memory.keep_free_gib));
+  const { create, busy, failed, short } = useCreate();
+  const [first] = useState((setup.models.find((m) => m.default) ?? setup.models[0])?.name ?? ""); // (stays as first shown)
+  const model = chosen.model ?? first;
+  const keepText = chosen.keepText ?? (setup.memory.keep_free_gib === null ? "" : String(setup.memory.keep_free_gib));
+  const setModel = (name: string) => setChosen((was) => ({ ...was, model: name }));
+  const setKeepText = (text: string) => setChosen((was) => ({ ...was, keepText: text }));
   const keep = keepText.trim() === "" ? null : Number(keepText);
   const keepOk = keep === null || (Number.isFinite(keep) && keep >= 0 && keep <= setup.machine.memory_total_gib);
   const lendable = setupLendable(setup.memory, keepOk ? keep : null);
@@ -84,6 +93,7 @@ function Choose({ setup }: { setup: SetupData }) {
       </section>
       <section className="stack">
         <h2>{t("memoryTitle")}</h2>
+        {short || refused ? <p className="muted">{t("setup.heldMemory")}</p> : null}
         <label className="keep">
           <span className="name">{t("keepFree")}</span>
           <input className="field" type="number" min={0} max={setup.machine.memory_total_gib} step={1} inputMode="decimal"
@@ -94,7 +104,7 @@ function Choose({ setup }: { setup: SetupData }) {
         <span>{t("setup.lend", { gib: gib(lendable) })}</span>
       </section>
       <div className="row">
-        <button className="primary" disabled={!ready} onClick={() => create({ model, keep_free_gib: keep, lend_at_most_gib: setup.memory.lend_at_most_gib })}>
+        <button className="primary" disabled={!ready} onClick={() => { setChosen({ model, keepText }); void create({ model, keep_free_gib: keep, lend_at_most_gib: setup.memory.lend_at_most_gib }); }}>
           {t("setup.create")}
         </button>
         {said ? <span className="key-text" role="alert">{said}</span> : null}
