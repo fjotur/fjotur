@@ -417,7 +417,8 @@ export interface Creating {
   done_bytes?: number;
   total_bytes?: number;
   // "held": this machine stepped aside while measuring and carries on by itself; `for` says why (as yielding.for).
-  error: { code: string; error: string; for?: string } | null;
+  // "does_not_fit": not begun, `short_gib` more memory has to be free; the stage is "no_pool" again.
+  error: { code: string; error: string; for?: string; short_gib?: number } | null;
   started_at: number;
 }
 export interface Setup {

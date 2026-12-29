@@ -22,6 +22,9 @@ from ..setup import FOR_REQUESTS_GIB, ONE_REQUEST_GIB, OWN_PROGRAMS_GIB
 from .plan import Unit, keep_free_default, propose
 
 GIB = 2**30
+# What Fjotur's own programs hold beside the model once the pool runs, of the ``OWN_PROGRAMS_GIB`` left to them where there is
+# room: with not even this left, the model is stopped for its owner's memory as soon as they have started.
+RUNNING_GIB = 0.6
 HEADROOM = 0.9  # what placement may fill of what a device lends (``place._usable``): a model needs its size over this
 LOOKED_FOR_S = 5.0  # the network is looked at again after this long: the page asks every second or two
 
@@ -112,8 +115,14 @@ class NoPool:
         return None
 
     def status(self) -> dict:
-        return {"machine": self._machine(), "system": self._system, "stage": "no_pool" if self._creating is None else "creating",
+        return {"machine": self._machine(), "system": self._system, "stage": "creating" if self._is_making(self._creating) else "no_pool",
                 "processes": {}}
+
+    @staticmethod
+    def _is_making(creating: dict | None) -> bool:
+        """Whether a pool is being made, or stopped on the way for something to be tried again. One that was not begun for want
+        of memory is not: its owner is to choose again, how much to keep or a smaller model (``creating`` says what was short)."""
+        return creating is not None and (creating.get("error") or {}).get("code") != "does_not_fit"
 
     # -- reading ------------------------------------------------------------------------------------------------------
 
@@ -130,7 +139,7 @@ class NoPool:
         with self._lock:
             creating = dict(self._creating) if self._creating else None
         return {
-            "stage": "creating" if creating else "no_pool",
+            "stage": "creating" if self._is_making(creating) else "no_pool",
             "machine": {"name": self._machine(), "system": self._system,
                         "memory_total_gib": round(total / GIB, 1) if total else None,
                         "available_gib": round(available / GIB, 1) if available is not None else None},
@@ -226,9 +235,27 @@ class NoPool:
             if not network["ready"]:
                 raise PageError("network_not_ready", "the others could not reach a pool made here yet", 409,
                                 problems=network["problems"])
+            if stock is not None and (short := self._short_now(name, given, propose(stock))) is not None:
+                raise PageError("does_not_fit", f"{name} needs {short:.1f} GiB more memory free on this machine now", 409, short_gib=short)
             self._creating = {"model": name, "step": "starting", "error": None, "started_at": int(self._clock())}
         self._start(lambda: self._make(name, given))
         return {"stage": "creating"}
+
+    def _short_now(self, name: str, given: dict, units) -> float | None:
+        """How many GiB more have to be free for a model this machine would hold with its memory free: a pool made now would be
+        written down as lending the little there is, and the model never start, whatever was closed afterwards. None
+        where there is enough, and where this machine never holds it alone: other machines are to lend the rest."""
+        reading, needs = self._reading(), self._needs(self._models[name], units)
+        cards = sum(u.memory_gib or 0 for u in units if not shares_memory(u))
+        if reading is None or needs is None or cards >= needs + ONE_REQUEST_GIB:
+            return None
+        least = math.ceil((needs + ONE_REQUEST_GIB) * 10) / 10 - cards
+        all_free = dataclasses.replace(reading, available_bytes=reading.total_bytes)
+        now, could = (self._share(r, given["keep_free_gib"], given["lend_at_most_gib"]) for r in (reading, all_free))
+        if now >= least + RUNNING_GIB or could < least or (given["lend_at_most_gib"] is not None and now >= given["lend_at_most_gib"]):
+            return None
+        keep = given["keep_free_gib"] if given["keep_free_gib"] is not None else keep_free_default(reading.total_bytes)
+        return max(0.1, math.ceil(round((least + RUNNING_GIB - reading.room(keep * GIB) / GIB) * 10, 6)) / 10)  # (with what its owner already lacks)
 
     def _make(self, name: str, given: dict) -> None:
         try:
@@ -239,6 +266,8 @@ class NoPool:
             units = propose(self._stock())
             if not units:
                 return self._failed("nothing_to_lend", "this machine has nothing the pool's engines can use (`fjotur lend` says why)")
+            if (short := self._short_now(name, given, units)) is not None:  # (what it lends was not known yet, or less is free by now)
+                return self._failed("does_not_fit", f"{name} needs {short:.1f} GiB more memory free on this machine now", short_gib=short)
             units = sized(units, self._share(self._reading(), given["keep_free_gib"], given["lend_at_most_gib"]) or 0.0,
                           self._needs(self._models[name], units))
             # Said before the settings are there: the host starts again as soon as they are, and goes on from this.
@@ -251,6 +280,6 @@ class NoPool:
             return self._failed("failed", f"{type(e).__name__}: {e}")
         self._restart("a pool was made here: this machine is its driver now")
 
-    def _failed(self, code: str, error: str) -> None:
+    def _failed(self, code: str, error: str, **more) -> None:
         with self._lock:
-            self._creating = {**(self._creating or {}), "error": {"code": code, "error": error}}
+            self._creating = {**(self._creating or {}), "error": {"code": code, "error": error, **more}}

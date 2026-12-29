@@ -57,6 +57,25 @@ test("once the owner has set another amount, nothing more is said of the one bef
   expect(heldForMemory(null)).toEqual({ short: null, againAt: null });
 });
 
+test("a pool not begun for want of memory is chosen for again, with how much is short, in every language", async () => {
+  const setup = { stage: "no_pool", machine: { name: "mini", system: "Darwin", memory_total_gib: 16, available_gib: 5 }, network: { ready: true, problems: [] },
+    memory: { keep_free_default_gib: 4, keep_free_gib: null, lend_at_most_gib: null, lendable_now_gib: 1, cards_gib: 0 },
+    models: [{ name: "a/small", short: "small", size_gib: 0.6, needs_gib: 0.7, fits_here: true, downloaded: false, default: true }] };
+  const drawn = (creating: object | null) => {
+    const client = new QueryClient();
+    client.setQueryData(["setup"], { ...setup, creating });
+    return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(ApiProvider, { api: {} as Api, children: createElement(Setup) })));
+  };
+  const refused = { model: "a/small", step: "starting", started_at: 0, error: { code: "does_not_fit", error: "a/small needs 0.8 GiB more memory free on this machine now", short_gib: 0.8 } };
+  for (const [lang, said] of [["en", "small needs 0.8 GB more lent to fit."], ["zh-Hant", "還要再提供 0.8 GB，才放得下 small。"], ["zh-Hans", "还要再提供 0.8 GB，才放得下 small。"], ["ja", "small を載せるには、あと 0.8 GB の提供が必要です。"]] as const) {
+    await i18n.changeLanguage(lang);
+    expect(drawn(refused)).toContain(said);
+    expect(drawn(refused)).toMatch(/<button class="primary">/); // and can be asked for again
+    expect(drawn(null)).not.toContain(said);
+  }
+  await i18n.changeLanguage("en");
+});
+
 test("a screen that cannot be drawn has something else in its place", () => {
   const one = new Boundary({ children: "the screen", instead: "something else" });
   expect(one.render()).toBe("the screen");

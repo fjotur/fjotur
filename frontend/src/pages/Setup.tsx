@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError } from "../api";
 import { useApi, usePoolView, useSetup } from "../data";
 import type { Creating, NewPool, Setup as SetupData } from "../host";
-import { heldForMemory, setupLendable, setupLost } from "../view";
+import { heldForMemory, serveRefused, setupLendable, setupLost } from "../view";
 import { memoryShortText, paceText, useDownloadPace } from "../parts";
 
 const STEPS: Creating["step"][] = ["starting", "downloading", "measuring"];
@@ -33,7 +33,8 @@ function useCreate() {
       await client.invalidateQueries({ queryKey: ["setup"] });
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "";
-      setFailed(code === "network_not_ready" ? t("setup.net.title") : code === "nothing_to_lend" ? t("setup.err.nothing_to_lend") : t("errorGeneric", { msg: (e as Error).message }));
+      const refused = e instanceof ApiError ? serveRefused(code, e.data, pool.model) : null;
+      setFailed(refused ? t(refused.key, refused.vars ?? {}) : code === "network_not_ready" ? t("setup.net.title") : code === "nothing_to_lend" ? t("setup.err.nothing_to_lend") : t("errorGeneric", { msg: (e as Error).message }));
     } finally {
       setBusy(false);
     }
@@ -50,6 +51,10 @@ function Choose({ setup }: { setup: SetupData }) {
   const keep = keepText.trim() === "" ? null : Number(keepText);
   const keepOk = keep === null || (Number.isFinite(keep) && keep >= 0 && keep <= setup.machine.memory_total_gib);
   const lendable = setupLendable(setup.memory, keepOk ? keep : null);
+  // Asked for before the host had counted what this machine lends, and then found not to fit: said here, where to choose again.
+  const before = setup.creating?.error;
+  const refused = before && !busy ? serveRefused(before.code, { short_gib: before.short_gib }, setup.creating!.model) : null;
+  const said = failed ?? (refused ? t(refused.key, refused.vars ?? {}) : null);
   const ready = setup.network.ready && keepOk && Boolean(model) && !busy;
   return (
     <main className="page setup">
@@ -92,7 +97,7 @@ function Choose({ setup }: { setup: SetupData }) {
         <button className="primary" disabled={!ready} onClick={() => create({ model, keep_free_gib: keep, lend_at_most_gib: setup.memory.lend_at_most_gib })}>
           {t("setup.create")}
         </button>
-        {failed ? <span className="key-text" role="alert">{failed}</span> : null}
+        {said ? <span className="key-text" role="alert">{said}</span> : null}
       </div>
     </main>
   );

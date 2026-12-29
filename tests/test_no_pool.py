@@ -128,13 +128,13 @@ def test_the_network_is_looked_at_once_in_a_while_and_each_problem_has_its_code(
 def test_making_a_pool_writes_it_keeps_what_was_asked_and_starts_the_host_again_as_its_driver(tmp_path):
     reach = Reach()
     actions, restarts, made, _ = no_pool(tmp_path, reach=reach)
-    assert actions.create_pool({"model": "Qwen/Qwen2.5-1.5B-Instruct", "keep_free_gib": 6, "lend_at_most_gib": None}) == {"stage": "creating"}
-    assert reach.opened == [47311] and restarts and made[0]["keep_free_gib"] == 6.0
+    assert actions.create_pool({"model": "Qwen/Qwen2.5-1.5B-Instruct", "keep_free_gib": 4.1, "lend_at_most_gib": None}) == {"stage": "creating"}
+    assert reach.opened == [47311] and restarts and made[0]["keep_free_gib"] == 4.1
     settings = read_settings((tmp_path / "host.toml").read_text())
     assert settings.machine == "mbp" and settings.front.model == "Qwen/Qwen2.5-1.5B-Instruct"
     assert settings.pool.address == "Mac-mini.local:47311" and [u.name for u in settings.units] == ["cpu"]
-    assert settings.units[0].memory_gib == 1.2  # 7.2 GiB free, 6 kept: what the page said may be lent, not a guess
-    assert settings.keep_free_gib == 6.0 and settings.lend_at_most_gib is None
+    assert settings.units[0].memory_gib == 2.4  # 3.1 may be lent (7.2 GiB free, 4.1 kept): the model and one request, the rest left to the driver's own programs
+    assert settings.keep_free_gib == 4.1 and settings.lend_at_most_gib is None
     assert (tmp_path / "secrets" / "key").exists() and (tmp_path / "secrets" / "credential.json").exists()
     assert creating.asked(tmp_path) == {"model": "Qwen/Qwen2.5-1.5B-Instruct", "started_at": 1000}
     assert actions.setup()["stage"] == "creating"
@@ -330,6 +330,44 @@ def test_a_pool_made_on_a_machine_with_more_free_than_the_model_needs_lends_its_
     needs = actions._needs(catalog.shipped()["Qwen/Qwen2.5-0.5B-Instruct"], made[0]["units"])
     lent = read_settings((tmp_path / "host.toml").read_text()).units[0].memory_gib
     assert needs + 1.0 <= lent < needs + 1.1  # its weights and room for requests; 7.2 free, 0.5 kept: not all 6.7, the rest left to the front and the owner
+
+
+SMALL, LARGE = "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-32B-Instruct"
+
+
+@pytest.mark.parametrize("available_gib, short_gib", [(3.0, 2.8), (5.0, 0.8), (5.7, 0.1)])
+def test_no_pool_is_made_while_other_programs_hold_the_memory_and_what_is_short_is_said(tmp_path, available_gib, short_gib):
+    """Made all the same, it was written down as lending the 0 to 1.7 GiB there was: the model never started, or was stopped as soon as
+    Fjotur's own programs had, whatever was closed afterwards."""
+    actions, restarts, made, _ = no_pool(tmp_path, available_gib=available_gib)  # of 16, 4 kept
+    with pytest.raises(PageError) as refused:
+        actions.create_pool({"model": SMALL, "keep_free_gib": None, "lend_at_most_gib": None})
+    assert (refused.value.code, refused.value.status) == ("does_not_fit", 409) and refused.value.more["short_gib"] == pytest.approx(short_gib)
+    assert not made and not restarts and not (tmp_path / "host.toml").exists() and actions.setup()["stage"] == "no_pool"
+    # so much less kept, or so much more free: made
+    keep = 4 - short_gib - 0.01
+    assert actions.create_pool({"model": SMALL, "keep_free_gib": keep}) == {"stage": "creating"}
+    assert read_settings((tmp_path / "host.toml").read_text()).units[0].memory_gib == 1.2
+
+
+def test_a_pool_asked_for_before_it_is_known_what_the_machine_lends_is_not_made_either_and_its_owner_chooses_again(tmp_path):
+    actions, restarts, made, _ = no_pool(tmp_path, available_gib=5.0, stocked=False)
+    assert actions.create_pool({"model": SMALL}) == {"stage": "creating"}
+    setup = actions.setup()
+    assert setup["stage"] == actions.status()["stage"] == "no_pool" and setup["creating"]["model"] == SMALL
+    assert setup["creating"]["error"]["code"] == "does_not_fit" and setup["creating"]["error"]["short_gib"] == pytest.approx(0.8)
+    assert not made and not restarts and not (tmp_path / "host.toml").exists()
+    assert actions.create_pool({"model": SMALL, "keep_free_gib": 3}) == {"stage": "creating"} and actions.setup()["stage"] == "creating" and made
+
+
+def test_a_pool_is_made_as_before_for_a_model_this_machine_never_holds_alone_and_with_the_most_its_owner_lends(tmp_path):
+    actions, _, _, _ = no_pool(tmp_path, available_gib=9.0)
+    actions.create_pool({"model": LARGE})
+    assert read_settings((tmp_path / "host.toml").read_text()).units[0].memory_gib == 5.0
+    (tmp_path / "other").mkdir()
+    actions, _, _, _ = no_pool(tmp_path / "other", available_gib=5.0)
+    actions.create_pool({"model": SMALL, "lend_at_most_gib": 0.5})
+    assert read_settings((tmp_path / "other" / "host.toml").read_text()).units[0].memory_gib == 0.5
 
 
 def test_a_unit_held_while_the_pool_is_made_says_why_on_the_page():
