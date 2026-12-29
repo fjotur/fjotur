@@ -359,6 +359,12 @@ def test_an_amount_that_is_still_too_much_neither_brings_it_back_nor_starts_and_
     lent.change(keep_free_gib=3.7)  # 5.0 - 1.2 - 3.7: a tenth of a GiB, less than it is to have
     run(lent, clock, 2000)
     assert lent.held() == {"small.cpu"} and len(said) == before
+    assert lent.status()["short"] == {"code": "below_keep", "short_gib": 0.1}  # for the page to say what it waits for
+    lent.change(keep_free_gib=3.9)
+    lent.change(keep_free_gib=3.8)  # just as much as there is, and nothing to spare
+    run(lent, clock, 10)
+    assert lent.status()["short"] == {"code": "below_keep", "short_gib": 0.2} and lent.held()
+    lent.change(keep_free_gib=3.7)
     reader.available = 5.3  # its owner closed a program: their word still stands
     run(lent, clock, 10)
     assert lent.held() == frozenset()

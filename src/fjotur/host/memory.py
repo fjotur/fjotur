@@ -206,6 +206,10 @@ class Lending:
         if not low:
             self._no_jobs_since = None
             self.short = None  # says what is short now; taking jobs again still waits for room to last
+        if self.out and self._asked_back and (self.short or {}).get("code", "below_keep") == "below_keep":
+            # Its owner keeps less, and it is not back: what that still waits for, the little it is to have to spare as well.
+            lacks = min(margin, ASKED_ROOM) - headroom
+            self.short = {"code": "below_keep", "short_gib": max(0.1, round(lacks / GIB, 1))} if lacks > 0 else None
 
         self._settle(now)
         if low and self._settling_until is None and self._stop is None:
