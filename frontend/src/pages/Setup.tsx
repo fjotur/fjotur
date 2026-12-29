@@ -164,7 +164,7 @@ function KeepLess() {
   // still the field to fill in.
   const status = usePoolView().status;
   const memory = status?.yield?.memory ?? null;
-  // About when the model is tried again: an amount lowered before then does nothing one can see.
+  // About when the model is tried again, with nothing changed. A lower amount is tried at once, if it is enough.
   const aside = memory?.stepped_aside;
   const after = aside && !Array.isArray(aside) ? Math.max(0, ...Object.values(aside).map((a) => a.back_after_s)) : 0;
   const again = after && status?.at ? new Intl.DateTimeFormat(i18n.language, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format((status.at + after) * 1000) : null;
