@@ -250,9 +250,10 @@ class NoPool:
         if reading is None or needs is None or cards >= needs + ONE_REQUEST_GIB:
             return None
         least = math.ceil((needs + ONE_REQUEST_GIB) * 10) / 10 - cards
-        all_free = dataclasses.replace(reading, available_bytes=reading.total_bytes)
-        now, could = (self._share(r, given["keep_free_gib"], given["lend_at_most_gib"]) for r in (reading, all_free))
-        if now >= least + RUNNING_GIB or could < least or (given["lend_at_most_gib"] is not None and now >= given["lend_at_most_gib"]):
+        all_free = dataclasses.replace(reading, available_bytes=reading.total_bytes, limit_left_bytes=reading.limit_bytes)
+        now, could = (self._share(r, given["keep_free_gib"], None) for r in (reading, all_free))
+        most = given["lend_at_most_gib"]
+        if now >= least + RUNNING_GIB or could < least or (most is not None and most < least):
             return None
         keep = given["keep_free_gib"] if given["keep_free_gib"] is not None else keep_free_default(reading.total_bytes)
         return max(0.1, math.ceil(round((least + RUNNING_GIB - reading.room(keep * GIB) / GIB) * 10, 6)) / 10)  # (with what its owner already lacks)

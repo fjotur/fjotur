@@ -38,7 +38,7 @@ class Reach:
         self.opened.append(port)
 
 
-def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, clock=None, stocked=True, available_gib=7.2):
+def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, clock=None, stocked=True, available_gib=7.2, limit_gib=(None, None)):
     restarts, made, looked = [], [], []
 
     def making(settings, **given):
@@ -51,7 +51,8 @@ def no_pool(tmp_path, *, reach=None, port_free=True, make=None, stock=None, cloc
 
     actions = NoPool(tmp_path / "host.toml", machine=lambda: "mbp", system="Darwin", reach=reach or Reach(), meet_port=47311,
                      models=catalog.shipped(), shelf=catalog.Shelf(tmp_path / "models"), default_for=default_model,
-                     memory_now=lambda: Reading(16 * GIB, int(available_gib * GIB)),
+                     memory_now=lambda: Reading(16 * GIB, int(available_gib * GIB), limit_bytes=limit_gib[0] and limit_gib[0] * GIB,
+                                                limit_left_bytes=limit_gib[1] if limit_gib[1] is None else int(limit_gib[1] * GIB)),
                      stock=stock or (lambda: {"cpu": "a processor"}), stocked=lambda: {"cpu": "a processor"} if stocked else None,
                      make_pool=making, port_free=free,
                      restart=restarts.append, clock=clock or (lambda: 1000.0), start=lambda work: work())
@@ -348,6 +349,21 @@ def test_no_pool_is_made_while_other_programs_hold_the_memory_and_what_is_short_
     keep = 4 - short_gib - 0.01
     assert actions.create_pool({"model": SMALL, "keep_free_gib": keep}) == {"stage": "creating"}
     assert read_settings((tmp_path / "host.toml").read_text()).units[0].memory_gib == 1.2
+
+
+@pytest.mark.parametrize("limit_gib, lend_at_most_gib, short_gib", [
+    ((8, 1.0), None, 0.8), ((8, 0.0), None, 1.8),  # under a memory limit nearly used up now
+    ((1, 1.0), None, None),  # a limit the model never fits under: made as before
+    ((None, None), 1.3, 0.5), ((None, None), 1.1, None)])  # the most its owner lends leaves Fjotur's programs no more room; less than the model takes
+def test_a_memory_limit_and_the_most_its_owner_lends_count_as_they_do_once_the_pool_runs(tmp_path, limit_gib, lend_at_most_gib, short_gib):
+    actions, _, made, _ = no_pool(tmp_path, available_gib=12.0 if limit_gib[0] else 5.35, limit_gib=limit_gib)
+    asked = {"model": SMALL, "lend_at_most_gib": lend_at_most_gib}
+    if short_gib is None:
+        assert actions.create_pool(asked) == {"stage": "creating"} and made
+        return
+    with pytest.raises(PageError) as refused:
+        actions.create_pool(asked)
+    assert refused.value.code == "does_not_fit" and refused.value.more["short_gib"] == pytest.approx(short_gib) and not made
 
 
 def test_a_pool_asked_for_before_it_is_known_what_the_machine_lends_is_not_made_either_and_its_owner_chooses_again(tmp_path):
