@@ -84,6 +84,8 @@ fjotur connect codex --write --check
 codex --profile fjotur
 ```
 
+**在 1.11.3 和更早的版本，Codex 搭配 Qwen3.5 4B、Qwen3.6 35B 或 Ornith 1.5 35B 時，每次請求都會被拒絕，** 即使 `--check` 說接上了。請改用 Qwen4-35B-A3B，或換 Claude Code、OpenCode。
+
 Codex 只支援 OpenAI 的 Responses 格式（`/v1/responses`），端點也有提供。`connect` 不會動 Codex 的 `config.toml`，而是在旁邊另外寫一個 `fjotur.config.toml`（在 `~/.codex`，或 `$CODEX_HOME`），所以只有用 `--profile fjotur` 啟動時才會用到運算池。裡面寫了一個叫 `fjotur` 的供應商（端點加上 `/v1` 的位址、Responses 格式、端點的金鑰；檔案只有你能讀）、模型、上下文長度，以及什麼時候壓縮對話：上下文只剩大約八分之一（至少 1,024 個 token）的時候。
 
 上下文長度在 40,960 個 token 以下時，還會把 Codex 自己的系統提示換成短的（`fjotur-instructions.md`，放在同一個資料夾），並關掉子代理、目標、網路搜尋、apps、外掛、圖片工具、瀏覽器和電腦操作。不這樣做的話，Codex 0.177.4 的第一個請求大約是 10,000 個 token；關掉之後大約是 3,000，只留下 `exec_command`、`write_stdin` 兩個工具，以及問你問題的功能。

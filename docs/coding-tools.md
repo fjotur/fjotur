@@ -127,6 +127,9 @@ fjotur connect codex --write --check
 codex --profile fjotur
 ```
 
+**In version 1.11.3 and earlier, every request from Codex is refused with Qwen3.5 4B, Qwen3.6 35B or Ornith 1.5 35B,**
+even where `--check` says it is connected. Use Qwen4-35B-A3B, or Claude Code or OpenCode instead.
+
 Codex speaks only OpenAI's Responses format (`/v1/responses`), which the endpoint serves. `connect` writes a profile of
 its own, `fjotur.config.toml` beside Codex's `config.toml` (in `~/.codex`, or `$CODEX_HOME`), and leaves `config.toml`
 as it is: Codex uses the pool only when started with `--profile fjotur`. The profile names a provider `fjotur` (the
