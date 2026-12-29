@@ -9,6 +9,21 @@ The versions before going public (v1.0.0 to v1.4.0) were used only on the mainta
 
 ## Unreleased
 
+## v1.11.3 (2026-12-29)
+
+Only the patch version is raised: bugs in making or joining a pool on a computer short of memory were fixed, no command, option or setting was added or removed, and `interface` is still 1. Update every machine of the pool: from 1.11.0 or later with `fjotur upgrade`, in any order; from 1.10.1 or earlier by running the install command again, the first computer first. Changes users see:
+
+- Where the model is stopped for memory while a pool is being made, the local page no longer goes blank. It says why and how much is short, and "Keep for myself" can be lowered there. (tried on Ubuntu with 6 GB, in a virtual machine)
+- On the page, a pool is no longer made while other programs hold the memory its model needs: the page says how much is short, and you press Create again once there is room. A pool made that way before, which never starts, stays as it is: see [When something fails](docs/when-it-fails.md#the-page-goes-blank-while-the-pool-is-being-created). (tried in virtual machines: Ubuntu with 6 and 8 GB, a Mac with 8 GB; not tried on Windows where memory is only just enough)
+- After "Keep for myself" is lowered, on any screen, a model stopped for memory is back within seconds if it fits; before, it took 12 minutes or more, or never came back. (tried on Ubuntu with 6 GB, in a virtual machine: about 7 seconds)
+- `fjotur join` on a computer short of memory says within a minute that it has joined, that what it lends is held, how much memory is short and what to do. It waited for up to 30 minutes. (tried once on a Mac with 16 GB, in a virtual machine, with memory made short on purpose: it said so after 45 seconds, and lent within 9 seconds once "Keep for myself" was lowered)
+- Where one part of the page cannot be drawn, only that part says so, and the rest goes on. (by tests only)
+- **Known issue**: a Mac with 8 GB that has just started may say that 0.1 to 0.4 GB is short. Quit the browser altogether, open Fjotur's page again, type "Keep for myself" again (1.5 is enough for the smallest model), and press Create. (tried once, in a virtual machine with Safari; closing tabs or small programs was not enough)
+- **Known issue**: on a computer with little memory (8 GB or less), a model stopped for memory may not come back by itself, even with every other program closed: lower "Keep for myself". The page may say less than is really short, so if the model is not back, lower it further; a Mac with 8 GB may need 1.5 GB. Do not go below 1.5 GB on such a Mac: if the model is still not back, close other programs, and if that does not help either, it has too little memory free: use a computer with more. Earlier versions do not come back by themselves either; a later version will fix it. (tried in virtual machines. Once on Ubuntu with 6 GB: the page said 0.1 GB was short, and it came back when lowered from 3 to 2.6. Once on a Mac with 8 GB and Safari open, added with `fjotur join`: lowered in turn, 3 and 2 were not enough, and it came back at 1.5 GB)
+- **Known issue**: on a computer short of memory, `fjotur join` may first say "ready" and the model stop about 20 seconds later. A minute after joining, run `fjotur status`; if the model has stopped, lower "Keep for myself" as above. A later version will fix it. (seen on a Mac with 8 GB, in a virtual machine)
+- **Known issue**: `fjotur pool create` in a terminal still makes a pool where too little memory is free, and it does not start. On a computer with little memory, make the pool on the page.
+- The other known issues listed under 1.11.1 are still there.
+
 ## v1.11.2 (2026-12-27)
 
 A security fix. Only the patch version is raised: no command, option or setting was added or removed, `interface` is still 1, and you have no setting to change. Only those who wrote a program of their own that reads the local interface have to change it (below). Update every machine of the pool: from 1.11.0 or later with `fjotur upgrade`, in any order; from 1.10.1 or earlier by running the install command again, the first computer first. The known issues listed under 1.11.1 are still there. Changes users see:

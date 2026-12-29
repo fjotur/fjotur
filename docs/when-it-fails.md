@@ -4,7 +4,7 @@
 
 Look for the words on your screen in the headings below; `…` stands for the part that differs from machine to machine.
 Each entry says what the message means, what to do, in order, and what to attach if you report it. The messages are
-those of version 1.11.2; `fjotur version` says which one you have. If `fjotur` is not found, open a new terminal window
+those of version 1.11.3; `fjotur version` says which one you have. If `fjotur` is not found, open a new terminal window
 first: the one used to install may not know the command yet.
 
 Two commands help with nearly everything here, and are the same on macOS, Linux and Windows:
@@ -115,7 +115,9 @@ its battery, you paused it or are using it, or less memory is free than you keep
 
 ### The page goes blank while the pool is being created
 
-Or it stays at "First start: measuring speed".
+Or it stays at "First start: measuring speed". Versions before 1.11.3 do this. [Upgrade](#upgrading) to 1.11.3 or later: the
+page then says what is short. A pool that was made with too little memory stays as it is, though; if it does not start
+after the update either, do the steps below.
 
 **What it means:** less memory is free than you keep for yourself, so Fjotur stopped the model, and the page fails to show
 it. We saw it on computers with 6 and 8 GB; it can happen on others too. The pool is there, but it does not start.
@@ -149,6 +151,29 @@ not ask this, and on such a Mac makes a pool that does not start. (6 GB: Ubuntu 
 with Safari open)
 
 **If it still fails, attach:** what `fjotur status` prints, and how much memory the machine has.
+
+### "… needs … GB more lent to fit.", when you press Create
+
+**What it means:** less memory is free now than the model takes beside what you keep for yourself, so no pool was made.
+Nothing has to be undone. (from 1.11.3 on)
+
+**What to do:**
+
+1. Close the programs that take the memory. On a Mac with 8 GB that has just started, 0.1 to 0.4 GB may be short: quit
+   the browser altogether, then open Fjotur's page again from its icon in the menu bar and type "Keep for myself" again,
+   which is back at its default. Closing only the browser's other tabs, or small programs such as Maps and Music, was not
+   enough.
+2. Look at the number in "Keep for myself". For the smallest model, 1.5 is enough on a Mac with 8 GB, and 1 on a
+   computer with 6 GB.
+3. Press Create again. The line stays until you do, also when there is room by then.
+
+Lowering "Keep for myself" by the amount the page says may not be enough, since what is free goes up and down; your
+other programs then have less, too. (the Mac: in a virtual machine with Safari. Quitting Safari was tried twice: with
+1.5 typed again the pool was made, and where it was not typed again, it was not. Lowering by the amount said was tried
+once, and did not work. Refused and made on Ubuntu with 6 and 8 GB too, in virtual machines. Not tried on Windows with
+memory only just enough)
+
+**If it still fails, attach:** what the page says, and how much memory the machine has.
 
 ## Joining
 
@@ -385,7 +410,13 @@ model about as large as what is lent, it may still happen.
 3. Keep less for yourself: on the local page, This device > Memory, lower "Keep for myself". Your other programs then
    have less; 1 GB in place of 4 was enough when we tried, and nothing between was tried.
 
-Then run `fjotur install`, which starts Fjotur again: with room, the model is back within a minute. Without room it does
+From 1.11.3 on, the third way is enough by itself: with room, the model is back within seconds. The page may first say
+about 0.25 GB less than is short. If the model is not back, the page then says a new figure: lower "Keep for myself" by
+that once more. If it is still not back, lower it further; a Mac with 8 GB may need 1.5 GB. Do not go below 1.5 GB on
+such a Mac: if the model is still not back, close other programs, and if that does not help either, it has too little
+memory free: use a computer with more. (tried on Ubuntu with 6 GB, in a virtual machine; the second lowering once)
+
+After the first two ways, and in 1.11.1 and 1.11.2 after any, run `fjotur install`, which starts Fjotur again: with room, the model is back within a minute. Without room it does
 not help: the model was stopped again after 23 seconds. If `fjotur status` says less than the model takes in the line of
 the processor (1.2 GiB for the smallest), little was free when the pool was made, and what is lent has to be raised as well: do the
 [steps for the blank page](#the-page-goes-blank-while-the-pool-is-being-created), also where the page is not blank.
