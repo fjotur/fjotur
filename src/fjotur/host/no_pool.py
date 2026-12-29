@@ -22,9 +22,11 @@ from ..setup import FOR_REQUESTS_GIB, ONE_REQUEST_GIB, OWN_PROGRAMS_GIB
 from .plan import Unit, keep_free_default, propose
 
 GIB = 2**30
-# What Fjotur's own programs hold beside the model once the pool runs, of the ``OWN_PROGRAMS_GIB`` left to them where there is
-# room: with not even this left, the model is stopped for its owner's memory as soon as they have started.
-RUNNING_GIB = 0.6
+# What Fjotur's own programs come to hold beside the model once the pool runs, of the ``OWN_PROGRAMS_GIB`` left to them where
+# there is room: with not even this left, the model is stopped for its owner's memory as soon as they have started. (0.22 on a Mac
+# with 8 GB, 0.25 to 0.28 on Linux machines with 6 and 8, all serving the 0.5B; not measured on Windows. More was asked for at
+# first, and a Mac was turned away with as much free as served one for ten minutes.)
+RUNNING_GIB = 0.25
 HEADROOM = 0.9  # what placement may fill of what a device lends (``place._usable``): a model needs its size over this
 LOOKED_FOR_S = 5.0  # the network is looked at again after this long: the page asks every second or two
 

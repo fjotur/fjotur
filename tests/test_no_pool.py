@@ -336,7 +336,7 @@ def test_a_pool_made_on_a_machine_with_more_free_than_the_model_needs_lends_its_
 SMALL, LARGE = "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-32B-Instruct"
 
 
-@pytest.mark.parametrize("available_gib, short_gib", [(3.0, 2.8), (5.0, 0.8), (5.7, 0.1)])
+@pytest.mark.parametrize("available_gib, short_gib", [(3.0, 2.5), (5.0, 0.5), (5.4, 0.1)])
 def test_no_pool_is_made_while_other_programs_hold_the_memory_and_what_is_short_is_said(tmp_path, available_gib, short_gib):
     """Made all the same, it was written down as lending the 0 to 1.7 GiB there was: the model never started, or was stopped as soon as
     Fjotur's own programs had, whatever was closed afterwards."""
@@ -352,9 +352,9 @@ def test_no_pool_is_made_while_other_programs_hold_the_memory_and_what_is_short_
 
 
 @pytest.mark.parametrize("limit_gib, lend_at_most_gib, short_gib", [
-    ((8, 1.0), None, 0.8), ((8, 0.0), None, 1.8),  # under a memory limit nearly used up now
+    ((8, 1.0), None, 0.5), ((8, 0.0), None, 1.5),  # under a memory limit nearly used up now
     ((1, 1.0), None, None),  # a limit the model never fits under: made as before
-    ((None, None), 1.3, 0.5), ((None, None), 1.1, None)])  # the most its owner lends leaves Fjotur's programs no more room; less than the model takes
+    ((None, None), 1.3, 0.1), ((None, None), 1.1, None)])  # the most its owner lends leaves Fjotur's programs no more room; less than the model takes
 def test_a_memory_limit_and_the_most_its_owner_lends_count_as_they_do_once_the_pool_runs(tmp_path, limit_gib, lend_at_most_gib, short_gib):
     actions, _, made, _ = no_pool(tmp_path, available_gib=12.0 if limit_gib[0] else 5.35, limit_gib=limit_gib)
     asked = {"model": SMALL, "lend_at_most_gib": lend_at_most_gib}
@@ -366,12 +366,17 @@ def test_a_memory_limit_and_the_most_its_owner_lends_count_as_they_do_once_the_p
     assert refused.value.code == "does_not_fit" and refused.value.more["short_gib"] == pytest.approx(short_gib) and not made
 
 
+def test_a_mac_with_8_gb_just_started_makes_its_pool_with_what_was_enough_for_the_version_before(tmp_path):
+    actions, _, made, _ = no_pool(tmp_path, available_gib=2.99)  # with 1.5 kept, ten questions were answered and none stopped it
+    assert actions.create_pool({"model": SMALL, "keep_free_gib": 1.5}) == {"stage": "creating"} and made
+
+
 def test_a_pool_asked_for_before_it_is_known_what_the_machine_lends_is_not_made_either_and_its_owner_chooses_again(tmp_path):
     actions, restarts, made, _ = no_pool(tmp_path, available_gib=5.0, stocked=False)
     assert actions.create_pool({"model": SMALL}) == {"stage": "creating"}
     setup = actions.setup()
     assert setup["stage"] == actions.status()["stage"] == "no_pool" and setup["creating"]["model"] == SMALL
-    assert setup["creating"]["error"]["code"] == "does_not_fit" and setup["creating"]["error"]["short_gib"] == pytest.approx(0.8)
+    assert setup["creating"]["error"]["code"] == "does_not_fit" and setup["creating"]["error"]["short_gib"] == pytest.approx(0.5)
     assert not made and not restarts and not (tmp_path / "host.toml").exists()
     assert actions.create_pool({"model": SMALL, "keep_free_gib": 3}) == {"stage": "creating"} and actions.setup()["stage"] == "creating" and made
 
