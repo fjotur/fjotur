@@ -1,7 +1,7 @@
 // What the pages show, worked out from what the host reports. No I/O and no React here: given this machine's status,
 // the driver's pool view (or null on a member), the catalog and the time, it returns plain objects the pages draw.
 // Fields the host does not report yet come out null, and the pages leave them out.
-import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, JobsNow, HeldFor, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan, Setup, ServeChange } from "./host";
+import type { BadgeId, Catalog, LayerRange, PlacedModel, MachineReport, ModelRoles, Pool, PoolRecord, RecordEvent, ReplyExtra, Status, Unit, JobsNow, HeldFor, MemoryShort, Warmth, WarmthState, NetworkLink, Batch, BatchPiece, BatchShape, WaitReason, CommandPlan, Setup, ServeChange } from "./host";
 
 export const STALE_SECONDS = 45; // a machine that has not reported for longer is shown as last known
 
@@ -966,4 +966,14 @@ export function readArrangement(text: string | null): Arrangement | null {
 // not end the field.
 export function composing(e: { isComposing?: boolean; keyCode?: number }): boolean {
   return Boolean(e.isComposing) || e.keyCode === 229;
+}
+
+// What a model stopped for its owner's memory still lacks, and about when it is tried again (Unix seconds), by the machine's
+// own report. Nothing of a report written before `changedAt`, when the owner set another amount: it speaks of the old one.
+export function heldForMemory(status: Pick<Status, "at" | "yield"> | null, changedAt = 0): { short: MemoryShort | null; againAt: number | null } {
+  const memory = status?.yield?.memory;
+  if (!status || !memory || !((status.at ?? 0) > changedAt)) return { short: null, againAt: null };
+  const aside = Array.isArray(memory.stepped_aside) ? [] : Object.values(memory.stepped_aside ?? {});
+  const after = Math.max(0, ...aside.map((a) => a.back_after_s));
+  return { short: memory.short ?? null, againAt: after ? status.at + after : null };
 }

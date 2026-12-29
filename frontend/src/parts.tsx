@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import type { MemoryShort } from "./host";
 import type { MachineView, ModelView, UnitLoad, WarmthView } from "./view";
 import * as view from "./view";
 import { Check, Copy, Icon, kindIcon } from "./icons";
@@ -148,4 +149,12 @@ export function paceText(t: TFunction, pace: { perSecond: number; leftS: number 
   if (pace.leftS < 60) return t("pace.soon", { rate });
   if (pace.leftS >= 90 * 60) return t("pace.hours", { rate, n: Math.round(pace.leftS / 3600) });
   return t("pace.min", { rate, n: Math.ceil(pace.leftS / 60) });
+}
+
+// Why memory is short now. The host says an amount to a tenth: one below that is still some, and never "0.0 GB".
+export function memoryShortText(t: TFunction, s: MemoryShort): string {
+  if (s.code === "pressure") return t(`memWhy.pressure.${s.level}`);
+  if (s.code === "commit") return t("memWhy.commit", { gib: s.left_gib.toFixed(1) });
+  const gib = Math.max(0.1, s.short_gib).toFixed(1);
+  return s.code === "limit" ? t("memWhy.limit", { gib, limit: s.limit_gib.toFixed(1) }) : t("memWhy.below_keep", { gib });
 }

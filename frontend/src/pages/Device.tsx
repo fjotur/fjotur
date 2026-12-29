@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Icon, Pause, Play, kindIcon } from "../icons";
 import { useTranslation } from "react-i18next";
 import { useApi, useAct, useGiveName, usePoolView, useUsage } from "../data";
-import type { MemoryShort, ShortOfMemory, YieldRules } from "../host";
+import type { ShortOfMemory, YieldRules } from "../host";
+import { memoryShortText } from "../parts";
 import * as view from "../view";
 
 const IDLE_CHOICES = [0, 1, 5, 15, 30, 60];
@@ -60,9 +61,6 @@ export function Device() {
     if (v !== null && (!Number.isFinite(v) || v < 0)) return;
     if (v !== (memory?.[key] ?? null)) act(() => api.setYield({ [key]: v }));
   };
-  const shortText = (s: MemoryShort) =>
-    s.code === "pressure" ? t(`memWhy.pressure.${s.level}`) : s.code === "commit" ? t("memWhy.commit", { gib: s.left_gib.toFixed(1) }) 
-      : s.code === "limit" ? t("memWhy.limit", { gib: s.short_gib.toFixed(1), limit: s.limit_gib.toFixed(1) }) : t("memWhy.below_keep", { gib: s.short_gib.toFixed(1) });
   const stateText = paused ? t("pausedNow") : heldFor ? t(`heldFor.${heldFor}`) : aside.length ? t("heldFor.memory") : lending ? t("sharing") : t("notSharing");
   return (
     <main className="page narrow">
@@ -142,7 +140,7 @@ export function Device() {
           </label>
           <span className="muted small" aria-live="polite">
             {memory.available_gib != null ? t("memNow", { free: Math.round(memory.available_gib), room: Math.round(memory.room_gib ?? 0) }) : null}
-            {memory.short ? <> · {shortText(memory.short)}</> : !memory.taking_jobs ? <> · {t("memShort")}</> : null}
+            {memory.short ? <> · {memoryShortText(t, memory.short)}</> : !memory.taking_jobs ? <> · {t("memShort")}</> : null}
           </span>
           {aside.map(([name, back]) => (
             <span className="muted small" key={name}>{back ? t("memAside", { unit: unitWord(name), m: Math.max(1, Math.ceil(back / 60)) }) : t("memAsideNow", { unit: unitWord(name) })}</span>

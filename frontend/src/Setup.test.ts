@@ -8,6 +8,7 @@ import { Boundary } from "./Boundary";
 import { ApiProvider } from "./data";
 import i18n, { startI18n } from "./i18n";
 import { Setup } from "./pages/Setup";
+import { heldForMemory } from "./view";
 
 beforeAll(() => void startI18n("en"));
 
@@ -37,6 +38,23 @@ test("about when the model is tried again is said, in every language, for as lon
     expect(page(report(0))).not.toMatch(/\d\d:\d\d/); // then it is only memory it waits for
   }
   await i18n.changeLanguage("en");
+});
+
+test("how much is still short is said beside the amount, never as nothing, and why else memory is short in the same place", () => {
+  const says = (short: object | null) => page({ machine: "mini", at: 1_800_000_000, yield: { memory: { keep_free_gib: 2.5, keep_free_default_gib: 4, total_gib: 5.8, stepped_aside: {}, short } } }).match(/<span class="muted small" aria-live="polite">(.*?)<\/span>/)?.[1];
+  expect(says({ code: "below_keep", short_gib: 1.2 })).toBe("1.2 GB short of what you keep");
+  expect(says({ code: "below_keep", short_gib: 0 })).toBe("0.1 GB short of what you keep");
+  expect(says({ code: "pressure", level: "warn" })).toBe("the system says memory is tight");
+  expect(says(null)).toBe("");
+});
+
+test("once the owner has set another amount, nothing more is said of the one before", () => {
+  const said = (at: number, back_after_s: number, short_gib: number | null) => ({ at, yield: { memory: { short: short_gib === null ? null : { code: "below_keep", short_gib }, stepped_aside: { "mini.cpu": { for_s: 60, back_after_s } } } } }) as unknown as Parameters<typeof heldForMemory>[0];
+  expect(heldForMemory(said(1000, 540, 1.2))).toEqual({ short: { code: "below_keep", short_gib: 1.2 }, againAt: 1540 });
+  expect(heldForMemory(said(1000, 540, 1.2), 1001)).toEqual({ short: null, againAt: null }); // written before the change
+  expect(heldForMemory(said(1003, 0, 0.3), 1001)).toEqual({ short: { code: "below_keep", short_gib: 0.3 }, againAt: null });
+  expect(heldForMemory(said(1003, 0, null), 1001)).toEqual({ short: null, againAt: null }); // on its way back
+  expect(heldForMemory(null)).toEqual({ short: null, againAt: null });
 });
 
 test("a screen that cannot be drawn has something else in its place", () => {

@@ -6,8 +6,8 @@ import { useTranslation } from "react-i18next";
 import { ApiError } from "../api";
 import { useApi, usePoolView, useSetup } from "../data";
 import type { Creating, NewPool, Setup as SetupData } from "../host";
-import { setupLendable, setupLost } from "../view";
-import { paceText, useDownloadPace } from "../parts";
+import { heldForMemory, setupLendable, setupLost } from "../view";
+import { memoryShortText, paceText, useDownloadPace } from "../parts";
 
 const STEPS: Creating["step"][] = ["starting", "downloading", "measuring"];
 const GIB = 2 ** 30;
@@ -164,20 +164,20 @@ function KeepLess() {
   // still the field to fill in.
   const status = usePoolView().status;
   const memory = status?.yield?.memory ?? null;
-  // About when the model is tried again, with nothing changed. A lower amount is tried at once, if it is enough.
-  const aside = memory?.stepped_aside;
-  const after = aside && !Array.isArray(aside) ? Math.max(0, ...Object.values(aside).map((a) => a.back_after_s)) : 0;
-  const again = after && status?.at ? new Intl.DateTimeFormat(i18n.language, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format((status.at + after) * 1000) : null;
+  const [changedAt, setChangedAt] = useState(0);
+  const { short, againAt } = heldForMemory(status, changedAt);
+  const clock = new Intl.DateTimeFormat(i18n.language, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const save = async (text: string) => {
     const v = text.trim() === "" ? null : Number(text);
     if (v !== null && (!Number.isFinite(v) || v < 0 || v > (memory?.total_gib ?? Infinity))) return;
     if (memory && v === memory.keep_free_gib) return;
     await api.setYield({ keep_free_gib: v });
+    setChangedAt(Date.now() / 1000);
     await client.invalidateQueries({ queryKey: ["status"] });
   };
   return (
     <div className="stack">
-      {again ? <p>{t("setup.again", { time: again })}</p> : null}
+      {againAt !== null ? <p>{t("setup.again", { time: clock.format(againAt * 1000) })}</p> : null}
       <p className="muted">{t("setup.heldMemory")}</p>
       <label className="keep">
         <span className="name">{t("keepFree")}</span>
@@ -186,6 +186,7 @@ function KeepLess() {
           onBlur={(e) => save(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
         <span className="small">GB</span>
       </label>
+      <span className="muted small" aria-live="polite">{short ? memoryShortText(t, short) : null}</span>
     </div>
   );
 }
