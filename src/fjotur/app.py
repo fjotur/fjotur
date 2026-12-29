@@ -904,8 +904,9 @@ def _joined_but_held(status: dict | None) -> str:
     """What a machine that has joined says when what it lends is held for memory: it is in the pool, and need not be joined again."""
     processes = (status or {}).get("processes") or {}
     some = "the rest of what it lends runs; " if any(p.get("state") == "running" for p in processes.values()) else ""
-    return (f"joined, but {some or 'it lends nothing yet: '}this machine is short of memory (by how much is above). Close some programs "
-            "and it goes on by itself, or lower \"Keep for myself\" on its page (`fjotur open`); `fjotur status` says how it stands")
+    return (f"joined, but {some or 'it lends nothing yet: '}this machine is short of memory (by how much is above). Lower \"Keep for "
+            "myself\" under Memory on its page (`fjotur open`) and it goes on by itself; closing some programs may be enough too. "
+            "`fjotur status` says how it stands")
 
 
 def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float = 5.0, most_s: float = 1800.0,

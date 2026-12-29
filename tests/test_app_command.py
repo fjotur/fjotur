@@ -363,6 +363,7 @@ def test_a_machine_that_joined_and_is_short_of_memory_says_so_within_a_minute_an
     assert not follow(tmp_path, said.append, driver=False, clock=lambda: now[0], sleep=sleep)
     assert now[0] - 1000.0 <= 60 and "1.2 GiB short" in " ".join(said)
     assert said[-1].startswith("joined, but ") and words in said[-1] and "not started" not in said[-1]
+    assert said[-1].index("Keep for myself") < said[-1].index("closing some programs may")  # what works on every machine comes first
 
 
 def test_a_join_with_no_one_to_ask_lends_what_is_proposed_and_one_stopped_at_the_question_keeps_its_invite(tmp_path):
