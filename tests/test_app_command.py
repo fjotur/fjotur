@@ -346,6 +346,25 @@ def test_after_setting_up_the_owner_hears_what_it_is_doing_until_it_is_ready(tmp
     assert said[-1].startswith("not ready yet")
 
 
+@pytest.mark.parametrize("others, words", [({}, "it lends nothing yet"), ({"x.card": {"state": "running"}}, "the rest of what it lends runs")])
+def test_a_machine_that_joined_and_is_short_of_memory_says_so_within_a_minute_and_that_it_is_in_the_pool(tmp_path, others, words):
+    from fjotur import snapshot
+    from fjotur.app import follow
+
+    held = {"yielding": {"held": True, "why": "1.2 GiB short of what the owner keeps", "for": "memory"},
+            "processes": {"x.cpu": {"state": "held"}, **others}}
+    said, now = [], [1000.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        snapshot.write(tmp_path / "status.json", held, clock=lambda: now[0])
+
+    snapshot.write(tmp_path / "status.json", held, clock=lambda: now[0])
+    assert not follow(tmp_path, said.append, driver=False, clock=lambda: now[0], sleep=sleep)
+    assert now[0] - 1000.0 <= 60 and "1.2 GiB short" in " ".join(said)
+    assert said[-1].startswith("joined, but ") and words in said[-1] and "not started" not in said[-1]
+
+
 def test_a_join_with_no_one_to_ask_lends_what_is_proposed_and_one_stopped_at_the_question_keeps_its_invite(tmp_path):
     import re
 

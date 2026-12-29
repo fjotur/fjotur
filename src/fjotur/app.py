@@ -900,6 +900,14 @@ def _what_to_do(short_of: str, smaller: str | None) -> str:
             + (f"; {again}" if again else "; or lower \"Keep for myself\" on its page (`fjotur open`)"))
 
 
+def _joined_but_held(status: dict | None) -> str:
+    """What a machine that has joined says when what it lends is held for memory: it is in the pool, and need not be joined again."""
+    processes = (status or {}).get("processes") or {}
+    some = "the rest of what it lends runs; " if any(p.get("state") == "running" for p in processes.values()) else ""
+    return (f"joined, but {some or 'it lends nothing yet: '}this machine is short of memory (by how much is above). Close some programs "
+            "and it goes on by itself, or lower \"Keep for myself\" on its page (`fjotur open`); `fjotur status` says how it stands")
+
+
 def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float = 5.0, most_s: float = 1800.0,
            model: str | None = None, smaller: str | None = None) -> bool:
     """Say what the machine is doing until it is ready (or ``most_s`` has gone by, or the host gave up on a process
@@ -919,10 +927,12 @@ def follow(here: pathlib.Path, say, *, driver: bool, clock, sleep, every: float 
         said = lines
         if ready(status, pool, driver):
             return True
-        short_of = cannot_start(status, model) if driver else None
+        short_of = cannot_start(status, model)
+        if not driver and short_of == "disk":  # (another of the pool's models may still fit: which do is the host's to find out)
+            short_of = None
         held_since = (held_since if held_since is not None else clock()) if short_of == "memory" else None
         if short_of == "disk" or (held_since is not None and clock() - held_since >= HELD_FOR_MEMORY_S):
-            say(_what_to_do(short_of, smaller))
+            say(_what_to_do(short_of, smaller) if driver else _joined_but_held(status))
             return False
         if stopped_for_good(status, driver):
             say(f"not ready: the host gave up on {', '.join(stopped_for_good(status, driver))} (why is above); "
