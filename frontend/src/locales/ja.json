@@ -100,6 +100,8 @@
   "pausedNow": "一時停止中",
   "stopping": "停止中",
   "errorGeneric": "エラーが発生しました：{{msg}}",
+  "broke": "この画面で問題が発生しました。",
+  "reload": "再読み込み",
   "offlineHost": "このマシンの Fjotur に接続できないので、まだ動いているか確認してください。",
   "restarting": "再起動中です。少し待てば自動で戻ります。",
   "leaveInTerminal": "今のところ、プールから退出するにはターミナルで fjotur leave を実行してください。",

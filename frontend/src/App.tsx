@@ -18,6 +18,7 @@ import { BatchNew } from "./pages/BatchNew";
 import { BatchDetail } from "./pages/BatchDetail";
 import { Work } from "./pages/Work";
 import { Setup } from "./pages/Setup";
+import { Boundary, Broke } from "./Boundary";
 import { Mark } from "./parts";
 import { Icon, SCREEN_ICONS, THEME_ICONS } from "./icons";
 import { applyTheme, keepTheme, nextTheme, savedTheme, type Theme } from "./theme";
@@ -120,7 +121,8 @@ export function App() {
     return (
       <>
         <header className="top"><span className="brand"><Mark />Fjotur</span>{languages}</header>
-        <Setup />
+        {/* A machine in a pool, one being made too, has its own screen: where its memory is set, whatever became of this one. */}
+        <Boundary instead={<Boundary instead={<Broke />}><Device /></Boundary>}><Setup /></Boundary>
       </>
     );
   }
@@ -140,7 +142,7 @@ export function App() {
       <div className="main">
         {error ? <p className="banner" role="alert">{unreachable ? t("offlineHost") : t("errorGeneric", { msg: (error as Error).message })}</p> : null}
         {notice ? <p className="banner" role="status">{t(notice.key, notice.vars ?? {})}</p> : null}
-        {usage && asksUsage(usage) ? <UsageAsk usage={usage} /> : <Screen />}
+        {usage && asksUsage(usage) ? <UsageAsk usage={usage} /> : <Boundary key={screen} instead={<Broke />}><Screen /></Boundary>}
       </div>
     </div>
   );

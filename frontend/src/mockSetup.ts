@@ -64,6 +64,7 @@ export function mockSetup(clock: () => number, start: string | null) {
         throw new ApiError("unreachable", "the host is restarting as the pool's driver");
       }
       const now = stage === "creating" ? creating() : null;
+      if (stage !== "no_pool") return { stage, machine: { name: base.machine.name }, models: [] as Setup["models"], creating: now } as Setup; // as the host says it: nothing else
       const memory = { ...base.memory, keep_free_gib: keepFree };
       return structuredClone({ ...base, stage, memory, creating: now });
     },

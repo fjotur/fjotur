@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../api";
-import { useApi, useSetup } from "../data";
+import { useApi, usePoolView, useSetup } from "../data";
 import type { Creating, NewPool, Setup as SetupData } from "../host";
 import { setupLendable, setupLost } from "../view";
 import { paceText, useDownloadPace } from "../parts";
@@ -132,7 +132,7 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
       {held && !lost ? (
         <div className="stack" aria-live="polite">
           <p>{error!.for ? t("setup.held", { why: t(`heldFor.${error!.for}`, { defaultValue: error!.for }) }) : t("setup.heldPlain")}</p>
-          {error!.for === "memory" ? <KeepLess setup={setup} /> : null}
+          {error!.for === "memory" ? <KeepLess /> : null}
         </div>
       ) : error || lost ? (
         <div className="stack" role="alert">
@@ -156,24 +156,27 @@ function Making({ setup, answeredAt }: { setup: SetupData; answeredAt: number })
 
 // Held for memory while making the pool: the owner keeps more than is free. The page that holds "Keep for myself" is not
 // reachable until the pool is made, so the field is here; a lower amount lets measuring go on.
-function KeepLess({ setup }: { setup: SetupData }) {
+function KeepLess() {
   const { t } = useTranslation();
   const api = useApi();
   const client = useQueryClient();
+  // The setup answer says nothing of it once the pool is being made. Where the machine's own report does not either, there is
+  // still the field to fill in.
+  const memory = usePoolView().status?.yield?.memory ?? null;
   const save = async (text: string) => {
     const v = text.trim() === "" ? null : Number(text);
-    if (v !== null && (!Number.isFinite(v) || v < 0 || v > setup.machine.memory_total_gib)) return;
-    if (v === setup.memory.keep_free_gib) return;
+    if (v !== null && (!Number.isFinite(v) || v < 0 || v > (memory?.total_gib ?? Infinity))) return;
+    if (memory && v === memory.keep_free_gib) return;
     await api.setYield({ keep_free_gib: v });
-    await client.invalidateQueries({ queryKey: ["setup"] });
+    await client.invalidateQueries({ queryKey: ["status"] });
   };
   return (
     <div className="stack">
       <p className="muted">{t("setup.heldMemory")}</p>
       <label className="keep">
         <span className="name">{t("keepFree")}</span>
-        <input className="field" type="number" min={0} max={setup.machine.memory_total_gib} step={1} inputMode="decimal"
-          key={`keep-${setup.memory.keep_free_gib}`} defaultValue={setup.memory.keep_free_gib ?? ""} placeholder={gib(setup.memory.keep_free_default_gib)}
+        <input className="field" type="number" min={0} max={memory?.total_gib ?? undefined} step={1} inputMode="decimal"
+          key={`keep-${memory?.keep_free_gib}`} defaultValue={memory?.keep_free_gib ?? ""} placeholder={memory?.keep_free_default_gib == null ? undefined : gib(memory.keep_free_default_gib)}
           onBlur={(e) => save(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
         <span className="small">GB</span>
       </label>

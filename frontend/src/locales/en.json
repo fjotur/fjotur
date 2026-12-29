@@ -100,6 +100,8 @@
   "pausedNow": "Paused",
   "stopping": "Stopping",
   "errorGeneric": "Something went wrong: {{msg}}",
+  "broke": "Something went wrong on this screen.",
+  "reload": "Reload",
   "offlineHost": "Fjotur on this machine can't be reached, so please check that it's still running.",
   "restarting": "Restarting; it will be back on its own in a moment.",
   "leaveInTerminal": "For now, to leave the pool, run fjotur leave in a terminal.",

@@ -10,6 +10,7 @@ import { ChatProvider } from "./chatState";
 import { ArrangementProvider, memoryArrangement, storageArrangement } from "./arrangement";
 import { pickLanguage, startI18n } from "./i18n";
 import { App } from "./App";
+import { Boundary, Broke } from "./Boundary";
 import { applyTheme, savedTheme } from "./theme";
 import { keptToken, takeToken, tokenIn } from "./wayIn";
 import "./styles.css";
@@ -38,7 +39,7 @@ async function start() {
         <ApiProvider api={api}>
           <ChatProvider store={chats}>
             <ArrangementProvider store={arrangement}>
-              <App />
+              <Boundary instead={<Broke />}><App /></Boundary>
             </ArrangementProvider>
           </ChatProvider>
         </ApiProvider>

@@ -100,6 +100,8 @@
   "pausedNow": "已暫停",
   "stopping": "正在停止",
   "errorGeneric": "發生錯誤：{{msg}}",
+  "broke": "這個畫面出了問題。",
+  "reload": "重新整理",
   "offlineHost": "連不上這台機器上的 Fjotur，請確認它還在執行。",
   "restarting": "正在重新啟動，稍等一下就會自動恢復。",
   "leaveInTerminal": "目前要退出運算池，請在終端機執行 fjotur leave。",
