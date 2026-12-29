@@ -6,7 +6,7 @@ import { beforeAll, expect, test } from "vitest";
 import type { Api } from "./api";
 import { Boundary } from "./Boundary";
 import { ApiProvider } from "./data";
-import { startI18n } from "./i18n";
+import i18n, { startI18n } from "./i18n";
 import { Setup } from "./pages/Setup";
 
 beforeAll(() => void startI18n("en"));
@@ -26,6 +26,17 @@ test("a model stopped for memory while the pool is made leaves the screen standi
   const said = html.replace(/<[^>]*>/g, "");
   expect(said).toContain("has stepped aside for now"); // and why
   for (const nothing of [null, { machine: "mini" }, { machine: "mini", yield: { memory: null } }]) expect(page(nothing), JSON.stringify(nothing)).toMatch(/<input(?![^>]*placeholder)[^>]*type="number"/); // no amount to show, and still one to give
+});
+
+test("about when the model is tried again is said, in every language, for as long as that is known", async () => {
+  const at = new Date(2026, 11, 26, 3, 50).getTime() / 1000;
+  const report = (back_after_s: number) => ({ machine: "mini", at, yield: { memory: { keep_free_gib: 2.5, keep_free_default_gib: 4, total_gib: 5.8, stepped_aside: { "mini.cpu": { for_s: 600 - back_after_s, back_after_s } } } } });
+  for (const [lang, said] of [["en", "It tries again at about 04:00."], ["zh-Hant", "大約 04:00 會再試一次。"], ["zh-Hans", "大约 04:00 会再试一次。"], ["ja", "04:00 ごろにもう一度試します。"]] as const) {
+    await i18n.changeLanguage(lang);
+    expect(page(report(600))).toContain(said);
+    expect(page(report(0))).not.toMatch(/\d\d:\d\d/); // then it is only memory it waits for
+  }
+  await i18n.changeLanguage("en");
 });
 
 test("a screen that cannot be drawn has something else in its place", () => {
