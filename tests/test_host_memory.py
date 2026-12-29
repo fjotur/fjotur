@@ -332,3 +332,60 @@ def test_what_a_model_takes_beyond_what_it_was_looked_to_need_is_seen_in_what_is
     reader.available = 3.9
     run(lent, clock, 30)
     assert lent.held() == {"mac.cpu"}
+
+
+def small_machine(keep_free_gib=None, available=5.0):
+    """A machine of 6 GB making a pool of the smallest model: with the usual 4 GiB kept, the model is stopped."""
+    reader = Reader(total_gib=5.77, available_gib=available)
+    lent, clock, told, said = lending(reader, models={"small.cpu": int(1.2 * GIB)}, jobs=(), keep_free_gib=keep_free_gib)
+    run(lent, clock, 10)
+    assert lent.held() == {"small.cpu"}
+    return reader, lent, clock, said
+
+
+def test_a_model_comes_back_at_once_where_its_owner_keeps_less_and_it_fits():
+    reader, lent, clock, said = small_machine()
+    lent.change(keep_free_gib=2.5)  # 5.0 - 1.2 - 2.5: fits, and never by the usual margin of 2 GiB
+    assert lent.status()["stepped_aside"]["small.cpu"]["back_after_s"] == 0
+    run(lent, clock, 10)
+    assert lent.held() == frozenset() and said[-1] == "MEMORY: small.cpu came back"
+    run(lent, clock, 1200)
+    assert lent.held() == frozenset()
+
+
+def test_an_amount_that_is_still_too_much_neither_brings_it_back_nor_starts_and_stops_it():
+    reader, lent, clock, said = small_machine()
+    before = len(said)
+    lent.change(keep_free_gib=3.7)  # 5.0 - 1.2 - 3.7: a tenth of a GiB, less than it is to have
+    run(lent, clock, 2000)
+    assert lent.held() == {"small.cpu"} and len(said) == before
+    reader.available = 5.3  # its owner closed a program: their word still stands
+    run(lent, clock, 10)
+    assert lent.held() == frozenset()
+
+
+def test_its_owner_s_word_holds_once_and_the_usual_waits_after_that():
+    reader, lent, clock, said = small_machine()
+    lent.change(keep_free_gib=2.5)
+    run(lent, clock, 10)
+    reader.available = 3.0  # short again: another program took it
+    run(lent, clock, 40)
+    assert lent.held() == {"small.cpu"}
+    reader.available = 5.0
+    run(lent, clock, OUT_S + BACK_S + 60)
+    assert lent.held() == {"small.cpu"}  # 1.3 GiB to spare, and the margin is 2: as it was before
+
+
+def test_keeping_more_or_as_much_or_lending_otherwise_is_no_word_to_come_back():
+    reader, lent, clock, said = small_machine(keep_free_gib=4.0)
+    for change in ({"keep_free_gib": 4.0}, {"keep_free_gib": 4.5}, {"lend_at_most_gib": 3.0}, {"short_of_memory": "move_model"}):
+        lent.change(**change)
+        run(lent, clock, 60)
+        assert lent.held() == {"small.cpu"}, change
+
+
+def test_the_usual_kept_again_in_place_of_a_larger_amount_is_keeping_less():
+    reader, lent, clock, said = small_machine(keep_free_gib=5.0, available=5.6)
+    lent.change(keep_free_gib=None)  # 4 GiB, the default: 5.6 - 1.2 - 4 is 0.4
+    run(lent, clock, 10)
+    assert lent.held() == frozenset()

@@ -16,7 +16,9 @@ job here is stopped (it goes back in the line, maybe to another machine) or the 
 the model on the other machines), as ``short_of_memory`` says, and the other after that if it still lasts. Each stop is
 waited for until the job's processes are gone, and memory is looked at again before the next. When the system itself
 says memory is critical, everything lent goes at once. A model that stepped aside stays out at least ``OUT_S`` and comes
-back once there has been room for it for ``BACK_S``.
+back once there has been room for it for ``BACK_S``. Where the owner keeps less for themselves meanwhile, that is their
+word to try again: it comes back as soon as it fits beside what they keep now, as it would had the host been started
+again, and once only; should it have to go again, the usual waits hold.
 
 A model unit held outside its hours (``hours``) is not lent then, and its share is not set aside: command jobs may take
 it. When its hours begin it waits, its share still not set aside (a job running then is not stopped for it), until
@@ -44,6 +46,7 @@ FOR_ANSWERS = GIB  # beside a model's file: what it remembers of the conversatio
 OUT_S = 600.0  # a model that stepped aside stays out this long: each hand-over pauses the model about a minute
 FULL_SOON_S = 5.0  # a limit that would be full this soon, at the rate something else fills it, is not waited on
 BACK_S = 120.0  # and comes back once there has been room for it this long
+ASKED_ROOM = GIB // 4  # what is to be left beside it for a model to come back at its owner's word
 BUSY_S = 60.0  # a model unit that worked this recently is answering
 
 
@@ -95,6 +98,7 @@ class Lending:
         self._low_since: float | None = None
         self._room_since: float | None = 0.0 - TAKE_AGAIN_S  # taken from the start where there is room
         self._back_since: float | None = None
+        self._asked_back = False  # its owner keeps less since the models went: they may come back without the usual waits
         self._worked: dict[str, float] = {}  # model unit -> when it last worked (now, while it works)
         self._working: dict[str, bool] = {}
         self._no_jobs_since: float | None = None  # the job workers said none of theirs runs here
@@ -106,8 +110,12 @@ class Lending:
     # -- settings, changed from the page ---------------------------------------------------------------------------
 
     def change(self, **values) -> None:
+        total = self.reading.total_bytes if self.reading is not None else None
+        kept = self.keep_bytes(total) if total is not None else None
         for key, value in values.items():
             setattr(self, key, value)
+        if self.out and kept is not None and self.keep_bytes(total) < kept:
+            self._asked_back, self._back_since = True, None
 
     def set_away(self, names) -> None:
         """The model units outside their hours now. One whose hours have begun waits for room like one that stepped
@@ -303,7 +311,7 @@ class Lending:
     def _step_aside(self, names: list[str], now: float) -> None:
         for name in names:
             self.out[name] = now
-        self._back_since = None
+        self._back_since, self._asked_back = None, False
         self._settling_until = now + SETTLE_S
         self._did(f"{', '.join(names)} stepped aside: {self.why}", now, "stepped_aside", units=list(names))
 
@@ -311,14 +319,15 @@ class Lending:
         if not self.out:
             return
         # The models' shares are set aside while they are out too, so room here is room for them to come back into.
-        if low or headroom < margin or now - max(self.out.values()) < OUT_S:
+        asked = self._asked_back
+        if low or headroom < (min(margin, ASKED_ROOM) if asked else margin) or (not asked and now - max(self.out.values()) < OUT_S):
             self._back_since = None
             return
         self._back_since = self._back_since if self._back_since is not None else now
-        if now - self._back_since >= BACK_S:
+        if now - self._back_since >= (LOW_FOR_S if asked else BACK_S):
             names = sorted(self.out)
             self.out.clear()
-            self._back_since = None
+            self._back_since, self._asked_back = None, False
             self._did(f"{', '.join(names)} came back", now, "came_back", units=names)
 
     def _maybe_open(self, now: float, low: bool, headroom: int, margin: int) -> None:
@@ -376,6 +385,6 @@ class Lending:
                 "limit_gib": round(r.limit_bytes / GIB, 2) if r and r.limit_bytes is not None else None, "pressure": r.pressure if r else None,
                 "models_gib": round(sum(self.models.values()) / GIB, 2), "room_gib": self.room_gib,
                 "taking_jobs": self.take_new, "short": self.short,
-                "stepped_aside": {name: {"for_s": round(now - since), "back_after_s": max(0, round(since + OUT_S - now))}
+                "stepped_aside": {name: {"for_s": round(now - since), "back_after_s": 0 if self._asked_back else max(0, round(since + OUT_S - now))}
                                   for name, since in self.out.items()},
                 "last": {**self.last[2], "ago_s": round(now - self.last[1])} if self.last else None}
