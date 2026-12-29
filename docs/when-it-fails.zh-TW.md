@@ -91,6 +91,30 @@ fjotur logs
 
 **還是不行的話，請附上**：完整的訊息，以及 `fjotur logs FAILED -n 100` 印出來的內容。
 
+### 新裝的 Windows 下載不了模型
+
+```
+… cannot be had here: … from https://huggingface.co/…: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1035)> …
+```
+
+1.11.3 和更早的版本會遇到。上面是 `fjotur status` 印出的訊息；網頁上寫的是「下載失敗」，後面接同一段英文。
+
+**代表什麼**：Windows 還沒存下確認這個網站身分用的根憑證。
+
+**怎麼做**：
+
+1. 在那台電腦上打開 Windows PowerShell，執行下面這行。它只是向那個網站要一次網頁，Windows 就會存下這張憑證。
+
+   ```powershell
+   Invoke-WebRequest -UseBasicParsing https://huggingface.co
+   ```
+
+2. 執行 `fjotur install`。Fjotur 會重新啟動，並馬上再下載。
+
+**還是不行的話，請附上**：完整的訊息，以及 `fjotur logs FAILED -n 100` 印出來的內容。
+
+不要關掉憑證檢查，也不要安裝別人傳給你的憑證。
+
 ### 「這台暫時停下來了」
 
 在終端機裡是「stepping aside: …」，或「not started: this machine is short of memory」。

@@ -98,6 +98,32 @@ needs and how much there is, or why the download stopped.
 
 **If it still fails, attach:** the whole message, and what `fjotur logs FAILED -n 100` prints.
 
+### The model does not download on a newly installed Windows
+
+```
+… cannot be had here: … from https://huggingface.co/…: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1035)> …
+```
+
+This happens with version 1.11.3 and earlier. `fjotur status` says the words above, and the page says "The download failed"
+with the same words.
+
+**What it means:** Windows has not yet stored the root certificate that confirms this website is the real one.
+
+**What to do:**
+
+1. Open Windows PowerShell on that computer and run this. It only asks for the website's page, and Windows then stores the
+   certificate.
+
+   ```powershell
+   Invoke-WebRequest -UseBasicParsing https://huggingface.co
+   ```
+
+2. Run `fjotur install`, which starts Fjotur again, and the download with it.
+
+**If it still fails, attach:** the whole message, and what `fjotur logs FAILED -n 100` prints.
+
+Do not turn off certificate checks, and do not install a certificate someone sends you.
+
 ### "This machine has stepped aside for now"
 
 In a terminal: "stepping aside: …", or "not started: this machine is short of memory".
