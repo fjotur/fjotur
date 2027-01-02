@@ -9,7 +9,7 @@ from fjotur.capability import Capabilities, Source, Timing, UnknownFormat, dumps
 from fjotur.contract import ChunkRef, Part, Slot
 from fjotur.dispatch import GuessCosts, GuessForBatch, HelpTheWaiting
 from fjotur.measure import survey
-from fjotur.place import Concurrency, Link, ModelFacts
+from fjotur.place import Concurrency, Link, ModelFacts, NoPlacement
 from fjotur.tolerance import Profile
 
 WHOLE, SMALL = ChunkRef("m"), ChunkRef("small")
@@ -443,3 +443,14 @@ def test_a_device_that_says_its_room_by_length_is_given_the_room_for_the_context
     assert "a" in {s.device for s in short.serving.plan.chosen.stages}
     longer = plan_from(described(), WHOLE, agents, "a", HelpTheWaiting(), min_gain=0.99, context_tokens=8192)
     assert {s.device for s in longer.serving.plan.chosen.stages} == {"b"}  # no room on a for a request this long
+
+
+def test_every_search_for_a_layout_is_told_and_those_for_what_would_make_it_fit():
+    told = []
+    plan_from(described(), WHOLE, devices(), "a", HelpTheWaiting(), min_gain=0.99, searched=lambda: told.append(1))
+    assert told
+    told.clear()
+    with pytest.raises(NoPlacement) as refused:
+        plan_from(described(), WHOLE, devices(), "a", HelpTheWaiting(), headroom=1e-9, searched=lambda: told.append(1))
+    before = len(told)
+    assert before and refused.value.missing is not None and len(told) > before

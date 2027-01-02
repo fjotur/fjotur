@@ -100,6 +100,10 @@ def test_what_the_model_writes_after_its_calls_is_text_and_a_call_cut_after_them
     cut = list(CallsAt(Reply([call, "\n<tool_call>\n<function=se"], True), FunctionTags(), TOOLS, kept=True))
     assert len(cut) == 1 and isinstance(cut[0], Calls)
     assert list(CallsAt(Reply(["<tool_call>\n<function=se"], True), FunctionTags(), TOOLS, kept=True)) == []
+    # One more closing mark after a complete call is the model's own writing too, whether or not it was cut there.
+    for limit in (True, False):
+        stray = list(CallsAt(Reply([call, "</tool_call>mode>"], limit), FunctionTags(), TOOLS, kept=True))
+        assert [c["function"] for c in stray[0].calls] == [c["function"] for c in cut[0].calls] and stray[1:] == ["</tool_call>mode>"]
     assert list(CallsAt(Reply(["<tool_call>\n<function=se"], False), FunctionTags(), TOOLS)) == ["<tool_call>\n<function=se"]
 
 

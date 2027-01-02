@@ -341,3 +341,59 @@ def test_a_conversation_or_a_tool_of_the_wrong_shape_is_refused_in_words_not_wit
     for parameters in (5, [1], {"properties": 5}, {"properties": ["a"]}):
         with pytest.raises(Refused, match="JSON schema of an object"):
             an_entry().submit("m", "x", tools=[{"type": "function", "function": {"name": "f", "parameters": parameters}}], **asks)
+
+
+def test_a_line_that_says_how_long_it_is_laid_out_for_is_told_what_a_request_was_taken_for_and_a_cut_answer_hit_its_limit():
+    given = {}
+
+    class Laid:
+        context = 16
+
+        def submit(self, job, tokens, max_tokens, sampling, **options):
+            given.update(options, max_tokens=max_tokens)
+            answer = iter([(11, False)])
+            return type("Cut", (), {"__iter__": lambda s: s, "__next__": lambda s: next(answer), "most": 1, "close": lambda s: None})()
+
+    entry = Entry({"m": Model(Laid(), Letters(), 64)}, lambda: "job", Clock())
+    reply = entry.submit("m", "abc", max_tokens=20, kind="interactive", equivalence="distribution")
+    assert given["taken_for"] == 64 and given["max_tokens"] == 20  # what it was looked at against, not what stands now
+    assert "".join(reply) == "l" and reply.hit_the_limit
+
+
+def test_the_line_is_told_what_any_conversation_with_the_same_instructions_begins_with_where_the_codec_knows():
+    class Begins(Letters):
+        def encode(self, prompt):
+            return [ord(c) for c in prompt]
+
+        def begins(self, prompt, tokens):
+            assert list(tokens) == self.encode(prompt)
+            return 1
+
+    for codec, told in ((Begins(), {"begins": 1}), (Letters(), {})):
+        entry, given = an_entry(codec=codec), []
+        line = entry._models["m"].line
+        submit = line.submit
+        line.submit = lambda *args, **more: given.append(more) or submit(*args, **more)
+        list(entry.submit("m", "hey", kind="interactive", equivalence="distribution", max_tokens=2))
+        assert {key: value for key, value in given[0].items() if key == "begins"} == told
+
+
+def test_the_line_is_told_how_much_of_a_prompt_opens_its_answer_where_the_codec_knows():
+    class Opens(Letters):
+        thinking, asked = "optional", []
+
+        def encode(self, prompt, thinking=None):
+            return [ord(c) for c in prompt] + [7, 8]
+
+        def opening(self, tokens, thinking=None):
+            self.asked.append((list(tokens), thinking))
+            return 2
+
+    for codec, told in ((Opens(), {"opening": 2}), (Letters(), {})):
+        entry, given = an_entry(codec=codec), []
+        line = entry._models["m"].line
+        submit = line.submit
+        line.submit = lambda *args, **more: given.append(more) or submit(*args, **more)
+        list(entry.submit("m", "hey", kind="interactive", equivalence="distribution", max_tokens=2, **({"thinking": False} if told else {})))
+        assert {key: value for key, value in given[0].items() if key == "opening"} == told
+    assert Opens.asked == [([*map(ord, "hey"), 7, 8], False)]

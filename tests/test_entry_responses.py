@@ -122,12 +122,29 @@ def test_items_are_read_as_the_entry_takes_them():
     with serving(codec=codec) as (server, _, _):
         assert call(server, {"model": "m", "instructions": "You code.", "input": given, "tools": TOOLS,
                              "max_output_tokens": 2})[0] == 200
-        system, developer, user, assistant, first, second = codec.prompt
-        assert system == {"role": "system", "content": "You code."} and developer == {"role": "system", "content": "be careful"}
+        system, user, assistant, first, second = codec.prompt
+        assert system == {"role": "system", "content": "You code.\n\nbe careful"}
         assert user == {"role": "user", "content": "[An image here, which this model does not read]what is this"}
         assert assistant["content"] == "Let me look." and assistant["reasoning_content"] == "think"
         assert [c["function"]["name"] for c in assistant["tool_calls"]] == ["goals.create_goal", "exec_command"]
         assert first == {"role": "tool", "tool_call_id": "c1", "content": "ok"} and second["content"] == "a.py"
+
+
+def test_system_text_is_one_message_at_the_start_whatever_the_client_sends():
+    says = lambda role, text: {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}  # noqa: E731
+    thought = {"type": "reasoning", "summary": [], "content": [{"type": "reasoning_text", "text": "hm"}]}
+    for instructions, given, expected in (
+            ("You code.", [says("developer", "a"), says("system", "b"), says("user", "hi")], [("system", "You code.\n\na\n\nb"), ("user", "hi")]),
+            (None, [says("developer", "a"), says("user", "hi")], [("system", "a"), ("user", "hi")]),
+            # one that comes later stays where it is, and what was said before it begins as it did
+            ("You code.", [says("user", "hi"), says("assistant", "yes"), says("developer", "now ask first"), says("user", "go on")],
+             [("system", "You code."), ("user", "hi"), ("assistant", "yes"), ("user", "now ask first"), ("user", "go on")]),
+            (None, [thought, says("developer", "a"), says("assistant", "yes"), says("user", "hi")], [("user", "a"), ("assistant", "yes"), ("user", "hi")])):
+        codec = Seen()
+        with serving(codec=codec) as (server, _, _):
+            asked = {"model": "m", "input": given, "max_output_tokens": 2, **({"instructions": instructions} if instructions else {})}
+            assert call(server, asked)[0] == 200
+            assert [(m["role"], m["content"]) for m in codec.prompt] == expected
 
 
 def test_what_codex_sends_with_every_request_is_taken_and_what_needs_a_kept_response_is_refused():

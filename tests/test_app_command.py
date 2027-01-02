@@ -2,6 +2,7 @@ import io
 import json
 import pathlib
 import ssl
+import time
 
 import pytest
 
@@ -36,7 +37,8 @@ def run(argv, tmp, **more):
     more.setdefault("port_free", lambda port: True)  # nor its ports, where a pool may run
     more.setdefault("listening", lambda port: False)
     more.setdefault("page_answers", lambda port: False)  # nor a page of its own
-    code = main(argv, environ={}, out=out, system="Darwin", home=tmp, run_host=more.pop("run_host", lambda words: None), **more)
+    more.setdefault("temporary", tmp / "nothing here")  # nor what is in its temporary folder
+    code = main(argv, environ={}, out=out, system=more.pop("system", "Darwin"), home=tmp, run_host=more.pop("run_host", lambda words: None), **more)
     return code, out.getvalue()
 
 
@@ -65,10 +67,17 @@ def test_status_shows_now_and_a_stale_state_as_the_last_known(tmp_path):
                                               "refused": {"cpu": "with the units before it, lends more of the machine's memory than its 16.0 GiB"},
                                               "processes": sup.snapshot()}, clock=lambda: 1000.0)
     _, now = run(["status", "--settings", str(settings)], tmp_path, clock=lambda: 1003.0)
-    assert "pc: lends to the pool; joins 100.0.0.1:47311 (as of 3 s ago)" in now
+    assert "pc: in the pool, and lends nothing right now; joins 100.0.0.1:47311 (as of 3 s ago)" in now
     assert "stepping aside: the owner is using this machine" in now  # this machine's owner sees why; the pool does not
     assert "pc.card (whole on the cuda, 10 GiB): held" in now and "pc.cpu: cannot run here" in now
     assert "last said" not in now  # its stopping when held is not a failure: why it is held is said above
+    said = snapshot.read(tmp_path / "status.json", lambda: 1000.0)[0]
+    said["lent"]["pc.card"]["given_gib"] = 1.2
+    said.update(yielding={"held": True, "why": "0.1 GiB short of what the owner keeps", "for": "memory"},
+                **{"yield": {"memory": {"stepped_aside": {"pc.card": {"for_s": 290, "back_after_s": 310, "lacks_gib": 0.5}}}}})
+    snapshot.write(tmp_path / "status.json", said, clock=lambda: 1000.0)
+    _, held = run(["status", "--settings", str(settings)], tmp_path, clock=lambda: 1003.0)
+    assert "it was 0.1 GiB short" in held and "stepping aside" not in held and "now held for memory until 0.5 GiB more is free" in held and "looked at again in 6 min" in held  # what it waits for now, not only why it went
     _, later = run(["status", "--settings", str(settings)], tmp_path, clock=lambda: 1000.0 + 600)
     assert "LAST KNOWN, 10 min ago: the host is not running" in later
     _, nothing = run(["status", "--settings", str(tmp_path / "none" / "host.toml")], tmp_path)
@@ -112,6 +121,28 @@ def test_logs_endpoint_and_jobs_go_through_the_one_command(tmp_path):
     seen = []
     code, _ = run(["jobs", "status", "k", "--folder", "/f"], tmp_path, run_jobs=lambda words, environ, out: seen.append(words) or 0)
     assert code == 0 and seen == [["status", "k", "--folder", "/f"]]
+
+
+def test_the_number_of_lines_asked_for_is_not_taken_for_a_unit(tmp_path):
+    settings = tmp_path / "host.toml"
+    settings.write_text('weights = []\n')
+    lines = [f"2026-12-25 09:00:00 [front] line {i}" if i % 2 else f"2026-12-25 09:00:00 line {i}" for i in range(1, 201)]
+    (tmp_path / "host.log").write_text("\n".join(lines) + "\n")
+
+    def logs(*words):
+        code, said = run(["logs", *words, "--settings", str(settings)], tmp_path)
+        return code, said.rstrip("\n")
+
+    assert logs("-n", "100") == (0, "\n".join(lines[-100:]))
+    assert logs() == (0, "\n".join(lines[-40:])) and logs("-n", "500") == (0, "\n".join(lines))
+    fronts = [line for line in lines if "[front]" in line]
+    assert logs("front", "-n", "5") == logs("-n", "5", "front") == (0, "\n".join(fronts[-5:]))
+    # any word a line has, not only a unit's name: docs/when-it-fails.md has people look for `FAILED` so
+    (tmp_path / "host.log").write_text("\n".join([*lines, "2026-12-25 09:01:00 DOWNLOAD FAILED Qwen/small: no room", *lines]) + "\n")
+    assert logs("FAILED", "-n", "100") == logs("-n", "100", "FAILED") == (0, "2026-12-25 09:01:00 DOWNLOAD FAILED Qwen/small: no room")
+    for wrong in (["-n"], ["-n", "many"], ["-n", "0"], ["-n", "-3"], ["-n", "front"]):
+        code, said = logs(*wrong)
+        assert code == 2 and "`fjotur logs -n 100`" in said, wrong
 
 
 def test_the_supervisors_snapshot_says_each_process_as_it_is_now():
@@ -255,6 +286,138 @@ def test_a_new_pool_serves_the_larger_default_on_a_machine_lending_enough_now_an
         assert [u.memory_gib for u in read_settings(settings.read_text()).units] == [lent]  # what the model takes, not a quarter
 
 
+def test_a_machine_with_too_little_memory_for_the_smallest_model_is_told_before_a_pool_is_made(tmp_path):
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import read_settings
+
+    gib, small = 1024**3, "Qwen/Qwen2.5-0.5B-Instruct"
+
+    def create(folder, *named, available=4.0):  # 8 GiB, 4 of them its owner's
+        settings = tmp_path / folder / "host.toml"
+        return settings, *run(["pool", "create", "--no-wait", "--yes", "--settings", str(settings), *named], tmp_path, reach=Reach(),
+                              stock=lambda: A_MAC, memory_now=lambda: Reading(8 * gib, int(available * gib)))
+    settings, code, said = create("short", available=3.0)
+    assert code == 2 and not settings.exists() and "no pool was made" in said and "close some programs" in said
+    assert "beside the 4.0 GiB kept free for you this machine can lend 0.0 GiB now" in said
+    assert "3.0 GiB more is free" in said and "needs 2.0 GiB to keep running" in said and "pool create --keep-free-gib" not in said and "fjotur join" in said and f"`fjotur pool create --model {small}`" in said
+    settings, code, said = create("said by its owner", "--keep-free-gib", "3", available=4.0)
+    assert code == 2 and not settings.exists() and "--keep-free-gib 2`" in said and "1.0 GiB more is free" in said
+    settings, code, said = create("keeps less", "--keep-free-gib", "2", available=4.5)
+    assert code == 0 and read_settings(settings.read_text()).keep_free_gib == 2 and "worked_out" not in settings.read_text().split("[yield]")[1]
+    for free, less, more in ((5.1, "3.1", "0.9"), (4.0, "2", "2.0"), (3.7, "1.7", "2.3")):  # it would run with less open: its owner says, not Fjotur
+        settings, code, said = create("busy", available=free)
+        assert code == 2 and not settings.exists() and "beside the 4.0 GiB kept free for you" in said
+        assert f"--keep-free-gib {less}`" in said and f"{more}" in said.split("until ")[1].split(" GiB")[0]
+    for system, code_there in (("Darwin", 0), ("Linux", 2), ("Windows", 2)):  # what Fjotur's own programs take is asked for beside it but on a Mac
+        code, said = run(["pool", "create", "--no-wait", "--yes", "--settings", str(tmp_path / system / "host.toml"), "--keep-free-gib", "2"], tmp_path,
+                         reach=Reach(), stock=lambda: A_MAC, memory_now=lambda: Reading(8 * gib, int(3.3 * gib)), system=system)
+        assert code == code_there and (tmp_path / system / "host.toml").exists() is (code == 0), said
+    for wrong in ("some", "nan", "inf", "-1"):
+        settings, code, said = create("no number", "--keep-free-gib", wrong)
+        assert code == 2 and not settings.exists() and "a number" in said
+    settings, code, said = create("others", "--model", small)  # named: other machines are to lend the rest
+    made = read_settings(settings.read_text())
+    assert code == 0 and made.front.model == small and made.units[0].memory_gib == 1.2  # what it takes, for when there is room; not the 0 there was
+    settings, code, said = create("larger than the machine", "--model", "Qwen/Qwen4-35B-A3B-4bit", available=6.0)
+    assert code == 0 and read_settings(settings.read_text()).units[0].memory_gib == 2.0  # never held alone: what is free now, beside the others'
+    settings, code, said = create("enough", available=6.5)
+    assert code == 0 and settings.exists()
+
+
+@pytest.mark.parametrize("words", [["--keep-free", "2"], ["--model=Qwen/Qwen2.5-0.5B-Instruct"], ["--name", "a", "--quick"]])
+def test_an_option_that_making_a_pool_does_not_know_is_said_and_nothing_is_made(tmp_path, words):
+    """Taken no notice of, the pool was made with the default in its place."""
+    settings = tmp_path / "host.toml"
+    code, said = run(["pool", "create", "--no-wait", "--yes", "--settings", str(settings), *words], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    assert code == 2 and not settings.exists() and f"does not know {next(w for w in reversed(words) if w.startswith('--'))}:" in said
+
+
+@pytest.mark.parametrize("available", [4.96, 5.06, 5.09, 5.16])
+def test_a_machine_of_6_gb_makes_no_pool_that_its_host_then_stops_by_a_hair(tmp_path, available):
+    """As measured on Ubuntu 24.04 with 5,911 MiB: 1.1 GiB was lent of the 1.0 there was, and the host stopped the model
+    at once, "0.0 GiB short". The pool made keeps less for its owner, says so, and goes on."""
+    from fjotur.host.memory import Lending
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import read_settings
+
+    gib, total, programs = 1024**3, 5911 * 2**20, 257 * 2**20  # what the front, the meeting point and the host held
+
+    def create(folder, *more):
+        settings = tmp_path / folder / "host.toml"
+        return settings, *run(["pool", "create", "--no-wait", "--yes", "--settings", str(settings), *more], tmp_path, reach=Reach(),
+                              stock=lambda: A_MAC, memory_now=lambda: Reading(total, int(available * gib), "normal"))
+
+    def stopped(settings):
+        class Reader:
+            def now(self):
+                return Reading(total, int(available * gib) - programs, "normal")
+
+            def holds(self, pid):
+                return 0
+
+        made, now = read_settings(settings.read_text()), [0.0]
+        lending = Lending(Reader(), {"box.cpu": int(made.units[0].memory_gib * gib)}, (), lambda *_: True, lambda _: 1,
+                          keep_free_gib=made.keep_free_gib, clock=lambda: now[0], say=lambda line: None)
+        for _ in range(10):
+            lending.look()
+            now[0] += 3
+        return bool(lending.out)
+
+    settings, code, said = create("as it is")
+    assert code == 0 and not stopped(settings)
+    assert read_settings(settings.read_text()).keep_free_gib == 3 and "3 GiB of memory stays free for you" in said
+    assert "keep_free_gib_worked_out = 3" in settings.read_text()
+
+
+def test_a_machine_about_to_join_is_told_where_it_has_too_little_memory_free_for_what_it_would_lend(tmp_path):
+    from fjotur.app import lends_too_little
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import Unit
+    from fjotur.models import catalog
+
+    gib, models, shelf = 1024**3, catalog.shipped().values(), catalog.Shelf(tmp_path)
+    lends = (Unit("cpu", "whole", memory_gib=2.0),)
+    said = lends_too_little(lends, Reading(8 * gib, int(4.5 * gib)), models, shelf)  # 4 kept: half a GiB to lend, 1.2 + 0.25 + 0.5 looked for
+    assert "4.5 GiB" in said and "1.5 GiB more is free" in said and "at 2.5 GiB on its page" in said
+    kept = lends_too_little(lends, Reading(8 * gib, int(4.5 * gib)), models, shelf, 3)
+    assert "at 2.5 GiB" in kept and "0.5 GiB more is free" in kept
+    assert "at 1.8 GiB" in lends_too_little(lends, Reading(8 * gib, int(3.79 * gib)), models, shelf)  # as a Mac with five pages open had
+    assert "too little memory to lend" in lends_too_little(lends, Reading(3 * gib, 2 * gib), models, shelf)
+    assert lends_too_little(lends, Reading(8 * gib, int(7.2 * gib)), models, shelf) == "" and lends_too_little(lends, None, models, shelf) == ""
+    card = (Unit("card", "torch", "cuda:0", memory_gib=8.0),)
+    assert lends_too_little(card, Reading(8 * gib, 4 * gib), models, shelf) == ""
+
+
+@pytest.mark.parametrize("system", ("Windows", "Linux"))
+@pytest.mark.parametrize("total", (8, 16))
+def test_a_machine_whose_card_holds_the_model_makes_its_pool_however_little_memory_is_free(tmp_path, system, total):
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.no_pool import least_gib
+    from fjotur.host.plan import propose, read_settings
+    from fjotur.models import catalog
+
+    gib = 1024**3
+    stock = {"processor": {"system": system, "memory_bytes": total * gib},
+             "cards": [{"kind": "cuda", "maker": "nvidia", "name": "a card", "memory_bytes": 12 * gib, "free_bytes": 11 * gib}],
+             "engines": [{"engine": "whole-cpu", "usable": True, "reason": "ok"}, {"engine": "whole-card", "usable": True, "reason": "ok"}]}
+    assert any((u.device or "").startswith("cuda") for u in propose(stock))
+    for folder, named in (("chosen", ()), ("named", ("--model", "Qwen/Qwen3.5-4B"))):
+        settings = tmp_path / folder / "host.toml"
+        code, said = run(["pool", "create", "--no-wait", "--yes", "--settings", str(settings), *named], tmp_path, reach=Reach(),
+                         stock=lambda: stock, memory_now=lambda: Reading(total * gib, 3 * gib))  # under the 4 its owner keeps
+        assert code == 0 and read_settings(settings.read_text()).front.model == "Qwen/Qwen3.5-4B", said
+        assert "to keep running" not in said and "no pool was made" not in said
+    assert least_gib(catalog.shipped()["Qwen/Qwen3.5-4B"], propose(stock), catalog.Shelf(tmp_path), total * gib) < 6
+
+
+def test_what_a_unit_held_for_memory_waits_for_says_how_much_and_when():
+    from fjotur.app import memory_waits
+
+    said = memory_waits({"lacks_gib": 1.3, "back_after_s": 500})
+    assert "1.3 GiB more is free" in said and "in 9 min" in said and "Keep for myself" in said and "keep_free_gib" in said
+    assert "looked at again" not in memory_waits({"lacks_gib": 0.0, "back_after_s": 0}) and "keep_free_gib" in memory_waits(None)
+
+
 def test_a_new_pools_driver_lends_to_its_own_pool_under_a_credential_of_its_own(tmp_path):
     """The driver takes only machines with credentials; its own units come in with one, as every other machine's do."""
     import dataclasses
@@ -366,6 +529,42 @@ def test_a_machine_that_joined_and_is_short_of_memory_says_so_within_a_minute_an
     assert said[-1].index("Keep for myself") < said[-1].index("closing some programs may")  # what works on every machine comes first
 
 
+def _joined_and_then(tmp_path, *states):
+    """What ``follow`` says and answers on a machine that joined, whose host says each of ``states`` (seconds it lasts, status) in turn."""
+    from fjotur import snapshot
+    from fjotur.app import follow
+
+    said, now = [], [1000.0]
+
+    def write():
+        past = now[0] - 1000.0
+        for lasts, status in states:
+            if past < lasts:
+                break
+            past -= lasts
+        snapshot.write(tmp_path / "status.json", status, clock=lambda: now[0])
+
+    def sleep(seconds):
+        now[0] += seconds
+        write()
+
+    write()
+    return follow(tmp_path, said.append, driver=False, clock=lambda: now[0], sleep=sleep), said, now[0] - 1000.0
+
+
+def test_a_machine_that_joined_does_not_say_it_lends_while_memory_is_short_and_it_is_about_to_be_stopped(tmp_path):
+    short = {"processes": {"x.cpu": {"state": "running"}}, "yield": {"memory": {"short": {"code": "below_keep", "short_gib": 2.2}}}}
+    held = {"yielding": {"held": True, "why": "2.2 GiB short of what the owner keeps", "for": "memory"}, "processes": {"x.cpu": {"state": "held"}}}
+    enough = {"processes": {"x.cpu": {"state": "running"}}, "yield": {"memory": {"short": None}}}
+    lends, said, took = _joined_and_then(tmp_path, (20, short), (1e9, held))
+    assert not lends and said[-1].startswith("joined, but it lends nothing yet") and took <= 75
+    lends, said, took = _joined_and_then(tmp_path, (15, short), (1e9, enough))  # a moment's peak
+    assert lends and took == 15
+    lends, said, took = _joined_and_then(tmp_path, (1e9, short))  # short, and its host does not stop it
+    assert lends and 45 <= took <= 50
+    assert _joined_and_then(tmp_path, (1e9, enough))[2] == 0  # none is short: it is said at once
+
+
 def test_a_join_with_no_one_to_ask_lends_what_is_proposed_and_one_stopped_at_the_question_keeps_its_invite(tmp_path):
     import re
 
@@ -406,6 +605,21 @@ def test_a_settings_file_an_editor_began_with_a_byte_order_mark_is_read(tmp_path
     settings = tmp_path / "host.toml"
     settings.write_text('page_port = 47395\nmachine = "pc"\n', encoding="utf-8-sig")
     assert _settings_data(settings) == {"page_port": 47395, "machine": "pc"}
+
+
+def test_a_host_only_just_set_up_is_said_to_be_starting_and_not_to_be_installed_again(tmp_path):
+    import os
+    import time
+
+    from fjotur.app import status_lines
+
+    settings = tmp_path / "host.toml"
+    settings.write_text("")
+    [said] = status_lines(None, None, settings)
+    assert "is starting" in said and "fjotur install" not in said
+    os.utime(settings, (time.time() - 600,) * 2)
+    assert "no host has run" in status_lines(None, None, settings)[0]
+    assert "no host has run" in status_lines(None, None, tmp_path / "none.toml")[0]
 
 
 def test_a_status_file_being_read_on_windows_is_replaced_a_moment_later(tmp_path):
@@ -900,6 +1114,7 @@ def test_the_line_it_names_makes_the_same_pool_serve_the_smaller_model(tmp_path)
     assert not (tmp_path / "serve_change.json").exists()
     assert after.pool == before.pool and (tmp_path / "secrets" / "key").read_text() == key  # the same pool, its invites good
     assert after.units[0].memory_gib == 1.2  # its weights and one request, of 3 GiB to lend
+    assert "this machine lends 1.2 GiB of its memory to it from now on (it lent " in said
 
 
 def test_a_machine_that_left_its_pool_does_not_say_it_lends_to_it(tmp_path, monkeypatch):
@@ -928,8 +1143,8 @@ def test_a_pool_that_serves_goes_to_a_larger_model_once_there_is_memory_and_noth
 
     settings, gib, small, larger = tmp_path / "host.toml", 1024**3, "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct"
     code, said = run(["pool", "create", "--yes", "--no-wait", "--settings", str(settings)], tmp_path, reach=Reach(),
-                     stock=lambda: A_MAC, memory_now=lambda: Reading(16 * gib, 7 * gib))  # 3 to lend: 1.9 short of 4.9
-    assert code == 0 and "with 1.9 GiB more memory free" in said and f"`fjotur pool create --model {larger}`" in said
+                     stock=lambda: A_MAC, memory_now=lambda: Reading(16 * gib, 7 * gib))  # 3 to lend: 1 short of 4
+    assert code == 0 and "with 1.0 GiB more memory free" in said and f"`fjotur pool create --model {larger}`" in said
     made = settings.read_text()
 
     def switch(available, *more, working=False, age=0.0, **given):
@@ -959,6 +1174,162 @@ def test_a_pool_that_serves_goes_to_a_larger_model_once_there_is_memory_and_noth
     assert f"to go back: `fjotur pool create --model {small}`" in said
     settings.write_text(made)
     assert switch(9, working=True, age=120.0)[0] == 0  # said by a front that runs no more: nothing is being answered
+
+
+def _a_pool_lending(tmp_path, gib, *more):
+    """A pool of one machine of 32 GiB whose owner lends ``gib`` of it, serving nothing now; and what changes its model."""
+    from fjotur.host.actions import set_in_section
+    from fjotur.host.memory_now import Reading
+
+    settings = tmp_path / "host.toml"
+    run(["pool", "create", "--yes", "--no-wait", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    settings.write_text(set_in_section(settings.read_text(), "[[unit]]", {"memory_gib": gib}, unit="cpu"))  # by hand: that line alone
+
+    def change(model, *more, **given):
+        return run(["pool", "create", "--no-wait", "--model", model, "--settings", str(settings), *more], tmp_path,
+                   memory_now=lambda: Reading(32 * 1024**3, 30 * 1024**3), **given)
+    return settings, change
+
+
+def test_what_an_owner_lends_is_raised_for_another_model_only_by_a_yes_to_the_amount(tmp_path):
+    from fjotur.host.plan import read_settings
+
+    large = "Qwen/Qwen2.5-14B-Instruct"
+    settings, change = _a_pool_lending(tmp_path, 5)
+    made, asked = settings.read_text(), []
+
+    def nobody(prompt):
+        raise EOFError
+
+    for more, given in ((["--yes"], {}), ([], {"ask": nobody}), ([], {"ask": lambda prompt: ""}), (["--lend-gib", "6"], {}),
+                        (["--lend-gib", "nan"], {}), (["--lend-gib"], {}), (["--lend-gib", "64"], {})):
+        code, said = change(large, *more, **given)
+        assert code == 2 and settings.read_text() == made, more
+    code, said = change(large, "--yes")
+    needed = float(said.split(" needs ")[1].split(" GiB")[0])
+    assert "you lend 5 GiB" in said and f"--model {large} --lend-gib {needed:g}`" in said
+    code, said = change(large, ask=lambda prompt: asked.append(prompt) or "y")
+    after = read_settings(settings.read_text())
+    assert code == 0 and asked == [f"lend {needed:g} GiB from now on? [y/N] "]
+    assert after.front.model == large and after.units[0].memory_gib == needed and after.units[0].owner_set
+    assert f"this machine lends {needed:g} GiB of its memory to it from now on (it lent 5)" in said
+    settings.write_text(made)
+    assert change(large, "--yes", "--lend-gib", f"{needed:g}")[0] == 0 and read_settings(settings.read_text()).units[0].memory_gib == needed
+
+
+@pytest.mark.parametrize("total, available, keeps", [(8, 4.0, ""), (8, 7.0, ""), (5.77, 3.0, ""), (8, 4.0, "keep_free_gib = 2.0\n")])
+def test_a_pool_written_down_as_lending_nothing_is_put_right_by_naming_its_model_again(tmp_path, total, available, keeps):
+    """As 1.11.1 made one on a small machine: 0 GiB lent, and no word that Fjotur had worked it out."""
+    import re
+
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import read_settings
+
+    settings, gib, model, installs = tmp_path / "host.toml", 1024**3, "Qwen/Qwen2.5-0.5B-Instruct", []
+    new = ["pool", "create", "--no-wait", "--yes", "--settings", str(settings), "--model", model]
+    assert run(new, tmp_path, reach=Reach(), stock=lambda: A_MAC, memory_now=lambda: Reading(16 * gib, 14 * gib))[0] == 0
+    made = re.sub(r"memory_gib_worked_out = .*\n", "", settings.read_text())
+    made = re.sub(r"(?m)^memory_gib = .*$", "memory_gib = 0", made)
+    if keeps:
+        made = made.rstrip() + "\n\n[yield]\n" + keeps if "[yield]" not in made else made.replace("[yield]\n", "[yield]\n" + keeps)
+    settings.write_text(made)
+    lent = lambda: read_settings(settings.read_text()).units[0]  # noqa: E731
+    again = lambda: run(new, tmp_path, memory_now=lambda: Reading(int(total * gib), int(available * gib)), run_host=installs.append)  # noqa: E731
+    pool = {"devices": {"box.cpu": {}}, "machines": {"box": {"units": {"box.cpu": {"memory_bytes": gib}}}}}
+
+    def said_of(**more):
+        (tmp_path / "pool.json").write_text(json.dumps({"at": time.time(), "models": {model: {}}, **more}))
+    said_of(models={model: {"layout": {"a": 1}}})
+    assert again()[0] == 0 and lent().memory_gib == 0  # served: left as it is
+    said_of(**pool)
+    assert again()[0] == 0 and lent().memory_gib == 0  # another machine lends beside it: little may be lent here on purpose
+    said_of()
+    installs.clear()
+    code, said = again()
+    assert code == 0 and lent().memory_gib >= 1.2 and not lent().owner_set and installs, said
+    assert "it lent 0, less than the model takes" in said and ("it starts once" in said) == (available < 7 and not keeps)
+    text = settings.read_text()
+    installs.clear()
+    assert again()[0] == 0 and settings.read_text() == text  # asked again while it starts: nothing more to put right
+
+
+def test_what_an_owner_lends_stays_where_the_other_model_fits_in_it(tmp_path):
+    from fjotur.host.plan import read_settings
+
+    settings, change = _a_pool_lending(tmp_path, 12)
+    code, said = change("Qwen/Qwen2.5-1.5B-Instruct", "--yes")
+    after = read_settings(settings.read_text())
+    assert code == 0 and after.units[0].memory_gib == 12 and after.units[0].owner_set and "from now on (it lent" not in said
+
+
+@pytest.mark.parametrize("total,available", [(32, 6.0), (32, 6.5), (16, 5.0), (16, 4.5), (16, 4.0)])
+def test_a_smaller_model_chosen_while_memory_is_short_starts_once_there_is_room(tmp_path, total, available):
+    """What is lent used to be written down as what was free just then, down to 0 GiB, and stayed that."""
+    from fjotur.host.memory import Lending
+    from fjotur.host.memory_now import Reading
+    from fjotur.host.plan import read_settings
+
+    settings, gib = tmp_path / "host.toml", 1024**3
+    new = ["pool", "create", "--no-wait", "--yes", "--settings", str(settings), "--model"]
+    run([*new, "Qwen/Qwen2.5-1.5B-Instruct"], tmp_path, reach=Reach(), stock=lambda: A_MAC, memory_now=lambda: Reading(total * gib, 14 * gib))
+    before = read_settings(settings.read_text()).units[0]
+    code, said = run([*new, "Qwen/Qwen2.5-0.5B-Instruct"], tmp_path, memory_now=lambda: Reading(total * gib, int(available * gib)))
+    after = read_settings(settings.read_text()).units[0]
+    assert code == 0 and not before.owner_set and not after.owner_set and after.memory_gib == 1.2 and "it starts once " in said
+    free, now = [available], [0.0]
+
+    class Reader:
+        def now(self):
+            return Reading(total * gib, int(free[0] * gib), "normal")
+
+        def holds(self, pid):
+            return 0
+
+    lending = Lending(Reader(), {"box.cpu": int(after.memory_gib * gib)}, (), lambda *_: True, lambda _: 1, clock=lambda: now[0], say=lambda line: None)
+
+    def looks(seconds):
+        for _ in range(seconds // 5):
+            lending.look()
+            now[0] += 5
+        return bool(lending.out)
+
+    assert looks(60)
+    free[0] = available + float(said.split("it starts once ")[1].split(" GiB")[0])  # what it said has to be free more
+    assert not looks(900)
+
+
+def test_the_most_an_owner_lends_is_not_gone_over_for_another_model(tmp_path):
+    from fjotur.host.actions import set_in_section
+    from fjotur.host.memory_now import Reading
+
+    settings, gib, larger = tmp_path / "host.toml", 1024**3, "Qwen/Qwen2.5-1.5B-Instruct"
+    run(["pool", "create", "--no-wait", "--yes", "--settings", str(settings)], tmp_path, reach=Reach(), stock=lambda: A_MAC)
+    settings.write_text(set_in_section(settings.read_text(), "[yield]", {"lend_at_most_gib": 2}))
+    made = settings.read_text()
+    change = ["pool", "create", "--no-wait", "--yes", "--settings", str(settings), "--model", larger]
+    for more in ([], ["--lend-gib", "8"]):
+        code, said = run([*change, *more], tmp_path, memory_now=lambda: Reading(16 * gib, 14 * gib))
+        assert code == 2 and "you lend 2 GiB at most" in said and settings.read_text() == made
+
+
+def test_settings_that_do_not_say_who_set_an_amount_are_taken_for_their_owners(tmp_path):
+    from fjotur.host.actions import drop_in_unit
+    from fjotur.host.plan import read_settings
+
+    settings, change = _a_pool_lending(tmp_path, 5)
+    settings.write_text(drop_in_unit(settings.read_text(), "cpu", {"memory_gib_worked_out"}))  # as versions before wrote them
+    assert read_settings(settings.read_text()).units[0].owner_set
+    assert change("Qwen/Qwen2.5-14B-Instruct", "--yes")[0] == 2 and read_settings(settings.read_text()).units[0].memory_gib == 5
+
+
+def test_an_amount_to_lend_is_not_passed_over_where_it_changes_nothing(tmp_path):
+    settings = tmp_path / "host.toml"
+    make = ["pool", "create", "--yes", "--no-wait", "--lend-gib", "4", "--settings", str(settings)]
+    assert run(make, tmp_path, reach=Reach(), stock=lambda: A_MAC)[0] == 2 and not settings.exists()
+    _a_pool_lending(tmp_path, 5)
+    made = settings.read_text()
+    code, said = run(make, tmp_path)
+    assert code == 2 and "--lend-gib goes with another model" in said and settings.read_text() == made
 
 
 def test_a_model_here_already_is_changed_to_without_a_question(tmp_path):
@@ -1011,6 +1382,30 @@ def test_what_a_host_said_before_a_new_wait_began_is_not_taken_for_how_it_goes(t
     assert cannot_start(no_room) == "disk" and cannot_start(no_room, name) is None  # another model's download is not this one's
 
 
+def test_a_machine_that_joined_with_no_room_on_the_disk_says_so_within_a_minute_and_not_while_another_model_may_fit(tmp_path):
+    from fjotur import snapshot
+    from fjotur.app import follow
+
+    full = {"whole": {"state": "failed", "no_room": True, "error": "9.0 GiB more has to be free"}}
+
+    def joined(models, later=None):
+        now, said = [1000.0], []
+
+        def sleep(seconds):
+            now[0] += seconds
+            running = later is not None and now[0] > 1100
+            snapshot.write(tmp_path / "status.json", {"models": models if not running else later, "processes": {
+                "box.cpu": {"state": "running" if running else "waiting"}}}, clock=lambda: now[0])
+
+        sleep(0.0)
+        return follow(tmp_path, said.append, driver=False, clock=lambda: now[0], sleep=sleep), now[0] - 1000, "\n".join(said)
+
+    done, took, said = joined({"large": full})
+    assert not done and 45 <= took <= 60 and "joined, but it lends nothing yet: the disk has no room" in said and "9.0 GiB" in said
+    done, took, said = joined({"large": full, "small": {"whole": {"state": "downloading"}}}, {"large": full, "small": {"whole": {"state": "ready"}}})
+    assert done and took > 60 and "joined, but" not in said
+
+
 def test_a_pool_that_serves_keeps_its_model_where_the_new_one_fits_neither_its_machines_nor_the_disk(tmp_path):
     """A machine that has just left is still listed in the pool's view: it lends nothing, and does not excuse the look."""
     from fjotur import snapshot
@@ -1053,6 +1448,20 @@ def test_the_smaller_model_named_is_one_this_machine_has_room_for():
     named = lambda model, lendable=None: smaller_default(model, size, lendable)
     assert named("Qwen/Qwen2.5-14B-Instruct", 3.0) == named("Qwen/Qwen2.5-14B-Instruct") == "Qwen/Qwen2.5-0.5B-Instruct"
     assert named("Qwen/Qwen2.5-14B-Instruct", 9.0) == "Qwen/Qwen3.5-4B" and named("Qwen/Qwen2.5-0.5B-Instruct", 9.0) is None
+
+
+def test_a_machine_all_of_whose_units_are_held_is_not_said_to_lend():
+    from fjotur.app import status_lines
+
+    def first(**more):
+        return status_lines({"machine": "pc", "join": "192.0.2.7:47311", **more}, 3.0, None)[0]
+
+    held, running = {"state": "held"}, {"state": "running"}
+    aside = {"held": True, "why": "short of memory"}
+    assert first(processes={"pc.cpu": held}, yielding=aside).startswith("pc: in the pool, and lends nothing right now; joins")
+    assert "lends nothing right now" in first(processes={"pc.cpu": held}, paused=True)
+    assert first(processes={"pc.cpu": held, "pc.card": running}, yielding=aside).startswith("pc: lends to the pool; joins")
+    assert first(processes={}).startswith("pc: lends to the pool; joins")
 
 
 def test_a_machine_whose_host_runs_on_is_not_said_to_lend_nothing(tmp_path):
@@ -1133,8 +1542,11 @@ def test_stopping_the_host_is_noted_for_an_upgrade_until_it_is_kept_running_agai
 
     settings = tmp_path / "host.toml"
     settings.write_text('machine = "mbp"\n')
-    run(["uninstall", "--settings", str(settings)], tmp_path)
+    kept = config_folder("Darwin", {}, tmp_path)
+    kept.mkdir(parents=True)
+    code, said = run(["uninstall", "--settings", str(settings)], tmp_path)
     assert (tmp_path / STOPPED).exists()
+    assert code == 0 and "no longer runs" in said and str(kept) in said and "fjotur uninstall --purge" in said and kept.exists()  # what stays is said
     run(["install", "--settings", str(settings)], tmp_path)
     assert not (tmp_path / STOPPED).exists()
 
@@ -1199,3 +1611,170 @@ def test_settings_the_host_cannot_use_are_said_with_why(tmp_path):
 def test_a_model_not_named_after_the_word_for_it_is_asked_for(tmp_path):
     code, said = run(["pool", "create", "--model"], tmp_path)
     assert code == 2 and "name of the model is missing" in said
+
+
+def test_the_endpoint_of_a_machine_that_is_not_the_driver_is_its_own_or_why_there_is_none(tmp_path):
+    settings = tmp_path / "host.toml"
+    settings.write_text('machine = "laptop"\njoin = "driver.example:47311"\n')
+    (tmp_path / "pool.json").write_text(json.dumps({"at": 0, "models": {"m": {}}}))
+    code, said = run(["endpoint", "--settings", str(settings)], tmp_path, own_entry=lambda: {"url": "http://127.0.0.1:47312/v1", "key": "its-own-key"})
+    assert code == 0 and "http://127.0.0.1:47312/v1" in said and "models: m" in said and str(tmp_path / "secrets" / "entry-key.json") in said
+    assert "its-own-key" not in said  # where it is, not what it is
+    code, said = run(["endpoint", "--settings", str(settings)], tmp_path)  # no host runs here
+    assert code == 2 and said.startswith("no LLM entry on this machine: this machine's host is not running")
+
+
+def test_an_invite_asks_whose_computer_it_is_for_and_says_what_was_chosen(tmp_path, monkeypatch):
+    from fjotur import members
+
+    monkeypatch.setattr(members, "API_ELSEWHERE", True)
+    driver = tmp_path / "driver" / "host.toml"
+    driver.parent.mkdir()
+    driver.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n')
+    assert run(["pool", "create", "--address", "127.0.0.1:1", "--settings", str(driver)], tmp_path)[0] == 0
+
+    def invited(name, *words, answers=None):
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            return answers.pop(0)
+
+        code, said = run(["invite", name, *words, "--settings", str(driver)], tmp_path, **({} if answers is None else {"ask": ask}))
+        kept = [json.loads(p.read_text()) for p in (driver.parent / "secrets" / "pool" / "invites").iterdir()]
+        [role] = [k["role"] for k in kept if k["machine"] == name]
+        return code, said, role, len(asked)
+
+    code, said, role, asked = invited("mine", answers=[""])
+    assert (code, role, asked) == (0, "owner", 1) and "an invite for mine, one of your own: it lends, and its programs can use the pool's API" in said
+    code, said, role, asked = invited("theirs", answers=["yes", "2"])  # asked again until it is one of the two
+    assert (code, role, asked) == (0, "supplier", 2) and "an invite for theirs, someone else's: it only lends" in said
+    assert invited("said", "--role", "supplier", answers=[])[2:] == ("supplier", 0)
+    code, said = run(["invite", "cut-short", "--settings", str(driver), "--role"], tmp_path)
+    assert code == 2 and "comes after --role" in said
+    assert "cut-short" not in {json.loads(p.read_text())["machine"] for p in (driver.parent / "secrets" / "pool" / "invites").iterdir()}
+    code, said, role, _ = invited("script")  # nobody sits there: as it always was, and said
+    assert (code, role) == (0, "owner") and "one of your own" in said and "whose computer" not in said
+
+
+def test_a_version_without_the_api_on_other_machines_has_no_switch_and_still_asks_whose_a_computer_is(tmp_path, monkeypatch):
+    from fjotur import members
+
+    monkeypatch.setattr(members, "API_ELSEWHERE", False)
+    driver = tmp_path / "driver" / "host.toml"
+    driver.parent.mkdir()
+    driver.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n')
+    assert run(["pool", "create", "--address", "127.0.0.1:1", "--settings", str(driver)], tmp_path)[0] == 0
+    code, said = run(["invite", "laptop", "--settings", str(driver)], tmp_path, ask=lambda prompt: "1")
+    assert code == 0 and "whose computer is laptop" in said and "an invite for laptop, one of your own" in said and "API" not in said
+    code, said = run(["invite", "lent", "--settings", str(driver)], tmp_path, ask=lambda prompt: "2")
+    assert code == 0 and "an invite for lent, someone else's: it only lends" in said and "API" not in said
+    kept = [json.loads(p.read_text()) for p in (driver.parent / "secrets" / "pool" / "invites").iterdir()]
+    assert {(k["machine"], k["role"], k["entry"]) for k in kept} == {("laptop", "owner", False), ("lent", "supplier", False)}
+    code, said = run(["pool", "api", "laptop", "on", "--settings", str(driver)], tmp_path)
+    assert code == 2 and "only the machine that made the pool has its API" in said
+
+
+def test_the_api_is_turned_on_for_a_machine_at_the_drivers_terminal_too(tmp_path, monkeypatch):
+    from fjotur import members
+
+    monkeypatch.setattr(members, "API_ELSEWHERE", True)
+    driver = tmp_path / "driver" / "host.toml"
+    driver.parent.mkdir()
+    driver.write_text('machine = "mini"\nkey_file = "secrets/key"\n[front]\nmodel = "m"\nlayers = 2\nmeet_port = 1\nhttp_port = 2\n')
+    assert run(["pool", "create", "--address", "127.0.0.1:1", "--settings", str(driver)], tmp_path)[0] == 0
+    folder = driver.parent / "secrets" / "pool"
+    api = lambda *words: run(["pool", "api", *words, "--settings", str(driver)], tmp_path)  # noqa: E731
+    assert api() == (0, "no other machine is in this pool yet\n")
+    pool = members.Members(folder)
+    for name, role in (("laptop", "owner"), ("friend", "supplier"), ("gone", "owner")):
+        pool.join("j:" + members.decode_invite(members.invite(folder, name, "127.0.0.1:1", role=role))["c"])
+    members.remove(folder, "gone")
+    members.entry_for(folder, "laptop", False)  # as one that joined before there was such a thing
+    assert api() == (0, "friend: never: it is someone else's, and only lends\nlaptop: off\n")
+    code, said = api("laptop", "on")
+    assert code == 0 and "within half a minute" in said and members.entry_machines(folder) == {"laptop"} and "laptop: on" in api()[1]
+    for words, why in ((("friend", "on"), "only lends"), (("gone", "on"), "no machine gone"), (("mini", "off"), "nothing changed"),
+                       (("laptop",), "on or off"), (("laptop", "yes"), "on or off"), (("../x", "on"), "no machine ../x")):
+        code, said = api(*words)
+        assert code == 2 and why in said and members.entry_machines(folder) == {"laptop"}, words
+    assert api("laptop", "off")[0] == 0 and members.entry_machines(folder) == set()
+
+
+def test_status_says_a_length_shorter_than_was_set_and_a_conversation_read_whole_each_turn_with_what_would_change_it():
+    from fjotur.app import pool_lines, served_lines
+
+    model = {"layout": "24 layers on pc.cpu, then 16 layers on pc.card", "context": 32768, "context_asked": 65536, "context_back_at": None, "seats": 4, "kept": 0,
+             "kept_if": {"seats": 1, "kept": 1}, "contexts": {"8192": {"fits": True, "seats": 4, "kept": 0}, "65536": {"fits": False, "why": "..."}}}
+    held = {"mini": {"units": {"mini.cpu": {"state": "held", "does": "model", "hours": "18:00-24:00", "open": False}, "mini.commands": {"state": "held", "does": "commands"}}}}
+    shorter, away, whole = served_lines({"models": {"m": model}, "machines": held})
+    assert shorter == "  m: now up to 32,768 tokens (set to 65,536): not enough memory is lent right now. It goes back by itself."
+    assert away == "    not lent now: mini.cpu, lent 18:00-24:00"
+    assert "read from the start" in whole and "1 request at once instead of 4 (`--seats 1`" in whole
+    assert served_lines({"models": {"m": {**model, "context_back_at": 1e9}}})[0].count("It goes back at ") == 1
+    fewer = {**model, "context": 65536, "kept": 1, "seats": 2, "seats_asked": 4}
+    assert served_lines({"models": {"m": fewer}, "machines": held})[0] == "  m: now 2 requests at once (set to 4): not enough memory is lent right now. It goes back by itself."
+    assert "up to 32,768 tokens (set to 65,536) and 1 request at once (set to 4)" in served_lines({"models": {"m": {**fewer, "context": 32768, "seats": 1}}})[0]
+    for_kept = {**model, "kept": 1, "context_for_kept": True}  # every machine is here: it does not come back by itself
+    assert served_lines({"models": {"m": for_kept}}) == ["  m: now up to 32,768 tokens (set to 65,536): the conversations it is told to remember (`--keep`) take the rest. "
+                                                         "To have it: let it remember fewer, or lend more memory."]
+    assert "by itself" in served_lines({"models": {"m": for_kept}, "machines": held})[0]
+    assert served_lines({"models": {"m": {**model, "kept": 1}}})[0].endswith("To have it: lend more memory.")
+    [whole] = served_lines({"models": {"m": {**model, "context": 65536, "kept_if": None, "contexts": {"8192": {"fits": True, "kept": 2}, "16384": {"fits": True, "kept": 1}}}}})
+    assert "requests of up to 16,384 tokens" in whole and "--seats" not in whole
+    [none] = served_lines({"models": {"m": {**model, "context": 65536, "kept_if": None}}})
+    assert none.endswith("lend more memory.")
+    assert served_lines({"models": {"m": {**model, "context": 65536, "kept": 1}}}) == served_lines(None) == served_lines({"models": {"m": {"layout": None, "why_not": "x"}}}) == []
+    assert shorter in pool_lines({"models": {"m": model}, "machines": held, "devices": {}}, 1.0, None, {"driver": True})
+
+
+def test_the_command_does_not_make_a_pool_serve_a_retired_model_unless_it_does_already(tmp_path, monkeypatch):
+    import dataclasses
+
+    from fjotur.host.memory_now import Reading
+    from fjotur.models import catalog
+
+    old, new, gib = "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen3.5-4B", 1024**3
+    shipped = catalog.shipped()
+    monkeypatch.setattr(catalog, "shipped", lambda: {**shipped, old: dataclasses.replace(shipped[old], instead=new)})
+    settings = tmp_path / "host.toml"
+    create = lambda model: run(["pool", "create", "--no-wait", "--model", model, "--settings", str(settings)], tmp_path,  # noqa: E731
+                               reach=Reach(), run_host=lambda path: None, memory_now=lambda: Reading(16 * gib, 7 * gib))
+    code, said = create(old)
+    assert code == 2 and new in said and not settings.exists()
+    monkeypatch.setattr(catalog, "shipped", lambda: shipped)
+    assert create(old)[0] == 0
+    monkeypatch.setattr(catalog, "shipped", lambda: {**shipped, old: dataclasses.replace(shipped[old], instead=new)})
+    assert create(old)[0] == 0  # what the pool serves already is no new choice
+    assert create("Qwen/Qwen2.5-0.5B-Instruct")[0] == 0
+    code, said = create(old)
+    assert code == 2 and new in said and "Qwen2.5-0.5B" in settings.read_text()
+
+
+def test_what_is_kept_free_is_changed_on_a_pool_made_already_by_the_host_that_runs_and_nothing_starts_again(tmp_path):
+    from fjotur.host.plan import read_settings
+    from fjotur.new_pool import make_pool
+    from fjotur.models import catalog
+
+    settings, asked, ran = tmp_path / "pool" / "host.toml", [], []
+    make_pool(settings, machine="first", model=catalog.shipped()["Qwen/Qwen2.5-0.5B-Instruct"], address="192.0.2.7", network="home network")
+    before = settings.read_text()
+
+    def create(*words, change=asked.append):
+        return run(["pool", "create", *words, "--settings", str(settings)], tmp_path, change_yield=change, run_host=ran.append, clock=lambda: 1000.0)
+
+    snapshot.write(settings.parent / "status.json", {"processes": {}}, lambda: 995.0)
+    code, said = create("--keep-free-gib", "2.5")
+    assert code == 0 and asked == [{"keep_free_gib": 2.5}] and "2.5 GiB" in said and not ran and settings.read_text() == before  # the host writes it down
+
+    def refuses(given):
+        raise RuntimeError("keep_free_gib is all of this machine's memory or more")
+    code, said = create("--keep-free-gib", "900", change=refuses)
+    assert code == 2 and "nothing changed" in said and "all of this machine's memory" in said
+    for wrong in (["--keep-free-gib"], ["--keep-free-gib", "-1"], ["--keep-free-gib", "much"]):
+        assert create(*wrong)[0] == 2
+    assert len(asked) == 1 and not ran and settings.read_text() == before
+
+    snapshot.write(settings.parent / "status.json", {"processes": {}}, lambda: 100.0)  # no host runs: written down, and one is started
+    code, said = create("--keep-free-gib", "2")
+    assert code == 0 and len(asked) == 1 and read_settings(settings.read_text()).keep_free_gib == 2 and ran

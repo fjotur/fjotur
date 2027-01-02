@@ -479,6 +479,7 @@ def test_a_prompt_longer_than_the_context_is_refused_with_both_numbers_and_a_lon
     with serving(context=7) as (server, entry, agent):  # USER is 7 tokens
         status, _, raw = call(server, {"model": "m", "messages": USER})
         assert status == 400 and "the prompt is 7 tokens; 'm' is served here for at most 7" in json.loads(raw)["error"]["message"]
+        assert json.loads(raw)["error"]["code"] == "context_length_exceeded"  # what a client compacts its conversation on
         assert entry.records == [] and not agent.live()["running"]
     with serving(context=9) as (server, entry, _):
         status, _, raw = call(server, {"model": "m", "messages": USER, "max_tokens": 50, "temperature": 0})
@@ -946,6 +947,61 @@ def test_a_request_for_a_model_nothing_serves_is_told_so_with_why_apart_from_a_l
         server.close()
 
 
+def test_whoever_asks_a_model_stopped_for_its_owners_memory_is_told_that_and_when_it_is_tried_again_and_no_machine():
+    from fjotur.front import Pool, aside_briefly
+    from fjotur.jobs import NotServed
+
+    pool = Pool("m", 4, [[1, 2]] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=2048)
+    held = {"pc": {"why": "short of memory", "for": "memory", "back_after_s": 500, "lacks_gib": 1.3},
+            "mini": {"why": "the owner paused it", "for": "paused"}}
+    pool.held_machines = lambda: held
+    with pytest.raises(NotServed, match="no layout of m stands") as told:
+        pool.draws_narrowed()
+    assert "leave its machine's owner enough memory" in told.value.brief and "in about 9 min" in told.value.brief
+    assert "pc" not in told.value.brief and "1.3" not in told.value.brief
+    for not_a_time in ("soon", None, True, -5, float("nan"), 10**9):  # a machine's own word: not taken for a time
+        held["pc"]["back_after_s"] = not_a_time
+        assert aside_briefly(held).endswith("in a while")
+    held["pc"] |= {"back_after_s": 0, "lacks_gib": 1.3}  # its time is over, and there is no room still: no time is said
+    assert "not enough free yet" in aside_briefly(held) and " min" not in aside_briefly(held)
+    held["pc"] |= {"lacks_gib": 0.0, "short": {"code": "pressure", "level": "warn"}}  # enough is free, and the system says it is tight
+    assert "not enough free yet" in aside_briefly(held)
+    held["other"] = {"for": "memory", "back_after_s": 300, "lacks_gib": 0.0}
+    assert "in about 5 min" in aside_briefly(held)
+    del held["other"], held["pc"]
+    with pytest.raises(NotServed) as told:
+        pool.draws_narrowed()
+    assert told.value.brief == "no device is in the pool"
+
+    def unreachable():
+        raise OSError("gone")
+    pool.held_machines = unreachable
+    with pytest.raises(NotServed) as told:
+        pool.draws_narrowed()
+    assert told.value.brief == "no device is in the pool"
+
+
+def test_a_model_that_waits_for_memory_to_start_is_refused_at_once_with_what_would_let_it_start():
+    from fjotur.front import Pool
+    from fjotur.jobs import NOT_STARTED
+
+    pool = Pool("m", 4, [[1, 2]] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=2048)
+    pool.held_machines = lambda: {"pc": {"why": "short of memory", "for": "memory", "back_after_s": 0, "lacks_gib": 1.3, "not_started": True}}
+    ids = iter(f"job-{n}" for n in range(10))
+    entry = Entry({"m": Model(pool, Chat(), 2048)}, lambda: next(ids), time.monotonic)
+    server = EntryServer(entry, ["m"], KEY, kind="interactive", equivalence="distribution", max_tokens=6,
+                         new_seed=lambda: 1, clock=lambda: 1_700_000_000.0)
+    try:
+        for asked in ({}, {"stream": True}):
+            began = time.monotonic()
+            status, _, raw = call(server, {"model": "m", "messages": USER, **asked})
+            text = raw.decode() if isinstance(raw, bytes) else raw
+            assert status == 503 and '"not_served"' in text and time.monotonic() - began < 5
+            assert f'"{NOT_STARTED}"' in text and "pc" not in text.replace(NOT_STARTED, "") and "1.3" not in text, (asked, text)
+    finally:
+        server.close()
+
+
 def test_why_nothing_serves_a_model_is_said_briefly_by_its_kind_and_names_no_machine():
     from fjotur.assemble import NotAssembled
     from fjotur.front import not_served_briefly
@@ -1070,6 +1126,19 @@ def test_a_refusal_after_a_stream_was_begun_for_the_loading_is_said_in_it(monkey
     assert b"event: error\ndata: {" in seen and b"server_error" in seen
 
 
+def test_a_fault_of_ours_after_a_stream_was_begun_is_said_in_it(monkeypatch, capsys):
+    """The connection ended with nothing said: one version of OpenCode showed nothing at all."""
+    from fjotur import entry_http
+
+    monkeypatch.setattr(entry_http, "WATCH_EVERY", 0.02)
+    monkeypatch.setattr(entry_http, "KEEP_ALIVE", 0.05)
+    with serving_cold(refused=RuntimeError("no such thing")) as (server, line):
+        seen = streamed_while_loading(server, line)
+    assert seen.count(b"HTTP/1.1") == 1 and b"[DONE]" not in seen
+    assert b"event: error\ndata: {" in seen and b"this request failed here" in seen and b"no such thing" not in seen
+    assert "no such thing" in capsys.readouterr().out
+
+
 def test_a_refusal_after_a_stream_was_begun_is_said_as_each_api_s_clients_read_a_failed_stream(monkeypatch):
     from fjotur import entry_http
     from fjotur.entry_anthropic import AnthropicMessages
@@ -1090,6 +1159,128 @@ def test_a_refusal_after_a_stream_was_begun_is_said_as_each_api_s_clients_read_a
     said = json.loads(event.split(b"data: ", 1)[1])
     assert said["response"]["status"] == "failed" and said["response"]["error"]["code"] == "server_is_overloaded"
     assert b"event: error" not in seen and b"[DONE]" not in seen
+
+
+class Behind:
+    """A line whose jobs wait behind others: an answer's first piece is not there before ``turn`` is set, and then it is that
+    job's own, or ``fails`` in its place."""
+
+    def __init__(self, line, fails=()):
+        self._line, self._fails = line, list(fails)
+        self.turn, self.put, self.closed = threading.Event(), [], threading.Event()
+
+    def submit(self, *args, **kwargs):
+        reply, fails, behind = self._line.submit(*args, **kwargs), self._fails.pop(0) if self._fails else None, self
+        self.put.append(reply)
+
+        class Waits:
+            def __next__(self):
+                assert behind.turn.wait(10)
+                if fails is not None:
+                    raise fails
+                return next(reply)
+
+            def close(self):
+                behind.closed.set()
+                reply.close()
+
+            def __getattr__(self, name):
+                return getattr(reply, name)
+        return Waits()
+
+    def __getattr__(self, name):
+        return getattr(self._line, name)
+
+
+@contextmanager
+def serving_behind(monkeypatch, fails=()):
+    from fjotur import entry_http
+
+    monkeypatch.setattr(entry_http, "WATCH_EVERY", 0.02)
+    monkeypatch.setattr(entry_http, "KEEP_ALIVE", 0.05)
+    with serving_cold() as (server, line):
+        line.loaded.set()
+        behind = Behind(line._line, fails)
+        line.submit = behind.submit
+        try:
+            yield server, behind
+        finally:
+            behind.turn.set()
+
+
+def asked(server, body=None):
+    link = socket.create_connection(server.address, timeout=10)
+    data = json.dumps(body or {"model": "m", "messages": USER, "stream": True}).encode()
+    link.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {KEY.decode()}\r\n"
+                 f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+    return link
+
+
+def until(link, seen, found):
+    while not found(seen):
+        more = link.recv(4096)
+        assert more, seen
+        seen += more
+    return seen
+
+
+def test_a_stream_whose_turn_has_not_come_is_begun_and_kept_until_it_does(monkeypatch):
+    """OpenCode, told nothing for 300 seconds, gave up behind an answer that took 360 and asked again."""
+    with serving_behind(monkeypatch) as (server, behind):
+        link = asked(server)
+        seen = until(link, b"", lambda b: b.count(b": keep-alive") >= 2)
+        assert seen.startswith(b"HTTP/1.1 200 OK") and b": waiting" in seen and b"data:" not in seen
+        behind.turn.set()
+        seen = until(link, seen, lambda b: b.endswith(b"0\r\n\r\n"))
+        link.close()
+    assert seen.count(b"HTTP/1.1") == 1 and seen.count(b": waiting") == 1 and b"data: [DONE]" in seen
+
+
+def test_what_fails_once_a_waiting_stream_was_begun_is_said_in_it_as_openai_says_it(monkeypatch):
+    with serving_behind(monkeypatch, [LineLost("pc.card went away")]) as (server, behind):
+        link = asked(server)
+        seen = until(link, b"", lambda b: b": waiting" in b)
+        behind.turn.set()
+        seen = until(link, seen, lambda b: b.endswith(b"0\r\n\r\n"))
+        link.close()
+    said = json.loads(seen[seen.index(b"data: ") + 6:].split(b"\n\n")[0])
+    assert "pc.card went away" in said["error"]["message"] and said["error"]["type"] == "server_error" and b"[DONE]" not in seen
+    assert seen.count(b"HTTP/1.1") == 1
+
+
+def test_what_is_refused_at_once_keeps_its_own_status_though_a_stream_was_asked_for(monkeypatch):
+    with serving_behind(monkeypatch) as (server, behind):
+        assert call(server, {"model": "m", "messages": USER, "stream": True, "max_tokens": 0})[0] == 400
+        assert call(server, {"model": "none", "messages": USER, "stream": True})[0] in (400, 404)
+
+
+def test_a_request_put_again_without_drawing_goes_on_in_the_stream_begun_for_it(monkeypatch):
+    from fjotur.engine import NotOffered
+
+    with serving_behind(monkeypatch, [NotOffered("it does not sample")]) as (server, behind):
+        link = asked(server, {"model": "m", "messages": USER, "stream": True, "temperature": 0.7})
+        seen = until(link, b"", lambda b: b": waiting" in b)
+        behind.turn.set()
+        seen = until(link, seen, lambda b: b.endswith(b"0\r\n\r\n"))
+        link.close()
+    assert len(behind.put) == 2 and seen.count(b"HTTP/1.1") == 1 and b'"temperature_used": 0' in seen and b"data: [DONE]" in seen
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_caller_that_goes_away_while_its_turn_has_not_come_leaves_the_line(monkeypatch, told):
+    with serving_behind(monkeypatch) as (server, behind):
+        link = asked(server)
+        if told:  # the stream was begun for it already
+            until(link, b"", lambda b: b": waiting" in b)
+        link.close()
+        assert behind.closed.wait(5)
+
+
+def test_a_whole_answer_whose_turn_has_not_come_says_nothing_before_it(monkeypatch):
+    with serving_behind(monkeypatch) as (server, behind):
+        threading.Timer(0.3, behind.turn.set).start()
+        status, kind, raw = call(server, {"model": "m", "messages": USER})
+    assert status == 200 and kind.startswith("application/json") and json.loads(raw)["choices"]
 
 
 def test_a_whole_answer_waiting_for_its_model_says_nothing_until_it_is_written(monkeypatch):
@@ -1140,3 +1331,37 @@ def test_a_request_no_device_had_room_for_says_so_and_how_many_positions_it_need
         last = json.loads(datas[-1])
         assert status == 200 and last["error"]["code"] == "no_room" and last["interrupted"]["no_room"]["positions"] == 4096
         assert "[DONE]" not in datas and last["error"]["message"].replace("job-1", "job-0") == short
+
+
+def test_a_model_about_to_be_asked_is_loaded_by_its_name_alone_a_few_times_a_minute_whatever_the_models():
+    from fjotur.entry_http import LOADS_A_MINUTE
+
+    class Line:
+        def __init__(self):
+            self.ahead = 0
+
+        def load_ahead(self):
+            self.ahead += 1
+            return "warming"
+
+    lines = {f"m{n}": Line() for n in range(LOADS_A_MINUTE + 3)}
+    entry = Entry({name: Model(line, Chat(), 2048) for name, line in lines.items()}, lambda: "job", time.monotonic)
+    server = EntryServer(entry, list(lines), KEY, kind="interactive", equivalence="distribution", max_tokens=6, new_seed=lambda: 1, clock=time.time)
+    load = "/v1/models/load"
+    try:
+        status, _, raw = call(server, {"model": "m0"}, path=load, key=b"another")
+        assert status == 401 and b"warm" not in raw and not lines["m0"].ahead  # nor does it say what is in memory
+        said = [call(server, {"model": name}, path=load) for name in lines]
+        assert [s for s, _, _ in said] == [202] * LOADS_A_MINUTE + [429] * 3
+        assert json.loads(said[0][2]) == {"model": "m0", "state": "warming"} and b"warm" not in said[-1][2]
+        assert [line.ahead for line in lines.values()] == [1] * LOADS_A_MINUTE + [0] * 3
+        assert not entry.records  # no request, and nothing of it written down
+        server._loads.clear()
+        for more in ({"model": "m0", "messages": []}, {"model": "m0", "text": "what I ty"}, {"model": 3}, {}):
+            assert call(server, more, path=load)[0] == 400
+        assert call(server, {"model": "none"}, path=load)[0] == 400
+        assert lines["m0"].ahead == 1
+    finally:
+        server.close()
+    with serving() as (server, _, _):  # a line that is always loaded says no more
+        assert json.loads(call(server, {"model": "m"}, path=load)[2]) == {"model": "m", "state": None}

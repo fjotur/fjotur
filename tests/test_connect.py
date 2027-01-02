@@ -7,6 +7,7 @@ import stat
 import time
 import tomllib
 from contextlib import contextmanager
+from fractions import Fraction
 
 import pytest
 from fake_engine import FakeEngine
@@ -21,13 +22,16 @@ from fjotur.dispatch import HelpTheWaiting
 from fjotur.entry import Entry, Model
 from fjotur.entry_anthropic import AnthropicMessages
 from fjotur.entry_http import EntryServer
+from fjotur.entry_ollama import OllamaApi
 from fjotur.entry_responses import ResponsesApi
 from fjotur.jobs import JobQueue
+from fjotur.tool_answers import Lengths
 
 
 @contextmanager
 def serving(codec, context):
-    """An entry that speaks each format a tool sends: OpenAI's chat completions and Responses, and Anthropic's."""
+    """An entry that speaks each format a tool sends: OpenAI's chat completions and Responses, and Anthropic's; and
+    Ollama's, by which it says how long the model may be."""
     agent = DeviceAgent("m", FakeEngine(), 1000)
     agent.assign([Slot("0", 1, None, frozenset({ChunkRef("m")}))])
     line = JobQueue(HelpTheWaiting(), [(agent, ChunkRef("m"))], 1)
@@ -35,7 +39,8 @@ def serving(codec, context):
     entry = Entry({"m": Model(line, codec, context)}, lambda: next(ids), time.monotonic)
     said = {"kind": "interactive", "equivalence": "distribution", "new_seed": lambda: 4242}
     server = EntryServer(entry, ["m"], KEY, max_tokens=6, clock=time.time, **said,
-                         formats=[AnthropicMessages(entry, ["m"], **said), ResponsesApi(entry, ["m"], clock=time.time, **said)])
+                         formats=[AnthropicMessages(entry, ["m"], **said), ResponsesApi(entry, ["m"], clock=time.time, **said),
+                                  OllamaApi(entry, ["m"], clock=time.time, **said)])
     try:
         yield server, entry, agent
     finally:
@@ -94,7 +99,31 @@ def test_writing_merges_into_what_is_there_keeps_the_file_as_it_was_and_is_for_i
     assert write(OpenCode(), Target("http://127.0.0.1:1", "secret", "qwen", 65536), fresh) is None
     made = json.loads(fresh.read_text())
     assert made["model"] == "fjotur/qwen" and made["provider"]["fjotur"]["options"]["baseURL"] == "http://127.0.0.1:1/v1"
-    assert made["provider"]["fjotur"]["models"]["qwen"]["limit"] == {"context": 65536, "input": 65536 - 8192, "output": 8192}
+    assert made["provider"]["fjotur"]["models"]["qwen"]["limit"] == {"context": 65536, "input": 65536, "output": 8192}
+
+
+def test_opencode_compacts_a_wide_window_one_answer_before_its_end_and_a_small_one_sooner():
+    """By its own rule (1.19.6, session/overflow.ts): once a turn's tokens reach ``input`` less the smaller of 20,000 and
+    the longest answer."""
+    for context, at in ((8192, 6144), (16384, 12288), (40960, 30720), (49152, 43008), (65536, 57344), (131072, 114688), (262144, 229376)):
+        limit = OpenCode().settings(Target("u", "k", "qwen", context))["provider"]["fjotur"]["models"]["qwen"]["limit"]
+        compacts = limit["input"] - min(20_000, limit["output"])
+        assert compacts == at and limit["input"] <= context == limit["context"]
+        assert compacts + limit["output"] <= context  # the answer after a turn just under it still has its whole room
+
+
+def test_opencode_is_told_the_answers_length_measured_for_the_model_and_the_others_the_usual_one(monkeypatch):
+    model, lengths = "a-measured-one", Lengths(of_window=Fraction(1, 4), of_answer=None)
+    monkeypatch.setattr("fjotur.connect.MEASURED", {model: lengths})
+    limits = lambda tool, context, name=model: tool.settings(Target("u", "k", name, context))["provider"]["fjotur"]["models"][name]["limit"]  # noqa: E731
+    for context in (49152, 65536, 131072):
+        limit = limits(OpenCode(), context)
+        assert limit["output"] == max(lengths.answer(context), Target("u", "k", model, context).output)
+        compacts = limit["input"] - min(20_000, limit["output"])
+        assert compacts + limit["output"] <= context and compacts >= context // 2
+    assert limits(OpenCode(), 8192) == limits(OpenCode(), 8192, "qwen")  # a small window is as it was
+    assert limits(OpenCode(), 65536, "qwen")["output"] == 8192
+    assert ClaudeCode().output(Target("u", "k", model, 65536)) == 8192  # not measured with it
 
 
 def test_opencode_on_a_small_window_gets_an_agent_of_its_own_with_a_short_prompt_and_few_tools_as_its_default():
@@ -182,6 +211,8 @@ def test_the_check_sends_a_question_and_a_call_the_tools_way_to_a_real_entry(too
         url = "http://%s:%d" % server.address
         post = post_to(url, timeout=10)
         assert context_of("m", KEY.decode(), post) == 8192
+        with pytest.raises(RuntimeError, match="is this the pool's API"):  # another program at that address
+            context_of("m", KEY.decode(), lambda path, body, headers: (200, b"<html>"))
         said = []
         code = run(TOOLS[tool], Target(url, KEY.decode(), "m", 8192), said.append, do_write=False, do_check=True, post=post,
                    home=tmp_path, environ={})
@@ -229,17 +260,43 @@ def test_the_command_finds_the_entry_its_key_and_its_model_from_this_machines_se
 
     def entry(path, body, headers):
         asked.append((path, headers["Authorization"]))
-        return 200, json.dumps({"counts": [{"prompt_tokens": 3, "context": 8192}]}).encode()
+        return 200, json.dumps({"model_info": {"fjotur.context_length": 8192}}).encode()
 
     said = []
     code = app.connect(["claude-code"], {"front": {"http_port": 9, "model": "qwen"}, "key_file": "key"}, tmp_path,
                        {"models": {"qwen": {}}}, said.append, {}, tmp_path, lambda: 0, post=entry)
-    assert code == 0 and asked == [("/v1/fjotur/count", "Bearer the-key")]
+    assert code == 0 and asked == [("/api/show", "Bearer the-key")]
     assert said[0] == "claude-code → qwen at http://127.0.0.1:9 (window 8192, answers up to 1024)"
     several = app.connect(["opencode"], {"front": {"http_port": 9, "model": "a"}, "key_file": "key"}, tmp_path,
                           {"models": {"a": {}, "b": {}}}, said.append, {}, tmp_path, lambda: 0, post=entry)
     assert several == 2 and "--model" in said[-1]
     assert app.connect(["vim"], {"front": {"http_port": 9}}, tmp_path, None, said.append, {}, tmp_path, lambda: 0) == 2
+    assert app.connect(["opencode", "--model", "c"], {"front": {"http_port": 9, "model": "a"}, "key_file": "key"}, tmp_path,
+                       {"models": {"a": {}, "b": {}}}, said.append, {}, tmp_path, lambda: 0, post=entry) == 2
+    assert said[-1] == "the pool does not serve c; it serves a, b"
+
+
+def test_on_another_machine_than_the_driver_it_is_that_machine_s_own_address_and_key(tmp_path):
+    said, asked = [], []
+
+    def entry(path, body, headers):
+        asked.append((path, headers["Authorization"]))
+        return 200, json.dumps({"model_info": {"fjotur.context_length": 8192}}).encode()
+
+    def connected(pool, own_entry):
+        return app.connect(["claude-code"], {"join": "driver.example:47311"}, tmp_path, pool, said.append, {}, tmp_path, lambda: 0,
+                           post=entry, own_entry=own_entry)
+
+    own = {"url": "http://127.0.0.1:47312/v1", "key": "own-key"}
+    assert connected({"models": {"qwen": {}}}, lambda: own) == 0 and asked == [("/api/show", "Bearer own-key")]
+    assert said[0].startswith("claude-code → qwen at http://127.0.0.1:47312 (window 8192")
+    assert connected(None, lambda: own) == 2 and "has not said yet which models" in said[-1]
+
+    def none():
+        raise RuntimeError("the API is off for this machine: turn it on for it on the pool's driver")
+
+    assert connected({"models": {"qwen": {}}}, none) == 2
+    assert said[-1] == "the pool's API is not on this machine: the API is off for this machine: turn it on for it on the pool's driver"
 
 
 def test_where_the_pool_remembers_no_conversation_the_command_says_every_turn_is_read_whole_and_what_would_keep_one(tmp_path):
@@ -263,7 +320,7 @@ def test_where_the_pool_remembers_no_conversation_the_command_says_every_turn_is
 
     # through the command: said with the tool's own notes, and not where the pool keeps the conversation
     (tmp_path / "key").write_text("the-key\n")
-    entry = lambda path, body, headers: (200, json.dumps({"counts": [{"prompt_tokens": 3, "context": 65536}]}).encode())  # noqa: E731
+    entry = lambda path, body, headers: (200, json.dumps({"model_info": {"fjotur.context_length": 65536}}).encode())  # noqa: E731
     settings = {"front": {"http_port": 9, "model": "qwen"}, "key_file": "key"}
     for model, told in ((laid, True), ({**laid, "kept": 1}, False), ({}, False)):
         lines = []
