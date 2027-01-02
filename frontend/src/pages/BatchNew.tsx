@@ -144,10 +144,6 @@ export function BatchNew() {
       </section>
 
       <section className="stack">
-        <div className="row">
-          <h2>{t("batch.try")}</h2>
-          {trial && !trialDone ? <span className="small muted" role="status">{t("batch.trying")}</span> : null}
-        </div>
         {trialDone && pieces ? <PieceTable shape={trial.shape ?? { kind: "text" }} pieces={pieces as BatchPiece[]} /> : null}
         <div className="row">
           {trialDone ? (
@@ -162,6 +158,7 @@ export function BatchNew() {
           ) : (
             <button className="primary" disabled={busy || !ready || Boolean(trial)} onClick={() => hand(true)}>{t("batch.try")}</button>
           )}
+          {trial && !trialDone ? <span className="small muted" role="status">{t("batch.trying")}</span> : null}
         </div>
       </section>
     </main>

@@ -9,6 +9,7 @@ import { memoryChats, storageChats } from "./chats";
 import { ChatProvider } from "./chatState";
 import { ArrangementProvider, memoryArrangement, storageArrangement } from "./arrangement";
 import { pickLanguage, startI18n } from "./i18n";
+import { lettersHere } from "./letters";
 import { App } from "./App";
 import { Boundary, Broke } from "./Boundary";
 import { applyTheme, savedTheme } from "./theme";
@@ -21,7 +22,7 @@ async function start() {
   const token = takeToken(location, history, localStorage);
   // An address with a token, put into a tab where the page is open already, changes only its hash: opened anew by it.
   window.addEventListener("hashchange", () => { if (tokenIn(location.hash)) location.reload(); });
-  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup"), chatBusy: query.has("busy"), driverElsewhere: query.get("elsewhere") }) : hostApi({ token, kept: () => keptToken(localStorage), language: () => document.documentElement.lang || "en" });
+  const api: Api = useMock ? await mockApi({ usageChoice: query.get("usage") === "no" ? "no" : "unasked", setup: query.get("setup"), chatBusy: query.has("busy"), chatQueued: query.has("queued"), driverElsewhere: query.get("elsewhere"), apiWhy: query.get("api"), stopped: query.get("stopped"), gone: query.get("gone"), takenOut: query.has("taken"), waits: query.get("waits"), length: query.get("length"), card: query.get("card") ?? undefined, retired: query.get("retired") }) : hostApi({ token, kept: () => keptToken(localStorage), language: () => document.documentElement.lang || "en" });
   // Made-up chats stay in memory, apart from the real ones.
   const chats = useMock ? memoryChats() : storageChats(localStorage, undefined, window);
   const arrangement = useMock ? memoryArrangement() : storageArrangement(localStorage);
@@ -29,7 +30,7 @@ async function start() {
   const asked = query.get("theme");
   applyTheme(document.documentElement, useMock && (asked === "light" || asked === "dark") ? asked : savedTheme(localStorage));
   const lang = pickLanguage(localStorage.getItem("fjotur.lang"), navigator.language);
-  await startI18n(lang);
+  await Promise.all([startI18n(lang), lettersHere(document.fonts, "Geist")]);
   document.documentElement.lang = lang;
   // The host is on this machine: it answers with no network at all.
   const client = new QueryClient({ defaultOptions: { queries: { networkMode: "always", retry: (count, error) => count < 1 && worthRetrying(error), refetchOnWindowFocus: true } } });

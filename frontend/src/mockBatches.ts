@@ -1,4 +1,4 @@
-// Made-up batches for working on the batch screens without a pool: one already under way with the PC taken back, and
+// Made-up batches for working on the batch screens without a pool: one already under way on both machines, and
 // any handed in from the page, which move along with the clock.
 import type { Batch, BatchPiece, BatchShape, NewBatch } from "./host";
 
@@ -43,7 +43,7 @@ export function mockBatches(clock: () => number) {
       id: id(), model: "Qwen/Qwen4-35B-A3B", instruction: "幫每篇筆記寫兩三句摘要，最後列出裡面提到的待辦。",
       shape: { kind: "text" }, source: "web", trial: false, created_at: opened - 3 * 3600, state: "running",
       counts: { total: 1284, done: 0, failed: 0, waiting: 0, running: 0, unreadable: 0, too_long: 0 },
-      held: { pc: "taken back by its owner" }, machines: ["mini.gpu"], yielded: 2, plan: "plan_mock_notes",
+      held: {}, machines: ["mini.gpu", "pc.card"], yielded: 2, plan: "plan_mock_notes",
     },
     places: Array.from({ length: 1284 }, (_, n) => {
       const month = String((n % 12) + 1).padStart(2, "0");
@@ -93,6 +93,8 @@ export function mockBatches(clock: () => number) {
   };
 
   return {
+    // Whether any is being computed, so that the made-up pool says it is at work.
+    computing: () => kept.some((k) => now(k).counts.running > 0),
     list: async () => kept.map(now).reverse(),
     get: async (bid: string) => now(find(bid)),
     results: async (bid: string) => pieces(find(bid)),

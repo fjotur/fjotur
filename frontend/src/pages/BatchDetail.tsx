@@ -54,6 +54,15 @@ function batchIdFromHash(): string {
   return new URLSearchParams(query).get("id") ?? "";
 }
 
+// Has the browser keep a file the page already holds, under its name.
+function saveFile(name: string, data: Blob) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(data);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000); // once the browser has surely begun to read it
+}
+
 export function BatchDetail() {
   const { t, i18n } = useTranslation();
   const api = useApi();
@@ -61,6 +70,13 @@ export function BatchDetail() {
   const id = batchIdFromHash();
   const { batch, pieces } = useBatch(id);
   const plan = usePlan(batch ? view.planId(batch) : null);
+  const [exporting, setExporting] = useState(false);
+  const exportIt = async () => {
+    setExporting(true);
+    const file = await act(() => api.exportBatch(id), (e) => (e.code === "not_whole" ? { key: "batch.exportFailed" } : null));
+    if (file) saveFile(file.name, file.data);
+    setExporting(false);
+  };
   const [retrying, setRetrying] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [draft, setDraft] = useState<PlanDraft | null>(null);
@@ -85,7 +101,7 @@ export function BatchDetail() {
             {v.active ? <button onClick={() => act(() => api.cancelBatch(batch.id))}>{t("batch.cancel")}</button> : null}
             {v.failed && !command ? <button onClick={() => act(() => api.retryBatch(batch.id))}>{t("batch.retry", { n: v.failed })}</button> : null}
             {v.failed && !command ? <button onClick={() => { setRetrying(!retrying); setDraft(null); }}>{t("batch.retryWay")}</button> : null}
-            {v.done && !command ? <a className="button primary" href={api.exportUrl(batch.id)} download>{t("batch.export", { n: v.done })}</a> : null}
+            {v.done && !command ? <button className="primary" disabled={exporting} onClick={() => void exportIt()}>{exporting ? t("batch.exporting") : t("batch.export", { n: v.done })}</button> : null}
           </div>
         </div>
         <p className="muted small">

@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useBatches, usePoolView } from "../data";
+import { useAct, useApi, useBatches, useKeepLess, usePoolView } from "../data";
 import { batchLine } from "./BatchDetail";
-import { PoolStrip, UpdateLinked, ago, measuringText, unitLoadText, warmthText } from "../parts";
+import { Ask, PoolStrip, StoppedForMemory, TakenOut, UpdateLinked, ago, diskText, measuringText, shortText, unitLoadText, warmthText } from "../parts";
 import { Icon, LINK_ICONS, Plus, STATE_ICONS, kindIcon } from "../icons";
 import * as view from "../view";
 
@@ -9,10 +10,20 @@ export function Overview() {
   const { t } = useTranslation();
   const { machines, models, summary, driver, noPool, poolStale, isDriver, otherVersions, driverVersion, labelOf } = usePoolView();
   const { batches } = useBatches();
+  const api = useApi();
+  const act = useAct();
+  const keepLess = useKeepLess();
+  const [asking, setAsking] = useState<string | null>(null); // the machine to be taken out, once that is confirmed
   const running = models.find((m) => m.running) || null;
   const writing = machines.some((m) => m.computing);
   const measuring = models.find((m) => m.measuring) || null;
-  const title = summary.lentBytes != null && summary.largest
+  // Nothing runs: the pool's own model that does not, and what would make it or why.
+  // A machine that stopped it for memory says so on its own row: it is there, and no device is waited for.
+  const saidBelow = (m: view.ModelView) => view.unplacedLine(m)?.key === "m.waitingDevices" && !m.failed && view.stoppedForMemory(machines).length > 0;
+  const down = running ? null : models.find((m) => m.whyNot && !m.measuring && !saidBelow(m)) || null;
+  const downWhy = down && (down.failed?.disconnected ? diskText(t, machines.find((m) => m.own)?.name === down.failed.machine ? null : labelOf(down.failed.machine)) : down.short ? shortText(t, down.short, labelOf) : t(view.unplacedLine(down)!.key));
+  const leaving = machines.find((m) => m.name === asking)?.units.length ?? 0; // the whole machine goes, not the row it was asked at
+  const title = summary.lentBytes != null && summary.largest && noPool !== "taken_out"
     ? t("summary", { devices: summary.devices, lent: view.gib(summary.lentBytes), largest: view.shortName(summary.largest) })
     : t("summaryShort", { devices: summary.devices });
   const now = Date.now() / 1000;
@@ -26,7 +37,8 @@ export function Overview() {
         <div className="row spread">
           <h1>{title}</h1>
           <div className="row">
-            <a className={batches !== null && isDriver ? "button" : "button primary"} href="#/add"><Icon of={Plus} />{t("addDevice")}</a>
+            {/* Taken out of the pool, there is none here to add one to: that is done on the driver, as the words below say. */}
+            {noPool === "taken_out" ? null : <a className={batches !== null && isDriver ? "button" : "button primary"} href="#/add"><Icon of={Plus} />{t("addDevice")}</a>}
             {batches !== null && isDriver ? <a className="button primary" href="#/batch-new">{t("batch.new")}</a> : null}
           </div>
         </div>
@@ -43,8 +55,9 @@ export function Overview() {
           </div>
         ) : null}
       </section>
-      {(running?.warmth && !running.layerRanges) || measuring || wifi.length || poolStale || noPool || otherVersions.length ? (
+      {(running?.warmth && !running.layerRanges) || measuring || wifi.length || poolStale || noPool || otherVersions.length || down ? (
         <div className="notes">
+          {down ? <p>{view.shortName(down.name)} · {downWhy}</p> : null}
           {otherVersions.length ? (
             <p><UpdateLinked line="otherVersions" values={{ list: otherVersions.map((m) => `${labelOf(m.name)} ${m.version ?? t("versionUnknown")}`).join(t("listSep")), version: driverVersion, driver: driver ? labelOf(driver) : "?" }} /></p>
           ) : null}
@@ -52,7 +65,7 @@ export function Overview() {
           {running?.warmth && !running.layerRanges ? <p className="muted">{view.shortName(running.name)} · {warmthText(t, running.warmth)}</p> : null}
           {wifi.length ? <p className="muted">{t("wifiNotice", { names: wifi.map(labelOf).join(t("listSep")) })}</p> : null}
           {poolStale ? <p className="muted">{t("poolStale", { driver: labelOf(poolStale.via), ago: ago(t, poolStale.age) })}</p> : null}
-          {noPool ? <p className="muted">{t(`noPool.${noPool}`, { driver: driver ? labelOf(driver) : "?" })}</p> : null}
+          {noPool === "taken_out" ? <TakenOut /> : noPool ? <p className="muted">{t(`noPool.${noPool}`, { driver: driver ? labelOf(driver) : "?" })}</p> : null}
         </div>
       ) : null}
       {doing.length ? (
@@ -86,19 +99,25 @@ export function Overview() {
             const state = loading ? t("unitLoadingUnknown") : m.stale && m.reportedAt ? t("lastKnown", { ago: ago(t, now - m.reportedAt) }) : m.units.length ? t(`state.${rowState}`) : t("notSharing");
             const jobs = rowState === "jobs" ? u.jobs : null;
             const label = u.name === m.name ? m.label : `${m.label} · ${names[i]}`;
-            const held = running?.layerRanges && !u.commands ? running.layerRanges.filter((r) => r.device === u.name) : [];
+            const here = rowState !== "offline"; // what was last heard of one that is not is old: nothing of now is said of it
+            const held = here && running?.layerRanges && !u.commands ? running.layerRanges.filter((r) => r.device === u.name) : [];
             return (
-              <div className={`machine ${rowState}`} key={u.name}>
+              <div className={`machine hover-actions ${rowState}`} key={u.name}>
                 <span className="kind"><Icon of={kindIcon(u.commands ? "cpu" : u.kind)} /></span>
                 <div>
-                  <div className="name">{label}</div>
-                  {running?.warmth?.state === "warming" && running.warmth.devices[u.name] ? (
+                  <div className="name">
+                    {label}{" "}
+                    {i === 0 && isDriver && view.maybeGone(m, now) ? <span className="actions"><button type="button" className="link small" aria-label={`${t("machine.remove")} ${m.label}`} onClick={() => setAsking(m.name)}>{t("machine.remove")}</button></span> : null}
+                  </div>
+                  {here && running?.warmth?.state === "warming" && running.warmth.devices[u.name] ? (
                     <div className="muted small">{unitLoadText(t, view.unitLoad(running.warmth.devices[u.name]))}</div>
                   ) : null}
-                  {m.state === "yielded" && m.heldFor ? <div className="muted small">{t(`heldFor.${m.heldFor}`)}</div> : null}
+                  {m.state === "yielded" && m.stopped
+                    ? (u.name === units.find((x) => !x.commands)?.name ? <StoppedForMemory stopped={m.stopped} keepLess={m.own ? keepLess : undefined} adjust={m.own ? <a href="#/device?memory">{t("stopped.adjust")}</a> : null} /> : null)
+                    : m.state === "yielded" && m.heldFor ? <div className="muted small">{t(`heldFor.${m.heldFor}`)}</div> : null}
                   {m.supplier ? <div className="muted small">{t("supplier.note")}</div> : null}
                   {u.commands && u.jobs?.queued && !["offline", "paused"].includes(rowState) ? <div className="muted small">{t("jobsQueued", { count: u.jobs.queued })}</div> : null}
-                  {i === 0 && m.network ? (
+                  {here && i === 0 && m.network ? (
                     <div className="muted small with-icon">
                       {LINK_ICONS[m.network.kind] ? <Icon of={LINK_ICONS[m.network.kind]} /> : null}
                       {t(`network.${m.network.kind}`)}{m.network.round_trip_ms != null ? ` · ${t("network.rtt", { ms: Math.round(m.network.round_trip_ms) })}` : ""}
@@ -113,6 +132,10 @@ export function Overview() {
           });
         })}
       </section>
+      {asking ? (
+        <Ask lines={[leaving > 1 ? t("machine.removeAskAll", { machine: labelOf(asking), n: leaving }) : t("machine.removeAsk", { machine: labelOf(asking) }), t("machine.removeMeans")]} yes={t("machine.remove")} careful
+          onNo={() => setAsking(null)} onYes={() => { setAsking(null); void act(() => api.removeMachine(asking)); }} />
+      ) : null}
       <section className="links">
         <a href="#/share">{t("share.link")}</a>
       </section>

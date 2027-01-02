@@ -1,20 +1,21 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon, Pause, Play, kindIcon } from "../icons";
 import { useTranslation } from "react-i18next";
-import { useApi, useAct, useGiveName, usePoolView, useUsage } from "../data";
+import { useApi, useAct, useGiveName, useKeepLess, usePoolView, useUsage } from "../data";
 import type { ShortOfMemory, YieldRules } from "../host";
-import { memoryShortText } from "../parts";
+import { StoppedForMemory, Told, memoryShortText } from "../parts";
 import * as view from "../view";
+import { UnusedCards } from "../parts";
 
 const IDLE_CHOICES = [0, 1, 5, 15, 30, 60];
 const SHORT_CHOICES: ShortOfMemory[] = ["by_busy", "stop_commands", "move_model"];
 const DEFAULT_RULES: YieldRules = { full_screen: true, on_battery: true, input: false, away_minutes: 10 };
 
 export function Device() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useApi();
-  const act = useAct();
-  const { status, models, isDriver, labelOf } = usePoolView();
+  const act = useAct(), keepLess = useKeepLess();
+  const { status, machines, models, isDriver, labelOf } = usePoolView();
   const { usage } = useUsage();
   // How long an unused model stays loaded is the pool's, so it is set on the driver.
   const idleMinutes = Math.round((models.find((m) => m.warmth?.idleAfterS != null)?.warmth?.idleAfterS ?? 900) / 60);
@@ -49,19 +50,27 @@ export function Device() {
   };
   const toggle = (key: keyof YieldRules) => (e: React.ChangeEvent<HTMLInputElement>) => act(() => api.setYield({ [key]: e.target.checked }));
   const memory = rules.memory ?? null;
-  // Model units moved to other devices for want of memory, and when each may come back.
-  const aside = memory ? (Array.isArray(memory.stepped_aside) ? memory.stepped_aside.map((name) => [name, null] as const) : Object.entries(memory.stepped_aside).map(([name, s]) => [name, s.back_after_s] as const)) : [];
-  const unitWord = (name: string) => {
-    const row = rows.find((r) => r.unit === name || `${status?.machine}.${r.unit}` === name);
-    return row ? t(`kind.${row.kind}`, { defaultValue: row.kind }) : name;
+  const own = machines.find((m) => m.own);
+  const stopped = own?.state === "yielded" ? own.stopped : null;
+  // What the owner keeps is what decides when a stopped model comes back: the way here from other screens leads to it.
+  const keep = useRef<HTMLInputElement>(null);
+  const toKeep = () => {
+    keep.current?.scrollIntoView({ block: "center" });
+    keep.current?.focus({ preventScroll: true });
   };
+  const asked = useRef(location.hash.endsWith("?memory"));
+  useEffect(() => {
+    if (!asked.current || !keep.current) return;
+    asked.current = false;
+    toKeep();
+  });
   // A GiB amount typed in: empty is "none set" (the default, or no limit); anything else a number of 0 or more.
   const setAmount = (key: "keep_free_gib" | "lend_at_most_gib", text: string) => {
     const v = text.trim() === "" ? null : Number(text);
     if (v !== null && (!Number.isFinite(v) || v < 0)) return;
     if (v !== (memory?.[key] ?? null)) act(() => api.setYield({ [key]: v }));
   };
-  const stateText = paused ? t("pausedNow") : heldFor ? t(`heldFor.${heldFor}`) : aside.length ? t("heldFor.memory") : lending ? t("sharing") : t("notSharing");
+  const stateText = paused ? t("pausedNow") : heldFor ? t(`heldFor.${heldFor}`) : lending ? t("sharing") : t("notSharing");
   return (
     <main className="page narrow">
       <section className="row spread">
@@ -70,6 +79,7 @@ export function Device() {
           {naming === null ? (
             <span className="row hover-actions">
               <h1 title={label !== status?.machine ? status?.machine : undefined}>{label}</h1>
+              {stopped ? null : <span className="muted small">{stateText}</span>}
               {status ? <span className="actions"><button className="small-button" onClick={() => setNaming(label)}>{t("rename")}</button></span> : null}
             </span>
           ) : (
@@ -79,11 +89,23 @@ export function Device() {
               <button className="primary" type="submit" disabled={savingName}>{t("renameSave")}</button>
             </form>
           )}
-          <span className="muted small">{stateText}</span>
         </div>
         <button className={paused ? "primary" : ""} aria-pressed={paused} onClick={() => act(() => (paused ? api.resume() : api.pause()))}><Icon of={paused ? Play : Pause} />{paused ? t("resume") : t("pause")}</button>
+        {stopped ? <StoppedForMemory stopped={stopped} keepLess={keepLess} adjust={<button type="button" className="small-button" onClick={toKeep}>{t("stopped.adjust")}</button>} /> : null}
       </section>
-      {rows.length ? (
+      {status?.files_gone?.length ? (
+        <section className="stack">
+          <h2>{t("files.gone")}</h2>
+          {status.files_gone.map((g) => (
+            <div className="row spread" key={`${g.model} ${g.at}`}>
+              <span>{view.shortName(g.model)} · {t("files.freed", { size: view.gib(g.freed_bytes) })}</span>
+              <span className="muted small">{new Date(g.at * 1000).toLocaleString(i18n.language, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} · {t("files.from", { machine: labelOf(g.by) })}</span>
+            </div>
+          ))}
+          <div className="row"><button type="button" className="second" onClick={() => act(() => api.seenFilesGone())}>{t("files.seen")}</button></div>
+        </section>
+      ) : null}
+      {rows.length || status?.unused?.length ? (
         <section className="stack">
           <h2>{t("lendTitle")}</h2>
           {rows.map((r) => {
@@ -100,6 +122,7 @@ export function Device() {
               </div>
             );
           })}
+          <UnusedCards cards={status?.unused} />
           {changed.length ? (
             <div className="row">
               <button className="primary" onClick={apply}>{t("apply")}</button>
@@ -119,14 +142,14 @@ export function Device() {
           <h2>{t("memoryTitle")}</h2>
           <label className="lend">
             <span className="name">{t("keepFree")}</span>
-            <input className="field" type="number" min={0} max={memory.total_gib} step={1} inputMode="decimal"
-              key={`keep-${memory.keep_free_gib}`} defaultValue={memory.keep_free_gib ?? ""} placeholder={`${memory.keep_free_default_gib}`}
+            <input ref={keep} className="field" type="number" min={0} max={memory.total_gib ?? undefined} step={1} inputMode="decimal"
+              key={`keep-${memory.keep_free_gib}`} defaultValue={memory.keep_free_gib ?? ""} placeholder={memory.keep_free_default_gib?.toString()}
               onBlur={(e) => setAmount("keep_free_gib", e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
             <span className="small right">GB</span>
           </label>
           <label className="lend">
             <span className="name">{t("lendAtMost")}</span>
-            <input className="field" type="number" min={0} max={memory.total_gib} step={1} inputMode="decimal"
+            <input className="field" type="number" min={0} max={memory.total_gib ?? undefined} step={1} inputMode="decimal"
               key={`most-${memory.lend_at_most_gib}`} defaultValue={memory.lend_at_most_gib ?? ""} placeholder={t("noLimit")}
               onBlur={(e) => setAmount("lend_at_most_gib", e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
             <span className="small right">GB</span>
@@ -140,11 +163,8 @@ export function Device() {
           </label>
           <span className="muted small" aria-live="polite">
             {memory.available_gib != null ? t("memNow", { free: Math.round(memory.available_gib), room: Math.round(memory.room_gib ?? 0) }) : null}
-            {memory.short ? <> · {memoryShortText(t, memory.short)}</> : !memory.taking_jobs ? <> · {t("memShort")}</> : null}
+            {stopped ? null : memory.short ? <> · {memoryShortText(t, memory.short)}</> : !memory.taking_jobs ? <> · {t("memShort")}</> : null}
           </span>
-          {aside.map(([name, back]) => (
-            <span className="muted small" key={name}>{back ? t("memAside", { unit: unitWord(name), m: Math.max(1, Math.ceil(back / 60)) }) : t("memAsideNow", { unit: unitWord(name) })}</span>
-          ))}
         </section>
       ) : null}
       {isDriver ? (
@@ -165,7 +185,8 @@ export function Device() {
         </section>
       ) : null}
       <section>
-        <button className="link" onClick={() => { if (window.confirm(t("leaveConfirm"))) act(() => api.leave(false)); }}>{t("leave")}</button>
+        {/* The computer that made the pool cannot leave it: the others are in it only as long as it is. */}
+        {!status ? null : isDriver ? <Told ask={t("endPool")} how="endPoolInTerminal" /> : <Told ask={t("leave")} how="leaveInTerminal" />}
       </section>
     </main>
   );

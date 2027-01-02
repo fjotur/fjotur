@@ -3,7 +3,7 @@ import { Icon, RotateCcw } from "../icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useApi, useAct, useEndpoint, usePoolView } from "../data";
-import { CopyButton } from "../parts";
+import { CopyButton, TakenOut, UpdateLinked } from "../parts";
 import * as view from "../view";
 
 type Tab = "chat" | "editor" | "coding" | "ollama" | "sdk";
@@ -17,7 +17,7 @@ const CODING_TOOLS: { tool: string; open: string }[] = [
 ];
 
 export function ApiAccess() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const api = useApi();
   const client = useQueryClient();
   const act = useAct();
@@ -26,16 +26,18 @@ export function ApiAccess() {
     const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("tab") as Tab | null;
     return asked && TABS.includes(asked) ? asked : "chat";
   });
-  const { models } = usePoolView();
+  const { status, noPool, models, catalog, askers, driver, isDriver, labelOf } = usePoolView();
+  const [turning, setTurning] = useState(false);
   const served = models.find((m) => m.running);
   const modelName = served?.name ?? models[0]?.name ?? "<model>";
+  const unfit = view.notForCoding(catalog, modelName);
   // With one model, connect picks it; with more, the line names the one in use.
   const named = models.length > 1 ? ` --model ${modelName}` : "";
   const commands = CODING_TOOLS.map(({ tool, open }) => [`fjotur connect ${tool} --write --check${named}`, open]);
-  const endpoint = useEndpoint();
+  const endpoint = useEndpoint(true, !isDriver);
   const answer = endpoint.endpoint;
-  const elsewhere = answer && "elsewhere" in answer ? answer.elsewhere : null;
-  const ep = answer && !("elsewhere" in answer) ? answer : null;
+  const notHere = answer && "why" in answer ? answer : null;
+  const ep = answer && "url" in answer ? answer : null;
   const masked = ep ? (ep.key.length > 8 ? `${ep.key.slice(0, 3)}••••••••${ep.key.slice(-4)}` : ep.key) : "";
   const sample = ep ? {
     chat: `URL    ${ep.url}\nKey    ${masked}\nModel  ${modelName}`,
@@ -50,12 +52,30 @@ export function ApiAccess() {
     const next = await act(() => api.newKey());
     if (next) client.setQueryData(["endpoint"], next);
   };
-  // The entry listens only on the driver, so another machine has nothing to set up here.
-  if (elsewhere) {
+  const letAsk = async (machine: string, on: boolean) => {
+    if (turning) return;
+    setTurning(true);
+    await act(() => api.letAsk(machine, on));
+    setTurning(false);
+  };
+  if (noPool === "taken_out") {  // whatever the driver said last of the API
     return (
       <main className="page">
         <h1>{t("navApi")}</h1>
-        <p className="muted">{t("apiOnDriver", { driver: elsewhere })}</p>
+        <TakenOut />
+      </main>
+    );
+  }
+  if (notHere) {
+    // Lent in by someone else, it never has the API, whatever the driver said last; before the driver has been heard,
+    // its name may not be known.
+    const why = status?.role === "supplier" ? "supplier" : (notHere.why === "not_told" || notHere.why === "not_driver") && !driver ? "not_told_unnamed" : notHere.why;
+    return (
+      <main className="page">
+        <h1>{t("navApi")}</h1>
+        <p className="muted">{i18n.exists(`apiWhy.${why}`)
+          ? <UpdateLinked line={`apiWhy.${why}`} values={{ driver: driver ? labelOf(driver) : "?" }} />
+          : t("errorGeneric", { msg: notHere.said })}</p>
       </main>
     );
   }
@@ -92,6 +112,7 @@ export function ApiAccess() {
           </div>
         </div>
         <ol>{t(`steps.${tab}`).split("|").map((s) => <li key={s}>{s}</li>)}</ol>
+        {tab === "coding" && unfit ? <p>{t(unfit.use ? "coding.noUse" : "coding.no", { model: view.shortName(modelName), use: view.shortName(unfit.use) })}</p> : null}
         {tab === "coding" ? (
           <div className="commands tools">
             {commands.map((lines) => (
@@ -107,6 +128,14 @@ export function ApiAccess() {
           </div>
         ) : <pre className="code">{sample}</pre>}
       </section>
+      {askers?.length ? (
+        <section className="stack">
+          <h2>{t("apiAskers")}</h2>
+          {askers.map((m) => (
+            <label className="check" key={m.name}><input type="checkbox" checked={m.on} aria-busy={turning} onChange={(e) => void letAsk(m.name, e.target.checked)} />{m.label}</label>
+          ))}
+        </section>
+      ) : null}
     </main>
   );
 }
