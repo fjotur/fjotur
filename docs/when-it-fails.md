@@ -56,13 +56,39 @@ program that installs them, says why in the lines above this one.
 **What it means:** Fjotur is installed, and its local page had not opened after two minutes. If the message says instead
 that the port "is another program's on this machine", another program has taken the place where the page opens.
 
-**What to do:**
+**What to do:** On Windows 11, first see whether [Smart App Control](#installing) is on: Fjotur does not work with it yet, and the steps below do not help then.
 
 1. If it names a port, stop the program that uses it; the page then opens within seconds.
 2. Otherwise wait a minute, then run `fjotur open`.
 3. If the page still does not open, run `fjotur status`. If it says `the host is not running`, run `fjotur install`.
 
 **If it still fails, attach:** what `fjotur status` and `fjotur logs` print.
+
+### Fjotur is installed, but its page never opens or no model starts (Windows 11 with Smart App Control on)
+
+**What it means:** Smart App Control is a protection in Windows 11. It blocks programs it does not recognize and that are not signed. Some of the programs Fjotur uses are not signed, so they can be blocked, and Fjotur does not run. From 1.12.0 the installer stops at the start and says so. Earlier ones go through to the end, and only say that the page does not answer yet.
+
+If the protection came on after Fjotur was installed, the page may still open, while no model starts and the `fjotur` command may not run either.
+
+**How to tell:** search for "Smart App Control" in the Start menu and open it. If it is on, this is the likely cause.
+
+**What to do:** Fjotur does not work on this computer for now. Please use another computer. Please don't turn this protection off for Fjotur: Windows cannot make an exception for one program, so everything else would lose the protection too. Installing Fjotur again does not solve it.
+
+To take Fjotur off this computer, `fjotur uninstall --purge` may be blocked as well. Use the steps under [Removing](#removing) instead, in "Fjotur was removed, but it is still running or some of its files are still there". They work here too; read "Before you start" there first, and leave out the last step, installing again.
+
+(Seen with 1.11.3 on a virtual Windows 11 machine in Chinese, without a graphics card; removing it with those steps worked there. Updating it to 1.12 there failed both times we tried, and 1.11.3 stayed. We have not tried a computer with an NVIDIA card; it is very likely the same there.)
+
+### "not installed: another program called fjotur is already here …" (Windows)
+
+**What it means:** where the message names `.local\bin\fjotur.exe` in your user folder (it may be written `.EXE`) and you removed Fjotur before, that file was left behind by the removal. It happens when the uninstall was run by its full path, in a window that does not find `fjotur`. The installer takes the file for another program and leaves it alone. The last line it prints is another one, `not installed: python.exe -I did not work (why is said above)`: the reason is the line above it.
+
+**What to do:** delete it in PowerShell, then paste the install command again:
+
+```powershell
+Remove-Item -LiteralPath "$env:USERPROFILE\.local\bin\fjotur.exe"
+```
+
+Where the message names another place, or you never had Fjotur here, it is another program: do not delete it.
 
 ## Creating the pool
 
@@ -89,7 +115,8 @@ needs and how much there is, or why the download stopped.
 
 **What to do:**
 
-1. If the disk is short, free that much space. If the connection broke off, check that this machine is on the internet.
+1. If the disk is short, free that much space, for example by
+   [deleting a model you no longer use](install-guide.md#deleting-a-models-files). If the connection broke off, check that this machine is on the internet.
 2. Wait: Fjotur tries again by itself, every few minutes at first and later up to half an hour apart, and goes on from
    what it already has. To have it try at once, run `fjotur install`, which starts it again.
 3. If you would rather not free the space, choose a smaller model.
@@ -135,7 +162,8 @@ its battery, you paused it or are using it, or less memory is free than you keep
 
 1. Leave the full screen, plug the machine in, or run `fjotur resume` if you paused it. Fjotur then goes on by itself.
 2. If it is memory, close some programs.
-3. If it is still short, lower "Keep for myself" under Memory on this machine's page, or choose a smaller model.
+3. If it is still short, lower "Keep for myself" under Memory on this machine's page, or choose a smaller model. On the first
+   machine of the pool `fjotur pool create --keep-free-gib 2` does the same from 1.12 on, with the GiB to keep as its number.
 
 **If it still fails, attach:** what `fjotur status` prints, and how much memory the machine has.
 
@@ -201,6 +229,14 @@ memory only just enough)
 
 **If it still fails, attach:** what the page says, and how much memory the machine has.
 
+### "Qwen/Qwen4-35B-A3B needs … GB more lent to fit.", though three computers with 8 GB graphics cards lend enough
+
+**What it means:** where three computers each have an 8 GB NVIDIA card, Fjotur can miss a way to divide Qwen4-35B-A3B that would fit, and say that more memory is needed. This is a fault in Fjotur, found by calculation. It was not found with two computers. With three 12 GB cards it was found only for the 4-bit version, when other programs already use much of each card; what to do is the same.
+
+**What to do:** on each of the three, open its own page, go to "This device" and lend 8 GiB of main memory or more. All three need it; raising only one may not be enough. For the 4-bit version at a length of 32K, lend 9 GiB or more.
+
+If one of them can't spare that much, choose a smaller model on the Models screen.
+
 ## Joining
 
 ### "Cannot reach …: it may be off, or on another network; still trying"
@@ -248,22 +284,26 @@ not whole", a part of it was not copied.
 
 ## Coding tools
 
-### "this machine runs no LLM entry; the pool's is on its driver …"
+### "the pool's API is not on this machine: …"
 
-On the API access page: "The API is on …. Open this page there." A coding tool on another computer may only say that it
-cannot connect.
+On the API access page: "This device can't use the API yet." A coding tool may only say that it cannot connect. Up to
+version 1.11 the message is "this machine runs no LLM entry; the pool's is on its driver …".
 
-**What it means:** the pool answers programs only on the first computer, the one that made the pool ("its driver" in the message). A coding tool on another
-computer cannot reach it, even when that computer is in the pool.
+**What it means:** each of your own computers in the pool has the API at its own address, and this one has not got it
+just now. The end of the message says why.
 
 **What to do:**
 
-1. Go to the first computer.
-2. Run `fjotur connect claude-code --write --check` there. For OpenCode or Codex CLI, put `opencode` or `codex` in place
-   of `claude-code`.
-3. Start the tool on that machine too.
+1. "the API is off for this machine": it joined before version 1.12. On the first computer, the one that made the pool,
+   turn it on under "API access", or run `fjotur pool api <machine> on`.
+2. "update it first", or "this machine runs no LLM entry": update Fjotur on the first computer, then on this one.
+3. "another program on this machine listens at the API's port": close the program that uses port 47312.
+4. "has not been reached yet": see that the first computer is on, and wait half a minute.
+5. "this machine only lends": it was invited as someone else's computer, and those can't use the API.
+6. Then run `fjotur connect claude-code --write --check` on the computer you write code on. For OpenCode or Codex CLI, put
+   `opencode` or `codex` in place of `claude-code`.
 
-**If it still fails, attach:** the lines starting with `check:`, and what `fjotur status` prints on the first computer.
+**If it still fails, attach:** the lines starting with `check:`, and what `fjotur status` prints on both computers.
 
 ### "window: failed, … positions; Claude Code needs at least 8192"
 
@@ -350,6 +390,53 @@ systemctl --user daemon-reload
 (We made the stop fail on purpose, on Ubuntu 24.04, and these commands ended it.)
 
 **If it still fails, attach:** what the first command prints, and your version of Linux.
+
+### Fjotur was removed, but it is still running or some of its files are still there (Windows, removed with 1.11.3 or earlier)
+
+**What it means:** Windows started Fjotur again while it was being removed, so some files could not be deleted. Running
+the removal again does not finish it, not even after a restart.
+
+If an installation ran for a long time and ended with `not installed: the new version's host did not come up (it did not say
+so within 10 minutes); its log says more`, and removing 1.11.3 had failed here before, this is the cause too: clean up with
+the steps below, then install again.
+
+**Before you start:** do not install the new version yet: it waits for more than 10 minutes and then fails. If you have
+already tried and it failed, the same steps below still apply. These steps delete everything Fjotur keeps on this
+computer, as the removal would have.
+
+- If this computer made the pool, the pool itself is gone: its members, invites, badges and records, and the keys that
+  coding tools use. The other computers have to join a new pool.
+- To keep the downloaded models, copy `%LOCALAPPDATA%\fjotur\models` to another place first. They are large.
+
+**What to do:** in PowerShell, take away the two tasks that start Fjotur. A task that is already gone is reported as an
+error; that is fine.
+
+```powershell
+schtasks /Delete /TN "fjotur host" /F
+schtasks /Delete /TN "fjotur tray" /F
+```
+
+Once the tasks are gone, do not run `fjotur uninstall` again: it stops at `schtasks /Delete failed`, because it cannot
+find the task, and deletes nothing. Go on with the steps below.
+
+Save your other work and restart the computer. Then delete these, where they are there:
+
+- in `%APPDATA%` and in `%LOCALAPPDATA%`: the folder `fjotur`, and folders whose names begin with `fjotur-removed-`
+- the file `%USERPROFILE%\.local\bin\fjotur.exe`
+
+On the computer that made the pool, the Windows Firewall rule you allowed then is still there, and lets others on the same
+network reach that port. To remove it, open PowerShell as an administrator and run this (if your pool used another port,
+put its number in place of 47311):
+
+```powershell
+Remove-NetFirewallRule -Name fjotur-meeting-point-47311
+```
+
+Then install Fjotur again.
+
+(Tried on a virtual Windows 11 machine, by making the removal with 1.11.3 fail on purpose: after these steps Fjotur installed again. It also worked after trying to install the new version first and failing: the two tasks were still there then, and the two lines above deleted them.)
+
+**If it still fails, attach:** which of these cannot be deleted, and what Windows says.
 
 ## Models
 
@@ -473,6 +560,21 @@ answered: wait for it to end.
 
 **If it still fails, attach:** the whole message, and what `fjotur status` prints.
 
+### The Fjotur icon is not in the menu bar (Mac)
+
+**What it means:** Fjotur most likely runs, and the icon is behind the camera's notch. A menu bar with too many icons has
+no room for all of them right of the notch, and macOS puts one that has just started at the left end, where it is hidden
+first. That can happen after a restart or an update of Fjotur.
+
+**What to do:**
+
+1. Open Fjotur's page: run `fjotur open`. If it opens, Fjotur runs, with or without the icon.
+2. Quit one or two other programs that have an icon in the menu bar, until Fjotur's shows.
+3. Hold Command and drag it to the right. An app cannot choose its place by itself; from the version after 1.11.1 on,
+   macOS keeps the one you gave it.
+
+**If it still fails, attach:** what `fjotur status` prints, and how many icons your menu bar has.
+
 ## Slow answers
 
 ### "found …: Fjotur does not use it yet, and computes on the processor here"
@@ -492,6 +594,14 @@ the work. With an NVIDIA card, the parts of a model that do not fit on the card 
 
 **If it is slower than you would expect, attach:** what `fjotur pool` prints, each machine's processor, graphics card and
 memory, the model's name, and the tokens per second.
+
+### Since Fjotur last started, it writes much slower than usual (Windows, NVIDIA graphics card)
+
+**What it means:** now and then Fjotur writes more slowly from one start on, and the same answer takes about 30% longer. We have seen it on one computer only, and do not know the cause yet.
+
+**What to do:** once the answers being written are done, run `fjotur install`, which starts Fjotur again. After a new start it is usually as fast as before. An answer still being written is cut off.
+
+**If it stays slow, attach:** what `fjotur version` and `fjotur pool` print, the graphics card's model, and the tokens per second you usually get and get now.
 
 ## Reporting it
 

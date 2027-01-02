@@ -231,7 +231,7 @@ wheels = [
 
 [[package]]
 name = "fjotur"
-version = "1.11.3"
+version = "1.12.0"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -251,12 +251,14 @@ front = [
     { name = "jinja2" },
     { name = "pypdfium2" },
     { name = "transformers" },
+    { name = "truststore", marker = "sys_platform == 'win32' or (extra == 'extra-6-fjotur-card' and extra == 'extra-6-fjotur-cu126') or (extra == 'extra-6-fjotur-card' and extra == 'extra-6-fjotur-cu132') or (extra == 'extra-6-fjotur-cu126' and extra == 'extra-6-fjotur-cu132') or (extra == 'extra-6-fjotur-cu126' and extra == 'group-6-fjotur-torch') or (extra == 'extra-6-fjotur-cu132' and extra == 'group-6-fjotur-torch')" },
 ]
 tray = [
     { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin' or (extra == 'extra-6-fjotur-card' and extra == 'extra-6-fjotur-cu126') or (extra == 'extra-6-fjotur-card' and extra == 'extra-6-fjotur-cu132') or (extra == 'extra-6-fjotur-cu126' and extra == 'extra-6-fjotur-cu132') or (extra == 'extra-6-fjotur-cu126' and extra == 'group-6-fjotur-torch') or (extra == 'extra-6-fjotur-cu132' and extra == 'group-6-fjotur-torch')" },
 ]
 whole = [
     { name = "numpy" },
+    { name = "truststore", marker = "sys_platform == 'win32' or (extra == 'extra-6-fjotur-card' and extra == 'extra-6-fjotur-cu126') or (extra == 'extra-6-fjotur-card' and extra == 'extra-6-fjotur-cu132') or (extra == 'extra-6-fjotur-cu126' and extra == 'extra-6-fjotur-cu132') or (extra == 'extra-6-fjotur-cu126' and extra == 'group-6-fjotur-torch') or (extra == 'extra-6-fjotur-cu132' and extra == 'group-6-fjotur-torch')" },
     { name = "ziglang" },
 ]
 
@@ -288,6 +290,8 @@ requires-dist = [
     { name = "torch", marker = "extra == 'cu126'", specifier = ">=2.6", index = "https://download.pytorch.org/whl/cu126", conflict = { package = "fjotur", extra = "cu126" } },
     { name = "torch", marker = "extra == 'cu132'", specifier = ">=2.6", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "fjotur", extra = "cu132" } },
     { name = "transformers", marker = "extra == 'front'", specifier = ">=4.46" },
+    { name = "truststore", marker = "sys_platform == 'win32' and extra == 'front'", specifier = ">=0.10" },
+    { name = "truststore", marker = "sys_platform == 'win32' and extra == 'whole'", specifier = ">=0.10" },
     { name = "ziglang", marker = "extra == 'whole'", specifier = ">=0.13" },
 ]
 provides-extras = ["whole", "front", "card", "cu126", "cu132", "tray"]

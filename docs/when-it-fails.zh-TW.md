@@ -53,13 +53,39 @@ fjotur logs
 
 **代表什麼**：Fjotur 已經裝好，但等了兩分鐘，本機網頁還沒打開。如果訊息說的是某個連接埠「is another program's on this machine」，那就是網頁要用的位置被別的程式佔住了。
 
-**怎麼做**：
+**怎麼做**：Windows 11 請先看「[智慧型應用程式控制](#安裝)」是不是開著：開著時目前還不能用 Fjotur，下面的步驟也沒有用。
 
 1. 訊息有寫連接埠的話，把佔用它的程式關掉，網頁幾秒內就會打開。
 2. 沒寫的話，等一分鐘再執行 `fjotur open`。
 3. 網頁還是打不開，就執行 `fjotur status`。如果它說 `the host is not running`，請執行 `fjotur install`。
 
 **還是不行的話，請附上**：`fjotur status` 和 `fjotur logs` 印出來的內容。
+
+### Fjotur 裝好了，網頁卻一直打不開，或模型都跑不起來（Windows 11 開著「智慧型應用程式控制」）
+
+**代表什麼**：「智慧型應用程式控制」是 Windows 11 的一項保護，會擋下它不認得、又沒有簽章的程式。Fjotur 用到的一些程式沒有簽章，可能會被擋下，Fjotur 就跑不起來。從 1.12.0 起，安裝程式一開始就會停下來說明；更早的版本會走到最後，只說網頁還沒有回應。
+
+如果是先裝好 Fjotur，這項保護後來才開啟，網頁可能還打得開，但模型跑不起來，`fjotur` 指令可能也不能用。
+
+**怎麼看**：在「開始」功能表搜尋「智慧型應用程式控制」，打開來看。如果是開啟的，很可能就是這個原因。
+
+**怎麼做**：這台電腦目前還不能用 Fjotur，請改用別台。請不要為了 Fjotur 關掉這項保護：Windows 不能只放行一個程式，關掉之後，其他程式也都不會擋了。重新安裝 Fjotur 也解決不了。
+
+要把 Fjotur 從這台移除時，`fjotur uninstall --purge` 可能也會被擋。請改照[移除](#移除)那一節「Fjotur 移除了，卻還在執行，或檔案還在」的步驟做，在這裡一樣有用。先看那裡的「開始之前」，最後「再安裝一次」那步不用做。
+
+（在虛擬的中文 Windows 11 上用 1.11.3 看到的，沒有顯示卡；照那些步驟移除，清得乾淨。在那裡更新到 1.12，試了兩次都失敗，原來的 1.11.3 還在。有 NVIDIA 顯示卡的電腦還沒試過，很可能一樣。）
+
+### 「not installed: another program called fjotur is already here …」（Windows）
+
+**代表什麼**：如果訊息列的是你使用者資料夾裡的 `.local\bin\fjotur.exe`（副檔名可能寫成大寫 `.EXE`），而且你之前移除過 Fjotur，那就是移除時留下的檔案。在打 `fjotur` 會找不到指令的視窗裡，用完整路徑執行移除，就會這樣。安裝程式把它當成別的程式，所以不會動它。畫面最後一行是另一句 `not installed: python.exe -I did not work (why is said above)`，原因在它上面那一行。
+
+**怎麼做**：在 PowerShell 刪掉它，再貼一次安裝指令：
+
+```powershell
+Remove-Item -LiteralPath "$env:USERPROFILE\.local\bin\fjotur.exe"
+```
+
+如果訊息列的是別的位置，或你從來沒在這台裝過 Fjotur，那就是別的程式，請不要刪。
 
 ## 建立運算池
 
@@ -84,7 +110,7 @@ fjotur logs
 
 **怎麼做**：
 
-1. 磁碟不夠的話，清出那麼多空間。連線中斷的話，確認這台機器能上網。
+1. 磁碟不夠的話，清出那麼多空間，例如[刪掉不再用的模型](install-guide.zh-TW.md#刪除模型的檔案)。連線中斷的話，確認這台機器能上網。
 2. 等一下。Fjotur 會自己再試，一開始隔幾分鐘，之後最長隔半小時，並從已經下載的地方接著下載。想讓它馬上再試，就執行 `fjotur install`，它會重新啟動。
 3. 不想清空間的話，換一個比較小的模型。
 4. 如果訊息說檔案的 `sha256` 不是預期的那個（not the pinned），代表下載到的檔案跟 Fjotur 要的不一樣。這個檔案不會被拿來用，等下去也不會好，請回報。
@@ -125,7 +151,7 @@ fjotur logs
 
 1. 離開全螢幕、接上電源；如果是你暫停的，就執行 `fjotur resume`。之後 Fjotur 會自己接著做。
 2. 如果是記憶體不夠，先關掉一些程式。
-3. 還是不夠的話，到這台的網頁，把「記憶體」底下的「留給自己」調低，或換一個比較小的模型。
+3. 還是不夠的話，到這台的網頁，把「記憶體」底下的「留給自己」調低，或換一個比較小的模型。1.12 起，在運算池的第一台機器上，也可以執行 `fjotur pool create --keep-free-gib 2`，數字是要留的 GiB。
 
 **還是不行的話，請附上**：`fjotur status` 印出來的內容，以及這台機器有多少記憶體。
 
@@ -167,6 +193,14 @@ fjotur logs
 只照畫面寫的數字把「留給自己」調低，不一定夠，因為空著的記憶體會一直變動；而且你其他的程式能用的記憶體也會變少。（Mac 是開著 Safari 的虛擬機。結束 Safari 試過兩次：重新填好 1.5 的那次建成了，沒有重填的那次沒建成；照畫面的數字調低試過一次，沒有成功。6 GB 和 8 GB 的 Ubuntu 虛擬機上，不夠時會擋下、夠的時候建得成，也都試過。Windows 上記憶體剛好夠的情形沒有試）
 
 **還是不行的話，請附上**：網頁上寫的內容，以及這台機器有多少記憶體。
+
+### 三台電腦各有 8 GB 顯示卡，借出的明明夠，卻寫著「還要再提供 …，才放得下 Qwen/Qwen4-35B-A3B。」
+
+**代表什麼**：三台電腦各有一張 8 GB 的 NVIDIA 顯示卡時，Fjotur 可能會漏掉一種放得下 Qwen4-35B-A3B 的分法，就說記憶體還不夠。這是 Fjotur 的錯，是計算時發現的。兩台電腦沒有發現這種情形。三台都是 12 GB 顯示卡時，只有 4 位元版本、而且顯示卡已被其他程式用掉不少時才會遇到，處理方法相同。
+
+**怎麼做**：在三台各自的網頁打開「本機設定」，把借出的主記憶體調到 8 GiB 以上。三台都要調，只調一台可能不夠。4 位元版本把長度設成 32K 的話，要借 9 GiB 以上。
+
+如果有哪一台借不出這麼多，請在「模型」頁換一個小一點的模型。
 
 ## 加入
 
@@ -210,19 +244,22 @@ fjotur logs
 
 ## 寫程式的工具
 
-### 「this machine runs no LLM entry; the pool's is on its driver …」
+### 「the pool's API is not on this machine: …」
 
-在「API 存取」頁是「API 在 … 上，請到那台電腦打開這一頁」。工具開在別台電腦上時，它可能只會說連不上。
+在「API 存取」頁是「這台電腦還不能使用 API」。寫程式的工具可能只會說連不上。1.11 以前的版本，訊息是「this machine runs no LLM entry; the pool's is on its driver …」。
 
-**代表什麼**：運算池只在建立它的那一台上回應其他程式。寫程式的工具開在別台電腦上就連不到，就算那台也在運算池裡也一樣。
+**代表什麼**：你自己的每一台電腦加入運算池後，都能在自己的位址使用 API，但這一台現在還不行。訊息的後半句會說原因。
 
 **怎麼做**：
 
-1. 到建立運算池的那一台。
-2. 在那台執行 `fjotur connect claude-code --write --check`。用 OpenCode 或 Codex CLI 的話，把 `claude-code` 換成 `opencode` 或 `codex`。
-3. 工具也要在那台上打開。
+1. 「the API is off for this machine」：這台是在 1.12 之前加入的。請到第一台（建立運算池的那一台），在「API 存取」頁打開，或執行 `fjotur pool api <machine> on`，`<machine>` 是這台的名字。
+2. 「update it first」或「this machine runs no LLM entry」：先更新第一台的 Fjotur，再更新這一台。
+3. 「another program on this machine listens at the API's port」：把占用 47312 這個連接埠的程式關掉。
+4. 「has not been reached yet」：確認第一台開著，再等半分鐘。
+5. 「this machine only lends」：這台是當成別人的電腦邀請進來的，不能使用 API。
+6. 接著在你寫程式的那台電腦上執行 `fjotur connect claude-code --write --check`。用 OpenCode 或 Codex CLI 的話，把 `claude-code` 換成 `opencode` 或 `codex`。
 
-**還是不行的話，請附上**：`check:` 開頭的那幾行，以及那台的 `fjotur status` 印出來的內容。
+**還是不行的話，請附上**：`check:` 開頭的那幾行，以及兩台的 `fjotur status` 印出來的內容。
 
 ### 「window: failed, … positions; Claude Code needs at least 8192」
 
@@ -298,6 +335,43 @@ systemctl --user daemon-reload
 （我們在 Ubuntu 24.04 上刻意讓停止失敗，用這三行指令就停掉了。）
 
 **還是不行的話，請附上**：第一個指令印出來的內容，以及你的 Linux 版本。
+
+### Fjotur 移除了，卻還在執行，或檔案還在（Windows，用 1.11.3 或更舊的版本移除）
+
+**代表什麼**：移除到一半時，Windows 又把 Fjotur 叫起來，所以有些檔案刪不掉。再移除一次也收不完，重新開機後再移除也一樣。
+
+如果安裝等了很久，最後出現 `not installed: the new version's host did not come up (it did not say so within 10 minutes); its log says more`，而你之前移除 1.11.3 時失敗過，也是這個原因；照下面的步驟清乾淨，再裝一次。
+
+**開始之前**：先不要安裝新版，直接裝會等 10 分鐘以上，然後失敗。如果已經試著裝過，而且失敗了，照下面同樣的步驟做就好。下面的步驟會刪掉 Fjotur 放在這台電腦上的所有東西，跟原本的移除一樣。
+
+- 如果運算池是在這台建立的，整個運算池都會消失，包括成員、邀請、名片和紀錄，寫程式的工具用的金鑰也會失效。其他電腦要重新加入新的運算池。
+- 下載好的模型很大。想留著的話，先把 `%LOCALAPPDATA%\fjotur\models` 複製到別的地方。
+
+**怎麼做**：先在 PowerShell 刪掉負責啟動 Fjotur 的兩個排程。已經不在的那個會顯示錯誤，沒有關係。
+
+```powershell
+schtasks /Delete /TN "fjotur host" /F
+schtasks /Delete /TN "fjotur tray" /F
+```
+
+刪掉排程以後，不要再執行 `fjotur uninstall`。它找不到排程就會停在 `schtasks /Delete failed`，什麼都不會刪。請直接照下面的步驟做。
+
+接著存好其他工作，重新開機，再刪掉下面這些，有的才刪：
+
+- `%APPDATA%` 和 `%LOCALAPPDATA%` 裡的 `fjotur` 資料夾，以及名稱以 `fjotur-removed-` 開頭的資料夾
+- `%USERPROFILE%\.local\bin\fjotur.exe` 這個檔案
+
+如果運算池是在這台建立的，當時允許的 Windows 防火牆規則還會留著，同一個網路上的其他電腦仍然連得到那個埠。要移除的話，用系統管理員身分打開 PowerShell，執行下面這行（運算池用的是別的埠，就把 47311 換成那個號碼）：
+
+```powershell
+Remove-NetFirewallRule -Name fjotur-meeting-point-47311
+```
+
+清乾淨之後，再安裝一次。
+
+（在虛擬的 Windows 11 上試過：刻意讓 1.11.3 移除失敗，照這些步驟做完，就能重新安裝。先試著裝新版、失敗以後再照著做，也可以；那時兩個排程都還在，用上面那兩行就刪掉了。）
+
+**還是不行的話，請附上**：哪一個刪不掉，以及 Windows 顯示的訊息。
 
 ## 模型
 
@@ -394,6 +468,18 @@ systemctl --user daemon-reload
 
 **還是不行的話，請附上**：完整的訊息，以及 `fjotur status` 印出來的內容。
 
+### 選單列上看不到 Fjotur 的圖示（Mac）
+
+**這是什麼意思**：Fjotur 多半還在跑，只是圖示被螢幕上方的瀏海擋住了。選單列的圖示太多時，瀏海右邊放不下，而 macOS 會把剛啟動的圖示排在最左邊，最先被擋住。Fjotur 重新啟動或更新之後可能會這樣。
+
+**怎麼辦**：
+
+1. 打開 Fjotur 的網頁：執行 `fjotur open`。打得開就表示 Fjotur 在跑，跟看不看得到圖示無關。
+2. 關掉一兩個在選單列有圖示的程式，直到看得到 Fjotur 的圖示。
+3. 按住 Command 鍵，把它往右拖。程式不能自己決定圖示的位置；從 1.11.1 的下一版開始，macOS 會記住你拖到的位置。
+
+**還是不行的話，請附上**：`fjotur status` 印出來的內容，以及你的選單列有幾個圖示。
+
 ## 回答很慢
 
 ### 「found …: Fjotur does not use it yet, and computes on the processor here」
@@ -409,6 +495,14 @@ systemctl --user daemon-reload
 3. 如果只有第一個字很慢，那是運算池在讀很長的內容。要是對話的每一輪都這樣，請看[「This pool remembers no conversation between turns」](#this-pool-remembers-no-conversation-between-turns)。
 
 **比預期慢很多的話，請附上**：`fjotur pool` 印出來的內容，每台機器的處理器、顯示卡和記憶體，模型的名稱，以及每秒幾個 token。
+
+### 這次啟動之後，寫字比平常慢很多（Windows，NVIDIA 顯示卡）
+
+**代表什麼**：Fjotur 偶爾會在某次啟動後一直寫得比較慢，同樣的回答要多花約三成時間。我們只在一台電腦上看過，原因還沒找到。
+
+**怎麼做**：等手上的回答寫完，執行 `fjotur install`，它會重新啟動 Fjotur。重新啟動後通常就會恢復。正在寫的回答會中斷。
+
+**還是一樣慢的話，請附上**：`fjotur version` 和 `fjotur pool` 印出來的內容、顯示卡的型號，以及平常和現在每秒各幾個 token。
 
 ## 回報
 
