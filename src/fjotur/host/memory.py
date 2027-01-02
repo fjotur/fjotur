@@ -16,10 +16,26 @@ job here is stopped (it goes back in the line, maybe to another machine) or the 
 the model on the other machines), as ``short_of_memory`` says, and the other after that if it still lasts. Each stop is
 waited for until the job's processes are gone, and memory is looked at again before the next. When the system itself
 says memory is critical, everything lent goes at once. A model that stepped aside stays out at least ``OUT_S`` and comes
-back once there has been room for it for ``BACK_S``. Where the owner keeps less for themselves meanwhile, that is their
-word to try again: it comes back as soon as it fits beside what they keep now, as it would had the host been started
-again, and once only; should it have to go again, the usual waits hold. Their word gives a container's or a service's
-memory limit no more room: under one, its usual margin is asked for all the same.
+back once there has been room for it for ``BACK_S``: the owner's share, what the models can need, and ``back_room_bytes``
+beside them. That is less than what command jobs are taken with (``margin_bytes``), which a small machine at rest never
+has, so that a model there would stay out for good. What keeps it from going and coming is time: one that has to go
+again within ``STAYED_S`` of coming back stays out twice as long as the time before, up to ``OUT_MOST_S``.
+
+A model about to start for the first time since the host did (``about_to_start``) is looked at by the rule it would be
+stopped by, before it starts: where memory is short it waits, in place of being started and stopped some seconds later, and
+starts once there has been room for ``FIRST_ROOM_S``. It asks for nothing over, and a dip too short to stop a running model
+does not count: a machine on which it would run on is not kept from starting it. What is said to be lacking meanwhile is what
+it takes to run on, ``back_room_bytes`` more, as where a pool is made: with just enough freed it might start and be stopped.
+
+Where the owner keeps less for themselves meanwhile, that is their word to try again: it comes back as soon as it fits
+beside what they keep now, as it would had the host been started again, and once only; should it have to go again, the
+usual waits hold. Their word gives a container's or a service's memory limit no more room: under one, its usual margin
+is asked for all the same.
+
+What a machine that joined lends was said before it was known which model its pool serves. Where the whole of it does not
+fit as a model is started, or had to go for memory, the unit is given the least that model takes (``given``) in place of
+all that is lent, and needs no more than that to come back. It stays so until it is given another model or the host is
+started again. Never more than its owner lends: a larger model is given all of that, and no more without their word.
 
 A model unit held outside its hours (``hours``) is not lent then, and its share is not set aside: command jobs may take
 it. When its hours begin it waits, its share still not set aside (a job running then is not stopped for it), until
@@ -31,10 +47,12 @@ jobs, and a stop to make, by its id until they answer ``MEMORY STOPPED <id> <att
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
+import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from .plan import keep_free_default
 
@@ -45,15 +63,47 @@ AFTER_STOP_S = 20.0  # short again this long after a stop has settled before the
 TAKE_AGAIN_S = 30.0  # room this long before new jobs are taken again
 FOR_ANSWERS = GIB  # beside a model's file: what it remembers of the conversations it answers
 OUT_S = 600.0  # a model that stepped aside stays out this long: each hand-over pauses the model about a minute
+STAYED_S = 3600.0  # one that has to go again this soon after it came back stays out twice as long as before
+OUT_MOST_S = 7200.0  # and never longer than this without looking again
 FULL_SOON_S = 5.0  # a limit that would be full this soon, at the rate something else fills it, is not waited on
 BACK_S = 120.0  # and comes back once there has been room for it this long
+FIRST_ROOM_S = 40.0  # a first start that waited for memory follows once there has been room this long: within a minute
 ASKED_ROOM = GIB // 4  # what is to be left beside it for a model to come back at its owner's word
+# Linux says how long programs waited for memory, and they wait as well while another that held much of it ends, or files
+# are read back in: with room to spare for everybody, that counts once it was said for this long in all of the last while.
+# (Not never: files in use all the time are counted as available, and are not.) Meanwhile no new job is taken.
+WAITED_FOR_S, WAITED_IN_S = 15.0, 120.0
+WAITED_A_LOOK_S = 10.0  # the most one look counts for: one alone, however long after the one before it, is never enough
+WAITED_BADLY = 30.0  # all programs at once, this share of the time: the machine hardly moves, whatever is said to be available
 BUSY_S = 60.0  # a model unit that worked this recently is answering
 
 
 def margin_bytes(total: int) -> int:
     """Room left free beyond the owner's share before a job is taken or a model comes back: a twentieth, at least 2 GiB."""
     return max(2 * GIB, total // 20)
+
+
+def back_room_bytes(total: int) -> int:
+    """Room left free beyond the owner's share and the models' as a model comes back: a fortieth, from half a
+    GiB to one."""
+    return min(GIB, max(GIB // 2, total // 40))
+
+
+def down_to_a_tenth(gib: float) -> float:
+    """An amount there is to lend, rounded down to a tenth, so that what is said to fit does."""
+    return math.floor(round(gib * 10, 3)) / 10
+
+
+def up_to_a_tenth(gib: float) -> float:
+    """An amount to be freed or lent, rounded up to a tenth, so that what is said is enough (a hair over is not one more)."""
+    return math.ceil(round(gib * 10, 3)) / 10
+
+
+def looked_to_need(lent: int, files: int | None) -> int:
+    """The most a model unit is looked to need of what it is lent: less where the models it was given are smaller.
+    ``files``: the bytes of their files; None where not known. Whether a model fits a machine is told by this as well
+    (``no_pool.least_gib``), so that none is offered as one that fits and stopped for its owner's memory once it runs."""
+    return lent if files is None else min(lent, files + FOR_ANSWERS)
 
 
 def limit_margin_bytes(limit: int) -> int:
@@ -74,20 +124,32 @@ class Lending:
     def __init__(self, reader, models: dict[str, int], jobs: tuple[str, ...], tell: Callable[[str, str], bool],
                  process_of: Callable[[str], int | None] = lambda name: None, *, keep_free_gib: float | None = None, lend_at_most_gib: float | None = None,
                  short_of_memory: str = "by_busy", clock: Callable[[], float] = time.monotonic,
-                 say: Callable[[str], None] = print, wall_clock: Callable[[], float] = time.time):
+                 say: Callable[[str], None] = print, wall_clock: Callable[[], float] = time.time,
+                 advise: Callable[[object, float, float | None], dict | None] = lambda reading, takes_gib, keep_free_gib: None):
         """``reader``: this system's ``memory_now`` reader. ``models``: the model units lent here (workers' names) and the
         bytes each is lent. ``jobs``: the workers that run command jobs here. ``tell(worker, line)``: a line to a
         worker's standard input. ``process_of(worker)``: the process of a model unit running now, or None.
-        ``wall_clock``: the time of day, said with a stop and the numbers it was made on."""
+        ``wall_clock``: the time of day, said with a stop and the numbers it was made on. ``advise(reading, takes_gib,
+        keep_free_gib)``: what is lacking for a model that waits to start, and what its owner could do (``no_pool.shortage``)."""
         self.reader, self.models, self.jobs, self.tell, self.process_of = reader, dict(models), tuple(jobs), tell, process_of
         self.keep_free_gib, self.lend_at_most_gib, self.short_of_memory = keep_free_gib, lend_at_most_gib, short_of_memory
-        self.clock, self.say, self.wall_clock = clock, say, wall_clock
+        self.clock, self.say, self.wall_clock, self.advise = clock, say, wall_clock, advise
         self._seen: tuple | None = None  # what the last look read and worked out: (reading, keep, reserved, headroom)
         self.out: dict[str, float] = {}  # model units stepped aside for memory, since when
+        self.out_why: tuple[str, dict] | None = None  # why the last of them did: in words, and as a code with its numbers
+        self._out_for = OUT_S  # how long they stay out at least
+        self._came_back: float | None = None  # when they last did
+        self._lacks: int | None = None  # how much more has to be free for them to come back, as last looked at
         self.away: frozenset[str] = frozenset()  # model units outside their hours: not lent, no share set aside
         self.files: dict[str, int] = {}  # model units -> the bytes of the model files they were given; not there: not known
+        self.least: dict[str, int] = {}  # model units -> the least their model takes, where they may be given that
+        self._less: set[str] = set()  # those given it, in place of all they are lent
         self.part_time: frozenset[str] = frozenset()  # model units that give hours: away some of every day
         self.opening: dict[str, float | None] = {}  # their hours begun, waiting for room: since when there has been room
+        self.first: dict[str, tuple[float, float | None]] = {}  # not started yet for want of memory: since when, and since when there is room
+        self._first_lacks = 0  # how much more has to be free for them to run on; 0: there is enough to start
+        self._starting: set[str] = set()  # about to start for the first time: looked at before they do
+        self._started: set[str] = set()  # let start once: from then on they step aside and come back
         self.take_new, self.why = True, ""
         self.short: dict | None = None  # why memory is short now, as a code with its numbers
         self.reading = None
@@ -104,6 +166,8 @@ class Lending:
         self._working: dict[str, bool] = {}
         self._no_jobs_since: float | None = None  # the job workers said none of theirs runs here
         self._far = False
+        self._waits: list[tuple[float, float]] = []  # the looks that found programs waiting for memory: when, and for how long each counts
+        self._looked_at: float | None = None
         # The last look's time, the limit then, what it left beyond what is promised, and that with what the jobs held.
         self._under: tuple[float, int, int, int] | None = None
         self.last: tuple[str, float] | None = None  # what was last done, and when
@@ -126,11 +190,17 @@ class Lending:
         opened = self.away - names
         for name in names:
             self.opening.pop(name, None)
+            self.first.pop(name, None)
         if opened:
             for name in opened:
                 self.opening[name] = None
             self._did(f"{', '.join(sorted(opened))} opened: waiting for room", self.clock(), "opened", units=sorted(opened))
         self.away = names
+
+    def about_to_start(self, name: str) -> None:
+        """This unit has a model to run and no process: at the next look, before it is started, whether there is room."""
+        if name in self.models and name not in self._started and name not in self.first:
+            self._starting.add(name)
 
     def keep_bytes(self, total: int) -> int:
         return int((self.keep_free_gib if self.keep_free_gib is not None else keep_free_default(total)) * GIB)
@@ -165,6 +235,7 @@ class Lending:
         beyond = sum(self._unclaimed(name, self.models[name]) for name in here) - reserved  # lent, and not looked to be needed
         headroom = r.available_bytes - reserved - keep  # what is left once the owner and the models have theirs
         far_short = headroom < -keep // 2  # of the machine and of the limit each by its own size: either is far
+        back = headroom - back_room_bytes(r.total_bytes)  # what is over once a model that is out has come back
         at_limit = filling = False
         limit_lacks = 0  # what the limit's own margin lacks
         if r.limit_left_bytes is not None:  # a second ceiling, with what counts as a margin and as far short by its own size
@@ -189,7 +260,19 @@ class Lending:
             if at_limit:
                 headroom = left
             margin = headroom - spared
+            back = min(back, left - spare)
+        waiting = None  # what the system says, while it is waited to be said for longer
+        if r.waited is not None:
+            since, self._looked_at = (now - self._looked_at if self._looked_at is not None else 0.0), now
+            self._waits = [w for w in self._waits if now - w[0] < WAITED_IN_S]
+            if r.pressure in ("warn", "critical"):
+                self._waits.append((now, min(since, WAITED_A_LOOK_S)))
+                # Known to have room: what a limit leaves has to be told too, where there is or was one.
+                room = headroom >= margin and r.room_known and (r.limit_left_bytes is not None or self._under is None)
+                if room and r.waited[1] < WAITED_BADLY and sum(s for _, s in self._waits) < WAITED_FOR_S:
+                    waiting, r = r.pressure, dataclasses.replace(r, pressure="normal")
         self._seen = (r, keep, reserved, headroom)
+        self._lacks = max(0, -back)
         commit = r.commit_left_bytes
         low = (headroom < 0 or filling or r.pressure in ("warn", "critical") or (commit is not None and commit < 2 * GIB))
         self._low_since = (self._low_since or now) if low else None
@@ -202,6 +285,9 @@ class Lending:
             self._room_since = None
             self.take_new = False
             self.why, self.short = self._why(r, headroom, at_limit)
+        elif waiting is not None:
+            self._room_since = None
+            self.take_new, self.why = False, f"the system says memory is {waiting}"
         elif headroom >= margin:
             self._room_since = self._room_since if self._room_since is not None else now
             if now - self._room_since >= TAKE_AGAIN_S:
@@ -211,11 +297,12 @@ class Lending:
             self.short = None  # says what is short now; taking jobs again still waits for room to last
         if self.out and self._asked_back and (self.short or {}).get("code", "below_keep") in ("below_keep", "limit"):
             # Its owner keeps less, and it is not back: what that still waits for, the little it is to have to spare as well.
-            lacks = min(margin, ASKED_ROOM) - headroom
+            lacks = min(headroom - back, ASKED_ROOM) - headroom
+            self._lacks = max(0, lacks, limit_lacks)
             if limit_lacks > 0:  # (which keeping still less does nothing for)
-                self.short = {"code": "limit", "short_gib": max(0.1, round(limit_lacks / GIB, 1)), "limit_gib": round(r.limit_bytes / GIB, 1)}
+                self.short = {"code": "limit", "short_gib": max(0.1, up_to_a_tenth(limit_lacks / GIB)), "limit_gib": round(r.limit_bytes / GIB, 1)}
             else:
-                self.short = {"code": "below_keep", "short_gib": max(0.1, round(lacks / GIB, 1))} if lacks > 0 else None
+                self.short = {"code": "below_keep", "short_gib": max(0.1, up_to_a_tenth(lacks / GIB))} if lacks > 0 else None
 
         self._settle(now)
         if low and self._settling_until is None and self._stop is None:
@@ -223,15 +310,49 @@ class Lending:
                 self._give_all(now)
             elif now - self._low_since >= LOW_FOR_S:
                 self._give_one(now)
-        self._maybe_back(now, low or (self._asked_back and limit_lacks > 0), headroom, margin)
-        self._maybe_open(now, low, headroom, margin)
+        # Nothing comes back or starts into it either.
+        self._maybe_back(now, low or waiting is not None or (self._asked_back and limit_lacks > 0), headroom, back)
+        self._maybe_open(now, low or waiting is not None, back)
+        self._maybe_start(now, low or waiting is not None, back_room_bytes(r.total_bytes) - headroom if headroom < 0 else 0)
         # A model waiting for room as its hours begin stops no job, and no new one takes its room meanwhile.
         self._tell_jobs(r, headroom - beyond - sum(self.models[name] for name in self.opening), margin, reserved)
 
     def needs(self, name: str) -> int:
         """The most a model unit is looked to need: what it is lent, or less where the models it was given are smaller."""
-        files = self.files.get(name)
-        return self.models[name] if files is None else min(self.models[name], files + FOR_ANSWERS)
+        return looked_to_need(self.least[name] if name in self._less else self.models[name], self.files.get(name))
+
+    def given(self, name: str, files: int | None, least: int | None = None) -> int:
+        """The bytes a model unit is started with, its models' files being ``files`` (None: it has none yet): all it is lent,
+        or the ``least`` they take where that does not fit now. ``least``: None where it is always to have all of it.
+        Asked at every look, and worked out only where the models are others than before: a unit that runs is not to be
+        started again because memory went up and down."""
+        if (files, least) != (self.files.get(name), self.least.get(name)):
+            for kept, value in ((self.files, files), (self.least, least)):
+                kept.pop(name, None)
+                if value is not None:
+                    kept[name] = value
+            self._less.discard(name)
+            if least is not None and least < self.needs(name) and not self._fits(name):
+                self._less.add(name)
+        return least if name in self._less else self.models[name]
+
+    def given_less(self, name: str) -> int | None:
+        """The bytes a unit is given where that is not all it is lent, for its owner to see."""
+        return self.least[name] if name in self._less else None
+
+    def _fits(self, name: str) -> bool:
+        """Whether there is room for all a unit is looked to need, and for it to come back were it stopped. Taken to be so
+        where memory cannot be read now: it is then lent as it was said."""
+        try:
+            r = self.reader.now()
+        except (OSError, ValueError):
+            return True
+        others = sum(self._unclaimed(other, self.needs(other)) for other in self.models
+                     if other != name and other not in self.away and other not in self.opening)
+        room = r.available_bytes - self.keep_bytes(r.total_bytes) - back_room_bytes(r.total_bytes)
+        if r.limit_left_bytes is not None:
+            room = min(room, r.limit_left_bytes - limit_margin_bytes(r.limit_bytes))
+        return room - others >= self._unclaimed(name, self.needs(name))
 
     def _unclaimed(self, name: str, lent: int) -> int:
         """What of a model unit's share the system still counts as available: all of it while it is stopped."""
@@ -250,10 +371,9 @@ class Lending:
         if r.commit_left_bytes is not None and r.commit_left_bytes < 2 * GIB:
             left = round(r.commit_left_bytes / GIB, 1)
             return f"{left:.1f} GiB more can be promised to programs", {"code": "commit", "left_gib": left}
-        short = round(-headroom / GIB, 1)
+        short = max(up_to_a_tenth(-headroom / GIB), 0.1)  # (never 0.0: at a limit nothing may be short yet, and soon is)
         if at_limit:
             limit = round(r.limit_bytes / GIB, 1)
-            short = max(short, 0.1)  # (filling up, with nothing more promised: little is short, and soon more)
             return (f"{short:.1f} GiB short under the memory limit Fjotur runs in ({limit:.1f} GiB: its container's or its service's)",
                     {"code": "limit", "short_gib": short, "limit_gib": limit})
         return f"{short:.1f} GiB short of what the owner keeps", {"code": "below_keep", "short_gib": short}
@@ -290,7 +410,7 @@ class Lending:
                 if staying:
                     self._step_aside(staying, now)
                     return
-        if self.last is None or self.last[0] != "nothing left to give":
+        if not self.first and (self.last is None or self.last[0] != "nothing left to give"):  # (what waits to start has been said to)
             self._did("nothing left to give", now, "nothing_left")
 
     def _give_all(self, now: float) -> None:
@@ -317,40 +437,73 @@ class Lending:
                 f"{reserved / GIB:.1f} set aside for the model units, {headroom / GIB:.1f} left; "
                 + (f"{r.limit_left_bytes / GIB:.1f} left of a limit of {r.limit_bytes / GIB:.1f}; " if r.limit_left_bytes is not None else "")
                 + f"the system says "
-                f"{r.pressure or 'nothing'} of its pressure)")
+                f"{r.pressure or 'nothing'} of its pressure"
+                + (f": in the last 10 s some programs waited for memory {r.waited[0]:.0f}% of the time, all at once {r.waited[1]:.0f}%" if r.waited is not None else "") + ")")
 
     def _step_aside(self, names: list[str], now: float) -> None:
+        if not self.out:  # (one that joins others already out waits as they do)
+            soon = self._came_back is not None and now - self._came_back < STAYED_S
+            self._out_for = min(OUT_MOST_S, self._out_for * 2) if soon else OUT_S
         for name in names:
             self.out[name] = now
+            if name in self.least and self.least[name] < self.needs(name):
+                self._less.add(name)
+        self.out_why = (self.why, dict(self.short or {}))
         self._back_since, self._asked_back = None, False
         self._settling_until = now + SETTLE_S
-        self._did(f"{', '.join(names)} stepped aside: {self.why}", now, "stepped_aside", units=list(names))
+        self._did(f"{', '.join(names)} stepped aside: {self._why_now()}", now, "stepped_aside", units=list(names))
 
-    def _maybe_back(self, now: float, low: bool, headroom: int, margin: int) -> None:
+    def _maybe_back(self, now: float, low: bool, headroom: int, back: int) -> None:
         if not self.out:
             return
         # The models' shares are set aside while they are out too, so room here is room for them to come back into.
         asked = self._asked_back
-        if low or headroom < (min(margin, ASKED_ROOM) if asked else margin) or (not asked and now - max(self.out.values()) < OUT_S):
+        if low or (headroom < min(headroom - back, ASKED_ROOM) if asked else back < 0 or now - max(self.out.values()) < self._out_for):
             self._back_since = None
             return
         self._back_since = self._back_since if self._back_since is not None else now
         if now - self._back_since >= (LOW_FOR_S if asked else BACK_S):
             names = sorted(self.out)
             self.out.clear()
+            self.out_why, self._came_back = None, now
             self._back_since, self._asked_back = None, False
             self._did(f"{', '.join(names)} came back", now, "came_back", units=names)
 
-    def _maybe_open(self, now: float, low: bool, headroom: int, margin: int) -> None:
-        """A model whose hours have begun comes back once there has been room for its share for ``BACK_S``."""
+    def _maybe_open(self, now: float, low: bool, back: int) -> None:
+        """A model whose hours have begun comes back once there has been room for what it can need for ``BACK_S``."""
         for name, since in list(self.opening.items()):
-            if low or headroom - self.models[name] < margin:
+            if low or back < self.needs(name):
                 self.opening[name] = None
             elif since is None:
                 self.opening[name] = now
             elif now - since >= BACK_S:
                 del self.opening[name]
                 self._did(f"{name} came back", now, "came_back", units=[name])
+
+    def _maybe_start(self, now: float, low: bool, lacks: int) -> None:
+        """Hold what is about to start for the first time where memory is short, and let it start once it is not."""
+        about, self._starting = self._starting, set()
+        self._first_lacks = lacks
+        for name in sorted(about):
+            if low and name not in self.out and name not in self.away and name not in self.opening:
+                self.first[name] = (now, None)
+                short = f"{up_to_a_tenth(lacks / GIB):.1f} GiB more has to be free for it to run on" if lacks else self.why
+                self._did(f"{name} waits to start: {short}", now, "waits_to_start", units=[name])
+            else:
+                self._started.add(name)
+        for name, (since, room) in list(self.first.items()):
+            if low:  # (for a moment only: a model that runs would not be stopped for it either)
+                room = None if room is None or (self._low_since is not None and now - self._low_since >= LOW_FOR_S) else room
+            elif room is None:
+                room = now
+            elif now - room >= FIRST_ROOM_S:
+                del self.first[name]
+                self._started.add(name)
+                self._did(f"{name} starts: there is room for it", now, "starts", units=[name])
+                continue
+            self.first[name] = (since, room)
+        if self.first and lacks and "short_gib" in (self.short or {}):  # one figure, wherever it is said
+            self.short = {**self.short, "short_gib": up_to_a_tenth(lacks / GIB)}
 
     def _did(self, what: str, now: float, code: str, **detail) -> None:
         self.last = (what, now, {"code": code, **detail})
@@ -382,8 +535,57 @@ class Lending:
     # -- what the host holds, and what it says ------------------------------------------------------------------
 
     def held(self) -> frozenset[str]:
-        """The model units stepped aside for memory, or waiting for room as their hours begin, by their workers' names."""
-        return frozenset(self.out) | frozenset(self.opening)
+        """The model units stepped aside for memory, or waiting for room as their hours begin or to start for the first
+        time, by their workers' names."""
+        return frozenset(self.out) | frozenset(self.opening) | frozenset(self.first)
+
+    def why_held(self) -> str:
+        """Why what is held is: why it stepped aside, though memory may no longer be short; it stays the same while out."""
+        if self.out_why is not None:
+            return self.out_why[0]
+        if self.first:
+            return "waiting for enough memory to start"
+        return "waiting for memory as its hours begin" if self.opening else "memory is free again"
+
+    def lacks_for(self, files: Mapping[str, int]) -> dict[str, float]:
+        """How many GiB more would have to be free for the units here to go on serving each model by itself, in place of
+        what they hold now, by the rule they are stopped by; 0: there is room. ``files``: each model's bytes of files.
+        Empty before the first look."""
+        if self._seen is None:
+            return {}
+        r, keep, _, _ = self._seen
+        pids = [self.process_of(name) for name in self.models if name not in self.out]
+        held = sum(self.reader.holds(pid) or 0 for pid in pids if pid is not None)  # given back as the model goes
+        over = r.available_bytes + held - keep - back_room_bytes(r.total_bytes)
+        if r.limit_left_bytes is not None:
+            over = min(over, r.limit_left_bytes + held - limit_margin_bytes(r.limit_bytes))
+        return {model: up_to_a_tenth(max(0, sum(looked_to_need(lent, size) for lent in self.models.values()) - over) / GIB)
+                for model, size in files.items()}
+
+    def lacks_gib(self) -> float | None:
+        """How much more memory has to be free before what stepped aside comes back; 0: there is room, and it is waited
+        that it lasts. Rounded up, so that what is said is enough."""
+        return None if self._lacks is None else up_to_a_tenth(self._lacks / GIB)
+
+    def aside(self) -> dict | None:
+        """Why model units here are out for memory, and when they are looked at again, for whoever is told of it: the
+        units, a code with its numbers, how long they stay out yet at least, how much more has to be free, and why memory
+        is short now, where it is: with the system saying it is tight, a model is not let back however much is free."""
+        if not self.out:
+            return self._waits_to_start() and {"units": sorted(self.first), **self._waits_to_start()}
+        now = self.clock()
+        return {"units": sorted(self.out), "why": self.out_why[1] if self.out_why else None,
+                "back_after_s": 0 if self._asked_back else max(0, round(max(self.out.values()) + self._out_for - now)), "lacks_gib": self.lacks_gib(),
+                "short": self.short}
+
+    def _waits_to_start(self) -> dict | None:
+        """The same of units that have not started yet for want of memory: they are looked at all the time, need only what
+        is lacking now, and with ``shortage`` comes what their owner could do, in the shape a pool's making says it in."""
+        if not self.first or self._seen is None:
+            return None
+        r, _, reserved, _ = self._seen
+        return {"why": self.short, "back_after_s": 0, "lacks_gib": up_to_a_tenth(self._first_lacks / GIB), "short": self.short, "not_started": True,
+                "shortage": self.advise(r, reserved / GIB, self.keep_free_gib) if self._first_lacks else None}
 
     def status(self) -> dict:
         r = self.reading
@@ -396,6 +598,8 @@ class Lending:
                 "limit_gib": round(r.limit_bytes / GIB, 2) if r and r.limit_bytes is not None else None, "pressure": r.pressure if r else None,
                 "models_gib": round(sum(self.models.values()) / GIB, 2), "room_gib": self.room_gib,
                 "taking_jobs": self.take_new, "short": self.short,
-                "stepped_aside": {name: {"for_s": round(now - since), "back_after_s": 0 if self._asked_back else max(0, round(since + OUT_S - now))}
-                                  for name, since in self.out.items()},
+                "stepped_aside": {name: {"for_s": round(now - since), "back_after_s": 0 if self._asked_back else max(0, round(since + self._out_for - now)),
+                                         "why": self.out_why[1] if self.out_why else None, "lacks_gib": self.lacks_gib()}
+                                  for name, since in self.out.items()}
+                | {name: {"for_s": round(now - since), **(self._waits_to_start() or {})} for name, (since, _) in self.first.items()},
                 "last": {**self.last[2], "ago_s": round(now - self.last[1])} if self.last else None}

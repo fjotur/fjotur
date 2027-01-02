@@ -14,6 +14,8 @@ import os
 import pathlib
 from collections.abc import Callable, Mapping
 
+from ..only_the_owners import write_text
+
 CHOICES = ("share", "no")
 
 
@@ -43,7 +45,7 @@ class UsageState:
     def _write(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         part = self.path.with_name(f".{self.path.name}.{os.getpid()}.part")
-        part.write_text(json.dumps(data), encoding="utf-8")
+        write_text(part, json.dumps(data))
         os.replace(part, self.path)
 
     def choose(self, choice: str, version: int) -> dict:

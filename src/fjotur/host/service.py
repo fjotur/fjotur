@@ -95,14 +95,19 @@ class WindowsTask:
         self.run, self.user = run, user or local_account(os.environ, getpass.getuser())
 
     def install(self, job: Job) -> str:
-        # What runs now is stopped first: writing the task again leaves it running, and a task that runs is not started
-        # a second time, so the host would go on with the version and the settings it began with until the next login.
-        said, left = self._stop(job.name)
+        # The task is written anew before what runs is ended, and first comes round five minutes from now: the one before
+        # would start the version before again, where its five minutes come round in between. Whatever goes wrong from
+        # here on, a task that is on is there to start the host.
+        before = self._arguments(job.name)
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / "task.xml"
-            start = datetime.datetime.now().replace(microsecond=0).isoformat()
+            start = (datetime.datetime.now().replace(microsecond=0) + datetime.timedelta(minutes=5)).isoformat()
             path.write_text(windows_task_xml(job, self.user, start), encoding="utf-16")
-            said += self.run(["schtasks", "/Create", "/TN", job.name, "/XML", str(path), "/F"])
+            said = self.run(["schtasks", "/Create", "/TN", job.name, "/XML", str(path), "/F"])
+        # What runs now goes on over that, and a task that runs is not started a second time: it is ended, or the host
+        # would go on with the version and the settings it began with until the next login.
+        ended, left = self._stop(job.name, before)
+        said += ended
         if left:  # Windows starts no second one beside it; the task as written now is what runs from the next login on
             raise StillRuns(f"what {job.name} ran before does not end: {left}. Nothing is started beside it: "
                              "what is installed starts at the next login, once the computer is restarted")
@@ -112,25 +117,36 @@ class WindowsTask:
         return self._remove(name)
 
     def _remove(self, name: str) -> str:
-        said, left = self._stop(name)
-        return said + (f"\nWARNING: what {name} ran does not end: {left}\n" if left else "") + self.run(["schtasks", "/Delete", "/TN", name, "/F"])
+        # The task goes first: its trigger of every five minutes would else start the host again where it comes round
+        # while the host is being ended, and that one runs on, holding every file.
+        arguments = self._arguments(name)
+        said = "" if arguments else self._end(name)  # (what it runs cannot be told: only the task itself can end it)
+        said += self.run(["schtasks", "/Delete", "/TN", name, "/F"])
+        ended, left = self._stop(name, arguments)
+        return said + ended + (f"\nWARNING: what {name} ran does not end: {left}. It is not started again: restart the "
+                               "computer, then delete what is said to be left, if anything\n" if left else "")
 
-    def _stop(self, name: str) -> tuple[str, str | None]:
-        """End what the task runs, and wait until it has ended: what was said, and what still runs once the patience is
-        over (None: nothing). Nothing is done where there is no such task, or it runs nothing."""
+    def _end(self, name: str) -> str:
+        try:
+            return self.run(["schtasks", "/End", "/TN", name])
+        except (subprocess.CalledProcessError, SystemExit):
+            return ""  # not running, or no such task any more
+
+    def _stop(self, name: str, arguments: str | None) -> tuple[str, str | None]:
+        """End what the task ran with these arguments, and wait until it has ended: what was said, and what still runs
+        once the patience is over (None: nothing). The task itself may have been deleted or written anew meanwhile."""
         # Ending a task ends the one process it started, not the ones that one started: the host's front and units
         # would go on, holding its files open (the settings folder then cannot be removed). So each process the task
-        # runs goes first, with all it started.
-        for pid in self._started_by(name) or ():
-            _ran(self.run, ["taskkill", "/PID", str(pid), "/T", "/F"])
-        said = ""
-        try:
-            said = self.run(["schtasks", "/End", "/TN", name])
-        except (subprocess.CalledProcessError, SystemExit):
-            pass  # not running
+        # runs goes first, with all it started. They are asked for again before each: with the first may go the others,
+        # and Windows may give a number that has become free to a program of somebody else.
+        told: set[int] = set()
+        while pids := [pid for pid in self._started_with(arguments) or () if pid not in told]:
+            _ran(self.run, ["taskkill", "/PID", str(pids[0]), "/T", "/F"])
+            told.add(pids[0])
+        said = self._end(name)
         waited = 0.0
         while True:
-            runs, pids = self._runs(name), self._started_by(name)
+            runs, pids = self._runs(name), self._started_with(arguments)
             if runs is False and pids == []:
                 return said, None
             if waited >= self.patience:
@@ -150,14 +166,17 @@ class WindowsTask:
                                 f"[int](Get-ScheduledTask -TaskName '{name}' -ErrorAction SilentlyContinue).State"])
         return None if state is None else state.strip() == "4"
 
-    def _started_by(self, name: str) -> list[int] | None:
-        """The processes running what the task runs: those whose command line holds the task's arguments (the
-        launcher of a virtual environment's Python and the Python it starts both do); None where they could not be listed."""
+    def _arguments(self, name: str) -> str | None:
+        """What the task as it stands gives its program; None where there is no such task or it cannot be read."""
         task = _ran(self.run, ["schtasks", "/Query", "/TN", name, "/XML"])
         found = re.search(r"<Arguments>(.*?)</Arguments>", task or "", re.S)
-        if not found or not found.group(1).strip():
+        return unescape(found.group(1).strip()) or None if found else None
+
+    def _started_with(self, arguments: str | None) -> list[int] | None:
+        """The processes running what the task runs: those whose command line holds the task's arguments (the
+        launcher of a virtual environment's Python and the Python it starts both do); None where they could not be listed."""
+        if not arguments:
             return []
-        arguments = unescape(found.group(1).strip())
         listing = _ran(self.run, ["powershell", "-NoProfile", "-NonInteractive", "-Command",
                                   "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"])
         if listing is None:

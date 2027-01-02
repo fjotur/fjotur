@@ -256,17 +256,14 @@ class OnBattery:
 
 class FullScreen:
     code = "full_screen"
-    """Holds while something fills the screen (a game, a film, a presentation). ``filled()`` says what (a name),
-    True when it cannot say what, False when nothing, None when it cannot be told."""
+    """Holds while something fills the screen (a game, a film, a presentation). ``filled()``: what does, or True;
+    False when nothing, None when it cannot be told. What it is stays here: the reason is told to the pool."""
 
     def __init__(self, filled: Callable[[], object]):
         self.filled = filled
 
     def now(self) -> str | None:
-        found = self.filled()
-        if not found:
-            return None
-        return f"{found} fills the screen" if isinstance(found, str) else "something fills the screen"
+        return "something fills the screen" if self.filled() else None
 
 
 def mac_on_battery(source: Callable[[], str | None] | None = None) -> Callable[[], bool | None]:
@@ -350,9 +347,61 @@ def windows_full_screen() -> object:
     return {2: "an application", 3: "a game", 4: "a presentation"}.get(state.value, False)  # busy, full-screen Direct3D, presentation
 
 
-def mac_full_screen() -> object:
-    """A window of an ordinary application covering a whole display, from the window server's list (which needs no
-    permission to give bounds and owners). Where that cannot be asked: None."""
+# The layers of the window server's list that tell a full screen from a desktop: the first two are CGWindowLevel.h's;
+# the last is a strip along the top that the window server keeps on every desktop, just above its icons, whatever hides
+# itself or is turned off (seen on macOS 27; where it is missing, the icons decide).
+MAC_ORDINARY, MAC_DESKTOP_ICONS, MAC_DESKTOP_TOP = 0, -2147483603, -2147483602
+
+
+def mac_filled_by(screens: list[tuple[tuple, bool]], windows: list[tuple[int, tuple, str]]) -> str | None:
+    """Whose window fills a whole screen, or None. ``screens``: (x, y, width, height) and whether it is the machine's
+    own; ``windows``: layer, (x, y, width, height) and owner, the desktop's own among them.
+
+    A window as large as its screen fills it. On a MacBook whose own screen has a camera housing, a full screen begins
+    below the housing, and so does a window made as large as it goes while the Dock hides itself: what tells them apart
+    is the desktop, which is behind the second and not behind the first. The menu bar does not: it can be set to stay
+    in full screen. There a program may also show its full screen in pieces (a browser its tabs, its tools and its page,
+    each a window as wide as the screen): one owner's windows, taken together, go from the housing to the bottom.
+
+    Two cases it judges wrongly. Where both the menu bar and the Dock hide themselves and there is no housing, a window
+    made as large as it goes is as large as the screen, and is taken for one: a game may fill the screen without
+    leaving the desktop, which looks the same. And below a housing, where the desktop's icons are turned off and its
+    strip is not in the list, a window made as large as it goes with the Dock hidden is taken for one."""
+    ordinary = [(at, owner) for layer, at, owner in windows
+                if layer == MAC_ORDINARY and owner and owner not in ("Finder", "Dock", "Window Server")]
+    for screen, _ in screens:
+        for at, owner in ordinary:
+            if at == screen:
+                return owner
+    for (x, y, wide, high), own in screens:
+        if not own or any(layer == MAC_DESKTOP_ICONS and at == (x, y, wide, high)
+                          or layer == MAC_DESKTOP_TOP and at[:3] == (x, y, wide) for layer, at, _ in windows):
+            continue
+        pieces: dict[str, list[tuple[float, float]]] = {}  # each owner's windows as wide as the screen: from where to where down it
+        for (left, top, w, h), owner in ordinary:
+            if (left, w) == (x, wide) and y < top + h and top < y + high:  # (a program may keep one beside the screen, unseen)
+                pieces.setdefault(owner, []).append((top - y, top - y + h))
+        for owner, spans in pieces.items():
+            begins = min(spans)[0]
+            down = begins
+            for top, bottom in sorted(spans):
+                if top <= down + 1:
+                    down = max(down, bottom)
+            if 0 < begins <= 0.06 * high and abs(down - high) <= 1:
+                return owner
+    return None
+
+
+def mac_full_screen(look: Callable[[], tuple[list, list] | None] | None = None) -> object:
+    """Whose window fills a whole display, False where none does, None where it cannot be told. ``look``: the displays
+    and the windows on screen, as ``mac_filled_by`` takes them, or None."""
+    seen = (look if look is not None else mac_windows)()
+    return None if seen is None else mac_filled_by(*seen) or False
+
+
+def mac_windows() -> tuple[list[tuple[tuple, bool]], list[tuple[int, tuple, str]]] | None:
+    """The displays, and the windows on screen of the three layers ``mac_filled_by`` reads, from the window server's
+    list (which needs no permission to give bounds and owners). Where that cannot be asked: None."""
     try:
         cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
@@ -380,33 +429,35 @@ def mac_full_screen() -> object:
     def key(text):
         return cf.CFStringCreateWithCString(None, text.encode(), utf8)
 
+    cg.CGDisplayIsBuiltin.restype, cg.CGDisplayIsBuiltin.argtypes = ctypes.c_uint32, [ctypes.c_uint32]
     count = ctypes.c_uint32(0)
     ids = (ctypes.c_uint32 * 16)()
     if cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count)) != 0:
         return None
-    screens = [cg.CGDisplayBounds(ids[i]) for i in range(count.value)]
-    screens = {(r.x, r.y, r.w, r.h) for r in screens}
-    windows = cg.CGWindowListCopyWindowInfo(1 | 16, 0)  # on screen only, without the desktop's own
+    screens = [((r.x, r.y, r.w, r.h), bool(cg.CGDisplayIsBuiltin(ids[i]))) for i in range(count.value)
+               for r in (cg.CGDisplayBounds(ids[i]),)]
+    windows = cg.CGWindowListCopyWindowInfo(1, 0)  # what is on screen, the desktop's own windows too
     if not windows:
         return None
     keys = {name: key(name) for name in ("kCGWindowLayer", "kCGWindowBounds", "kCGWindowOwnerName")}
+    seen = []
     try:
         for i in range(cf.CFArrayGetCount(windows)):
             window = cf.CFArrayGetValueAtIndex(windows, i)
-            layer = ctypes.c_int(-1)
+            layer, rect = ctypes.c_int(0), Rect()
             number = cf.CFDictionaryGetValue(window, keys["kCGWindowLayer"])
-            if not number or not cf.CFNumberGetValue(number, 9, ctypes.byref(layer)) or layer.value != 0:  # 9: an int; layer 0: an application's windows
+            if not number or not cf.CFNumberGetValue(number, 9, ctypes.byref(layer)):  # 9: an int
                 continue
-            rect = Rect()
+            if layer.value not in (MAC_ORDINARY, MAC_DESKTOP_ICONS, MAC_DESKTOP_TOP):
+                continue
             bounds = cf.CFDictionaryGetValue(window, keys["kCGWindowBounds"])
             if not bounds or not cg.CGRectMakeWithDictionaryRepresentation(bounds, ctypes.byref(rect)):
                 continue
-            if (rect.x, rect.y, rect.w, rect.h) in screens:
-                owner = cf.CFDictionaryGetValue(window, keys["kCGWindowOwnerName"])
-                name = ctypes.create_string_buffer(256)
-                if owner and cf.CFStringGetCString(owner, name, 256, utf8) and name.value.decode() not in ("Finder", "Dock", "Window Server"):
-                    return name.value.decode()
-        return False
+            owner = cf.CFDictionaryGetValue(window, keys["kCGWindowOwnerName"])
+            name = ctypes.create_string_buffer(256)
+            said = name.value.decode() if owner and cf.CFStringGetCString(owner, name, 256, utf8) else ""
+            seen.append((layer.value, (rect.x, rect.y, rect.w, rect.h), said))
+        return screens, seen
     finally:
         for value in keys.values():
             cf.CFRelease(value)
@@ -586,12 +637,17 @@ class X11FullScreen:
 SLOW_CONDITIONS_S = 5.0  # how often the battery and a full screen are asked: input is asked every second
 
 
+def battery_of(system: str) -> Callable[[], bool | None] | None:
+    """What says whether this system's machine runs on its battery; None where nothing can."""
+    return mac_on_battery() if system == "Darwin" else {"Windows": windows_on_battery, "Linux": linux_on_battery}.get(system)
+
+
 def conditions_for(system: str, full_screen: bool, on_battery: bool, clock: Callable[[], float] = time.monotonic,
                    every: float = SLOW_CONDITIONS_S) -> tuple[list[Condition], list[str]]:
     """The conditions this system can tell, of those asked for, and what of them it cannot (said once by the host);
     each asked every ``every`` seconds."""
     found, cannot = [], []
-    battery = {"Darwin": mac_on_battery(), "Windows": windows_on_battery, "Linux": linux_on_battery}.get(system)
+    battery = battery_of(system)
     screen = {"Darwin": mac_full_screen, "Windows": windows_full_screen, "Linux": X11FullScreen()}.get(system)
     if on_battery:
         (found.append(Every(OnBattery(battery), every, clock)) if battery else cannot.append(f"whether it runs on its battery cannot be told on {system}"))
@@ -642,6 +698,7 @@ class Holding:
         held = self._commands_held
         if held is not None and (COMMANDS in holding) != held.exists():
             if COMMANDS in holding:
+                held.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # held before the job service has begun once
                 held.write_text(self._yielding.why + "\n", encoding="utf-8")
             else:
                 held.unlink(missing_ok=True)

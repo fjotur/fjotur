@@ -17,6 +17,7 @@ import tomllib
 from typing import Collection
 
 NAME = re.compile(r"^[A-Za-z0-9._-]+$")  # the characters the meeting point takes in a device's name
+from .inventory import NAMELESS  # noqa: E402
 from ..transport import NAME as POOL_NAME  # noqa: E402 - and how long a name it takes
 from .hours import Hours  # noqa: E402
 GIB = 2**30
@@ -39,6 +40,15 @@ class Unit:
     one_token_a_pass: bool = False  # whole: write one token a pass, without guessing ahead from the text (for measuring)
     program: "ProgramRun | None" = None  # engine "program": a program unit lending this machine to command jobs
     hours: str | None = None  # "08:00-24:00": lent only then, by this machine's clock (``hours.Hours``); none: all day
+    # The amount Fjotur itself worked out for ``memory_gib``, as it wrote it beside it (``memory_gib_worked_out``). The
+    # amount and not a mark: a ``memory_gib`` its owner has changed since, by hand too, is another one.
+    memory_worked_out: float | None = dataclasses.field(default=None, compare=False)
+
+    @property
+    def owner_set(self) -> bool:
+        """Whether ``memory_gib`` is its owner's: no amount Fjotur is known to have worked out. Settings written before
+        that was noted do not say, and count as the owner's."""
+        return self.memory_gib is not None and self.memory_gib != self.memory_worked_out
 
     @property
     def does(self) -> str:
@@ -126,6 +136,7 @@ class Settings:
 # When memory runs short, after new command jobs stop being taken: by_busy stops command jobs first while the model is
 # answering and moves the model first while it is idle; stop_commands always stops command jobs first; move_model
 # always moves the model first.
+MOST_GIB = 2**20  # more than any machine has: a setting of GiB above it, or one that is no number at all, is a mistake
 SHORT_OF_MEMORY = ("by_busy", "stop_commands", "move_model")
 
 
@@ -189,7 +200,7 @@ def pool_args(pool: PoolSettings | None) -> tuple[str, ...]:
     return ("--members", pool.folder, *(("--accept-shared-secret",) if pool.accept_shared_secret else ()))
 
 
-OF_A_MODEL = ("--context-of", "--compute-dtype")  # options of the front's that say MODEL=VALUE
+OF_A_MODEL = ("--context-of", "--seats-of", "--compute-dtype")  # options of the front's that say MODEL=VALUE
 
 
 def args_for_served(front: Front) -> tuple[str, ...]:
@@ -269,9 +280,10 @@ def read_settings(text: str) -> Settings:
                        weights=tuple(u.get("weights", ())), one_token_a_pass=bool(u.get("one_token_a_pass", False)),
                        program=ProgramRun(str(u["folder"]), u.get("wsl"), u.get("wsl_user"), u.get("python"), u.get("code"),
                                           u.get("credential"), u.get("uv")) if u["engine"] == "program" else None,
-                       hours=str(Hours(u["hours"])) if u.get("hours") is not None else None)
+                       hours=str(Hours(u["hours"])) if u.get("hours") is not None else None,
+                       memory_worked_out=float(u["memory_gib_worked_out"]) if u.get("memory_gib_worked_out") is not None else None)
                   for u in data.get("unit", []))
-    given_way = data.get("yield", {})
+    given_way = _yield_section(data)
     # What this machine lends to command jobs ([commands]) steps aside like a unit, under the name "commands": on a
     # driver the job service goes on handing jobs to other machines, and only stops running them here.
     names = [u.name for u in units] + ([COMMANDS] if commands else [])
@@ -294,10 +306,28 @@ def read_settings(text: str) -> Settings:
                     int(data.get("page_port", 47315)), context, *_memory_settings(given_way))
 
 
+def memory_settings(text: str) -> dict:
+    """How memory is lent (``[yield]``), as the settings' text says it now, by ``memory.Lending``'s own names."""
+    return dict(zip(("keep_free_gib", "lend_at_most_gib", "short_of_memory"), _memory_settings(_yield_section(tomllib.loads(text))), strict=True))
+
+
+def _yield_section(data: dict) -> dict:
+    section = data.get("yield", {})
+    if not isinstance(section, dict):
+        raise ValueError(f"yield is a section of its own, [yield] with its settings under it; not {section!r}")
+    return section
+
+
+def is_gib(value) -> bool:
+    """Whether ``value`` can be a setting of GiB: a number from 0 up (TOML and JSON also write ``nan`` and ``inf``, which
+    no amount of memory is and which nothing can be worked out from)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= MOST_GIB
+
+
 def _memory_settings(given_way: dict) -> tuple[float | None, float | None, str]:
     keep, most = given_way.get("keep_free_gib"), given_way.get("lend_at_most_gib")
     for name, value in (("keep_free_gib", keep), ("lend_at_most_gib", most)):
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0):
+        if value is not None and not is_gib(value):
             raise ValueError(f"[yield] {name} is GiB, a number 0 or above; not {value!r}")
     short = given_way.get("short_of_memory", "by_busy")
     if short not in SHORT_OF_MEMORY:
@@ -385,7 +415,7 @@ def propose(stock: dict) -> tuple[Unit, ...]:
             units.append(Unit("cpu", "whole", memory_gib=round(memory / GIB / 4, 1)))
     if not units and _engine_check(stock, "mlx")["usable"] and memory:
         units.append(Unit("metal", "mlx", memory_gib=round(memory / GIB / 4, 1)))
-    return tuple(units)
+    return tuple(dataclasses.replace(u, memory_worked_out=u.memory_gib) for u in units)
 
 
 def lendable(stock: dict) -> dict[str, dict]:
@@ -408,6 +438,14 @@ def lendable(stock: dict) -> dict[str, dict]:
             found["cpu"] = {"kind": "mac" if mac else "cpu", "model": processor.get("model"),
                             "memory_total_bytes": processor["memory_bytes"], "threads": processor.get("logical_cores")}
     return found
+
+
+def unused(stock: dict) -> list[dict]:
+    """The cards found on this machine that no unit is made of yet, for its owner to see that they were found: whose,
+    the model (None where nothing here names it) and its memory. A processor's own graphics is not in the stock."""
+    return [{"kind": c["maker"], "model": None if (c.get("name") or NAMELESS).startswith(NAMELESS) else c["name"],
+             "memory_total_bytes": c.get("memory_bytes")}
+            for c in stock.get("cards", []) if c.get("maker") not in (None, "nvidia")]
 
 
 def plan(settings: Settings, stock: dict, ports: dict[str, int] | None = None) -> Plan:

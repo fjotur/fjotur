@@ -34,6 +34,7 @@ from typing import Callable, Protocol
 
 from ..own_port import OwnPortServer
 from ..tray.words import words_for
+from ..vouched import KEY_HOLDER, PAGE, NotVouched, caller_in
 from .asks import DRAWN
 
 PAGE_PORT = 47315
@@ -75,21 +76,27 @@ class Actions(Protocol):
     def create_pool(self, body: dict) -> dict: ...  # 202 {"stage": "creating"}, or a PageError
     def catalog(self) -> dict: ...
     def models(self) -> dict: ...  # {"models": [{"id", "state"}]}; raises PageError("not_driver", ..., 409) off the driver
-    def endpoint(self) -> dict: ...  # {"url", "key"}; PageError("not_driver") off the driver
+    def endpoint(self) -> dict: ...  # {"url", "key"}; off the driver this machine's own, or PageError("api_not_here")
     def pause(self) -> None: ...
     def resume(self) -> None: ...
     def set_yield(self, given: dict) -> dict: ...
     def set_lend(self, given: dict) -> dict: ...
     def set_idle(self, given: dict) -> dict: ...  # {"minutes": n}: how long a model stays loaded after its last request
     def set_context(self, given: dict) -> dict: ...  # {"model": name, "tokens": n}: positions one request to it may fill
+    def set_seats(self, given: dict) -> dict: ...  # {"model": name, "seats": n or null}: how many requests at once it takes
     def serve(self, given: dict) -> dict: ...  # {"model": name}: served in place of the model or models served now
     def invite(self, name: str) -> dict: ...
     def add_model(self, name: str) -> dict: ...
     def remove_model(self, name: str) -> dict: ...
+    def delete_files(self, name: str) -> dict: ...  # 202 {"asked", "not_asked"}: the machines that delete the model's files, and that do not
+    def files_gone_seen(self) -> dict: ...  # this machine's owner saw what was deleted here from another machine
     def new_key(self) -> dict: ...
+    def let_ask(self, machine: str, given: dict) -> dict: ...  # {"on": bool}: whether that machine's programs may ask the API
+    def remove_machine(self, machine: str) -> dict: ...  # out of the pool; on the driver only
     def leave(self, purge: bool) -> dict: ...
+    def update(self, body: dict) -> dict: ...  # {} alone: this machine to the newest signed version (``update_here``)
     def entry(self) -> tuple[int, str] | None: ...  # where the front's entry is and its key (the driver only), else None
-    def start_ask(self, caller: str, ask: dict, client: str | None) -> dict: ...
+    def start_ask(self, caller: str, ask: dict, client: str | None, member: str | None = None) -> dict: ...  # member: whose it is, where the meeting point handed it on
     def ask_status(self, caller: str, job_id: str, wait: float, from_char: int | None = None,
                    from_thought: int | None = None) -> dict: ...
     def ask_result(self, caller: str, job_id: str) -> dict: ...
@@ -108,6 +115,11 @@ class Actions(Protocol):
     def plan_start(self, caller: str, plan: str, body: dict) -> dict: ...
     def usage(self) -> dict: ...  # the usage statistics: the owner's choice, and what would be sent (docs/web-api.md)
     def record(self) -> dict: ...  # the pool's record: level, kinds, badges, timeline (docs/web-api.md)
+    def card(self) -> dict: ...  # {"card": ...}: the pool's name, its machines, and what each did month by month
+    def name_pool(self, given: dict) -> dict: ...
+    def record_backup(self) -> dict: ...  # the record as a file, to put back on a new first machine (docs/web-api.md)
+    def look_at_backup(self, raw: bytes) -> dict: ...  # PageError("bad_backup") when it is none; nothing is changed
+    def put_backup_back(self, raw: bytes) -> dict: ...
     def set_usage(self, given: dict) -> dict: ...  # PageError("stale_version", ..., 409) when the page showed another version  # the device catalog's standard test, run now, and its report
 
 
@@ -143,11 +155,12 @@ class OpenWhenFree:
 
 class PageServer:
     def __init__(self, actions: Actions, files: pathlib.Path, token: str, *, port: int = PAGE_PORT, say: Callable[[str], None] = print,
-                 batches_token: str | None = None, icon: bool = True):
+                 batches_token: str | None = None, icon: bool = True, vouches: bytes | None = None):
         """``icon``: whether this machine shows Fjotur's icon, which opens the page. ``batches_token``: the token that opens only the batches (``BATCH_PATHS``), for a program on this machine;
         None: there is none."""
         self.actions, self.files, self.token, self.say = actions, files.resolve(), token, say
         self.batches_token, self.icon = batches_token, icon
+        self.vouches = vouches  # the secret by which the meeting point, which this host started, names a member (``vouched``)
         handler = _handler(self)
         self._server = OwnPortServer(("127.0.0.1", port), handler)
         self._server.daemon_threads = True
@@ -282,8 +295,18 @@ def _handler(page: PageServer):
                 raise PageError("bad_request", "the request's body is a JSON object")
             return body
 
+        def _member(self) -> str | None:
+            """The member whose ask the meeting point handed on, by its credential; None for whoever asks on this machine."""
+            try:
+                caller = caller_in(self.headers, page.vouches, PAGE)
+            except NotVouched as error:
+                raise PageError("bad_member", str(error), 403) from None
+            return None if caller == KEY_HOLDER else caller
+
         def _caller(self) -> str:
             named = self.headers.get(CALLER_HEADER)
+            if member := self._member():  # by its credential and not its machine's name, which another may be given later
+                return f"{member.partition(':')[2]}.{(named or 'owner').rpartition('.')[2]}"
             if not getattr(self, "_program", False):
                 return named or "owner"
             if named is None or not PROGRAM_CALLER.fullmatch(named):
@@ -326,6 +349,10 @@ def _handler(page: PageServer):
                 linked = re.fullmatch(r"/api/batches/[A-Za-z0-9_-]+/export", path) and hmac.compare_digest(
                     (parse_qs(query).get("token") or [""])[0].encode(), page.token.encode())
                 self._checked(not linked and path.startswith("/api/"), path)
+                if path == "/api/record/card":
+                    return self._json(200, page.actions.card())
+                if path == "/api/record/backup":
+                    return self._json(200, page.actions.record_backup())
                 if path == "/api/asks":
                     state = (parse_qs(query).get("state") or [None])[0]
                     return self._json(200, {"jobs": page.actions.list_asks(self._caller(), state)})
@@ -379,6 +406,9 @@ def _handler(page: PageServer):
                 self._checked(True, path)
                 if path.startswith("/v1/") and method == "POST":
                     return self._relay(path)
+                if (method, path) in (("POST", "/api/record/backup/look"), ("PUT", "/api/record/backup")):  # as it came: it is checked whole
+                    raw = self._take(MOST_BODY)
+                    return self._json(200, page.actions.look_at_backup(raw) if method == "POST" else page.actions.put_backup_back(raw))
                 body = self._body(MOST_UPLOAD if method == "POST" and path == "/api/batches" else MOST_BODY)
                 actions = page.actions
                 if method == "POST" and path == "/api/batches":
@@ -397,7 +427,8 @@ def _handler(page: PageServer):
                     return self._json(200, actions.plan_start(self._caller(), started.group(1), body))
                 found = re.fullmatch(r"/api/models/(.+?)(/download)?", path)
                 if method == "POST" and path == "/api/asks":
-                    return self._json(200, actions.start_ask(self._caller(), body, self.headers.get(CLIENT_HEADER)))
+                    member = self._member()
+                    return self._json(200, actions.start_ask(self._caller(), body, self.headers.get(CLIENT_HEADER), **({"member": member} if member else {})))
                 asked = re.fullmatch(r"/api/asks/([^/]+)", path)
                 if asked and method == "DELETE":
                     return self._json(200, actions.cancel_ask(self._caller(), asked.group(1)))
@@ -418,6 +449,8 @@ def _handler(page: PageServer):
                 if method == "PUT" and path == "/api/serve":
                     answer = actions.serve(body)
                     return self._json(202 if answer["restarting"] else 200, answer)
+                if method == "PUT" and path == "/api/seats":
+                    return self._json(200, actions.set_seats(body))
                 if method == "PUT" and path == "/api/context":
                     return self._json(200, actions.set_context(body))
                 if method == "PUT" and path == "/api/lend":
@@ -429,6 +462,11 @@ def _handler(page: PageServer):
                     return self._json(200, actions.invite(name, str(body.get("role", "owner"))))
                 if found and method == "POST" and found.group(2):
                     return self._json(200, actions.add_model(_unquote(found.group(1))))
+                files = re.fullmatch(r"/api/models/(.+?)/files", path)
+                if files and method == "DELETE":
+                    return self._json(202, actions.delete_files(_unquote(files.group(1))))
+                if method == "POST" and path == "/api/files-gone/seen":
+                    return self._json(200, actions.files_gone_seen())
                 if found and method == "DELETE" and not found.group(2):
                     return self._json(200, actions.remove_model(_unquote(found.group(1))))
                 if method == "POST" and path == "/api/endpoint/key":
@@ -438,6 +476,15 @@ def _handler(page: PageServer):
                 renamed = re.fullmatch(r"/api/machines/([A-Za-z0-9_-]{1,64})", path)
                 if renamed and method == "PUT":
                     return self._json(200, actions.rename(renamed.group(1), body))
+                asking = re.fullmatch(r"/api/machines/([A-Za-z0-9_-]{1,64})/api", path)
+                if asking and method == "PUT":
+                    return self._json(200, actions.let_ask(asking.group(1), body))
+                if method == "PUT" and path == "/api/record/name":
+                    return self._json(200, actions.name_pool(body))
+                if method == "POST" and path == "/api/update":
+                    return self._json(202, actions.update(body))
+                if renamed and method == "DELETE":
+                    return self._json(200, actions.remove_machine(renamed.group(1)))
                 if method == "POST" and path == "/api/leave":
                     return self._json(200, actions.leave(bool(body.get("purge", False))))
                 raise PageError("not_found", f"nothing to {method} at {path}", 404)
@@ -485,7 +532,10 @@ def _handler(page: PageServer):
             """The entry is on the driver: the request becomes an ask there (by way of the meeting point), and what it
             writes comes back as the entry's own answer would, streamed as it grows when asked to stream."""
             body = self._body()
-            ask = {k: body[k] for k in ("model", "messages", "temperature", "max_tokens", "seed", *DRAWN) if k in body}
+            ask = {k: body[k] for k in ("model", "messages", "temperature", "seed", *DRAWN) if k in body}
+            most = body["max_tokens"] if body.get("max_tokens") is not None else body.get("max_completion_tokens")
+            if most is not None:  # none given (or null): none is made up here; the entry's own rule holds there too
+                ask["max_tokens"] = most
             thinking = (body.get("chat_template_kwargs") or {}).get("enable_thinking")
             if thinking is not None:  # the page's switch, as the entry takes it
                 ask["thinking"] = thinking
@@ -557,7 +607,7 @@ def _handler(page: PageServer):
             """The request, as it came, to the front's entry with its key; the answer back as it comes (a stream
             piece by piece)."""
             found = page.actions.entry()
-            if found is None and getattr(page.actions, "asks", None) is not None:
+            if found is None and path != "/v1/models/load" and getattr(page.actions, "asks", None) is not None:
                 return self._relay_by_asks()
             if found is None:
                 raise PageError("not_driver", "this machine runs no entry: ask on the pool's driver", 404)

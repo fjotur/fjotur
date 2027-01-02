@@ -15,6 +15,7 @@ from .menu import Menu
 
 POINTS = 18  # the menu bar's icons are 18 points high; drawn at twice that for Retina screens
 EVERY_S = 3.0
+KEPT_UNDER = "Fjotur"  # never changed: the place its owner gave the icon is kept by this name
 
 
 def _image(faded: bool):
@@ -56,6 +57,9 @@ class MenuBar:
         app = NSApplication.sharedApplication()
         app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon, no app menu
         self._item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
+        # macOS puts a new item at the left end of its row, which on a full bar lies behind the camera's notch. With a name
+        # the system keeps the place its owner drags it to (Command and drag), and gives it that one the next time.
+        self._item.setAutosaveName_(KEPT_UNDER)
         self._target = _Target.alloc().initWithShelf_(self)
         self._menu = NSMenu.alloc().init()
         self._menu.setAutoenablesItems_(False)

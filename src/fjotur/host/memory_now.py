@@ -26,6 +26,14 @@ class Reading:
     # it may have, and what it may still take. The two above stay the whole machine's: what an owner keeps is of that.
     limit_bytes: int | None = None
     limit_left_bytes: int | None = None
+    # Linux, where ``pressure`` is told from how long programs waited (PSI): the shares of the last 10 s some and all of
+    # them did, in percent. That is time and not an amount: it says nothing of how much is left, which the caller weighs.
+    waited: tuple[float, float] | None = None
+    room_known: bool = True  # False: whether a limit holds here, or what it leaves, could not be read
+
+    def all_free(self) -> Reading:
+        """This machine as it would be with nothing else running: none of its memory in use, and none of its limit."""
+        return dataclasses.replace(self, available_bytes=self.total_bytes, limit_left_bytes=self.limit_bytes)
 
     def room(self, keep_bytes: float, reserved_bytes: float = 0) -> float:
         """What is left to lend: of what is available, less what the owner keeps and what is promised already; and no
@@ -210,22 +218,30 @@ class LinuxMemory:
             info[key] = int(rest.split()[0]) * 1024
         limit = self.limits.memory()
         if limit is None or limit.limit_bytes >= info["MemTotal"]:
-            return Reading(info["MemTotal"], info["MemAvailable"], self._pressure(self.proc / "pressure" / "memory"))
+            said = self._waited(self.proc / "pressure" / "memory")
+            return Reading(info["MemTotal"], info["MemAvailable"], self._pressure(said), waited=said, room_known=not self.limits.unsure)
         # In a limited group the machine can have plenty while the group's own programs wait: the worse of the two.
-        said = [self._pressure(path) for path in (self.proc / "pressure" / "memory", limit.stalls) if path is not None]
-        worst = max((p for p in said if p is not None), key=("normal", "warn", "critical").index, default=None)
-        return Reading(info["MemTotal"], info["MemAvailable"], worst, limit_bytes=limit.limit_bytes, limit_left_bytes=limit.left_bytes)
+        said = [w for path in (self.proc / "pressure" / "memory", limit.stalls) if path is not None and (w := self._waited(path)) is not None]
+        worst = max(said, key=lambda w: (("normal", "warn", "critical").index(self._pressure(w)), w[1], w[0]), default=None)
+        return Reading(info["MemTotal"], info["MemAvailable"], self._pressure(worst), limit_bytes=limit.limit_bytes, limit_left_bytes=limit.left_bytes,
+                       waited=worst, room_known=not self.limits.unsure)
 
     @staticmethod
-    def _pressure(path: pathlib.Path) -> str | None:
-        """From the share of the last 10 s tasks waited for memory (PSI): some waiting is pressure, all of them waiting
-        at once (full) is distress."""
+    def _waited(path: pathlib.Path) -> tuple[float, float] | None:
         try:
             rows = {line.split()[0]: dict(word.split("=") for word in line.split()[1:])
                     for line in path.read_text().splitlines() if line.strip()}
-            some, full = float(rows["some"]["avg10"]), float(rows.get("full", {}).get("avg10", 0))
+            return float(rows["some"]["avg10"]), float(rows.get("full", {}).get("avg10", 0))
         except (OSError, KeyError, ValueError):
             return None
+
+    @staticmethod
+    def _pressure(waited: tuple[float, float] | None) -> str | None:
+        """From the share of the last 10 s tasks waited for memory (PSI): some waiting is pressure, all of them waiting
+        at once (full) is distress."""
+        if waited is None:
+            return None
+        some, full = waited
         return "critical" if full >= 10 else "warn" if some >= 20 else "normal"
 
     def holds(self, pid: int) -> int | None:

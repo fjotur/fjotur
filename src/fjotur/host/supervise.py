@@ -78,7 +78,9 @@ class Supervisor:
 
     def _pass_on(self, worker: _Worker, process: Process) -> None:
         for line in process.stdout:
-            worker.last.append(line.rstrip())
+            for_the_host = line.startswith(("WORKING ", "JOBS NOW "))  # said again and again: not for its log, nor why it ended
+            if not for_the_host:
+                worker.last.append(line.rstrip())
             if line.startswith("CANNOT JOIN: "):
                 worker.cannot_join = line[len("CANNOT JOIN: "):].strip()
             elif line.startswith("JOINED"):
@@ -99,7 +101,7 @@ class Supervisor:
                     self.heard(worker.name, line.rstrip())
                 except Exception as e:  # noqa: BLE001 - a listener's mistake must not stop the worker's output
                     self.say(f"[{worker.name}] (not heard: {e})")
-            if not line.startswith(("WORKING ", "JOBS NOW ")):  # said for the host every few seconds, not for its log
+            if not for_the_host:
                 self.say(f"[{worker.name}] {line.rstrip()}")
 
     def pid_of(self, name: str) -> int | None:
