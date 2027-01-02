@@ -1,4 +1,8 @@
+import datetime
+import pathlib
+import re
 import subprocess
+from xml.sax.saxutils import unescape
 
 import pytest
 
@@ -44,14 +48,29 @@ def test_removing_the_task_ends_every_process_it_runs_with_all_they_started_firs
     kills = [words for words in machine.said if words[0] == "taskkill"]
     assert kills == [["taskkill", "/PID", "100", "/T", "/F"], ["taskkill", "/PID", "101", "/T", "/F"]]
     order = [words[0] if words[0] != "schtasks" else words[1] for words in machine.said]
-    assert order.index("taskkill") < order.index("/End") < order.index("/Delete")
+    assert order.index("/Query") < order.index("/Delete") < order.index("taskkill") < order.index("/End")
+
+
+@pytest.mark.parametrize("what", ["install", "uninstall"])
+def test_a_host_that_runs_as_another_program_than_its_task_is_ended_too(what):
+    """The task starts ``pythonw.exe`` and that starts the host as ``python.exe`` (``again.behind_no_window``): what is
+    looked for is what they were told to run, by whichever version, and never the program's name."""
+    machine = Machine(processes=[
+        (100, f"\"C:\\env\\Scripts\\pythonw.exe\" {ARGS}"), (101, f"\"C:\\python\\pythonw.exe\" {ARGS}"),  # the parent
+        (110, f"C:\\env\\Scripts\\python.exe {ARGS}"), (111, f"C:\\python\\python.exe {ARGS}"),              # the host
+        (400, "C:\\python\\python.exe C:\\Users\\a b\\my own.py"),                                      # its owner's own Python
+    ])
+    task = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None)
+    task.install(JOB) if what == "install" else task.uninstall("fjotur host")
+    assert [words[2] for words in machine.said if words[0] == "taskkill"] == ["100", "101", "110", "111"]
+    assert [pid for pid, _ in machine.processes] == [400]
 
 
 def test_a_task_not_running_is_still_deleted():
     machine = Machine(running=False)
     said = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).uninstall("fjotur host")
     assert not [words for words in machine.said if words[0] == "taskkill"]
-    assert machine.said[-1] == ["schtasks", "/Delete", "/TN", "fjotur host", "/F"]
+    assert ["schtasks", "/Delete", "/TN", "fjotur host", "/F"] in machine.said
     assert "/Delete" in said
 
 
@@ -69,8 +88,8 @@ def test_installing_again_ends_what_runs_and_starts_the_task_only_once_it_has_en
     WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(job)
     assert [words[2] for words in machine.said if words[0] == "taskkill"] == ["100"]  # and not the command doing this
     order = [words[1] if words[0] == "schtasks" else words[0] for words in machine.said]
-    assert order.index("taskkill") < order.index("/End") < order.index("/Create") < order.index("/Run")
-    assert machine.looks == 3 and order.index("/Create") > max(i for i, w in enumerate(machine.said) if "Get-ScheduledTask" in w[-1])
+    assert order.index("/Create") < order.index("taskkill") < order.index("/End") < order.index("/Run")
+    assert machine.looks == 3 and order.index("/Run") > max(i for i, w in enumerate(machine.said) if "Get-ScheduledTask" in w[-1])
 
 
 def test_the_first_install_has_nothing_to_end():
@@ -82,7 +101,7 @@ def test_the_first_install_has_nothing_to_end():
             raise SystemExit("schtasks failed (1): the system cannot find the file specified")
         return ""
     WindowsTask(run, user="PC\\a", sleep=lambda seconds: None).install(Job("fjotur host", "pythonw.exe", tuple(ARGS.split(" ")), "C:\\code"))
-    assert [words[1] for words in said if words[0] == "schtasks"][-2:] == ["/Create", "/Run"] and not [w for w in said if w[0] == "taskkill"]
+    assert [words[1] for words in said if words[0] == "schtasks"][-3:] == ["/Create", "/End", "/Run"] and not [w for w in said if w[0] == "taskkill"]
 
 
 class Stubborn(Machine):
@@ -103,7 +122,7 @@ def test_a_host_that_does_not_end_is_said_and_the_new_one_waits_for_the_next_log
     with pytest.raises(SystemExit) as stopped:
         WindowsTask(machine, user="PC\\a", sleep=waited.append, patience=3.0).install(JOB)
     assert "process 100" in str(stopped.value) and "the computer is restarted" in str(stopped.value) and sum(waited) == 3.0
-    assert machine.said[-1][1] == "/Create" and not [words for words in machine.said if words[1] == "/Run"]
+    assert [words[1] for words in machine.said if words[1] in ("/Create", "/Delete", "/Run")] == ["/Create"]
 
 
 def test_a_task_still_called_running_with_no_process_seen_is_not_started_over_either():
@@ -114,7 +133,7 @@ def test_a_task_still_called_running_with_no_process_seen_is_not_started_over_ei
     machine = Running()
     with pytest.raises(SystemExit, match="Task Scheduler still calls it running"):
         WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(JOB)
-    assert machine.said[-1][1] == "/Create"
+    assert [words[1] for words in machine.said if words[1] in ("/Create", "/Delete", "/Run")] == ["/Create"]
 
 
 def test_a_question_that_fails_once_is_not_taken_for_stopped():
@@ -147,7 +166,8 @@ def test_where_windows_never_says_it_goes_on_and_tells_so():
 def test_removing_one_that_does_not_end_says_so_and_still_removes_the_task():
     machine = Stubborn(processes=[(100, f"\"C:\\env\\Scripts\\pythonw.exe\" {ARGS}")])
     said = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).uninstall("fjotur host")
-    assert "process 100" in said and machine.said[-1][1] == "/Delete"
+    assert "process 100" in said and "restart the computer" in said
+    assert ["schtasks", "/Delete", "/TN", "fjotur host", "/F"] in machine.said
 
 
 def test_installing_where_the_version_before_does_not_end_says_so_in_its_own_way(monkeypatch, capsys, tmp_path):
@@ -173,3 +193,116 @@ def test_installing_where_the_version_before_does_not_end_says_so_in_its_own_way
         host.service(SimpleNamespace(what="install-service", name="fjotur host", log=None), tmp_path / "host.toml")
     assert ended.value.code == install_release.STARTS_AT_LOGIN and "does not end" in capsys.readouterr().err
     assert installed == ["fjotur host", host.TRAY]
+
+
+TRAY = Job("fjotur tray", "C:\\envs\\1.11.0\\Scripts\\pythonw.exe", ("-m", "fjotur.tray", "--settings", "C:\\fjotur\\host.toml"), "C:\\code", stays=False)
+
+
+class ComesRound(Machine):
+    """One whose task comes round at the worst moment, just after what it runs was ended: what the task holds then is
+    started again, unless it was deleted, or written anew to come round only later."""
+
+    def __init__(self, job=JOB):
+        super().__init__()
+        self.xml, self.there = windows_task_xml(job, "PC\\a", "2026-12-13T20:00:00"), True
+        self.processes = [(100, self.command())]
+
+    def command(self):
+        return unescape(re.search("<Command>(.*?)<", self.xml)[1] + " " + re.search("<Arguments>(.*?)<", self.xml)[1])
+
+    def due(self):
+        begins = re.search("<StartBoundary>(.*?)<", self.xml)
+        return self.there and (not begins or datetime.datetime.fromisoformat(begins[1]) <= datetime.datetime.now())
+
+    def __call__(self, words):
+        if words[:2] == ["schtasks", "/Create"]:
+            self.xml = pathlib.Path(words[words.index("/XML") + 1]).read_text(encoding="utf-16")
+        if words[:2] == ["schtasks", "/Delete"]:
+            self.there = False
+        if words[:2] == ["schtasks", "/Query"] and not self.there:
+            raise SystemExit("schtasks /Query failed (1): no such task")
+        had = bool(self.processes)
+        said = super().__call__(words)
+        if words[0] == "taskkill" and had and not self.processes and self.due():
+            self.processes.append((500, self.command()))
+        return said
+
+
+def test_a_host_being_removed_is_not_started_again_by_its_own_task_meanwhile():
+    """Seen on Windows 11: the host ended, started again by the task at 09:42:25, and only then was the task deleted."""
+    machine = ComesRound()
+    said = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).uninstall("fjotur host")
+    assert machine.processes == [] and not machine.there and "WARNING" not in said
+
+
+def test_an_update_is_not_met_by_the_version_before_started_again():
+    machine = ComesRound()
+    new = Job(JOB.name, "C:\\envs\\1.12.0\\Scripts\\pythonw.exe", JOB.arguments, JOB.workdir)
+    WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(new)
+    assert machine.processes == [] and "1.12.0" in machine.xml and machine.said[-1][1] == "/Run"
+
+
+@pytest.mark.parametrize("does", ["install", "uninstall"])
+def test_the_icon_is_ended_and_written_or_removed_in_the_same_order(does):
+    machine = ComesRound(TRAY)
+    machine.due = lambda: False  # it comes round at login only
+    task = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None)
+    task.install(TRAY) if does == "install" else task.uninstall(TRAY.name)
+    assert machine.processes == [] and machine.there == (does == "install")
+
+
+def test_an_update_ends_what_ran_before_though_the_new_task_gives_other_arguments():
+    """What ran is told by the task as it was: once it is written anew, that is no longer there to be read."""
+    machine = ComesRound(Job(JOB.name, JOB.program, ("-m", "fjotur.host", "run", "--settings", "C:\\old.toml"), JOB.workdir))
+    WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(JOB)
+    assert machine.processes == [] and machine.said[-1][1] == "/Run"
+
+
+@pytest.mark.parametrize("what", ["/Create", "/Delete"])
+def test_where_the_task_is_neither_written_nor_deleted_nothing_is_ended(what):
+    class Refused(ComesRound):
+        def __call__(self, words):
+            if words[1] == what:
+                raise SystemExit(f"schtasks {what} failed (1): Access is denied.")
+            return super().__call__(words)
+    machine = Refused()
+    task = WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None)
+    with pytest.raises(SystemExit, match="Access is denied"):
+        task.install(JOB) if what == "/Create" else task.uninstall("fjotur host")
+    assert machine.there and [pid for pid, _ in machine.processes] == [100]
+
+
+def test_an_update_broken_off_in_the_middle_leaves_a_task_that_starts_the_host_within_five_minutes():
+    class Pressed(ComesRound):
+        def __call__(self, words):
+            if words[0] == "taskkill":
+                super().__call__(words)
+                raise KeyboardInterrupt
+            return super().__call__(words)
+    machine = Pressed()
+    with pytest.raises(KeyboardInterrupt):
+        WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).install(JOB)
+    begins = datetime.datetime.fromisoformat(re.search("<StartBoundary>(.*?)<", machine.xml)[1]) - datetime.datetime.now()
+    assert machine.there and datetime.timedelta(minutes=4) < begins <= datetime.timedelta(minutes=5)
+    assert "<Enabled>false</Enabled>" not in machine.xml
+
+
+def test_a_number_that_has_gone_to_another_program_is_not_ended():
+    class Reused(Machine):
+        def __call__(self, words):
+            said = super().__call__(words)
+            if words[0] == "taskkill" and words[2] == "100":  # the second went with the first, and somebody else's has its number
+                self.processes = [(101, "C:\\Windows\\notepad.exe")]
+            return said
+    machine = Reused(processes=[(100, f"pythonw.exe {ARGS}"), (101, f"pythonw.exe {ARGS}")])
+    WindowsTask(machine, user="PC\\a", sleep=lambda seconds: None).uninstall("fjotur host")
+    assert [words[2] for words in machine.said if words[0] == "taskkill"] == ["100"]
+
+
+def test_removing_where_the_processes_cannot_be_listed_says_that_it_is_not_known():
+    class Silent(ComesRound):
+        def __call__(self, words):
+            if words[0] == "powershell" and "Win32_Process" in words[-1]:
+                raise SystemExit("powershell failed (1): blocked by policy")
+            return super().__call__(words)
+    assert "could not be asked" in WindowsTask(Silent(), user="PC\\a", sleep=lambda seconds: None).uninstall("fjotur host")

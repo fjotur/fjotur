@@ -28,6 +28,7 @@ class Steps:
     """A form of three steps: one of {100, 200}, then 300 alone, then one of {400, 500, 600}."""
 
     SETS = [(100, 200), (300,), (400, 500, 600)]
+    narrows = True
 
     def __init__(self, opens, begins=True, forced_after=None, checks=(), instead_of=None, reserve=0):
         self.opens, self.begins, self.seen, self.began_after = frozenset({opens}), begins, [], []

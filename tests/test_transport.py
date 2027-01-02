@@ -1490,3 +1490,57 @@ def test_a_coordinators_question_and_a_call_put_through_say_their_versions_and_a
     finally:
         server.close()
         point.close()
+
+
+def a_form_opened(net):
+    """A device with one seat that chooses among allowed tokens; what it writes by itself of a short answer; and a
+    form opened by the third token of that."""
+    from fake_engine import Choosing
+    from test_written_within import Steps
+
+    z = net.device("z", WHOLE, seats=1, engine=Choosing())
+    z.ops = frozenset(AgentServer._ops(net.servers["z"]))  # as the meeting point records them
+    free = list(generate([(z, WHOLE)], "free", PROMPT, 12))
+    return z, free, lambda: Steps(free[2])
+
+
+def test_a_form_begins_only_once_the_device_has_let_go_of_its_seat(net, monkeypatch):
+    """A device with one seat writes up to what opens the form by itself. On a busy machine it lets go of the seat
+    well after that token has arrived; the pass that chooses under the form must not come before."""
+    from fjotur.agent import _Stream
+
+    z, free, form = a_form_opened(net)
+    expected = list(generate([(net.agents["z"], WHOLE)], "here", PROMPT, 12, within=form()))
+    finish = _Stream._finish
+
+    def late(self, outcome):
+        time.sleep(0.05)
+        finish(self, outcome)
+
+    monkeypatch.setattr(_Stream, "_finish", late)
+    got = list(generate([(z, WHOLE)], "late", PROMPT, 12, within=form()))
+    assert got == expected and got[:3] == free[:3]
+
+
+def test_a_device_that_never_says_it_has_ended_before_a_form_is_given_up_as_any_silent_one(net, monkeypatch):
+    """It is waited for as long as for a token, no longer: the reader has the tokens that came, then an error."""
+    from fjotur.agent import _Stream
+
+    z, free, form = a_form_opened(net)
+    finish, let_go = _Stream._finish, threading.Event()
+
+    def never(self, outcome):
+        let_go.wait(20)
+        finish(self, outcome)
+
+    monkeypatch.setattr(_Stream, "_finish", never)
+    impatient, got = net.handle("z", timeout=0.5), []
+    impatient.ops = z.ops
+    began = time.monotonic()
+    try:
+        with pytest.raises(TransportError, match="no usable answer from z"):
+            for token in generate([(impatient, WHOLE)], "silent", PROMPT, 12, within=form()):
+                got.append(token)
+        assert got == free[:3] and 0.4 < time.monotonic() - began < 10
+    finally:
+        let_go.set()

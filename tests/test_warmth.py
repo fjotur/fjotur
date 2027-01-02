@@ -311,3 +311,60 @@ def test_whoever_shows_it_is_told_on_a_thread_of_its_own_and_a_slow_telling_hold
     assert warmth.state == WARM and time.monotonic() - began < 1.0  # not held up by the telling
     slow.set()
     assert warmth.told() and seen[-1] == WARM  # the latest is told in the end
+
+
+def test_a_model_about_to_be_asked_loads_meanwhile_and_the_request_waits_only_for_what_is_left():
+    now, gate = [0.0], threading.Event()
+    device = Device(gate=gate)
+    warmth = Warmth(idle_after=900, clock=lambda: now[0])
+    kept = warmth.kept(device)
+    kept.assign(["rows"])
+    assert warmth.ahead([kept]) and until(lambda: warmth.state == "warming")
+    assert not warmth.ahead([kept])  # it is loading already
+    asking = threading.Thread(target=warmth.asked, args=([kept],), daemon=True)
+    asking.start()
+    gate.set()
+    asking.join(5)
+    assert warmth.state == WARM and device.assigned == [("rows",)]  # one load for both
+
+
+def test_said_over_and_over_it_does_not_stay_loaded_nor_load_and_let_go_in_turn_until_someone_asks():
+    now = [0.0]
+    device = Device()
+    warmth = Warmth(idle_after=900, clock=lambda: now[0])
+    kept = warmth.kept(device)
+    kept.assign(["rows"])
+    loads = []
+    for _ in range(4 * 60 - 1):  # said every minute for four hours, and no request
+        if warmth.ahead([kept]):
+            loads.append(now[0])
+            assert until(lambda: warmth.state == WARM)
+        now[0] += 60
+        warmth.look([kept], working=False)
+    assert loads == [n * 1800.0 for n in range(8)]  # let go after its idle time, and not again before as long has passed
+    assert warmth.state == COLD and not warmth.ahead([kept])
+    warmth.asked([kept])  # a request loads it whatever was said, and what is said after it counts anew
+    now[0] += 900
+    assert warmth.look([kept], working=False) and warmth.ahead([kept]) and until(lambda: warmth.state == WARM)
+
+
+def test_a_model_that_will_not_load_ahead_is_said_and_whoever_asks_is_told():
+    now, said = [0.0], []
+    warmth = Warmth(idle_after=0.5, clock=lambda: now[0], say=said.append, name="m")
+    kept = warmth.kept(Device(fail=True))
+    kept.assign(["rows"])
+    assert warmth.ahead([kept]) and until(lambda: any("not loaded" in line for line in said)) and warmth.state == COLD
+    now[0] = 59
+    assert not warmth.ahead([kept])  # however short its idle time
+    with pytest.raises(RuntimeError):
+        warmth.asked([kept])
+    assert not Warmth(idle_after=0, clock=lambda: now[0]).ahead([])  # let go at once after each answer: loaded for no one
+
+
+def until(condition, seconds=5.0):
+    ends = time.monotonic() + seconds
+    while time.monotonic() < ends:
+        if condition():
+            return True
+        time.sleep(0.005)
+    return False

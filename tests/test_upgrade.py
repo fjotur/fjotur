@@ -192,3 +192,26 @@ def test_a_connection_that_ends_early_is_a_download_that_broke_off_and_a_whole_f
     for length in (3, None, "", "many", "-1"):  # and what is no length says nothing of it
         fetch(lambda url, timeout, length=length: Answer(b"abc", length), "https://example.invalid/x", into)
         assert into.read_bytes() == b"abc"
+
+
+@pytest.mark.parametrize("stopped", [None, install_release.STOPPED, install_release.LEFT])
+def test_once_upgraded_the_new_version_opens_its_page_where_its_host_is_kept_running(machine, monkeypatch, stopped):
+    go, publish, said, uv, tmp_path, data = machine
+    publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+    new = data / "envs" / "1.6.0-none-1"
+    monkeypatch.setattr(install_release, "put_in_place", lambda *a, **k: new)
+    assert go() == 0 and uv.asked == []  # never kept running here: there is no page to open
+    (tmp_path / "settings").mkdir(exist_ok=True)
+    (tmp_path / "settings" / "settings-path").write_text(str(tmp_path / "settings" / "host.toml"))
+    if stopped:
+        (tmp_path / "settings" / stopped).write_text("")
+    assert go() == 0 and uv.asked == ([] if stopped else [[str(new / "bin" / "fjotur"), "open", "--wait"]])
+
+
+def test_a_page_that_does_not_open_leaves_the_upgrade_done(machine, monkeypatch):
+    go, publish, said, uv, tmp_path, data = machine
+    publish("1.6.0", {"fjotur-1.6.0-py3-none-any.whl": b"new wheel", **LISTS})
+    monkeypatch.setattr(install_release, "put_in_place", lambda *a, **k: data / "envs" / "1.6.0-none-1")
+    monkeypatch.setattr(install_release, "runs_here", lambda places: True)
+    monkeypatch.setattr(Uv, "__call__", lambda self, words: (_ for _ in ()).throw(subprocess.CalledProcessError(2, words)))
+    assert go() == 0 and any("upgraded to 1.6.0" in line for line in said) and "fjotur open" in said[-1]

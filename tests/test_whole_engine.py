@@ -9,6 +9,7 @@ import gc
 import dataclasses
 from dataclasses import replace
 import pathlib
+import types
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -544,11 +545,10 @@ def test_jobs_writing_at_once_share_passes_and_write_what_each_writes_alone(held
 
 def test_where_the_card_makers_product_of_bytes_cannot_be_called_the_card_goes_without():
     """It needs the card maker's library: where there is none, nothing is offered (and nothing fails)."""
-    from fjotur.engines.whole import card_bytes
-
     if torch.cuda.is_available():
         pytest.skip("this machine has a card")
-    assert card_bytes.ByteProducts.here(torch) is None
+    products, why = makers.Nvidia(torch).byte_products("cuda")
+    assert products is None and "not among the files" in why
     with pytest.warns(UserWarning, match="product of bytes cannot be called"):  # and it is said, where it was looked for
         core = card.Card("cpu", kept=card.computed_again, fused=True)
         assert core.products is ...
@@ -575,11 +575,9 @@ class TakesSome:
 @pytest.mark.parametrize("takes", ["nothing", "every other one"])
 def test_a_product_of_bytes_the_library_does_not_take_is_summed_the_other_way(files, exported, takes):  # noqa: F811
     """What the card maker's product does not take goes in floating point, product by product, and comes out the same."""
-    from fjotur.engines.whole import card_bytes
-
     name = UNEVEN
     reference = integer_spec.Reference(exported[name])
-    real = card_bytes.ByteProducts.here(torch)
+    real = makers.for_device("cuda", torch, untried=True).byte_products("cuda")[0]
     assert real is not None
     products = TakesSome(None if takes == "nothing" else real)
     engine = WholeEngine(locate_in(files), card.Card("cuda", products=products), room=128)
@@ -683,6 +681,34 @@ def test_the_lines_a_device_is_held_to_are_said_from_a_models_file_and_kept(file
     monkeypatch.setattr(sys, "argv", [*said, "--no-file-line", "--cuts", "1"])
     device_hashes.main()
     assert f"{len(first) - 1} lines the same" in capsys.readouterr().out and json.loads(kept.read_text(encoding="utf-8")) == first
+
+
+def test_a_file_in_which_an_array_comes_twice_is_not_said_to_hold_anything(exported, tmp_path):  # noqa: F811
+    """Asked what a model's numbers hold, the engine has a core open the file first: one in which an array comes
+    twice is refused there, in the engine's own words for a model it cannot use, and nothing of it is read where
+    it lies."""
+    import io
+    import warnings
+    import zipfile
+
+    def member(array):
+        held = io.BytesIO()
+        np.save(held, array)
+        return held.getvalue()
+
+    name = AS_USED
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # (the library that writes the file says a name comes twice)
+        with zipfile.ZipFile(locate_in(tmp_path)(name), "w") as file:
+            for key, value in exported[name].items():
+                file.writestr(key + ".npy", member(value))
+            file.writestr("0.q.w.npy", member(exported[name]["0.q.w"]))
+    engine = WholeEngine(locate_in(tmp_path), card.Card("cpu"), room=128)
+    try:
+        with pytest.raises(EngineError, match=f"{name}: 0.q.w.npy: .* this one comes twice: the file is not a model's"):
+            engine.numerics(ChunkRef(name, WHOLE))
+    finally:
+        engine.close()
 
 
 def test_a_file_of_numbers_gives_its_arrays_where_they_lie(files, exported, tmp_path):  # noqa: F811
@@ -819,10 +845,8 @@ class WrongFor:
 def test_a_card_whose_products_come_out_wrong_for_one_kind_serves_none_of_the_model(files, rows, first):
     """A layer's products and the scores' are each compared with the separate steps before they are served, whichever
     is held first: a product that is right for one and wrong for the other is found."""
-    from fjotur.engines.whole import card_bytes
-
     name = SHORT_RUNS
-    products = WrongFor(card_bytes.ByteProducts.here(torch), rows)
+    products = WrongFor(makers.for_device("cuda", torch, untried=True).byte_products("cuda")[0], rows)
     engine = WholeEngine(locate_in(files), card.Card("cuda", products=products), room=128)
     try:
         pieces = {"layers first": [FRONT, BACK], "scores first": [BACK, FRONT], "all at once": [WHOLE]}[first]
@@ -2581,7 +2605,7 @@ class Counted(card.Card):
 def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported):  # noqa: F811
     """After long prompts a card may be full of passes kept to be played again. A job that comes then, or one that
     reads on past the memory it has, is given its memory: the passes the jobs do not need next go, the ones used
-    longest ago first, and are made again when they are wanted. Only where all of them together would not be
+    last first (``_to_go``), and are made again when they are wanted. Only where all of them together would not be
     enough is the job refused, and then none of them has gone. What is written is the same throughout."""
     core = Counted("cpu", kept=card.computed_again)
     whole = core.open(exported[AS_USED])
@@ -2611,7 +2635,7 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
     forgot = whole.forgot
     job, other = whole.job(256), plain.job(256)  # (it was turned away: "no memory of its own left for another job")
     left = [name for name in whole.recorded if name not in wanted]
-    assert whole.forgot > forgot and left and left == in_turn[-len(left):] != in_turn, "of what was kept, the ones used longest ago went, and no more than had to"
+    assert whole.forgot > forgot and left and left == in_turn[:len(left)] != in_turn, "of what was kept, the ones used last went, and no more than had to"
     assert np.array_equal(whole.part(job, tokens=LONG[:40], scores=True)[1], plain.part(other, tokens=LONG[:40], scores=True)[1])
 
     # a job that reads on past the memory it has: twice the positions
@@ -2639,7 +2663,7 @@ def test_passes_that_are_kept_give_way_to_what_a_job_has_to_remember(exported): 
     core.total = held_now + card.LEFT_FREE + each + choosing - 1
     job.hold(start + 1)
     left = [name for name in whole.recorded if name not in wanted]
-    assert job.size == 2 * start and whole.forgot > forgot and left and left == in_turn[-len(left):] != in_turn
+    assert job.size == 2 * start and whole.forgot > forgot and left and left == in_turn[:len(left)] != in_turn
     core.total = 1 << 40
     assert np.array_equal(whole.part(job, tokens=LONG[40:100], scores=True)[1], plain.part(other, tokens=LONG[40:100], scores=True)[1])
     assert job.read == 100
@@ -3533,10 +3557,17 @@ def test_the_cards_kernel_for_looking_back_gives_what_it_is_written_out_as(own_o
     """``card_own``'s ``looked_back``, its own text run a block of threads at a time, against the same written out
     line for line below (which another test sets against the card's other way of looking back): heads that
     share what one remembers, positions that look as far as they have read, rows read in another order than they
-    lie, and what is remembered at its limits."""
+    lie, and what is remembered at its limits; heads that are whole eights, which are read eight numbers at a time, and
+    others, which are read a number at a time."""
+    from fjotur.engines.whole import card_own
+
+    ways = set()
     made = torch.Generator().manual_seed(7)
     exps = torch.from_numpy(np.asarray(exported[AS_USED]["exp"])).to(torch.int32)
-    for heads, share, positions, head, row in ((2, 3, 5, 16, 41), (4, 1, 1, 32, 9), (3, 2, 2, 48, 130), (2, 18, 3, 16, 70)):  # (the last: more heads sharing than are taken at once)
+    for heads, share, positions, head, row in ((2, 3, 5, 16, 41), (4, 1, 1, 32, 9), (3, 2, 2, 48, 130), (2, 18, 3, 16, 70),  # (the last: more heads sharing than are taken at once)
+                                              (2, 2, 2, 20, 37), (1, 2, 2, 12, 9), (1, 1, 2, 256, 700),
+                                              (1, 1, 2, 8, 300), (1, 1, 2, 24, 90), (1, 1, 1, 120, 1100), (1, 1, 1, 264, 70)):
+        ways.add(card_own.by_eights(head))
         q = torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (heads, share, positions, head), generator=made)
         keys, values = (torch.randint(-integer_spec.TOP, integer_spec.TOP + 1, (heads + 2, row, head), generator=made, dtype=torch.int16) for _ in range(2))
         keys[0, :2], values[0, :2] = integer_spec.TOP, -integer_spec.TOP
@@ -3556,6 +3587,62 @@ def test_the_cards_kernel_for_looking_back_gives_what_it_is_written_out_as(own_o
             in_order = torch.arange(row, dtype=torch.int32).repeat(heads * positions, 1)  # (the places as they lie, listed: what no list gives)
             assert torch.equal(own_on_a_processor.looked_back(q, at(keys, rows, row), at(values, rows, row), last, exps, row, by_scores, fine, by_mixed, in_order),
                                own_on_a_processor.looked_back(q, at(keys, rows, row), at(values, rows, row), last, exps, row, by_scores, fine, by_mixed))
+    assert ways == {True, False}
+
+
+@pytest.mark.parametrize("head", [16, 20], ids=["eight numbers at a time", "a number at a time"])
+def test_the_cards_kernel_looks_back_at_places_that_score_alike_at_the_most_there_is(own_on_a_processor, exported, head):  # noqa: F811
+    """Every place the best one (all count alike), or every other at the most a score comes to and the rest at the
+    least; the values all at one limit, or half at each so that what is added up goes far one way and comes back."""
+    exps = torch.from_numpy(np.asarray(exported[AS_USED]["exp"])).to(torch.int32)
+    row, top = 3000, integer_spec.TOP
+    q = torch.full((1, 1, 2, head), top)
+    last, rows, at = torch.tensor([row - 1, 1]), torch.tensor([0]), own_on_a_processor.at
+    alike = torch.full((1, row, head), top, dtype=torch.int16)
+    by_turns, there_and_back = alike.clone(), alike.clone()
+    by_turns[:, 1::2] = -top
+    there_and_back[:, row // 2:] = -top
+    for keys in (alike, by_turns):
+        for values in (alike, -alike, there_and_back):
+            want = looked_back_as_the_cards_kernel_does(q, keys, values, rows, last, exps.long(), row, 14, 10, 0)
+            assert torch.equal(own_on_a_processor.looked_back(q, at(keys, rows, row), at(values, rows, row), last, exps, row, 14, 10, 0), want)
+
+
+def test_the_cards_kernel_looks_back_at_what_does_not_begin_at_a_whole_sixteen_of_bytes(own_on_a_processor, exported):  # noqa: F811
+    """Eight numbers are read at once only from where a card may: keys, or values, that begin two bytes on give the same."""
+    made, row, head = np.random.default_rng(5), 90, 16
+    exps = torch.from_numpy(np.asarray(exported[AS_USED]["exp"])).to(torch.int32)
+    some = lambda *shape: torch.from_numpy(made.integers(-20000, 20001, shape))  # noqa: E731
+    q, last, rows, at = some(1, 1, 2, head), torch.tensor([row - 1, 40]), torch.tensor([0]), own_on_a_processor.at
+    beside = lambda kept: torch.cat([kept.new_zeros(1), kept.reshape(-1)])[1:].view(kept.shape)  # noqa: E731
+    keys, values = some(1, row, head).to(torch.int16), some(1, row, head).to(torch.int16)
+    want = looked_back_as_the_cards_kernel_does(q, keys, values, rows, last, exps.long(), row, 14, 10, 0)
+    for k, v in ((beside(keys), values), (keys, beside(values)), (keys, values)):
+        assert torch.equal(own_on_a_processor.looked_back(q, at(k, rows, row), at(v, rows, row), last, exps, row, 14, 10, 0), want)
+
+
+def test_what_places_count_for_fits_the_bits_the_cards_kernel_gives_it_however_many_there_are():
+    """``looked_back`` takes what a place counts for as 18 bits, 9 and 9, adds 64 products of each half with a value
+    in 32 bits, and all of them in 64. What places count for comes to no more than a little over 2^16 together,
+    however many there are: up to the longest text a model on the list reads (2^20)."""
+    top, most, together = integer_spec.TOP, 0, 0
+    for many in (*range(1, 70), 1000, 4095, 4096, 4097, 2**15, 2**18, 2**20):
+        for each in (1, 2, 3, 31, 2047, 2048, 4095, 4096):  # (4096: what the best place's part is)
+            for total in {many * each, 4096 + (many - 1) * each}:
+                past = sum(total >= 2 ** (12 + i) for i in range(30))
+                counts = [(part * (2**23 // (total >> past))) >> (past + 7) for part in (each, 4096)[:1 + (total != many * each)]]
+                most, together = max(most, *counts), max(together, counts[0] * many)
+    assert most < 2**18 and together < 2**16 * 1.01
+    assert 64 * 511 * top < 2**31 and 64 * (2**18 >> 9) * top < 2**31  # a half's 64 products
+    assert 2 * top * top < 2**31  # two of a score's products
+    assert 2**20 * 2**18 * top < 2**63  # and all of them, were every one the most there is
+
+
+def test_which_heads_are_read_eight_numbers_at_a_time():
+    from fjotur.engines.whole import card_own
+
+    assert card_own.by_eights(16) and not card_own.by_eights(20) and card_own.by_eights(1024) and not card_own.by_eights(1032)
+    assert card_own.threads_to_look(20) == 32 and card_own.threads_to_look(16) == 256 and card_own.threads_to_look(1024) == 1024
 
 
 def test_the_cards_kernel_that_writes_what_is_remembered_writes_each_place_it_is_told_and_no_other(own_on_a_processor):
@@ -3836,6 +3923,54 @@ def test_a_matrix_is_taken_in_only_with_a_share_and_a_count_of_halvings_the_core
                 assert engine.run(ref, "at the end", tokens=[9]).tokens
     finally:
         engine.close()
+
+
+def test_a_matrix_is_taken_in_only_with_numbers_a_core_itself_leaves(two_kinds):
+    """What a position writes into a matrix is cut off at the same number either way, and so is what enters the
+    layer: the least number their types hold is in no state a core left, and a state with it is refused, the job
+    of that name left as it stood. The numbers at either end are taken, and a card's core and the processor's
+    read on from them alike."""
+    engines = {"the processor's": WholeEngine(locate_in(two_kinds), Processor((2, 3), laid=None), room=128),
+               "a card's": WholeEngine(locate_in(two_kinds), card.Card("cpu", kept=None), room=128)}
+    try:
+        ref = ChunkRef("two_kinds")
+        for engine in engines.values():
+            engine.load(ref)
+        engine = engines["the processor's"]
+        ends = {"matrix": ("int32", (1 << 31) - 1, "a number of a matrix"), "last": ("int16", (1 << 15) - 1, "a number that entered the layer")}
+        feed = SHORT
+        for _ in range(40):  # what a text leaves, however long: always within
+            feed = list(engine.run(ref, "stands", tokens=feed).tokens)
+            for layer in engine.export_state(ref, "stands").layers.values():
+                if type(layer).__name__ == "MatrixState":
+                    for what, (kind, most, _) in ends.items():
+                        assert getattr(layer, what).dtype == kind and np.abs(np.frombuffer(getattr(layer, what).data, kind).astype(np.int64)).max() <= most
+        state = engine.export_state(ref, "stands")
+        matrix = state.layers[0]
+
+        def with_one(what, number):  # the last number of it, where every other is as it was
+            array = getattr(matrix, what)
+            numbers = np.frombuffer(array.data, array.dtype).copy()
+            assert numbers.size
+            numbers[-1] = number
+            return JobState(state.tokens_read, {**state.layers, 0: replace(matrix, **{what: Array(array.shape, array.dtype, numbers.tobytes())})}, state.weights)
+
+        for what, (_, most, said) in ends.items():
+            for name, each in engines.items():
+                each.import_state(ref, "stands", state)
+                with pytest.raises(EngineError, match="layer 0: " + said + f" is between -{most} and {most}"):
+                    each.import_state(ref, "stands", with_one(what, -most - 1))
+                assert each.export_state(ref, "stands") == state, (what, name)  # refused: the job of that name as it stood
+            for number in (most, -most):  # the ends are taken, and every core reads on from them alike
+                read = {}
+                for name, each in engines.items():
+                    each.import_state(ref, "at the end", with_one(what, number))
+                    ran = each.run(ref, "at the end", tokens=[9, 8, 7])
+                    read[name] = (ran.hidden, list(ran.tokens), each.export_state(ref, "at the end"))
+                assert read["a card's"] == read["the processor's"], (what, number)
+    finally:
+        for engine in engines.values():
+            engine.close()
 
 
 def test_a_job_on_layers_that_keep_a_matrix_is_taken_back_whole_or_within_a_pass_asked_about_several_positions(two_kinds):
@@ -4140,6 +4275,42 @@ def test_jobs_a_shared_pass_left_at_nothing_read_are_refused_and_not_read_on(two
         engine.close()
 
 
+def test_jobs_a_shared_pass_that_met_what_is_not_16_bits_left_at_nothing_read_are_refused_and_not_read_on(two_kinds):
+    """The same of a pass several jobs share that is refused for a value that was not a 16-bit number where it
+    entered a product: the core leaves the jobs whose matrices it may have changed at nothing read, and the engine
+    does not give each a pass of its own as if the pass had only not been one to share. Each is refused, and told
+    where it stands."""
+    from fjotur.engines.whole import card
+
+    ref, prompts = ChunkRef("two_kinds"), ([5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4])
+    engine = WholeEngine(locate_in(two_kinds), with_its_own_kernels(kept=None), room=64, guesses=None)
+    try:
+        engine.load(ref)
+        last = {f"job {at}": engine.run(ref, f"job {at}", tokens=prompt).tokens[0] for at, prompt in enumerate(prompts)}
+        answers = engine._write_together(ref, {job: (token, Sampling()) for job, token in last.items()})
+        assert not any(isinstance(answer, Exception) for answer in answers.values()) and engine.together_sizes == {2: 1}
+        whole, failed = engine._chunks[ref].source.whole, []
+        scores_of = whole.scores_of
+
+        def once_not_16_bits(h):
+            if not failed:
+                failed.append(True)
+                raise card.NotSixteenBits
+            return scores_of(h)
+
+        whole.scores_of = once_not_16_bits
+        try:
+            refused = engine._write_together(ref, {job: (answers[job], Sampling()) for job in last})
+        finally:
+            whole.scores_of = scores_of
+        assert failed and all(isinstance(answer, EngineError) and "it stands at 0 tokens read" in str(answer) for answer in refused.values()), refused
+        assert all(engine.tokens_read(ref, job) == 0 for job in last) and engine.apart == 0
+        for at, prompt in enumerate(prompts):
+            assert engine.run(ref, f"job {at}", tokens=prompt).tokens[0] == last[f"job {at}"]
+    finally:
+        engine.close()
+
+
 def test_the_layer_probe_counts_what_a_matrix_holds_once_a_job_with_its_room_to_give_back_and_says_a_job_cannot_be_taken_back_partly(two_kinds):
     from fjotur.agent import DeviceAgent
     from fjotur.measure import time_layers
@@ -4269,6 +4440,77 @@ def test_a_model_kept_in_runs_goes_through_the_engine_on_a_processor_and_on_a_ca
         other.close()
 
 
+def test_where_all_but_one_of_a_reads_passes_fit_only_what_does_not_fit_is_made_again(exported):  # noqa: F811
+    """A read goes through its passes in the same order each time. Were the one used longest ago to go, it would be the very
+    one wanted next, and with room for all but one of them every one was made again at every read (a 9060 XT, Qwen4: 31 layers
+    read at 170 to 185 tokens a second where 30 read at 240)."""
+    core = Counted("cpu", kept=card.computed_again)
+    whole = core.open(exported[AS_USED])
+    for piece in ["table", "scores", *range(whole.layers)]:
+        whole.hold(piece)
+    core.total = 1 << 40
+
+    def read():
+        before, job = whole.made, whole.job(256)
+        for at, upto in ((0, 60), (60, 120), (120, 250)):  # looking back over 64, 128 and 256 places
+            whole.part(job, tokens=LONG[at:upto])
+        job.forget()
+        return whole.made - before
+
+    first = read()
+    assert first >= 3 and read() == 0 and not whole.forgot  # with room for them all, none is made twice
+    core.recordings = sum(held["bytes"] for held in whole.recorded.values()) - 1  # one byte short of them all
+    whole._forget_recordings()
+    read()
+    again = [read() for _ in range(6)]
+    assert 0 < max(again) < first and whole.forgot > 1, again  # and that some had to go is counted
+
+    # What no read has used while sixteen more were made goes before any of these: it is of texts or layers no longer here.
+    stale = whole._of_one(0, whole.layers, True, 512, card.AT_ONCE, 512)
+    whole.recorded = {stale: {"few": False, "bytes": 1, "used_at": whole.made - card.KEPT}, **whole.recorded}
+    assert whole._to_go()[0] == stale
+    whole.recorded[stale]["used_at"] += 1
+    last = whole._to_go()
+    assert last[0] != stale and last.index(stale) == len([name for name in last if name[0] != "scores" and name[4] > 1]) - 1  # (the one used longest ago of those that read)
+    # What writes goes last: it is wanted again at the next token.
+    one, scores = whole._of_one(0, whole.layers, True, 256, 1, 256), ("scores", 1)
+    whole.recorded |= {scores: {"few": False, "bytes": 1, "used_at": whole.made}, one: {"few": False, "bytes": 1, "used_at": whole.made}}
+    assert whole._to_go()[-2:] == [scores, one]
+
+
+@pytest.mark.parametrize("how", ["played back where memory lies", "played back in a seat", "computed as it comes"])
+def test_a_part_hands_its_stream_to_the_next_without_leaving_the_card(exported, how):  # noqa: F811
+    """What layers that are lent one after another hand on need not go to the machine's memory and back (0.05 s a layer of a read of 4,096
+    positions, a 9060 XT). It is the same numbers, of the 32 bits a stream is of between machines."""
+    kept = None if how == "computed as it comes" else card.computed_again
+    core = where_memory_lies(kept=kept) if how == "played back where memory lies" else card.Card("cpu", kept=kept)
+    for name, arrays in exported.items():
+        try:
+            whole = core.open(arrays)
+        except ValueError:
+            continue  # (a file for the processor's core alone)
+        for piece in ["table", "scores", *range(whole.layers)]:
+            whole.hold(piece)
+        cut, through, stayed = whole.layers // 2 or 1, [], []
+        for out, stays in ((through, False), (stayed, True)):
+            first, last = whole.job(256, 0, cut, True, False), whole.job(256, cut, whole.layers, False, True)
+            for at, upto in ((0, 70), (70, 71), (71, 200)):
+                stream = whole.part(first, tokens=LONG[at:upto], **({"stays": True} if stays else {}))
+                assert isinstance(stream, torch.Tensor if stays else np.ndarray) and str(stream.dtype).endswith("int32") and len(stream) == upto - at
+                out.append((stream.cpu().numpy() if stays else stream, whole.part(last, hidden=stream, scores=True)[1]))
+        assert all(np.array_equal(a, b) for one, other in zip(through, stayed, strict=True) for a, b in zip(one, other, strict=True)), name
+        # the most and the least a stream may hold, at every other place: a step that worked in 32 bits would run over
+        full = np.where(np.arange(2 * whole.stream_width).reshape(2, -1) % 2, whole.most, -whole.most).astype(np.int32)
+        one, other = (whole.part(whole.job(64, cut, whole.layers, False, True), hidden=given, scores=True)[1] for given in (full, torch.from_numpy(full)))
+        assert np.array_equal(one, other), name
+        with pytest.raises(ValueError, match="32-bit whole numbers"):
+            whole.part(last, hidden=stream.long())
+        with pytest.raises(ValueError, match="positions x"):
+            whole.part(last, hidden=stream[:, :-1])
+        with pytest.raises(ValueError, match="no layer comes after it"):
+            whole.part(last, hidden=stream[:1], stays=True)
+
+
 def for_passes(total):
     """Of a card's memory, what is said to be for its passes before any has been made."""
     return total * card.FOR_PASSES[0] // card.FOR_PASSES[1]
@@ -4305,6 +4547,13 @@ def test_a_card_says_its_room_for_texts_of_a_length_by_the_largest_pass_a_read_o
     share = for_passes(12 * gib)
     assert core.room_bytes(1) == core.room_bytes() == 11 * gib - card.LEFT_FREE - share  # no model has said anything: the share
     assert core.room_bytes(share + 5) == core.room_bytes() - 5 and core.room_bytes(20 * gib) == 0
+    # Told what all the passes of a read of some length come to, no more than that is kept back, and no less than one of them
+    # takes; on cards on which that was found to be enough alone.
+    assert core.room_bytes(gib, 2 * gib) == core.room_bytes()
+    core.maker = types.SimpleNamespace(**{**vars(type(core.maker)), "room_by_length": True})
+    assert core.room_bytes(gib, 2 * gib) == 11 * gib - card.LEFT_FREE - 2 * gib > core.room_bytes()
+    assert core.room_bytes(3 * gib, 2 * gib) == 11 * gib - card.LEFT_FREE - 3 * gib and core.room_bytes(gib, 9 * gib) == core.room_bytes()
+    core.maker = card.makers.for_device(core.device, core.t)
     model = core.open(exported[AS_USED])
     size, beside = model.positions, card.BESIDE_A_PASS * card.KEPT
 
@@ -4496,6 +4745,20 @@ def test_a_card_says_for_its_passes_what_the_model_on_it_says_its_passes_come_to
     few = model._of_one(0, model.layers, True, size, card.FILLED_TO, size)
     model.took[few] = (2 * gib, 0)  # a pass of another kind is kept, and holds much: it goes when its room is wanted
     assert model.passes_to_come() == said and core.room_bytes() == 11 * gib - card.LEFT_FREE - said
+    # What the passes of a read of some length come to: fewer lengths looked back over than the model reads, each taken to be an
+    # eighth over its sum until it is made; then what it held, also where it was made over other layers of the model.
+    reads = [model.passes_to_come(length) for length in (64, model.positions)]
+    of_one = lambda name: model._said(name) * card.NOT_MADE_YET // 100  # noqa: E731
+    assert reads[0] < reads[1] == sum(max(model._takes(name), of_one(name)) for name in names) + card.BESIDE_A_PASS * card.KEPT > said
+    elsewhere = (1, 1 + card.SAME_FROM_LAYERS, False, *names[0][3:])
+    model.took[elsewhere] = (model._said(names[0]) + 7 * mib, 0)
+    assert model.passes_to_come(model.positions) == reads[1] - max(model._takes(names[0]), of_one(names[0])) + model._said(names[0]) + 7 * mib
+    del model.took[elsewhere]
+    # ... and what the recordings may hold together is no less than was said for them.
+    assert core.recordings_most() == card.KEPT_AT_LEAST
+    core.passes_said, before_said = 6 * gib, core.passes_said
+    assert core.recordings_most() == 6 * gib
+    core.passes_said = before_said
     model.took[names[0]] = (model._said(names[0]) + 300 * mib, 0)  # a pass that was made holds more than was summed for it
     more = said + 300 * mib
     assert model.passes_to_come() == more and core.room_bytes() == 11 * gib - card.LEFT_FREE - more
@@ -5109,6 +5372,29 @@ def test_a_job_of_a_model_that_chooses_is_handed_on_with_what_it_chooses_by(expo
         state = engine.export_state(ref, "a")
         assert sorted(state.chosen) == [3] and state.chosen[3].keys.shape == (12, 32) and state.chosen[3].filling.shape == (32,) and state.nbytes > sum(layer.nbytes for layer in state.layers.values())
         engine.import_state(ref, "handed on", state)
+
+        def summed_to(number, of=state):
+            """The state, with one number of the sum of the group not yet whole made ``number``."""
+            sums = np.frombuffer(of.chosen[3].filling.data, "int64").copy()
+            sums[5] = number
+            return dataclasses.replace(of, chosen={3: dataclasses.replace(of.chosen[3], filling=Array((32,), "int64", sums.tobytes()))})
+
+        # the group it stands in has had two of its four keys read: its sum is twice what a key can be at most, either
+        # way, and a state that says more is refused, the job of that name left as it stood (it goes on below)
+        for number in (2 * 32767 + 1, -2 * 32767 - 1, 4 * 32767, 1 << 31, 1 << 40, (1 << 63) - 1, -(1 << 63)):
+            with pytest.raises(EngineError, match="layer 3, the group not yet whole: the sum of 2 of its keys is between -65534 and 65534"):
+                engine.import_state(ref, "handed on", summed_to(number))
+            assert engine.tokens_read(ref, "handed on") == 50 and engine.export_state(ref, "handed on").chosen == state.chosen
+        for number in (2 * 32767, -2 * 32767):
+            engine.import_state(ref, "as much as it can be", summed_to(number))
+        # where the tokens read end a group, the sum is that whole group's
+        engine.run(ref, "a group whole", tokens=text[:48])
+        whole = engine.export_state(ref, "a group whole")
+        for number in (4 * 32767 + 1, -4 * 32767 - 1):
+            with pytest.raises(EngineError, match="layer 3, the group not yet whole: the sum of 4 of its keys is between -131068 and 131068"):
+                engine.import_state(ref, "a group whole", summed_to(number, whole))
+        engine.import_state(ref, "a whole group's", summed_to(-4 * 32767, whole))
+        assert np.array_equal(scores(engine.run(ref, "a group whole", tokens=text[48:], last=42, with_scores=True)), want[48:])
         for job in ("forked", "handed on", "a"):
             assert np.array_equal(scores(engine.run(ref, job, tokens=text[50:], last=40, with_scores=True)), want[50:]), job
         with pytest.raises(EngineError, match="lacks what layer 3 chooses the positions it looks at by, and has read 50 tokens, past the 19"):
@@ -5218,11 +5504,67 @@ def test_a_cards_core_chooses_the_positions_the_reference_does_and_hands_them_on
         on_card.fork(last, "half", "forked")
         for engine, job in ((processor, "from the card"), (on_card, "from the processor"), (on_card, "forked"), (on_card, "half")):
             assert np.array_equal(scores(engine.run(last, job, hidden=cut(50, 90), last=40, with_scores=True)), want[50:]), job
+        # a job that has read less than one group (no group's key yet, and the sum of the first) is handed on the same
+        processor.run(last, "three", hidden=cut(0, 3))
+        on_card.import_state(last, "three, from the processor", processor.export_state(last, "three"))
+        assert np.array_equal(scores(on_card.run(last, "three, from the processor", hidden=cut(3, 90), last=87, with_scores=True)), want[3:])
         with pytest.raises(CannotTakeBack):
             on_card.run(last, "half", hidden=cut(0, 1), rewind=2)
         assert on_card.tokens_read(last, "half") == 90
         # a list is of the places chosen and the group not yet whole, however long the text
         assert (max(listed) == 16 + 4 and len(listed) > 50) if kept.startswith("no kernels") else not listed, (max(listed, default=0), len(listed))
+    finally:
+        on_card.close()
+        processor.close()
+
+
+@pytest.mark.parametrize("kept", ["passes kept", "no kernels, step by step"])
+def test_the_sum_of_a_group_not_yet_whole_is_no_more_than_the_keys_read_of_it_come_to(exported_choosing, tmp_path, kept, monkeypatch):  # noqa: F811
+    """What either core leaves of the group a job stands in, wherever the job stops: the sum of as many small keys
+    as the group has had read, all of them where the tokens read end a group, each within 16 bits. So what one
+    core hands on the other takes, and hands on the same, at every place a job can stop: read on to, or come
+    back to by giving up the last positions of a pass, some of them read again or none."""
+    # (the small keys made as large as they come, their rows' sums shifted down by fewer places: most are cut off at 16 bits)
+    arrays = {**exported_choosing, "3.choose.k.f": exported_choosing["3.choose.k.f"] - 6}
+    np.savez(tmp_path / "chooses.npz", **arrays)
+    text, group = its_text(90, 5, ends=(8, 61)), 4
+    locate = lambda weights: tmp_path / "chooses.npz"  # noqa: E731
+    on_card, processor = WholeEngine(locate, choosing(kept, monkeypatch), room=128), WholeEngine(locate, Processor((2, 2), laid=None), room=128)
+    try:
+        front, last = ChunkRef("chooses", Part(0, 2, reads_tokens=True, gives_scores=False)), ChunkRef("chooses", Part(2, None, reads_tokens=False, gives_scores=True))
+        processor.load(front)
+        processor.load(last)
+        on_card.load(last)
+        hidden = processor.run(front, "a", tokens=text).hidden
+        cut = lambda start, stop: Array((1, stop - start, hidden.shape[2]), "int32", hidden.data[start * hidden.shape[2] * 4:stop * hidden.shape[2] * 4])  # noqa: E731
+        stops, largest, came_back, began_again, lengths = 0, 0, set(), {}, np.random.default_rng(7)
+        for engine, other, whose in ((on_card, processor, "the card's"), (processor, on_card, "the processor's")):
+            for job in (f"{whose} first", f"{whose} second"):
+                read = 0
+                while read < len(text):
+                    more = min(int(lengths.integers(1, 8)), len(text) - read)
+                    engine.run(last, job, hidden=cut(read, read + more), last=more, with_scores=True)  # (asked about every position: any of them can be given up)
+                    read += more
+                    if engine is on_card and not began_again.get(job) and read > 8:  # (a card's core gives back all a job has read, or none: all, once)
+                        engine.run(last, job, hidden=cut(0, 3), rewind=read, last=3, with_scores=True)
+                        read, began_again[job] = 3, True
+                    elif engine is processor and more > 1 and lengths.integers(0, 4):  # most times, some of the pass's last positions are given up (all but its first can be),
+                        back = int(lengths.integers(1, more))  # and fewer read again, or as many: it stops short of where it was, or there
+                        again = int(lengths.integers(1, back + 1))
+                        engine.run(last, job, hidden=cut(read - back, read - back + again), rewind=back, last=again, with_scores=True)
+                        read += again - back
+                        if again < back:
+                            came_back.add(read % group)
+                    state = engine.export_state(last, job)
+                    sums = np.frombuffer(state.chosen[3].filling.data, "int64")
+                    assert state.chosen[3].keys.shape[0] == read // group
+                    assert int(np.abs(sums).max()) <= (read % group or group) * 32767, (job, read)
+                    other.import_state(last, "taken", state)
+                    taken = other.export_state(last, "taken")
+                    assert taken.tokens_read == read and taken.chosen == state.chosen and taken.layers == state.layers, (job, read)
+                    stops, largest = stops + 1, max(largest, int(np.abs(sums).max()))
+        assert stops >= 40 and largest > 3 * 32767  # (and the sums seen came near the most four keys can be: the limit is one they reach)
+        assert came_back >= {0, 1, 2, 3} and len(began_again) == 2  # (it came back to the end of a group, and to every place within one)
     finally:
         on_card.close()
         processor.close()

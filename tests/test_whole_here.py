@@ -122,7 +122,7 @@ def test_a_machine_without_a_card_says_why():
 
 def test_each_card_is_told_with_its_memory_and_whether_the_makers_product_of_bytes_can_be_called():
     torch = a_pytorch("13.2", cards=[("a card", 12 << 30, 11 << 30), ("another", 8 << 30, 1 << 30)])
-    told = here.cards(torch, products=lambda torch: (None, "the card maker's library is not among the files this PyTorch came with"),
+    told = here.cards(torch, products=lambda device: (None, "the card maker's library is not among the files this PyTorch came with"),
                       kernels=lambda torch: (False, "this PyTorch has no jiterator"))
     assert json.loads(json.dumps(told)) == told and told["why_not"] is None
     first, second = told["cards"]
@@ -130,14 +130,14 @@ def test_each_card_is_told_with_its_memory_and_whether_the_makers_product_of_byt
     assert second["memory_free_bytes"] == 1 << 30
     assert first["byte_product"] == {"usable": False, "why_not": "the card maker's library is not among the files this PyTorch came with"}
     assert first["one_step_kernels"] == {"usable": False, "why_not": "this PyTorch has no jiterator"}
-    told = here.cards(torch, memory=False, products=lambda torch: (object(), ""), kernels=lambda torch: (True, ""))
+    told = here.cards(torch, memory=False, products=lambda device: (object(), ""), kernels=lambda torch: (True, ""))
     assert told["cards"][0]["memory_bytes"] is None and told["cards"][0]["byte_product"] == {"usable": True, "why_not": None}
     assert told["cards"][0]["one_step_kernels"] == {"usable": True, "why_not": None}
 
 
 def test_the_processors_own_graphics_is_left_out_and_said_and_the_cards_keep_pytorchs_numbers():
     torch = a_pytorch("13.2", cards=[("the processor's", 2 << 30, 1 << 30), ("a card", 16 << 30, 15 << 30)], integrated=(0,))
-    told = here.cards(torch, products=lambda torch: (None, ""), kernels=lambda torch: (True, ""))
+    told = here.cards(torch, products=lambda device: (None, ""), kernels=lambda torch: (True, ""))
     assert [(card["device"], card["name"]) for card in told["cards"]] == [("cuda:1", "a card")]
     assert told["left_out"] == [{"device": "cuda:0", "name": "the processor's", "why": "the processor's own graphics, sharing the machine's memory"}]
 

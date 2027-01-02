@@ -98,3 +98,11 @@ def test_the_release_made_is_taken_and_a_spoiled_one_refused_by_the_code_it_carr
     if spoil == "expired":
         assert refused in seen["checked"].stderr
     assert not list((tmp_path / "temporary").iterdir())  # the key, the installers and the files are gone
+
+
+def test_only_a_file_of_the_release_is_given_and_nothing_beside_or_above_its_folder(tmp_path):
+    asked = trying.Files.__new__(trying.Files)
+    asked.directory = str(tmp_path)
+    assert asked.translate_path("/releases/latest/download/fjotur-1.0-py3-none-any.whl") == str(tmp_path / "fjotur-1.0-py3-none-any.whl")
+    for path in ("..", ".", ".hidden", "../key", "%2e%2e", "a/../../key"):
+        assert asked.translate_path(f"/releases/latest/download/{path}") == asked.translate_path(f"/releases/download/v1.0/{path}") == str(tmp_path / "not here")
