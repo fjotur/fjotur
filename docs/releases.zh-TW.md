@@ -49,7 +49,7 @@ Fjotur 是 brunna 的 service project,也是開源的套件 `fjotur`。兩邊看
    在主人的 Mac 上，備用的 `fjotur-release-spare` 私鑰不放在同一台機器。之後換成硬體金鑰(FIDO2,ssh-keygen 要 Homebrew 的
    `openssh`,Mac 內建的不支援):新的公鑰加進 `TRUSTED`,由現在的金鑰簽那一版，裝過那一版的機器才認得新金鑰;舊的公鑰
    再隔一版拿掉。
-7. **在乾淨的機器上裝一次**:發布後會自動跑 `install-check`(`.github/workflows/install-check.yml`),在 GitHub 的一台 Mac、一台 Windows,以及 x86_64 與 Arm 的 Ubuntu 24.04 各一台上，都沒裝過 Fjotur:照 README 的那一行安裝、用最小的模型建池子(Mac 在網頁上建,Windows 與 Linux 用 `fjotur pool create`)、從入口問一句，再 `fjotur uninstall --purge --yes`。大約 10 分鐘;失敗會寄信給主人。也可以對任何一版手動跑(Actions → install-check → Run workflow,填 tag)。它看不到的：瀏覽器有沒有真的打開、機器為主人讓出、NVIDIA 顯示卡。
+7. **在乾淨的機器上裝一次**:發布後會自動跑 `install-check`(`.github/workflows/install-check.yml`),在 GitHub 的一台 Mac、一台 Windows,以及 x86_64 與 Arm 的 Ubuntu 24.04 各一台上，都沒裝過 Fjotur:照 README 的那一行安裝、用最小的模型建池子(Mac 在網頁上建,Windows 與 Linux 用 `fjotur pool create`)、從入口問一句，再 `fjotur uninstall --purge --yes`。大約 10 分鐘;失敗會寄信給主人。也可以對任何一版手動跑(Actions → install-check → Run workflow,填 tag)。它看不到的：瀏覽器有沒有真的打開、機器為主人讓出、NVIDIA 顯示卡。網頁在 Windows 上畫出來的樣子，用 `page-look` 看，手動跑(Actions → page-look → Run workflow):沒有視窗的 Edge 用假資料把每個畫面畫一遍，圖片再跟 `frontend/look/look.py` 在別的系統上拍的用眼睛比。發版不等它。
 8. **README、指南與官網跟著更新**:把等這一版的文件分支合併進來，拿掉這一版已經讓它不成立的內容(修好的已知限制、暫時的做法)。官網則在安裝檢查過了之後，把 `site/template/page.html` 的 `RELEASE` 改成這一版的版號，以及簽過的 `manifest.json` 裡 `install.sh`、`install.ps1` 的 sha256,再看一遍首頁的字(支援哪些系統、模型、需要什麼)有沒有因為這一版而過時，跑 `python3 site/build.py`,再跑 `node site/devices.mjs`:它用 Chrome 以兩種手機寬度打開每一種語言，有東西比螢幕寬就會失敗(官網每次有改動要公開之前都要跑，不只發版時);過了再合併並同步到公開的 repo。官網從那裡自動部署;部署後打開看版號對不對。沒改的話，照首頁「先比對再執行」做的人會裝到舊版。
 
 brunna 的使用方用 `brunna service add` 安裝時,會採用發布滿三天的最新 tag;這個專案自己的 session 不看 tag,跟 main 的 HEAD。

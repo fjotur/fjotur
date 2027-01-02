@@ -24,8 +24,12 @@ for example `Qwen/Qwen2.5-1.5B-Instruct`), holding:
 - `context` (optional): for pools newly created with this model (`fjotur pool create`), the most positions one request may take (prompt, thinking and answer together),
   written as the `context` at the top of the driver's settings file; when not written, the front's default of 2,048 is used, which a few turns fill and a coding tool cannot start with, so every entry has one. It is 8,192 (Qwen4's combination table was also measured at this length), except for Qwen2.5 14B and 32B, whose files have positions for 2,048 only and would not be laid out for more. A model the pool changes to later is given its own length the same way (`--context-of`).
   It is a setting of the pool, not of the model itself, so it isn't counted in the fingerprint; it is kept when pinning again.
-- `guessing` (optional): the layer the model itself uses to guess the next few tokens, in its whole-number version, kept next to the whole-number model file (`<model file name>.guessing.npz`,
-  where the whole-number engine looks for it). Written the same way as `whole`: path, size, sha256, optionally with `repo` and `revision` saying where it is downloaded from.
+- `coding` (optional): what was found of writing code with the model from a coding tool. `"no"`: it connects, and could not write code. `"recommended"`: the one to take for it, at most one in the list.
+  Not written: not tried, or not enough to say. It is advice, so it isn't counted in the fingerprint; it is kept when pinning again.
+- `slow_without_card` (optional): `true` for a model that writes slowly without an NVIDIA card that can hold all of it; the Models page says so beside it. It isn't counted in the fingerprint either, and it is kept when pinning again.
+- `chat_format` (optional): how the model's conversations are written, where its text files' own template does not say (Qwen4: `"qwen4"`). Written by hand, and kept when pinning again.
+- `retired` (optional): `{"instead": "<a model in this list>"}`. The model is no longer offered: a pool that serves it goes on (after an upgrade too, and on a machine that joins), while a new pool or a change of model is refused it and told the one to use.
+  A model is retired this way and never taken out of the list, since a pool that serves a model the list no longer has would wait for its file for ever. It isn't counted in the fingerprint, and it is kept when pinning again. Qwen2.5 32B is retired, for Qwen3.8-27B.
 
 At run time no machine resolves "the latest version": what the list says is the only version. The list is produced by `python -m fjotur.models.pin`
 (which asks the Hugging Face API for the size and the LFS sha256; small files that aren't in LFS are downloaded once and hashed locally). Changing the version = changing the list and releasing a new version of the app.
@@ -41,21 +45,9 @@ and a machine that doesn't match says "this machine's app pins it differently fr
   `.partial` is deleted and the next source is tried; when no source matches, it says so and doesn't try again until the host restarts (a 14 GB file isn't fetched over and over). Next to a checked file a marker is left (size and sha256), so the next start doesn't have to recompute several GB.
 - **Disk**: before starting it checks whether the space left is enough (the amount still to download plus 2 GiB); if not, it says how much is missing and doesn't start.
 - **Only public models are fetched**: no key is sent; models that need a login to download are not supported now, and it says so plainly.
+- **Whose word a site's certificate is taken on**: the system's. On Windows (from 1.12) Windows itself checks it, so what Windows trusts, a company's or an antivirus program's own root certificate too, is trusted for downloads and `fjotur upgrade` as it is in other programs there. A model's files are checked against their sha256 besides, and an upgrade against its signature.
 - The download location is the app's cache (macOS `~/Library/Caches/fjotur/models`, Windows `%LOCALAPPDATA%\fjotur\models`,
   Linux `XDG_CACHE_HOME`). `fjotur uninstall --purge` removes it, together with the settings and the program (it asks first); `fjotur leave --purge` deletes only the credential and the kept state, and leaves the models here.
-
-## The guessing layer's file
-
-When the model comes with a guessing layer, the host downloads this layer first, then the whole-number model file: this layer is read only when the model loads, so if it arrives first, the unit can use it on its first load.
-Whether a unit can start serving the model depends only on the whole-number model file; if the guessing layer fails to download or has no source at all, the model is served anyway, just without drafts,
-so in `status.json` it is recorded as `guessing` under the whole-number model file's entry, not counted as one of the model's roles, and the web page won't mark the model as failed because of it.
-If the unit has already loaded before the guessing layer finishes downloading, it can use it only after the unit next reloads.
-
-The guessing layer is not counted in the list's fingerprint: every token it guesses must be verified by the model itself before it is kept, so with or without this layer, and whichever copy is used, the text written is the same,
-and a machine whose list pins one more guessing layer still matches a machine without it in the pool. But this layer is computed from one particular whole-number model file, and when mismatched the engine only warns and
-doesn't load it, so when the list changes the whole-number model file, the guessing layer must be pinned again too. It is pinned with `python -m fjotur.models.pin` plus
-`--guessing <file> [--guessing-path <file name in the repo> --guessing-repo <repo> --guessing-revision <commit>]`, which must be given together with `--whole`;
-a `chat_format` written by hand in the list is kept when pinning again.
 
 ## Preferring devices that already have the files
 
@@ -63,11 +55,11 @@ A unit states only the models it has **already checked** (`--weights` lists only
 it naturally uses only devices that have the files; once the download finishes, the host restarts that unit, the front sees it come back with the new model, and places it by today's rules.
 The front doesn't need to estimate separately "how long the download will take". The cost: the unit restarts once for each model it finishes downloading, and the front briefly has one machine fewer and places again (later the unit could be made to state one more model without restarting).
 
-**A new version of a model already here (from 2026-12-16).** When the app pins a new whole-number file (or guessing layer) for a model whose earlier file is here and was checked, the new one is downloaded beside it (`<name>.npz.next`) while units go on serving the earlier one. Once the new file has come and is checked, the host stops the units that read that model, puts the new file in the earlier one's place, and starts them again at once: the pool is out only while they reload and the front places them again, not for the whole download (before, a unit stopped offering the model as soon as the new version was pinned, and the pool was out for the whole download: about 22 minutes for 30 GB). The files must be swapped with the units stopped, because on Windows a file a process maps cannot be replaced. The disk needs room for both while the new one comes; without it, the download is refused as before and the earlier file is still served. A new version that came before the host stopped is put in place when it starts again.
+**A new version of a model already here (from 2026-12-16).** When the app pins a new whole-number file for a model whose earlier file is here and was checked, the new one is downloaded beside it (`<name>.npz.next`) while units go on serving the earlier one. Once the new file has come and is checked, the host stops the units that read that model, puts the new file in the earlier one's place, and starts them again at once: the pool is out only while they reload and the front places them again, not for the whole download (before, a unit stopped offering the model as soon as the new version was pinned, and the pool was out for the whole download: about 22 minutes for 30 GB). The files must be swapped with the units stopped, because on Windows a file a process maps cannot be replaced. The disk needs room for both while the new one comes; without it, the download is refused as before and the earlier file is still served. A new version that came before the host stopped is put in place when it starts again.
 
 ## Which models the pool serves, and how each machine knows
 
-The pool's owner decides which models the pool serves (the driver's settings `[front] model` and `also`; the web page's "Download" button changes these too).
+The pool's owner decides which models the pool serves (the driver's settings `[front] model` and `also`; "Run" on the web page's Models screen changes these too, and "Download" there does not).
 When the front starts, it tells the meeting point these, together with the hashes from the list; each machine's host asks the meeting point, with its own certificate, "which models does the pool serve",
 and downloads whatever the units it lends need.
 
@@ -153,6 +145,15 @@ page says how many, beside the context length. How to have it remember one, and 
 Only a small result passes between the machines for each token, never the weights. The one-PC setup is slower because
 the layers that don't fit on the card run on the PC's processor, which is slower at this than the Mac's.
 
+## How much to lend when a model is split
+
+The table in the [README](../README.md#models) gives what to lend where one machine runs the model alone, estimated for 8,192
+tokens with one conversation remembered, and for 2,048 tokens for Qwen2.5 14B and 32B.
+
+Split over several machines, a model needs more than that: for Qwen4-35B-A3B plan for 24 GiB or more in all, 30 GiB or
+more for the 4-bit one. At least one machine has to lend main memory, and each that does should lend 8 GiB or more
+(estimates). Longer conversations, or more of them, take more; the Models screen says how much is short.
+
 ## Split across machines, measured
 
 | Model | Split across machines |
@@ -161,7 +162,7 @@ the layers that don't fit on the card run on the PC's processor, which is slower
 | `Qwen/Qwen4-35B-A3B` | yes |
 | `Qwen/Qwen4-35B-A3B-4bit` | served on one Mac mini lending 26 GiB; across two machines not measured yet |
 | `ornith-ai/Ornith-1.5-35B-A3B` | yes: served with 35 layers on a Mac mini's processor and 5 on an RTX 4070 Ti; whether that text is one machine's has not been checked |
-| `Qwen/Qwen3.8-27B` | yes: served with 45 layers on a Mac mini's processor and 19 on an RTX 4070 Ti; whether that text is one machine's has not been checked |
+| `Qwen/Qwen3.8-27B` | yes: served with 45 layers on a Mac mini's processor and 19 on an RTX 4070 Ti; whether that text is one machine's has not been checked. Writes slowly without an NVIDIA card that can hold all of it |
 | `Qwen/Qwen3.5-4B` | between two units on one machine (7 and 25 layers), with the same text; across two machines not checked yet |
 | `Qwen/Qwen2.5-0.5B-Instruct` | yes |
 | `Qwen/Qwen2.5-1.5B-Instruct` | yes |
@@ -218,12 +219,14 @@ seldom contain), so a text that has one may be answered differently.
 Qwen4-35B-A3B, read the same way against its original weights, is the original's at 86.7% of 1,802 positions over
 eight conversations, and at 89.5% of the 1,316 positions in the answers. The community 3-bit file it is made
 from, computed in floating point, is itself at 86.8% and 89.4%, so nearly all of that gap is the 3-bit file's; against
-that file, the whole-number model is the same at 94.4% of the answer positions. Against the same 4-bit weights computed in floating
-point, whole numbers answered 222 of 300 questions right to their 218, and 44 of 50 checkable tasks on both, so no
-loss could be measured; the 3-bit file now shipped is level with that 4-bit file (243 and 240, 43 and 44). A 4-bit
-file of it is also listed, as Qwen4-35B-A3B-4bit (35.5 GiB in place of 28.3): made from a community 4-bit file, it
-is the original's at 89.5% of the 1,802 positions and at 92.5% of the 1,316 in the answers, against the 3-bit file's
-89.5% there, and on one Mac mini it needs 26 GiB lent for an 8K context, where the 3-bit file needs 20. Long answers have not been
+that file, the whole-number model is the same at 94.4% of the answer positions. Turning an
+earlier community 4-bit file into whole numbers cost nothing that could be measured either: 222 of 300 questions right, and 218 for that file in floating point.
+
+The list has a second file of the same model, Qwen4-35B-A3B-4bit (35.5 GiB in place of 28.3), made from another
+community file. It is closer to the original, at 89.5% of the 1,802 positions and 92.5% of the 1,316 in the answers,
+but these 350 show no difference between the two: 244 of the 300 questions right where the 3-bit file had 243, and
+44 of the 50 checkable tasks where that one did 43. It takes some 6 GiB more: on one Mac mini 26 GiB lent for an 8K
+context, where the 3-bit file needs 20. Long answers have not been
 measured for any model.
 
 Qwen3.6-35B-A3B, made from a community 4-bit file and read the same way against its original weights, is the original's at 95.9% of 1,718 positions over eight conversations, and at 96.1% of the 1,332 positions in the answers. Ornith-1.5-35B-A3B, made from its publisher's 4-bit file, is at 89.2% and 92.6%; that 4-bit file, computed in floating point, is itself at 88.7% and 91.7%, so its gap is the file's, not the whole numbers'. On both, the scores after a short text matched the definition bit for bit on the M4 Pro processor.
