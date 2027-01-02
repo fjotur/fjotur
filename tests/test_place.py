@@ -1,10 +1,13 @@
 """Placement of one model as one line of devices: pure arithmetic."""
 
 import dataclasses
+import hashlib
+import random
 
 import pytest
 from fake_engine import FakeEngine
 
+from fjotur import place
 from fjotur.agent import DeviceAgent
 from fjotur.contract import ChunkRef
 from fjotur.coordinate import generate
@@ -423,3 +426,83 @@ def test_whether_to_cut_at_all_is_weighed_by_the_request_too_a_short_prompt_by_w
     long = plan_line(model(layer_gb=0.4), devices, FAST_LINK, coordinator="a", weigh=Request(prompt=65536, written=500))
     assert shape(short) == [("a", 40)]
     assert len(shape(long)) == 2 and long.chosen.cost < long.single.cost
+
+
+def several_with_cards(rng):
+    """One to three computers, some with a card, and a model for them: made up, the same on every run."""
+    names = [name for box in "abc"[:rng.choice((1, 2, 2, 3))] for name in (f"{box}.cpu", f"{box}.card")[:rng.choice((1, 2))]]
+    layers = rng.choice((4, 9, 16)) if len(names) < 5 else 9
+    whole = ModelFacts("m", layers, 100, table_bytes=rng.choice((0, 60)), head_bytes=20, tied=rng.random() < 0.5, state_bytes=0,
+                       hidden_bytes=1000, job_bytes=rng.choice((0, 5)), table_before=rng.choice((None, None, 1)),
+                       layer_sizes=tuple(rng.randint(90, 110) for _ in range(layers)))
+    devices = [DeviceFacts(name, int(layers * 100 * rng.uniform(0.2, 1.4)), ms_per_layer=rng.choice((1.0, 2.0, 3.5)), ms_per_pass=0.25,
+                           model=dataclasses.replace(whole, computes_table=name.endswith("cpu")), read_ms_per_position=0.125,
+                           after_wait=rng.choice(((), ((8.0, 1.25), (64.0, 1.5))))) for name in names]
+    ends = [*names, "front"]
+    links = {frozenset((a, b)): Link(gbps=rng.choice((1.0, 8.0)), round_trip_ms=rng.choice((0.25, 4.0))) for a in ends for b in ends if a < b}
+    return whole, devices, links, dict(context_tokens=2048, kept=rng.choice((0, 2)), most_devices=rng.choice((None, 2, 3)), cut_every=rng.choice((1, 1, 2)),
+                                       narrow_above=rng.choice((None, 500)), weigh=rng.choice((None, Request(prompt=1024, written=100))))
+
+
+def test_what_is_chosen_is_what_weighing_every_line_by_itself_chose():
+    """All that is said of 400 made-up pools (the lines, their times to the last digit, how sure, how many were weighed),
+    as a hash of what the search said when it still worked every line out from the start."""
+    rng, said, cut = random.Random(5), hashlib.sha256(), 0
+    for _ in range(400):
+        whole, devices, links, options = several_with_cards(rng)
+        try:
+            plan = plan_line(whole, devices, links, "front", **options)
+            cut += len(plan.chosen.stages) > 1
+            said.update(repr((plan.chosen, plan.single, plan.fragile, plan.considered, plan.narrowed)).encode())
+        except NoPlacement as error:
+            said.update(str(error).encode())
+    assert cut > 100 and said.hexdigest() == "971ebb4aa299331af410a7572f26f5e14e2a9ac8a4d295d844c60bde897ead18"
+
+
+def many(count, room, layers=40, **more):
+    whole = ModelFacts("m", layers, 1000, table_bytes=0, head_bytes=0, tied=False, state_bytes=0, hidden_bytes=1000)
+    devices = [DeviceFacts(f"d{n}", int(room * 1000 / 0.9) + 1, ms_per_layer=1.0 + n % 3 + n / 1000, read_ms_per_position=0.1, **more) for n in range(count)]
+    link = Link(gbps=1.0, round_trip_ms=1.0)
+    return whole, devices, {frozenset((a, b)): link for a in [d.name for d in devices] + ["front"] for b in [d.name for d in devices] if a != b}
+
+
+@pytest.mark.parametrize("count, room, cut_every, more", [
+    (8, 7, 3, {"after_wait": ((5.0, 1.1), (50.0, 1.5))}), (12, 5, 3, {}), (12, 5, 1, {}), (200, 2, 3, {}), (200, 0.5, 3, {})])
+def test_however_many_devices_join_the_search_ends(monkeypatch, count, room, cut_every, more):
+    taken = []
+
+    class Counted(place._Steps):
+        def __init__(self, most):
+            super().__init__(most)
+            taken.append(0)
+
+        def take(self, steps=1):
+            taken[-1] += 1  # (each time it is asked: a step, or what follows one)
+            super().take(steps)
+
+    monkeypatch.setattr(place, "_Steps", Counted)
+    monkeypatch.setattr(place, "MOST_LOOKED", 30_000)
+    whole, devices, links = many(count, room, **more)
+    try:
+        plan_line(whole, devices, links, "front", cut_every=cut_every, narrow_above=300_000, weigh=Request(prompt=4096, written=500))
+    except NoPlacement:
+        assert room * count < whole.layers + count * cut_every  # (nearly as much as all of them hold)
+    assert len(taken) <= 3 and max(taken) <= 2 * 30_000 + 1
+
+
+def test_a_search_that_ends_before_it_found_a_line_still_finds_one_that_fits(monkeypatch):
+    whole, devices, links = many(6, 9, layers=40)
+    assert len(plan_line(whole, devices, links, "front").chosen.stages) == 5
+    monkeypatch.setattr(place, "MOST_LOOKED", 2_000)  # spent on lines over two devices and three, of which none fits
+    chosen = plan_line(whole, devices, links, "front").chosen
+    assert len(chosen.stages) == 5 and chosen.stages[0].first_layer == 0 and chosen.stages[-1].last_layer == 40
+    assert all(here.last_layer == there.first_layer for here, there in zip(chosen.stages, chosen.stages[1:]))
+    assert all(stage.layers <= 9 for stage in chosen.stages)
+
+
+def test_what_would_make_a_model_fit_is_worked_out_when_it_is_asked_and_once():
+    asked = []
+    error = NoPlacement("no room", missing=lambda: asked.append(1) or {"lend_more": {"a": 5}})
+    assert str(error) == "no room" and not asked
+    assert error.missing == error.missing == {"lend_more": {"a": 5}} and asked == [1]
+    assert NoPlacement("no room").missing is None

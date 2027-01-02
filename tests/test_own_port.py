@@ -24,3 +24,20 @@ def test_a_port_is_free_again_once_its_server_is_closed():
     first.server_close()
     again = OwnPortServer(("127.0.0.1", port), BaseHTTPRequestHandler)
     again.server_close()
+
+
+def test_a_client_that_goes_away_leaves_no_trace_and_a_fault_does(capsys):
+    from http.server import BaseHTTPRequestHandler
+
+    from fjotur.own_port import OwnPortServer
+
+    server = OwnPortServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    try:
+        for error, said in ((ConnectionResetError(54, "gone"), False), (BrokenPipeError(32, "gone"), False), (TimeoutError(), False), (KeyError("fault"), True)):
+            try:
+                raise error
+            except type(error):
+                server.handle_error(None, ("127.0.0.1", 1))
+            assert ("Traceback" in capsys.readouterr().err) is said, error
+    finally:
+        server.server_close()

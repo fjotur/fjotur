@@ -1,7 +1,10 @@
 import importlib.util
+import os
 import pathlib
+import re
 import subprocess
 import sys
+import uuid
 
 import pytest
 
@@ -92,3 +95,78 @@ def test_a_mac_without_the_developer_tools_is_not_asked_to_install_them(tmp_path
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "UV": str(tmp_path / "bin" / "uv"), "WORK": str(tmp_path / "work"), "PYTHON_VERSION": "3.13"})
     asked = [] if quiet else ["asked"]
     assert done.stdout.split("\n")[:-1] == [*asked, "python install --managed-python 3.13", "asked"]  # and only for that one command
+
+
+POLICY = '"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\CI\\Policy"'
+BUILD = "[Environment]::OSVersion.Version.Build"
+
+
+def smart_app_control():
+    """The part of the Windows installer that looks at Smart App Control, and what stands before and after it."""
+    text = (ROOT / "install" / "install.ps1").read_text(encoding="utf-8")
+    begins, ends = text.index("# Smart App Control"), text.index("# uv (it installs Python")
+    return text[:begins], text[begins:ends], text[ends:]
+
+
+def test_the_windows_installer_looks_at_smart_app_control_before_it_downloads_or_writes_anything():
+    before, part, after = smart_app_control()
+    does = re.compile(r"Invoke-|New-Item|Move-Item|Remove-Item|Expand-Archive|WriteAllBytes|Set-|Out-File|Start-Process|Add-|& ")
+    code = lambda text: "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+    assert not does.search(code(before)) and not does.search(code(part)) and does.search(after)
+    # Read, in one place, and named once: nothing in the whole installer changes it or asks to be run as an administrator.
+    whole = before + part + after
+    assert whole.count(POLICY) == 1 and whole.count("VerifiedAndReputablePolicyState") == 2 and whole.count("HKLM:") == 1
+    assert "RunAs" not in whole
+    # The pause stands after its note, and is in this part: so before all that is downloaded and written.
+    assert part.index("It goes on in 15 seconds") < part.index("Start-Sleep -Seconds 15") < part.index('"evaluation" {')
+    assert part.count("throw ") == 1 and part.count("Start-Sleep") == 1
+
+
+def in_powershell(build, state, installed):
+    """The part by itself, as a script: on a Windows of this build, with this value (PowerShell's; None: none there), over
+    an earlier Fjotur or not. The value is in a key of the user's own, which is taken away again; the pause is only said."""
+    _, part, _ = smart_app_control()
+    key = f"HKCU:\\Software\\fjotur-test-{uuid.uuid4()}"
+    assert part.count(POLICY) == 1 and part.count(BUILD) == 1
+    part = part.replace(POLICY, f'"{key}"').replace(BUILD, str(build))
+    value = "" if state is None else f'New-ItemProperty -Path "{key}" -Name VerifiedAndReputablePolicyState {state} | Out-Null\n'
+    return f"""$ErrorActionPreference = "Stop"
+$env:LOCALAPPDATA = Join-Path ([IO.Path]::GetTempPath()) "fjotur-test-{uuid.uuid4()}"
+New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA "{'fjotur' + chr(92) + 'envs' if installed else 'other'}") | Out-Null
+New-Item -Path "{key}" | Out-Null
+{value}function Start-Sleep($Seconds) {{ Write-Host "waits $Seconds" }}
+$repository = "https://github.com/fjotur/fjotur"
+try {{
+{part}
+Write-Host "goes on"
+}} catch {{ Write-Host "stops: $_" }} finally {{
+$key, $folder = "{key}", $env:LOCALAPPDATA   # taken away only where they are the two made above, whatever is moved here later
+if ($key -like "HKCU:\\Software\\fjotur-test-*") {{ Remove-Item -LiteralPath $key }}
+if ((Split-Path -Leaf $folder) -like "fjotur-test-*" -and $folder.StartsWith([IO.Path]::GetTempPath())) {{ Remove-Item -Recurse -LiteralPath $folder }}
+}}
+"""
+
+
+WINDOWS_CASES = {  # the build, the value, whether Fjotur is there -> what is said first, whether it waits, whether it goes on
+    "on, new": (26100, "-PropertyType DWord -Value 1", False, "stops: not installed: Smart App Control is on", False, False),
+    "on, over an earlier one": (26100, "-PropertyType DWord -Value 1", True, "note: Smart App Control is on", True, True),
+    "evaluation": (22000, "-PropertyType DWord -Value 2", False, "note: Smart App Control is in evaluation", False, True),
+    "off": (26100, "-PropertyType DWord -Value 0", False, "goes on", False, True),
+    "no value": (26100, None, False, "note: the installer could not see", False, True),
+    "a number not known": (26100, "-PropertyType DWord -Value 3", False, "note: the installer could not see", False, True),
+    "not a number": (26100, "-PropertyType String -Value 1", False, "note: the installer could not see", False, True),
+    "Windows 10": (21999, "-PropertyType DWord -Value 1", False, "goes on", False, True),
+}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="run by Windows PowerShell")
+@pytest.mark.parametrize("case", WINDOWS_CASES)
+def test_what_the_windows_installer_does_about_smart_app_control(tmp_path, case):
+    build, state, installed, first, waits, goes_on = WINDOWS_CASES[case]
+    script = tmp_path / "part.ps1"
+    script.write_text(in_powershell(build, state, installed), encoding="ascii")
+    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                          capture_output=True, text=True, timeout=120, env=dict(os.environ))
+    said = done.stdout.strip()
+    assert done.returncode == 0 and said.startswith(first), done.stdout + done.stderr
+    assert ("waits 15" in said) == waits and said.endswith("goes on") == goes_on
