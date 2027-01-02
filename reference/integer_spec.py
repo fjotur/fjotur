@@ -2313,6 +2313,11 @@ class Reference:
         return value
 
     def sum_of(self, x, key):
+        # A value that enters a product is a 16-bit number: every step that makes one cuts it off there, and what a
+        # run's step can be (259), and with it what a sum has room for, is reckoned from that. A table that is not
+        # a model's can make one that is not; nothing is summed of it.
+        if x.numel() and (int(x.max()) > TOP or int(x.min()) < -TOP - 1):
+            raise ValueError("a value that enters a product is not a 16-bit number, which every step of a model's leaves it: the file is not a model's")
         x = self.values.of(self, x, key[:-len(".w")])
         narrow, step = narrowed(x, self.run)
         x = narrow * step

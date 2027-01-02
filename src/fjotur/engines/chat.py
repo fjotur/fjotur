@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol
 
@@ -103,7 +106,6 @@ class Qwen4Wording:
         return found
 
     def render(self, tokenizer, messages, thinking, tools=None) -> list[int]:
-        import json
 
         effort = "off" if thinking is False else self.effort
         system = f"Reasoning effort is set to {effort}."
@@ -229,6 +231,9 @@ class ChatCodec:
         if self._tokenizer.eos_token_id is None:
             raise ValueError(f"the tokenizer of {weights} names no end-of-text token")
         self.end_tokens = end_tokens_of(self._tokenizer.eos_token_id, generation_of(weights))
+        self._opens: dict[tuple, tuple[int, ...]] = {}  # by how it is asked: the marks that open an answer (``opening``)
+        self._begun: dict[bytes, tuple[int, ...]] = {}  # by instructions, tools and how it is asked: what any conversation begins with (``begins``)
+        self._begun_lock = threading.Lock()  # (each request is written by a thread of its own)
         template = self._tokenizer.chat_template
         template = " ".join(template.values()) if isinstance(template, dict) else (template or "")
         self._unspoken = unspoken(self._tokenizer.added_tokens_decoder, template)
@@ -288,6 +293,54 @@ class ChatCodec:
         messages = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else arguments_as_objects([dict(m) for m in prompt])
         return self._render(messages, thinking, tools, effort)
 
+    def plain(self, text: str) -> list[int]:
+        """The tokens of ``text`` by itself, in no template: what is written for the model in its answer."""
+        return self._tokenizer.encode(text, add_special_tokens=False)
+
+    def opening(self, tokens: Sequence[int], thinking: bool | None = None, tools=None, effort: str | None = None) -> int:
+        """How many of the last of ``tokens`` (as ``encode`` wrote them, asked the same way) open the answer: the marks
+        that give the model its turn. The next request of the conversation may have another message in their place, so a
+        prompt kept to go on from is kept as it stood before them. 0 where the format does not show it."""
+        key = (thinking, bool(tools), effort)
+        marks = self._opens.get(key)
+        if marks is None:
+            # A message, and the same with another after it: they part where the first gives the model its turn. (A mark
+            # that begins any message, "<|im_start|>", is before that: it is there whatever comes next.)
+            asked = {"role": "user", "content": "?"}
+            try:
+                one, two = (self._render(said, thinking, tools, effort) for said in ([asked], [asked, asked]))
+                stays = next((n for n, (a, b) in enumerate(zip(one, two)) if a != b), min(len(one), len(two)))
+                marks = tuple(one[stays:])
+            except ValueError:  # (a format that takes no two messages of the user's in a row)
+                marks = ()
+            self._opens[key] = marks
+        return len(marks) if marks and tuple(tokens[-len(marks):]) == marks else 0
+
+    def begins(self, prompt, tokens: Sequence[int], thinking: bool | None = None, tools=None, effort: str | None = None) -> int:
+        """How many of the first of ``tokens`` (``prompt`` as ``encode`` wrote it, asked the same way) another conversation
+        with the same instructions and tools begins with: all that comes before its first message of the user's. 0 where
+        the format does not show it."""
+        said = [] if isinstance(prompt, str) else [dict(m) for m in prompt]
+        before = said[:next((n for n, m in enumerate(said) if m["role"] == "user"), len(said))]
+        if any(m["role"] not in ("system", "developer") for m in before):
+            return 0  # (it goes on from something else than instructions: no other conversation begins so)
+        # A tool asks with the same ones all along, thousands of tokens of them: the last few are not written out again.
+        key = hashlib.sha256(json.dumps([before, tools, thinking, effort], sort_keys=True, default=str).encode()).digest()
+        with self._begun_lock:
+            any_begins = self._begun.get(key)
+        if any_begins is None:
+            try:  # two that part at their first word: what they begin with alike is what any does
+                one, two = (self._render([*before, {"role": "user", "content": word}], thinking, tools, effort) for word in ("?", "yes"))
+                any_begins = tuple(one[:next((n for n, (a, b) in enumerate(zip(one, two)) if a != b), 0)])
+            except ValueError:
+                any_begins = ()
+        with self._begun_lock:
+            self._begun.pop(key, None)  # (put in again as the latest)
+            self._begun[key] = any_begins
+            while len(self._begun) > 8:
+                del self._begun[next(iter(self._begun))]
+        return len(any_begins) if tuple(tokens[:len(any_begins)]) == any_begins else 0
+
     def decode(self, tokens: Sequence[int]) -> str:
         """The marks its template never writes (``unspoken``) spell nothing; every other token, a mark too, its text."""
         return self._tokenizer.decode([t for t in tokens if t not in self._unspoken])
@@ -301,7 +354,6 @@ class ChatCodec:
         backend = getattr(self._tokenizer, "backend_tokenizer", None)
         if backend is None:
             return byte_level(pieces, special)  # (no file to say which: the pieces themselves show whether they are these)
-        import json
 
         spelling = spelling_of(json.loads(backend.to_str()).get("decoder"))
         return spelling(pieces, special) if spelling is not None else None

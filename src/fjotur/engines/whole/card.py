@@ -44,10 +44,13 @@ import numpy as np
 from .. import makers
 from . import card_chosen, card_matrix
 from . import chance as by_chance
+from . import curves
 from . import runs as by_runs
 from . import shifts as by_grids
 from . import table as by_tokens
-from .forward import run_of, shapes_with_runs, table_mapped
+from .card_own import by_eights
+from .forward import run_of, shapes_with_runs, table_mapped, written_as_a_models
+from .sizes import refuse_unless_sized
 from .stored import where_they_lie
 
 TOP, STREAM, LIMIT = 2**15 - 1, 2**23 - 1, 2**24
@@ -107,6 +110,13 @@ A_FEW = (2, 4, 8, 16)
 LOOKS_OVER = (64, 128, 256, 512, 1024, 2048)
 PIECE = 16  # weights kept as bytes lie in rows filled out to a whole number of these: a kernel adds one piece at a time
 WEIGHTS = ("floats", "bytes", "both")  # how a card keeps weights
+NOT_16_BITS = "a value that entered a product was not a 16-bit number, which every step of a model's leaves it: the file is not a model's"
+
+
+class NotSixteenBits(Exception):
+    """A value that entered a product in a pass was not a 16-bit number: the pass's results are refused."""
+
+
 LEFT_FREE = 256 << 20  # bytes of the card's own memory that are not taken: past them a piece is not held and a recording not kept
 NOT_LENT = 64 << 20  # while the driver says the card has this much free, it is the card's own it is counting
 WORTH_BACK = 128 << 20  # bytes PyTorch holds unused that are worth handing back to a card that is nearly full
@@ -151,6 +161,13 @@ FOR_PASSES = (3, 10)
 # left it where it was). A card that holds more layers of a mixture than that takes more; what its passes have
 # come to is then what it says (``Card.room_bytes``).
 BESIDE_A_PASS = 32 << 20
+# How much more than this core's sum for it a pass not made yet is taken to hold where a layout is made by it, in
+# hundredths: those looking back over 2,052 places held 12 to 13% more than their sums (Qwen4, a 9060 XT, 2026-12-25).
+NOT_MADE_YET = 113
+# A pass goes through its layers one after another in the same room: what one held over some layers, it holds over
+# others (12 to 18 layers of Qwen4 held the same), but for a part of fewer than these, which was not looked at.
+SAME_FROM_LAYERS = 4
+KEPT_AT_LEAST = 4 << 30  # bytes the recordings of a card may hold together, or as many as its models say theirs come to where that is more
 HOLDS_AT_LEAST = 22 << 20  # bytes a kept pass holds whatever its size, about (the smallest took 22 MiB each on the card these were measured on, or 2)
 # Bytes a pass of the layers holds (``OnCard._said``): for each of a position's inner numbers of the feed-forward step
 # (of a model of experts, of the experts chosen for it); for each place each head of a position looks at; where
@@ -182,7 +199,7 @@ MATRIX_BY_LIBRARY = 8 * 8
 # a Mac's graphics processor at Qwen4's sizes (2026-12-19: 30 to 32 of the first, 12 to 13 of the second; a
 # position alone is nearly all the second), and not yet on any card.
 CHOOSING_BY_LIBRARY, KEYS_BY_LIBRARY = 36, 14
-SLOWEST, FASTEST = -22 * 2**11, 4 * 2**11  # the logarithms of a rate the table of what a matrix keeps goes from and to, in 2^-11 (the spec's)
+SLOWEST, FASTEST = curves.SLOWEST, curves.FASTEST  # the logarithms of a rate the table of what a matrix keeps goes from and to, in 2^-11 (the spec's)
 ALL_OR_NONE = "a layer that keeps a matrix does not keep it as it stood at each token, so all of them or none"
 OR_OF_SUCH_A_PASS = " (or those of a pass read to be taken back)"
 MOST_TAKEN_BACK = 64  # positions a pass is asked to keep to be given back one by one, at most: as the processor's core (``forward.MOST_TAKEN_BACK``)
@@ -211,16 +228,23 @@ def in_the_first_forms(arrays) -> bool:
 
 # What a model goes without on a card whose kernels are not written for something about it (``OnCard.goes_without``).
 RUNS_OF_STEPS, WHERE_IT_LIES = "the kernels made of runs of small steps, and the products of the card's own they reach", "the kernels that look back where what jobs remember lies"
+BY_EIGHTS = "the way of looking back that reads eight numbers at a time"
 
 
-def not_the_sizes_kernels_take(at) -> list:
+OTHER_THAN_ONCE = "its layers are not of the sizes the file says once for its model"
+
+
+def not_the_sizes_kernels_take(at, once) -> list:
     """What of a model's layers the card's own kernels are not told, each in words (none: they take them all): they
-    are of one size for every layer, take a position to look at every place up to its own, and sum a head's scores
-    in one piece."""
+    are of one size for every layer, the one the file says once for its model (``once``: ``shifts.said_once``;
+    where what a job remembers lies is reckoned by it), take a position to look at every place up to its own, and
+    sum a head's scores in one piece."""
     windows = sum(bool(layer.window) for layer in at)
     unlike = (["its layers are not all of one size"] if any(dataclasses.replace(layer, window=0, turned=0, table="") != dataclasses.replace(at[0], window=0, turned=0, table="") for layer in at) else
               ["its layers do not all turn the same columns of a head by the position"] if any((layer.turned, layer.table) != (at[0].turned, at[0].table) for layer in at) else [])
+    sizes = lambda layer: (layer.heads, layer.head, layer.kv_heads, layer.turned)  # noqa: E731
     return (unlike
+            + ([OTHER_THAN_ONCE] if not unlike and sizes(at[0]) != sizes(once) else [])  # (layers that differ are said above)
             + ([f"{windows} of its {len(at)} layers look at their last positions only"] if windows else [])
             + ([f"a head is {max(layer.head for layer in at)} numbers wide, and its scores are summed in one piece of {SCORED} at most"]
                if max(layer.head for layer in at) > SCORED else []))
@@ -370,6 +394,19 @@ def computed_again(compute):
     return compute, 0, 0
 
 
+class HeldAsTheReference:
+    """What a matrix kept in runs and a product's rows are held against as a piece is held, done as ``runs`` does
+    it: what a card's core goes by where it is given nothing else. (``forward.Checked`` does the same by the
+    compiled library, where that can be had: a layer's matrices are gone through several times over by small
+    operations here, which on a model of many of them is seconds of every start.)"""
+
+    def past_limits(self, *given):
+        return by_runs.refuse_past_limits(*given)
+
+    def without_room(self, *given):
+        return by_runs.refuse_without_room(*given)
+
+
 class Card:
     """What computes: a device of PyTorch's. ``kept``: how a pass of a fixed size is kept to be played again
     (``recorded_on_the_card``, ``computed_again``), or None for passes computed at their own size, step by step;
@@ -389,7 +426,9 @@ class Card:
     its file of numbers, given the file (``stored.where_they_lie``: they then go from the file to the card
     without being read through it first); None: they are read through the file. ``clock``: what tells the time, in
     seconds (what passes take says which are worth keeping). ``maker``: whose runtime the device is reached by
-    (``makers``); if not said, the one ``makers.for_device`` gives for it."""
+    (``makers``); if not said, the one ``makers.for_device`` gives for it. ``checks``: what holds a matrix kept
+    in runs and a product's rows against a core's limits as a piece is held (anything with ``past_limits`` and
+    ``without_room``, as ``forward.Checked``); if not said, ``HeldAsTheReference``."""
 
     # What ``room_bytes`` goes by, besides what ``free`` finds (said here, so that a card made any way has them):
     others_first = None  # bytes others used when this process came to the card, its own runtime among them
@@ -398,13 +437,14 @@ class Card:
     passes_said = 0  # the most a model opened on it has said its passes come to (0: none has been opened)
     _beside_seen = None  # bytes the driver counted beside PyTorch's when last looked
 
-    def __init__(self, device: str = "cuda", kept=..., recordings: int = 4 << 30, fused: bool | None = None, weights: str | None = None,
-                 together: int | None = None, products=..., own=..., stored=where_they_lie, clock=time.perf_counter, maker=None) -> None:
+    def __init__(self, device: str = "cuda", kept=..., recordings: int | None = None, fused: bool | None = None, weights: str | None = None,
+                 together: int | None = None, products=..., own=..., stored=where_they_lie, clock=time.perf_counter, maker=None, checks=None) -> None:
         import torch
 
         self.t, self.device, self.recordings, self.together, self.products, self.own = torch, torch.device(device), recordings, together, products, own
         self.maker = makers.for_device(self.device, torch) if maker is None else maker
         self.stored = stored
+        self.checks = HeldAsTheReference() if checks is None else checks
         self.clock = clock  # seconds, by which what passes take is told apart (``OnCard._size_of``)
         self.fused = self.maker.fuses if fused is None else fused
         self.weights = ("bytes" if self.fused else "floats") if weights is None else weights
@@ -474,7 +514,13 @@ class Card:
         self.others = max(self.others, self.unshown)
         return total - self.others - (held if settled else used)
 
-    def room_bytes(self, taking: int | None = None) -> int | None:
+    def recordings_most(self) -> int:
+        """The bytes the recordings may hold together: as given, else as many as were said for them where that is more
+        than ``KEPT_AT_LEAST``. (A limit of its own under what a read's passes come to had some of them made again at
+        every read, with room for them on the card.)"""
+        return max(KEPT_AT_LEAST, self.passes_said) if self.recordings is None else self.recordings
+
+    def room_bytes(self, taking: int | None = None, keeping: int | None = None) -> int | None:
         """The most this process can hold here of weights and what jobs remember: the card's own memory, less what
         others use of it, less what is never taken (``LEFT_FREE``), less what its passes take. By what was last
         found: the card is not asked now, so this never waits for what it computes. None where nothing has been
@@ -486,6 +532,12 @@ class Card:
         the passes, a card filled by the figure below turns every such read away. Unlike that figure, this one
         falls where a pass is found to take more to make than the model's sum had said: a layout made before
         then asks for memory the card has not, and its jobs are told so.
+
+        ``keeping``: what all the passes of such a read come to (``OnCard.passes_to_come`` of its length), where that
+        is less than is said for any length: no more is then kept back. A layer more than leaves room for them all
+        costs far more than it gains: a read goes through its passes in turn, and with room for all but one of them
+        each was made again at every read (30 layers of Qwen4 read 240 tokens a second, 31 read 170 to 185). Only on
+        cards on which it was found to be enough (``Maker.room_by_length``).
 
         It is what a layout is made by, once, before anything is put on the card, and it is not to fall as the
         card is used: a layout made by a larger figure goes on asking for memory the card no longer has. So:
@@ -515,6 +567,8 @@ class Card:
         self.passes_said = max([self.passes_said, *(model.passes_to_come() for model in self.__dict__.get("models", ()))])
         if self.passes_said:
             said = min(said, self.passes_said)
+        if keeping is not None and self.maker.room_by_length:
+            said = min(said, keeping)
         if taking is not None:
             said = max(said, taking)
         return max(self.memory_bytes - others - LEFT_FREE - said - max(self.beside_most - BESIDE_A_PASS * KEPT, 0), 0)
@@ -712,16 +766,16 @@ class Card:
         from .card_fused import Fused
 
         if self.products is ...:
-            self.products = self.maker.byte_products()
+            self.products, why = self.maker.byte_products(self.device)
             if self.products is None:
-                warnings.warn("the card maker's product of bytes cannot be called here: sums over several positions go by floating point "
-                              "(the same sums, more slowly)", stacklevel=3)
+                warnings.warn(f"the card maker's product of bytes cannot be called here ({why}): sums over several positions go by floating "
+                              "point (the same sums, more slowly)", stacklevel=3)
         if self.own is ...:
             self.own = self.maker.own_kernels(self.device)
         at = by_grids.layouts(arrays)
         # (the kernels made of runs of small steps are of one size for every layer, of the first form of each step,
         # take a position to look at every place up to its own, and sum a head's scores in one piece)
-        why = not_the_sizes_kernels_take(at) + not_the_first_forms(arrays)
+        why = not_the_sizes_kernels_take(at, by_grids.said_once(arrays)) + not_the_first_forms(arrays)
         if why:
             model = OnCard(arrays, self, lying, tables)
             model.goes_without[RUNS_OF_STEPS] = tuple(why)  # said, not only done: a model made slow here is not found out by its speed alone
@@ -1212,7 +1266,7 @@ class Memory:
         if self.chosen:
             *given, groups, filling = given
             whole, device = read // model.chooses[1], model.card.device
-            self.chosen[0][self.looking[number], :whole] = t.from_numpy(np.ascontiguousarray(groups, dtype=np.int16).reshape(whole, -1).copy()).to(device)
+            self.chosen[0][self.looking[number], :whole] = t.from_numpy(np.ascontiguousarray(groups, dtype=np.int16).reshape(whole, self.chosen[0].shape[-1]).copy()).to(device)
             self.chosen[1][self.looking[number]] = t.from_numpy(np.ascontiguousarray(filling, dtype=np.int64).copy()).to(device)
         window = int(model.at[number].window)
         for kept, mine in zip(self.kept[self.looking[number]], given, strict=True):
@@ -1467,6 +1521,15 @@ def _has_them(over: int, places: int) -> None:
     be given some of them twice, for positions written over)."""
     if over > places:
         raise ValueError(f"a pass looks over {over} places of a layer that has {places}")
+
+
+def _reads_within(job, to: int, looks_over: int | None = None) -> None:
+    """Before a pass reads and writes a job's memory where it lies: the positions it reads on to are places the
+    job has, and (a pass of the job's alone) no position looks over more places than it has."""
+    if to > job.size:
+        raise ValueError(f"a pass reads on to {to} positions of a job that remembers {job.size}")
+    if looks_over is not None:
+        _has_them(looks_over, job.size)
 
 
 def _key_of(model, gain, by):
@@ -1930,6 +1993,7 @@ class OnCard:
         holds them on the card: the same tensors, nothing of them a second time, so the model holds its table and
         its scores for as long as this holds its own (``hold`` refuses otherwise)."""
         self.a, self.card, self.stored, self.tables = arrays, card, stored, tables
+        written = written_as_a_models(arrays)  # (before any number of the file is read)
         t = card.t
         keys = set(arrays.keys())
         self.run = run_of(arrays)  # (a model whose sums took 16-bit values is refused there)
@@ -1940,14 +2004,12 @@ class OnCard:
             raise ValueError(f"a mixture of {self.experts} experts, {self.chosen} to a position, weighted the way numbered {mixing}: a card's core does not compute that")
         self.counted = MIXINGS[mixing]
         self._feed = self._mixture if self.experts else self._dense
-        self.mix = int(arrays["values.mix"][0]) if "values.mix" in keys else 0
+        self.mix = by_grids.mixed_said(arrays)
         self.layers, self.width, self.heads, self.kv_heads = (int(n) for n in arrays["shape"])
         # A head's width and how many of its columns are turned by the position: the width over the heads, all of them turned, unless the file says ("head")
         self.head, self.turned = (int(n) for n in arrays["head"]) if "head" in keys else (self.width // self.heads,) * 2
         if self.run * NARROW * NARROW >= LIMIT:
             raise ValueError(f"a run of {self.run} columns of 8-bit values against 8-bit weights can pass 2^24")
-        if self.mix * TOP >= LIMIT:
-            raise ValueError(f"a block of {self.mix} 16-bit values can add up past 2^24")
         # Each layer's own sizes where it looks back: the same in every layer ("shape", "head") or each layer's own
         # ("layout"), which the steps below take a layer at a time.
         self.at = by_grids.layouts(arrays)
@@ -1956,7 +2018,9 @@ class OnCard:
         normed = [by_grids.NORMED_AS[int(kind)] for kind in arrays["kinds"] if int(kind) in by_grids.NORMED_AS] if "kinds" in keys else []  # (what such layers bring to length one)
         # The matrices kept in runs of small whole numbers (name -> kind; ``runs``): they stay packed on the card
         self.in_runs = by_runs.refuse_unless_computed(arrays, self.run, self.mix, RUNS_SUMMED)
-        self.shapes = shapes_with_runs(arrays, self.in_runs)
+        self.reaches: dict = {}  # matrices kept in runs (as one: their names) -> the most each row's weights come to together (``runs.refuse_past_limits``)
+        self.shapes = shapes_with_runs(written, self.in_runs)
+        refuse_unless_sized(arrays, self.shapes, self.mix)
         if tables:
             self.shapes["embed.w"] = (int(tables[0].vocab), self.width)
         # A model whose attention looks only at positions chosen for it (at how many, in groups of how many, by how many
@@ -1968,10 +2032,13 @@ class OnCard:
         # query, key and value to length one, or have wider heads, goes by the library's steps)
         self.first_forms = in_the_first_forms(arrays)  # (what a pass holds goes by it: ``_said``)
         to_length_one = "query, key and value" if any(how.values for how in normed) else "query and key"
-        elsewhere = not_the_sizes_kernels_take(self.at) + ([f"it has layers that bring each head's {to_length_one} to length one"] if normed else [])
+        elsewhere = not_the_sizes_kernels_take(self.at, by_grids.said_once(arrays)) + ([f"it has layers that bring each head's {to_length_one} to length one"] if normed else [])
         every_place = not elsewhere
         # What the card has kernels for and this model goes without, and why: each thing about it they were not written for.
         self.goes_without: dict = {WHERE_IT_LIES: tuple(elsewhere)} if elsewhere and hasattr(card.own, "remembered") else {}
+        odd = sorted({at.head for at in self.at if not by_eights(at.head)}) if every_place and hasattr(card.own, "remembered") else []
+        if odd:
+            self.goes_without[BY_EIGHTS] = (f"a head is {' or '.join(map(str, odd))} numbers wide, which is not so many whole eights, 1,024 at most",)
         said, own = by_grids.chosen_said(arrays), card.own if card.own is not None and card.own is not ... and every_place else None
         plainly = every_place and not hasattr(card.own, "remembered") and card.choosing_without_kernels  # (by the library's operations: ``card_chosen``)
         self.chooses = said[:4] if said is not None and said[4] and (plainly or (hasattr(own, "remembered") and hasattr(own, "group_keys"))) else None
@@ -2000,11 +2067,10 @@ class OnCard:
         # A dense step with the experts beside it: the experts are then read and weighted that step's own way, and a
         # position has in one at a time the inner numbers of the dense step or of every expert it goes through.
         self.beside = self.shifts.layers[0].beside is not None
+        curves.of_layers(arrays, self.layers, self.beside, self.shared)  # (a kernel reads them by a value, with nothing said of their length)
         if self.beside:
             if any(f"{n}.route" in self.in_runs for n in range(self.layers)):  # (the reference multiplies such rows out; no file has had them)
                 raise ValueError("the router of a dense step beside a mixture of experts is kept in runs of small whole numbers: this core sums it against 8-bit rows")
-            if any(tuple(self.shapes[f"{n}.route.w"]) != (self.experts, self.width) for n in range(self.layers)):
-                raise ValueError(f"the router of a dense step beside a mixture of experts is not of {self.experts} rows by the stream's {self.width} columns")
             self._feed, self.fed = self._beside, max(self.fed, self.shapes["0.gate.w"][0])
         self.streams = self.shifts.streams  # how many streams a position keeps beside one another (1 in most models)
         self.stream_width = self.width * self.streams  # what a position's stream takes, as parts of the model hand it on
@@ -2042,17 +2108,14 @@ class OnCard:
             raise ValueError(f"layers that keep a matrix: {value_heads} heads of values to {key_heads} of keys, or columns summed over positions that are not the queries', keys' and values'")
         # Each layer's table of turnings has a row for every position and a column for every pair of the columns the
         # layer turns: one that has fewer would be read past its end on the card, with no word.
-        for number, at in enumerate(self.at):
-            if not at.turned:  # (a layer that turns nothing reads no table)
-                continue
-            if tuple(self.shapes["cos" + at.table]) != (self.shapes["cos"][0], at.turned // 2) or self.shapes["sin" + at.table] != self.shapes["cos" + at.table]:
-                raise ValueError(f"layer {number} turns {at.turned} columns of a head by the position, and its table of turnings (the file's 'cos{at.table}', 'sin{at.table}') "
-                                 f"is not of {self.shapes['cos'][0]} positions by {at.turned // 2} pairs of columns")
+        turned_by = curves.turnings(arrays, self.at)
+        signs = by_grids.signs_said(arrays, self.mix, max((shape[-1] for name, shape in self.shapes.items() if name.endswith(".w") and len(shape) >= 2), default=0))
         whole = lambda value: t.from_numpy(np.asarray(value).astype(np.int64)).to(card.device)  # noqa: E731
         self.whole = whole
-        self.always = {**{turn + at.table: whole(arrays[turn + at.table]) for at in self.at for turn in ("cos", "sin")}, "exp": whole(arrays["exp"]),
+        self.always = {**{turn + table: whole(pair[at]) for table, pair in turned_by.items() for at, turn in enumerate(("cos", "sin"))}, "exp": whole(curves.given(arrays, "exp")),
                        "rows_fit": whole([2 ** (14 + 2 * i) for i in range(5)]), "sum_fits": whole([2 ** (20 - 2 * i) for i in range(7)]),
-                       "totals": whole([2 ** (12 + i) for i in range(30)])}
+                       "totals": whole([2 ** (12 + i) for i in range(30)]),
+                       "past": whole([0])}  # how many values that entered a product were not 16-bit numbers (``_entering``)
         if self.streams == 1:  # the gains of each normalisation (several streams are mixed where one is normalised: their gains are each piece's own)
             self.always.update({name: whole(arrays[name]) for name in ("G_attn", "G_mlp", "G_last")})
             # ... and, where the gains have a scale each, every column's shift after them (a layer's, or the one before the scores)
@@ -2068,7 +2131,7 @@ class OnCard:
         if self.shared or self.streams > 1 or any(kind != by_grids.ATTENTION for kind in self.kinds):
             self.always["rows_small"] = whole([2 ** (13 - i) for i in range(14)])
             if self.shared or self.streams > 1 or any(of.lets or of.kind == by_grids.MATRIX for of in self.shifts.layers):
-                self.always["sigmoid"] = whole(arrays["sigmoid"])
+                self.always["sigmoid"] = whole(curves.given(arrays, "sigmoid"))
         # Where what a step makes is normalised before it is added: each layer's gains for what its two steps make,
         # every column's shift after them, and the small number under each root with its root rounded up.
         self.floors_back = {}
@@ -2087,7 +2150,7 @@ class OnCard:
                 self.always["each_" + which] = whole([getattr(of.beside, each) for of in self.shifts.layers])
                 self.floors_beside[which] = [tuple(int(n) for n in pair) for pair in arrays["floor_" + which]]
         if keeping:  # what a head's fading is read by, and how far a row of up to 32 bits is brought down
-            self.always["soft"], self.always["keep"] = whole(arrays["soft"]), whole(arrays["keep"])
+            self.always["soft"], self.always["keep"] = whole(curves.given(arrays, "soft")), whole(curves.given(arrays, "keep"))
             self.always["rows_fit_wide"] = whole([2 ** (14 + 2 * i) for i in range(9)])
             if self.heads_out is not None:
                 self.always["heads.out"] = whole(self.heads_out)
@@ -2096,7 +2159,8 @@ class OnCard:
             while h.shape[0] < self.mix:
                 h = np.block([[h, h], [h, -h]])
             self.always["h"] = t.from_numpy(h).to(card.device)
-            self.always["signs"] = t.from_numpy(np.asarray(arrays["mix.signs"]).astype(np.float32)).to(card.device)
+            self.always["signs"] = t.from_numpy(signs.astype(np.float32)).to(card.device)
+            self.always["signs.as_bytes"] = self.always["signs"].to(t.int8)  # (as a kernel of the card's own reads them)
         self.kept: dict = {}  # piece -> its tensors by name
         self.seats = _Seats()
         self.share = card.together  # bytes of the card's memory the places side by side may take together, where the card was told
@@ -2173,6 +2237,26 @@ class OnCard:
         each = [self._weights(f"{name}.{part}") if part == "w" else self.a[f"{name}.{part}"] for name in names]
         return np.ascontiguousarray(each[0] if len(each) == 1 else np.concatenate(each), dtype=kind)
 
+    def _lying_in_runs(self, names: tuple) -> dict:
+        """The arrays of matrices kept in runs (several as one) as their files have them, by what follows a
+        matrix's name; refused where a core's sums have no room for them. What each row's weights come to is kept
+        (``reaches``)."""
+        kind = self.in_runs[names[0]]
+        types = {"small": np.uint8, "run.scale": np.int8, "run.less": np.uint8, "block.scale": np.int32, "block.less": np.int32}
+        lying = {part: self._lying_as_one(names, part, types[part]) for part in by_runs.parts_of(kind)}
+        self.reaches[names] = self.card.checks.past_limits(names[0], kind, self.shapes[names[0] + ".w"][1], lying["block.scale"], lying.get("run.scale"),
+                                                           lying.get("run.less"), lying.get("block.less"))
+        return lying
+
+    def _reach(self, names: tuple):
+        """The most a row's sum of a product of these matrices can be, either way: each row's where they are kept
+        in runs (by their scales), else one number for all (so many 8-bit weights)."""
+        if names[0] not in self.in_runs:
+            return self.shapes[names[0] + ".w"][1] * 128 * by_runs.value_most(self.mix)
+        if names not in self.reaches:
+            self._lying_in_runs(names)
+        return self.reaches[names] * by_runs.VALUE_MOST
+
     def _packed(self, name) -> dict:
         """A matrix kept in runs of small whole numbers (or several as one: ``_as_one``), on the card as its file
         has it: the small numbers still packed, a run's scale and offset a byte each, a super-block's scales 32
@@ -2180,27 +2264,32 @@ class OnCard:
         it so was for.)"""
         names = self._as_one(name)
         kind, t = self.in_runs[names[0]], self.card.t
-        types = {"small": np.uint8, "run.scale": np.int8, "run.less": np.uint8, "block.scale": np.int32, "block.less": np.int32}
-        made = {part: self._there(self._lying_as_one(names, part, types[part])) for part in by_runs.parts_of(kind)}
+        lying = self._lying_in_runs(names)
+        made = {part: self._there(lying.pop(part)) for part in by_runs.parts_of(kind)}
         made["kind"] = kind
         if "run.less" in made:  # (the library has no shifts of unsigned bytes beyond these; an offset is read as a whole number)
             made["run.less"] = made["run.less"].to(t.int16)
         return made
 
-    def _ending(self, names: tuple, more: int, bias: bool, by=None) -> dict:
+    def _ending(self, names: tuple, more: int, bias: bool, by=None, reach=None) -> dict:
         """What is done to each row's sum of a product of these matrices: the bias, then the shift (and half of it,
         where every row's shift is downward); and how many rows one of the matrices has. ``by``: the rows' own
-        grids, where they are not this file's to say (the model's, of a product a layer for guessing takes there)."""
+        grids, where they are not this file's to say (the model's, of a product a layer for guessing takes there),
+        and ``reach`` then what its rows' sums can be (``_reach``, there). A row whose sum has no room for its
+        bias and shift in 64 bits is refused."""
         by = (self._lying_as_one(names, "f", np.int64) if by is None else np.asarray(by).astype(np.int64)) + more
+        added = self._lying_as_one(names, "b", np.int64) if bias else None
+        self.card.checks.without_room(names[0], self._reach(names) if reach is None else reach, by, added, by_grids.room_after(names[0], self.streams), *by_grids.shared_after(names[0], self.streams))
         down = bool((by > 0).all())
         made = {"by": self.whole(by), "half": self.whole(1 << (by - 1) if down else np.zeros_like(by)), "down": down, "rows": len(by) // len(names)}
         if bias:
-            made["b"] = self.whole(self._lying_as_one(names, "b", np.int64))
+            made["b"] = self.whole(added)
         return made
 
     def _product_in_runs(self, name, more: int, bias: bool, packed: dict | None = None) -> dict:
         """A product of such a matrix (``packed``: as another piece already has it on the card), and what is done to each row's sum."""
-        return {**self._ending(self._as_one(name), more, bias), "run": by_runs.VALUES_RUN, "runs": self._packed(name) if packed is None else packed}
+        runs = self._packed(name) if packed is None else packed  # (first: what its rows' sums can be is reckoned as it is read)
+        return {**self._ending(self._as_one(name), more, bias), "run": by_runs.VALUES_RUN, "runs": runs}
 
     def _unpacked(self, kind: int, packed):
         """A kind's small numbers (super-blocks x bytes, as the file packs them) as whole numbers a byte each: super-blocks x runs x a run's length."""
@@ -2380,7 +2469,7 @@ class OnCard:
                 "token": self._product("enter.token", of.products["token"], False, at_once), "stream": self._product("enter.stream", of.products["stream"], False, at_once),
                 "token.gain": self.whole(self.a["enter.token.G"]), "stream.gain": self.whole(self.a["enter.stream.G"]),
                 "floor": tuple(tuple(int(n) for n in row) for row in self.a["enter.floor"]),
-                "by": self.whole(np.asarray(self.tables[1]["embed.f"]).astype(np.int64) - of.first)}
+                "by": self.whole(by_grids.of_tokens(self.tables[1]["embed.f"], of.first))}
         elif self.tables and piece in ("table", "scores"):
             theirs = self.tables[0].kept.get(piece)
             if theirs is None:
@@ -2389,11 +2478,11 @@ class OnCard:
             if piece == "table":  # (nothing of its own: what enters the layer reads the model's rows by a shift of its own, kept with that)
                 self.kept[piece] = {}
             else:  # the model's product, its weights where the model keeps them, by this layer's own shifts
-                head = {**theirs["head"], **self._ending((self.head_key,), self.shifts.scores, False, by=self.tables[1][self.head_key + ".f"])}
+                head = {**theirs["head"], **self._ending((self.head_key,), self.shifts.scores, False, by=self.tables[1][self.head_key + ".f"], reach=self.tables[0]._reach((self.head_key,)))}
                 self.kept[piece] = {"head": head, **self._mixings_held(piece, at_once)}
         elif piece == "table":
             table = {"runs": self._packed("embed")} if "embed" in self.in_runs else {"w": self._there(self._weights("embed.w"))}
-            self.kept[piece] = {**table, "by": self.whole(np.asarray(self.a["embed.f"]).astype(np.int64) - self.shifts.first)}
+            self.kept[piece] = {**table, "by": self.whole(by_grids.of_tokens(self.a["embed.f"], self.shifts.first))}
         elif piece == "scores":
             if self.head_key == "embed" and "embed" in self.in_runs:  # against the token table itself, kept in runs: the same numbers, not another copy of them
                 self.hold("table")
@@ -2412,7 +2501,8 @@ class OnCard:
             if self.beside:  # the experts' own curve; and the router's rows as they are, in pieces of columns, with each row's shift
                 held["experts.curve"] = self.whole(self.a[f"{n}.experts.curve"])
                 held["route"] = {"w": self._in_pieces(self.a[f"{n}.route.w"]),
-                                 "by": self.whole(np.asarray(self.a[f"{n}.route.f"]).astype(np.int64) + self.shifts.layers[n].beside.route)}
+                                 "by": self.whole(by_grids.of_rows(f"{n}.route", self.a[f"{n}.route.f"], self.shifts.layers[n].beside.route,
+                                                                   self.shapes[f"{n}.route.w"][1] * by_grids.ASKED_MOST * 127))}
             if self.shared:
                 held["shared.curve"] = self.whole(self.a[f"{n}.shared.curve"])
             for name in self._gains(n):
@@ -2422,7 +2512,8 @@ class OnCard:
             if self.kinds[n] == by_grids.MATRIX:  # each column's weights over positions (bytes) and its shift; the number under the root of what is read
                 own, (key_heads, heads, key_wide, wide, _) = self.shifts.layers[n].matrix, self.matrices
                 held["taps"] = self._there(np.ascontiguousarray(self.a[f"{n}.taps.w"], dtype=np.int8))
-                held["by_taps"] = self.whole(np.asarray(self.a[f"{n}.taps.f"]).astype(np.int64) + np.repeat(own.by_taps, (key_heads * key_wide,) * 2 + (heads * wide,)))
+                held["by_taps"] = self.whole(by_grids.of_rows(f"{n}.taps", self.a[f"{n}.taps.f"], np.repeat(own.by_taps, (key_heads * key_wide,) * 2 + (heads * wide,)),
+                                                              self.shapes[f"{n}.taps.w"][1] * by_runs.VALUE_MOST * 127))
                 held["floor"] = tuple(int(number) for number in self.a[f"{n}.read.floor"])
             held.update(self._mixings_held(piece, at_once))
             if self.table_before is not None and n == self.table_before[0]:
@@ -2440,7 +2531,7 @@ class OnCard:
                 **{kind + ".gain": self.whole(np.asarray(self.a[f"{under}.{kind}.G"]).reshape(self.streams, self.width)) for kind in TABLE_KINDS},
                 "floors": {kind: tuple(int(number) for number in row) if int(row[0]) else None for kind, row in zip(TABLE_KINDS, floors)},
                 "taps": self._there(np.ascontiguousarray(self.a[under + ".taps.w"], dtype=np.int8)),
-                "by_taps": self.whole(np.asarray(self.a[under + ".taps.f"]).astype(np.int64) + own.by_taps),
+                "by_taps": self.whole(by_grids.of_rows(under + ".taps", self.a[under + ".taps.f"], own.by_taps, self.shapes[under + ".taps.w"][1] * by_runs.VALUE_MOST * 127)),
                 "root": int(self.a[under + ".root"][0]), "taps_count": int(self.a["table"][4]), "apart": int(self.a["table"][1])}
 
     def _products(self, layer: int) -> list:
@@ -2811,8 +2902,9 @@ class OnCard:
         return ((HOLDS_AT_LEAST if at_least is None else at_least) + (fed_of_experts if self.experts else fed) * self.fed * positions + looked_at * positions * asks + gathered + as_they_lie
                 + 40 * positions * (key_heads * key_wide + heads * wide) + several + by_library)
 
-    def passes_to_come(self) -> int:
-        """Bytes this model's passes come to on the card once a job has read the longest text the model can, a
+    def passes_to_come(self, positions: int | None = None) -> int:
+        """Bytes this model's passes come to on the card once a job has read the longest text the model can
+        (``positions``: one of so many, where it is for no longer ones that the model is laid out), a
         piece at a time, and written after it: the passes of ``AT_ONCE`` positions that look back over each
         length there is (the first of ``LOOKS_OVER`` that holds what was read, then each size the job's memory
         grows to), and the pass of one position; what each holds (``_takes``: as it was found where it has been
@@ -2827,17 +2919,28 @@ class OnCard:
         it has not (``_has_room_for``, ``_kept_give_way``); the ``KEPT`` that are kept are the latest used, not
         the largest, so room for the sixteen largest would be layers the card could have held and would spare
         no pass being made again."""
-        size = self.positions
+        size = self.positions if positions is None else min(positions, self.positions)
         grown = [LOOKS_OVER[0]]
-        while grown[-1] < size:
-            grown.append(min(2 * grown[-1], size))
+        while grown[-1] < size:  # (what a job remembers in grows so, past the length read: ``Memory.hold``)
+            grown.append(min(2 * grown[-1], self.positions))
+        size = grown[-1]
         over = sorted({min(places, size) for places in (*LOOKS_OVER, *grown) if places >= min(AT_ONCE, size)})
         looks = list(dict.fromkeys(self._looks_over(places) if self.lies is not None else places for places in over))
         names = [self._of_one(0, self.layers, True, size, min(AT_ONCE, size), places) for places in looks] + [self._of_one(0, self.layers, True, size, 1, looks[-1])]
         # A model whose layer for guessing was opened here says that layer's too: it reads every position the model
         # reads, in passes of its own, kept beside the model's (they do not give way to one another).
         layer = self.guessed_by() if self.guessed_by is not None else None
-        return sum(self._takes(name) for name in names) + BESIDE_A_PASS * KEPT + (layer.passes_to_come() if layer is not None else 0)
+        holds = self._takes if positions is None else self._to_hold
+        return sum(holds(name) for name in names) + BESIDE_A_PASS * KEPT + (layer.passes_to_come(positions) if layer is not None else 0)
+
+    def _to_hold(self, name: tuple) -> int:
+        """What a layout keeps for the pass of this name, of the layers whatever their number: what it held where it was
+        made, over these layers or some others; else this core's sum for it, and ``NOT_MADE_YET`` of it."""
+        if name in self.took:
+            return self.took[name][0]
+        alike = [held for other, (held, _) in self.took.items() if other[0] not in ("scores", "together") and other[3:] == name[3:]
+                 and other[1] - other[0] >= min(SAME_FROM_LAYERS, self.layers)]
+        return max(alike) if alike else max(self._takes(name), self._said(name) * NOT_MADE_YET // 100)
 
     def reading_takes(self, positions: int) -> int:
         """Bytes of the card one job cannot do without, beside the weights and what it remembers, to read a text
@@ -2910,10 +3013,26 @@ class OnCard:
             v = t.cat([v, t.zeros((count, runs * run - cols), dtype=t.float32, device=v.device)], 1)
         return v.reshape(count, runs, run).swapaxes(0, 1)
 
+    def _entering(self, v):
+        """``v`` as it enters a product: 16-bit numbers. One that is not is counted and taken as nothing, as the
+        rule has it (``entering`` among the steps that round): whoever takes the pass's results refuses them
+        (``_refuse_what_was_not_16_bits``)."""
+        past = (v > TOP) | (v < -TOP - 1)
+        self.always["past"] += past.sum()
+        return v.masked_fill(past, 0)
+
+    def _refuse_what_was_not_16_bits(self) -> None:
+        """Raise ``NotSixteenBits`` if a value that entered a product since this was last asked was not a 16-bit
+        number: the sums after it were taken with nothing in its place, and are no pass's results."""
+        said = self.always["past"]
+        if int(said.item()):
+            said.zero_()
+            raise NotSixteenBits
+
     def _narrowed(self, v):
         """The values as 8-bit ones per run of columns, and each run's step. Runs x positions x run, floating point."""
         t = self.card.t
-        runs = self._in_runs(v)
+        runs = self._in_runs(self._entering(v))
         largest = runs.abs().amax(dim=-1, keepdim=True)
         # The step is divided in whole numbers. Divided in floating point by 127 it was the same step, but not the
         # same quotient on every device: a card's library may multiply by one over a number that is the same for
@@ -2971,6 +3090,14 @@ class OnCard:
         by = a["each_" + which][layer] if "each_" + which in a else getattr(of, "by_" + which)  # one shift after the gains, or a column its own
         floor = self.floors[which][layer] if which in self.floors else None
         return self.to_gains.gained(self, h, a["G_" + which][layer], getattr(of, "bare_" + which), by, floor)
+
+    def _for_each_expert(self, narrowed):
+        """The positions' narrowed values, each position's once for each expert it goes through."""
+        return tuple(part.repeat_interleave(self.chosen, 1) for part in narrowed)
+
+    def _experts_added(self, made, counts, most: int):
+        """What each position's experts made, cut off at ``most`` either way, each as much as it counts, added up."""
+        return (self.card.t.clamp(made, -most, most).reshape(-1, self.chosen, self.width) * counts[:, :, None]).sum(dim=1)
 
     def _onto(self, n, by, most):
         """n / 2^by to the nearest whole number (halves upward), cut off at +-most, whatever ``by`` is (a tensor: it
@@ -3203,6 +3330,11 @@ class OnCard:
         groups = max(self.positions // group, budget // group)
         order = rows.groups_scored(number, q, whole, groups, of.by_choose)
         best = t.topk(order, budget // group, dim=1).indices  # (no two alike: the same groups however they are found)
+        # (where a position's list counts there are more whole groups than are chosen, and the scores put each before
+        # those not yet whole; one that is not whole is none of its places, whatever it was scored: the first group
+        # stands for it. Looked at in what was chosen and not in the scores: those are a number for every group a
+        # text can have, and a second such table is room of the card's that no job then has)
+        best = best.masked_fill(best >= whole[:, None], 0)
         each = t.arange(row, device=place.device)
         chosen = (best[:, :, None] * group + each[None, None, :group]).reshape(n, budget)
         listed = t.cat([chosen, whole[:, None] * group + (each[None, budget:] - budget)], 1)
@@ -3443,7 +3575,10 @@ class OnCard:
         """What a gate, an up and a down make of the positions: the gate through its curve times the up, and the
         down's sums of that (not cut off). ``which``: as ``_product_of`` takes it, for each of the three."""
         gate, up = self._product_of(x, gate, which=which), self._product_of(x, up, which=which)
-        inner, less = self.inner_on.of(self, curve[gate + TOP] * up, by_inner)  # on the layer's grid, or on each position's own
+        if self.inner_on is ALayersGrid:  # on the layer's grid (what it gives, asked for as one step), or on each position's own
+            inner, less = self._multiplied(gate, up, by_inner, curve), None
+        else:
+            inner, less = self.inner_on.of(self, curve[gate + TOP] * up, by_inner)
         return self._product_of(self._narrowed(inner), down, None, which=which, less=less)
 
     def _dense(self, x, held, of, h=None, layer=None):
@@ -3519,10 +3654,10 @@ class OnCard:
         scores = self._routed(self._asked(h, layer), held["route"])
         picked = self._chosen(scores)
         counts = self.counted(self, scores, picked, own.fine)  # positions x experts gone through: what each counts for, of 2^16
-        mine = tuple(part.repeat_interleave(self.chosen, 1) for part in self._narrowed(self._read_by_experts(h, layer)))  # a position's values once for each expert it goes through
+        mine = self._for_each_expert(self._narrowed(self._read_by_experts(h, layer)))
         made = self._through_one(mine, experts["gate"], experts["up"], held["experts.curve"], of.by_inner, experts["down"], picked.reshape(-1))
-        finest = STREAM << (by_grids.FINER + own.reach)  # what an expert makes is cut off there
-        total = (t.clamp(made, -finest, finest).reshape(-1, self.chosen, self.width) * counts[:, :, None]).sum(dim=1)
+        finest = by_grids.expert_most(own.reach)  # what an expert makes is cut off there
+        total = self._experts_added(made, counts, finest)
         return dense + self._half(self._shift(total, own.joined), "beside_experts", layer)
 
     def _chosen(self, scores):
@@ -3544,18 +3679,32 @@ class OnCard:
         t, a = self.card.t, self.always
         mixed, experts = of.mixture, held["experts"]
         # what an expert makes is cut off there: the stream's limit, as finely as its sums are kept (and so many bits past it, where it goes back to several streams)
-        finest = STREAM << (by_grids.FINER + mixed.reach)
+        finest = by_grids.expert_most(mixed.reach)
         scores = self._product_of(x, held["route"])
         picked = self._chosen(scores)
         counts = self.counted(self, scores, picked, mixed.fine)  # positions x experts gone through: what each counts for, of 2^16
-        mine = tuple(part.repeat_interleave(self.chosen, 1) for part in x)  # a position's values once for each expert it goes through
+        mine = self._for_each_expert(x)
         made = self._through_one(mine, experts["gate"], experts["up"], held["curve"], of.by_inner, experts["down"], picked.reshape(-1))
-        total = (t.clamp(made, -finest, finest).reshape(-1, self.chosen, self.width) * counts[:, :, None]).sum(dim=1)
+        total = self._experts_added(made, counts, finest)
         if mixed.shared is not None:  # the expert every position goes through, counted for the sigmoid of a score of its own
             made = self._through_one(x, held["shared.gate"], held["shared.up"], held["shared.curve"], mixed.shared.by_inner, held["shared.down"])
             total = total + t.clamp(made, -finest, finest) * a["sigmoid"][self._product_of(x, held["share"]) + TOP]
         return self._shift(total, mixed.joined)
 
+
+    def _times_sigmoid(self, part, to_table: int, by: int, limit: int | None = None):
+        """Numbers times their sigmoid (of 2^16, read by the number brought to the table's grid), rounded once, and cut
+        off at ``limit`` (None: not)."""
+        t = self.card.t
+        made = self._shift(part * self.always["sigmoid"][t.clamp(self._shift(part, to_table), -TOP, TOP) + TOP], by)
+        return made if limit is None else t.clamp(made, -limit, limit)
+
+    def _multiplied(self, one, other, by: int, table=None, gain=None):
+        """Two rows of numbers multiplied, the first read in ``table`` before (None: as it is), and by a gain where
+        there is one (its shape the last of theirs), rounded once and cut off at 16 bits."""
+        t = self.card.t
+        made = (one if table is None else table[one + TOP]) * other
+        return t.clamp(self._shift(made if gain is None else made * gain, by), -TOP, TOP)
 
     def _matrix_kept(self, x, held, own, rows, number, n):
         """What a layer that keeps a matrix gives the product that leaves it, positions x the values' widths together.
@@ -3567,21 +3716,19 @@ class OnCard:
         key_heads, heads, key_wide, wide, taps = self.matrices
         keys = key_heads * key_wide
 
-        def times_sigmoid(part, to_table):  # a number times its sigmoid (of 2^16), read by the number brought to the table's grid
-            return part * sigmoid[t.clamp(self._shift(part, to_table), -TOP, TOP) + TOP]
-
         entering = t.cat([self._product_of(x, held[short]) for short in "qkv"], 1)
         gate, write, fade = (self._product_of(x, held[short]) for short in ("z", "write", "fade"))
         summed = rows.summed_back(number, entering, held)
-        q, k = (self._length_one(self._shift(times_sigmoid(summed[:, which * keys:(which + 1) * keys], own.to_table[which]), 16).reshape(n, key_heads, key_wide), 1, 0)
+        q, k = (self._length_one(self._times_sigmoid(summed[:, which * keys:(which + 1) * keys], own.to_table[which], 16).reshape(n, key_heads, key_wide), 1, 0)
                 for which in (0, 1))
-        value = t.clamp(self._shift(times_sigmoid(summed[:, 2 * keys:], own.to_table[2]), own.by_value), -STREAM, STREAM).reshape(n, heads, wide)
+        value = self._times_sigmoid(summed[:, 2 * keys:], own.to_table[2], own.by_value, STREAM).reshape(n, heads, wide)
         keeps = a["keep"][t.clamp(a["soft"][fade + TOP] + held["fade.A"], SLOWEST, FASTEST) - SLOWEST]
         read = rows.matrix_kept(number, k, q, value, sigmoid[write + TOP], keeps, own.finer_read)
         rows.tail_kept(number, entering)
         # the gate through the curve (the number times its sigmoid); or through the sigmoid alone, whose 16 bits multiply what was read
-        gate = (sigmoid[gate + TOP] if own.gate_alone else self._shift(times_sigmoid(gate, own.gate_to_table), 16)).reshape(n, heads, wide)
-        given = t.clamp(self._shift(self._read_to_length_one(read, held["floor"]) * held["read.gain"] * gate, own.by_given), -TOP, TOP)
+        by_table = sigmoid if own.gate_alone else None
+        gate = (gate if own.gate_alone else self._times_sigmoid(gate, own.gate_to_table, 16)).reshape(n, heads, wide)
+        given = self._multiplied(gate, self._read_to_length_one(read, held["floor"]), own.by_given, by_table, held["read.gain"])
         if self.heads_out is not None:
             given = given.reshape(n, heads, wide).index_select(1, self.always["heads.out"])
         return given.reshape(n, heads * wide)
@@ -3618,6 +3765,10 @@ class OnCard:
             before = self._norm(t.from_numpy(streams).to(device), held["stream.gain"], of.bare[1], of.by[1], held["floor"][2 if own else 1])
             of_stream = self._product_of(self._narrowed(before.reshape(count * self.streams, self.width)), held["stream"], None)
             out = t.clamp(of_token[:, None, :] + of_stream.reshape(count, self.streams, self.width), -STREAM, STREAM)
+            try:
+                self._refuse_what_was_not_16_bits()
+            except NotSixteenBits:
+                raise ValueError(NOT_16_BITS) from None
             return out.reshape(count, self.stream_width).to(t.int32).cpu().numpy()
 
     # -- one pass of a job
@@ -3627,7 +3778,7 @@ class OnCard:
         ``last`` ones read before them, and read where the table lies (in the machine's memory, or in its file),
         as ``forward.Whole._rows``. As whole numbers a pass takes."""
         if self._by_tokens is None:  # (its numbers as they were given when the model was opened: mapped from its file, or the arrays' own)
-            self._by_tokens = by_tokens.said(self.a, self.table_numbers)
+            self._by_tokens = by_tokens.said(self.a, self.table_numbers, self.table_wide)
         return np.ascontiguousarray(by_tokens.read(self._by_tokens, np.asarray(tokens, dtype=np.int64), last), dtype=np.int64)
 
     def reads_what_it_owes(self, job: Memory) -> None:
@@ -3661,9 +3812,14 @@ class OnCard:
             self.rode = None
         job.back.at = job.read
 
-    def part(self, job: Memory, tokens=None, hidden=None, wanted: int = 1, scores: bool = False, chance=None, to_take_back: int = 0, left: bool = False):
+    def part(self, job: Memory, tokens=None, hidden=None, wanted: int = 1, scores: bool = False, chance=None, to_take_back: int = 0, left: bool = False, stays: bool = False):
         """One pass of ``job`` through its part of the model: what comes in and goes out as ``forward.Whole.part``.
         A token drawn by ``chance`` is drawn on the card (``Card.drawn``).
+
+        ``stays``, where the part does not end the model: the stream it leaves is given where it lies, a tensor on this
+        card, for the part of the next layers here; ``hidden`` may be such a tensor. Both are of 32-bit numbers, as a stream is
+        between machines: every number of it is held to that as it is written (``most``), and a step widens what it reads. One
+        of another kind is refused and not turned into it. The card may still be computing it when it is given.
 
         ``left``, where the part ends the model: the stream as the last layer left it is given too, after the rest
         (positions x ``stream_width``; what a layer for guessing at tokens to come reads, ``enter``).
@@ -3680,6 +3836,13 @@ class OnCard:
             given = np.ascontiguousarray(tokens, dtype=np.int64)
             if len(given) and (given.min() < 0 or given.max() >= self.vocab):
                 raise ValueError("not a token")
+        elif isinstance(hidden, t.Tensor):
+            if hidden.dtype != t.int32 or hidden.device.type != device.type or device.index not in (None, hidden.device.index):
+                raise ValueError(f"the stream given is of {hidden.dtype} on {hidden.device}: from this card it is of 32-bit whole numbers, on {device}")
+            # (what a job may give back, or still has to be brought through, is kept in the machine's own memory)
+            given = hidden if to_take_back <= 0 and job.owed() is None else hidden.cpu().numpy().astype(np.int64)
+            if given.ndim != 2 or given.shape[1] != self.stream_width:
+                raise ValueError(f"the stream given is {tuple(given.shape)}: this part of the model reads positions x {self.stream_width}")
         else:
             given = np.ascontiguousarray(hidden, dtype=np.int64)
             if given.ndim != 2 or given.shape[1] != self.stream_width:  # (numbers of another width could be cut into positions all the same: not what was handed on)
@@ -3691,6 +3854,8 @@ class OnCard:
             raise ValueError("no room left for these positions")
         if left and not job.gives_scores:
             raise ValueError("the stream is given beside the scores where the part ends the model: any other part gives it alone")
+        if stays and job.gives_scores:
+            raise ValueError("a part that ends the model leaves no stream on the card: no layer comes after it")
         job.past_what_it_reads(n)
         job.hold(job.read + n)
         stands_only = bool(job.keeping or job.chosen or job.reads_table)
@@ -3743,7 +3908,9 @@ class OnCard:
             if left:  # (in the machine's own memory, as all a part leaves)
                 after = (after[0] if len(after) == 1 else t.cat(after)).to(t.int32).cpu().numpy()[ahead:]
             drawn = self.card.drawn(out, by_chance.each(chance, len(out)), list(range(job.read - len(out), job.read)), self._bends_there()) if chance and ends else None
-        except (t.OutOfMemoryError, MemoryError):
+            self._refuse_what_was_not_16_bits()
+        except (t.OutOfMemoryError, MemoryError, NotSixteenBits) as failed:
+            # (a pass whose results are refused leaves the job as one that failed does)
             # What the passes before this one wrote is past what the job has read, and is written over. Not so what
             # stands only as it is: the pass that failed may have changed it in some layers and not in others, and
             # how it stood is kept nowhere that is sure to be of this pass. Such a job has read nothing any more,
@@ -3756,7 +3923,7 @@ class OnCard:
                 job.stands_at_nothing()
             out = None
             self._forget_recordings()
-            raise MemoryError("the card has no memory left for this pass" + (
+            raise (ValueError if isinstance(failed, NotSixteenBits) else MemoryError)((NOT_16_BITS if isinstance(failed, NotSixteenBits) else "the card has no memory left for this pass") + (
                 "; the job's matrices are no longer what they were: it stands at nothing read" if job.keeping else
                 "; what a table gave the job's last positions is no longer what it was: it stands at nothing read" if job.reads_table else
                 "; the keys the job's positions are chosen by are no longer what they were: it stands at nothing read" if stands_only else
@@ -3765,6 +3932,8 @@ class OnCard:
             job.back = _Back(began + kept_from, job.read - to_give, job.read, given[kept_from:].copy())
         if job.reads_table:
             job.read_on(last_before, given, began)
+        if stays:
+            return out[ahead:].to(t.int32)  # (not timed: the card may not have done it yet)
         if not ends:
             gives = out.to(t.int32).cpu().numpy()[ahead:]
         elif drawn is not None and not scores:
@@ -3794,6 +3963,10 @@ class OnCard:
         elif rode is not None and layers in self.one:
             self.lost[rode] = self.lost.get(rode, 0.0) + max(seconds - self.one[layers], 0.0)
 
+    def _there(self, given):
+        """What a pass is given, on the card: it lies there already, or in the machine's memory."""
+        return given if isinstance(given, self.card.t.Tensor) else self.card.t.from_numpy(given).to(self.card.device)
+
     def _pass(self, job: Memory, given, n: int, wanted: int, left: bool = False):
         """One pass over ``n`` positions: the stream they leave, or the scores of the last ``wanted`` of them; with
         ``left``, those scores and then the stream the last layer left at each of the ``n``."""
@@ -3805,13 +3978,15 @@ class OnCard:
                 self.seats.back_to(job)  # it may sit among jobs that share passes
                 start, count = t.tensor([job.read], device=device), t.tensor([n], device=device)
                 if self.lies is not None and job.first != job.last:
+                    looks_over = self._looks_over(job.read + n)
+                    _reads_within(job, job.read + n, looks_over)
                     rows = _OfOneJobWhereItLies(self, t.from_numpy(self._lying([job], job.first, job.last)).to(device), t.tensor([job.size], device=device),
-                                                start, count, n, self._looks_over(job.read + n), t.from_numpy(self._lying_kept([job])).to(device),
+                                                start, count, n, looks_over, t.from_numpy(self._lying_kept([job])).to(device),
                                                 t.from_numpy(self._lying_chosen([job])).to(device))
                 else:
                     rows = _OfOneJob(self, job.kept, start, count, n, job.read + n, job.matrices, job.chosen)
                 table = _TableOfOneJob(t, t.from_numpy(self._rows(job.table_last, given)).to(device), job.table_tail, start, count) if job.reads_table else None
-                h = self.through(job.first, job.last, job.reads_tokens, t.from_numpy(given).to(device), rows, table)
+                h = self.through(job.first, job.last, job.reads_tokens, self._there(given).long(), rows, table)
             else:
                 h = self._through_played_back(job, given, n)
             if job.reads_table:  # these are the last tokens it read: the next pass's rows are found by them
@@ -3930,6 +4105,8 @@ class OnCard:
         size = next(rows for rows in TOGETHER if rows >= count)
         longest = max(job.read for job in jobs) + 1
         if in_place:  # each where it lies: nobody sits anywhere
+            for job in jobs:  # (each looks no further than its own place, whatever the longest of them looks over)
+                _reads_within(job, job.read + 1)
             key, looks_over = None, self._looks_over(next((over for over in LOOKS_OVER if over >= longest), most))
             this = self._of_several(most, size, looks_over)
         else:
@@ -4026,15 +4203,16 @@ class OnCard:
                     for at, token in zip(drawing, drawn):
                         chosen[at] = token
                 rows = out.cpu().numpy().astype(np.int32) if scores else None
-        except (t.OutOfMemoryError, MemoryError):
+                self._refuse_what_was_not_16_bits()
+        except (t.OutOfMemoryError, MemoryError, NotSixteenBits) as failed:
             self._forget_recordings()
             free = self.card.free()
-            if free is not None:
+            if free is not None and not isinstance(failed, NotSixteenBits):
                 self.short_at[this] = max(self.short_at.get(this, 0), free)
             lost = [job for job in jobs if job.keeping or job.chosen or job.reads_table]  # (what stands only as it is may have been changed in some layers and not in others: see ``part``)
             for job in lost:
                 job.stands_at_nothing()
-            raise MemoryError("the card has no memory left for this pass" + (
+            raise (ValueError if isinstance(failed, NotSixteenBits) else MemoryError)((NOT_16_BITS if isinstance(failed, NotSixteenBits) else "the card has no memory left for this pass") + (
                 "; what the jobs remember that stands only as it is is no longer what it was: they stand at nothing read" if lost else "")) from None
         for at, job in enumerate(jobs):
             if tabled:
@@ -4054,8 +4232,9 @@ class OnCard:
         pass can stand in for (``KEPT_FEW``)."""
         t = self.card.t
         if key in self.recorded:
-            self.recorded[key] = self.recorded.pop(key)  # the one used last is the last to go
-            return self.recorded[key]
+            held = self.recorded[key] = self.recorded.pop(key)  # (in the order they were used: ``_to_go``)
+            held["used_at"] = self.made
+            return held
         while len(self.recorded) >= KEPT:
             going = self._to_go()
             of_few = sum(1 for name in going if self.recorded[name]["few"])
@@ -4069,7 +4248,7 @@ class OnCard:
         except t.OutOfMemoryError:  # once more with the card to itself
             self._forget_recordings()
             held["play"], held["bytes"], making = self.card.kept(lambda: compute(held))
-        held["few"], held["made_in"] = few, self.card.clock() - began_at
+        held["few"], held["made_in"], held["used_at"] = few, self.card.clock() - began_at, self.made
         self.recorded[key] = held
         if held["bytes"] > 0:  # (nothing is no word of the card's: a pass that is only computed again holds nothing)
             kind, making, said = "scores" if key[0] == "scores" else "layers", max(making, held["bytes"]), self._said(key)
@@ -4079,8 +4258,9 @@ class OnCard:
             if said >= 2 * HOLDS_AT_LEAST:
                 holding, to_make = self.over.get(kind, (1.0, 1.0))
                 self.over[kind] = (max(holding, held["bytes"] / said), max(to_make, making / said))
-        while len(self.recorded) > 1 and sum(other["bytes"] for other in self.recorded.values()) > self.card.recordings:
+        while len(self.recorded) > 1 and sum(other["bytes"] for other in self.recorded.values()) > self.card.recordings_most():
             del self.recorded[self._to_go(but=(key,))[0]]
+            self.forgot += 1
         self.card.pass_kept(beside)
         if self._past_the_card():  # keeping it took the card past its own memory: others go, and if that is not enough, so does it
             self._kept_give_way(0, but=(key,))
@@ -4091,13 +4271,21 @@ class OnCard:
         return held
 
     def _to_go(self, but=()) -> list:
-        """The passes kept, in the order they give way: those of a few positions first, then the others; of each,
-        the ones used longest ago first. Not the ones named in ``but``."""
+        """The passes kept, in the order they give way: those of a few positions first, the ones used longest ago
+        first; of the others, those not used while ``KEPT`` more were made (of texts of another length, or of layers no
+        longer here); then those that read a text, the ones used last first; and last those that write (of one position,
+        of several jobs, of scores), the ones used longest ago first. A read goes through its passes in turn, always
+        the same: were the one used longest ago to go, it would be the one that is needed next, and with room for all
+        but one of them each would be made again at every read. What writes is wanted again at the next token.
+        Not the ones named in ``but``."""
         names = [name for name in self.recorded if name not in but]
-        return [name for name in names if self.recorded[name]["few"]] + [name for name in names if not self.recorded[name]["few"]]
+        others = [name for name in names if not self.recorded[name]["few"]]
+        left = [name for name in others if self.made - self.recorded[name].get("used_at", 0) >= KEPT]
+        reads = [name for name in others if name not in left and name[0] not in ("scores", "together") and name[4] > 1]
+        return [name for name in names if self.recorded[name]["few"]] + left + reads[::-1] + [name for name in others if name not in left and name not in reads]
 
     def _kept_give_way(self, needed: int, but=()) -> None:
-        """Passes that are kept go, those of a few positions and then the ones used longest ago first, until the card has ``needed`` bytes free
+        """Passes that are kept go, in the order ``_to_go`` says, until the card has ``needed`` bytes free
         (with what is left free): for a pass that is to be made or played now. Not the ones named in ``but``;
         and none where all of them together would not be enough (they are made again when they are wanted, which
         costs a pass several times over: not to be spent for nothing)."""
@@ -4127,6 +4315,7 @@ class OnCard:
         looks_over = min(next((places for places in LOOKS_OVER if places >= job.read + n), job.size), job.size)
         if self.lies is not None:
             looks_over = self._looks_over(looks_over)
+            _reads_within(job, job.read + n, looks_over)
         size = self._size_of(n, lambda size: self._of_one(job.first, job.last, job.reads_tokens, job.size, size, looks_over))
         # (a part with the layer a table is read before: the rows its positions read, and what the step remembers, which the pass writes anew)
         of_table = lambda: {"read": t.zeros((size, self.table_wide), dtype=t.int64, device=device),  # noqa: E731
@@ -4164,7 +4353,7 @@ class OnCard:
         if size < FILLED_TO:
             self.making_takes = held["made_in"]
         held["given"].zero_()
-        held["given"][:n] = t.from_numpy(given).to(device)
+        held["given"][:n] = self._there(given)
         held["start"].fill_(job.read)
         held["count"].fill_(n)
         if not job.reads_table:
