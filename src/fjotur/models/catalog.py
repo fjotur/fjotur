@@ -12,7 +12,7 @@ import json
 import pathlib
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 from .fetch import Pinned, Source
 
@@ -22,6 +22,7 @@ FRONT, WHOLE, WEIGHTS = "front", "whole", "weights"  # the roles: the front read
 GUESSING = "guessing"
 ROLES = (FRONT, WHOLE, WEIGHTS, GUESSING)
 DOCS = (".gitattributes", "LICENSE", "README.md")
+CODING = ("no", "recommended")  # what an entry may say of writing code with the model (``Model.coding``)
 
 
 @dataclass(frozen=True)
@@ -97,9 +98,15 @@ class Model:
     # create``) or changed to it (``Actions._set_models``); None: the front's default, 2,048, which a few turns fill and a
     # coding tool cannot start with. Never more than the whole-number file has positions for: it would not be laid out.
     context: int | None = None
+    # What was found of writing code with it from a coding tool: "no" (it connects, and could not write code) or
+    # "recommended" (the one to take for it; at most one in a catalog). None: not tried, or not enough to say.
+    coding: str | None = None
     # How much of the whole-number file is held in memory, in bytes, where part of it is read from the disk as it is asked
     # for (a table by tokens, ``engines.whole.table``): no unit holds that part, so none need lend for it. None: all of it.
     in_memory: int | None = None
+    # The model to use in its place, where this one is retired: a pool that serves it goes on as before (its files are
+    # downloaded to a machine that joins, too), and no one chooses it anew. None: offered as any other.
+    instead: str | None = None
     fingerprint: str = field(default="", compare=False)
 
     def is_weights(self, file: Pinned) -> bool:
@@ -127,12 +134,15 @@ def _fingerprint(entry: dict) -> str:
     machines on an app without that source disagree with the pool. The layer for guessing is left out whole: what it
     guesses is checked by the model before anything is kept, so the text is the same with it, with another, or
     without, and an app that pins one agrees with an app that does not. How long a request may be in a new pool
-    (``context``) is left out as well: it is what the pool is set to, not what the model is. So is what was measured
+    (``context``) is left out as well: it is what the pool is set to, not what the model is. So is what is said of
+    writing code with it (``coding``), and of its speed (``slow_without_card``): advice, which a later version may give
+    otherwise. So is that it is ``retired``: a pool
+    with machines on versions before and after goes on serving it. So is what was measured
     of the whole-number file (``measured``), and how much of it is held in memory (``in_memory``): they are said of the
     file, and the file is the same file before and after."""
     import hashlib
 
-    entry = {k: v for k, v in entry.items() if k not in ("guessing", "context")}
+    entry = {k: v for k, v in entry.items() if k not in ("guessing", "context", "coding", "slow_without_card", "retired")}
     whole = entry.get("whole")
     if whole:
         entry = {**entry, "whole": {k: v for k, v in whole.items() if k not in ("repo", "revision", "measured", "in_memory")}}
@@ -145,6 +155,13 @@ def _in_memory(name: str, whole: dict) -> int | None:
     if not 0 < int(whole["in_memory"]) <= int(whole["size"]):
         raise ValueError(f"{name}: {whole['in_memory']} bytes held in memory of a file of {whole['size']}")
     return int(whole["in_memory"])
+
+
+def _coding(name: str, entry: dict) -> str | None:
+    said = entry.get("coding")
+    if said is not None and said not in CODING:
+        raise ValueError(f"{name}: coding is one of {', '.join(CODING)}, or not said; not {said!r}")
+    return said
 
 
 def parse(text: str) -> dict[str, Model]:
@@ -167,9 +184,26 @@ def parse(text: str) -> dict[str, Model]:
             guessing_from=Origin(guessing["repo"], guessing["revision"]) if guessing and guessing.get("repo") else None,
             in_memory=_in_memory(name, whole) if whole else None,
             context=int(entry["context"]) if entry.get("context") is not None else None,
+            coding=_coding(name, entry),
+            instead=entry["retired"]["instead"] if entry.get("retired") is not None else None,
             fingerprint=_fingerprint(entry),
         )
+    for name, model in models.items():
+        if model.instead is not None and (model.instead not in models or models[model.instead].instead is not None):
+            raise ValueError(f"{name}: retired for {model.instead}, which is not a model offered in this catalog")
+    recommended = [name for name, model in models.items() if model.coding == "recommended"]
+    if len(recommended) > 1:
+        raise ValueError(f"one model at most is recommended for writing code, not {', '.join(recommended)}")
     return models
+
+
+def offered(models: Mapping[str, Model]) -> list[str]:
+    """The names a new choice may be of: all but the retired."""
+    return sorted(name for name, model in models.items() if model.instead is None)
+
+
+def retired_words(name: str, instead: str) -> str:
+    return f"{name} is no longer offered to a pool that does not serve it already: use {instead}"
 
 
 def shipped() -> dict[str, Model]:

@@ -58,7 +58,7 @@ def _mark_of(into: pathlib.Path) -> pathlib.Path:
     return into.with_name(into.name + ".verified")
 
 
-def _partial_of(into: pathlib.Path) -> pathlib.Path:
+def partial_of(into: pathlib.Path) -> pathlib.Path:
     return into.with_name(into.name + ".partial")
 
 
@@ -124,7 +124,7 @@ def fetch(
     if not sources:
         raise FetchError(f"{file.path}: nowhere to download it from")
     into.parent.mkdir(parents=True, exist_ok=True)
-    partial = _partial_of(into)
+    partial = partial_of(into)
     reasons, mismatched = [], []
     for source in sources:
         try:

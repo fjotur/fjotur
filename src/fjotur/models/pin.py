@@ -7,8 +7,9 @@
 
 Sizes and the sha256 of large files come from the site's API (they are kept in Git LFS, which hashes them); a small
 file is downloaded once and hashed here. A revision must be a commit, never a branch: a branch moves. How the model's
-conversations are written (``chat_format``) and how long a request may be in a new pool (``context``), set by hand,
-are kept from the entry pinned before.
+conversations are written (``chat_format``), how long a request may be in a new pool (``context``), what is said of
+writing code with it (``coding``) and the model to use in place of a retired one (``retired``), set by hand, are kept
+from the entry pinned before.
 
 ``--as``: the name the entry is listed under, which the front and its users ask for, where it is not the original's
 repository: a second whole-number file of the same model (one made of a file with more bits, say) is listed beside the
@@ -34,7 +35,7 @@ from .fetch import CHUNK
 from .huggingface import BASE
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
-KEPT = ("chat_format", "context")  # set by hand in an entry, and kept when it is pinned again
+KEPT = ("chat_format", "context", "coding", "slow_without_card", "retired")  # set by hand in an entry, and kept when it is pinned again
 
 
 def _sha256_of_file(path: pathlib.Path) -> str:
