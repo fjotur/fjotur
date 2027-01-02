@@ -16,6 +16,25 @@ import signal
 import subprocess
 import time
 import urllib.request
+from collections.abc import Mapping
+
+# What building an environment is given of this process's own variables: where things are, how the network is reached, and
+# what uv and a compiler are told. Building runs programs of whoever handed the job in (a project's build backend), as the
+# job's command itself does (``execute``'s ``_variables``), and what the host gives the job service is not for them.
+FOR_BUILDS = frozenset("""PATH HOME USER LOGNAME SHELL TMPDIR LANG LANGUAGE TZ XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
+    HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR SSL_CLIENT_CERT
+    CC CXX CPP AR LD CFLAGS CXXFLAGS CPPFLAGS LDFLAGS PKG_CONFIG_PATH SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET CUDA_HOME""".split())
+
+
+def for_builds(environ: Mapping[str, str]) -> dict[str, str]:
+    return {name: value for name, value in environ.items() if name in FOR_BUILDS or name.startswith(("UV_", "LC_"))}
+
+
+from ..only_the_owners import opened
+
+
+from ..only_the_owners import opened
+
 
 def _say(words: list[str], **kw) -> str:
     done = subprocess.run(words, capture_output=True, text=True, **kw)
@@ -25,8 +44,12 @@ def _say(words: list[str], **kw) -> str:
 
 
 class PosixTools:
-    def __init__(self, machine: str, uv: str = "uv", notify_with: str = "brunna"):
-        self.machine, self.uv, self.notify_with = machine, uv, notify_with
+    def __init__(self, machine: str, uv: str = "uv", notify_with: str = "brunna", environ: Mapping[str, str] = os.environ):
+        self.machine, self.uv, self.notify_with, self._environ = machine, uv, notify_with, environ
+
+    def _build(self, words: list[str], also: Mapping[str, str] | None = None, **kw) -> str:
+        """Run uv, or a Python of an environment it made: what the job's owner wrote may run in either (``FOR_BUILDS``)."""
+        return _say(words, env={**for_builds(self._environ), **(also or {})}, **kw)
 
     system = ""  # macos | linux
 
@@ -58,29 +81,29 @@ class PosixTools:
             shutil.copyfileobj(answer, f, 1 << 20)
 
     def build_environment(self, python: str, folder: pathlib.Path) -> pathlib.Path:
-        _say([self.uv, "sync", "--frozen", "--no-install-project", "--python", python], cwd=folder,
-             env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(folder / ".venv")})
+        self._build([self.uv, "sync", "--frozen", "--no-install-project", "--python", python], {"UV_PROJECT_ENVIRONMENT": str(folder / ".venv")},
+                    cwd=folder)
         return folder / ".venv" / "bin"
 
     def build_project(self, shared: pathlib.Path, project: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:
         """A thin environment that sees ``shared``'s packages (a .pth), the project at ``project`` installed in it
         without its dependencies: those are the shared environment's, from the lock."""
         where = "import sysconfig; print(sysconfig.get_paths()['purelib'])"
-        _say([self.uv, "venv", "--quiet", "--python", str(shared / "python"), str(folder / ".venv")])
+        self._build([self.uv, "venv", "--quiet", "--python", str(shared / "python"), str(folder / ".venv")])
         thin = folder / ".venv" / "bin" / "python"
-        shared_site = _say([str(shared / "python"), "-c", where]).strip()
-        pathlib.Path(_say([str(thin), "-c", where]).strip(), "_fjotur_shared.pth").write_text(shared_site + "\n")
-        _say([self.uv, "pip", "install", "--quiet", "--no-deps", "--python", str(thin), str(project)])
+        shared_site = self._build([str(shared / "python"), "-c", where]).strip()
+        pathlib.Path(self._build([str(thin), "-c", where]).strip(), "_fjotur_shared.pth").write_text(shared_site + "\n")
+        self._build([self.uv, "pip", "install", "--quiet", "--no-deps", "--python", str(thin), str(project)])
         return folder / ".venv" / "bin"
 
     def packages(self, bin_folder: pathlib.Path) -> dict:
         python = str(bin_folder / "python")
-        version = _say([python, "-c", "import sys; print(sys.version.split()[0])"]).strip()
-        listed = json.loads(_say([self.uv, "pip", "list", "--format", "json", "--python", python]))
+        version = self._build([python, "-c", "import sys; print(sys.version.split()[0])"]).strip()
+        listed = json.loads(self._build([self.uv, "pip", "list", "--format", "json", "--python", python]))
         return {"python_version": version, "packages": {p["name"]: p["version"] for p in listed}}
 
     def start(self, argv, cwd, env, log):
-        with open(log, "ab") as out:  # the child keeps its own copy of the descriptor
+        with open(log, "ab", opener=opened) as out:  # the child keeps its own copy of the descriptor
             return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                     start_new_session=True)
 

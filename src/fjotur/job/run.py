@@ -34,9 +34,10 @@ import threading
 import time
 from typing import Callable, Protocol
 
+from ..only_the_owners import opened
 from .execute import Execution, Failed, Outcome, group_identity, sha256_of, staged, tail, unstaged
 from .spec import NAME, Command, Refused, Source, read
-from .store import Clock, Folder, now_utc, read_json, write_whole
+from .store import ENDED, Clock, Folder, ended_before, now_utc, read_json, write_whole
 
 MOST_INTERRUPTED = 3  # attempts ended by a runner stopping or a unit lost before the job is failed as device_lost
 # A job stopped because its machine needed the memory back waits this long before it may start again, a longer wait
@@ -45,7 +46,6 @@ MEMORY_WAITS_S = (300.0, 600.0, 1200.0)
 MOST_MEMORY_STOPS = 4  # stops for memory after which the job is not started again by itself: the machine cannot hold it now
 
 
-ENDED = ("done", "failed", "cancelled")  # a job in one of these is not looked at again
 
 
 MACHINES_FILE = "machines.json"  # the machines the job service has now, for whoever hands jobs in
@@ -141,8 +141,9 @@ class LocalInputs:
 
 # A pack in the blobs folder that no open job names is let go once it has lain untouched this long: `fjotur run` packs
 # before it asks "hand it in?" (and a dry run packs and hands nothing in), so a fresh one may be about to be named.
-# Every hand-in packs again from the caller's own files, so one let go is never lost.
-PACK_KEPT_S = 24 * 3600.0
+# Every hand-in packs again from the caller's own files, so one let go is never lost. A week: what is packed is a
+# caller's own work, and is not kept longer than handing the same in again may be worth.
+PACK_KEPT_S = 7 * 24 * 3600.0
 PACKS_LOOKED_AT_EVERY_S = 3600.0
 HELD_FILE = "held"  # in the jobs folder while this machine's owner is using it: why; no job starts here meanwhile
 # In the jobs folder while a new version is put in place (``bin/deploy.sh``): why. No job starts, here or on a unit, so
@@ -300,9 +301,27 @@ class Runner:
                 elif request.get("what") == "cancel":
                     if NAME.match(str(request.get("caller"))) and NAME.match(str(request.get("key"))):
                         self._cancel(request["caller"], request["key"])
+                elif request.get("what") == "clear":
+                    self._clear(str(request.get("caller")), bool(request.get("everyones")), datetime.datetime.fromisoformat(request["before"]))
             except Exception as e:  # noqa: BLE001 - one bad request must not stop the others
                 self.say(f"REQUEST {path.name} not taken: {e}")
             path.unlink(missing_ok=True)
+
+    def _clear(self, caller: str, everyones: bool, before: datetime.datetime) -> None:
+        """Let go of the jobs that ended before then (``Desk.clear``), looked at again now: one that a job handed in since
+        reads from stays."""
+        callers = None if everyones and caller == "owner" else (caller,)
+        gone = 0
+        for who, key in ended_before(self.folder, before, callers):
+            where = self.folder.job(who, key)
+            try:  # out of the way first: one that is half gone is no job any more
+                aside = where.with_name(f".letting-go-{secrets.token_hex(4)}")
+                os.replace(where, aside)
+                shutil.rmtree(aside)
+                gone += 1
+            except OSError as e:
+                self.say(f"JOB {who}/{key} not let go: {e}")
+        self.say(f"JOBS let go: {gone} that ended before {before.isoformat(timespec='minutes')}, asked by {caller}" + (" for everyone's" if callers is None else ""))
 
     def _admit(self, caller: str, data: dict, at: str | None) -> None:
         key = str(data.get("key"))
@@ -552,11 +571,14 @@ class Runner:
             self.let_go_of_packs()
         for running in (self.here, self.remote):
             for done in [i for i, a in running.items() if a.thread and not a.thread.is_alive()]:
-                del running[done]
+                ended = running.pop(done)
+                # A cancel that came once it no longer looked for one, with its job back in the line: the job's, still.
+                if ended.cancel.is_set() and (self.folder.state(ended.caller, ended.key) or {}).get("state") not in (None, *ENDED):
+                    self._end(ended.caller, ended.key, "cancelled")
         self._stop_for_memory()
         if self.stopping.is_set():
             return
-        if held := self._not_starting():
+        if held := self._not_starting() or (self.memory.no_new_jobs() if self.memory is not None else None):
             # Each waits on what it would wait on anyway; only one that would start now says it is held, and until
             # when at most, so that the hold is not taken for what keeps a job from starting when it is not.
             while self._next(held=held):
@@ -608,7 +630,7 @@ class Runner:
         named = {str(source.get("sha256")) for job in handed if isinstance(job, dict)
                  for source in (job.get("inputs") or {}).values() if isinstance(source, dict)}
         before = self.clock().timestamp() - PACK_KEPT_S
-        gone, freed = 0, 0
+        gone: dict[str, int] = {}  # its name (the hash of what is in it) -> its bytes
         for pack in sorted(blobs.glob("*.tgz")):
             if pack.name.removesuffix(".tgz") in named:
                 continue
@@ -624,11 +646,26 @@ class Runner:
                     os.replace(aside, pack)
                     continue
                 aside.unlink()
-                gone, freed = gone + 1, freed + seen.st_size
+                gone[pack.name.removesuffix(".tgz")] = seen.st_size
             except OSError as e:  # noqa: PERF203 - said, and the others are looked at
                 self.say(f"PACK {pack.name} not let go: {e}")
         if gone:
-            self.say(f"PACKS let go: {gone} no open job names ({freed / 2**20:.0f} MiB)")
+            whose = self._who_handed_in(gone)
+            by = {caller: [size for name, size in gone.items() if caller in whose.get(name, ("nobody",))]
+                  for caller in sorted({one for name in gone for one in whose.get(name, ("nobody",))})}
+            self.say(f"PACKS let go: {len(gone)} no open job names ({sum(gone.values()) / 2**20:.0f} MiB); handed in by "
+                     + ", ".join(f"{caller}: {len(sizes)} ({sum(sizes) / 2**20:.0f} MiB)" for caller, sizes in by.items()))
+
+    def _who_handed_in(self, names) -> dict[str, set[str]]:
+        """The callers of the jobs, ended ones among them, that name these packs. One no job names was packed and not
+        handed in (a dry run, or an answer of no)."""
+        found: dict[str, set[str]] = {}
+        for path in (self.folder.root / "jobs").glob("*/*/job.json"):
+            handed = (read_json(path) or {}).get("handed")
+            for source in (handed.get("inputs") or {}).values() if isinstance(handed, dict) else ():
+                if isinstance(source, dict) and str(source.get("sha256")) in names:
+                    found.setdefault(str(source["sha256"]), set()).add(path.parent.parent.name)
+        return found
 
     @staticmethod
     def _start(attempt: _Attempt, how) -> _Attempt:
@@ -722,7 +759,7 @@ class Runner:
         self._write(attempt.caller, attempt.key, state="running", waiting=None, attempts=attempts)
         self.say(f"JOB {attempt.caller}/{attempt.key} RUNNING on {device} (attempt {len(attempts)}"
                  + (f"; {room:.1f} GiB room for jobs, {attempt.job.memory_gib:g} asked" if room is not None else "") + ")")
-        with open(self.folder.job(attempt.caller, attempt.key) / "log.txt", "a", encoding="utf-8") as log:
+        with open(self.folder.job(attempt.caller, attempt.key) / "log.txt", "a", encoding="utf-8", opener=opened) as log:
             log.write(f"--- attempt {len(attempts)} on {device}, {attempts[-1]['started']} ---\n")
         return attempts
 
@@ -855,7 +892,8 @@ class Runner:
         except UnitLost as e:
             self.say(f"JOB {caller}/{key}: {unit.name} was lost ({e})")
             ended = {"end": "stopped", "reason": "device lost"}
-        log.write_text(ended.get("log") or "", encoding="utf-8")
+        with open(log, "w", encoding="utf-8", opener=opened) as f:
+            f.write(ended.get("log") or "")
         outcome = Outcome(ended["end"], ended.get("reason"), ended.get("detail"), ended.get("code"), ended.get("engine"),
                           ended.get("command"), ended.get("inputs") or {}, ended.get("outputs") or {}, ended.get("peak_memory_gib") or 0.0,
                           ended.get("memory") or [])

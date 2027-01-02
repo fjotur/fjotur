@@ -20,11 +20,14 @@ import json
 import os
 import pathlib
 import secrets
+from collections.abc import Collection
 from typing import Callable
 
+from ..only_the_owners import opened, own_folders
 from .spec import NAME, Refused, read
 
 Clock = Callable[[], datetime.datetime]
+ENDED = ("done", "failed", "cancelled")  # a job in one of these is not looked at again
 
 
 def now_utc() -> datetime.datetime:
@@ -35,7 +38,8 @@ def write_whole(path: pathlib.Path, data) -> None:
     """Write a file so that no reader ever sees half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f".{path.name}.{secrets.token_hex(4)}.part")
-    part.write_text(json.dumps(data, indent=1, default=str), encoding="utf-8")
+    with open(part, "x", encoding="utf-8", opener=opened) as f:  # what a job runs, and what became of it, is its owner's to read
+        f.write(json.dumps(data, indent=1, default=str))
     os.replace(part, path)
 
 
@@ -57,6 +61,47 @@ def summary(state: dict) -> dict:
     return state
 
 
+def ended_before(folder: Folder, before: datetime.datetime, callers: Collection[str] | None = None) -> list[tuple[str, str]]:
+    """The jobs (caller, key) that ended before ``before``, of these callers (None: everyone's): what may be let go of. Not
+    one that a job that has not ended reads from or comes after, nor one that says not when it ended."""
+
+    def needs(caller, job) -> set:
+        job = job if isinstance(job, dict) else {}
+        inputs = job.get("inputs") if isinstance(job.get("inputs"), dict) else {}
+        return {(caller, key) for key in (*(s.get("from") for s in inputs.values() if isinstance(s, dict)), *(job.get("after") or ()))}
+
+    jobs = [(who.name, path) for who in (sorted(folder.jobs.iterdir()) if folder.jobs.exists() else []) if who.is_dir()
+            for path in sorted(who.iterdir()) if path.is_dir()]
+    wanted, found = set(), []
+    for caller, path in jobs:
+        state = read_json(path / "state.json") or {}
+        if state.get("state") not in ENDED:
+            wanted |= needs(caller, (read_json(path / "job.json") or {}).get("handed"))
+            continue
+        try:
+            ended = datetime.datetime.fromisoformat(str(state.get("ended")))
+        except ValueError:
+            continue
+        if (callers is None or caller in callers) and ended < before:
+            found.append((caller, path.name))
+    for request in folder.pending():  # handed in, and not taken in yet
+        asked = read_json(request) or {}
+        wanted |= needs(asked.get("caller"), asked.get("job"))
+    return [one for one in found if one not in wanted]
+
+
+def bytes_in(folder: pathlib.Path) -> int:
+    """What the files in a folder come to; one that goes meanwhile counts for nothing."""
+    total = 0
+    for at, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(at, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
 def running_log(log: pathlib.Path, most: int = 8000) -> str:
     """The end of the log from the running attempt's own first line on (``--- attempt N …``)."""
     try:
@@ -76,6 +121,10 @@ class Folder:
         self.jobs = root / "jobs"
         self.cache = root / "cache"
         self.blobs = root / "blobs"  # what `fjotur run` packs at hand-in, named by its hash; kept while an open job names it
+
+    def close(self, say: Callable[[str], None]) -> None:
+        """What was handed in, what it printed and what it made: for this account alone, wherever the folder is."""
+        own_folders(self.root, ("requests", "jobs", "blobs", "runs"), say)
 
     def job(self, caller: str, key: str) -> pathlib.Path:
         return self.jobs / caller / key
@@ -264,6 +313,25 @@ class Desk:
             answer["fit"] = {k.removesuffix("_gib"): int(memory[k] // memory_gib) if memory.get(k) is not None else None
                              for k in ("now_gib", "usual_gib", "most_gib")}
         return answer
+
+    def clear(self, caller: str, days: float, everyones: bool = False, sure: bool = False) -> dict:
+        """The jobs that ended more than ``days`` ago, with their records, what they printed and what they made: how many
+        there are of whom and how much they take, and, with ``sure``, the job service asked to let them go. A caller's own;
+        ``everyones`` is for this machine's owner."""
+        self._caller(caller)
+        if everyones and caller != "owner":
+            raise Refused("refused", "only this machine's owner lets go of others' jobs")
+        if not days >= 0:
+            raise Refused("refused", "--older-than: days, 0 or more")
+        before = self.clock() - datetime.timedelta(days=days)
+        found = ended_before(self.folder, before, None if everyones else (caller,))
+        by = {who: [self.folder.job(who, key) for one, key in found if one == who] for who in sorted({who for who, _ in found})}
+        said = {"ended_before": before.isoformat(), "jobs": len(found),
+                "callers": {who: {"jobs": len(paths), "bytes": sum(map(bytes_in, paths))} for who, paths in by.items()}}
+        if sure and found:
+            self._drop({"what": "clear", "caller": caller, "everyones": everyones, "before": before.isoformat()})
+        return {**said, "clear": "asked" if sure and found else "nothing to let go of" if not found else
+                "not asked: their records, logs and outputs would be gone for good; say --yes to do it"}
 
     def cancel(self, caller: str, key: str) -> dict:
         state = self.result(caller, key)

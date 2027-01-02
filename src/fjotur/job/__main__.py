@@ -63,7 +63,7 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     command = argv[argv.index("--") + 1:] if "--" in argv else []  # run: the command, every word after --
     argv = argv[:argv.index("--")] if "--" in argv else argv
     parser = argparse.ArgumentParser(description="Jobs handed in to fjotur.")
-    parser.add_argument("what", choices=["submit", "run", "status", "result", "cancel", "room", "format", "hash", "work", "unit"])
+    parser.add_argument("what", choices=["submit", "run", "status", "result", "cancel", "clear", "room", "format", "hash", "work", "unit"])
     parser.add_argument("which", nargs="?", help="submit: a file (- for standard input); status: a key, group or batch (none: every job running or queued here); result, cancel: a key")
     parser.add_argument("--folder", default=None, help="where jobs are kept (default: jobs.toml here, else where this machine's job service keeps them, by its settings)")
     parser.add_argument("--files", action="store_true", help="hash: a folder's files too, each with its sha256")
@@ -74,6 +74,9 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
     parser.add_argument("--out", action="append", default=[], metavar="NAME",
                         help="run: a folder the command writes into, named {out:NAME} in the command; kept with the job")
     parser.add_argument("--output", default=None, help="result: send back this output's bytes instead of the record")
+    parser.add_argument("--older-than", type=float, metavar="DAYS", help="clear: jobs that ended more than so many days ago, with their records, logs and outputs")
+    parser.add_argument("--everyones", action="store_true", help="clear: every caller's, not yours alone (this machine's owner)")
+    parser.add_argument("--yes", action="store_true", help="clear: do it; without it, only how many there are and how much they take is said")
     parser.add_argument("--machine", help="work: what the record calls this machine")
     parser.add_argument("--threads", type=int, help="work: threads lent to command jobs; run: threads the command uses (default 1)")
     parser.add_argument("--memory-gib", type=float, help="work: memory lent to command jobs")
@@ -122,6 +125,11 @@ def main(argv=None, environ=os.environ, out=sys.stdout, cwd: pathlib.Path | None
             answer = desk.submit(caller, run_job(args, command, cwd or pathlib.Path.cwd(), environ))
             print(json.dumps(answer, ensure_ascii=False, indent=1, default=str), file=out)
             print(f"its state: python -m fjotur.job status {answer['key']}", file=out)
+            return 0
+        if args.what == "clear":
+            if args.older_than is None:
+                raise Refused("refused", "clear: --older-than DAYS says which")
+            print(json.dumps(desk.clear(caller, args.older_than, args.everyones, args.yes), ensure_ascii=False, indent=1), file=out)
             return 0
         if args.which is None and args.what == "status":  # no key: what runs and waits here now, one line each
             for line in open_lines(desk.open_jobs(caller)):
@@ -246,6 +254,7 @@ def work(folder: Folder, args, environ) -> int:
     from .host_memory import FIRST_WORD, HostMemory
 
     say = lambda line: print(line, flush=True)  # noqa: E731
+    folder.close(say)
     memory = HostMemory(first_word=os.environ.get(FIRST_WORD) == "1")
     ended = ending_on_input_or_signal(memory)
     units = None

@@ -13,6 +13,7 @@ back. The attempts it is on then are stopped and reported as yielded, so that th
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import pathlib
 import secrets
@@ -25,6 +26,7 @@ from typing import Callable
 
 from .. import wire
 from ..link import _context, _Link
+from ..only_the_owners import own_folders
 from ..where import Where, where_of
 from . import parts
 from .execute import Execution, Failed, Stopped, sha256_of, staged, tail, unstaged
@@ -71,15 +73,23 @@ class ProgramUnit:
         self._memory_stops: dict[int, set[str]] = {}  # a stop's id -> the attempts it stops that have not ended yet
         # id -> {"id", "stop": Event, "why": str, "mail": Queue, "gone": Event, "returning": bool, "holding": GiB, "worker"}
         self.attempts: dict[str, dict] = {}
+        self._telling = threading.Lock()  # held while the host is told how many: what it hears last is how it is
         self._serving = threading.Lock()  # held while a job service is put through to this unit
         self._waiting: set = set()  # the connections open at the meeting point
         self._not_connected = False  # the last thing said of the meeting point was that it could not be reached
+
+    def _say_running(self) -> None:
+        """For this machine's host, as the job service says its own: whether jobs run here, which an update would end."""
+        with self._telling:
+            self.say("JOBS NOW " + json.dumps({"running": len(self.attempts)}))
 
     def serve(self, address: tuple[str, int] | Where, secret: bytes, identity: str | None = None, spare: int = 2) -> None:
         """Wait at the pool's meeting point, as a program unit, under ``identity`` (its machine's credential) with
         ``spare`` connections open: one the meeting point may keep to ask whether this is still here, one the job
         service is put through to. Until told to end."""
         self.instance = secrets.token_hex(8)
+        own_folders(self.folder, ("work", "given"), self.say)  # other people's jobs: what they are given, print and make
+        self._say_running()  # none: a unit started again has none of those before
         where = where_of(address)  # given, or looked up on the home network before each connection
         threads = [threading.Thread(target=self._wait_at, args=(where, secret, identity or self.name), daemon=True)
                    for _ in range(spare)]
@@ -155,7 +165,7 @@ class ProgramUnit:
         send({"op": "hello", "protocol": PROTOCOL, "unit": self.name, "machine": self.machine, "platform": self.tools.platform(),
               "processor": self.tools.processor(), "threads": self.threads, "memory_gib": self.memory_gib,
               "free_memory_gib": self._free(), "seats": self.seats,
-              "cap_gib": self.memory.cap_gib()})
+              "cap_gib": self.memory.cap_gib(), "not_now": self.memory.no_new_jobs()})
         inbox: queue.Queue = queue.Queue()
 
         def read_all() -> None:
@@ -190,15 +200,17 @@ class ProgramUnit:
                     raise ConnectionError(message["why"])
                 attempt = self.attempts.get(message.get("attempt"))
                 if op == "run" and attempt is None:
-                    if len(self.attempts) >= self.seats or self.ending.is_set():
+                    not_now = self.memory.no_new_jobs()  # (sent before the job service heard so)
+                    if len(self.attempts) >= self.seats or self.ending.is_set() or not_now:
                         send({"op": "ended", "attempt": message["attempt"], "end": "stopped",
-                              "reason": "yielded" if self.ending.is_set() else "busy",
-                              "detail": f"{self.name} takes {self.seats} at once"})
+                              "reason": "yielded" if self.ending.is_set() or not_now else "busy",
+                              "detail": not_now or f"{self.name} takes {self.seats} at once"})
                     else:
                         attempt = {"id": message["attempt"], "stop": threading.Event(), "why": None, "mail": queue.Queue(),
                                    "gone": threading.Event(), "returning": False, "holding": 0.0, "began": time.monotonic()}
                         attempt["worker"] = threading.Thread(target=self._attempt, args=(message, send, attempt), daemon=True)
                         self.attempts[attempt["id"]] = attempt
+                        self._say_running()
                         attempt["worker"].start()
                 elif op == "cancel" and attempt:
                     attempt["why"] = message.get("why") or "cancelled"
@@ -206,7 +218,7 @@ class ProgramUnit:
                 elif op in ("part", "get", "received") and attempt:
                     attempt["mail"].put(message)
                 if time.monotonic() - said_alive >= ALIVE_EVERY or op in ("run", "cancel"):
-                    send({"op": "alive", "free_memory_gib": self._free(), "cap_gib": self.memory.cap_gib(),
+                    send({"op": "alive", "free_memory_gib": self._free(), "cap_gib": self.memory.cap_gib(), "not_now": self.memory.no_new_jobs(),
                           "holding": {a["id"]: round(a["holding"], 2) for a in list(self.attempts.values())}})
                     said_alive = time.monotonic()
         finally:
@@ -223,7 +235,7 @@ class ProgramUnit:
         under WSL, what Windows programs use too), never more than this system's own reading; nothing while the host
         says to take no new jobs."""
         own = self.tools.free_memory_gib()
-        if self.memory.not_taking():
+        if self.memory.not_taking() or self.memory.no_new_jobs():  # (0 also tells a job service from before ``not_now``)
             return 0.0
         room = self.memory.room_gib()
         return own if room is None else min(own, room)
@@ -322,6 +334,7 @@ class ProgramUnit:
             shutil.rmtree(given, ignore_errors=True)
             log.unlink(missing_ok=True)
             self.attempts.pop(attempt["id"], None)
+            self._say_running()
 
     def _pull(self, attempt: dict, send, name: str, size: int, into: pathlib.Path) -> None:
         """One input, asked for in parts; ``Stopped`` as soon as the attempt is to stop."""

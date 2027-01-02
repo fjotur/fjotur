@@ -25,12 +25,13 @@ prompt as before.
 
 from __future__ import annotations
 
+import math
 import queue
 import statistics
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .contract import ChunkRef, Sampling
@@ -40,7 +41,7 @@ from .coordinate import (
 )
 from .engine import CannotTakeBack, NoRoom
 from .place import DraftCosts
-from .starts import LEAST, Starts
+from .starts import LEAST, Kept, Starts
 from .dispatch import Dispatch, Helper, Queued, Running, StartCopy, StartMain, StartOnHelper, View, YieldMain
 
 _END = object()
@@ -55,6 +56,11 @@ class LineLost(Exception):
     def brief(self) -> str:
         """What a person is shown: the words themselves, unless a kind says them shorter (the whole stays ``str``)."""
         return str(self)
+
+
+# Said whole to whoever asks, and not as the cause in brackets (``NotServed.brief``): what is to be done stands in it.
+NOT_STARTED = ("The model has not started: the computer it runs on is short of memory. Closing some programs there, or keeping less "
+               "for its owner, lets it start.")
 
 
 class NotServed(LineLost):
@@ -96,6 +102,19 @@ class NoRoomHere(LineLost):
         return said if self.read is None else f"{said} (it stopped after reading {self.read} tokens of it)"
 
 
+class TooLongNow(LineLost):
+    """Not put in: the prompt fills every position of the layout that stands. It was taken while the model was served
+    for more, and laid out for fewer before the job was put in, or before it was carried on. ``tokens``: how long the
+    prompt is; ``context``: how many positions a request may fill now. Waiting does not help, and nothing was read."""
+
+    code = "too_long"
+
+    def __init__(self, tokens: int, context: int) -> None:
+        super().__init__(f"the prompt is {tokens} tokens; the model is served for at most {context} now, "
+                         "the prompt and the answer together")
+        self.tokens, self.context = tokens, context
+
+
 @dataclass(frozen=True)
 class Reading:
     """How far a job's prompt has been read, before anything of its answer: ``done`` positions of ``total``."""
@@ -115,6 +134,8 @@ class Busy(LineLost):
         self.retry_after = retry_after
 
 
+ENDING_S = 30.0  # a job that writes no more gives its seat up within this (what is under way ends first: a piece of a prompt
+                 # at the longest); one that has not is on a device that does not answer, and nobody knows when it will
 SEAT_TIMES_KEPT = 20  # how many of the main line's last seat holdings the wait for a seat is reckoned from
 
 
@@ -155,6 +176,9 @@ class _Job:
     carried: bool = False  # its work on the main line began from kept state
     reused: int = 0  # how many tokens of its prompt the main line did not read again, having begun from kept state
     began_from: str = ""  # the job whose kept state it began from
+    began_key: str = ""  # ... and what that state is kept as
+    opening: int = 0  # how many of its caller's prompt's last tokens open the answer; 0: not known
+    begins: int = 0  # how many of its first tokens any conversation with the same instructions and tools begins with; 0: not known
     prompt_ends: int = 0  # where its caller's prompt ends in its tokens (before what it wrote, where it is carried on)
     read_kept: bool = False  # the main line was asked to keep it as it stood when its prompt was read (once)
     common_kept: bool = False  # ... and as it stood where its prompt parted from what the line kept (once)
@@ -175,10 +199,11 @@ class _Job:
 class Answer:
     """The tokens of one job as they are decided, each with whether a helper
     wrote it. A helper's answer arrives in one piece. Before them there may
-    be ``Reading``: how far the main line has read the prompt."""
+    be ``Reading``: how far the main line has read the prompt. ``most``: how
+    many tokens it may be, which can be fewer than its caller asked for."""
 
     def __init__(self, jobs: JobQueue, job: _Job) -> None:
-        self._jobs, self._job, self._over = jobs, job, False
+        self._jobs, self._job, self._over, self.most = jobs, job, False, job.max_tokens
 
     def __iter__(self) -> Answer:
         return self
@@ -322,6 +347,11 @@ class JobQueue:
         self._names: set[str] = set()  # taken until every copy of the job has ended and been forgotten
         self._main_lost = 0  # seats of the main line that nobody can vouch for
         self._on_main: set[str] = set()  # jobs holding a seat of the main line
+        self._held = self._over = False  # nothing new is started; another line stands in this one's place
+        # Seats of it about to be free: whose, and since when that one writes no more (its answer given whole or failed, or
+        # its reader gone) and its devices have yet to confirm that it ended. Of the seat, not of the job: one answered by a
+        # helper is done with while its copy on the main line is still being stopped.
+        self._ending: dict[str, float] = {}
         self._on_helper: dict[str, set[str]] = {name: set() for name in self._helpers}
         # A copy that could not be confirmed stopped or forgotten. Its seat stays counted as taken.
         self.cleanup_errors: list[Exception] = []
@@ -350,6 +380,9 @@ class JobQueue:
         # the main line began it is in none of them.
         self.began = {"carried on": 0, "read whole": 0, "lost": 0}
         self.let_go_for_room = 0  # kept beginnings let go because a job's devices had no room for it
+        # Jobs that could not be kept as they stood when their prompt was read, and why the last could not (for the log).
+        self.not_kept, self.not_kept_why = 0, ""
+        self._gone_callers: set[str] = set()  # whose jobs are no longer kept (``forget_caller``)
         # Kept state that a copy on the main line had taken over and that could not be kept when
         # the copy was stopped for a helper's answer: the devices could not say where they stood.
         self.kept_lost_to_helpers = 0
@@ -358,40 +391,67 @@ class JobQueue:
         """The main line still remembers this job, having read these tokens: keep that for the same caller's later
         jobs, and forget the least lately used kept job if the line now keeps too many."""
         with self._lock:
-            job.kept = True
+            # (Of a batch's job while someone talks to the model, nothing: ``Starts.room_beside_people``.)
+            job.kept = stays = job.kind != "batch" or self._starts.room_beside_people(MAIN, job.name)
             # Nothing of the job it began from is let go here: only its own read prompt, once kept, takes that place.
-            let_go = self._starts.keep(job.name, job.caller, MAIN, read, back=self._goes_back, held=0, prompt=job.prompt_ends)
-        for kept in let_go:
-            self._forget(self._main, kept.key)
-            with self._lock:
-                self._names.discard(kept.key)
+            let_go = self._starts.keep(job.name, job.caller, MAIN, read, back=self._goes_back, held=0, prompt=job.prompt_ends,
+                                       batch=job.kind == "batch") if stays else []
+        if not stays:
+            self._forget(self._main, job.name)
+        self._let_go(let_go)
 
     def _keep_read(self, job: _Job, reach: int, common: bool = False) -> None:
         """Keep the job as it stands, having read the first ``reach`` tokens of its prompt: a copy on every device of
         the main line, for the same caller's later jobs. Not kept where a device has no room for the copy, or no
         longer has the job: the job goes on as it would have. ``common``: it stands where its prompt parts from what
-        the line kept, and is kept for the caller's next new conversation rather than for this one's next turn."""
+        the line kept, and is kept for the caller's next new conversation rather than for this one's next turn.
+
+        What this one takes the place of is let go before the copy is made, so that the line never holds more at once
+        than it was laid out for: all but the state the job began from, which stays until the copy is there and is
+        what the next turn goes on from where it could not be made."""
         key = f"{job.name}@{'common' if common else 'read'}"
         with self._lock:
-            if key in self._names:
+            if key in self._names or job.caller in self._gone_callers:
+                return
+            if job.kind == "batch" and not self._starts.room_beside_people(MAIN, job.name, common):
+                return
+            if common and not self._starts.worth_a_place(MAIN, job.caller, reach):
                 return
             self._names.add(key)
+            let_go = self._starts.keep(key, job.caller, MAIN, job.tokens[:reach], back=self._goes_back, held=0, job=job.name,
+                                       replaces=job.began_from if job.began_from and job.began_from != job.name else None,
+                                       common=common, opens=job.tokens[reach:job.prompt_ends] if job.opening and not common else (), batch=job.kind == "batch")
+        self._let_go(kept for kept in let_go if kept.key != job.began_key)
+        began = [kept for kept in let_go if kept.key == job.began_key]
         try:
             fork_from(self._main, job.name, key, reach)
-        except Exception:  # noqa: BLE001 - no room for the copy, or a device that could not: nothing is kept
+        except Exception as error:  # noqa: BLE001 - no room for the copy, or a device that could not: it is not kept
             self._forget(self._main, key)
             with self._lock:
                 self._names.discard(key)
+                self._starts.drop(key)
+                for kept in began:
+                    self._starts.put_back(kept)
+                self.not_kept, self.not_kept_why = self.not_kept + 1, str(error) or type(error).__name__
             return
         with self._lock:
-            let_go = self._starts.keep(key, job.caller, MAIN, job.tokens[:reach], back=self._goes_back, held=0, job=job.name,
-                                       replaces=job.began_from if job.began_from and job.began_from != job.name else None,
-                                       common=common)
             self.kept_in_common += common
-        for kept in let_go:
-            self._forget(self._main, kept.key)
+        self._let_go(began)
+
+    def forget_caller(self, caller: str) -> int:
+        """Let go of all that is kept of this caller's jobs, on every device of the main line; how many states. A job of
+        its that still writes goes on to its end and is not kept, nor is any that comes after."""
+        with self._lock:
+            self._gone_callers.add(caller)
+            kept = self._starts.of(caller)
+        self._let_go(kept)
+        return len(kept)
+
+    def _let_go(self, kept: Iterable[Kept]) -> None:
+        for each in kept:
+            self._forget(self._main, each.key)
             with self._lock:
-                self._names.discard(kept.key)
+                self._names.discard(each.key)
 
     def submit(
         self,
@@ -406,6 +466,8 @@ class JobQueue:
         caller: str = "",
         within: Within | None = None,
         prompt_ends: int | None = None,
+        opening: int = 0,
+        begins: int = 0,
     ) -> Answer:
         """Put a job in the line. Its answer ends after ``max_tokens``, or
         earlier after a token in ``stop``. ``kind`` and ``behind`` are what the
@@ -418,13 +480,20 @@ class JobQueue:
         device that chooses says it draws so. ``prompt_ends``: where the
         caller's prompt ends in ``tokens`` (all of them where not said; a job
         carried on with what it wrote says where), for a line that keeps a job
-        as it stood when its prompt was read."""
+        as it stood when its prompt was read. ``opening``: how many of that
+        prompt's last tokens open the answer (``ChatCodec.opening``): it is
+        kept as it stood before them. ``begins``: how many of its first tokens
+        any conversation with the same instructions and tools begins with
+        (``ChatCodec.begins``): on a line that keeps what new ones have in
+        common, that is kept from the first of them on."""
         with self._lock:
             if job in self._names:
                 raise ValueError(f"a job called {job} is already in the line")
+            if self._over:
+                raise LineLost("another layout stands")
             if self._main_lost >= self._main_seats:
                 raise LineLost(self._why_lost())
-            if within is not None and not chooses_within(self._main):
+            if within is not None and within.narrows and not chooses_within(self._main):
                 raise ValueError("the device that chooses this line's tokens does not choose within a set of them")
             if sampling.narrowed and not draws_narrowed(self._main):
                 raise ValueError("the device that chooses this line's tokens does not draw with top_k, top_p or penalties")
@@ -438,7 +507,8 @@ class JobQueue:
             self._names.add(job)
             entry = self._jobs[job] = _Job(job, list(tokens), max_tokens, sampling, frozenset(stop), kind=kind, behind=behind,
                                            machines=None if machines is None else frozenset(machines), caller=caller,
-                                           within=within, prompt_ends=len(tokens) if prompt_ends is None else prompt_ends)
+                                           within=within, prompt_ends=len(tokens) if prompt_ends is None else prompt_ends,
+                                           opening=opening, begins=begins)
             self._step()
         return Answer(self, entry)
 
@@ -493,6 +563,19 @@ class JobQueue:
         with self._lock:
             return not (set(self._jobs) - {name}) and not len(self._starts)
 
+    def in_work(self) -> dict[str, int]:
+        """How many jobs of this line are in work on each device: its seats on the main line, and on each helper."""
+        with self._lock:
+            found = {agent.name: len(self._on_main) for agent, _ in self._main}
+            for helper, jobs in self._on_helper.items():
+                found[helper] = found.get(helper, 0) + len(jobs)
+            return found
+
+    def writing(self) -> frozenset[str]:
+        """The jobs that hold a seat of the main line now."""
+        with self._lock:
+            return frozenset(self._on_main)
+
     def free_seats(self) -> int:
         """Seats of the main line that no job holds: a seat a job has left counts once its devices have confirmed it."""
         with self._lock:
@@ -500,19 +583,29 @@ class JobQueue:
 
     def expected_wait(self) -> float | None:
         """Seconds an interactive job put in now is reckoned to wait for a seat of the main line: 0 when one is free,
-        or held by a batch job that would step aside for it; otherwise from how long the last jobs held their seats
+        held by a batch job that would step aside for it, or by a job that writes no more (its answer given, or its reader
+        gone) and has waited less than ``ENDING_S`` for its devices to confirm it; otherwise from how long the last jobs held their seats
         (the middle one), for each interactive job already waiting and the half of a holding still left of the one
         it will follow, shared over the seats. None while no job has held a seat and given it up yet."""
         with self._lock:
             seats = max(self._main_seats - self._main_lost, 1)
-            open_now = seats - len(self._on_main) + sum(
-                1 for name in self._on_main if name in self._jobs and self._can_yield(self._jobs[name]))
+            # (A seat that was lost stays among those held, so it is taken off once: from all there were.)
+            now = self._clock()
+            open_now = self._main_seats - len(self._on_main) + sum(
+                1 for name in self._on_main if now - self._ending.get(name, -math.inf) < ENDING_S
+                or name in self._jobs and self._can_yield(self._jobs[name]))
             ahead = sum(1 for job in self._jobs.values() if not job.on_main and job.kind != "batch")
             if ahead < open_now:
                 return 0.0
             if not self._held_for:
                 return None
             return statistics.median(self._held_for) * (ahead - max(open_now, 0) + 0.5) / seats
+
+    def _ends(self, job: _Job) -> None:
+        """The job writes no more: said before its reader hears of it, who may ask again at once (``expected_wait``)."""
+        with self._lock:
+            if job.name in self._on_main:
+                self._ending.setdefault(job.name, self._clock())
 
     def _seat_taken(self, job: _Job) -> None:
         self._on_main.add(job.name)
@@ -522,6 +615,7 @@ class JobQueue:
         if job.name in self._on_main and job.seated_at is not None:
             self._held_for.append(self._clock() - job.seated_at)
         self._on_main.discard(job.name)
+        self._ending.pop(job.name, None)
         job.seated_at = None
 
     def waiting(self) -> list[str]:
@@ -568,9 +662,29 @@ class JobQueue:
                 and job.within is None  # where a form stands is not carried over to where it would go on
                 and not job.step_aside.is_set() and not job.stop.is_set())
 
+    def hold(self, held: bool = True) -> None:
+        """Start nothing more, so that the line empties: what is written goes on, and what is put in waits in its place
+        until this is taken back or the line is ``over``."""
+        with self._lock:
+            self._held = held
+            self._step()
+
+    def over(self) -> None:
+        """Another line stands in this one's place. What is written here goes on for as long as its devices let it; the
+        jobs that wait are told that they lost their line, in order, and nothing more is taken in (``LineLost``)."""
+        with self._lock:
+            self._over = True
+            for job in [job for job in self._jobs.values() if not job.on_main]:
+                job.on_main = True
+                if job.hedge is None:
+                    job.out.put(LineLost("another layout stands"))
+                    self._finish(job)
+                else:  # its helper may still answer; if not, the main line's refusal reaches the reader (as ``_seat_lost``)
+                    job.main_free.set()
+
     def _step(self) -> None:
         with self._lock:
-            while True:
+            while not self._held and not self._over:
                 actions = self._rule.decide(self._view())
                 if not actions:
                     return
@@ -680,7 +794,7 @@ class JobQueue:
                 if released:
                     self._seat_freed(job)
                 elif job.name in self._on_main:
-                    self._seat_lost()
+                    self._seat_lost(job)
             elif released:
                 self._on_helper[job.helper].discard(job.name)
             if released:
@@ -717,7 +831,7 @@ class JobQueue:
             self._keep_job(job, read)
         with self._lock:
             # The answer may have been cut short in the meantime, by a failure or by its reader.
-            keeping = job.kept and not job.broken and not job.stop.is_set()
+            keeping = job.kept and not job.broken and not job.stop.is_set() and job.caller not in self._gone_callers
             if not keeping:
                 self._starts.drop(job.name)
                 job.kept = False
@@ -737,10 +851,11 @@ class JobQueue:
         cause = repr(self.cleanup_errors[-1]) if self.cleanup_errors else "not recorded"
         return f"the main line has no usable seat left; last cause: {cause}"
 
-    def _seat_lost(self) -> None:
+    def _seat_lost(self, of: _Job) -> None:
         """A seat of the main line stays counted as taken for good. When it was
         the last one, nothing that waits can ever start there: say so now
         instead of leaving the jobs waiting."""
+        self._ending.pop(of.name, None)
         self._main_lost += 1
         if self._main_lost < self._main_seats:
             return
@@ -779,9 +894,11 @@ class JobQueue:
                         job.copy_used = True
                         self.copies["used"] += 1
                 job.out.put(item)
+            self._ends(job)
             job.out.put(_END)
             whole = True
         except Exception as error:
+            self._ends(job)
             job.out.put(error)
         finally:
             # The answer is out, and the helper's copy has no further use. Without keeping, neither
@@ -821,10 +938,19 @@ class JobQueue:
             def start():
                 feed = self._begin(job)
                 before, total = len(job.tokens) - len(feed), len(job.tokens)  # what was kept counts as read
-                upto = job.prompt_ends - 1  # all of the prompt but its last token, which gives the scores the answer begins from
+                # All of the prompt but what opens the answer; at least its last token, which gives the scores the
+                # answer begins from, is left to read.
+                upto = job.prompt_ends - max(1, job.opening)
                 if self._keep_common > 0 and not job.common_kept:
                     with self._lock:
                         parts = self._starts.shares(job.caller, MAIN, job.tokens)
+                    if job.begins - before >= self._keep_least:
+                        # Nothing kept has its instructions and tools: they are kept now, though no second conversation has
+                        # been seen to share them. By the time one comes this one may be gone: a coding tool sums a long
+                        # conversation up as another conversation, with other instructions, which takes the place of the one
+                        # that is kept, and then goes on under the first instructions with another first message (2026-12-22,
+                        # OpenCode: eight times in an evening those were read again).
+                        parts = job.begins
                     if parts - before >= self._keep_least and parts < upto:
                         # Its prompt begins as a kept job does for longer than the line could carry on from: read to
                         # where the two part and keep the job as it stands there, for the next that begins so. Once,
@@ -878,9 +1004,11 @@ class JobQueue:
                     cut_short = stepped = True  # its seat is given up once its devices say it has ended (below)
                     break
             if not stepped:
+                self._ends(job)
                 job.out.put(_END)
         except Exception as error:
             failed = True
+            self._ends(job)
             job.out.put(error)
         finally:
             stream.close()
@@ -889,7 +1017,7 @@ class JobQueue:
             # A beginning shorter than the least worth starting from is never taken up, and kept it would push out a
             # longer one (a conversation's): a short side request (a title, a summary) is not kept.
             keeping = (self._keep > 0 and written and len(job.tokens) + len(written) - 1 >= self._keep_least
-                       and not (cut_short or failed or job.guessed or job.stop.is_set()))
+                       and not (cut_short or failed or job.guessed or job.stop.is_set() or job.caller in self._gone_callers))
             try:
                 if keeping:
                     ended_for_sure(self._main, job.name, self._ask_every)  # ended, and still remembered
@@ -901,7 +1029,7 @@ class JobQueue:
             except Exception as error:
                 with self._lock:
                     self.cleanup_errors.append(error)
-                    self._seat_lost()
+                    self._seat_lost(job)
             else:
                 if keeping:
                     self._keep_job(job, job.tokens + written[:-1])  # the token written last has not been read back
@@ -986,10 +1114,13 @@ class JobQueue:
             self.began["carried on"] += 1
             # What several conversations begin with is not this one's turn before: nothing of that job is let go
             # when this one's read prompt is kept.
-            job.carried, job.reused, job.began_from = True, upto, "" if kept.common else kept.job
+            job.carried, job.reused, job.began_from, job.began_key = True, upto, "" if kept.common else kept.job, kept.key
+            let_go = self._starts.goes_on_otherwise(kept.key, job.tokens) if upto == len(kept.tokens) else []
+        self._let_go(let_go)
         return job.tokens[upto:]
 
     def _abandon(self, job: _Job) -> None:
+        self._ends(job)
         with self._lock:
             job.stop.set()
             never_started = job.hedge is None and not job.on_main

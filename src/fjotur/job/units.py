@@ -8,10 +8,11 @@ never writes a job's state: it reports on the attempt it was given, and this sid
 
 Messages, here to a unit first: ``describe``; then, unit to here:
 
-    hello   {protocol, machine, platform, processor, threads, memory_gib, free_memory_gib, seats?, busy?, cap_gib?}  the answer
+    hello   {protocol, machine, platform, processor, threads, memory_gib, free_memory_gib, seats?, busy?, cap_gib?, not_now?}  the answer
             to describe; memory_gib null: no fixed amount, only what is free (free_memory_gib, the host's room there)
-    alive   {free_memory_gib, holding?, leaving?, cap_gib?}  every few seconds; holding: attempt -> the GiB its command holds
-            now; leaving: its owner is taking it back (an attempt sent after all is answered as yielded)
+    alive   {free_memory_gib, holding?, leaving?, cap_gib?, not_now?}  every few seconds; holding: attempt -> the GiB its command holds
+            now; leaving: its owner is taking it back (an attempt sent after all is answered as yielded); not_now: why it
+            takes none for now, null once it does again
     started {attempt, pid}
     ended   {attempt, end, reason, detail, code, engine, command, inputs, outputs, peak_memory_gib, memory, log}
             outputs: name -> {sha256, bytes, directory, returned, size}: size is what crosses (a folder as a tar)
@@ -68,6 +69,7 @@ class Unit:
     cap_gib: float | None = None  # what its machine's owner lends at most, beyond the models there
     lost: bool = False
     leaving: bool = False  # its owner is taking it back: nothing more is sent to it
+    not_now: str | None = None  # why nothing is sent to it for now (it is being updated); what runs there goes on
     running: dict = dataclasses.field(default_factory=dict)  # attempt -> {threads, memory_gib, holding}: what it was given
     mail: dict = dataclasses.field(default_factory=dict)  # attempt -> the queue of what the unit said of it
     sending: threading.Lock = dataclasses.field(default_factory=threading.Lock)
@@ -83,6 +85,8 @@ class Unit:
         (each one's share less what it holds already): other work on the machine counts too."""
         if self.leaving:
             return f"{self.name} is being taken back by its owner"
+        if self.not_now:
+            return f"{self.name} takes no new job for now: {self.not_now}"
         with self.keeping:
             given = list(self.running.values())
         if len(given) >= self.seats:
@@ -164,7 +168,8 @@ class UnitServer:
                             str(hello.get("processor", "")), int(hello["threads"]),
                             float(hello["memory_gib"]) if hello.get("memory_gib") is not None else None,
                             float(hello["free_memory_gib"]), link, self.clock(), max(1, int(hello.get("seats", 1))),
-                            cap_gib=float(hello["cap_gib"]) if hello.get("cap_gib") is not None else None)
+                            cap_gib=float(hello["cap_gib"]) if hello.get("cap_gib") is not None else None,
+                            not_now=str(hello["not_now"]) if hello.get("not_now") else None)
             except Exception as e:  # noqa: BLE001 - not reachable now: tried again after a while
                 self.failed[name] = now
                 self.say(f"UNIT {name} not reached: {e}")
@@ -187,6 +192,8 @@ class UnitServer:
                     if "cap_gib" in message:
                         unit.cap_gib = float(message["cap_gib"]) if message["cap_gib"] is not None else None
                     unit.leaving = unit.leaving or bool(message.get("leaving"))
+                    if "not_now" in message:
+                        unit.not_now = str(message["not_now"]) if message["not_now"] else None
                     with unit.keeping:
                         for attempt, gib in (message.get("holding") or {}).items():
                             if attempt in unit.running:

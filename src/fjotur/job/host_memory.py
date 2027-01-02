@@ -7,6 +7,9 @@ now; a stop asks for one job here (the newest worth stopping) or all of them to 
 the system's free memory alone would let a job in that the host stops at its first look. Otherwise, before the host
 has said anything nothing here changes. Once it has, a host that has gone quiet for ``QUIET_S`` by this process's own clock
 lets no new job start.
+
+The host says one thing more on the same input, on a line of its own: ``no_new_jobs``, why none starts here for now
+whatever memory there is (this machine is being updated), or null once they may again.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ class HostMemory:
         self.clock, self.first_word = clock, first_word
         self._lock = threading.Lock()
         self._word: dict | None = None
+        self._no_new: str | None = None
         self._heard_at: float | None = None
         self._handled: set[int] = set()
         self._born = clock()
@@ -34,7 +38,10 @@ class HostMemory:
             word = json.loads(line)
         except ValueError:
             return
-        if isinstance(word, dict) and "room_gib" in word:
+        if isinstance(word, dict) and "no_new_jobs" in word:
+            with self._lock:
+                self._no_new = str(word["no_new_jobs"]) if word["no_new_jobs"] else None
+        elif isinstance(word, dict) and "room_gib" in word:
             with self._lock:
                 self._word, self._heard_at = word, self.clock()
 
@@ -59,6 +66,11 @@ class HostMemory:
         from before it said this."""
         with self._lock:
             return None if self._word is None or self._word.get("most_gib") is None else float(self._word["most_gib"])
+
+    def no_new_jobs(self) -> str | None:
+        """Why the host has no new job start here, for a reason other than memory; or None."""
+        with self._lock:
+            return self._no_new
 
     def not_taking(self) -> str | None:
         """Why no new job starts here now, or None."""
