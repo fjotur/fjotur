@@ -8,6 +8,29 @@ export interface ModelRole {
   total_bytes?: number;
   error?: string | null;
   no_room?: boolean;
+  disconnected?: boolean; // its file is linked to, on a disk that is not connected: the host looks again by itself
+}
+
+// A model's files on one machine: what deleting them would free there, everything beside the model counted, and how the last
+// deleting asked for went. `by` is the machine it was asked on.
+export interface ModelFiles {
+  disk_bytes?: number;
+  removal?: FilesRemoval | null;
+}
+export interface FilesRemoval {
+  state: "waiting" | "done" | "failed";
+  at: number;
+  by: string;
+  freed_bytes?: number;
+  why?: "in_use" | "own_use" | "own_folder" | "not_ours" | "link" | "expired" | "unknown_model" | "error" | null;
+  words?: string | null; // in the host's own words, where no code says it
+}
+
+// A graphics card this machine has and Fjotur does not use yet, by its maker (amd, intel); model null where not known.
+export interface UnusedCard {
+  kind: string;
+  model: string | null;
+  memory_total_bytes: number | null;
 }
 
 export type ModelRoles = Record<string, ModelRole>; // by role: whole, front, weights
@@ -19,6 +42,8 @@ export interface Unit {
   kind?: string; // nvidia, mac, cpu
   model?: string; // as the system names it, e.g. "NVIDIA GeForce RTX 4070 Ti"
   does?: "model" | "commands"; // what it is lent for: a model's layers (unsaid) or command jobs
+  hours?: string | null; // lent only in these hours, by that machine's clock
+  open?: boolean; // whether it is within them now
   jobs?: JobsNow | null; // a unit lent to command jobs: what it is running now (unsaid by older hosts)
 }
 
@@ -52,10 +77,10 @@ export type MemoryShort =
 
 export interface MemoryState {
   keep_free_gib: number | null;
-  keep_free_default_gib: number;
+  keep_free_default_gib: number | null; // null, as total_gib, until a host that has just started has read its memory
   lend_at_most_gib: number | null;
   short_of_memory: ShortOfMemory;
-  total_gib: number;
+  total_gib: number | null;
   available_gib: number | null;
   limit_gib: number | null; // Linux: the most a container or a service lets Fjotur have; null where nothing does
   pressure: string | null;
@@ -63,8 +88,25 @@ export interface MemoryState {
   room_gib: number | null; // what command jobs may still take
   taking_jobs: boolean;
   short: MemoryShort | null; // why memory is short now; null while there is enough
-  stepped_aside: Record<string, { for_s: number; back_after_s: number }> | string[]; // model units moved off for memory
+  // Model units stopped for memory: the soonest each is tried again, and how much more has to be free by then (0:
+  // enough is). An older host says neither why nor how much, or the names alone.
+  stepped_aside: Record<string, { for_s: number; back_after_s: number; why?: MemoryShort | null; lacks_gib?: number | null } & NotStarted> | string[];
   last: { code: string; ago_s: number; units?: string[]; jobs?: string[] } | null;
+}
+
+// Units that have not run since the host started, for want of memory: they start once there has been room for up to a minute.
+export interface NotStarted {
+  not_started?: boolean;
+  shortage?: ShortHere | null; // what would make room; null once there is
+}
+
+// What a machine tells its pool of its model units stopped for memory (docs/web-api.md, `aside`).
+export interface MemoryAside extends NotStarted {
+  units?: string[];
+  why?: MemoryShort | null; // why they were stopped
+  short?: MemoryShort | null; // why memory is short there now; null while there is enough
+  back_after_s?: number | null;
+  lacks_gib?: number | null;
 }
 
 // Why a machine is held, as a code the page translates (the host's sentence is for logs).
@@ -91,6 +133,7 @@ export interface ServeChange {
   at: number;
   why: string | null; // what the front said, in English
   code?: "no_room" | "cannot" | "timeout" | "starts" | null; // went_back: the kind of reason
+  waiting?: MemoryAside | null; // loading, and out for its owner's memory: what it waits for, as of when the page asked
   missing?: PlacedModel["missing"]; // went_back for want of memory: what would have made it fit
 }
 
@@ -102,6 +145,7 @@ export interface Status {
   role?: "owner" | "supplier"; // what this machine may see; the driver decides, this is for showing
   paused?: boolean;
   yielding?: { held: boolean; why?: string; for?: HeldFor | null };
+  unused?: UnusedCard[];
   lendable?: Record<string, Lendable>; // by unit name as the settings call it (cpu, card), not machine.unit
   yield?: YieldRules;
   lent?: Record<string, Unit>;
@@ -109,6 +153,12 @@ export interface Status {
   disk_free_bytes?: number;
   network?: NetworkLink;
   serve_change?: ServeChange | null; // on the driver
+  model_files?: Record<string, ModelFiles>; // not from a host that cannot delete them
+  files_gone?: { model: string; freed_bytes: number; at: number; by: string }[]; // deleted here from another machine, until this one's owner has seen it
+  downloads?: string[]; // on the driver: the models being downloaded without being served, one whose download failed too
+  // By model: how many GiB more would have to be free here to serve it, by the rule models are stopped by; 0: there is
+  // room. Only on a driver whose own memory is all the pool is lent.
+  would_lack_gib?: Record<string, number>;
   pool_network?: "home network" | "tailnet"; // on the driver: how the pool's machines reach it
 }
 
@@ -149,10 +199,22 @@ export interface PlacedModel {
   // The positions one request may fill now, and for each length the owner may choose whether it fits on the devices
   // here now (docs/web-api.md, PUT /api/context).
   context?: number;
+  // The length its owner chose, where less memory lent now makes it shorter; and when it is that long again, where a machine
+  // lent only in its hours is what is missing (Unix seconds).
+  context_asked?: number;
+  context_back_at?: number | null;
+  context_for_kept?: boolean; // the length chosen has room, but not beside the conversations its owner chose to keep
   contexts?: Record<string, ContextFit>;
   // Answered conversations kept, so that a next turn does not read again what came before; why not more stays in
   // pool.json (kept_why) for those who look there.
   kept?: number;
+  seats?: number; // requests it answers at once
+  seats_asked?: number | null; // what its owner chose; null: the pool finds the number itself
+  // For each number the owner may choose, whether it fits at the length served now. They are worked out one after another: one
+  // that is not there yet is not known.
+  seat_choices?: Record<string, ContextFit>;
+  // Where none is kept: with how many requests at once some would be; null where fewer would not do either.
+  kept_if?: { seats: number; kept: number } | null;
   // The model as laid out, by device: what the layout counts on there (its weights and what every seat remembers at
   // the context served) and what is loaded now, in GiB.
   holds?: Record<string, { loaded_gib?: number; planned_gib?: number; room_gib?: number }>;
@@ -166,10 +228,12 @@ export type ContextFit =
 export interface MachineReport {
   display_name?: string; // the name someone gave it; the key stays the machine's own name
   models?: Record<string, ModelRoles>;
+  model_files?: Record<string, ModelFiles>;
   disk_free_bytes?: number;
   paused?: boolean;
   held?: string | null;
   held_for?: HeldFor | null;
+  aside?: MemoryAside | null; // model units there stopped for memory; an older host does not say
   units?: Record<string, Unit>;
   reported_at?: number;
   role?: "owner" | "supplier"; // as the driver gave it: a supplier's machine runs nothing that holds what is asked
@@ -185,15 +249,21 @@ export interface Pool {
   http_port?: number;
   driver?: string; // the driver's machine name
   via?: string; // on a member: the driver this copy came from
-  age_s?: number; // on a member: how long ago it came
+  age_s?: number | null; // how many seconds ago it was written here; on a member, how long ago it came
+  said_at?: number; // when the driver's front said it, by the driver's clock, as `reported_at` of its machines is
   stale?: boolean; // on a member: the driver has not answered for a while; this is the last copy
   version?: string; // the driver's own fjotur version
+  // On the driver: the machines whose own programs may ask the pool's API. Left out where that is not known, or by an older host.
+  api_on?: string[];
+  // The most lent to models at once in the day ahead, and when that first begins (null: already) and ends (null: not
+  // within the day). Null: nothing is lent. A sum: whether a model fits is still the layout's to say.
+  lent_most?: { bytes: number; from: number | null; until: number | null } | null;
   wire_versions?: [number, number];
 }
 
-// Why this machine's host has no pool to give: it never reached the driver, its role may not see the pool, or it is
-// an older host that only the driver answers on. `driver` names the driver when the host knows it.
-export type PoolGone = "driver_unreachable" | "not_allowed" | "not_driver";
+// Why this machine's host has no pool to give: it never reached the driver, its role may not see the pool, it was
+// taken out of it (the pool knows its credential no more), or it is an older host that only the driver answers on. `driver` names the driver when the host knows it.
+export type PoolGone = "driver_unreachable" | "not_allowed" | "taken_out" | "not_driver";
 export interface NoPool {
   noPool: PoolGone;
   driver: string | null;
@@ -202,7 +272,10 @@ export interface NoPool {
 export interface Catalog {
   // `size` is the file, which is what a download takes; `in_memory` what of it a device keeps in memory, where a part
   // is read from the disk as it is needed. Without it, all of the file is.
-  models: Record<string, { layers: number; whole?: { size: number; in_memory?: number } }>;
+  // `coding`: whether a coding tool gets work done with it, where that was tried; left out where it was not.
+  // `slow_without_card`: it writes slowly where no NVIDIA card holds all of it; left out by older hosts, and where it is not so.
+  // `retired`: a pool that serves it goes on, and it is not chosen anew; `instead` is the model that takes its place.
+  models: Record<string, { layers: number; whole?: { size: number; in_memory?: number }; coding?: "no" | "recommended"; slow_without_card?: boolean; retired?: { instead: string } }>;
 }
 
 export interface Endpoint {
@@ -224,6 +297,10 @@ export interface Reading {
   done: number;
   total: number;
 }
+
+// What the pool said last of a message sent, before anything is written: it waits for its turn, behind so many where
+// that is known, or its prompt is being read, with how far where the devices can say.
+export type Before = { kind: "queued"; ahead: number | null } | { kind: "reading"; reading: Reading | null };
 
 // What sharing to the device catalog would send (docs/web-api.md "機器圖鑑的報告"): only these fields, no names.
 export interface CatalogReport {
@@ -259,6 +336,7 @@ export type BadgeId = "combined" | "three" | "mac_nvidia" | "big_model" | "milli
 export type RecordEvent =
   | { at: number; code: "installed" }
   | { at: number; code: "machine_joined"; kind: DeviceKind }
+  | { at: number; code: "machine_left"; kind: DeviceKind; months?: number } // months: how long it was in the pool, where that is known
   | { at: number; code: "model_first"; model: string; machines: number }
   | { at: number; code: "badge"; badge: BadgeId; model?: string; machines?: number; write_per_s?: number };
 export interface PoolRecord {
@@ -268,6 +346,39 @@ export interface PoolRecord {
   badges: { id: BadgeId; at: number }[];
   events: RecordEvent[]; // oldest first
   tokens_written: number;
+}
+
+// The pool's card: what stands on it and what its rings are drawn from. Kept on this computer only, and asked for apart
+// from the record with the page's token, since it tells which months the computers were used in.
+export type RingKind = "mac" | "nvidia" | "amd" | "cpu";
+export interface CardComputer {
+  id: string; // stands for the computer in `months`; not its name
+  kind: RingKind | null; // null: it has worked and has not said yet what it is
+  tier_gb: number | null; // memory, rounded down to a common size
+  joined: string; // "2025-11"
+  left: string | null; // the month it was found gone; it may have done work in it, and comes back as itself
+}
+export interface PoolCard {
+  name: string | null;
+  since_month: string; // both months by the driver's clock
+  this_month: string;
+  computers: CardComputer[]; // as they joined, those that left too
+  memory_tier_gb: number | null; // of the computers still in the pool, together
+  largest_model: string | null;
+  tokens: number; // to two figures
+  backup_saved?: string | null; // the month its record was last handed out to be saved from this computer
+  level?: PoolRecord["level"]; // as in the record
+  milestones?: { id: string; on: string | null }[];
+  months: { month: string; work: Record<string, number> }[]; // the months it was used, oldest first: layers times tokens. May be none
+}
+
+// What is in a file saved from a pool's record, and what the record here would be with it. Someone else may have made the
+// file, so its words are shown as words alone.
+export interface RecordLook {
+  saved_at: number;
+  found: { card: PoolCard; level: PoolRecord["level"] };
+  after: { card: PoolCard; level: PoolRecord["level"] };
+  adds: boolean; // false: all of it is here already
 }
 
 // A batch: many pieces of the same work, one instruction and one model (docs/web-api.md "批次"). Only the driver keeps
@@ -402,10 +513,21 @@ export interface SetupModel {
   name: string;
   short: string;
   size_gib: number; // the download
-  needs_gib: number; // what this machine must lend to hold it alone: an estimate (weights ÷ 0.9) until the first start measures it
+  needs_gib: number | null; // what this machine must lend to start it alone: an estimate until the first start measures it; null where it cannot be told
+  starts_gib?: number | null; // what it takes to start; between this and needs_gib its model may stop now and then, and its owner may have the pool all the same (`anyway`)
   fits_here: boolean; // on this machine alone, as it lends now
+  shortage?: ShortHere | null; // one that does not fit now, as this machine could make room for it (or none could be made for any: `unfit`); none for one that needs another machine
   downloaded: boolean;
   default: boolean;
+}
+// What a model lacks on a machine short of memory, and what would make room for it, as the host works it out.
+export interface ShortHere {
+  available_gib: number;
+  lacks_gib: number;
+  keep_free_gib: number | null; // kept instead, it fits; null where that would be too little for the machine itself
+  effect: "slow" | "stops" | null; // what keeping that little may lead to: a slower computer, or a model stopped again
+  closing_helps: boolean | null; // with other programs closed it may fit; null where the host cannot tell: as if it may
+  unfit: boolean; // whatever is closed and however little is kept, it does not
 }
 export interface SetupProblem {
   code: "no_address" | "port_taken" | "local_network_denied" | string;
@@ -417,15 +539,18 @@ export interface Creating {
   done_bytes?: number;
   total_bytes?: number;
   // "held": this machine stepped aside while measuring and carries on by itself; `for` says why (as yielding.for).
-  // "does_not_fit": not begun, `short_gib` more memory has to be free; the stage is "no_pool" again.
-  error: { code: string; error: string; for?: string; short_gib?: number } | null;
+  error: { code: string; error: string; for?: string } | null;
   started_at: number;
+  step_for_s?: number; // for how long it has stood at this step, by the host's own clock; not from an older host
+  doing?: "building" | "layers" | "together" | string; // what of the step is under way, where the host knows
 }
+// Of a machine in a pool, one being made included, the host says only `stage`, `machine.name`, `models` (none) and `creating`.
+export type SetupMaking = Pick<Setup, "stage" | "creating"> & { machine: Pick<Setup["machine"], "name"> };
 export interface Setup {
   stage: SetupStage;
-  machine: { name: string; system: string; memory_total_gib: number; available_gib: number };
+  machine: { name: string; system: string; memory_total_gib: number | null; available_gib: number | null; unused?: UnusedCard[] }; // null where the host cannot read its memory, as below
   // cards_gib: what the graphics cards lend, apart from what the owner keeps; null while the host still counts them.
-  memory: { keep_free_default_gib: number; keep_free_gib: number | null; lend_at_most_gib: number | null; lendable_now_gib: number; cards_gib: number | null };
+  memory: { keep_free_default_gib: number | null; keep_free_gib: number | null; lend_at_most_gib: number | null; lendable_now_gib: number | null; cards_gib: number | null };
   network: { ready: boolean; problems: SetupProblem[] };
   models: SetupModel[];
   creating: Creating | null;
@@ -434,4 +559,5 @@ export interface NewPool {
   model: string;
   keep_free_gib?: number | null;
   lend_at_most_gib?: number | null;
+  anyway?: boolean; // its owner knows that memory is short: not to be asked again
 }

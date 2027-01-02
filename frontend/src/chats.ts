@@ -12,6 +12,7 @@ export interface ChatMessage {
   extra?: ReplyExtra;
   stopped?: boolean; // stopped by the person before it ended
   broken?: boolean; // broken off after something was written, by nobody's wish
+  faulted?: boolean; // the same, where the pool said that computing it failed: no connection was lost
   failed?: Failure; // why there is no answer: shown in its place, never sent back to the model
 }
 
@@ -40,6 +41,18 @@ export const MOST_CHATS = 50;
 // Newest first, at most MOST_CHATS.
 export function trimmed(chats: Conversation[]): Conversation[] {
   return [...chats].sort((a, b) => b.at - a.at).slice(0, MOST_CHATS);
+}
+
+// A conversation whose last reply was being written as it was deleted: what there was of it, as one stopped.
+export function asStopped(chat: Conversation): Conversation {
+  const last = chat.messages.at(-1);
+  return last?.role === "assistant" ? { ...chat, messages: [...chat.messages.slice(0, -1), { ...last, stopped: true }] } : chat;
+}
+
+// The list as it is drawn: one just deleted keeps its place, to be had back from there.
+export function listed(chats: Conversation[], deleted: Conversation[]): { chat: Conversation; deleted: boolean }[] {
+  const gone = deleted.filter((d) => !chats.some((c) => c.id === d.id));
+  return [...chats.map((chat) => ({ chat, deleted: false })), ...gone.map((chat) => ({ chat, deleted: true }))].sort((a, b) => b.chat.at - a.chat.at);
 }
 
 // What one tab knows of the conversations kept, which every open tab of the page shares.

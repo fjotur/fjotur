@@ -36,6 +36,7 @@ export const STATE_ICONS: Record<string, Drawn> = {
   loaded: CircleDashed,
   idle: Moon,
   yielded: Hand,
+  waiting: Clock,
   paused: Pause,
   offline: WifiOff,
   downloading: Download,

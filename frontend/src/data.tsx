@@ -54,11 +54,13 @@ export function usePoolView() {
   const catalog = useQuery({ queryKey: ["catalog"], queryFn: () => api.catalog(), staleTime: Infinity, refetchInterval: (q) => (q.state.error ? POLL_MS : false) }); // read once, and again only until it answers
   const { given } = useContext(NamesContext);
   const now = Date.now() / 1000;
-  const realPool = pool.data && !isNoPool(pool.data) ? pool.data : null;
-  const list = view.withGivenNames(view.machines(status.data ?? null, realPool, now), given, now);
-  const modelList = view.models(catalog.data ?? null, list, realPool, status.data?.serve_change ?? null);
+  const statusNow = view.statusInPageTime(status.data ?? null, status.dataUpdatedAt / 1000);
+  const realPool = view.poolInPageTime(pool.data && !isNoPool(pool.data) ? pool.data : null, pool.dataUpdatedAt / 1000);
+  const list = view.withGivenNames(view.machines(statusNow, realPool, now), given, now);
+  const modelList = view.models(catalog.data ?? null, list, realPool, status.data?.serve_change ?? null, status.data?.would_lack_gib,
+    status.dataUpdatedAt / 1000 || undefined, status.data?.downloads);
   return {
-    status: status.data ?? null,
+    status: statusNow,
     error: status.error || pool.error || catalog.error,
     // Until all three have answered once, what the screens draw from them is not known yet.
     loading: status.isLoading || pool.isLoading || catalog.isLoading,
@@ -66,6 +68,7 @@ export function usePoolView() {
     // A machine as the person named it: everything else keeps using its own name.
     labelOf: (name: string) => list.find((m) => m.name === name)?.label ?? name,
     models: modelList,
+    catalog: catalog.data ?? null,
     lent: view.lentByPool(realPool, list),
     summary: view.summary(list, modelList),
     // Where the pool lives, and why this page may not have it: what the overview says above the list.
@@ -75,12 +78,20 @@ export function usePoolView() {
     poolStale: realPool?.stale ? { via: realPool.via ?? "", age: realPool.age_s ?? 0 } : null,
     otherVersions: view.otherVersions(realPool),
     driverVersion: realPool?.version ?? null,
+    askers: view.askers(list, realPool),
+    lentMost: realPool?.lent_most ?? null,
   };
 }
 
 // Run a change, then read the reports again so the screen shows its effect. A change the host answers with
-// `restarting` says so until the host is back; one the host has not built yet, or one that fails, says why. `says`: the
+// `restarting` says so until the host is back; one that fails says why. `says`: the
 // line for a refusal only this change can meet.
+// Less kept for the owner of this computer, as they choose it where memory is short.
+export function useKeepLess() {
+  const api = useApi(), act = useAct();
+  return (gib: number) => void act(() => api.setYield({ keep_free_gib: gib }));
+}
+
 export function useAct() {
   const client = useQueryClient();
   const { setNotice } = useNotice();
@@ -92,7 +103,6 @@ export function useAct() {
     } catch (e) {
       const said = e instanceof ApiError ? says?.(e) : null;
       if (said) setNotice(said);
-      else if (e instanceof ApiError && e.code === "not_built") setNotice({ key: "leaveInTerminal" });
       else if (e instanceof ApiError && e.code === "not_driver") setNotice({ key: "onDriver", vars: { driver: String(e.data.driver || "") || "?" } });
       else if (e instanceof ApiError && (e.code === "not_allowed" || e.code === "refused")) setNotice({ key: "notAllowed" });
       else if (e instanceof ApiError && e.code === "unreachable") setNotice({ key: "unreachable", since: Date.now() / 1000 });
@@ -118,11 +128,19 @@ export function useRecord() {
   return { record: record.data ?? null, error: record.error, loading: record.isLoading };
 }
 
-// The pool's entry and its key. Read with the rest of the page's first reports, so the API screen is drawn whole on a
-// reload and is already known when someone goes to it; a machine that is not the driver answers which one is.
-export function useEndpoint(enabled = true) {
+// The pool's card, where the host keeps one: asked for only where the record is kept.
+export function useRecordCard(enabled: boolean) {
   const api = useApi();
-  const q = useQuery({ queryKey: ["endpoint"], queryFn: () => api.endpoint(), retry: false, enabled });
+  const card = useQuery({ queryKey: ["record", "card"], queryFn: () => api.recordCard(), staleTime: 30_000, enabled });
+  return { card: card.data ?? null, loading: card.isLoading };
+}
+
+// The pool's entry and its key. Read with the rest of the page's first reports, so the API screen is drawn whole on a
+// reload and is already known when someone goes to it. On another machine than the driver (``member``) it comes and goes
+// with what the driver says, so it is asked again and again while it is shown.
+export function useEndpoint(enabled = true, member = false) {
+  const api = useApi();
+  const q = useQuery({ queryKey: ["endpoint"], queryFn: () => api.endpoint(), retry: false, enabled, refetchInterval: member ? POLL_MS : false });
   return { endpoint: q.data ?? null, error: q.error, loading: q.isLoading };
 }
 

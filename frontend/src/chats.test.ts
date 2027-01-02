@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MOST_CHATS, joined, memoryChats, removedElsewhere, sentBack, storageChats, titleOf, toSave, type Conversation, type Known } from "./chats";
+import { MOST_CHATS, asStopped, joined, listed, memoryChats, removedElsewhere, sentBack, storageChats, titleOf, toSave, type Conversation, type Known } from "./chats";
 import Markdown from "./Markdown";
 
 function fakeStorage(room = Infinity): Storage {
@@ -142,5 +142,18 @@ describe("two tabs of the page", () => {
     end();
     wrote("k");
     expect(told).toBe(2);
+  });
+});
+
+describe("a conversation just deleted", () => {
+  test("keeps its place in the list, and is not there twice once it is had back", () => {
+    const [a, b, c] = [chat("a", 3), chat("b", 2), chat("c", 1)];
+    expect(listed([a, c], [b]).map((x) => [x.chat.id, x.deleted])).toEqual([["a", false], ["b", true], ["c", false]]);
+    expect(listed([a, b, c], [b]).map((x) => [x.chat.id, x.deleted])).toEqual([["a", false], ["b", false], ["c", false]]);
+  });
+  test("comes back with what had been written of a reply, as one that was stopped", () => {
+    expect(asStopped(chat("a", 1)).messages.at(-1)).toMatchObject({ content: "ok", stopped: true });
+    const asked: Conversation = { ...chat("a", 1), messages: [{ role: "user", content: "hi" }] };
+    expect(asStopped(asked)).toBe(asked);
   });
 });

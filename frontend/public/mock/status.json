@@ -66,6 +66,7 @@
     }
   },
   "disk_free_bytes": 412000000000,
+  "model_files": {"Qwen/Qwen2.5-1.5B-Instruct": {"disk_bytes": 3580000000}},
   "lendable": {
     "gpu": {
       "kind": "mac",

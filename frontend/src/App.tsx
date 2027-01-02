@@ -48,14 +48,16 @@ export function App() {
   // The API screen draws the entry and key at its top; without them it would be drawn short and then grow.
   const { loading: endpointLoading } = useEndpoint(screen === "api");
   // A machine with no pool yet shows only the screen that makes one; once it is made, every report is read afresh.
-  const { setup, loading: setupLoading } = useSetup();
+  const { setup, loading: setupLoading, error: setupError } = useSetup();
   const settingUp = setup?.stage === "no_pool" || setup?.stage === "creating";
   const client = useQueryClient();
   const wasSettingUp = useRef(false);
+  const arrived = useRef(false); // from the screen that made the pool, whose heading had the focus and is gone
   useEffect(() => {
     // A pool just made opens on chat, where the model it was made with can be tried at once.
     if (wasSettingUp.current && !settingUp) {
       location.hash = "#/chat";
+      arrived.current = true;
       client.invalidateQueries();
     }
     wasSettingUp.current = settingUp;
@@ -69,6 +71,15 @@ export function App() {
   }, []);
   const settled = !setupLoading && (settingUp || (!statusLoading && !usageLoading && !recordLoading && !batchesLoading && !(screen === "api" && endpointLoading)));
   const hasRecord = record !== null || (recordError instanceof ApiError && !["unreachable", "not_allowed"].includes(recordError.code));
+  // Whoever listens hears where they are: the new screen's heading, or the chat's field, which has none above it.
+  useEffect(() => {
+    if (!arrived.current || !settled || settingUp || screen !== "chat") return;
+    arrived.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const at = document.querySelector<HTMLElement>(".main h1, .main #msg:enabled");
+    if (at?.tagName === "H1") at.tabIndex = -1;
+    at?.focus({ preventScroll: true });
+  });
   // A restart is over once a host started after it was asked writes its status (the old one writes until it stops).
   useEffect(() => {
     if ((notice?.key === "restarting" || notice?.key === "unreachable") && notice.since && status && status.at > notice.since + 10 && (status.age_s ?? 0) < 5) setNotice(null);
@@ -92,9 +103,14 @@ export function App() {
   };
   const Screen = SCREENS[screen];
   const unreachable = error instanceof ApiError && error.code === "unreachable";
-  // On a phone the screens are one row that scrolls sideways; keep the one shown in view.
+  // On a phone the screens are one row that scrolls sideways; keep the one shown in view. Only the row moves: the page
+  // may have been scrolled already, by the person or by the screen itself.
   useEffect(() => {
-    document.querySelector('.side nav a[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const link = document.querySelector('.side nav a[aria-current="page"]');
+    const row = link?.closest("nav");
+    if (!link || !row) return;
+    const [at, seen] = [link.getBoundingClientRect(), row.getBoundingClientRect()];
+    row.scrollLeft += Math.min(0, at.left - seen.left) + Math.max(0, at.right - seen.right);
   }, [screen, settled, waited]);
   if (!settled && !waited) return null;
   const languages = (
@@ -118,9 +134,12 @@ export function App() {
     );
   }
   if (settingUp) {
+    // What is on the screen is the last the host said. Out of reach it may only be starting again, which the screen itself says.
+    const refused = setupError && !(setupError instanceof ApiError && setupError.code === "unreachable") ? setupError as Error : null;
     return (
       <>
         <header className="top"><span className="brand"><Mark />Fjotur</span>{languages}</header>
+        {refused ? <p className="banner" role="alert">{t("errorGeneric", { msg: refused.message })}</p> : null}
         {/* A machine in a pool, one being made too, has its own screen: where its memory is set, whatever became of this one. */}
         <Boundary instead={<Boundary instead={<Broke />}><Device /></Boundary>}><Setup /></Boundary>
       </>

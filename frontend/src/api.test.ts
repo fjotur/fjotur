@@ -14,14 +14,15 @@ describe("a member's pool", () => {
   test.each([
     [404, "driver_unreachable", undefined, null],
     [403, "not_allowed", undefined, null],
+    [409, "taken_out", "mini", "mini"],
     [409, "not_driver", "mini", "mini"],
   ])("%i %s says why there is no pool", async (status, code, driver, named) => {
     const api = hostApi({ token: "t", fetchImpl: answering(status, { error: "x", code, driver }) });
     expect(await api.pool()).toEqual({ noPool: code, driver: named });
   });
-  test("a member is told which machine has the entry and its key", async () => {
-    const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "x", code: "not_driver", driver: "mini" }) });
-    expect(await api.endpoint()).toEqual({ elsewhere: "mini" });
+  test.each([["api_not_here", "off", "off"], ["api_not_here", "new", "new"], ["not_driver", undefined, "not_driver"]])("a member without the API at its own address is an answer, not a failure: %s %s", async (code, why, given) => {
+    const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "said by the host", code, why }) });
+    expect(await api.endpoint()).toEqual({ why: given, said: "said by the host" });
   });
   test("a pool-wide change made on a member names the driver", async () => {
     const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "x", code: "not_driver", driver: "mini" }) });
@@ -54,6 +55,22 @@ describe("chat", () => {
     expect(got.tokens).toBe(5);
     expect(got.perSecond).toBe(8);
   });
+  test("tokens that came together with the first piece were not written in the time after it", async () => {
+    const piece = (t: string, n: number) => `data: {"choices":[{"delta":{"content":"${t}"}}],"written_tokens":${n}}\n\n`;
+    const read = (ms: number) => {
+      const times = [5000, 5000 + ms];
+      const fetchImpl = (async () => new Response(piece("many ", 30) + piece("more", 40), { status: 200 })) as unknown as typeof fetch;
+      return streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => times.shift()! });
+    };
+    expect(await read(500)).toMatchObject({ tokens: 40, perSecond: 20 });
+    expect(await read(2)).toMatchObject({ tokens: 40, perSecond: null }); // the whole reply came at once
+  });
+  test("a reply that comes in one piece has no speed to tell, however long its end is waited for", async () => {
+    const times = [5000, 9000];
+    const fetchImpl = (async () => new Response('data: {"choices":[{"delta":{"content":"all of it"}}],"written_tokens":40}\n\n', { status: 200 })) as unknown as typeof fetch;
+    const got = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => times.shift()! });
+    expect(got).toMatchObject({ tokens: 40, perSecond: null });
+  });
   test("a reply of one token has no speed to tell", async () => {
     const fetchImpl = (async () => new Response('data: {"choices":[{"delta":{"content":"a"}}]}\n\ndata: [DONE]\n\n', { status: 200 })) as unknown as typeof fetch;
     const got = await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl, clock: () => 1 });
@@ -73,7 +90,34 @@ describe("batches", () => {
     await api.batch("b1");
     await api.batchResults("b1");
     expect(Object.values(seen)).toEqual(["t", "t", "t"]);
-    expect(api.exportUrl("b1")).toContain("token=t");
+  });
+});
+
+describe("exporting a batch", () => {
+  const host = (token: string) => {
+    const asked: { url: string; token: string | undefined }[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      const given = (init.headers as Record<string, string> | undefined)?.["X-Fjotur-Token"];
+      asked.push({ url, token: given });
+      return given === token ? new Response("zip", { headers: { "Content-Disposition": 'attachment; filename="notes.zip"' } }) : new Response('{"code": "bad_token"}', { status: 403 });
+    }) as unknown as typeof fetch;
+    return { asked, api: hostApi({ token: "t", kept: () => token, fetchImpl }) };
+  };
+  test("is a file fetched with the token in a header, which no address holds", async () => {
+    const { asked, api } = host("t");
+    const file = await api.exportBatch("b1");
+    expect([file.name, await file.data.text()]).toEqual(["notes.zip", "zip"]);
+    expect(asked).toEqual([{ url: "/api/batches/b1/export", token: "t" }]);
+  });
+  test("one cut off half way is an error, not a file", async () => {
+    const body = new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(new Uint8Array(3)), pull: (c) => c.error(new Error("reset")) });
+    const fetchImpl = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
+    await expect(hostApi({ token: "t", fetchImpl }).exportBatch("b1")).rejects.toMatchObject({ code: "not_whole" });
+  });
+  test("goes on with the token the browser keeps now", async () => {
+    const { asked, api } = host("new");
+    expect((await api.exportBatch("b1")).name).toBe("notes.zip");
+    expect(asked.map((a) => a.token)).toEqual(["t", "new"]);
   });
 });
 
@@ -105,10 +149,22 @@ describe("thinking", () => {
     const seen: string[] = [];
     const got = await streamChat({
       url: "/x", headers: {}, model: "m", messages: [], fetchImpl, clock: () => 1,
-      onToken: (t) => seen.push(`answer:${t}`), onThinking: (t) => seen.push(`think:${t}`), onReading: (r) => seen.push(`read:${r.done}/${r.total}`),
+      onToken: (t) => seen.push(`answer:${t}`), onThinking: (t) => seen.push(`think:${t}`), onBefore: (b) => seen.push(b?.kind === "reading" ? `read:${b.reading?.done}/${b.reading?.total}` : String(b)),
     });
     expect(seen).toEqual(["read:2000/4022", "think:hm", "answer:Hi"]);
     expect(got.tokens).toBe(2);
+  });
+  test("before anything is written, what the pool said last of the request is told as it comes", async () => {
+    const said = [{ stage: "queued", ahead: 2 }, { stage: "queued" }, { stage: "queued", ahead: 0 }, { stage: "reading", reading: { done: 0, total: 5230 } }, { reading: { done: 512, total: 5230 } },
+      { stage: "queued", ahead: 1 }, { stage: "reading" }, { stage: "weighing" }, {}];
+    const stream = said.map((s) => `data: ${JSON.stringify({ choices: [], ...s })}\n\n`).join("") + ': keep-alive\n\ndata: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n';
+    const seen: unknown[] = [];
+    await streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: (t) => seen.push(t), onBefore: (b) => seen.push(b), fetchImpl: (async () => new Response(stream, { status: 200 })) as unknown as typeof fetch });
+    expect(seen).toEqual([
+      { kind: "queued", ahead: 2 }, { kind: "queued", ahead: null }, { kind: "queued", ahead: 0 },
+      { kind: "reading", reading: { done: 0, total: 5230 } }, { kind: "reading", reading: { done: 512, total: 5230 } },
+      { kind: "queued", ahead: 1 }, { kind: "reading", reading: null }, null, "Hi", // a stage it does not know is not known
+    ]);
   });
   test("turning thinking off asks for it; left alone, nothing is asked", async () => {
     const bodies: Record<string, unknown>[] = [];
@@ -143,6 +199,17 @@ describe("the record", () => {
   test("a host that keeps no record has none", async () => {
     const api = hostApi({ token: "t", fetchImpl: answering(404, { error: "nothing at /api/record", code: "not_found" }) });
     expect(await api.record()).toBeNull();
+  });
+  test("a host that has no card, by whatever refusal, has none; another failure is one", async () => {
+    for (const status of [403, 404]) expect(await hostApi({ token: "t", fetchImpl: answering(status, { error: "no", code: status === 404 ? "not_found" : "refused" }) }).recordCard()).toBeNull();
+    await expect(hostApi({ token: "t", fetchImpl: answering(500, { error: "broken", code: "failed" }) }).recordCard()).rejects.toThrow();
+  });
+  test("a file goes to the host just as it was chosen, with the token", async () => {
+    const sent: RequestInit[] = [];
+    const api = hostApi({ token: "t", fetchImpl: (async (_: string, init: RequestInit) => (sent.push(init), new Response("{}"))) as typeof fetch });
+    await api.lookAtBackup('{"a": 1.0 }');
+    expect(await (sent[0].body as Blob).text()).toBe('{"a": 1.0 }');
+    expect((sent[0].headers as Record<string, string>)["X-Fjotur-Token"]).toBe("t");
   });
   test("a member says where the record is", async () => {
     const api = hostApi({ token: "t", fetchImpl: answering(409, { error: "ask the driver", code: "not_driver", driver: "mini" }) });
@@ -181,7 +248,7 @@ describe("stopping", () => {
   test("a broken stream that was not stopped is still an error", async () => {
     const body = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("reset")); } });
     const fetchImpl = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
-    await expect(streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl })).rejects.toThrow("reset");
+    await expect(streamChat({ url: "/x", headers: {}, model: "m", messages: [], onToken: () => {}, fetchImpl })).rejects.toMatchObject({ code: "line_lost", message: "reset" });
   });
 });
 
@@ -302,6 +369,9 @@ test("why a question had no answer is said in the page's words where it has them
   expect(failureOf(new ApiError("not_served", "this model is not served right now", {}, 503)).key).toBe("chatNotServed");
   expect(failureOf(new ApiError("http_404", "no model called 'm' is served here", {}, 404)).key).toBe("chatNotServed");
   expect(failureOf(new ApiError("failed", "the entry did not answer: refused", {}, 502)).key).toBe("chatNotReady");
+  expect(failureOf(new ApiError("unknown_model", "the pool does not serve 'm'", {}, 404)).key).toBe("chatNotServed");
+  expect(failureOf(new ApiError("line_lost", "network error")).key).toBe("chatLost");
+  expect(failureOf(new ApiError("failed", "request 7 failed", { type: "server_error" })).key).toBe("chatFaulted");
   expect(failureOf(new ApiError("unreachable", "Failed to fetch")).key).toBe("offlineHost");
   expect(failureOf(new ApiError("driver_unreachable", "x", {}, 503)).key).toBe("chatNoPool");
   expect(failureOf(new ApiError("http_400", "something else", {}, 400))).toEqual({ key: "errorGeneric", vars: { msg: "something else" } });
