@@ -15,7 +15,12 @@ with the rest: ``OfMixture``; and what a dense step beside a mixture adds: ``OfB
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, fields, is_dataclass
+
+import numpy as np
+
+from .runs import WIDE, refuse_without_room
 
 # The arithmetic's number: it goes up whenever the same file of a model comes to give other whole numbers (a limit
 # moved, a step rounded another way). An engine says it with what a model's file holds (``numerics``), so that two
@@ -57,6 +62,322 @@ def mixture_said(arrays) -> tuple[int, int, int, bool] | None:
     return experts, chosen, mixing, bool(shared)
 
 
+VALUE_MOST = 2**15 - 1  # the limit of a value, either way
+MIXED_BELOW = 2**24  # what a mixed value stays below, either way: the cores narrow whole numbers below it
+# How far a score lies under the best is brought to 128ths by a shift of the scores' grid less 7, and the table of
+# exp is read by what comes out. The difference is below 2^24 (two scores, each within the stream's limit): shifted
+# up it stays within 64 bits with a sign for a grid down to COARSEST_SCORES, and shifted down the half added
+# before it does for one up to FINEST_SCORES. Past either the number read by would not be how far under the best
+# the score is, and need not be one the table has.
+COARSEST_SCORES, FINEST_SCORES = 7 - (62 - 24), 7 + 62
+
+
+# -- room for what a step shifts ----------------------------------------------------------------------------------
+# A step puts a number on the next grid by a shift reckoned from the file's grids: down, with half of the last place
+# added first, or up, which is a multiplication. Whatever a file says, the shift is one a core does in 64 bits with
+# a sign (-62 to 63 places: it writes 1 shifted by one less, or by as many the other way), and a number shifted up
+# stays within them. How many bits a number has, either way, is what the step before it leaves:
+OF_A_TOKEN = WIDE.bit_length()  # a number of a token's row: a weight, as much as one comes to multiplied out
+OF_A_STREAM = 31  # a number of a position's stream
+OVER_A_ROOT = 31  # a stream's number times 12 bits of its root's reciprocal, 12 bits dropped
+WEIGHED = 46     # a head's values weighed by what its keys count for: a value within its limit, and weights that add up to
+#                  under 2^31 (2^17, and half of the last place for every key looked at)
+CURVED = 30      # a curve's value times an up's, each within the limit of a value
+LET_THROUGH = 31  # what attention gave, 16 bits, times the 16 a gate's sigmoid has
+A_VALUE = 15     # a number within the limit of a value
+ENTERED = 23     # a column summed with the same column of the positions before it, cut off at a stream's limit
+ENTERED_CURVED = 39  # ... times the 16 bits of its sigmoid
+GATE_MOST = 2**16  # a gate's share, or a stream's, from the sigmoid's table
+STREAM_MOST = 2**23 - 1  # the stream's limit either way, as the spec has it: what an expert makes is cut off by it (``expert_most``)
+JOINING = 17     # a value on its way into a stream beside another: shifted up, the two and the stream still add up within 64 bits
+ASKED_MOST = 2**25 - 1  # what a router beside a dense step reads is cut off at this either way
+HALVED_MOST = 17  # how many times a position's inner values are halved at most: so much is taken off a row's shift again
+# A gain, either way. Where a row goes to its gains as the division leaves it, a number of the row (32 bits), 12 bits
+# of its root's reciprocal and the gain are multiplied before anything is rounded: with a gain of 2^19 that is
+# 2^62, and the half that rounds it still has room in 64 bits.
+GAIN_MOST = 2**19
+
+
+def room_after(name: str, streams: int) -> int:
+    """What a product's sums need room for besides their own shift, by the product's name (``runs.refuse_without_room``'s
+    ``times``): in a model of one stream, a layer's last product of each step is added to the stream as the step
+    leaves it, a number of its own size at most."""
+    layer, _, short = name.partition(".")
+    return 2 if streams == 1 and layer.isdigit() and short in ("o", "down") else 1
+
+
+BACK = 15 + FINER  # the places a stream's share of what a step made is shifted down by, in a model of several streams
+
+
+def shared_after(name: str, streams: int) -> tuple[int, int]:
+    """What a product's sums are multiplied by at most once they are shifted, and the places that is then shifted
+    down by, by the product's name (``runs.refuse_without_room``'s ``shared`` and ``back``): in a model of several
+    streams, what a layer's last product of each step makes goes back to each stream times that stream's share of
+    it, which the sigmoid's table gives. (A model of several streams has no rows with a shift of their own for a
+    position to take from: ``of`` refuses one.)"""
+    layer, _, short = name.partition(".")
+    return (GATE_MOST, BACK) if streams > 1 and layer.isdigit() and short in ("o", "down") else (1, 0)
+
+
+def expert_most(reach: int) -> int:
+    """What an expert makes is cut off at this either way before it is counted: the stream's limit, ``FINER`` bits
+    finer, and ``reach`` bits past it.
+
+    Whatever a file says, the chosen experts added up have room in 64 bits, and so has what goes back to a stream:
+    each is under 2^37 here; together they count for 2^16 and one part in 2048 more at most (a part is taken by a
+    12-bit reciprocal of the parts' sum), and an expert every position goes through for 2^16 more, which makes
+    under 2^55; that is shifted down by 16 places where it goes back to several streams (22 where there is one),
+    and times a stream's share, 2^16 at most, it is under 2^55 again."""
+    return STREAM_MOST << (FINER + reach)
+
+
+def refuse_shift_without_room(what: str, bits: int, by: int) -> None:
+    """A number of up to ``bits`` bits either way that a step shifts by ``by``: refused where a core cannot do the
+    shift, or the number shifted up would pass 64 bits. ``what``: the step, and where the file says its grids."""
+    if not -62 <= by <= 63:
+        raise ValueError(f"{what}: a shift of {by} places, and a core shifts by -62 to 63: the file is not a model's")
+    if (by < 0 and bits - by > 62) or (by > 0 and 2**bits + 2 ** (by - 1) > 2**63 - 1):  # (shifted down, half of the last place is added first)
+        raise ValueError(f"{what}: a number of up to {bits} bits has no room to be shifted by {by} places in 64 bits: the file is not a model's")
+
+
+def largest_of(arrays, name: str, row=None) -> int:
+    """The largest gain, either way, of those a file has under a name (of one row of them, with ``row``); where the
+    file has none by that name, the largest a gain may be. A larger one is refused."""
+    if name not in arrays.keys():
+        return GAIN_MOST
+    gains = np.asarray(arrays[name])
+    gains = (gains if row is None else gains[row]).astype(np.int64)
+    most = max(-int(gains.min()), int(gains.max())) if gains.size else 0
+    if most > GAIN_MOST:
+        raise ValueError(f"{name}: a gain of {most} either way, and the steps that take a gain have room for {GAIN_MOST}: the file is not a model's")
+    return most
+
+
+def a_gain(name: str) -> bool:
+    """Whether an array of a file, by its name, is gains: a model's ("G_attn"), a layer's ("3.q.gain"), or those of
+    what is read some other way ("hc.G", "3.table.key.G"). (Their scales, "G_attn.f", are grids.)"""
+    own = name.split(".", 1)[1] if name.split(".", 1)[0].isdigit() and "." in name else name
+    return own.startswith("G_") and not own.endswith(".f") or own.endswith((".gain", ".G"))
+
+
+def refuse_gains(arrays) -> None:
+    """Every gain a file has is one the steps that take it have room for (``GAIN_MOST``), whichever step that is;
+    and what a layer that keeps a matrix adds to how fast it fades ("fade.A") is a number of 32 bits, as a core
+    keeps it."""
+    for name in arrays.keys():
+        if a_gain(name):
+            largest_of(arrays, name)
+        elif name.endswith(".fade.A"):
+            held = np.asarray(arrays[name]).astype(np.int64)
+            if held.size and not -(2**31) <= int(held.min()) <= int(held.max()) < 2**31:
+                raise ValueError(f"{name}: a number past the 32 bits a core keeps it in: the file is not a model's")
+
+
+def refuse_gained_without_room(what: str, gain: int, by, times: int = 1) -> None:
+    """A value within its limit times a gain, shifted by ``by`` (one shift, or several: one for each column):
+    ``gain``, the largest of the gains either way (``largest_of``); ``times``, what else multiplies it before the
+    shift."""
+    several = [int(one) for one in (by if isinstance(by, (tuple, list)) else (by,))]
+    for one in several:  # (as whole numbers of any size: a shift reckoned from far grids is not one 64 bits hold)
+        if not -62 <= one <= 63:
+            raise ValueError(f"{what}: a shift of {one} places, and a core shifts by -62 to 63: the file is not a model's")
+    refuse_without_room(what, VALUE_MOST * gain * times, np.array(several, dtype=np.int64))
+
+
+def refuse_root_without_room(what: str, bare: int) -> None:
+    """A row over the root of its squares goes onto the grid ``bare`` by a shift of 17 - j + a - bare, where the row
+    was brought down by ``a`` bits first (0 to 18) and its sum of squares up by ``j`` pairs of bits (0 to 7): both
+    ends of that are shifts a core does, with room."""
+    for by in (17 - 7 - bare, 17 + 18 - bare):
+        refuse_shift_without_room(what, OVER_A_ROOT, by)
+
+
+def of_rows(what: str, grids, own, reach: int, taken: int = 0, times: int = 1, refuse=None) -> np.ndarray:
+    """Each row's shift after its sum: the row's own grid, as the file says it, and the step's own shift together
+    (``own``: one for all rows, or one each). ``reach``: the most a row's sum can be, either way. ``taken``: how much
+    a position takes off the shift again at most (its inner values halved so many times). ``times``: as
+    ``runs.refuse_without_room``'s. A row whose sum has no room to be shifted so is refused, with the file.
+    ``refuse``: what holds the rows against their room: a core's own way of doing what
+    ``runs.refuse_without_room`` does, or none, for that."""
+    # (a grid so far that the sum wraps round in 64 bits comes out as far the other way, never among the shifts a core does)
+    by = np.asarray(grids).astype(np.int64) + np.asarray(own, dtype=np.int64)
+    for less in {0, taken}:
+        (refuse or refuse_without_room)(what, reach, by - less, times=times)
+    return by
+
+
+def of_tokens(grids, first: int) -> np.ndarray:
+    """Each token's shift: its row's own grid (the file's "embed.f") less the grid the stream starts on. A token
+    whose row has no room for it is refused, with the file."""
+    grids = np.asarray(grids).astype(np.int64)
+    for grid in (int(grids.min()), int(grids.max())) if grids.size else ():  # (as whole numbers of any size: a difference of two far grids is not one that 64 bits bring back near)
+        refuse_shift_without_room("a token's row (the file's 'embed.f' and 'resid.f')", OF_A_TOKEN, grid - int(first))
+    return grids - np.int64(first)
+
+
+# What a description of shifts holds that is no shift: a grid scores are kept to (held to its own limits, by
+# ``refuse_scores_grid``), and how a model is made.
+NO_SHIFTS = frozenset({"fine", "kind", "reach", "layer", "streams", "rows", "bits", "inner", "normed_back"})
+
+
+def _every_shift(of, under=""):
+    """Every shift a description holds, with where it stands in it: its own, and those of what it holds."""
+    if isinstance(of, (bool, type(None), str)):
+        return
+    if isinstance(of, (int, np.integer)):
+        yield under, int(of)
+    elif isinstance(of, dict):
+        for name, held in of.items():
+            yield from _every_shift(held, f"{under}[{name!r}]")
+    elif isinstance(of, (tuple, list, np.ndarray)):
+        for place, held in enumerate(of):
+            yield from _every_shift(held, f"{under}[{place}]")
+    elif is_dataclass(of):
+        for each in fields(of):
+            if each.name not in NO_SHIFTS:
+                yield from _every_shift(getattr(of, each.name), f"{under}.{each.name}" if under else each.name)
+    else:
+        raise TypeError(f"{under}: {type(of).__name__} is nothing a description of shifts holds")
+
+
+# The shifts of a row that goes to its gains as the division leaves it, rounded once, one for each column: the step
+# that rounds it takes any shift (one past 62 places leaves nothing, or the limit), so a file may say any scale for
+# a column's gain. They are handed to a core in 32 bits. Where the router of a dense step beside experts reads the
+# stream (``ONCE_ASKED``), the core adds the row's own places to a column's in those 32 bits before it rounds: 29, less
+# those of the root (none at the least), and the row's (18 at most, of a row of 32 bits): ``ASKED_OWN`` at most.
+ONCE_ASKED, ASKED_OWN = ".beside.asked[", 29 + 18
+ROUNDED_ONCE = ("each_attn[", "each_mlp[", "each_last[", "each_back_attn[", "each_back_mlp[", ".beside.asked[", ".beside.read[", ".beside.dense[", ".beside.experts[")
+
+
+def refuse_shifts_past_a_core(of) -> None:
+    """Whatever grids a file says, every shift reckoned from them is one a core does (-62 to 63 places), and one the
+    32 bits a core is handed it in hold as it is. (Those of ``ROUNDED_ONCE``: any that 32 bits hold, with
+    what the core adds to it there.)"""
+    for where, by in _every_shift(of):
+        if any(once in where for once in ROUNDED_ONCE):
+            if not -(2**31) <= by < 2**31 - (ASKED_OWN if ONCE_ASKED in where else 0):
+                raise ValueError(f"the file's grids make a shift of {by} places (the steps' {where}), past the 32 bits a core is handed it in: the file is not a model's")
+        elif not -62 <= by <= 63:
+            raise ValueError(f"the file's grids make a shift of {by} places (the steps' {where}), and a core shifts by -62 to 63: the file is not a model's")
+
+
+def refuse_floors(arrays) -> None:
+    """What stands under a root beside a row's squares comes as two numbers: it, and its root rounded up, which
+    counts as part of the row for how far the row is doubled or brought down. The steps that take a root are
+    written for that pair: a number that is not below nothing, and beside it its root."""
+    for name in arrays.keys():
+        if not (name.startswith("floor_") or name.endswith(".floor")):
+            continue
+        pairs = np.asarray(arrays[name])
+        if pairs.ndim < 1 or pairs.shape[-1] != 2:
+            raise ValueError(f"{name}: what stands under a root comes with its root, two numbers, and this is of shape {pairs.shape}: the file is not a model's")
+        for under, root in ((int(a), int(b)) for a, b in pairs.reshape(-1, 2)):
+            if under < 0 or root < 0 or not max(root - 1, 0) ** 2 <= under <= root**2:
+                raise ValueError(f"{name}: {root} is not the root, rounded up, of the {under} that stands under it: the file is not a model's")
+
+
+def _refuse_read_without_room(what: str, grids: str, bare: int, by, gain: int) -> None:
+    """A row over its root and then by its gains, as ``norm`` does it. ``by``: the shift after the gains, or several (one for each column)."""
+    refuse_root_without_room(f"{what} over its root (the file's {grids})", bare)
+    refuse_gained_without_room(f"{what} with its gains (the file's {grids})", gain, by)
+
+
+def _refuse_layer_without_room(n: int, of: "OfLayer", width: int, arrays, once: bool) -> None:
+    """Every shift of a layer's own steps has room (the products' rows are looked at where their sums' reach is known).
+    ``once``: the stream goes to its gains as the division leaves it, rounded once by a step that takes any shift."""
+    said = f"layer {n}: "
+    for which, by in (("query", of.by_gain_cq), ("key", of.by_gain_ck)):
+        refuse_gained_without_room(f"{said}a small {which} of length one with its gains (the file's 'choose.{which[0]}.gain.f' and 'choose_{which[0]}.f')",
+                                   largest_of(arrays, f"{n}.choose.{which[0]}.gain"), by)
+    refuse_without_room(f"{said}a small query against a group's key (the file's 'choose_q.f', 'choose_k.f' and 'choose.f')", width * VALUE_MOST * VALUE_MOST, of.by_choose)
+    if of.matrix is not None:
+        x = of.matrix
+        for which, by in zip(("queries", "keys", "values"), x.to_table, strict=True):
+            refuse_shift_without_room(f"{said}its {which} summed over positions, onto the grid of the sigmoid's table (the file's '{which[0]}_sum.f')", ENTERED, by)
+        refuse_shift_without_room(f"{said}its values through their sigmoid (the file's 'v_sum.f' and 'value.f')", ENTERED_CURVED, x.by_value)
+        refuse_shift_without_room(f"{said}its gate onto the grid of the sigmoid's table (the file's 'z.f')", A_VALUE, x.gate_to_table)
+        refuse_gained_without_room(f"{said}what it read, with its gain and its gate (the file's 'read.gain.f', 'z.f' and 'o_in.f')",
+                                   largest_of(arrays, f"{n}.read.gain"), x.by_given, GATE_MOST)
+        # A column of the matrix summed against a query of length one is shifted by 25 and ``finer_read`` places, less
+        # how often the matrix has been halved (COARSEST times at most): down where what is read is coarse, up where
+        # it is fine and the matrix stands coarse. Each end has room. (Summed against a key it is shifted down by 17
+        # places less the halvings: half of the last of those is under 2^31, and a sum that has room here, so many
+        # times 2^31, is 2^31 short of 2^63 at least.)
+        if "kept" not in arrays.keys():
+            raise ValueError(f"{said}it keeps a matrix, and the file does not say such layers' sizes (its 'kept'): the file is not a model's")
+        column = MATRIX_MOST * length_one_most(kept_sizes(arrays)[0][2])
+        for halved in (0, COARSEST):
+            refuse_without_room(f"{said}a column of its matrix summed against a query, the matrix halved {halved} times (the file's 'value.f', 'read.f' and 'kept')",
+                                column, 25 + x.finer_read - halved)
+    for step, bare, by, each, gains, grids in (("attention", of.bare_attn, of.by_attn, of.each_attn, "G_attn", "'x_attn.f', 'G_attn.f' and 'g_attn.f'"),
+                                               ("feed-forward step", of.bare_mlp, of.by_mlp, of.each_mlp, "G_mlp", "'x_mlp.f', 'G_mlp.f' and 'g_mlp.f'")):
+        if not once:
+            _refuse_read_without_room(f"{said}the stream before its {step}", grids, bare, (by, *(each or ())), largest_of(arrays, gains, n))
+    for which, by in (("attention", of.stream_in), ("feed-forward step", of.stream_mid)):
+        refuse_shift_without_room(f"{said}the stream before what its {which} makes is added (the file's 'resid.f')", OF_A_STREAM, by)
+    refuse_shift_without_room(f"{said}the values its keys give, weighed (the file's 'v.f' and 'o_in.f')", WEIGHED, of.by_mixed)
+    refuse_shift_without_room(f"{said}its curve's value times its up (the file's 'curve.f', 'up.f' and 'down_in.f')", CURVED, of.by_inner)
+    refuse_shift_without_room(f"{said}what its attention gave, through its gate (the file's 'v.f' and 'o_in.f')", LET_THROUGH, of.by_let)
+    for which, by in (("query", of.by_gain_q), ("key", of.by_gain_k)):
+        refuse_gained_without_room(f"{said}a head's {which} of length one with its gains (the file's '{which[0]}.gain.f' and '{which[0]}.f')",
+                                   largest_of(arrays, f"{n}.{which[0]}.gain"), by)
+    if of.mixture is not None and of.mixture.shared is not None:
+        refuse_shift_without_room(f"{said}its shared expert's curve's value times its up (the file's 'shared_curve.f', 'shared_up.f' and 'shared_down_in.f')",
+                                  CURVED, of.mixture.shared.by_inner)
+
+
+def refuse_scores_grid(what: str, fine: int) -> None:
+    """Scores kept to 2^-``fine`` whose grid is past what the step that reads the table of exp by them can shift
+    by: the file is refused. ``what``: whose scores, for the words."""
+    if not COARSEST_SCORES <= fine <= FINEST_SCORES:
+        raise ValueError(f"{what} are kept {fine} bits fine, and how far a score is under the best is reckoned for scores from {COARSEST_SCORES} to {FINEST_SCORES} bits fine: "
+                         f"the file is not a model's")
+
+
+def mixed_said(arrays) -> int:
+    """In blocks of how many columns a model's values are mixed before a product takes them ("values.mix"): 0 for a
+    model whose values are taken as they are. The mixing is sums and differences that double their reach up to the
+    block, so a block is a power of two, and small enough for a block of 16-bit values to add up below 2^24."""
+    if "values.mix" not in arrays.keys():
+        return 0
+    said = np.asarray(arrays["values.mix"])
+    if said.dtype.kind not in "iu" or said.shape != (1,):
+        raise ValueError(f"the block its values are mixed in (the file's 'values.mix') is one whole number, and the file's is {said.dtype} of shape {said.shape}: "
+                         f"the file is not a model's")
+    block = int(said[0])
+    if block < 1 or block & (block - 1):
+        raise ValueError(f"its values are mixed in blocks of {block} columns (the file's 'values.mix'), and a block is a power of two: the file is not a model's")
+    if block * (2**15 - 1) >= MIXED_BELOW:
+        raise ValueError(f"a block of {block} 16-bit values can add up past 2^24")
+    return block
+
+
+def signs_said(arrays, block: int, widest: int) -> np.ndarray | None:
+    """The sign each column of a position's values is given before they are mixed ("mix.signs"), for a model that
+    mixes them in blocks of ``block`` columns; None for one that does not. A core reads a sign for every column of
+    the values a product takes: so there is one, +1 or -1, for each of the widest product's columns
+    (``widest``). A file with fewer, or with other numbers, is refused: the signs would be read past their end,
+    or the values made more of than a 16-bit number."""
+    if not block:
+        return None
+    if "mix.signs" not in arrays.keys():
+        raise ValueError("its values are mixed and the file has no signs for their columns ('mix.signs'): the file is not a model's")
+    signs = np.asarray(arrays["mix.signs"])
+    if signs.dtype.kind not in "iu" or signs.ndim != 1 or len(signs) < widest:
+        raise ValueError(f"mix.signs: a sign for each of the widest product's {widest} columns is read, and the file's are "
+                         f"{signs.dtype} of shape {signs.shape}: the file is not a model's")
+    if not ((signs == 1) | (signs == -1)).all():  # (as the file has them: brought to another kind of number first, one that is no sign can come out as one)
+        raise ValueError(f"mix.signs: a sign is +1 or -1, and the file's go from {int(signs.min())} to {int(signs.max())}: the file is not a model's")
+    return signs
+
+
+def refuse_part_of_a_block(name: str, cols: int, block: int) -> None:
+    """A product whose values are mixed in blocks of ``block`` columns and are not a whole number of blocks is
+    refused: the mixing is done in place, block by block, and the last one would reach past the values."""
+    if block and cols % block:
+        raise ValueError(f"{name}: its values are mixed in blocks of {block} columns, and its {cols} columns are not a whole number of them: the file is not a model's")
+
+
 @dataclass(frozen=True)
 class At:
     """A layer's own sizes where it looks back: heads of queries, a head's width, heads of keys and values, how many
@@ -88,14 +409,22 @@ class At:
         return (self.heads, self.head, self.kv_heads, self.turned, self.window, self.v_from_k)
 
 
+def said_once(arrays) -> At:
+    """A layer's sizes as the file says them once for its model ("shape", and "head" where a head's width is not
+    the model's over its heads, or not all of it is turned): every layer's, where the file says none layer by
+    layer."""
+    _, width, heads, kv_heads = (int(n) for n in arrays["shape"])
+    head, turned = (int(n) for n in arrays["head"]) if "head" in arrays.keys() else (width // heads,) * 2
+    return At(heads, head, kv_heads, turned)
+
+
 def layouts(arrays) -> tuple[At, ...]:
     """Every layer's own sizes: as the file says them once for all its layers ("shape", and "head" where a head's
     width is not the model's over its heads, or not all of it is turned), or layer by layer ("layout": a model
     whose layers differ in them). A file that says a layer in more numbers than are known here is refused."""
-    layers, width, heads, kv_heads = (int(n) for n in arrays["shape"])
+    layers = int(arrays["shape"][0])
     if "layout" not in arrays.keys():
-        head, turned = (int(n) for n in arrays["head"]) if "head" in arrays.keys() else (width // heads,) * 2
-        return (At(heads, head, kv_heads, turned),) * layers
+        return (said_once(arrays),) * layers
     rows = [[int(n) for n in row] for row in arrays["layout"]]
     if len(rows) != layers or any(len(row) != 7 for row in rows):
         raise ValueError("its layers' own sizes are said in a way this program does not know (the file's 'layout'): it was written by a later one")
@@ -111,6 +440,20 @@ FADE = 10  # in a layer that keeps a matrix: what a head's fading is made of is 
 # ... and what it reads can be on a grid at most 26 bits finer than a value's: past that, a matrix's column summed
 # against a query and brought to that grid does not fit 64 bits (the reference's FINEST_READ, where it is worked out)
 FINEST_READ = -26
+COARSEST = 12  # how many times a head's matrix can have been halved (the cores' ``coarsest``)
+MATRIX_MOST = 2**31  # a number of a matrix is one of 32 bits
+
+
+def length_one_most(wide: int) -> int:
+    """The most the sizes of a row of ``wide`` numbers brought to length one add up to: what a column of a matrix
+    is summed against. Each is ``VALUE_MOST`` at most. And numbers whose squares add up to 2^30 add up to 2^15
+    times the root of how many they are at most; a core's row is that long within one part in 64 (the root's
+    reciprocal is kept to 12 bits, the root itself to 11), and each of its numbers is up to 20 more than its part
+    of such a row: what is dropped before the squares are added up is under one of numbers the largest of which
+    has 13 bits or more (8, on 2^-15), and the two roundings after leave 8 and 1 at most. (The cores themselves,
+    asked over half a million rows made to be the worst of 2 to 1,024 numbers, came to one part in a thousand
+    past the root of the width times 2^15.)"""
+    return min(wide * VALUE_MOST, (math.isqrt(wide - 1) + 1) * (2**15 + 2**9) + 20 * wide) if wide > 0 else 0
 
 
 @dataclass(frozen=True)
@@ -379,7 +722,13 @@ def entering_said(arrays) -> OfEntering | None:
     begins, leaves = int(arrays["resid.f"][0]), int(arrays["resid.f"][2])
     if len(comes) != 3 or comes[2] != leaves:
         raise ValueError(f"the layer for guessing says its own streams enter on the grid {comes[2:]}, and it leaves them on {leaves}: the file was written by another program")
-    return OfEntering(comes[0], tuple(bare), tuple(x + gain - g for x, gain, g in zip(bare, gains, kept, strict=True)), {"token": kept[0] - begins, "stream": kept[1] - begins})
+    enters = OfEntering(comes[0], tuple(bare), tuple(x + gain - g for x, gain, g in zip(bare, gains, kept, strict=True)), {"token": kept[0] - begins, "stream": kept[1] - begins})
+    if len(enters.bare) != 2:
+        raise ValueError(f"the layer for guessing says {len(enters.bare)} grids for what enters it (the file's 'enter.x.f'): a token's row and the streams, two, is what is known")
+    for which, gains, x, by in zip(("a token's row", "the streams"), ("enter.token.G", "enter.stream.G"), enters.bare, enters.by, strict=True):
+        _refuse_read_without_room(f"what enters the layer for guessing: {which}", "'enter.x.f', 'enter.G.f' and 'enter.g.f'", x, by, largest_of(arrays, gains))
+    refuse_shifts_past_a_core(enters)
+    return enters
 
 
 GROUPS_MOST = 1 << 18  # groups of positions a text has at most, where positions are chosen (a group's score is told from the next by more than this)
@@ -449,6 +798,8 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
             raise ValueError(f"one of its steps is in a form this program does not know (the file's '{key}'): it was written by a later one")
     if "cap" in arrays and not computed.capped:  # (its scores read as they are would be other chances than the model's)
         raise ValueError("its scores are bent towards a limit before they are given out (the file's 'cap'), which this program does not do: it was written by a later one")
+    refuse_floors(arrays)
+    refuse_gains(arrays)
     at = layouts(arrays)
     if "layout" in arrays and not computed.own_sizes:
         raise ValueError("its layers have sizes of their own (the file's 'layout'), which this core does not compute")
@@ -457,8 +808,13 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
     if any(layer.v_from_k for layer in at) and not computed.values_from_keys:
         raise ValueError("some of its layers take their values from the key's sum (the file's 'layout'), which this core does not compute")
     fine = [int(n) for n in arrays["score.f"]] if "score.f" in arrays else [SCORE] * count
+    for n, grid_of_scores in enumerate(fine):
+        refuse_scores_grid(f"layer {n}: its attention's scores (the file's 'score.f')", grid_of_scores)
     mixed = mixture_said(arrays)
     beside = "feed" in arrays and int(arrays["feed"][0]) == BESIDE  # (a number no core computes was refused above)
+    if mixed is not None or beside:  # (what the chosen experts count for is read from the same table, by their scores)
+        for n in range(count):
+            refuse_scores_grid(f"layer {n}: its router's scores (the file's 'route.f')", grid("route", n))
     streams = streams_said(arrays)
     finer = FINER if streams > 1 else 0  # what a step makes comes that much finer where it goes back to several streams
     a_sigmoid = gate_is_a_sigmoid(arrays)
@@ -586,15 +942,25 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
                                   g["g_mlp"] - SHARE, mine["curve"] + mine["up"] - mine["down_in"])
             own["mixture"] = OfMixture(g["g_mlp"] - grid("route", n), grid("route", n),
                                        {"gate": products["gate"], "up": products["up"], "down": g["down_in"] - after - FINER}, 16 + FINER - finer, shared)
+        # A query against a key is summed over a head's columns, two values within the limit of one in each, and the
+        # sum shifted onto the scores' grid: it has room for that in 64 bits, as a product's sums have for theirs.
+        by_scores = g["q"] + g["k"] + 3 - fine[n]
+        refuse_without_room(f"layer {n}: a query against a key (the file's 'q.f', 'k.f' and 'score.f')", at[n].head * VALUE_MOST * VALUE_MOST, by_scores)
         layers.append(OfLayer(
             products,
             g["x_attn"], g["x_attn"] + g["G_attn"] - g["g_attn"], g["x_mlp"], g["x_mlp"] + g["G_mlp"] - g["g_mlp"],
-            g["q"] + g["k"] + 3 - fine[n], by_mixed, g["curve"] + g["up"] - g["down_in"],
+            by_scores, by_mixed, g["curve"] + g["up"] - g["down_in"],
             before - middle, middle - after, fine[n], **each, **own))
+        _refuse_layer_without_room(n, layers[-1], int(arrays["shape"][1]), arrays, bool(rows))
     if streams == 1:
         x_last, (one, columns) = grid("x_last") if "x_last.f" in arrays else 0, scale("G_last", 0)
-        return Shifts(tuple(layers), grid("resid"), x_last, x_last + one - grid("g_last"), grid("g_last") - LOGIT,
+        last = Shifts(tuple(layers), grid("resid"), x_last, x_last + one - grid("g_last"), grid("g_last") - LOGIT,
                       each_last=None if columns is None else tuple(x_last + column - grid("g_last") for column in columns), rows=rows, bits=bits, inner=inner, normed_back=normed_back)
+        if not rows:
+            _refuse_read_without_room("the stream before the scores", "'x_last.f', 'G_last.f' and 'g_last.f'", last.bare_last,
+                                      (last.by_last, *(last.each_last or ())), largest_of(arrays, "G_last", 0))
+        refuse_shifts_past_a_core(last)
+        return last
     halvings = streams.bit_length() - 1
     mixings = []
     for place in range(2 * count + 1):
@@ -612,4 +978,22 @@ def of(arrays, computed: Computed = EARLIEST) -> Shifts:
                         {kind: t[kind + "_x"] for kind in gains}, {kind: t[kind + "_x"] + gains[kind] - t[kind] for kind in gains},
                         t["key"] + t["asked"] + 15 - 2 * SHARE, 16 + t["value"] - t["added"], t["again"] - t["summed"], t["summed"] - SHARE, 16,
                         (t["added"] - stream, t["summed"] - stream))
-    return Shifts(tuple(layers), grid("resid"), 0, 0, grid("g_last") - LOGIT, streams, tuple(mixings), finer, 15 + finer, table)
+    for place, of in enumerate(mixings):
+        said = f"where the streams are mixed, place {place}: "
+        _refuse_read_without_room(said + "a stream", "'hc.x.f', 'hc.G.f' and 'hc.g.f'", of.bare, of.by, largest_of(arrays, "hc.G", place))
+        refuse_shift_without_room(said + "the narrow product's sums onto the grid of the sigmoid's table (the file's 'hc.low.f')", A_VALUE, of.to_table)
+        refuse_shift_without_room(said + "the streams weighed and added up (the file's 'hc.g.f' and the grid the step reads on)", 31 + streams.bit_length(), of.read)
+    if table is not None:
+        said, width = f"what is read from a table before layer {table.layer}: ", int(arrays["shape"][1])
+        for kind in table.bare:
+            _refuse_read_without_room(f"{said}its {kind}", f"'table.{kind}_x.f', '{table.layer}.table.{kind}.G.f' and 'table.{kind}.f'", table.bare[kind], table.by[kind],
+                                      largest_of(arrays, f"{table.layer}.table.{kind}.G"))
+        root = abs(int(arrays[f"{table.layer}.table.root"][0]))
+        refuse_without_room(said + "a key against what was asked (the file's 'table.key.f', 'table.asked.f' and its 'table.root')", width * VALUE_MOST * VALUE_MOST * root, table.told)
+        refuse_shift_without_room(said + "a value by its share (the file's 'table.value.f' and 'table.added.f')", LET_THROUGH, table.added)
+        refuse_shift_without_room(said + "what was summed over positions onto the grid of the sigmoid's table (the file's 'table.summed.f')", A_VALUE, table.to_table)
+        for by in table.to_stream:
+            refuse_shift_without_room(said + "what goes into the stream (the file's 'table.added.f', 'table.summed.f' and 'resid.f')", JOINING, by)
+    several = Shifts(tuple(layers), grid("resid"), 0, 0, grid("g_last") - LOGIT, streams, tuple(mixings), finer, BACK if streams > 1 else 15, table)
+    refuse_shifts_past_a_core(several)
+    return several

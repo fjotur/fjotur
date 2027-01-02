@@ -1056,6 +1056,114 @@ static void runs_row(const runs_t *p, int64_t o, int64_t cols, int32_t *out) {
 
 void runs_row_alone(const runs_t *p, int64_t o, int64_t cols, int32_t *out) { runs_row(p, o, cols, out); }  /* for setting it against the reference's */
 
+/* -- what a file's numbers are held against where a piece is held ------------------------------------------ */
+
+/* The size of a run's scale: 8 bits read without a sign, so that the least such a number can be has one (128). */
+static inline int64_t scale_size(int8_t scale) { return scale < 0 ? -(int64_t)scale : scale; }
+
+/* For each row of a matrix kept in runs, the most its weights can come to together, either way: what
+   ``runs.refuse_past_limits`` gives, number for number, and 1 where that refuses the matrix (it is then asked,
+   and says what is wrong; ``together`` is nothing to read). The arrays as the file has them, rows x super-blocks
+   and rows x super-blocks x ``runs``; ``run_scale`` none where a run has no scale of its own, ``run_less`` and
+   ``block_less`` none where it has no offset. ``most``: the most a small number is, either way; ``wide``: the
+   most a run may make of one; ``each``: the columns of a super-block.
+
+   A super-block counts for its largest scale with its largest offset, which may be different runs': where that
+   passes ``wide`` anywhere among ``at_once`` rows, each super-block of those rows counts for the most a run of
+   it makes by itself, as there. Nothing here is added up past 64 bits whatever the arrays hold: a scale's size
+   is at most 2^31 and 128, an offset 255, and the sums are taken without a sign. */
+static inline __attribute__((always_inline)) int64_t reach_alone(const int32_t *block_scale, const int8_t *run_scale, const uint8_t *run_less, const int32_t *block_less,
+        int64_t rows, int64_t blocks, const int64_t runs, int64_t most, int64_t wide, int64_t each, int64_t at_once, int64_t *together) {
+    if (at_once < 1) at_once = 1;
+    for (int64_t first = 0; first < rows; first += at_once) {
+        const int64_t end = first + at_once < rows ? first + at_once : rows;
+        int past = 0;
+        for (int64_t o = first; o < end; o++) {
+            uint64_t sum = 0;
+            for (int64_t b = 0; b < blocks; b++) {
+                const int64_t at = o * blocks + b, scale = block_scale[at], D = scale < 0 ? -scale : scale;
+                int64_t largest = 1, reach;
+                if (run_scale) {  /* (in bytes, a super-block's runs side by side: a size is 128 at most) */
+                    const int8_t *scales = run_scale + at * runs;
+                    uint8_t size = 0;
+                    for (int64_t r = 0; r < runs; r++) { const uint8_t one = (uint8_t)scale_size(scales[r]); size = one > size ? one : size; }
+                    largest = size;
+                }
+                reach = D * largest * most;
+                if (run_less) {
+                    const int64_t less = block_less[at], Dm = less < 0 ? -less : less;
+                    const uint8_t *offsets = run_less + at * runs;
+                    uint8_t offset = 0;
+                    for (int64_t r = 0; r < runs; r++) offset = offsets[r] > offset ? offsets[r] : offset;
+                    reach += Dm * offset;
+                }
+                if (reach > wide) past = 1;
+                sum += (uint64_t)reach;
+            }
+            together[o] = (int64_t)(sum * (uint64_t)each);
+        }
+        if (past && run_less) {  /* each run by itself */
+            past = 0;
+            for (int64_t o = first; o < end; o++) {
+                uint64_t sum = 0;
+                for (int64_t b = 0; b < blocks; b++) {
+                    const int64_t at = o * blocks + b, scale = block_scale[at], D = scale < 0 ? -scale : scale, less = block_less[at], Dm = less < 0 ? -less : less;
+                    int64_t reach = 0;
+                    for (int64_t r = 0; r < runs; r++) {
+                        const int64_t one = D * (run_scale ? scale_size(run_scale[at * runs + r]) : 1) * most + Dm * run_less[at * runs + r];
+                        if (r == 0 || one > reach) reach = one;
+                    }
+                    if (reach > wide) past = 1;
+                    sum += (uint64_t)reach;
+                }
+                together[o] = (int64_t)(sum * (uint64_t)each);
+            }
+        }
+        if (past) return 1;
+    }
+    return 0;
+}
+
+/* (A model has tens of thousands of such matrices, each gone through as a piece is held: for the numbers of runs
+   to a super-block of the kinds whose runs have scales, the going through is compiled with that number known.) */
+int64_t runs_reach_alone(const int32_t *block_scale, const int8_t *run_scale, const uint8_t *run_less, const int32_t *block_less,
+                         int64_t rows, int64_t blocks, int64_t runs, int64_t most, int64_t wide, int64_t each, int64_t at_once, int64_t *together) {
+    if (runs == 8) return reach_alone(block_scale, run_scale, run_less, block_less, rows, blocks, 8, most, wide, each, at_once, together);
+    if (runs == 16) return reach_alone(block_scale, run_scale, run_less, block_less, rows, blocks, 16, most, wide, each, at_once, together);
+    return reach_alone(block_scale, run_scale, run_less, block_less, rows, blocks, runs, most, wide, each, at_once, together);
+}
+
+/* Whether every row's sum of a product can be ended in 64 bits: 0 where ``runs.refuse_without_room`` takes the
+   product, 1 where it refuses it (it is then asked, and says what is wrong). ``reach``: the most a row's sum can
+   be, one number for all rows (``reaches`` 1) or one each; ``by``: each row's shift; ``bias``: each row's, or
+   none; ``times``, ``shared``, ``back`` as there. Sizes are reckoned without a sign in 64 bits, as there. */
+int64_t rows_room_alone(const int64_t *reach, int64_t reaches, const int64_t *by, const int64_t *bias, int64_t n, int64_t times, int64_t shared, int64_t back) {
+    const uint64_t limit = INT64_MAX;
+    uint64_t product = 0;  /* (what a stream's share of a sum may come to before it is shifted by ``back``; asked only where a sum is shared) */
+    if (shared > 1) {
+        if (back < -62 || back > 63) return n > 0;
+        product = back > 0 ? limit - ((uint64_t)1 << (back - 1)) : (((uint64_t)1 << 62) - 1) >> -back;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        const int64_t shift_by = by[i], most_be = reach[reaches == 1 ? 0 : i];
+        if (shift_by < -62 || shift_by > 63 || most_be < 0) return 1;
+        uint64_t most = (uint64_t)most_be;
+        if (bias) most += bias[i] < 0 ? (uint64_t)(~bias[i]) + 1 : (uint64_t)bias[i];  /* (never past 2^64: a reach is below 2^63) */
+        if (times > 1) {
+            if (most > limit / (uint64_t)times) return 1;
+            most *= (uint64_t)times;
+        }
+        const int down = shift_by > 0;
+        const uint64_t half = down ? (uint64_t)1 << (shift_by - 1) : 0, room = down ? limit - half : limit >> -shift_by;
+        if (most > room) return 1;
+        if (shared > 1) {
+            const uint64_t after = down ? (most + half) >> shift_by : most << -shift_by;
+            if (after > product / (uint64_t)shared) return 1;
+        }
+    }
+    return 0;
+}
+
 /* A row's sums against up to four positions, the plain way: any kind, any processor. */
 static void runs_plain(const runs_t *p, int64_t o, int64_t cols, const int8_t *v, const int32_t *steps, const int32_t *offs, int64_t count, int64_t *total) {
     const int kind = p->kind;
@@ -4296,6 +4404,46 @@ static void matrices_start(const model_t *m, state_t *s, int64_t layers) {
     memset(s->tail, 0, sizeof(int16_t) * layers * (m->taps - 1) * entering_width(m));
 }
 
+/* Whether a layer's products are of the sizes its steps take them to be of: what a step gives lies in room made by the
+   model's own sizes, and a product writes as many sums as it has rows. Who reads the file sees to it (sizes.py); here it is
+   seen once more, by what reached this side. Without a mixture's experts, of which there are too many for every pass. */
+static inline int is_of(const product_t *p, int64_t outs, int64_t cols) { return p->outs == outs && p->cols == cols; }
+static int step_fits(const product_t *gate, const product_t *up, const product_t *down, int64_t width) {
+    return gate->outs > 0 && is_of(gate, gate->outs, width) && is_of(up, gate->outs, width) && is_of(down, width, gate->outs);
+}
+static int layer_fits(const model_t *m, int64_t l) {
+    const layer_t *y = &m->layer[l];
+    const int64_t width = m->width, all = stream_width(m);
+    if (y->kind == MATRIX) {
+        const matrix_t *x = y->matrix;
+        const int64_t keys = keys_width(m), values = values_width(m);
+        if (!is_of(&y->q, keys, width) || !is_of(&y->k, keys, width) || !is_of(&y->v, values, width) || !is_of(&y->o, width, values)
+            || !is_of(&x->z, values, width) || !is_of(&x->write, m->value_heads, width) || !is_of(&x->fade, m->value_heads, width)) return 0;
+    } else {
+        const int64_t across = heads_width(y), kept = kept_width(y);
+        if (y->kv_heads < 1 || y->heads % y->kv_heads || !is_of(&y->q, across, width) || !is_of(&y->k, kept, width) || !is_of(&y->o, width, across)
+            || (!y->v_from_k && !is_of(&y->v, kept, width)) || (lets(y) && !is_of(&y->let, across, width))) return 0;
+        if (m->budget && y->kind == GATED && (!is_of(&y->choose_q, m->small_queries * m->small_wide, width) || !is_of(&y->choose_k, m->small_wide, width))) return 0;
+    }
+    if (y->mixture) {
+        const mixture_t *x = y->mixture;
+        if (!is_of(&x->route, x->count, width) || (x->shared && (!is_of(&x->share, 1, width) || !step_fits(x->shared, x->shared + 1, x->shared + 2, width)))) return 0;
+    } else if (!step_fits(&y->gate, &y->up, &y->down, width)) return 0;
+    for (int64_t place = 2 * l; m->streams > 1 && place < 2 * l + 2; place++) {
+        const mixing_t *x = &m->mixing[place];
+        if (!is_of(&x->down, x->down.outs, all) || !is_of(&x->up, all, x->down.outs) || !is_of(&x->back, m->streams, all)) return 0;
+    }
+    return !m->table || m->table->layer != l || (is_of(&m->table->key, all, m->table->wide) && is_of(&m->table->value, width, m->table->wide));
+}
+/* The same with every expert, for whoever brings a layer into memory: 1, or 0 where something is of another size. */
+int64_t layer_goes_together(const model_t *m, int64_t l) {
+    const layer_t *y = &m->layer[l];
+    const product_t *experts = y->mixture ? y->mixture->experts : y->beside ? y->beside->experts : 0;
+    const int64_t count = y->mixture ? y->mixture->count : y->beside ? y->beside->count : 0;
+    for (int64_t e = 0; e < count; e++) if (!step_fits(&experts[3 * e], &experts[3 * e + 1], &experts[3 * e + 2], m->width)) return 0;
+    return layer_fits(m, l);
+}
+
 static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_t first, int64_t last, const int64_t *tokens, const int32_t *hidden,
                             int64_t count, int64_t from, int32_t *scores, int64_t *best, int64_t *seen, int32_t *out, const int16_t *rows, int32_t *left) {
     const int64_t width = m->width, all = stream_width(m), at0 = each ? 0 : s->read;
@@ -4315,6 +4463,11 @@ static int64_t pass_through(const model_t *m, state_t *s, state_t **each, int64_
     for (int64_t l = first; l < last; l++) choosing |= chooses(m, &m->layer[l]);
     if (choosing) for (int64_t j = 0; j < (each ? count : 1); j++) if (!(each ? each[j] : s)->chose || !(each ? each[j] : s)->filling) return -1;
     const int64_t values = m->value_heads ? values_width(m) : 0;  /* (a model without such layers says nothing of them) */
+    for (int64_t l = first; l < last; l++) if (!layer_fits(m, l)) return -1;
+    if (!out && from < count) {
+        const mixing_t *x = m->streams > 1 ? &m->mixing[2 * m->layers] : 0;  /* (what several streams are mixed by before the scores: nothing goes back there) */
+        if (!is_of(&m->scores, m->vocab, width) || (x && (!is_of(&x->down, x->down.outs, all) || !is_of(&x->up, all, x->down.outs)))) return -1;
+    }
     int64_t across = values, kv_width = 1;  /* the most a position's mixing gives in any layer, and the most numbers one keeps of a position's keys */
     for (int64_t l = 0; l < m->layers; l++) {
         const layer_t *y = &m->layer[l];

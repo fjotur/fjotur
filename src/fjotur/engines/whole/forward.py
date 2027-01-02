@@ -8,15 +8,17 @@ same whole numbers; which one a model's products go is settled when it is loaded
 
 ``reference/integer_forward.py`` sets this against the reference and times it.
 """
-import ctypes, dataclasses, hashlib, os, pathlib, platform, subprocess, sys, time, warnings
+import ctypes, dataclasses, functools, hashlib, os, pathlib, platform, subprocess, sys, tempfile, time, warnings, zipfile
 from typing import Callable
 import numpy as np
 
 from . import built
 from . import chance as by_chance
+from . import curves
 from . import runs as by_runs
 from . import shifts as by_grids
 from . import table as by_tokens
+from .sizes import refuse_unless_sized
 from .shifts import LOGIT, SCORE  # noqa: F401  (said once, there; kept under these names for whoever takes them from here)
 
 
@@ -87,7 +89,7 @@ class Mixing(ctypes.Structure):
 
 
 FINER, SHARE = by_grids.FINER, by_grids.SHARE  # said once, there (the C side has its own FINER: ``forward.c``)
-STREAM_LIMIT = 2**23 - 1  # the stream's limit either way (the C side's STREAM)
+STREAM_LIMIT = by_grids.STREAM_MOST  # the stream's limit either way (the C side's STREAM)
 
 
 class Table(ctypes.Structure):
@@ -146,23 +148,43 @@ PLAIN = ("-U__ARM_NEON", "-U__ARM_FEATURE_DOTPROD", "-U__ARM_FEATURE_SME", "-U__
 COMPILER_VARIABLE = "FJOTUR_CC"  # "ziglang": the ziglang package's compiler even where the system has one (for checking it)
 
 
-def _system_cc(system: str) -> bool:
-    """Whether this system's own C compiler is there. On a Mac ``cc`` is only a stand-in until Xcode's command line
-    tools are installed, and running it then opens an installer instead of compiling: so it is asked of xcode-select,
-    never tried."""
+# What the C side includes and is linked with, and nothing else: a compiler that makes a library of this makes the C side.
+A_LIBRARY = "#include <math.h>\n#include <pthread.h>\n#include <stdio.h>\nint fjotur_asks(void) { return printf(\"%f\", sqrt(2.0)) + (pthread_self() != 0); }\n"
+
+
+def _system_cc(system: str, run=subprocess.run) -> bool:
+    """Whether this system's own C compiler is there and makes a library. On a Mac ``cc`` is only a stand-in until
+    Xcode's command line tools are installed, and running it then opens an installer instead of compiling: so it is
+    asked of xcode-select first. Tools that are there are not yet tools that work: after a system's upgrade, or cut
+    short while they were installed, they say their version and find no SDK (a Linux without its C library's
+    headers does the same). So it is given a small library to make, of what the C side is made of."""
     import shutil
+    import tempfile
 
-    if system == "Darwin":
-        try:
-            return subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=30).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
+    try:
+        if system == "Darwin":
+            if run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=30).returncode:
+                return False
+        elif shutil.which("cc") is None:
             return False
-    return shutil.which("cc") is not None
+        with tempfile.TemporaryDirectory() as folder:
+            source = pathlib.Path(folder) / "asks.c"
+            source.write_text(A_LIBRARY, encoding="ascii")
+            return run(["cc", "-shared", "-fPIC", "-o", str(source.with_suffix(".so")), str(source), "-lm", "-lpthread"],
+                       capture_output=True, timeout=120, cwd=folder).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
-def compiling(system: str | None = None, environ=os.environ, has_system_cc=_system_cc) -> tuple[list, list, list, str]:
+@functools.lru_cache(maxsize=None)
+def _has_system_cc(system: str) -> bool:
+    """``_system_cc``, asked once a process: a machine is looked at again and again, and the answer is a compiling."""
+    return _system_cc(system)
+
+
+def compiling(system: str | None = None, environ=os.environ, has_system_cc=_has_system_cc) -> tuple[list, list, list, str]:
     """How the C side is compiled here: the compiler, what makes it use this processor's instructions, what this
-    system adds, and what a library it can load is called. The system's own compiler where it has one; else the one
+    system adds, and what a library it can load is called. The system's own compiler where it has one that works; else the one
     the ziglang package brings (in this Python environment only: nothing to install system-wide); on Windows, which
     has none, always that one."""
     import importlib.util
@@ -179,7 +201,7 @@ def compiling(system: str | None = None, environ=os.environ, has_system_cc=_syst
         return zig, native, [], ".dll"
     if environ.get(COMPILER_VARIABLE) == "ziglang" or not has_system_cc(system):
         if not has_zig:
-            raise RuntimeError("the processor's whole-number engine is C and has to be compiled, and there is no C compiler here: "
+            raise RuntimeError("the processor's whole-number engine is C and has to be compiled, and there is no C compiler here that can: "
                                "install the ziglang package into this Python environment"
                                + (" (or Xcode's command line tools: xcode-select --install)" if system == "Darwin" else ""))
         # ziglang links no Apple runtime, which has the routines a function using the matrix unit (SME) needs to save
@@ -233,6 +255,8 @@ def build(plain=False, less=(), keeping=built.own) -> ctypes.CDLL:
     lib.runs_known.argtypes, lib.runs_known.restype = [], c_int64
     lib.unpack_alone.argtypes, lib.unpack_alone.restype = [ctypes.c_int, ptr, ptr], None
     lib.runs_row_alone.argtypes, lib.runs_row_alone.restype = [ptr, c_int64, c_int64, ptr], None
+    lib.runs_reach_alone.argtypes, lib.runs_reach_alone.restype = [ptr] * 4 + [c_int64] * 7 + [ptr], c_int64
+    lib.rows_room_alone.argtypes, lib.rows_room_alone.restype = [ptr, c_int64, ptr, ptr] + [c_int64] * 4, c_int64
     lib.matrix_alone.argtypes, lib.matrix_alone.restype = [ptr] * 8 + [c_int64] * 4 + [ptr], None
     lib.to_length_one_alone.argtypes, lib.to_length_one_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ptr], None
     lib.hand_out_nothing.argtypes, lib.hand_out_nothing.restype = [ptr, ctypes.c_int, c_int64], None
@@ -258,6 +282,7 @@ def build(plain=False, less=(), keeping=built.own) -> ctypes.CDLL:
     lib.length_one_alone.argtypes, lib.length_one_alone.restype = [ptr, c_int64, ptr, ctypes.c_int, ptr], None
     lib.attend_alone.argtypes, lib.attend_alone.restype = [ptr, c_int64, ptr, ptr, ptr, c_int64, ptr], None
     lib.curve_alone.argtypes, lib.curve_alone.restype = [ptr, c_int64, ptr, ptr, c_int64, ptr], c_int64
+    lib.layer_goes_together.argtypes, lib.layer_goes_together.restype = [ptr, c_int64], c_int64
     lib.mixings_known.argtypes, lib.mixings_known.restype = [], c_int64
     lib.image_open.argtypes, lib.image_open.restype = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t], ptr
     lib.image_model.argtypes, lib.image_model.restype = [ptr], ptr
@@ -350,24 +375,143 @@ def way_names(lib):
     return names
 
 
-def shapes_of(arrays):
-    """The shape of every array by name. For a file of arrays opened and not read (what ``numpy.load`` gives for
-    an .npz), from each array's own header; nothing else of the file is read."""
+class Checked:
+    """What a matrix kept in runs and a product's rows are held against as a piece is held
+    (``runs.refuse_past_limits``, ``runs.refuse_without_room``), done by the compiled library. A model of tens of
+    billions of weights has tens of thousands of matrices, and each of those checks is a run of small operations
+    on small arrays, whose cost is in the calling: together they took as long as everything else a piece is held
+    by. What the library takes, it takes as they do, and gives the same numbers; what it refuses is handed to
+    them, and they say what is wrong. Whatever is not laid out as the library reads it goes to them as it comes."""
+
+    def __init__(self, lib):
+        self.lib = lib
+
+    def past_limits(self, name: str, kind: int, cols: int, block_scale, run_scale=None, run_less=None, block_less=None):
+        """As ``runs.refuse_past_limits``."""
+        return self.held_to_limits(name, kind, cols, block_scale, run_scale, run_less, block_less)[0]
+
+    def held_to_limits(self, name: str, kind: int, cols: int, block_scale, run_scale=None, run_less=None, block_less=None):
+        """What ``runs.refuse_past_limits`` gives, and where the four arrays lie that were gone through for it (None
+        for one the kind has none of), or None in place of all four where the reference was asked. A caller that
+        hands the arrays on to the C side hands on those places: what is read later is what was held to the
+        limits here, and no array is asked where it lies a second time (which costs as much as going through a
+        small one)."""
+        given = (name, kind, cols, block_scale, run_scale, run_less, block_less)
+        if not (_whole(kind) and 0 <= kind < len(by_runs.KINDS) and cols <= by_runs.EXACT_COLUMNS and _lies_as(block_scale, np.int32) and block_scale.ndim == 2):
+            return by_runs.refuse_past_limits(*given), None
+        a_run, to_a_block, _, scaled, offsets = by_runs.KINDS[kind]
+        rows, blocks = block_scale.shape
+        of_runs = lambda array, dtype: _lies_as(array, dtype) and array.ndim and len(array) == rows and array.size == rows * blocks * to_a_block  # noqa: E731
+        if (scaled and not of_runs(run_scale, np.int8)) or (offsets and not (scaled and of_runs(run_less, np.uint8) and _lies_as(block_less, np.int32)
+                                                                              and block_less.shape == block_scale.shape)):
+            return by_runs.refuse_past_limits(*given), None
+        together = np.empty(rows, dtype=np.int64)
+        where = (block_scale.ctypes.data, run_scale.ctypes.data if scaled else None, run_less.ctypes.data if offsets else None, block_less.ctypes.data if offsets else None)
+        if self.lib.runs_reach_alone(*where, rows, blocks, to_a_block, by_runs.MOST[kind], by_runs.WIDE, a_run * to_a_block,
+                                     max(1, by_runs.CHECKED_AT_ONCE // max(1, blocks * to_a_block)), together.ctypes.data):
+            by_runs.refuse_past_limits(*given)
+            raise RuntimeError(f"{name}: the two ways a matrix kept in runs is held against a core's limits do not agree on it")
+        return together, where
+
+    def without_room(self, name: str, reach, by, bias=None, times: int = 1, shared: int = 1, back: int = 0) -> None:
+        """As ``runs.refuse_without_room``."""
+        given = (name, reach, by, bias, times, shared, back)
+        # (what multiplies a sum is reckoned by the reference as the kind of number it comes as: only Python's own whole numbers are the library's)
+        if not (type(by) is np.ndarray and by.ndim and all(type(number) is int and _whole(number) for number in (times, shared, back))):
+            return by_runs.refuse_without_room(*given)
+        rows = np.ascontiguousarray(by, dtype=np.int64).reshape(-1)
+        if not rows.size:
+            return
+        if _lies_as(reach, np.int64) and reach.ndim == 1 and reach.size == rows.size:
+            most = reach
+        elif _whole(reach) and reach >= 0:
+            most = np.array([reach], dtype=np.int64)
+        else:
+            return by_runs.refuse_without_room(*given)
+        try:
+            added = None if bias is None else np.ascontiguousarray(bias, dtype=np.int64).reshape(-1)
+        except Exception:  # noqa: BLE001 (the reference refuses a bias that is no row of such numbers, after all it looks at first)
+            return by_runs.refuse_without_room(*given)
+        if (added is not None and (added.size != rows.size or not added.flags.aligned)) or not rows.flags.aligned:
+            return by_runs.refuse_without_room(*given)
+        if self.lib.rows_room_alone(most.ctypes.data, most.size, rows.ctypes.data, None if added is None else added.ctypes.data, rows.size, int(times), int(shared), int(back)):
+            by_runs.refuse_without_room(*given)
+            raise RuntimeError(f"{name}: the two ways a product's rows are held against the room their sums have do not agree on it")
+
+
+def _whole(number) -> bool:
+    """Whether this is one whole number that 64 bits with a sign hold."""
+    return isinstance(number, (int, np.integer)) and not isinstance(number, bool) and -(2**63) <= number < 2**63
+
+
+def _lies_as(array, dtype) -> bool:
+    """Whether these are numbers of this kind lying one after another in memory, each where such a number may
+    start, as the compiled library reads them; and an array of numpy's own and no other kind of one (one that
+    reckons in its own way, or says of itself what it likes, is the reference's to read)."""
+    return type(array) is np.ndarray and array.dtype == dtype and (lies := array.flags).c_contiguous and lies.aligned
+
+
+# The kinds of number a model's file is written in: whole numbers a core can take as they are, or widen, with
+# nothing lost. (One of 64 bits without a sign, or one that is not whole, changes as it is brought to the 64 bits
+# with a sign the checks and the cores reckon in: a check would then pass a number that is not the file's.)
+WRITTEN_AS = frozenset(np.dtype(kind) for kind in (np.int8, np.uint8, np.int16, np.int32, np.int64))
+
+
+def written_of(arrays):
+    """The shape of every array by name, and the kind of number it is written as. For a file of arrays opened and
+    not read (what ``numpy.load`` gives for an .npz), from each array's own header; nothing else of the file is
+    read. Such a file has each array once, as the member called by its name and ".npy": in one that has a member
+    called otherwise, two by one name, or one that goes by another name where it lies than in the file's list,
+    the array looked at here need not be the one that is read, and the file is refused (ValueError). Every member
+    is looked at as the file's list has it, so with each name there once, whoever reads an array by its name reads
+    the member that was looked at."""
     opened = getattr(arrays, "zip", None)
     if opened is None:
-        return {key: np.asarray(value).shape for key, value in arrays.items()}
+        return {key: (np.asarray(value).shape, np.asarray(value).dtype) for key, value in arrays.items()}
+    from ...npz_map import header
+    from . import stored
+
     found = {}
-    for name in opened.namelist():
-        with opened.open(name) as member:
-            version = np.lib.format.read_magic(member)
-            shape, _, _ = np.lib.format.read_array_header_1_0(member) if version == (1, 0) else np.lib.format.read_array_header_2_0(member)
-            found[name.removesuffix(".npy")] = shape
+    for called, listed in stored.members(opened).items():
+        name = listed.filename
+        try:
+            with opened.open(listed) as member:
+                shape, _, kind = header(member)
+        except zipfile.BadZipFile as error:  # (as where the member lies it goes by another name than the list's)
+            raise ValueError(f"{name}: this member of the file cannot be read as the file's list has it ({error}): the file is not a model's") from None
+        found[called] = (shape, kind)
     return found
 
 
-def shapes_with_runs(arrays, in_runs):
-    """``shapes_of``, and for a matrix kept in runs of small whole numbers the shape its 8-bit weights would have, under their name ("….w")."""
-    shapes = shapes_of(arrays)
+def refuse_other_numbers(kinds) -> None:
+    """A file with an array written as another kind of number than a model's file has (``WRITTEN_AS``) is refused.
+    ``kinds``: every array's name -> the kind its header says."""
+    other = sorted(name for name, kind in kinds.items() if np.dtype(kind) not in WRITTEN_AS)
+    if other:
+        raise ValueError(f"{other[0]}: written as numbers of the kind {np.dtype(kinds[other[0]])}, where a model's file has whole numbers "
+                         f"of 8, 16, 32 or 64 bits with a sign, or of 8 without: the file is not a model's")
+
+
+def shapes_of(arrays):
+    """The shape of every array by name (``written_of``)."""
+    return {name: shape for name, (shape, _) in written_of(arrays).items()}
+
+
+def written_as_a_models(arrays):
+    """``written_of``, of a file written in the kinds of number a model's file has (``refuse_other_numbers``).
+    The first thing a core asks of a file, before it reads a number of it: every number it then reads, as a
+    whole number of 64 bits with a sign, is the number the file says."""
+    written = written_of(arrays)
+    refuse_other_numbers({name: kind for name, (_, kind) in written.items()})
+    return written
+
+
+def shapes_with_runs(written, in_runs):
+    """The shape of every array by name, of what ``written_as_a_models`` gave; and for a matrix kept in runs of
+    small whole numbers the shape its 8-bit weights would have, under their name ("….w"). A file whose weights are
+    not written as the numbers a core reads them as is refused here, where both cores come for the shapes."""
+    by_runs.refuse_other_kinds({name: kind for name, (_, kind) in written.items()}, in_runs)
+    shapes = {name: shape for name, (shape, _) in written.items()}
     for name, kind in in_runs.items():
         shapes[name + ".w"] = by_runs.shape(shapes, kind, name)
     return shapes
@@ -860,9 +1004,9 @@ def table_mapped(arrays, beside):
     names = [under + part for part in (*by_tokens.AS_IT_LIES, "m") if under + part in arrays.keys()]
     if len(names) != 2 or under + "m" not in names:
         return None
-    from ...npz_map import mapped
+    from ...npz_map import mapped_together
 
-    return {name: mapped(beside, name) for name in names}
+    return mapped_together(beside, names)
 
 
 class Processor:
@@ -1071,7 +1215,7 @@ class Passes:
         if not job.reads_table:
             return None
         if self._by_tokens is None:  # (its numbers as they were given when the model was opened: mapped from its file, or the arrays' own)
-            self._by_tokens = by_tokens.said(self.a, self.table_numbers)
+            self._by_tokens = by_tokens.said(self.a, self.table_numbers, self.table_wide)
         tokens = np.asarray(tokens, dtype=np.int64)
         if len(tokens) and (int(tokens.min()) < 0 or int(tokens.max()) >= self.vocab):
             raise ValueError("no room left for these positions, or not a token")
@@ -1440,6 +1584,8 @@ class Whole(Passes):
         the model's numbers only each token's grid is read (and each score's). Refused where the two would not
         take a product the same way: the weights are laid out for the model's."""
         self.lib, self.a = lib, arrays
+        self.checked = Checked(lib)
+        written = written_as_a_models(arrays)  # (before any number of the file is read)
         self.tables = tables
         self._lying, self.lies = lying, None  # (``lies``: what it gave, once asked)
         self.kept = {}  # piece -> every array of it the C side points into; "always" for what every piece needs
@@ -1453,9 +1599,10 @@ class Whole(Passes):
         # then nothing reads its weights as they come, a row after another, and they are not kept a second time.
         self.laid_only = bool(way) and min(from_ or way.from_, self.below.from_ if self.below else from_ or way.from_) <= 1
         self.run = run_of(a)  # the sums take 8-bit values, scaled per run of this many columns (a model without them is refused there)
-        self.mix = int(a["values.mix"][0]) if "values.mix" in a else 0  # and they are mixed in blocks of this many columns first
+        self.mix = by_grids.mixed_said(a)  # and they are mixed in blocks of this many columns first
         # The matrices kept in runs of small whole numbers (name -> kind): done by this program's own sums, whatever the way
         self.in_runs = by_runs.refuse_unless_computed(a, self.run, self.mix, lib.runs_known())
+        self.reaches: dict = {}  # a matrix kept in runs, or "scores" -> the most each row's sum can be, either way (``runs.refuse_without_room``)
         # the scores are taken against the token table itself, unless they have weights of their own
         self.tied = bool(tables[0].tied) if tables else "head.w" not in a and "head" not in self.in_runs
         self.f = {key: np.asarray(a[key]).astype(np.int64) for key in a.keys() if key.endswith(".f") and not key[0].isdigit() and key not in ("embed.f", "head.f")}
@@ -1463,9 +1610,12 @@ class Whole(Passes):
         self.enters = by_grids.entering_said(a)  # of a layer for guessing at tokens to come: the shifts of what enters it (None: a model)
         self.streams = self.shifts.streams  # how many streams a position keeps beside one another (1 in most models)
         self.stream_width = width * self.streams  # what a position's stream takes, as parts of the model hand it on
-        self.shapes = shapes_with_runs(a, self.in_runs)
+        self.shapes = shapes_with_runs(written, self.in_runs)
+        refuse_unless_sized(a, self.shapes, self.mix)
         if tables:
             self.shapes["embed.w"] = (int(tables[0].vocab), width)
+        signs = by_grids.signs_said(a, self.mix, max((shape[-1] for name, shape in self.shapes.items() if name.endswith(".w") and len(shape) >= 2), default=0))
+        turned_by = curves.turnings(a, self.at)
         # What the model reads from a table by its tokens: the layer it is read before and how many positions back
         # that step's sums reach (which a job of that layer remembers), and how many numbers a position reads.
         # The rows themselves are whoever calls's to find and read (``table``): a pass is given them.
@@ -1489,6 +1639,7 @@ class Whole(Passes):
             raise ValueError(f"a mixture of {self.experts} experts, {self.chosen} to a position, weighted the way numbered {self.mixing}: this build does not compute that")
         # ... or has a dense step with the experts beside it: the experts are then read and weighted that step's own way
         self.beside = self.shifts.layers[0].beside is not None
+        curves.of_layers(a, layers, self.beside, self.shared)  # (the C side reads them by a value, with nothing said of their length)
         if self.beside and any(f"{n}.route" in self.in_runs for n in range(layers)):  # (the reference multiplies such rows out; no file has had them)
             raise ValueError("the router of a dense step beside a mixture of experts is kept in runs of small whole numbers: this core sums it against 8-bit rows")
         feed = "0.e0." if self.experts and not self.beside else "0."  # where a feed-forward step's products are named: an expert's, or the layer's
@@ -1514,8 +1665,8 @@ class Whole(Passes):
         keep = self._keeper("always")
         gated = any(of.lets or of.kind == by_grids.MATRIX for of in self.shifts.layers)
         # what a shared expert's score counts for, what a gate lets through, and what several streams are weighted by
-        self.sigmoid = keep(a["sigmoid"], np.int32) if self.shared or gated or self.streams > 1 else None
-        fading = (keep(a["soft"], np.int32), keep(a["keep"], np.int32)) if keeping else (None, None)  # what a head's fading is read by
+        self.sigmoid = keep(curves.given(a, "sigmoid"), np.int32) if self.shared or gated or self.streams > 1 else None
+        fading = (keep(curves.given(a, "soft"), np.int32), keep(curves.given(a, "keep"), np.int32)) if keeping else (None, None)  # what a head's fading is read by
         self.made = (Layer * layers)()
         self.kept["always"].append(self.made)
         self.kept_layers = self.made
@@ -1530,11 +1681,11 @@ class Whole(Passes):
             layers, width, vocab, by_grids.positions_said(a, self.shapes["cos"][0], chooses=True), ctypes.addressof(self.made),
             None, None, Product(),
             keep(a["G_last"][0], np.int32) if self.streams == 1 else None, self.shifts.bare_last, self.shifts.by_last,
-            keep(a["exp"], np.int32), several, one, 400000, pool,
-            (from_ or way.from_) if way else 0, BLOCK, self.run, self.mix, keep(a["mix.signs"], np.int8) if self.mix else None, 1, int(self.paired), None, self.done.ctypes.data,
+            keep(curves.given(a, "exp"), np.int32), several, one, 400000, pool,
+            (from_ or way.from_) if way else 0, BLOCK, self.run, self.mix, keep(signs, np.int8) if self.mix else None, 1, int(self.paired), None, self.done.ctypes.data,
             below[1] if self.below else None, self.below.from_ if self.below else 0, self.sigmoid, *self.matrices, self.heads_out, *fading)
         # the tables its layers' heads are turned by, by what follows "cos" and "sin" in their names (one, in most models)
-        self.turnings = {table: (keep(a["cos" + table], np.int16), keep(a["sin" + table], np.int16)) for table in sorted({at.table for at in self.at})}
+        self.turnings = {table: (keep(cos, np.int16), keep(sin, np.int16)) for table, (cos, sin) in turned_by.items()}
         self.model.streams, self.model.back = self.streams, self.shifts.back
         self.model.most, self.model.wide_rows, self.model.as_left = 2 ** (self.shifts.bits - 1) - 1, self.shifts.bits > 24, self.shifts.rows
         if self.shifts.each_last is not None:
@@ -1581,6 +1732,8 @@ class Whole(Passes):
 
         def keep(value, dtype):
             value = np.ascontiguousarray(value, dtype=dtype)
+            if not value.flags.aligned:  # (the C side reads each number where one of its size may start: such a copy does)
+                value = value.copy()
             kept.append(value)
             return value.ctypes.data
 
@@ -1597,6 +1750,9 @@ class Whole(Passes):
         so the product has them too, at no cost."""
         if w.size and int(w.min()) < -127:  # some instructions take a value's sign onto the weight: -128 has no other sign
             raise ValueError(f"{name}: a weight of -128. The files integer_spec.py writes keep weights within 127 either way, and this engine counts on it")
+        by_grids.refuse_part_of_a_block(name, w.shape[1], self.mix)
+        self.reaches[name] = w.shape[1] * 127 * by_runs.value_most(self.mix)
+        self.checked.without_room(name, self.reaches[name], by, bias, by_grids.room_after(name, self.streams), *by_grids.shared_after(name, self.streams))
         self.goes[name] = self.way.name if laid else "own"
         array, dtype = laid or (None, None)
         pair = None
@@ -1617,16 +1773,26 @@ class Whole(Passes):
         if self._lying is not None:
             self.lies, self._lying = self._lying(), None
 
-        def part(what, dtype):
+        def lying(what, dtype):
             if f"{name}.{what}" not in self.shapes:
                 return None
             there = self.lies.get(f"{name}.{what}", dtype) if self.lies is not None else None
             if there is None:
-                return keep(a[f"{name}.{what}"], dtype)
+                return np.ascontiguousarray(a[f"{name}.{what}"], dtype=dtype)
             read_through(there)
-            return keep(there, dtype)
+            return there
 
-        made = Runs(self.in_runs[name], part("small", np.uint8), part("run.scale", np.int8), part("run.less", np.uint8), part("block.scale", np.int32), part("block.less", np.int32))
+        kinds = {"small": np.uint8, "run.scale": np.int8, "run.less": np.uint8, "block.scale": np.int32, "block.less": np.int32}
+        parts = {what: lying(what, dtype) for what, dtype in kinds.items()}
+        gone_through = ("block.scale", "run.scale", "run.less", "block.less")
+        together, where = self.checked.held_to_limits(name, self.in_runs[name], self.shapes[name + ".w"][1], *(parts[what] for what in gone_through))
+        self.reaches[name] = by_runs.VALUE_MOST * together
+        if where is None:
+            at = {what: None if parts[what] is None else keep(parts[what], dtype) for what, dtype in kinds.items()}
+        else:  # the arrays gone through are kept as they are, and the C side reads them where they were gone through
+            at = {"small": None if parts["small"] is None else keep(parts["small"], kinds["small"]), **dict(zip(gone_through, where, strict=True))}
+            self.kept[piece].extend(parts[what] for what, there in zip(gone_through, where, strict=True) if there is not None)
+        made = Runs(self.in_runs[name], *(at[what] for what in kinds))
         self.kept[piece].append(made)
         return made
 
@@ -1638,6 +1804,9 @@ class Whole(Passes):
         self.goes[called] = self.way.name if by_the_way else "own"
         outs, cols = self.shapes[name + ".w"]
         runs = runs or self._in_runs(piece, name)
+        # (a matrix another piece keeps, under another name there: no more than any matrix of so many columns)
+        self.reaches[called] = self.reaches.get(name, cols * by_runs.WIDE * by_runs.VALUE_MOST)
+        self.checked.without_room(called, self.reaches[called], by, bias, by_grids.room_after(called, self.streams), *by_grids.shared_after(called, self.streams))
         return Product(None, keep(by, np.int32), None if bias is None else keep(bias, np.int64), outs, cols, None, self.handle if by_the_way else None, None, ctypes.addressof(runs))
 
     def hold(self, piece):
@@ -1692,7 +1861,7 @@ class Whole(Passes):
                 products(("token", of.products["token"]), of="enter")[0], products(("stream", of.products["stream"]), of="enter")[0],
                 keep(a["enter.token.G"], np.int32), keep(a["enter.stream.G"], np.int32), (c_int32 * 2)(*of.bare), (c_int32 * 2)(*of.by),
                 ((c_int64 * 2) * 3)(*((c_int64 * 2)(*(int(n) for n in row)) for row in a["enter.floor"])),
-                keep(np.asarray(self._of_tables("embed.f")).astype(np.int64) - of.first, np.int32))
+                keep(by_grids.of_tokens(self._of_tables("embed.f"), of.first), np.int32))
             self.kept[piece].append(self.entering)
         elif piece == "table":
             if self.tables:
@@ -1704,7 +1873,7 @@ class Whole(Passes):
                 self.model.embed_runs = ctypes.addressof(self._in_runs(piece, "embed"))
             else:
                 self.model.embed = keep(a["embed.w"], np.int8)
-            self.model.embed_in = keep(np.asarray(self._of_tables("embed.f")).astype(np.int64) - self.shifts.first, np.int32)
+            self.model.embed_in = keep(by_grids.of_tokens(self._of_tables("embed.f"), self.shifts.first), np.int32)
         elif piece == "scores":
             if self.tied:
                 self.hold("table")
@@ -1717,6 +1886,7 @@ class Whole(Passes):
                 if not theirs.model.scores.outs:
                     raise ValueError("the model this layer is of does not hold what its scores are taken against, which the layer reads there")
                 scores = Product.from_buffer_copy(theirs.model.scores)
+                self.checked.without_room("scores", theirs.reaches["scores"], head_f + self.shifts.scores)
                 scores.by = keep(head_f + self.shifts.scores, np.int32)
                 self.model.scores, self.goes["scores"] = scores, theirs.goes["scores"]
                 return
@@ -1740,16 +1910,18 @@ class Whole(Passes):
                 for expert in range(self.experts):
                     experts[3 * expert], experts[3 * expert + 1] = products(("gate", ours.products["gate"]), ("up", ours.products["up"]), of=f"{n}.e{expert}")
                     experts[3 * expert + 2] = products(("down", None), of=f"{n}.e{expert}")[0]
-                down_by = np.stack([np.asarray(a[f"{n}.e{expert}.down.f"]).astype(np.int64) + ours.products["down"] for expert in range(self.experts)])
+                down_by = np.stack([by_grids.of_rows(f"{n}.e{expert}.down", a[f"{n}.e{expert}.down.f"], ours.products["down"], self.reaches[f"{n}.e{expert}.down"],
+                                                     by_grids.HALVED_MOST, refuse=self.checked.without_room) for expert in range(self.experts)])
                 self.goes[f"{n}.route"] = "own"
 
                 def under(which):
                     return (c_int64 * 2)(*(int(number) for number in a["floor_" + which][n]))
 
                 beside = Beside(keep(a["G_route"][n], np.int32), keep(np.array(ours.asked), np.int32), keep(a["G_experts"][n], np.int32), keep(np.array(ours.read), np.int32),
-                                under("route"), under("experts"), keep(a[f"{n}.route.w"], np.int8), keep(np.asarray(a[f"{n}.route.f"]).astype(np.int64) + ours.route, np.int32),
+                                under("route"), under("experts"), keep(a[f"{n}.route.w"], np.int8),
+                                keep(by_grids.of_rows(f"{n}.route", a[f"{n}.route.f"], ours.route, self.shapes[f"{n}.route.w"][1] * by_grids.ASKED_MOST * 127, refuse=self.checked.without_room), np.int32),
                                 ctypes.addressof(experts), keep(down_by, np.int32), keep(a[f"{n}.experts.curve"], np.int16), self.experts, self.chosen, ours.fine, ours.joined,
-                                STREAM_LIMIT << (FINER + ours.reach), keep(a["G_beside_dense"][n], np.int32), keep(np.array(ours.dense), np.int32),
+                                by_grids.expert_most(ours.reach), keep(a["G_beside_dense"][n], np.int32), keep(np.array(ours.dense), np.int32),
                                 keep(a["G_beside_experts"][n], np.int32), keep(np.array(ours.experts), np.int32), under("beside_dense"), under("beside_experts"))
                 self.kept[piece] += [experts, beside]
             if self.experts and not self.beside:  # a router, and every expert's gate, up and down: on the layer's own grids, the down's sums finer than the stream
@@ -1759,7 +1931,7 @@ class Whole(Passes):
                     experts[3 * expert], experts[3 * expert + 1] = products(("gate", mixed.products["gate"]), ("up", mixed.products["up"]), of=f"{n}.e{expert}")
                     experts[3 * expert + 2] = products(("down", mixed.products["down"]), of=f"{n}.e{expert}")[0]
                 mixture = Mixture(products(("route", mixed.route))[0], ctypes.addressof(experts), self.experts, self.chosen, mixed.fine, self.mixing)
-                mixture.joined, mixture.most = mixed.joined, STREAM_LIMIT << (FINER + mixed.reach)
+                mixture.joined, mixture.most = mixed.joined, by_grids.expert_most(mixed.reach)
                 self.kept[piece] += [experts, mixture]
                 if self.shared:  # the expert every position goes through, on grids of its own, and the row its score is summed against
                     own = mixed.shared
@@ -1786,7 +1958,7 @@ class Whole(Passes):
                 asked, key = products(("q", more["q"]), ("k", more["k"]))
                 value, gate = products(("v", more["v"]), ("z", more["z"]))
                 rest = [key, value]
-                by_taps = np.asarray(a[f"{n}.taps.f"]).astype(np.int64) + np.repeat(own.by_taps, (keys, keys, values))
+                by_taps = by_grids.of_rows(f"{n}.taps", a[f"{n}.taps.f"], np.repeat(own.by_taps, (keys, keys, values)), self.shapes[f"{n}.taps.w"][1] * by_runs.VALUE_MOST * 127, refuse=self.checked.without_room)
                 matrix = Matrix(gate, *products(("write", more["write"]), ("fade", more["fade"])), keep(a[f"{n}.taps.w"], np.int8), keep(by_taps, np.int32),
                                 (c_int32 * 3)(*own.to_table), own.by_value, own.finer_read, keep(a[f"{n}.fade.A"], np.int32), keep(a[f"{n}.read.gain"], np.int32),
                                 (c_int64 * 2)(*(int(number) for number in a[f"{n}.read.floor"])), own.gate_to_table, own.by_given, int(own.gate_alone))
@@ -1821,7 +1993,8 @@ class Whole(Passes):
                     setattr(made, "each_back_" + which, keep(np.array(getattr(of, "each_back_" + which)), np.int32))
                     setattr(made, "floor_back_" + which, (c_int64 * 2)(*(int(number) for number in a["floor_back_" + which][n])))
             if self.shifts.inner:  # the last product's sums come as they are; each row's shift is kept beside, for a position's own halvings to be taken off
-                made.down_by = keep(np.asarray(a[f"{n}.down.f"]).astype(np.int64) + more["down"], np.int32)
+                made.down_by = keep(by_grids.of_rows(f"{n}.down", a[f"{n}.down.f"], more["down"], self.reaches[f"{n}.down"], by_grids.HALVED_MOST,
+                                                         by_grids.room_after(f"{n}.down", self.streams), refuse=self.checked.without_room), np.int32)
             for which in ("attn", "mlp"):  # what the stream's readings have besides, in a file that says so
                 if getattr(of, "each_" + which) is not None:
                     setattr(made, "each_" + which, keep(np.array(getattr(of, "each_" + which)), np.int32))
@@ -1833,7 +2006,7 @@ class Whole(Passes):
             if self.table_before is not None and n == self.table_before[0]:  # what is read from a table before this layer: its products, gains, weights over positions
                 own, under = self.shifts.table, f"{n}.table"
                 kinds = ("key", "asked", "again")
-                by_taps = np.asarray(a[under + ".taps.f"]).astype(np.int64) + own.by_taps
+                by_taps = by_grids.of_rows(under + ".taps", a[under + ".taps.f"], own.by_taps, self.shapes[under + ".taps.w"][1] * by_runs.VALUE_MOST * 127, refuse=self.checked.without_room)
                 self.made_table = Table(
                     n, self.table_wide, int(a["table"][4]), int(a["table"][1]), *products(("key", own.products["key"]), ("value", own.products["value"]), of=under),
                     *(keep(a[f"{under}.{kind}.G"], np.int32) for kind in kinds), (c_int32 * 3)(*(own.bare[kind] for kind in kinds)), (c_int32 * 3)(*(own.by[kind] for kind in kinds)),
@@ -1841,6 +2014,8 @@ class Whole(Passes):
                     ((c_int64 * 2) * 3)(*((c_int64 * 2)(*(int(n) for n in row)) for row in (a[under + ".floor"] if under + ".floor" in a.keys() else np.zeros((3, 2))))))
                 self.kept[piece].append(self.made_table)
                 self.model.table = ctypes.addressof(self.made_table)
+            if not self.lib.layer_goes_together(ctypes.addressof(self.model), n):
+                raise ValueError(f"layer {n}: its matrices are not of the sizes its steps take them to be of: the file is not a model's")
 
     def let_go(self, piece):
         """Take a piece out of memory. The caller sees to it that nothing still reads through it (the scores read

@@ -121,8 +121,8 @@ def cards(torch=..., memory: bool = True, products=None, kernels=None) -> dict:
     """What a card offers the card's core here, as PyTorch sees it. ``memory``: ask each card how much of its own
     memory is free, which makes this process open the card (and hold a few hundred MiB of it until the process
     ends): ask from a process that does not stay, or not at all. ``torch``: PyTorch, where it is already at hand.
-    ``products``, ``kernels``: how the card maker's product of bytes and the one-step kernels are looked for (the
-    latter, if not said: by the maker, ``makers``)."""
+    ``products``, ``kernels``: how the card maker's product of bytes (given the card) and the one-step kernels (given
+    PyTorch) are looked for; if not said, by the maker (``makers``)."""
     if torch is ...:
         try:
             import torch
@@ -140,10 +140,7 @@ def cards(torch=..., memory: bool = True, products=None, kernels=None) -> dict:
         told["why_not"] = ("this PyTorch is built for no card" if maker.built_for() is None else "PyTorch finds no card it can use here")
         return told
     if products is None:
-        from .card_bytes import ByteProducts
-
-        products = ByteProducts.tried
-    product, why = products(torch)
+        products = lambda device: maker.byte_products(device, checked=memory)  # noqa: E731 (held to known sums where the card is opened anyway)
     made, why_kernels = maker.kernels_from_text() if kernels is None else kernels(torch)
     told["left_out"] = []
     for number in range(maker.count()):
@@ -151,6 +148,7 @@ def cards(torch=..., memory: bool = True, products=None, kernels=None) -> dict:
             told["left_out"].append({"device": f"cuda:{number}", "name": maker.device_name(number),
                                      "why": "the processor's own graphics, sharing the machine's memory"})
             continue
+        product, why = products(f"cuda:{number}")
         card = {"device": f"cuda:{number}", "name": maker.device_name(number), "capability": maker.capability(number),
                 "memory_bytes": None, "memory_free_bytes": None,
                 "byte_product": {"usable": product is not None, "why_not": None if product is not None else why},

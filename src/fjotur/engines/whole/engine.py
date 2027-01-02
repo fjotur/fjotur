@@ -59,6 +59,13 @@ def computed_as(holds: str) -> str:
 MATRIX_LAYOUT = "heads, values, keys"
 # What goes with a matrix, as ``rounding.h`` keeps it: its share, of this (``all_of_it``), and how often it can have been halved (``coarsest``).
 ALL_OF_A_MATRIX, MOST_HALVED = 1 << 31, 12
+# The most a number of a matrix is either way (``matrix_limit``: what a position writes is cut off there), and the
+# most one that entered the layer is (a product's sum is cut off at 16 bits, the same either way). So the least
+# number 32 bits hold, and the least 16 bits hold, are in no state a core left; and the first is the one number of
+# a matrix whose size 32 bits do not hold, which steps that take a size in 32 bits would not halve as the others do.
+# Every other number of a matrix is brought within its room where the next position begins, by the same steps in
+# every core, however coarse the matrix stands.
+MATRIX_MOST, ENTERED_MOST = (1 << 31) - 1, (1 << 15) - 1
 
 SCORES_AFTER_THE_POINT = 12  # a score is a whole number of 2^-12ths
 GUESSING = (0, "entering", "table", "scores")  # the pieces of a layer for guessing, in the order they are held
@@ -433,7 +440,7 @@ class WholeEngine:
         # is found as passes are made. Only a core that says its room is asked, and its models say what a read takes.)
         if self._core.room_bytes() is None:
             return None
-        return {key[0]: {length: self._core.room_bytes(model.whole.reading_takes(length)) for length in lengths_read(model.whole.positions)}
+        return {key[0]: {length: self._core.room_bytes(model.whole.reading_takes(length), model.whole.passes_to_come(length)) for length in lengths_read(model.whole.positions)}
                 for key, model in self._models.copy().items()}
 
     def used_bytes(self) -> int:
@@ -1016,22 +1023,21 @@ class WholeEngine:
         stood = [memory.read for _, memory, _ in some]
         try:
             chosen = whole.together([memory for _, memory, _ in some], [token for _, _, token in some], chance=[how.get(job) for job, _, _ in some])
-        except MemoryError as error:
-            # A pass that found no memory half way leaves a job whose layers keep something as it stands only at
-            # nothing read (the core says so, and the job's count shows it): such a job is not read on as if it
-            # still stood where it did. It is refused, and whoever writes it is told where it stands.
-            lost = {at: NoRoom(f"{job}: {error} (it stands at {memory.read} tokens read)")
+        except (MemoryError, ValueError) as error:
+            # A pass that found no memory half way, or was refused half way for what it met, leaves a job whose
+            # layers keep something as it stands only at nothing read (the core says so, and the job's count shows
+            # it): such a job is not read on as if it still stood where it did. It is refused, and whoever writes
+            # it is told where it stands.
+            refused = NoRoom if isinstance(error, MemoryError) else EngineError
+            lost = {at: refused(f"{job}: {error} (it stands at {memory.read} tokens read)")
                     for at, ((job, memory, _), read) in enumerate(zip(some, stood)) if memory.read != read}
             if lost:
                 return [lost.get(at) for at in range(len(some))]
-            if len(some) < 4:
-                self.apart += 1
+            if isinstance(error, ValueError) or len(some) < 4:
+                self.apart += 1  # not side by side, then: each in a pass of its own (and it shows here)
                 return [None] * len(some)
             self.halved += 1
             return self._together(whole, some[:len(some) // 2], how) + self._together(whole, some[len(some) // 2:], how)
-        except ValueError:
-            self.apart += 1  # not side by side, then: each in a pass of its own (and it shows here)
-            return [None] * len(some)
         self.together_sizes[len(some)] += 1
         return list(chosen)
 
@@ -1165,6 +1171,15 @@ class WholeEngine:
                     if array.dtype != dtype or tuple(array.shape) != should:
                         raise EngineError(f"state for {job}, layer {n}, the {what}: {tuple(array.shape)} in {array.dtype}, where this engine "
                                           f"remembers {should} in {dtype}")
+                # The sum of the group not yet whole is of as many small keys as the group has had read, each a
+                # product's sum cut off at 16 bits before it is added. Where the tokens read end a group it is that
+                # whole group's: every core leaves the sum as it stands until the next group begins, and so does a
+                # job taken back to nothing read. So a sum past that is in no state a core left.
+                added = state.tokens_read % group or group
+                sums = np.frombuffer(given.filling.data, "int64")
+                if sums.size and (int(sums.min()) < -added * ENTERED_MOST or int(sums.max()) > added * ENTERED_MOST):
+                    raise EngineError(f"state for {job}, layer {n}, the group not yet whole: the sum of {added} of its keys is between "
+                                      f"-{added * ENTERED_MOST} and {added * ENTERED_MOST}")
             if keeping or before is not None:  # the shapes and types the core keeps such memory in, read off a job of its own
                 fresh = whole.job(1, chunk.first, chunk.last, chunk.reads_tokens, chunk.gives_scores)
                 kept = [(tuple(a.shape), str(a.dtype)) for a in fresh.layer(keeping[0])] if keeping else []
@@ -1207,6 +1222,10 @@ class WholeEngine:
                         raise EngineError(f"state for {job}, layer {n}: how much of a matrix counts is more than a half and at most all of it")
                     if ((coarseness < 0) | (coarseness > MOST_HALVED)).any():
                         raise EngineError(f"state for {job}, layer {n}: a matrix has been halved between 0 and {MOST_HALVED} times")
+                    for array, most, what in ((layer.matrix, MATRIX_MOST, "a number of a matrix"), (layer.last, ENTERED_MOST, "a number that entered the layer")):
+                        within = np.frombuffer(array.data, array.dtype)  # (of the type the core keeps them in: seen above)
+                        if within.size and (int(within.min()) < -most or int(within.max()) > most):
+                            raise EngineError(f"state for {job}, layer {n}: {what} is between -{most} and {most}")
             # Here the state is taken, and what the job was is let go: with it what a layer for guessing remembered
             # of it (what comes says nothing of that: the job has no drafts until it reads its text again).
             chunk.drafting.pop(job, None)

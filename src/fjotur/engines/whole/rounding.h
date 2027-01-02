@@ -105,6 +105,12 @@ ROUNDS whole share_of(whole e, whole over, whole past) { return (e * over) >> (p
    the run is divided by, and what the run's sum is multiplied back by. */
 ROUNDS whole step_of(whole largest) { return largest > 127 ? (largest + 126) / 127 : 1; }
 
+/* A value that enters a product is a 16-bit number: every step that makes one cuts it off there, and what a
+   run's step can be (259 at most), and with it what the sums after it have room for, is reckoned from that. A
+   value that is not one (a table that is not a model's can make one) is taken as nothing and counted in
+   ``past``: the sums after it then stay within their room, and whoever takes the pass's results refuses them. */
+ROUNDS whole entering(whole x, int* past) { if (x > 32767 || x < -32768) { *past += 1; return 0; } return x; }
+
 /* -- a layer that keeps a matrix ----------------------------------------------------------------------------
    Each head keeps a matrix of 32-bit numbers, how much of it counts (its share, of 2^31) and how many times it
    has been halved to make room (it stands that many times coarser). What a position does to the three, and
