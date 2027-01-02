@@ -21,6 +21,11 @@ The local web page bundles third-party JavaScript libraries (React, TanStack Que
 i18next and others, under the MIT, ISC and BSD-3-Clause licenses); their notices
 are shipped beside the page, in src/fjotur/web/THIRD_PARTY_LICENSES.md.
 
+The page also carries the Geist font, which it and the pool's card are drawn with:
+Copyright 2026 The Geist Project Authors, under the SIL Open Font License 1.1.
+Its files (frontend/src/fonts/, and src/fjotur/web/assets/Geist-*) are unchanged;
+the license is in src/fjotur/web/GEIST_LICENSE.txt.
+
 The name "Fjotur" and the Fjotur logo identify this project. They are not
 licensed under the Apache License (its section 6 grants no permission to use
 trade names or marks), and neither are the files that carry the logo:

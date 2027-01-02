@@ -127,6 +127,7 @@ notify: info                                        # the kind of letter sent wh
 - `{in:name}` and `{out:name}` are replaced on the device with paths **relative to where the command runs**, so paths the program writes into its outputs are the same whichever machine it runs on (feedback from the research project on 2026-11-30); a name the job doesn't have is rejected. Without `workdir` the command runs in the job folder, and the paths are `in/name` and `out/name`; with `workdir`, the command runs in that folder (relative paths written in scripts, such as `open("config.yaml")`, are still found), and the placeholders become paths starting from there, such as `../../../../out/name`. `workdir` must be `in/<some unpacked input, or a folder given by path>/…` and can't contain `..`; code can be given as a folder input directly, with no tar to make (from 2026-12-14). An input with `unpack: true` is a tar file, unpacked into a folder for the command (for code).
 - **Inputs can keep their original file names** (since 2026-12-05): with `file_name: s1.h5ad` on an input, the file is placed at `in/name/s1.h5ad`, and `{in:name}` becomes that file's path (a lot of scientific data is read by its extension). `file_name` can only be a file name (no folder, not starting with `.`), and can't be used together with `unpack`. Inputs without it are still `in/name`.
 - **The environment has two layers** (since 2026-12-05): the shared layer is built once from the hashes of `python`, `pyproject.toml` and `uv.lock` and kept for reuse, with `uv sync --frozen --no-install-project`, without installing the project itself (an environment cached only by the lock that had the project installed would run the old copy when the code changed but the lock didn't). When `environment.project` is given, a thin layer is built on top by "shared layer + hash of the code + project location": it sees the shared layer's packages through `.pth`, and then installs the project with `uv pip install --no-deps` (not editable). Projects with a `src/` layout can be imported, and `[project.scripts]` commands are on `PATH` too (the thin layer first). On the same machine, the same code is installed only once; the package list in the record is both layers together.
+- **What a build sees**: a project's own build backend runs while its environment is built. Of the variables on the machine that builds, it is given only where things are (`PATH`, `HOME` and the like), the network's proxy and certificates, the compiler's settings, and those that begin with `UV_` or `LC_`. A password for a package index kept in a `UV_` variable can be read by what is built there.
 - **Inputs come from three sources**:
   - **Public URL + hash**: the device downloads it itself, compares the hash after downloading, and fails if it doesn't match; the same hash is downloaded only once and kept on the device.
   - **The output of another job in the pool** (`from` names that job's `key`): that job must have been handed in by the same caller and be finished. Outputs are kept in the pool by hash,
@@ -249,6 +250,7 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 | Look at status (one job, a group or a batch; the environment's package list is left out by default, only how many is said; add `--full` for it) | `job_status` | `… status <key, group or batch> [--full]` |
 | Get the record and the outputs to take back (at most 16 MB) | `job_result` | `… result <key>`; `--output <name>` sends back that output's bytes (a folder as tar) |
 | Cancel | `cancel_job` | `… cancel <key>` |
+| Let go of your jobs that ended more than so many days ago, with their records, logs and outputs. Without `--yes` it only says how many there are and how much they take. One that a job not ended yet reads from, or comes after, stays; `--everyones`, for the machine's owner, takes every caller's. Gone is for good, and the key may be used again | — | `… clear --older-than <days> [--everyones] [--yes]` (from 1.12) |
 | The sha256 to give for an input by path: a file's, or a folder's (with each file's too, when asked) | `hash_path` | `… hash <path> [--files]` |
 | How a job is written: its fields, states and record | `job_format` | `… format` |
 | How much memory command jobs may have on this machine: now (`now_gib`, beside the jobs running, less what they may still grow to), usually (`usual_gib`, what they could have with no command job running, the median of a point a minute over the last day, since `usual_since`), and at most (`most_gib`, with nothing else running on the machine); given an amount, how many jobs asking it fit at once in each | `job_room` | `… room [--memory <GiB>]` (from 2026-12-14) |
@@ -260,6 +262,12 @@ Every job has one, listing as many attempts as were made (redoing and spot check
 15 minutes per call.
 
 **How to know it is done**: the caller can come back and look at the status later; also, a letter is sent according to `notify` (see above). brunna currently has no mechanism for "a letter arriving triggers work on the other side".
+
+**What is packed for a job, and for how long it is kept** (from 2026-12-25): where handing in packs a folder (`… run`, with the folder and what
+`--in` names), the pack is a copy in the job service's own folder, named by the hash of what is in it. Once no job that has not ended
+names it and it has lain there for **7 days**, it is removed. The host's log then says how many went, how large, and which callers handed them
+in, never what was in them. Only these copies are removed: a file or folder a job gives by path is the caller's own and is only read, and a job's
+outputs and record are not touched. The same can be handed in again at any time, and is packed anew.
 
 ## Who can hand in what
 

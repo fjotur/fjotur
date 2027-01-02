@@ -22,8 +22,8 @@
 ---
 
 Fjotur joins the computers you already have, a Mac and a Windows PC with an NVIDIA card for example, so that they run one
-AI model together. Each lends only the memory it can spare. Apps on the computer that runs
-the pool can use it through an OpenAI-compatible address.
+AI model together. Each lends only the memory it can spare. Apps on your own
+computers in the pool can use it through an OpenAI-compatible address.
 
 ## Install
 
@@ -36,21 +36,19 @@ On each Mac or Linux machine (a terminal):
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
 ```
 
-On each Windows PC (PowerShell):
+On each Windows PC (PowerShell; not yet with [Smart App Control](docs/when-it-fails.md#installing) on):
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
 ```
 
-It needs no administrator rights, keeps Fjotur running and opens its local page in the browser. To type `fjotur` commands,
-open a new terminal window afterwards. The step-by-step guide, with what to do when stuck, is
-[docs/install-guide.md](docs/install-guide.md).
+It needs no administrator rights, keeps Fjotur running and opens its page in a browser. For `fjotur` commands, open a
+new terminal. Step by step: [docs/install-guide.md](docs/install-guide.md).
 
 ## Quick start
 
-Create the pool on **the first computer**: the one you work on, if you want to use it from a coding tool or your own
-programs, since only programs on that computer can reach it for now. On the page the installer opened, pick a model, or
-in a terminal:
+Create the pool on **the first computer**, best the one that stays on most: while it is off or asleep, the pool stops.
+On the page the installer opened, pick a model, or in a terminal:
 
 ```bash
 fjotur pool create
@@ -65,9 +63,10 @@ To add another computer, run this on the first one, then `fjotur join` on the ot
 fjotur invite macbook
 ```
 
-Ask something on the local page's Chat (`fjotur open`). If an answer comes back, everything works.
+Ask something on the local page's Chat (`fjotur open`). If an answer comes back, it works.
 
-From your own program, on the first computer (the address and the key are on the page, under *API access*):
+From your own program, on any of your computers in the pool (address and key: its page, *API access*;
+[joined before 1.12](docs/install-guide.md#4-ask-questions): turn it on first):
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
@@ -126,21 +125,21 @@ second with Qwen4-35B-A3B. More setups, and how they were measured, are in
 
 ## Models
 
-| Model (its name in a command) | Download | Lent in all, at least |
+| Model (its name in a command) | Download | Suggested to lend, one machine alone |
 | --- | --- | --- |
-| `Qwen/Qwen3.6-35B-A3B` | 22 GB | 22.8 GiB |
-| `Qwen/Qwen4-35B-A3B` | 30 GB | 19.6 GiB |
-| `Qwen/Qwen4-35B-A3B-4bit` (the same model from a 4-bit file: closer to the original, and larger) | 38 GB | 25.0 GiB |
-| `ornith-ai/Ornith-1.5-35B-A3B` (by ornith-ai; its weights are closest to those of Qwen3.6-35B-A3B) | 22 GB | 23.2 GiB |
-| `Qwen/Qwen3.8-27B` | 21 GB | 21.3 GiB |
-| `Qwen/Qwen3.5-4B` (the default where 8.1 GiB or more can be lent) | 4.9 GB | 5.1 GiB |
-| `Qwen/Qwen2.5-0.5B-Instruct` (the default below 4.9 GiB) | 0.6 GB | 0.7 GiB |
-| `Qwen/Qwen2.5-1.5B-Instruct` (the default from 4.9 GiB) | 1.8 GB | 1.9 GiB |
-| `Qwen/Qwen2.5-14B-Instruct` | 15 GB | 15.4 GiB |
-| `Qwen/Qwen2.5-32B-Instruct` | 33 GB | 34.0 GiB |
+| `Qwen/Qwen3.6-35B-A3B` | 22 GB | 23.7 GiB |
+| `Qwen/Qwen4-35B-A3B` | 30 GB | 21.4 GiB |
+| `Qwen/Qwen4-35B-A3B-4bit` (the same model from a 4-bit file: closer to the original, and larger) | 38 GB | 26.8 GiB |
+| `ornith-ai/Ornith-1.5-35B-A3B` (by ornith-ai; its weights are closest to those of Qwen3.6-35B-A3B) | 22 GB | 24.2 GiB |
+| `Qwen/Qwen3.8-27B` | 21 GB | 24.4 GiB |
+| `Qwen/Qwen3.5-4B` (the default where 8.1 GiB or more can be lent) | 4.9 GB | 6.8 GiB |
+| `Qwen/Qwen2.5-0.5B-Instruct` (the default below 4.0 GiB) | 0.6 GB | 2.5 GiB |
+| `Qwen/Qwen2.5-1.5B-Instruct` (the default from 4.0 GiB) | 1.8 GB | 3.7 GiB |
+| `Qwen/Qwen2.5-14B-Instruct` | 15 GB | 16.2 GiB |
+| `Qwen/Qwen2.5-32B-Instruct` (retired: only for a pool that has it already) | 33 GB | 35.1 GiB |
 
-Conversations take memory on top, so lend more than the least; the Models screen says how much is short. Fjotur downloads
-its own whole-number files, so a GGUF file you already have can't be loaded. They are
+[Split over several machines](docs/models.md#how-much-to-lend-when-a-model-is-split), a model needs more, as do more or
+longer chats; the Models screen says how much is short. Fjotur uses its own files, not GGUF files you have. They are
 [close to the originals](docs/models.md#close-to-the-original-model), not the same.
 
 ## How it works

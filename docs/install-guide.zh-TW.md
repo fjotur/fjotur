@@ -16,7 +16,7 @@ curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh 
 
 **Linux**:打開終端機，貼上同一行，按 Enter。如果說找不到 `curl`(剛裝好的 Ubuntu 桌面版就沒有),先打 `sudo apt install curl`(只有這一步要輸入管理員密碼),再貼一次那一行。
 
-**Windows**:打開「PowerShell」,貼上這行,按 Enter。有 NVIDIA 顯示卡的話，驅動要夠新：在 PowerShell 打 `nvidia-smi`,右上角的「CUDA Version」要 12.6 以上。
+**Windows**：Windows 11 開著「智慧型應用程式控制」時，目前還不能用 Fjotur；在「開始」功能表搜尋這個名稱就看得到（[說明](when-it-fails.zh-TW.md#安裝)）。沒有開啟的話，打開「PowerShell」，貼上這行，按 Enter。有 NVIDIA 顯示卡的話，驅動要夠新：在 PowerShell 打 `nvidia-smi`,右上角的「CUDA Version」要 12.6 以上。
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
@@ -29,12 +29,12 @@ Mac 上可能會跳一則 Fjotur 的「背景活動」通知。這是正常的�
 
 ## 2. 第一台:建立你的運算池
 
-先挑**第一台**,之後問題都由它接。要用 coding 工具或自己的程式接，就挑你平常工作的那台，因為目前只有在第一台上才接得到;只用網頁對話，就挑最常開著的那台。它關機或睡眠時，整個運算池都不能用，要等它回來。在它的網頁上建立運算池:
+先挑**第一台**,之後問題都由它接。最好挑最常開著的那台，因為它關機或睡眠時，整個運算池都不能用，要等它回來。它不必是你平常工作的那台:coding 工具和你自己的程式，在運算池裡你自己的任何一台電腦上都能用。在它的網頁上建立運算池:
 
-- 選一個模型。每個模型旁邊會寫下載多大、這台放不放得下;放不下的寫「要再加機器」,還是可以選，等其他台加入、借出的夠多就放得下(每台在自己網頁的「本機設定」調高借出的記憶體)。
+- 選一個模型。每個模型旁邊會寫下載多大、這台放不放得下。寫「記憶體還差」的，是現在空著的記憶體不夠：關掉一些程式，或按按鈕少留一點給自己，夠了才能按「建立」。寫「要再加機器」的，這台自己放不下，還是可以選，等其他台加入、借出的夠多就放得下(每台在自己網頁的「本機設定」調高借出的記憶體)。
 - 「留給自己」是這台要留給你自己用的記憶體，網頁會寫出這樣能借出多少。不確定就用預設的。
 - 按「建立」。如果這台是 Windows,第一次會跳出一個要系統管理員核准的視窗，按「是」。它只讓同一個網路裡的電腦連進來。
-- 第一次會下載模型(這台借得出 8.1 GiB 以上，預設是 Qwen3.5 4B，約 5 GB；4.9 GiB 以上是 Qwen2.5 1.5B，約 2 GB；再少就是 Qwen2.5 0.5B，約 0.6 GB),網頁會顯示進度，接著第一次啟動會先測速度，好了就會打開「對話」。網頁上「能借出」寫的 GB，就是這裡的 GiB。
+- 第一次會下載模型(這台借得出 8.1 GiB 以上，預設是 Qwen3.5 4B，約 5 GB；4.0 GiB 以上是 Qwen2.5 1.5B，約 2 GB；再少就是 Qwen2.5 0.5B，約 0.6 GB),網頁會顯示進度，接著第一次啟動會先測速度，好了就會打開「對話」。網頁上「能借出」寫的 GB，就是這裡的 GiB。
 
 ## 3. 其他台:加入
 
@@ -48,7 +48,7 @@ Mac 上可能會跳一則 Fjotur 的「背景活動」通知。這是正常的�
 
 在第一台的網頁上打開「對話」,打一個問題，按 Enter。有回答就表示全部都好了。
 
-第一台網頁的「API 存取」頁上有「端點」和「API 金鑰」,旁邊有「複製」:在第一台上，任何支援 OpenAI 格式的 app 都可以接，網頁的「設定方式」寫了怎麼填。
+運算池裡你自己的每一台電腦，網頁的「API 存取」頁上都有那台的「端點」和「API 金鑰」,旁邊有「複製」:在那台上，任何支援 OpenAI 格式的 app 都可以接，同一頁的「設定方式」寫了怎麼填。每台的金鑰不同，要用那台自己的。用 API 交批次只能在第一台。1.12 之前加入的電腦，API 一開始是關的：兩台都更新到 1.12 後，到第一台的「API 存取」頁打開。在終端機用 `fjotur invite` 邀請時，選了是別人的電腦，就沒有 API，目前也還不會分到模型的運算。
 在終端機打 `fjotur endpoint` 會印出位址，以及金鑰存在哪個檔案。
 
 從 Windows 的 PowerShell 問一題（`<port>`、`<key>`、`<model>` 換成上面看到的）：
@@ -61,9 +61,9 @@ $answer.choices[0].message.content
 
 **接 coding 工具**:Claude Code、OpenCode 和 Codex CLI 都能把運算池當成它們的模型。
 
-1. 在「模型」頁看現在用的是哪個模型。寫程式建議用 Qwen4-35B-A3B：在 1.10.1 上，7 件專案修改改對 6 件（每件只做一次，用 64K 的上下文長度，運算池也記得住對話）；Qwen2.5 1.5B 接得上，但寫不出程式。大的工作請拆成小步驟，它寫好後，請自己執行一次再採用。新的運算池一開始是 8K,只夠確認接得上，不夠真的改專案;放得下的話，請在同一頁選 64K。1.11.0 之前建立的運算池可能比 8K 短，那樣 Claude Code 不能用。
-2. 在第一台執行 `fjotur connect claude-code --write --check`;OpenCode 和 Codex 就把 `claude-code` 換成 `opencode` 或 `codex`。
-3. 在那台上照平常的方式打開工具。其他電腦目前連不到端點。
+1. 在「模型」頁看現在用的是哪個模型。寫程式建議用 Qwen4-35B-A3B：在 1.10.1 上，7 件專案修改改對 6 件（每件只做一次，用 64K 的上下文長度，運算池也記得住對話）；Qwen2.5 0.5B 和 1.5B 接得上，但太小，寫不出程式。大的工作請拆成小步驟，它寫好後，請自己執行一次再採用。新的運算池一開始是 8K,只夠確認接得上，不夠真的改專案;放得下的話，請在同一頁選 64K。1.11.0 之前建立的運算池可能比 8K 短，那樣 Claude Code 不能用。
+2. 在你寫程式的那台執行 `fjotur connect claude-code --write --check`;OpenCode 和 Codex 就把 `claude-code` 換成 `opencode` 或 `codex`。
+3. 在那台上照平常的方式打開工具。
 
 如果每一輪都很慢，到「模型」頁看上下文長度旁邊的字：寫「每輪重讀」就是運算池記不住對話，每次都要整段重讀，剛裝好時常常是這樣。要改得編輯第一台的設定檔：[做法在這裡](host.zh-TW.md#記住對話)。
 
@@ -76,11 +76,11 @@ $answer.choices[0].message.content
 | --- | --- |
 | `fjotur open` | 打開本機網頁 |
 | `fjotur status` | 這台機器現在在做什麼 |
-| `fjotur endpoint` | 端點的位址、它提供的模型，以及金鑰放在哪裡（在第一台上用） |
+| `fjotur endpoint` | 端點在這台機器上的位址、它提供的模型，以及金鑰放在哪裡 |
 | `fjotur connect <工具> --write` | 讓 Claude Code（`claude-code`）、OpenCode（`opencode`）或 Codex CLI（`codex`）改用這個運算池：[docs/coding-tools.zh-TW.md](coding-tools.zh-TW.md) |
 | `fjotur pause` / `fjotur resume` | 停止借出這台機器 / 再借出它 |
 | `fjotur leave` | 這台機器離開運算池，Fjotur 和模型都留著 |
-| `fjotur logs` | 這台機器最近的紀錄 |
+| `fjotur logs` | 這台機器最近的紀錄。最多留 14 天、50 MB |
 | `fjotur upgrade` | 安裝最新版本，和安裝程式一樣，會用它擁有者的簽章檢查過。1.10.1 或更早的版本，請改成重跑一次安裝指令，見[更新](../README.zh-TW.md#更新) |
 | `fjotur run --memory <GiB> [--each 'data/*'] -- <指令>` | 把這個資料夾和一個指令交給運算池當指令工作，`--each` 對到的每個檔案各一個；`--memory` 是一份最多要多少記憶體，交出去之前先列出計畫。指令工作要先[打開](job-contract.zh-TW.md#打開指令工作) |
 | `fjotur lend commands` | 讓這台機器執行指令工作；會先說明這代表什麼：它們用你的帳號執行，沒有沙箱。`--off` 關掉。macOS 與 Linux |
@@ -102,6 +102,36 @@ $answer.choices[0].message.content
 - **建立運算池的途中，網頁變成空白**（1.11.3 之前的版本）：這台的記憶體不夠。做法見〈[出問題時](when-it-fails.zh-TW.md#建立運算池的途中網頁變成空白)〉。
 - **網頁打不開**，或說要從圖示打開:Fjotur 可能還在啟動，等一分鐘再打 `fjotur open`;如果瀏覽器說讀不到檔案，就打 `fjotur open --no-browser`,把印出的位址貼進瀏覽器(拿到這個位址的人就能用這個網頁，不要給別人看);還是不行，`fjotur status` 會說它現在怎麼樣。
 - **其他問題**:先在[出問題時怎麼辦](when-it-fails.zh-TW.md)裡找你看到的訊息。沒有的話，填[回報問題的表單](https://github.com/fjotur/fjotur/issues/new?template=problem.yml),附上 `fjotur status` 印出來的內容。表單是公開的，不想讓人看到的名稱和位址請先拿掉。
+
+## 刪除模型的檔案
+
+下載過的模型會一直留在每一台下載過的電腦上，直到把檔案刪掉。正在執行的模型不能刪，要先在「模型」頁換成別的模型。
+
+接著在第一台電腦的「模型」頁，按那個模型那一列的「刪除檔案」。它會先問一次，並寫出每台電腦會清出多少。
+關機的、Fjotur 版本較舊的，還有主人在設定裡自己指定模型資料夾的電腦，檔案會留著。
+
+### 自己動手刪
+
+檔案還留著的電腦，可以自己刪。檔案放在下面的資料夾；主人在設定裡自己指定過的話，就在他指定的那個資料夾：
+
+| 系統 | 資料夾 |
+| --- | --- |
+| macOS | `~/Library/Caches/fjotur/models/whole` |
+| Windows | `%LOCALAPPDATA%\fjotur\models\whole` |
+| Linux | `~/.cache/fjotur/models/whole` |
+
+1. 先到「模型」頁，確認運算池不是正在執行這個模型。還在下載的話，按「取消」。
+2. 看有哪些檔案。Mac 輸入 `open ~/Library/Caches/fjotur/models/whole` 會打開資料夾；Windows 在 PowerShell 輸入
+   `dir "$env:LOCALAPPDATA\fjotur\models\whole"`，Linux 輸入 `ls -lh ~/.cache/fjotur/models/whole`，會列出檔案。
+3. 刪掉檔名是「模型名字加一個點」開頭的檔案。例如 Qwen3.8-27B，就是 `Qwen--Qwen3.8-27B.` 開頭的。
+   可能不只一個：`.npz` 是模型本身；`.img` 是排好給處理器用的另一份，大小差不多；`.partial` 是還沒下載完的。
+   Windows 說檔案正在使用的話，先做第 4 步，再回來刪。
+   - Mac：`rm ~/Library/Caches/fjotur/models/whole/Qwen--Qwen3.8-27B.*`
+   - Windows：`del "$env:LOCALAPPDATA\fjotur\models\whole\Qwen--Qwen3.8-27B.*"`
+   - Linux：`rm ~/.cache/fjotur/models/whole/Qwen--Qwen3.8-27B.*`
+4. 輸入 `fjotur install`，讓 Fjotur 重新看一次資料夾。它會重新啟動，正在寫的回答會中斷。
+
+之後想再執行這個模型，就要重新下載。
 
 ## 用 Tailscale
 
@@ -127,16 +157,19 @@ $answer.choices[0].message.content
 
 要整個移除時，請先執行 `fjotur leave`，再執行 `fjotur uninstall --purge`，因為 `--purge` 不會通知第一台。忘了的話，在第一台執行 `fjotur pool remove <那台的名字>`。
 
+在 Windows 上，如果移除的是 1.11.3 或更早的版本，又要重新安裝，請先等 `%LOCALAPPDATA%\fjotur` 這個資料夾不見，通常不到一分鐘，最多約五分鐘。這些版本要到指令結束後才刪最後一些檔案，太早重新安裝，新裝的可能會一起被刪掉。
+
 第一台不能用 `fjotur leave`。在第一台執行 `fjotur uninstall --purge`，整個運算池就結束了。
 
-`--purge` 會從機器上移除這些東西：它的設定（在建立運算池的那台機器上，也包括運算池的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。另外有些東西會留著：
+`--purge` 會從機器上移除這些東西：它的設定（在建立運算池的那台機器上，也包括運算池的金鑰）、下載的模型、安裝的程式、`fjotur` 指令，以及 Mac 上的 Fjotur.app；1.11.0 和更早版本留在暫存資料夾裡的引擎檔也會移除。它會列出每一項和它的大小，先問過你。`uv` 保留的 Python 與下載快取不會刪，因為其他程式可能也在用：`uv cache clean` 可以清空快取。另外有些東西會留著：
 
 - `PATH` 裡放 `fjotur` 指令的資料夾（`~/.local/bin`）。用 `uv` 安裝的其他程式也會用到它，留著沒有壞處。
 - 在 Linux 上，「沒登入時服務也繼續執行」的設定。沒有別的服務需要的話，執行 `loginctl disable-linger` 就能關掉。
+- 在 Windows 上建立運算池的那台，當時你按「是」允許的 Windows 防火牆規則會留著。它讓同一個網路上的其他機器能連到 TCP 47311 埠，不管是哪個程式在用這個埠。要移除的話，用系統管理員身分打開 PowerShell，執行 `Remove-NetFirewallRule -Name fjotur-meeting-point-47311`。
 - 接上運算池的寫程式工具，設定還會指著運算池。Claude Code 和 OpenCode 要用 `fjotur connect` 留下的那份舊檔案蓋回去：`cp ~/.claude/settings.json.before-fjotur-<時間> ~/.claude/settings.json`，`~/.config/opencode/opencode.json` 也一樣。接過不只一次的話，請用最早的那份；第一次接上之前沒有設定檔的話，就把現在這個檔刪掉。之後你自己在那個檔案裡改過的東西會不見，所以請先比對兩份。Codex 只要刪掉 `~/.codex` 裡的 `fjotur.config.toml` 和 `fjotur-instructions.md`，它原本的設定從來沒被動過。
 - Fjotur 建置引擎時用的工具 Zig，它的快取也會留著：macOS 和 Linux 在 `~/.cache/zig`，Windows 在 `%LOCALAPPDATA%\zig`。如果你自己也用 Zig，這個資料夾裡可能也有你的檔案，不要沒看過就整個刪掉。
 
-移除一台之後，第一台的「總覽」會把它顯示成離線，它已經連不進來了。第一台的 Fjotur 重新啟動後（例如那台電腦重新開機），就不會再出現。在「對話」問一題，有回答就是正常的。如果剩下的機器放不下模型，「模型」頁會寫還差多少，要多借一些，或換小一點的模型。
+移除一台之後，它會在幾秒內從第一台的「總覽」消失，也連不進來了。如果它退出時第一台剛好關著，請在第一台執行 `fjotur pool remove <那台的名字>`。在「對話」問一題，有回答就是正常的。如果剩下的機器放不下模型，「模型」頁會寫還差多少，要多借一些，或換小一點的模型。
 
 ## 系統與驅動程式
 

@@ -21,7 +21,7 @@
 
 ---
 
-Fjotur 把你手邊的電腦合成一組，一起跑同一個 AI 模型，例如一台 Mac 加一台有 NVIDIA 顯示卡的 Windows 電腦。每台只借出用不到的記憶體。支援 OpenAI 格式的 app 都能接上（目前要在建立運算池的那台上用）。
+Fjotur 把你手邊的電腦合成一組，一起跑同一個 AI 模型，例如一台 Mac 加一台有 NVIDIA 顯示卡的 Windows 電腦。每台只借出用不到的記憶體。在你自己的每一台電腦上，支援 OpenAI 格式的 app 都能接上。
 
 ## 安裝
 
@@ -33,23 +33,23 @@ Fjotur 把你手邊的電腦合成一組，一起跑同一個 AI 模型，例如
 curl -LsSf https://github.com/fjotur/fjotur/releases/latest/download/install.sh | sh
 ```
 
-在每一台 Windows 電腦上（PowerShell）：
+在每一台 Windows 電腦上（PowerShell；開著「[智慧型應用程式控制](docs/when-it-fails.zh-TW.md#安裝)」的還不能用）：
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://github.com/fjotur/fjotur/releases/latest/download/install.ps1 | iex"
 ```
 
-安裝不需要管理員權限，裝好會讓 Fjotur 持續執行，並在瀏覽器打開本機網頁。之後要打 `fjotur` 指令時，請開一個新的終端機視窗。一步一步的說明，以及卡住時怎麼辦，在 [docs/install-guide.zh-TW.md](docs/install-guide.zh-TW.md)。
+不需要管理員權限，裝好會持續執行，並在瀏覽器打開網頁。要打 `fjotur` 指令，請開新的終端機視窗。[一步一步的說明](docs/install-guide.zh-TW.md)。
 
 ## 快速開始
 
-先選**第一台**，在它上面建立運算池。要用 coding 工具或自己的程式接，就選你平常工作的那台，因為目前只有在第一台上才接得到。在安裝程式打開的網頁上選一個模型，或在終端機執行：
+先選**第一台**來建立運算池，最好是最常開著的那台，它關機或睡眠時，整個運算池都會停。在安裝程式打開的網頁上選一個模型，或在終端機執行：
 
 ```bash
 fjotur pool create
 ```
 
-它會挑放得下的最大的模型，第一次會先下載（0.6 到 5 GB），印出 `ready` 開頭的那一行就是好了。想用更大的就指定它：`fjotur pool create --model Qwen/Qwen4-35B-A3B`。
+它會挑放得下的最大的模型，第一次會先下載（0.6 到 5 GB），印出 `ready` 開頭的那一行就是好了。想用更大的就指定：`fjotur pool create --model Qwen/Qwen4-35B-A3B`。
 
 要加入另一台電腦，先在第一台執行下面這行，再到另一台執行 `fjotur join`，貼上印出來的邀請碼：
 
@@ -57,9 +57,9 @@ fjotur pool create
 fjotur invite macbook
 ```
 
-在本機網頁的「對話」頁（`fjotur open`）問一個問題，有回答就表示全部都好了。
+在本機網頁的「對話」頁（`fjotur open`）問一個問題，有回答就好了。
 
-從自己的程式問，要在第一台上（位址和金鑰在網頁的「API 存取」頁）：
+從自己的程式問，你自己的任何一台都可以（位址和金鑰在那台的「API 存取」頁；1.12 之前加入的[要先打開](docs/install-guide.zh-TW.md#4-問問題)）：
 
 ```bash
 curl http://127.0.0.1:<port>/v1/chat/completions \
@@ -110,20 +110,20 @@ fjotur connect claude-code --write --check
 
 ## 模型
 
-| 模型（指令裡的名稱） | 下載 | 一共至少要借出 |
+| 模型（指令裡的名稱） | 下載 | 只用一台時，建議借出 |
 | --- | --- | --- |
-| `Qwen/Qwen3.6-35B-A3B` | 22 GB | 22.8 GiB |
-| `Qwen/Qwen4-35B-A3B` | 30 GB | 19.6 GiB |
-| `Qwen/Qwen4-35B-A3B-4bit`（同一個模型，從 4-bit 檔做的：更接近原始模型，也比較大） | 38 GB | 25.0 GiB |
-| `ornith-ai/Ornith-1.5-35B-A3B`（ornith-ai 的模型；權重和 Qwen3.6-35B-A3B 最接近） | 22 GB | 23.2 GiB |
-| `Qwen/Qwen3.8-27B` | 21 GB | 21.3 GiB |
-| `Qwen/Qwen3.5-4B`（借得出 8.1 GiB 以上時的預設） | 4.9 GB | 5.1 GiB |
-| `Qwen/Qwen2.5-0.5B-Instruct`（借得出不到 4.9 GiB 時的預設） | 0.6 GB | 0.7 GiB |
-| `Qwen/Qwen2.5-1.5B-Instruct`（借得出 4.9 GiB 以上時的預設） | 1.8 GB | 1.9 GiB |
-| `Qwen/Qwen2.5-14B-Instruct` | 15 GB | 15.4 GiB |
-| `Qwen/Qwen2.5-32B-Instruct` | 33 GB | 34.0 GiB |
+| `Qwen/Qwen3.6-35B-A3B` | 22 GB | 23.7 GiB |
+| `Qwen/Qwen4-35B-A3B` | 30 GB | 21.4 GiB |
+| `Qwen/Qwen4-35B-A3B-4bit`（同一個模型，從 4-bit 檔做的：更接近原始模型，也比較大） | 38 GB | 26.8 GiB |
+| `ornith-ai/Ornith-1.5-35B-A3B`（ornith-ai 的模型；權重和 Qwen3.6-35B-A3B 最接近） | 22 GB | 24.2 GiB |
+| `Qwen/Qwen3.8-27B` | 21 GB | 24.4 GiB |
+| `Qwen/Qwen3.5-4B`（借得出 8.1 GiB 以上時的預設） | 4.9 GB | 6.8 GiB |
+| `Qwen/Qwen2.5-0.5B-Instruct`（借得出不到 4.0 GiB 時的預設） | 0.6 GB | 2.5 GiB |
+| `Qwen/Qwen2.5-1.5B-Instruct`（借得出 4.0 GiB 以上時的預設） | 1.8 GB | 3.7 GiB |
+| `Qwen/Qwen2.5-14B-Instruct` | 15 GB | 16.2 GiB |
+| `Qwen/Qwen2.5-32B-Instruct`（已退役：只供已經在用的運算池） | 33 GB | 35.1 GiB |
 
-對話還要另外用記憶體，所以要借得比表上多；「模型」頁會寫還差多少。Fjotur 會下載自己的整數檔，所以不能載入你手上的 GGUF 檔。這些檔[很接近原始模型](docs/models.zh-TW.md#跟原始模型有多接近)，但不完全相同。
+[分到幾台時要借得更多](docs/models.zh-TW.md#分到幾台時要借多少)，更長或更多段對話也是；「模型」頁會寫還差多少。Fjotur 用自己的整數檔，[很接近原始模型](docs/models.zh-TW.md#跟原始模型有多接近)但不完全相同，也不能載入你的 GGUF 檔。
 
 ## 運作方式
 
@@ -136,8 +136,8 @@ fjotur connect claude-code --write --check
 
 ## 現況與已知限制
 
-- **這個版本的已知問題**寫在[更新紀錄](CHANGELOG.zh-TW.md)裡它的版本底下，也寫了在修好之前可以怎麼做。
-- **模型**：只有表格裡的那些，而且只讀文字，讀不了圖片。
+- **這個版本的已知問題**寫在[更新紀錄](CHANGELOG.zh-TW.md)裡它的版本底下，也寫了修好之前怎麼做。
+- **模型**：只有表格裡的那些，只讀文字，讀不了圖片。
 - **慢的是讀很長的新提示**。剛裝好的運算池常常[記不住對話](docs/host.zh-TW.md#記住對話)，這時每一輪都會整段重讀。
 - **只用你自己的機器**。加入別人建立的運算池時，那台電腦看得到你問的內容；你如果打開指令工作（預設是關的），它也能在你的電腦上執行程式。
 - **在家以外**連到運算池，目前需要 [Tailscale](docs/install-guide.zh-TW.md#用-tailscale)。

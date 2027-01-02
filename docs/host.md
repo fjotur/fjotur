@@ -153,6 +153,8 @@ and whether this machine starts the front. **The secret is not written into the 
 Commands for the owner: `fjotur status` (inventory, units, what is being done), `fjotur pause` / `resume`
 (step aside entirely for now), `fjotur lend` (show what is lent; the amount is changed on the page, `fjotur open`, or in the settings file).
 
+**Who can read it on that machine:** on macOS and Linux the host closes the settings folder Fjotur made to every other account of the machine, at each start, also one from before; on Windows a user's folder is closed to the others already. Where the settings are kept in a folder of your own (`--settings`, `FJOTUR_SETTINGS`), that folder stays as you have it: what is Fjotur's in it is closed by name, its folders (`secrets`, `asks`, `jobs`, `programs`, `requests`; command jobs kept in another folder the settings name are closed there) and its files (the settings, the log, `status.json`, `pool.json` and the like). Where other accounts can come into that folder, `fjotur status` and the log say so. A folder that is a link, or another account's, is left as it is, and the log says so.
+
 ## How to use it (what step two delivered)
 
 The settings file (TOML, kept on that machine, not under version control; it holds no secrets):
@@ -175,7 +177,7 @@ name = "cpu"
 engine = "whole"
 threads = "8,16"
 memory_gib = 16
-# one_token_a_pass = true          # whole-number engine: write one token per pass, without guessing from the text so far (used when measuring device speed; the text written is the same)
+# one_token_a_pass = true          # only for measuring a unit that holds the whole model: one token per pass, slower, the same text. Leave it out otherwise: a unit that holds part of a model writes that way already
 # hours = "08:00-24:00"            # lent only in these hours, by this machine's clock; may run past midnight ("22:00-07:00"); left out: all day
 ```
 
@@ -195,23 +197,45 @@ memory_gib = 16
   2,048 positions and the other models at 8,192. To raise `context` above what a model file has, the position tables of the model files the pool will use must first be made longer
   (`reference/integer_spec.py` can swap them directly, with no need to export again). The front also checks this before laying out: each unit reports how many positions it can read its model to on its own core (the same file can give different numbers on different cores), and a unit whose number is short of `context` is left out of that model, with the reason in the front's log. A model may also have a context of its own (`--context-of MODEL=TOKENS` in `[front] args`, which the page's `PUT /api/context` writes): the front lays that model out for it and is told a new one while running, with no restart; the units need no change, since the front's layout tells them each row's `room`.
 - `hours` on a unit (since 2026-12-16): the unit is lent only in that daily window, by this machine's own clock, written `HH:MM-HH:MM` (`24:00` is midnight at its end; a window may run past midnight, such as `"22:00-07:00"` for nights only). The host's report says for each such unit `hours`, `open`, `closes_at` and `opens_at` (seconds since the epoch). Ten minutes before it closes, the front takes no new request longer than the pool's other devices would hold, and refuses it at once, saying how long a request may be and from when more is served again. At the close it waits for the requests that may still need more, then lays the model out without the unit, and the host holds the unit once it no longer answers, or 20 minutes after the close at the latest. Outside its hours the unit's memory share is not set aside, so command jobs may use it, and a job that fits only then waits for those hours rather than being refused. When its hours begin, it waits until there has been room for its share for two minutes (a job running then is not stopped for it, and no new job takes that room meanwhile), then comes back, and the front lays the model out for the context asked again.
+- What the owner lends stays as the owner set it (since 2026-12-25). An amount Fjotur works out itself (when a pool is made or a machine joins one) is written with the same number beside it, `memory_gib_worked_out`; while the two are equal, `fjotur pool create --model <model>` works it out again for the other model, never to less than that model takes however little is free just then, and says the new amount. A `memory_gib` that differs from it, or has none beside it (settings written by an earlier version, or by hand), is the owner's, and is neither raised nor lowered. Where the model needs more than that, the command says how much and how much is lent, and asks; without a yes, or with `--yes` given beforehand, it changes nothing and names the command that does: `--lend-gib <GiB>`. Changing the model on the page never changes what is lent.
+- What `[yield]` says of memory (`keep_free_gib`, `lend_at_most_gib` and `short_of_memory`) takes effect within seconds when the file is edited while the host runs, with no restart (since 2026-12-25); what each means is in [web-api.md](web-api.md). The host's log says `SETTINGS taken` with what holds now. A mistake, such as `nan`, `inf`, a negative amount, or `yield` written as a number and not as a section, changes nothing: the log says `SETTINGS not taken` and what is wrong, and what held before holds.
 - A model is served for the context asked where the devices here hold it, and otherwise for the longest of 8,192, 16,384, 32,768, 65,536 and 131,072 below it that they do (since 2026-12-16), until they hold it again: a machine that goes away no longer leaves the model unserved when the rest could serve a shorter one.
 
 ## Remembering conversations
 
 While the pool still remembers a conversation, its next turn reads only what is new; otherwise every turn reads the whole
 conversation again. The pool remembers up to four, as many as fit in memory beside the model, and that can be none: on
-our own pool, with a 32K context and four requests at once, none fit. To see how many yours remembers, look at the Models
+our own pool, with a 32K context and set to four requests at once, none fit. To see how many yours remembers, look at the Models
 page, which says "Keeps 2 chats", for example, beside the context length, and "Rereads chats" where it is none, or at
 `kept` in `pool.json`, beside the settings file on the machine that runs the pool: 0 means every turn is read whole.
 
-Left to itself, the pool never moves a layer off a device to remember a conversation, so a graphics card filled with
-layers can leave room for none. You can ask for it: in the settings file (`host.toml`) of the machine that runs the pool,
-add `"--keep", "1"` to the list `args` under `[front]` (to the one already there, if there is one), then start Fjotur on
-that machine again: restart the computer and log in, or run `fjotur uninstall` and then `fjotur install` (never with
-`--purge`, which deletes the settings and the models too). That number is then kept to: where the model no longer fits
-beside it, the context gets shorter (from 1.10.1; 1.10.0 may stop serving the model), and where not even 8K fits, the
-model is not served until you lower the number or lend more memory.
+How many requests a pool answers at once is, unless you set it, what the device that holds the whole model was measured
+to gain from. Since 1.12, where so many would leave no room for a conversation, the pool answers fewer at once: the most
+beside which it can remember one. Requests sent at the same moment then take longer until all are answered. Where even
+one at a time leaves no room, as can be with the amount a new pool lends by itself, nothing is given up and none is
+remembered. To have a number of your own, choose it on the Models page (1 to 4), or, for more than 4, add
+`"--seats-of", "MODEL=8"` with the model's name to `args` as below; the pool then keeps to it, whether or not a
+conversation fits.
+
+Since 1.12, a pool that answers one request at a time leaves room to remember one conversation. Where it must, it moves
+a few of the model's layers off the graphics card to another device for that, as long as it reckons writing at most 10%
+slower and a first reading at most 15% slower. This mostly slows pools whose graphics card cannot hold the whole model,
+so that a processor or another computer computes part of it. On a Mac mini with an RTX 4070 Ti, after a while of steady
+work, 1.12 measured about 8–12% slower than 1.11.3 at a first reading of about 1,000 to 31,000 tokens (54 s instead of
+50 s for about 8,700), and by how the model is divided it may be up to 14%; we measured no slower writing. After the
+reading of about 8,700 tokens, the first token of the next turn came after 0.6 s instead of 49 s (measured 2026-12-30;
+at about 8,700 and 31,000 tokens, only one comparison each was not disturbed by another program).
+
+If you mostly send many documents that have nothing to do with each other, and ask nothing further about them, you can
+have the pool remember none; and you can have it always remember one. In the settings file (`host.toml`) of the machine
+that runs the pool, add `"--keep", "0"` for none, or `"--keep", "1"` for one, to the list `args` under `[front]`; where
+there is no such list, add the line `args = ["--keep", "0"]` there. Then start Fjotur on that machine again: restart the
+computer and log in, or run `fjotur uninstall` and then `fjotur install` (never with `--purge`, which deletes the
+settings and the models too).
+
+A number above 0 is then kept to: where the model no longer fits beside it, the context gets shorter (from 1.10.1;
+1.10.0 may stop serving the model), and where not even 8K fits, the model is not served until you lower the number or
+lend more memory.
 
 `host.toml` is in `~/Library/Application Support/fjotur` on a Mac (Finder hides `Library`: choose Go > Go to Folder and
 paste that), in `%APPDATA%\fjotur` on Windows, and in `~/.config/fjotur` on Linux (in `$XDG_CONFIG_HOME/fjotur` where
@@ -226,8 +250,8 @@ RTX 4070 Ti lending 11 GiB, and a 64K context set. Each number is the middle one
 | 16 GiB | 1 | 32K | 23 of 3,018; 1.1 s | 13.0 tokens/s |
 | 24 GiB | 2 | 64K | 23 of 8,018; 1.3 s (the first turn, read whole, took 90.5 s) | 12.0 tokens/s |
 
-Left to itself, that PC lending 16 GiB remembers none at any context from 8K to 128K, and neither does a Mac mini lending
-18 GiB together with the card (64K was served; the others are what the pool reckons).
+Left to itself, with 1.11.1, that PC lending 16 GiB remembered none at any context from 8K to 128K, and neither did a
+Mac mini lending 18 GiB together with the card (64K was served; the others are what the pool reckons).
 
 ## Staying on on the mini (brunna)
 

@@ -140,8 +140,9 @@ the help, and are started by the host.
 | Command | What it does |
 | --- | --- |
 | `fjotur pool create` | Creates the pool: generates the pool key, makes this machine the driver, makes this machine's host stay running; checks whether other machines can reach this one (tailnet, LAN) and says what is missing |
-| `fjotur invite` | Generates an invite: where the meeting point is, a one-time join code, an expiry time |
+| `fjotur invite` | Generates an invite: where the meeting point is, a one-time join code, an expiry time. It asks whose computer it is for: one of your own can use the pool's API, someone else's can't, and for now is given no part of a model to run (`--role owner` or `--role supplier` says it beforehand) |
 | `fjotur pool remove <machine>` | Revokes a machine's credential, so it can't connect in |
+| `fjotur pool api [<machine> on\|off]` | Whether another machine's own programs may use the pool's API, as the switch on the driver's API access page; alone, how each machine stands |
 | `fjotur pool drivers <machine>…` | (planned, not in the program yet) Sets the list and order of standby drivers |
 | `fjotur pool move <machine>` | (planned, not in the program yet) Makes a machine on the list take over as driver right now |
 
@@ -154,7 +155,7 @@ the help, and are started by the host.
 | `fjotur lend` | Shows what this machine lends, and what of it cannot run here and why; it is changed on the page (`fjotur open`) or in the settings |
 | `fjotur pause` / `fjotur resume` | Stops lending / resumes (when this machine is the driver, the meeting point and the coordination services keep running; only this machine's compute units take no work) |
 | `fjotur status` | This machine's screen (see below) |
-| `fjotur logs [unit]` | Recent logs of this machine's host and each process |
+| `fjotur logs [unit]` | Recent logs of this machine's host and each process, a file a day (`host.log`, `host-2026-12-26.log`), for 14 days and to 50 MB at most |
 | `fjotur leave [--purge]` | Leaves the pool: tells the meeting point to deregister this machine, removes the running service; `--purge` also deletes the credential and the kept state; the settings and the models stay (`fjotur uninstall --purge` takes everything off) |
 | `fjotur upgrade` / `fjotur version` | Updates the app and restarts the running host / shows the version |
 | `fjotur install --manager <way>` | (planned, not in the program yet) Changes how it is kept running (for example handing it to brunna, see "Staying running"); not normally needed |

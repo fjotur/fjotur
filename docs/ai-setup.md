@@ -19,9 +19,9 @@ The install commands fetch the latest GitHub release.
   Reaching the pool from outside the home still needs Tailscale on every machine, signed in with the same account.
   Then the person signs in to Tailscale themselves; never type, ask for or store their password or a
   sign-in code; and the pool is made with `fjotur pool create --network tailnet`.
-- **Which is the first computer** (the pool's driver), the one that makes the pool and takes requests. To use the pool from
-  a coding tool or the person's own programs, the computer they work on, since for now they reach the pool only there; to
-  only chat on the page, the one that stays on most. While it is off or asleep, the whole pool stops.
+- **Which is the first computer** (the pool's driver), the one that makes the pool and takes requests. Choose
+  the one that stays on most: while it is off or asleep, the whole pool stops. It need not be the one the person works on,
+  since coding tools and their own programs can use the pool on any of their own computers in it.
 
 ## 1. Install, on every computer
 
@@ -58,7 +58,7 @@ memory) and ask `lend these? [Y/n]`.
 fjotur pool create
 ```
 
-The first time it downloads a model (by default Qwen3.5 4B, about 5 GB, where the machine can lend 8.1 GiB or more; Qwen2.5 1.5B, about 2 GB, from 4.9 GiB; Qwen2.5 0.5B, about 0.6 GB, below that) and shows progress. It ends by printing the
+The first time it downloads a model (by default Qwen3.5 4B, about 5 GB, where the machine can lend 8.1 GiB or more; Qwen2.5 1.5B, about 2 GB, from 4.0 GiB; Qwen2.5 0.5B, about 0.6 GB, below that) and shows progress. It ends by printing the
 endpoint's address and the key itself: do not repeat the key in the conversation.
 
 On Windows the first `pool create` asks once for an administrator's approval, to let machines on the same network

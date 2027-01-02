@@ -55,7 +55,7 @@
 }
 ```
 
-- `metrics.queue_ms` 第一版是 null:前台還分不出排隊與讀前文各占多少,之後補。`metrics.load_ms` 是等模型載入等了多久,沒等就是 null;等過的話 `served_by` 裡也有,由幫手寫的回答在 `served_by` 裡另有 `helper`。模型先思考過的,回答裡另有 `thinking`。
+- `metrics.queue_ms` 第一版是 null:前台還分不出排隊與讀前文各占多少,之後補。`metrics.load_ms` 是等模型載入等了多久,沒等就是 null;等過的話 `served_by` 裡也有,由幫手寫的回答在 `served_by` 裡另有 `helper`。模型先思考過的,回答裡另有 `thinking`。1.12 起，`served_by.layers` 的每一段多了 `computed_as`,也就是那個裝置用什麼方式算這個模型：寫得相同的裝置，寫出的字也相同。還沒問過那個裝置時不帶。
 - `temperature` 是實際用的溫度,`seed` 是實際用來抽字的種子(要求給的或前台產生的),取最高分時是 null。`sampling` 只在要求的溫度沒照做時出現(例如還沒重建 App 的手機),寫明要求的、實際用的與原因。`deterministic` 為真的情況有兩種:取最高分,或照種子抽;同一個請求在任何一台整數引擎的裝置上都寫出同一段字。運算池現在只有整數引擎;以後混進浮點引擎(MLX、torch,抽到的字不同),這條要再改。
 - 除了溫度與種子,還有 `top_k`、`top_p`、`presence_penalty`、`frequency_penalty`;`top_k` 與 `top_p` 只在溫度大於 0 時有作用。
 - `interrupted` 不是錯誤:裝置中途讓出或離線時,回已經寫出的部分,`finish_reason` 是 `interrupted`,`interrupted` 說是哪幾台、原因代號,`warnings` 也寫一句。部分失敗不讓整個呼叫失敗。(前台自己的 `/v1/chat/completions` 不一樣:那邊斷掉的回答是錯誤，見 [joining.md](joining.zh-TW.md)。)
@@ -106,7 +106,7 @@
 
 工具執行失敗時,回**標成錯誤的工具結果**(`isError: true`),內容是一段 JSON 文字,不是一句 "Error: …",否則 agent 會把那句話當答案用。MCP 規定工具失敗要這樣回,而且這樣一定會送到 agent 的模型手上;JSON-RPC 的 error 只用在協定本身的錯(沒有這個方法、不是 JSON)。那段 JSON 裡有 `error`(英文一句)與:
 
-- `code`:跟網頁同一套代號:`unknown_model`、`not_allowed`、`driver_unreachable`、`not_driver`、`busy`、`timeout`、`not_finished`、`not_found`、`bad_request`、`failed`。
+- `code`:跟網頁同一套代號:`unknown_model`、`retired`、`not_allowed`、`driver_unreachable`、`not_driver`、`busy`、`timeout`、`not_finished`、`not_found`、`bad_request`、`failed`。
 - `next`:下一步可以怎麼做,一句英文。
 - 有效的選項,例如 `unknown_model` 附 `available`(現在能問的模型),找不到 job 時 `next` 說用 `list_jobs` 查;找不到的命令工作回 `bad_request`,`reason` 是 `refused`。
 

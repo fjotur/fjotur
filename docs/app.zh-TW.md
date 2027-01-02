@@ -111,8 +111,9 @@ brunna」;「驅動一直不在,整個池子就不能用」不行);初稿經三�
 | 指令 | 做什麼 |
 | --- | --- |
 | `fjotur pool create` | 建立池子:產生池子的金鑰、讓這台當驅動、讓這台的主機常駐;檢查別台連不連得到這台(tailnet、區網),缺什麼就說 |
-| `fjotur invite` | 產生一張邀請:會合點在哪、一次性的加入碼、過期時間 |
+| `fjotur invite` | 產生一張邀請:會合點在哪、一次性的加入碼、過期時間。它會問是誰的電腦：自己的可以使用池子的 API,別人的不能，目前也還不會分到模型的運算(先用 `--role owner` 或 `--role supplier` 說好，就不會問) |
 | `fjotur pool remove <機器>` | 撤銷一台的憑證,它就連不進來 |
+| `fjotur pool api [<機器> on\|off]` | 別台機器自己的程式能不能用池子的 API，跟驅動的「API 存取」頁上的開關一樣；不帶參數就列出每台現在是開還是關 |
 | `fjotur pool drivers <機器>…` | (計畫中，程式裡還沒有)設定候補驅動的名單與順序 |
 | `fjotur pool move <機器>` | (計畫中，程式裡還沒有)讓名單上的某一台現在就接手當驅動 |
 
@@ -125,7 +126,7 @@ brunna」;「驅動一直不在,整個池子就不能用」不行);初稿經三�
 | `fjotur lend` | 看這台借出什麼、哪些不能跑和原因；要改在網頁(`fjotur open`)或設定檔裡改 |
 | `fjotur pause` / `fjotur resume` | 停止借出 / 恢復(這台是驅動時,會合點與協調服務照開,只是這台的運算單位不接工作) |
 | `fjotur status` | 這台的畫面(見下) |
-| `fjotur logs [單位]` | 這台的主機與各行程最近的日誌 |
+| `fjotur logs [單位]` | 這台的主機與各行程最近的日誌，每天一個檔(`host.log`、`host-2026-12-26.log`)，留 14 天、合計最多 50 MB |
 | `fjotur leave [--purge]` | 退出池子:通知會合點註銷這台、移除常駐;`--purge` 連憑證和留下的狀態檔一起刪，設定與模型留著(要整個移除用 `fjotur uninstall --purge`) |
 | `fjotur upgrade` / `fjotur version` | 更新 app 並重開常駐的主機 / 看版本 |
 | `fjotur install --manager <做法>` | (計畫中，程式裡還沒有)換讓它常駐的做法(例如交給 brunna,見「常駐」);平常不用打 |

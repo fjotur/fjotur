@@ -7,10 +7,6 @@ and every tool call is then computed on your machines. Nothing goes to Anthropic
 account with them. This is different from the [MCP server](mcp.md), where an agent keeps its own model and asks the
 pool as one of its tools.
 
-**Run the tool on the first computer (the pool's driver, the one that made the pool).** In a pool on the home network the
-endpoint answers only there, and the settings are written there; other computers can't reach it yet. To use it on the
-computer you code on, make the pool on that one.
-
 **For coding we suggest Qwen4-35B-A3B.** With version 1.10.1 and OpenCode we had it make 7 changes in a project, each
 once, with a 64K context and the pool remembering one conversation. It got 6 right; in one of those it had not ended by
 itself when its time was up. That is few runs, so take it as a sign and no more; how long the work takes is still being
@@ -18,8 +14,13 @@ measured.
 
 **Break large work into small steps, and run the result yourself before you use it,** also where the model says that it
 is done and the tests pass. We also asked it for a small tool of about 100 lines, written from nothing: of five tries,
-with settings that differed, one gave something usable. Qwen2.5 1.5B connects but could not write code. We have not yet
-used the other models on Fjotur to change a project.
+with settings that differed, one gave something usable. Qwen2.5 0.5B and 1.5B connect but are too small to write code.
+**Qwen3.5 4B with an 8K context did not manage a small correction either:** we asked it to put right one mistake in a
+program of about ten lines, four times with Claude Code and four with OpenCode, and it never did. Claude Code ran out of
+context each time; OpenCode left the program wrong three times and was stopped after 8 minutes once. Codex's requests
+were all refused then, a fault of Fjotur's that is corrected in 1.12. With a 32K context we have tried it once, with
+Codex: after 8 minutes it had changed nothing, and we stopped it. We have not yet used the other models on Fjotur to
+change a project.
 
 8K, where a new pool starts, is enough to check
 that the tool connects, not for work on a project: choose 64K on the Models page if it fits. If "Rereads chats" then
@@ -29,7 +30,18 @@ How much to lend for Qwen4-35B-A3B with a 64K context, as measured on a PC's pro
 in all ran it and remembered no conversation; 35 GiB in all remembered two, once the pool was set to. A Mac lending 11 GiB
 with the same card reached 32K at most.
 
-`fjotur connect` sets a tool up. Run it on the first computer (`fjotur endpoint` says which one that is):
+`fjotur connect` sets a tool up. Run it on the computer you write code on: the machine that made the pool, or any other
+of your own that joined it. Each has the pool's endpoint at its own address, `http://127.0.0.1:47312`, with a key of its
+own, and the machine that made the pool answers.
+
+`fjotur endpoint` says whether a machine has it, and why not. A machine that joined before Fjotur could do this has it
+off: turn it on for that machine on the API access page of the one that made the pool, or there in a terminal with
+`fjotur pool api <machine> on`. Someone else's computer does not have it, and for now is given no
+part of a model to run.
+
+Turning it off stops only the programs on that machine: its own web page can still chat with the pool's models. To keep a
+machine from using the pool at all, take it out with `fjotur pool remove <machine>` on the one that made the pool. It
+then stops lending too, and needs a new invite to join again.
 
 ```bash
 fjotur connect claude-code
@@ -159,7 +171,10 @@ about 3,000, its tools `exec_command` and `write_stdin` and its question to the 
   | Codex 0.177.4 (`--profile fjotur`) | 34.4 | 5.5 | 10.9 | 5.6 |
 
   On Qwen2.5 1.5B Claude Code's turns took 0.9 to 5.3 seconds, but the model is too small to write code: it called a tool
-  that does not exist, said it had no permission to write, and wrote no file.
+  that does not exist, said it had no permission to write, and wrote no file. 0.5B is smaller still: in OpenCode 2.6.7 we
+  asked it to make `hello.py` and run it, on two occasions. Asked the ordinary way it made no file either time; told which
+  tool to use, it did. `--check` had said both times that the tool was connected, so connecting does not mean that the
+  model can write code.
 - **Look whether your pool remembers the conversation.** A coding tool sends its whole conversation with every turn.
   While the pool remembers it, a turn reads only what is new; otherwise every turn reads all of it again, and the wait
   grows with the conversation. "Rereads chats" beside the context length on the Models page means that it remembers none,
