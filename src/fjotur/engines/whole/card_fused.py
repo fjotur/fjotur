@@ -26,6 +26,7 @@ import functools
 
 from . import shifts as by_grids
 from .card import PIECE, STREAM, TOP, OnCard
+from .card_own import takes_mixing
 from .forward import ROUNDING
 
 FREE = 2**62  # as a limit: none (``no_limit`` among the steps that round)
@@ -133,6 +134,17 @@ class Narrow:
         yield self.steps.T.reshape(runs, count, 1)
 
 
+class NarrowLong:
+    """The same of runs longer than those: ``values`` (runs x positions x run, 8-bit) and ``steps`` (runs x
+    positions), which is what the products of bytes read."""
+
+    def __init__(self, values, steps) -> None:
+        self.values, self.steps = values, steps
+
+    def __iter__(self):
+        return iter((self.values.float(), self.steps[..., None]))
+
+
 def kernel(name: str, maker):
     """The kernel ``name`` of ``KERNELS``, as ``maker``'s runtime makes it from its text (once for each maker)."""
     if (maker.name, name) not in _made:
@@ -164,9 +176,10 @@ class Fused(OnCard):
         # Looking back by the kernel that reads what is remembered where it lies, where there is one.
         self.looks = getattr(own, "looked_back", None)
         self.checked: set = set()
+        self.by_own = {"_weighed": 0, "_joined": 0, "_experts_added": 0, "_for_each_expert": 0}  # how often each of these steps went by a kernel of the card's own, or (the last) stayed narrowed for one (the check counts on the first three)
         # (a step that another is made of is checked before it: what the other is set against then rests on it)
         self.check(["_shift", "_over_root", "_norm", *(["_length_one"] if "rows_small" in a else []), *(["_read_to_length_one"] if "rows_fit_wide" in a else []),
-                    "_narrowed", "_turn", "_attend"])
+                    "_narrowed", "_turn", "_attend", *(["_weighed", "_joined"] if self.streams > 1 else []), *(["_experts_added"] if self.experts else [])])
 
     def hold(self, piece) -> None:
         super().hold(piece)
@@ -209,8 +222,11 @@ class Fused(OnCard):
     def _rooted(self, h, gain, floor, bare: int, after: int, wide: bool, doubled: bool):
         """A row over its root in three steps (its least and largest, its squares' sum, the rest): see ``rooted``."""
         t = self.card.t
-        low, high = t.aminmax(h, dim=-1, keepdim=True)
         under, least = (self._number(n) for n in (floor or (0, 0)))
+        made = getattr(getattr(self, "own", None), "over_root", None)  # (as ``_narrowed`` has it)
+        if made is not None and h.dtype == t.int64 and h.numel() and (gain is None or gain.numel() == 1 or gain.shape == h.shape[-gain.ndim:]):
+            return made(h, gain, under, least, bare, after, wide, doubled)  # by the card's own kernel: one step
+        low, high = t.aminmax(h, dim=-1, keepdim=True)
         total = self.kernel("squares")(h, low, high, least, wide=int(wide), doubled=int(doubled)).sum(dim=-1, keepdim=True)
         return self.kernel("rooted")(h, low, high, total, self._number(1) if gain is None else gain, under, least,
                                 bare=bare, after=after, wide=int(wide), doubled=int(doubled), gained=int(gain is not None))
@@ -229,16 +245,117 @@ class Fused(OnCard):
             return OnCard._read_to_length_one(self, h, floor)
         return self._rooted(h, None, floor, by_grids.UNIT, 0, wide=True, doubled=True)
 
+    def _times_sigmoid(self, part, to_table, by, limit=None):
+        table = self.always["sigmoid"]
+        if getattr(getattr(self, "own", None), "times_looked_up", None) is None or not self._fits(part, table, to_table, by) or not part.numel() or part.ndim != 2 or part.stride(1) != 1 or part.stride(0) >= 2**31:
+            return OnCard._times_sigmoid(self, part, to_table, by, limit)
+        return self.own.times_looked_up(part, table, self._number(FREE if limit is None else limit), to_table, by)
+
+    def _multiplied(self, one, other, by, table=None, gain=None):
+        whole = self.card.t.int64
+        if (getattr(getattr(self, "own", None), "multiplied", None) is None or not one.numel() or not self._fits(one, gain, by) or other.dtype != whole or one.shape != other.shape
+                or (table is not None and table.dtype != whole) or (gain is not None and gain.shape != one.shape[-gain.ndim:])):
+            return OnCard._multiplied(self, one, other, by, table, gain)
+        return self.own.multiplied(one, other, table, gain, self._number(one.numel()), by)
+
+    def _read(self, h, held, called, place):
+        """``OnCard._read`` with its last steps (each number's weight looked up, times the number, the streams added
+        up, rounded and cut off) as one kernel of the card's own: those steps each read and write as many numbers
+        as the position's streams have together, and a card moves no more of them in a second than its memory
+        gives, so one pass over them in place of six."""
+        t, of = self.card.t, self.shifts.mixings[place]
+        if h.dtype != t.int64 or h.ndim != 2 or not h.numel() or not all(isinstance(by, int) for by in (of.to_table, of.by_curve, of.read)):
+            return OnCard._read(self, h, held, called, place)
+        sigmoid, width, gain = self.always["sigmoid"], self.width, held[f"{called}.gain"]
+        normed = t.cat([self._norm(h[:, s * width:(s + 1) * width], gain[s], of.bare, of.by, held.get(f"{called}.floor")) for s in range(self.streams)], 1)
+        narrowed = self._narrowed(normed)
+        low = self._times_sigmoid(self._product_of(narrowed, held[f"{called}.down"]), of.to_table, of.by_curve)
+        read = self._weighed(self._product_of(self._narrowed(low), held[f"{called}.up"]), normed, of.read)
+        back = sigmoid[self._product_of(narrowed, held[f"{called}.back"]) + TOP] if f"{called}.back" in held else None
+        return self._narrowed(read), back
+
+    def _weighed_by_steps(self, weighed, normed, by: int):
+        """The last steps of ``OnCard._read``, as it has them: what ``_weighed`` is set against."""
+        t = self.card.t
+        return t.clamp(self._shift((self.always["sigmoid"][weighed + TOP] * normed).reshape(-1, self.streams, self.width).sum(dim=1), by), -TOP, TOP)
+
+    @staticmethod
+    def _shift_fits(by) -> bool:
+        """Whether a shift is one the kernels of several streams are written for: one whole number whose power of two,
+        and the half that rounds by it, are numbers of 64 bits."""
+        return type(by) is int and -62 <= by <= 63
+
+    def _on_the_card(self, *parts) -> bool:
+        """Whether each is whole numbers of 64 bits where the card's tables are: what a kernel reads as such."""
+        t, device = self.card.t, self.always["past"].device  # (a table every model has)
+        return all(part.dtype == t.int64 and part.device == device for part in parts)
+
+    def _weighed_fits(self, weighed, normed, by) -> bool:
+        """Whether ``_weighed`` of these goes by its kernel: the kernel is there, the two lie as positions x all the
+        streams' widths, and the table is one piece with a place for every 16-bit number. Anything else the separate
+        steps take or refuse themselves."""
+        table = self.always["sigmoid"]
+        return (getattr(getattr(self, "own", None), "streams_read", None) is not None and self._shift_fits(by) and normed.ndim == 2 and weighed.shape == normed.shape
+                and normed.shape[0] > 0 and normed.shape[1] == self.streams * self.width > 0 and self._on_the_card(weighed, normed, table) and table.ndim == 1 and table.is_contiguous()
+                and table.numel() == 2 * TOP + 1)  # (the kernel reads it at a 16-bit number's place, which a shorter table has not)
+
+    def _weighed(self, weighed, normed, by: int):
+        """What a step reads of several streams (positions x a stream's width): each stream's number times the
+        weight the sigmoid's table has for what the wide product made of it, the streams added up, rounded once
+        and cut off."""
+        if not self._weighed_fits(weighed, normed, by):
+            return self._weighed_by_steps(weighed, normed, by)
+        self.by_own["_weighed"] += 1
+        return self.own.streams_read(weighed, normed, self.always["sigmoid"], self.streams, by)
+
+    def _joined_fits(self, h, by, made, back) -> bool:
+        """Whether ``_joined`` of these goes by its kernel: the kernel is there, what was made is added as it is,
+        and each position has a row in all three (the separate steps would repeat one row for every position: a
+        kernel reads the rows that are there)."""
+        return (getattr(getattr(self, "own", None), "joined_back", None) is not None and back is not None and not self.shifts.normed_back and self._shift_fits(by)
+                and self._shift_fits(self.shifts.back) and h.ndim == 2 and made.ndim == 2 and back.ndim == 2 and h.shape[0] > 0 and back.shape[0] == h.shape[0] == made.shape[0]
+                and back.shape[1] > 0 and made.shape[1] > 0 and h.shape[1] == back.shape[1] * made.shape[1] and self._on_the_card(h, made, back))
+
+    def _joined(self, h, by, made, back, layer, step):
+        """``OnCard._joined`` of several streams, where what the step made is added as it is, as one kernel of the
+        card's own (its five steps each read and write all the streams of the pass)."""
+        if not self._joined_fits(h, by, made, back):
+            return OnCard._joined(self, h, by, made, back, layer, step)
+        self.by_own["_joined"] += 1
+        return self.own.joined_back(h, made, back, self._number(self.most), by, self.shifts.back)
+
     def _narrowed(self, v):
         t = self.card.t
         made = getattr(getattr(self, "own", None), "narrowed", None)  # (a model's tables are made by these steps too, before this object's own kernels are named)
-        if made is not None and not self.mix and v.ndim == 2 and v.dtype == t.int64:
+        if self.mix and v.ndim == 2 and v.numel() and v.dtype == t.int64 and getattr(getattr(self, "own", None), "mixed_and_narrowed", None) is not None:
+            runs, run = self._runs(v.shape[1])
+            if takes_mixing(v.shape[1], run, self.mix):
+                return NarrowLong(*self.own.mixed_and_narrowed(v, self.always["signs.as_bytes"], self.mix, runs, run, self.always["past"]))
+        if made is not None and not self.mix and v.ndim == 2 and v.numel() and v.dtype == t.int64:
             runs, run = self._runs(v.shape[1])
             if run <= 32:  # by the card's own kernel: one step, and what a product kept in runs reads as it is
-                return Narrow(*made(v, runs, run), run)
-        runs = self._in_runs(v)
+                return Narrow(*made(v, runs, run, self.always["past"]), run)
+            if getattr(self.own, "narrowed_long", None) is not None:
+                return NarrowLong(*self.own.narrowed_long(v, runs, run, self.always["past"]))
+        runs = self._in_runs(self._entering(v))
         low, high = t.aminmax(runs, dim=-1, keepdim=True)
         return self.kernel("narrow")(runs, low, high), self.kernel("step")(low, high).long()
+
+    def _experts_added(self, made, counts, most: int):
+        whole = self.card.t.int64
+        if (getattr(getattr(self, "own", None), "experts_added", None) is None or not made.numel() or made.dtype != whole or counts.dtype != whole
+                or most < 0  # (the library's own cut-off between a limit and a lesser one gives the lesser everywhere: nothing a kernel is written for)
+                or made.ndim != 2 or counts.ndim != 2 or made.shape != (counts.numel(), self.width) or counts.shape[1] != self.chosen
+                or not self._on_the_card(made, counts)):  # (a kernel reads the card's memory: what lies elsewhere is the library's to take or refuse)
+            return OnCard._experts_added(self, made, counts, most)
+        self.by_own["_experts_added"] += 1
+        return self.own.experts_added(made, counts, self._number(most))
+
+    def _for_each_expert(self, narrowed):
+        if isinstance(narrowed, Narrow):  # still as the card's kernel made them: a product kept in runs reads them so, with nothing taken apart and summed again
+            self.by_own["_for_each_expert"] += 1
+            return Narrow(*(part.repeat_interleave(self.chosen, 0) for part in (narrowed.values, narrowed.steps, narrowed.offs)), narrowed.run)
+        return OnCard._for_each_expert(self, narrowed)
 
     def _product_of(self, narrowed, held, limit=TOP, which=None, less=None):
         if less is not None:  # each position's sums by a shift of its own: no kernel here ends them so, the library's steps do
@@ -254,12 +371,13 @@ class Fused(OnCard):
             return self.own.runs_ended(held, narrow.to(self.card.t.int8).swapaxes(0, 1).reshape(count, -1).contiguous(), steps,
                                        (narrow.sum(dim=-1).long().T * steps).contiguous(), FREE if limit is None else limit, which)
         t, a = self.card.t, self.always
-        narrow, step = narrowed
+        as_bytes = isinstance(narrowed, NarrowLong) and "bytes" in held
+        narrow, step = (narrowed.values, narrowed.steps[..., None]) if as_bytes else narrowed
         count = narrow.shape[1]
         runs, rows, wide = held["bytes"].shape if "bytes" in held else (0, 0, 0)
         sums = None
         if which is not None and ("bytes" not in held or getattr(self.own, "product_of_each", None) is None):
-            return OnCard._product_of(self, narrowed, held, limit, which)  # each position against a matrix of its own, with no kernel that reads one: by the library's steps
+            return OnCard._product_of(self, tuple(narrowed), held, limit, which)  # each position against a matrix of its own, with no kernel that reads one: by the library's steps
         if "bytes" in held:
             values = narrow.to(t.int8)
             if values.shape[-1] != wide:
@@ -284,7 +402,7 @@ class Fused(OnCard):
                         return ended(held, sums, step.reshape(sums.shape[0], count).contiguous(), FREE if limit is None else limit)
                 sums = self.products.of(held["bytes"], values)
         if sums is None:
-            sums = self._sums(held, narrow)
+            sums = self._sums(held, narrow.float())
         sums, step = (sums[0], step[0]) if sums.shape[0] == 1 else ((sums * step).sum(dim=0), a["one"])
         return self.kernel("summed")(sums, step, held.get("b", a["nothing"]), held["by"], top=FREE if limit is None else limit)
 
@@ -294,6 +412,8 @@ class Fused(OnCard):
             if not self._fits(h, gain, bare, by):
                 return OnCard._norm(self, h, gain, bare, by, floor)
             return self._rooted(h, self._number(gain) if isinstance(gain, int) else gain, floor, bare, by, wide=False, doubled=False)
+        if getattr(getattr(self, "own", None), "over_root", None) is not None and self._fits(h, gain, bare, by):
+            return self._rooted(h, self._number(gain) if isinstance(gain, int) else gain, None, bare, by, wide=False, doubled=False)
         low, high = t.aminmax(h, dim=-1, keepdim=True)
         total = self.kernel("squared")(h, low, high).sum(dim=-1, keepdim=True)
         return self.kernel("normed")(h, low, high, total, gain, bare=bare, after=by)
@@ -360,6 +480,14 @@ class Fused(OnCard):
         rows_of = lambda cols, most: t.cat([drawn((33, cols), most), alone(cols, [n for n in powers if abs(n) <= most])])  # noqa: E731
         largest_of = lambda rows: rows.abs().amax(dim=-1, keepdim=True)  # noqa: E731
         given = {
+            # several streams read and joined: every number at its limit and in between, by the model's own shifts and some around them
+            # (more positions than a pass has once, so that no kernel is right only for its first blocks of threads)
+            "_weighed": lambda: [(drawn((count, self.stream_width), TOP), drawn((count, self.stream_width), TOP), by)
+                                 for count in (33, 1) for by in sorted({of.read for of in self.shifts.mixings if self._shift_fits(of.read)} | {-1, 0, 1, 24})] + [
+                (drawn((257, self.stream_width), TOP), drawn((257, self.stream_width), TOP), 16)],
+            "_joined": lambda: [(drawn((count, self.stream_width), self.most), by, drawn((count, self.width), most), a["sigmoid"][drawn((count, self.streams), TOP) + TOP], 0, "mlp")
+                                for count in (33, 1) for by in (-2, 0, 1, 5) for most in (2**20, 2**46)] + [
+                (drawn((257, self.stream_width), self.most), 0, drawn((257, self.width), 2**30), a["sigmoid"][drawn((257, self.streams), TOP) + TOP], 0, "mlp")],
             "_shift": lambda: [(drawn((33, self.width), STREAM) * 257, by) for by in (-3, 0, 1, 7, 20)] + [
                 (drawn((33, self.width), STREAM) * 257, t.randint(-4, 24, (33, 1), generator=made).to(device)),
                 (drawn((5, 33, self.width), TOP), t.randint(-2, 17, (1, 33, 1), generator=made).to(device))],
@@ -376,7 +504,13 @@ class Fused(OnCard):
             "_length_one": lambda: [(rows, gain, by) for rows in (rows_of(self.head, TOP), rows_of(self.head, 7), rows_of(self.head, 300))
                                     for gain, by in ((1, 0), (gains()[0][:self.head], by_grids.UNIT - 2), (gains()[0][:self.head], by_grids.UNIT + 3))],
             "_read_to_length_one": lambda: [(rows, floor) for rows in (rows_of(self.width, 2**31 - 1), rows_of(self.width, 900), rows_of(self.width, 3))
-                                            for floor in ((1, 1), (65536, 256), (2**30, 32768))],
+                                            for floor in ((1, 1), (65536, 256), (2**30, 32768), (2**54 + 2**31, 2**27 + 1))],
+            # numbers at their limits, and by a curve or a table and a gain a column
+            "_multiplied": lambda: [(drawn((33, self.width), TOP), drawn((33, self.width), TOP), by, table, gain) for by in (-1, 0, 9, 22)
+                                    for table in (None, *([a["sigmoid"]] if "sigmoid" in a else [])) for gain in (None, *gains())],
+            "_experts_added": lambda: experts_made(),
+            "_times_sigmoid": lambda: [(drawn((33, 3 * self.width), STREAM)[:, self.width:2 * self.width], to_table, by, limit)
+                                       for to_table in (-2, 0, 8) for by, limit in ((16, None), (4, STREAM), (12, TOP))] if "sigmoid" in a else [],
             "_narrowed": lambda: [(t.cat([drawn((33, cols), TOP), alone(cols, steps_of_127)]),) for cols in narrowed],
             "_turn": lambda: [(drawn((self.kv_heads, turns, self.turned), TOP), *(t.cat([turn[:turns], turn[:turns]], -1) for turn in (a["cos"], a["sin"])))],
             "_attend": lambda: [(aligned((self.kv_heads, self.heads // self.kv_heads, 5, self.head)), aligned((self.kv_heads, 40, self.head)),
@@ -404,6 +538,20 @@ class Fused(OnCard):
                 (rows, held["stream.gain"], of.bare[1], of.by[1], held["floor"][which]) for which in (1, 2)
                 for rows in (rows_of(self.stream_width, STREAM), rows_of(self.stream_width, STREAM) // 4096, drawn((1, self.stream_width), STREAM))]
 
+        def experts_made():
+            """What a position's experts made and what each counts for, one case at a time (the large one holds
+            tens of megabytes of a wide model): numbers past where an expert's are cut off, counted for the most
+            there is and past it, either way; numbers at the cut-off, one short of it and one past it, either
+            way, counted for something each; tensors that do not lie in one piece; and, for the limit a model
+            has, more positions than a pass of this core reads, of numbers of nearly 64 bits."""
+            of_a_model = by_grids.expert_most(by_grids.REACH)
+            for most in (of_a_model, by_grids.expert_most(0), 2**40, 1000):
+                yield drawn((33 * self.chosen, self.width), 2**40), drawn((33, self.chosen), 2**16 + 32), most
+                at_the_limit = t.cat([alone(self.width, [sign * (most + by) for sign in (1, -1) for by in (-1, 0, 1)])] * -(-self.chosen // 2))[:3 * self.chosen]
+                yield at_the_limit, (t.arange(1, 3 * self.chosen + 1, device=device) * ((2**16 + 32) // (3 * self.chosen))).reshape(3, self.chosen), most
+                yield drawn((66 * self.chosen, self.width), 2**40)[::2], drawn((self.chosen, 33), 2**16 + 32).T, most
+            yield drawn((259 * self.chosen, self.width), 2**62), drawn((259, self.chosen), 2**16 + 32), of_a_model
+
         def products_of_the_layer():
             """A product of what mixes the layer's positions and one that ends it; a feed-forward step's first and
             last, or in a mixture of experts the router and the experts' first and last, each position against
@@ -417,10 +565,19 @@ class Fused(OnCard):
             return (mixing + [(f"{layer}.{short}", held[short], limit, all_rows) for short, limit in (("q", TOP), ("o", None), ("route", TOP))]
                     + [(f"{layer}.e0.{short}", held["experts"][short], limit, own) for short, limit in (("gate", TOP), ("down", None))])
 
+        # A step with a kernel of its own for this model. The cases above are all of the kind that kernel takes, so
+        # one that went by the separate steps instead is a kernel passed without being run.
+        expected = {"_weighed": getattr(getattr(self, "own", None), "streams_read", None) is not None,
+                    "_experts_added": getattr(getattr(self, "own", None), "experts_added", None) is not None,
+                    "_joined": getattr(getattr(self, "own", None), "joined_back", None) is not None and not self.shifts.normed_back and self._shift_fits(self.shifts.back)}
         with t.inference_mode():
             for step in steps:
                 for case in given[step]():
-                    want, got = getattr(OnCard, step)(self, *case), getattr(self, step)(*case)
+                    separate = getattr(OnCard, step, None) or getattr(type(self), step + "_by_steps")  # (a step that is part of one of the separate steps: those lines, kept here)
+                    before = self.by_own.get(step)
+                    want, got = separate(self, *case), getattr(self, step)(*case)
+                    if expected.get(step) and self.by_own[step] != before + 1:
+                        raise RuntimeError(f"a case the one-step kernel for {step} is checked with did not go by that kernel")
                     pairs = zip(want, got) if isinstance(want, tuple) else [(want, got)]
                     if not all(one.dtype == other.dtype and t.equal(one, other) for one, other in pairs):
                         raise RuntimeError(f"on this card the one-step kernel for {step} does not give what the separate steps give")
