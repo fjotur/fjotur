@@ -82,6 +82,7 @@ class Within(Protocol):
     pending: bool  # the form must still be begun, whether or not the model opens it: ``forced`` and ``instead`` apply
     checks: frozenset[int]  # tokens after which ``forced`` is asked (while pending)
     reserve: int  # where so few tokens are left, ``forced`` is asked after each (while pending)
+    narrows: bool  # whether tokens are chosen within a set (a form that only writes for the model asks no device to)
 
     def forced(self, written: Sequence[int], left: int) -> Sequence[int] | None:
         """Where the form must begin just after ``written`` though the model did not open it, ``left`` tokens of the
@@ -409,6 +410,11 @@ def _written_within(line: Line, job: str, tokens: Sequence[int], max_tokens: int
                         break
                 else:
                     after = written[-1] if written else None  # the stretch's end: its last token chosen, not read
+                if opened or given or after is not None:
+                    # A device writing by itself was told to stop at this token, and holds its seat a moment longer. Its
+                    # word that it has ended is waited for: a pass sent before that is refused where there is one seat,
+                    # and an answer refused inside a call is not carried on.
+                    next(free, None)
             finally:
                 free.close()
             if opened or given:

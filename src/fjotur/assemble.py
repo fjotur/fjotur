@@ -85,10 +85,14 @@ def plan_from(
     passes: Callable[[Profile], bool] = Within(),
     helpers_by_curve: bool = False,
     seat_rule: SeatRule | None = None,
+    searched: Callable[[], object] = lambda: None,
     **options,
 ) -> Assembled:
     """Make a placement for one model out of what the capability description
     holds, for the devices we have agents for.
+
+    ``searched`` is called after each search for a layout, those for what would
+    make the model fit (``NoPlacement.missing``) included.
 
     Layer timings and links are needed and their absence is an error. The
     rest is optional, and what is missing is said: without a curve for the
@@ -219,12 +223,16 @@ def plan_from(
             plan_serving(model_facts, devices, links_, coordinator, batch=batch, main_seats=main_seats or 1, **extra)
         except (ValueError, KeyError, NoPlacement):
             return False
+        finally:
+            searched()
         return True
 
     try:
         serving = plan_serving(model_facts, facts, links, coordinator, batch=batch, main_seats=main_seats or 1, **extra)
     except NoPlacement as error:  # what would make it fit, by the same placement: for the owner's page
-        raise NoPlacement(str(error), missing=missing_room(facts, links, fits, headroom=extra.get("headroom", 0.9))) from error
+        raise NoPlacement(str(error), missing=lambda: missing_room(facts, links, fits, headroom=extra.get("headroom", 0.9))) from error
+    finally:
+        searched()
     home = serving.plan.chosen.stages[0].device if serving.plan.chosen.whole else None
     back, least_on = given_back(cap, key, serving)
     if guesser is not None and back == 0:

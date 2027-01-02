@@ -22,17 +22,20 @@ import sys
 import threading
 
 from .transport import MeetingPoint
+from .vouched import PAGE, headers_for
 
 COORDINATOR_VARIABLE = "FJOTUR_COORDINATOR"
 SECRET_VARIABLE = "FJOTUR_SECRET"
+KEY_VARIABLE = "FJOTUR_KEY"  # the front's entry's, as the host gives it to the front for the same run
 
 
-def page_relay(token_file: pathlib.Path, timeout: float = 90.0):
-    """Hand a member's ask to this machine's host (its page interface), under the caller the meeting point gives it."""
+def page_relay(token_file: pathlib.Path, vouches: bytes, timeout: float = 90.0):
+    """Hand a member's ask to this machine's host (its page interface), under the caller the meeting point gives it and
+    with the member's identity as its credential proved it, marked so that the host knows who says it (``vouched``)."""
     import http.client
     import json
 
-    def relay(caller: str, method: str, path: str, body):
+    def relay(caller: str, method: str, path: str, body, member: str):
         try:
             data = json.loads(token_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -40,7 +43,7 @@ def page_relay(token_file: pathlib.Path, timeout: float = 90.0):
         link = http.client.HTTPConnection("127.0.0.1", int(data["port"]), timeout=timeout)
         try:
             link.request(method, path, None if body is None else json.dumps(body).encode(),
-                         {"Host": f"127.0.0.1:{data['port']}", "X-Fjotur-Token": data["token"], "X-Fjotur-Caller": caller,
+                         {"Host": f"127.0.0.1:{data['port']}", "X-Fjotur-Token": data["token"], "X-Fjotur-Caller": caller, **headers_for(vouches, member, PAGE),
                           "Content-Type": "application/json"})
             answer = link.getresponse()
             return answer.status, json.loads(answer.read() or b"{}")
@@ -50,6 +53,21 @@ def page_relay(token_file: pathlib.Path, timeout: float = 90.0):
             link.close()
 
     return relay
+
+
+def entry_side(port: int, key: str, vouches: bytes):
+    """Carries the requests of the owner's other machines to the pool's entry on this one; nothing where this version
+    has no such thing, and then a machine that asks is told that, as by a driver from before there was."""
+    from . import members
+    from .member_entry import DriverSide, EntryRequest
+
+    if not members.API_ELSEWHERE:
+        return None
+
+    def opened(method: str, path: str, headers: list, length: int) -> EntryRequest:
+        return EntryRequest(port, key, method, path, headers, length)
+
+    return DriverSide(opened, vouch=lambda member: headers_for(vouches, member)).serve
 
 
 DROPS_EVERY_S = 1.0  # how soon a machine taken out of the pool has nothing open here any more
@@ -73,6 +91,8 @@ def main(argv=None, environ=os.environ) -> None:
     parser.add_argument("--accept-shared-secret", action="store_true", help="with --members: still take machines on the shared secret")
     parser.add_argument("--every", type=float, default=DROPS_EVERY_S, help="seconds between drops of machines taken out")
     parser.add_argument("--page-token", default=None, help="the driver host's page token file: members' asks are handed to its interface")
+    parser.add_argument("--entry-port", type=int, default=None,
+                        help=f"the pool's LLM entry on this machine: requests of the owner's other machines are carried to it, with its key ({KEY_VARIABLE})")
     parser.add_argument("--home-network", action="store_true",
                         help="listen on every address of this machine, for the machines on its home network to come to without a tailnet; "
                              "connections from beyond it are closed before anything is read from them")
@@ -80,7 +100,7 @@ def main(argv=None, environ=os.environ) -> None:
     coordinator = environ.get(COORDINATOR_VARIABLE, "").encode()
     if not coordinator:
         raise SystemExit(f"{COORDINATOR_VARIABLE} is not set: the front and the job service could not come in")
-    secret = environ.get(SECRET_VARIABLE, "").encode() or None
+    secret, key = environ.get(SECRET_VARIABLE, "").encode() or None, environ.get(KEY_VARIABLE, "").strip()
     members = None
     if args.members:
         from .members import Members
@@ -97,7 +117,8 @@ def main(argv=None, environ=os.environ) -> None:
         point = MeetingPoint(secret if not members else None, bind=args.bind, port=args.port, allow_non_loopback=args.allow_non_loopback,
                              only_from=only_from,
                              reserved={"front"}, members=members, coordinators={"c:front": coordinator, "c:jobs": coordinator},
-                             relay_asks=page_relay(pathlib.Path(args.page_token)) if args.page_token else None)
+                             relay_asks=page_relay(pathlib.Path(args.page_token), coordinator) if args.page_token else None,
+                             entry=entry_side(args.entry_port, key, coordinator) if args.entry_port and key else None)
     except OSError as error:
         if error.errno != errno.EADDRINUSE:
             raise

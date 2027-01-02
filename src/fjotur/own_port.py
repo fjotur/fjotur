@@ -22,3 +22,9 @@ class OwnPortServer(ThreadingHTTPServer):
         if sys.platform == "win32":
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+    def handle_error(self, request, client_address) -> None:
+        """A client that went away while it was answered (a closed tab, a program stopped) is nothing gone wrong here:
+        the library wrote a whole trace of it into the log. Anything else is said as it was."""
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)

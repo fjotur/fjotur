@@ -13,11 +13,13 @@ import pathlib
 import secrets
 import time
 
+from .only_the_owners import write_text
+
 
 def write(path: pathlib.Path, data: dict, clock=time.time, sleep=time.sleep, tries: int = 5,
           replace=os.replace) -> None:
     part = path.with_name(f".{path.name}.{secrets.token_hex(4)}.part")
-    part.write_text(json.dumps({"at": clock(), "pid": os.getpid(), **data}, ensure_ascii=False, default=str), encoding="utf-8")
+    write_text(part, json.dumps({"at": clock(), "pid": os.getpid(), **data}, ensure_ascii=False, default=str))
     for left in range(tries - 1, -1, -1):
         try:
             replace(part, path)

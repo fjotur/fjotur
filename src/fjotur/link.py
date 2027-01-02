@@ -80,7 +80,7 @@ class _Link:
     """One encrypted connection, with frames in both directions."""
 
     def __init__(self, sock: ssl.SSLSocket, max_message: int) -> None:
-        self.sock, self.max_message = sock, max_message
+        self.sock, self.max_message, self.max_description = sock, max_message, wire.MAX_DESCRIPTION
         self.sent = self.received = 0
 
     def _exactly(self, count: int) -> bytes:
@@ -100,7 +100,7 @@ class _Link:
         self.sent += len(frame)
 
     def receive(self):
-        return wire.read_frame(self._exactly, self.max_message)
+        return wire.read_frame(self._exactly, self.max_message, self.max_description)
 
     def other_end_gone(self) -> bool:
         """Has the other end closed, or sent something while we were the one

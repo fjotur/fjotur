@@ -14,6 +14,7 @@ input closes, so it does not outlive whatever started it.
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import pathlib
 import platform
@@ -22,6 +23,9 @@ import threading
 import time
 
 from .agent import DeviceAgent
+from .full_speed import WhileWorking, for_system
+from .host.owner import battery_of
+from .only_the_owners import own_temporary
 from .transport import AgentServer, RemoteAgent
 
 SECRET_VARIABLE = "FJOTUR_SECRET"
@@ -61,6 +65,22 @@ def one_card(device: str | None, environ=os.environ) -> str | None:
     return device
 
 
+def _checks_by_the_library(say=lambda line: print(line, flush=True)):
+    """What a card's core holds a piece against its limits by, done by the compiled library the processor's core is
+    of (built once here, and loaded after); or None where that cannot be had here (no compiler, or its folder
+    not this user's alone): the core then does the same as the reference does it, which is slower and no
+    different. That is said (``say``), with why: a unit that loads slower than another like it shows the reason."""
+    import subprocess
+
+    from .engines.whole import forward
+
+    try:
+        return forward.Checked(forward.build())
+    except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
+        say(f"CHECKS of what is loaded are done the slower way, with the same result: the compiled library could not be had ({error})")
+        return None
+
+
 def _whole(args):
     if args.dtype:
         raise SystemExit("the whole-number engine takes no --dtype: its numbers are whole ones")
@@ -78,7 +98,7 @@ def _whole(args):
 
         device = one_card(args.device)
         maker = makers.for_device(device, torch, untried=os.environ.get("FJOTUR_UNTRIED_CARDS") == "1", system=makers.this_system())
-        core = Card(device, weights=args.card_weights, fused=False if args.card_separate_steps else None, maker=maker)
+        core = Card(device, weights=args.card_weights, fused=False if args.card_separate_steps else None, maker=maker, checks=_checks_by_the_library())
     else:
         if args.card_weights:
             raise SystemExit("--card-weights is for the whole-number engine on a card (--device)")
@@ -99,7 +119,16 @@ def _whole(args):
     directory = pathlib.Path(args.whole_models)
     # where nothing is said, a job writing alone guesses its next tokens from its own text (the engine's own default)
     as_asked = {"guesses": None} if args.one_token_a_pass else {}
-    return WholeEngine(lambda weights: directory / (weights.replace("/", "--") + ".npz"), core, room=args.context, **as_asked)
+    return WholeEngine(lambda weights: whole_file(directory, weights), core, room=args.context, **as_asked)
+
+
+def whole_file(directory: pathlib.Path, weights: str, ending: str = ".npz") -> pathlib.Path:
+    """The file of a model's whole numbers (``ending``: or of what is kept beside them), in ``directory`` whatever the name is. What reaches here was matched with what
+    this machine serves; a name that would lead elsewhere all the same (on Windows a drive's or another machine's takes the
+    place of the folder it is put after) is refused by itself."""
+    if not weights or weights in (".", "..") or weights.startswith("/") or any(c in weights for c in "\\:\0"):
+        raise ValueError(f"{weights!r} is no name of a model")
+    return directory / (weights.replace("/", "--") + ending)
 
 
 ENGINES = {"mlx": _mlx, "torch": _torch, "transformers": _transformers, "whole": _whole}  # by the name given to --engine
@@ -109,6 +138,25 @@ def _engine(args):
     if args.engine not in ENGINES:
         raise SystemExit(f"unknown engine: {args.engine} (there are: {', '.join(sorted(ENGINES))})")
     return ENGINES[args.engine](args)
+
+
+class Joining:
+    """What to say of reaching the pool: each reason it failed, once, when it first does; and that it joined, after which
+    what failed before is over, and is said again only if it fails so again. The host keeps the last of these lines
+    as what is so now."""
+
+    def __init__(self, pool: str | None) -> None:
+        self._pool, self._joined, self._over, self._told = pool, False, {}, set()
+
+    def look(self, joined: bool, failures: dict[str, int]) -> list[str]:
+        """``failures``: each reason so far, and how often."""
+        came, self._joined = joined and not self._joined, joined
+        if came:
+            self._over, self._told = failures, set()
+            return [f"JOINED {self._pool}"]
+        new = sorted(why for why, times in failures.items() if times > self._over.get(why, 0) and why not in self._told)
+        self._told.update(new)
+        return [f"CANNOT JOIN: {why}" for why in new]
 
 
 def main(argv=None) -> None:
@@ -176,6 +224,14 @@ def main(argv=None) -> None:
         host, _, port = address.rpartition(":")
         peers[name] = RemoteAgent(name, host, int(port), secret, caller=args.name)
 
+    if args.device:  # before PyTorch is loaded: what it and the card's own programs write for a while is this account's alone
+        if os.name == "posix":
+            os.umask(0o077)  # (as a host starts it: what PyTorch keeps of its kernels in this user's cache is under it too)
+        try:
+            own_temporary(os.environ, atexit.register)
+        except OSError as error:
+            raise SystemExit(f"no temporary folder of this account's alone could be made, so this unit does not start: {error} "
+                             f"(TMPDIR is {os.environ.get('TMPDIR') or 'not set'}; set it to a folder only this account can come into)") from None
     agent = DeviceAgent(args.name, _engine(args), int(args.memory_gib * 2**30))
     join = None
     if args.join:
@@ -187,7 +243,7 @@ def main(argv=None) -> None:
     started = {key: getattr(args, key, None) for key in ("engine", "threads", "device", "node", "dtype", "memory_gib", "card_weights",
                                                          "card_separate_steps", "one_token_a_pass", "context")}
     if args.whole_models:  # and the model files it computes from, as they are now, with the guessing layer's beside each
-        started["files"] = build.files_now(pathlib.Path(args.whole_models) / (weights.replace("/", "--") + ending)
+        started["files"] = build.files_now(whole_file(pathlib.Path(args.whole_models), weights, ending)
                                            for weights in args.weights for ending in (".npz", ".guessing.npz"))
     fingerprint = build.fingerprint(build.code_of(pathlib.Path(__file__).parent), started, build.this_machine())
     server = AgentServer(
@@ -198,8 +254,11 @@ def main(argv=None) -> None:
     print(f"JOINING {args.join}" + (f"; units of this machine reach it at port {server.local_address[1]}" if server.local_address else "")
           if join else f"READY {server.address[1]}", flush=True)
 
+    system = platform.system()
+    full_speed = WhileWorking(for_system(system), battery_of(system) or (lambda: None), time.monotonic, lambda line: print(line, flush=True))
+
     def say_why_not() -> None:  # each thing that went wrong, once, when it first happens; and joining, once it does
-        told, joined = set(), False
+        told, joining = set(), Joining(args.join)
         working, ended = False, agent.work_now()[1]
         while True:
             time.sleep(2.0)
@@ -207,16 +266,13 @@ def main(argv=None) -> None:
             # that is idle by it, when it decides what gives way first for memory.
             running, ended_now = agent.work_now()
             now_working, ended = running > 0 or ended_now != ended, ended_now
+            full_speed.look(now_working)
             if now_working != working:
                 working = now_working
                 print(f"WORKING {max(running, 1) if working else 0}", flush=True)
-            if join and server.joined and not joined:  # its last lines say so, not only what failed before
-                print(f"JOINED {args.join}", flush=True)
-                told -= {why for why in told if not why.startswith("request: ")}  # failing again after this is said again
-            joined = server.joined
-            for why in sorted(set(server.join_failures) - told):
-                told.add(why)
-                print(f"CANNOT JOIN: {why}", flush=True)
+            if join:
+                for line in joining.look(server.joined, dict(server.join_failures)):
+                    print(line, flush=True)
             for why in sorted({f"request: {why}" for why in server.failures} - told):
                 told.add(why)
                 print(f"COULD NOT DO what was asked: {why[9:]}", flush=True)

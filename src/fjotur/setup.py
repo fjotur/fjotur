@@ -22,27 +22,44 @@ ONE_REQUEST_GIB = 0.5
 # front held 0.54 GiB together, so most of this is the peak as a pool starts (the engine built, the model loaded, the
 # unit's own Python). Seen on one machine only: of 7.7 GiB, with 3.7 to lend and 1.9 lent, it was 0.1 GiB short.
 OWN_PROGRAMS_GIB = 2.0
+# What those programs come to hold once the pool runs, of the figure above: counted where it is advised what a machine serves
+# and goes on serving, and (``asked_beside_gib``) where its owner asks for a pool. (0.22 on a Mac with 8 GB, 0.22 to 0.28 on Linux
+# machines with 6 and 8, all serving the 0.5B; not measured on Windows.)
+RUNNING_GIB = 0.25
 # The model a new pool serves unless told, by what this machine lends now (its free memory less what its owner keeps,
-# with its cards): the first whose least it reaches. Each least is what the model needs lent (its file over what
-# placement fills, ``no_pool.needs_gib``: 5.0 and 1.9 GiB) and the two above.
-DEFAULTS_BY_LENDABLE = ((8.1, "Qwen/Qwen3.5-4B"), (4.9, "Qwen/Qwen2.5-1.5B-Instruct"), (0.0, DEFAULT_MODEL))
+# with its cards): the first whose least it reaches. The 1.5B's is where it runs on by the rule its host stops models by,
+# whatever the machine's size (``no_pool.least_gib``: 3.2 GiB with 16 GiB of memory, 3.7 from 40 on), and a little over: a
+# Mac with 8 GB, which could lend 4.0 with nothing at all open, is not told to close programs for it. The 4B's is what it
+# needs lent (its file over what placement fills, ``no_pool.needs_gib``: 5.0 GiB) and FOR_REQUESTS_GIB and OWN_PROGRAMS_GIB: a
+# larger model takes more as it starts, and with less than this it has not been measured.
+DEFAULTS_BY_LENDABLE = ((8.1, "Qwen/Qwen3.5-4B"), (4.0, "Qwen/Qwen2.5-1.5B-Instruct"), (0.0, DEFAULT_MODEL))
 
 
-def default_model(lendable_gib: float | None) -> str:
-    """The model a new pool serves unless told, for a machine lending ``lendable_gib`` now (None: not known)."""
+def asked_beside_gib(system: str) -> float:
+    """What has to be free beside a model and one request where the owner of a machine asks for a pool. On a Mac nothing:
+    with 8 GB just started it has 2.8 to 3.0 GiB free, was turned away for a tenth, and served the model for ten minutes where
+    it was not, its free memory going up again by itself. On Linux what Fjotur's own programs take: with 6 GB and 0.02 GiB
+    beside the model it was stopped 21 seconds after it was made. Windows, not measured, as Linux."""
+    return 0.0 if system == "Darwin" else RUNNING_GIB
+
+
+def default_model(lendable_gib: float | None, fits: Callable[[str], bool] = lambda name: True) -> str:
+    """The model a new pool serves unless told, for a machine lending ``lendable_gib`` now (None: not known). ``fits``:
+    whether this machine's own units hold it with that; one with only MLX takes more for the same model."""
     if lendable_gib is not None:
         for least, name in DEFAULTS_BY_LENDABLE:
-            if lendable_gib >= least:
+            if lendable_gib >= least and fits(name):
                 return name
     return DEFAULT_MODEL
 
 
 def larger_default(lendable_gib: float, most_gib: float) -> tuple[str, float] | None:
     """The next larger of the defaults, and how much more must be free for it, where a machine lends ``lendable_gib``
-    now and could lend ``most_gib`` with nothing else open; None where it could never, or lends enough for the largest."""
+    now and could lend ``most_gib`` with nothing else open; None where it could never (all of that is
+    never free: the system runs in it), or lends enough for the largest."""
     for least, name in reversed(DEFAULTS_BY_LENDABLE):
         if least > lendable_gib:
-            return (name, least - lendable_gib) if least <= most_gib else None
+            return (name, least - lendable_gib) if least < most_gib else None
     return None
 
 
@@ -105,6 +122,8 @@ def units_text(units) -> str:
             lines.append(f"device = {json.dumps(unit.device)}")
         if unit.memory_gib is not None:
             lines.append(f"memory_gib = {unit.memory_gib:g}")
+            if not unit.owner_set:  # (worked out here: may be worked out again for another model)
+                lines.append(f"memory_gib_worked_out = {unit.memory_gib:g}")
         if unit.threads:
             lines.append(f"threads = {json.dumps(unit.threads)}")
         if unit.node is not None:

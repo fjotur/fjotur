@@ -149,14 +149,15 @@ class HomeNetwork:
         self._firewall.allow(port)
 
 
-def local_address() -> str | None:
+def local_address(toward: str = "192.0.2.1") -> str | None:
     """The address this machine has on the network its traffic leaves by: what a datagram towards the outside would go
-    out from (none is sent; ``connect`` on a datagram socket only picks the way)."""
+    out from (none is sent; ``connect`` on a datagram socket only picks the way). ``toward``: an address set aside for
+    documentation, never reached; another, for the network that one is on."""
     import socket
 
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        probe.connect(("192.0.2.1", 9))  # an address set aside for documentation: it is never reached
+        probe.connect((toward, 9))
         return probe.getsockname()[0]
     except OSError:
         return None

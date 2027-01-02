@@ -24,15 +24,17 @@ slot, and several models at once.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+import functools
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
-from itertools import combinations, permutations, product
+from itertools import accumulate, permutations, product
 from math import comb, perm
 
 from .contract import ChunkRef, Part, Slot
 
 
+MOST_LOOKED = 1_500_000  # steps of one search for the lines that fit, whatever devices it is given (``_Steps``): see plan_line
 MOST_WEIGHED = 200_000  # layouts weighed again, over all the ways of varying the timings, when asking whether a choice is fragile
 
 
@@ -347,12 +349,35 @@ class Plan:
 
 
 class NoPlacement(Exception):
-    """The devices cannot hold the model however it is cut. ``missing``: what would make it fit, where it was
-    worked out (``missing_room``)."""
+    """The devices cannot hold the model however it is cut. ``missing``: what would make it fit, where it can be
+    worked out (``missing_room``). That takes a hundred searches, and most of these are caught by a search that goes on
+    to more devices and never asks: so it may be given as a function, called once, when it is first read."""
 
-    def __init__(self, *args, missing: dict | None = None):
+    def __init__(self, *args, missing: dict | Callable[[], dict] | None = None):
         super().__init__(*args)
-        self.missing = missing
+        self._missing = missing
+
+    @property
+    def missing(self) -> dict | None:
+        if callable(self._missing):
+            self._missing = self._missing()
+        return self._missing
+
+
+class _Spent(Exception):
+    """A search has taken all the steps it may."""
+
+
+class _Steps:
+    """How much a search may still do, counted and not timed: it ends at the same place on a fast and a slow computer."""
+
+    def __init__(self, most: int):
+        self.left = most
+
+    def take(self, steps: int = 1) -> None:
+        self.left -= steps
+        if self.left < 0:
+            raise _Spent
 
 
 ANOTHER = "another machine"  # the name ``missing_room`` gives a device that is not there
@@ -466,6 +491,11 @@ def plan_line(
     grid is not found, and that the device order is chosen from the coarse
     cuts.
 
+    However many devices there are and whatever they say of themselves, the search ends: after ``MOST_LOOKED`` steps
+    it goes on with the lines found until then. Where none was, one line is filled up for each way of choosing its
+    first and last device, the roomiest between them (``roughly``), before the model is said not to fit. No pool of up
+    to three computers with a card each comes near that.
+
     ``coordinator`` is the device the request is driven from; a token's trip
     to the first stage and back from the last is counted unless that stage is
     the coordinator's own device. ``links`` maps a pair of device names to
@@ -498,34 +528,40 @@ def plan_line(
     writing ``weigh.written`` tokens.
     """
     remembered = concurrency + kept  # jobs whose memory the line holds at once
+    hops: dict[tuple[str, str, int], float] = {}
+
     def hop(a: str, b: str, payload: int) -> float:
-        if a == b:
-            return 0.0
-        link = links.get(frozenset((a, b)))
-        if link is None:
-            raise KeyError(f"no measured link between {a} and {b}")
-        return link.one_way_ms(payload)
+        took = hops.get((a, b, payload))
+        if took is None:
+            link = None if a == b else links.get(frozenset((a, b)))
+            if link is None and a != b:
+                raise KeyError(f"no measured link between {a} and {b}")
+            took = hops[a, b, payload] = 0.0 if link is None else link.one_way_ms(payload)
+        return took
 
     free = {d.name: _usable(d, headroom) for d in devices}  # what may be filled on each
     reads = weigh is not None and all(d.read_ms_per_position is not None for d in devices)
     held_as = {d.name: d.model or model for d in devices}
 
-    def fits(stages: tuple[Stage, ...]) -> bool:
-        return all(
-            _needs(held_as[s.device], s, context_tokens, remembered) <= free[s.device] for s in stages
-        )
+    held: dict[tuple[str, int, int], Stage | None] = {}
 
-    def can_hand_on(stages: tuple[Stage, ...]) -> bool:
+    def stage_on(device: str, first: int, last: int) -> Stage | None:
+        """Those layers on that device, None where it has no room for them. The same few are asked about by very many
+        lines (six devices: a million lines of a few thousand stages), so each is worked out once."""
+        key = (device, first, last)
+        if key not in held:
+            stage = Stage(device, first, last)
+            held[key] = stage if _needs(held_as[device], stage, context_tokens, remembered) <= free[device] else None
+        return held[key]
+
+    @functools.cache
+    def can_hand_on(here: str, there: str) -> bool:
         """A hidden state made on one device is of use to the next only if both
         hold the model in numbers of the same size."""
-        return all(
-            held_as[here.device].hidden_bytes == held_as[there.device].hidden_bytes
-            and (alike is None or alike(here.device, there.device))
-            for here, there in zip(stages, stages[1:])
-        )
+        return held_as[here].hidden_bytes == held_as[there].hidden_bytes and (alike is None or alike(here, there))
 
     def cost(stages: tuple[Stage, ...], by_name: Mapping[str, DeviceFacts]) -> float:
-        busy = [by_name[stage.device].ms_per_pass + stage.layers * by_name[stage.device].ms_per_layer for stage in stages]
+        busy = [by_name[stage.device].ms_per_pass + (stage.last_layer - stage.first_layer) * by_name[stage.device].ms_per_layer for stage in stages]
         busy[-1] += by_name[stages[-1].device].ms_to_score
         if len(stages) == 1:
             return busy[0]  # a whole model writes on its own device; nothing crosses per token
@@ -551,30 +587,86 @@ def plan_line(
                 before = stages[at - 1].device
                 steps.append(hop(before, stage.device, held_as[before].hidden_bytes * weigh.piece))
             device = by_name[stage.device]
-            steps.append(device.read_ms_per_pass + stage.layers * device.read_ms_per_position * weigh.piece)
+            steps.append(device.read_ms_per_pass + (stage.last_layer - stage.first_layer) * device.read_ms_per_position * weigh.piece)
         return total + weigh.reading_ms(steps)
 
-    def staged(order, cuts) -> tuple[Stage, ...]:
-        edges = (0, *cuts, model.layers)
-        return tuple(Stage(d, a, b) for d, a, b in zip(order, edges, edges[1:]))
-
-    def allowed(stages: tuple[Stage, ...]) -> bool:
-        if any(s.layers <= 0 for s in stages) or (len(stages) > 1 and any(s.layers < min_layers for s in stages)):
-            return False
-        return can_hand_on(stages) and reads_its_table(stages) and fits(stages)
-
-    def reads_its_table(stages: tuple[Stage, ...]) -> bool:
+    def reads_its_table(first: Stage) -> bool:
         """A model that reads a table by its tokens: the layers up to and with the one before that step on the first
         stage (the one given the tokens), on a device whose engine computes it."""
         before = model.table_before
-        first = stages[0]
         return before is None or (first.last_layer > before and held_as[first.device].computes_table)
 
-    def shortlist(count: int) -> list[str]:
+    def lines(order: Sequence[str], may_end: Sequence[Collection[int]], steps: _Steps) -> list[tuple[Stage, ...]]:
+        """Every line over these devices in this order that can be, where stage n but the last ends at one of
+        ``may_end[n]`` (ascending): by where the first ends, then the second, and so on. The ways to go on from a layer
+        are worked out once, however many ways lead there, and a stage with no room is not gone on from."""
+        steps.take()
+        least = max(1, min_layers) if len(order) > 1 else 1
+        if not all(can_hand_on(here, there) for here, there in zip(order, order[1:])):
+            return []
+
+        @functools.cache
+        def onward(at: int, begin: int) -> list[tuple[Stage, ...]]:
+            last = at == len(order) - 1
+            found: list[tuple[Stage, ...]] = []
+            for end in (model.layers,) if last else may_end[at]:
+                steps.take()
+                if end - begin < least:
+                    continue
+                stage = stage_on(order[at], begin, end)
+                if stage is None or (at == 0 and not reads_its_table(stage)):
+                    continue
+                onwards = [()] if last else onward(at + 1, end)
+                steps.take(len(onwards))
+                found += [(stage, *rest) for rest in onwards]
+            return found
+
+        return onward(0, 0)
+
+    def rooms() -> dict[str, int]:
+        """About how many layers each device has room for."""
+        return {name: min(model.layers, int(free[name] // max(
+            held_as[name].layer_bytes + held_as[name].layers_hold(0, model.layers, context_tokens) / model.layers * remembered, 1))) for name in free}
+
+    def roughly(longest: int) -> list[tuple[Stage, ...]]:
+        """Lines over as few devices as will do, each stage filled up before the next begins: by the first and the last
+        device, with the roomiest others between. For when the search ended before it found any."""
+        room, steps, found = rooms(), _Steps(MOST_LOOKED), []
+        roomiest = sorted(free, key=lambda name: (-room[name], name))
+        try:
+            holds = accumulate(room[name] for name in roomiest)
+            fewest = next((count for count, layers in enumerate(holds, 1) if layers >= model.layers), longest)
+            for count in range(max(2, fewest), longest + 1):
+                for first, last in permutations(roomiest, 2):
+                    order = [first, *[name for name in roomiest if name not in (first, last)][:count - 2], last]
+                    steps.take(len(roomiest))
+                    if not all(can_hand_on(here, there) for here, there in zip(order, order[1:])):
+                        continue
+                    stages: list[Stage] = []
+                    for at, name in enumerate(order):
+                        begin, after = stages[-1].last_layer if stages else 0, len(order) - at - 1
+                        least = max(1, min_layers)
+                        ends = range(model.layers - after * least, begin + least - 1, -1) if after else (model.layers,)
+                        for end in ends:
+                            steps.take()
+                            stage = stage_on(name, begin, end) if end - begin >= least else None
+                            if stage is not None and (at or reads_its_table(stage)):
+                                stages.append(stage)
+                                break
+                        else:
+                            break
+                    if len(stages) == count:
+                        found.append(tuple(stages))
+                if found:
+                    break
+        except _Spent:
+            pass
+        return found
+
+    def shortlist(count: int, steps: _Steps) -> list[str]:
         """The devices a line over ``count`` of them is weighed on, when weighing every choice would be too much."""
         by_name = {d.name: d for d in devices}
-        room = {name: min(model.layers, int(free[name] // max(
-            held_as[name].layer_bytes + held_as[name].layers_hold(0, model.layers, context_tokens) / model.layers * remembered, 1))) for name in free}
+        room = rooms()
         least = max(1, min_layers) if count > 1 else 1
         best: dict[tuple[int, int], tuple[float, tuple[str, ...]]] = {(0, 0): (0.0, ())}  # (devices taken, layers placed) -> time, which
         def per_layer(d: DeviceFacts) -> float:
@@ -583,6 +675,7 @@ def plan_line(
             return weigh.written * d.ms_per_layer + (weigh.prompt * d.read_ms_per_position if reads else 0.0)
 
         for name in sorted(free, key=lambda n: (per_layer(by_name[n]), n)):  # fastest first: each is taken once, or not
+            steps.take(len(best))
             for (taken, placed), (time_, which) in list(best.items()):
                 layers = min(room[name], model.layers - placed)
                 if taken == count or layers < least:
@@ -596,17 +689,18 @@ def plan_line(
 
     feasible: list[tuple[Stage, ...]] = []
     narrowed: list[int] = []
-    for count in range(1, min(len(devices), most_devices or len(devices)) + 1):
-        among = list(free)
-        places = len(range(cut_every, model.layers, cut_every))
-        if narrow_above is not None and perm(len(free), count) * comb(places, count - 1) > narrow_above:
-            among = shortlist(count)
-            narrowed.append(count)
-        for order in permutations(among, count):
-            for cuts in combinations(range(cut_every, model.layers, cut_every), count - 1):
-                stages = staged(order, cuts)
-                if allowed(stages):
-                    feasible.append(stages)
+    longest, steps = min(len(devices), most_devices or len(devices)), _Steps(MOST_LOOKED)
+    try:
+        for count in range(1, longest + 1):
+            among = list(free)
+            places = len(range(cut_every, model.layers, cut_every))
+            if narrow_above is not None and perm(len(free), count) * comb(places, count - 1) > narrow_above:
+                narrowed.append(count)
+                among = shortlist(count, steps)
+            for order in permutations(among, count):
+                feasible += lines(order, [range(cut_every, model.layers, cut_every)] * (count - 1), steps)
+    except _Spent:
+        feasible = feasible or roughly(longest)
     if not feasible:
         if model.table_before is not None and not any(held_as[name].computes_table for name in free):
             raise NoPlacement(f"{model.weights} cannot begin on any of these devices: it reads a table by its tokens "
@@ -617,48 +711,49 @@ def plan_line(
                           + _whole_needs(held_as, devices, context_tokens, concurrency, headroom, kept)
                           + _who_begins(model, held_as))
 
-    def decide(facts: Sequence[DeviceFacts], among: Sequence[tuple[Stage, ...]]) -> tuple[Layout, Layout | None, Layout | None]:
-        """The choice these timings lead to, the best single device, and the best cut."""
+    def decide(facts: Sequence[DeviceFacts], among: Iterable[tuple[Stage, ...]],
+               costs: list[float] | None = None) -> tuple[Layout, Layout | None, Layout | None]:
+        """The choice these timings lead to, the best single device, and the best cut. ``costs``: filled with what each
+        of ``among`` was weighed at. (Of those that cost the same, the one over fewer devices, then the first.)"""
         by_name = {d.name: d for d in facts}
-        layouts = [Layout(stages, writing, weighed(stages, by_name, writing), weigh, reads)
-                   for stages in among for writing in (cost(stages, by_name),)]
-
-        def best(candidates: list[Layout], by=lambda l: l.ms_per_token) -> Layout | None:
-            return min(candidates, key=lambda l: (by(l), len(l.stages)), default=None)
-
-        single = best([l for l in layouts if l.whole], by=lambda l: l.cost)
-        cut = best([l for l in layouts if not l.whole], by=lambda l: l.cost)
+        least: dict[bool, tuple[tuple[float, int], tuple]] = {}  # (whole or cut) -> the best of them so far
+        for stages in among:
+            writing = cost(stages, by_name)
+            found = weighed(stages, by_name, writing)
+            at = (writing if found is None else found, len(stages))
+            if costs is not None:
+                costs.append(at[0])
+            whole = len(stages) == 1
+            if whole not in least or at < least[whole][0]:
+                least[whole] = at, (stages, writing, found, weigh, reads)
+        single, cut = (Layout(*least[whole][1]) if whole in least else None for whole in (True, False))
         if single is None:
             return cut, None, cut
         if cut is None or cut.cost > (1 - min_gain) * single.cost:
             return single, single, cut
         return cut, single, cut
 
-    chosen, single, cut = decide(devices, feasible)
+    costs: list[float] = []
+    chosen, single, cut = decide(devices, feasible, costs)
     if cut_every > 1 and not chosen.whole:
         # The same devices in the same order, every cut moved by less than the grid's step.
         order, coarse = [s.device for s in chosen.stages], [s.last_layer for s in chosen.stages[:-1]]
-        nearby = [stages for moves in product(range(1 - cut_every, cut_every), repeat=len(coarse))
-                  if allowed(stages := staged(order, [at + by for at, by in zip(coarse, moves)]))]
-        finer = decide(devices, nearby)[0]
-        if finer is not None and finer.cost < chosen.cost:
-            chosen = finer
+        try:
+            finer = decide(devices, lines(order, [range(at + 1 - cut_every, at + cut_every) for at in coarse], _Steps(MOST_LOOKED)))[0]
+            if finer is not None and finer.cost < chosen.cost:
+                chosen = finer
+        except _Spent:
+            pass  # (too many stages to move every cut: the coarse cuts stand)
     # Would the choice between cutting and not cutting change if each device's
     # timings were off by the stated error, in whichever direction hurts?
     # Only layouts that could come out best under some such error are weighed again, and only the
     # devices in them are varied: a layout whose time at its most favourable is still above the
     # best one's at its least cannot win. (Varying every device and weighing every layout doubles
     # the work with each device: minutes with twelve.)
-    by_name = {d.name: d for d in devices}
     spread = (1 + timing_error) / (1 - timing_error)
-    def cost_of(stages: tuple[Stage, ...]) -> float:
-        writing = cost(stages, by_name)
-        found = weighed(stages, by_name, writing)
-        return writing if found is None else found
-
-    close = [stages for stages in feasible
+    close = [stages for stages, at in zip(feasible, costs)
              if any(leader is not None and (len(stages) == 1) == leader.whole
-                    and cost_of(stages) <= spread * leader.cost for leader in (single, cut))]
+                    and at <= spread * leader.cost for leader in (single, cut))]
     varied = sorted({stage.device for stages in close for stage in stages})
     fragile = len(close) * 2 ** len(varied) > MOST_WEIGHED  # too much to try: said to be fragile rather than assumed not to be
     if not fragile:

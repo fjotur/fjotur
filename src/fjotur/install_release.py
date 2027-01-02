@@ -31,11 +31,12 @@ from dataclasses import dataclass
 from typing import Callable
 
 from fjotur import release_manifest, signed
+from fjotur.amd_names import ids_name
 
 # What a person pastes to install Fjotur, or to install it again over what is there: as the README says it.
 INSTALL = {True: 'powershell -ExecutionPolicy ByPass -c "irm {0}/releases/latest/download/install.ps1 | iex"',
            False: "curl -LsSf {0}/releases/latest/download/install.sh | sh"}
-FILES = ("signed.py", "release_manifest.py", "install_release.py")
+FILES = ("signed.py", "release_manifest.py", "install_release.py", "amd_names.py")
 MANIFEST = "manifest.json"
 # The CUDA a card's driver must run at least for each list built for a card, newest first; a machine with no NVIDIA
 # card takes "none". PyTorch publishes each release for a few CUDAs only (cu132 has torch 2.15, cu126 has 2.14).
@@ -105,6 +106,15 @@ def _ran(words: list[str]) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
+def _amd_name(device: pathlib.Path) -> str | None:
+    """By AMD's own table where the machine has it: ``lspci``'s may be older than the card."""
+    try:
+        return ids_name(lambda path: pathlib.Path(path).read_text(encoding="utf-8", errors="replace"),
+                        *((device / leaf).read_text(encoding="ascii").strip() for leaf in ("device", "revision")))
+    except (OSError, ValueError):
+        return None
+
+
 def graphics_unused(system: str = sys.platform, run: Callable[[list[str]], str] = _ran, drm: pathlib.Path = pathlib.Path("/sys/class/drm")) -> list[str]:
     """The AMD and Intel graphics of this machine, by name (``an AMD graphics card`` where none is said), for its owner to
     be told that they are there and not used yet; empty where there are none, or the system does not say."""
@@ -123,6 +133,9 @@ def graphics_unused(system: str = sys.platform, run: Callable[[list[str]], str] 
             except (OSError, ValueError):
                 continue
             if maker:  # 03:00.0 "VGA compatible controller" "<maker>" "Navi 44 [Radeon RX 9060 XT]" ...
+                if maker == "AMD" and (named := _amd_name(device)):
+                    found.append(named)
+                    continue
                 fields = re.findall(r'"([^"]*)"', run(["lspci", "-mm", "-s", device.name]))
                 model = fields[2] if len(fields) > 2 and not re.fullmatch(r"Device [0-9a-fA-F]{4}|", fields[2]) else None
                 sold_as = re.search(r"\[([^\]]+)\]\s*$", model or "")
@@ -432,6 +445,11 @@ def switch(places: Places, env: pathlib.Path, *, uv: str, run: Callable, tool: b
     for old in places.envs.iterdir():
         if old.is_dir() and str(old) not in (str(env), previous):  # the one before stays, to go back to
             shutil.rmtree(old, ignore_errors=True)
+
+
+def runs_here(places: Places) -> bool:
+    """Whether this machine keeps its host running: it does unless it never did, or its owner stopped it."""
+    return host_kept(places) and not any((started_file(places).parent / mark).exists() for mark in NOT_KEPT)
 
 
 def put_in_place(release: release_manifest.Release, files: pathlib.Path, places: Places, *, uv: str, run: Callable,

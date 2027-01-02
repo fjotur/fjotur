@@ -102,6 +102,7 @@ class Seen:
         kept[release.channel] = {"version": release.version, "published": release.published}
         self._path.parent.mkdir(parents=True, exist_ok=True)
         partial = self._path.with_suffix(".partial")
+        partial.touch(mode=0o600)  # (not by ``only_the_owners``: an installer carries this file without it)
         partial.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         partial.replace(self._path)
 

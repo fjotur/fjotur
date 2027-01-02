@@ -10,7 +10,9 @@ A kept beginning is its caller's: another caller's request never starts from it,
 would tell what someone else had asked. One that cannot be taken back part of the way (a model with layers that keep
 a matrix, or a table step) is of use only where a prompt shares all of it: a next turn that writes the last answer back
 otherwise than the model wrote it (a chat format that trims what it wrote) shares all of its prompt, not of its
-answer. So such a line also keeps each job as it stood when its prompt was read, but for its last token. One that
+answer. So such a line also keeps each job as it stood when its prompt was read, but for its last token; or, where the
+chat format says which of its tokens open the answer, but for those: a request with another message in the answer's
+place, or one that goes on from an answer cut short, shares all but those. One that
 can be taken back only so many tokens (a model whose layers keep the last positions they look at, and a few more) is
 of use where a prompt shares all of it but so many: a next turn whose format ends a prompt with a few tokens the
 turn after does not have shares all but those of the prompt as it was read. At least one token of a prompt is always
@@ -19,7 +21,8 @@ left to read: reading it is what gives the scores the answer begins from.
 A new conversation shares all of neither: it begins as the caller's last one did (a coding tool's instructions and
 tools) and parts from it before that one's prompt ended. So such a line also keeps a job as it stood where its prompt
 parted from what was kept (``shares`` says where): a beginning several conversations have in common (``common``),
-which the next new one shares all of. A job that begins from one does not take its place, as a conversation's next
+which the next new one shares all of. Where the chat format says how far a caller's instructions and tools go, that much
+is kept from the first conversation on (``JobQueue.submit``'s ``begins``). A job that begins from one does not take its place, as a conversation's next
 turn takes the place of the turn before. Those are counted by themselves (``most_common``), not with the conversations
 a line keeps: one that took a conversation's place would have every conversation in turn read again what the last let go.
 """
@@ -31,6 +34,7 @@ from collections.abc import Callable, Hashable, Sequence
 
 LEAST = 256  # a shorter beginning is read again: forking it saves less than it costs
 MOST_ON_A_LINE = 8
+TALKING_S = 900.0  # someone who asked this lately may go on: a batch's jobs take no place of what is kept for them
 
 
 @dataclasses.dataclass
@@ -45,6 +49,8 @@ class Kept:
     job: str = ""  # the job it was kept of: a job keeps what it read of its prompt, and what it read of its answer
     common: bool = False  # what several conversations begin with: a job that began from it does not take its place
     prompt: int = 0  # how many of its tokens are its caller's prompt, the rest what was written after; 0: all of them
+    batch: bool = False  # of a batch's job: nobody waits for it, and it has no next turn
+    opens: tuple[int, ...] = ()  # the tokens after it that gave the model its turn, where it was kept as it stood before them
 
 
 @dataclasses.dataclass(frozen=True)
@@ -80,7 +86,8 @@ class Starts:
         return self._kept.pop(key, None)
 
     def keep(self, key: str, caller: str, line: Hashable, tokens: Sequence[int], back: int | None, held: int,
-             job: str | None = None, replaces: str | None = None, common: bool = False, prompt: int = 0) -> list[Kept]:
+             job: str | None = None, replaces: str | None = None, common: bool = False, prompt: int = 0,
+             opens: Sequence[int] = (), batch: bool = False) -> list[Kept]:
         """Keep a beginning, of ``job`` (``key`` where not said). Returned, to be let go (their devices are to forget
         them): the caller's kept beginnings on the line that this one begins with all of, where this one can be taken
         back any number of tokens (``back`` None; anything they would start, this starts as well: the turn before in
@@ -89,17 +96,64 @@ class Starts:
         one begins from it as well); where this one is ``common``, the caller's other one of the same tokens (two
         conversations that began at once each kept it); then the least lately used while the line keeps more than
         its most, of what is kept in common and of the rest each by itself. ``prompt``: how many of ``tokens`` are
-        the caller's prompt, where what was written follows them."""
+        the caller's prompt, where what was written follows them. ``opens``: what came after ``tokens`` in that prompt
+        to open the answer, where it is kept as it stood before (``goes_on_otherwise``)."""
         tokens, job = tuple(tokens), job or key
         superseded = [k for k in self._kept.values() if k.caller == caller and k.line == line and k.key != key
                       and ((k.job == replaces and not k.common) or (common and k.common and k.tokens == tokens) or (back is None and k.job != job and len(k.tokens) <= len(tokens)
                                                  and tokens[:len(k.tokens)] == k.tokens))]
         let_go = [self._kept.pop(k.key) for k in superseded]
-        self._kept[key] = Kept(key, caller, line, tokens, back, held, self._clock(), job, common, prompt)
+        self._kept[key] = Kept(key, caller, line, tokens, back, held, self._clock(), job, common, prompt, batch, tuple(opens))
+        return let_go + self._more_than_most(line)
+
+    def room_beside_people(self, line: Hashable, job: str, common: bool = False) -> bool:
+        """Whether something of a batch's ``job`` can be kept on ``line`` without taking the place of what is kept for
+        someone who asked within ``TALKING_S``: a batch asks one thing after another for as long as it lasts, and each kept
+        would push out a conversation whose next turn someone waits for."""
+        since = self._clock() - TALKING_S
+        theirs = sum(1 for k in self._kept.values() if k.line == line and k.common == common and not k.batch and k.used >= since)
+        its_own = sum(1 for k in self._kept.values() if k.line == line and k.common == common and k.job == job)
+        return theirs + its_own < (self._most_common if common else self._most)
+
+    def worth_a_place(self, line: Hashable, caller: str, tokens: int) -> bool:
+        """Whether a beginning in common of so many tokens is to be kept where there is room for one alone: not in place of
+        one of the same caller's more than twice as long that was used within ``TALKING_S``. A tool asks for a title with
+        instructions of its own, some hundred tokens, between turns that begin with thousands; each would take the other's
+        place, and be copied again."""
+        since = self._clock() - TALKING_S
+        return self._most_common != 1 or not any(k.common and k.line == line and k.caller == caller and k.used >= since and len(k.tokens) > 2 * tokens
+                                                 for k in self._kept.values())
+
+    def _more_than_most(self, line: Hashable) -> list[Kept]:
+        let_go = []
         for of_them, most in ((True, self._most_common), (False, self._most)):
             on_line = sorted((k for k in self._kept.values() if k.line == line and k.common == of_them), key=lambda k: k.used)
             let_go += [self._kept.pop(k.key) for k in on_line[:max(0, len(on_line) - most)]]
         return let_go
+
+    def goes_on_otherwise(self, key: str, tokens: Sequence[int]) -> list[Kept]:
+        """A prompt of ``tokens`` begins with all of the read prompt kept as ``key``. Where another message stands in
+        it than the answer that was opened there (a tool that asks for a summary of the conversation in its last
+        message's place, an answer written back otherwise than it was opened), the next prompt may part from this one
+        at the same place again: what both begin with is from now on kept as a beginning in common, which this
+        prompt's own does not take the place of. No copy is made for it. Returned, to be let go: those in common of
+        which there is one too many now."""
+        kept = self._kept.get(key)
+        if kept is None or kept.common or not kept.opens or not self._most_common:
+            return []
+        upto = len(kept.tokens)
+        if tuple(tokens[upto:upto + len(kept.opens)]) == kept.opens:
+            return []
+        kept.common = True
+        return self._more_than_most(kept.line)
+
+    def of(self, caller: str) -> list[Kept]:
+        """All that is kept of this caller's, no longer kept: their devices are to forget them."""
+        return [self._kept.pop(k.key) for k in list(self._kept.values()) if k.caller == caller]
+
+    def put_back(self, kept: Kept) -> None:
+        """What ``keep`` let go and its devices still have is kept after all: what was to take its place could not be."""
+        self._kept[kept.key] = kept
 
     def find(self, caller: str, line: Hashable, tokens: Sequence[int]) -> Found | None:
         """The kept beginning a prompt of ``tokens`` on ``line`` starts from best: the most tokens it need not read.

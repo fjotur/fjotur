@@ -20,6 +20,7 @@ import time
 from typing import Callable
 
 from . import members, snapshot
+from .only_the_owners import write_text
 
 PENDING = pathlib.Path("secrets") / "invite.json"  # beside the settings
 RESULT = "joining.json"  # beside the settings: how the trade of the invite went, for ``fjotur join``
@@ -99,6 +100,28 @@ def taken(settings: pathlib.Path, text: str) -> dict | None:
 ASK_AGAIN_S = 2.0  # before a pool that seemed not to know this machine is asked once more
 
 
+class Known:
+    """Whether the pool still knows this machine, by how the host's asks of it end (one every little while). The pool ends
+    the connection of a credential it does not know before anything is said (``ssl.SSLError``), as a network that fails
+    just then or a driver that is starting again would: so it takes two of those with nothing else between them. A
+    driver that is off cannot be reached (another ``OSError``), and says neither that it does nor that it does not."""
+
+    def __init__(self) -> None:
+        self._ended = 0
+        self.taken_out = False
+
+    def answered(self) -> None:
+        self._ended, self.taken_out = 0, False
+
+    def failed(self, error: Exception) -> None:
+        self._ended = self._ended + 1 if isinstance(error, ssl.SSLError) else 0
+        self.taken_out = self.taken_out or self._ended >= 2
+
+
+TAKEN_OUT = ("this machine was taken out of its pool: ask for a new invite on the driver (`fjotur invite <this machine's name>` there) "
+             "and give it to `fjotur join` here")
+
+
 def still_in(settings: pathlib.Path, ask: Callable = members.ask_pool, sleep: Callable[[float], None] = time.sleep, tries: int = 2) -> members.Credential:
     """This machine's credential, once the pool has answered to it. ``ValueError`` where the pool does not know it any more
     (the driver took this machine out), ``OSError`` where the pool cannot be reached. The pool ends the connection of a
@@ -129,7 +152,7 @@ def trade(settings: pathlib.Path, text: str, take: Callable = members.take_invit
     members.write_private(folder / path_text, credential.to_json())
     for key, value in (("machine", credential.machine), ("join", address), ("credential_file", path_text)):
         body = set_top(body, key, json.dumps(value))
-    settings.write_text(body, encoding="utf-8")
+    write_text(settings, body)
     done_with(folder, text)
     return credential
 

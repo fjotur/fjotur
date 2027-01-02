@@ -115,7 +115,7 @@ class Files(http.server.SimpleHTTPRequestHandler):
     """GitHub's addresses of a release's files, answered from one folder; what was given is kept in ``server.given``."""
 
     def translate_path(self, path: str) -> str:
-        found = re.fullmatch(r"/releases/(?:latest/download|download/v[0-9.]+)/([\w.-]+)", path)
+        found = re.fullmatch(r"/releases/(?:latest/download|download/v[0-9.]+)/(\w[\w.-]*)", path)
         return str(pathlib.Path(self.directory) / (found.group(1) if found else "not here"))
 
     def do_GET(self) -> None:

@@ -16,6 +16,48 @@ if (-not $source) {
     throw "not installed: this copy of install.ps1 does not say what to install. Use the one on a release, irm $repository/releases/latest/download/install.ps1 | iex, or set FJOTUR_SOURCE to a wheel's address or path."
 }
 
+# Smart App Control (Windows 11) blocks programs Fjotur uses. Its setting is only read, before anything is downloaded or
+# written: on, a new install stops here, and one over an earlier Fjotur goes on once its owner has had time to stop it.
+function Get-SmartAppControl($key = "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy") {
+    try { $state = (Get-ItemProperty -LiteralPath $key -Name VerifiedAndReputablePolicyState -ErrorAction Stop).VerifiedAndReputablePolicyState } catch { return "unknown" }
+    if ($state -is [int] -and $state -ge 0 -and $state -le 2) { return @("off", "on", "evaluation")[$state] }
+    return "unknown"
+}
+$more = "$repository/blob/main/docs/when-it-fails.md#installing"
+if ([Environment]::OSVersion.Version.Build -ge 22000) {   # Windows 11: an earlier Windows has no such setting
+    switch (Get-SmartAppControl) {
+        "on" {
+            if (-not (Test-Path (Join-Path $env:LOCALAPPDATA "fjotur\envs"))) {
+                throw @"
+not installed: Smart App Control is on in this Windows, and Fjotur does not work with it yet.
+Please use another computer, and don't turn this protection off for Fjotur.
+More: $more
+"@
+            }
+            Write-Host @"
+note: Smart App Control is on in this Windows, and Fjotur does not work with it yet.
+This update may well not succeed, and it can take about 10 minutes to find out.
+It goes on in 15 seconds. To stop here, press Ctrl+C.
+More: $more
+"@
+            Start-Sleep -Seconds 15
+        }
+        "evaluation" {
+            Write-Host @"
+note: Smart App Control is in evaluation on this Windows, and may block some of the programs Fjotur uses.
+If Fjotur's page does not open, or no model starts, see:
+$more
+"@
+        }
+        "unknown" {
+            Write-Host @"
+note: the installer could not see whether Smart App Control is on in this Windows. If it is off, there is nothing to do.
+If it is on, Fjotur may not run: $more
+"@
+        }
+    }
+}
+
 # uv (it installs Python and Fjotur into your user folder; nothing system-wide), this version only, its download checked
 # against the sha256 written here. It checks each Python it downloads against the sha256 it carries.
 $uvVersion = "0.13.13"
