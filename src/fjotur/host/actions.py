@@ -16,6 +16,7 @@ import time
 from typing import Callable
 
 from .. import snapshot
+from ..only_the_owners import write_text
 from .lent_most import lent_most
 from .no_pool import HEADROOM
 from .page import PageError
@@ -80,6 +81,17 @@ def set_in_section(text: str, header: str, values: dict, *, unit: str | None = N
     return "\n".join(lines) + "\n"
 
 
+def drop_in_unit(text: str, name: str, keys) -> str:
+    """The settings without ``keys`` in the ``[[unit]]`` whose name is ``name``; the rest stays."""
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.lstrip().startswith("[")]
+    for start, end in zip(starts, [*starts[1:], len(lines)], strict=True):
+        if lines[start].strip() == "[[unit]]" and any(re.match(rf'^\s*name\s*=\s*"{re.escape(name)}"\s*$', line) for line in lines[start:end]):
+            kept = [line for line in lines[start:end] if not any(re.match(rf"^\s*{re.escape(k)}\s*=", line) for k in keys)]
+            return "\n".join(lines[:start] + kept + lines[end:]) + ("\n" if text.endswith("\n") else "")
+    return text
+
+
 def remove_unit(text: str, name: str) -> str:
     """The settings without the ``[[unit]]`` whose name is ``name`` (from its header to the next table)."""
     lines = text.splitlines()
@@ -100,6 +112,9 @@ def short_by(missing: dict | None) -> str:
     return f"it would fit if you {', or '.join(ways)}: " if ways else ""
 
 
+UNSEEN = "\u115f\u1160\u2800\u3164\uffa0"  # letters and signs that show nothing (the control characters are refused already)
+
+
 class HostActions:
     def __init__(self, settings_path: pathlib.Path, settings, *, catalog_text: Callable[[], str], pause_file: pathlib.Path,
                  yielding=None, restart: Callable[[str], None], invite: Callable[[str], str] | None = None,
@@ -114,10 +129,17 @@ class HostActions:
         self._entry_key = entry_key
         self.lendable, self._role = dict(lendable or {}), role
         self.asks = asks  # the questions this host runs (``asks.Asks``): on the driver only, for now
+        self.entry_here = None  # the pool's entry at this machine's own address (``entry_here.EntryHere``), where it is not the driver
         self.batches = None  # the batches this host runs (``batch.desk.Desk``): on the driver only, set by whoever starts it
         self.memory = None  # how this machine lends its memory now (``memory.Lending``), set by whoever starts it
         self.command_batches = None  # command jobs handed in together (``job.batches.CommandBatches``), where they are run
         self.job_desk = None  # the job service's desk here (``job.store.Desk``): every command job running or queued
+        self.updating = None  # updating this machine from its page (``update_here.UpdateHere``), set by whoever starts it
+        self.downloads = None  # the models had without being served (``downloads.Downloads``), on the driver
+        self.fetch: Callable[[str], None] = lambda name: None  # this machine's files of a model wanted here from now on (``keep.Keeper``) ...
+        self.drop: Callable[[str], None] = lambda name: None  # ... and no longer: a download of them ends, what is whole stays
+        self.removals = None  # the files of models deleted here, and asked of the pool's machines (``delete_files.Removals``)
+        self.delete_here: Callable[[dict], None] = lambda ask: None  # do such an ask on this machine, not waited for
         self.serve_change = None  # where switching the model served stands (``serving.ServeChange``), on the driver
         self.openai_batches = None  # the same batches as the OpenAI batch API has them (``batch.openai.OpenAIBatches``)
         self.path, self.settings, self._catalog, self.pause_file = settings_path, settings, catalog_text, pause_file
@@ -151,14 +173,25 @@ class HostActions:
         except Refused:
             room = None
         return {"jobs": self.job_desk.open_jobs("owner"), "room": room}
+
     def status(self) -> dict:
         """This machine's ``status.json``; on the driver also the network the pool's machines join it over (``pool_network``,
-        "home network" or "tailnet"), for the page to say how a new machine gets there."""
+        "home network" or "tailnet"), for the page to say how a new machine gets there. And, where this machine lends alone,
+        how much more memory each model of the catalog would need free here (``would_lack_gib``)."""
         found, age = snapshot.read(self.path.parent / "status.json", self._clock)
         pool = self.settings.pool
-        return {**(found or {}), "age_s": age,
+        would_lack = {}
+        if self.memory is not None and self.settings.front is not None:
+            laid, _ = snapshot.read(self.path.parent / "pool.json", self._clock)
+            would_lack = self._would_lack(self.catalog()["models"], laid)
+        change = self.serve_change.public() if self.serve_change is not None else None
+        if change is not None and change["state"] == "loading" and self.memory is not None and (aside := self.memory.aside()) is not None:
+            change["waiting"] = aside  # it loads once there is room: what it waits for, and how much is lacking
+        return {**(found or {}), "age_s": age, **({"would_lack_gib": would_lack} if would_lack else {}),
+                **({"files_gone": self.removals.gone()} if self.removals is not None else {}),  # (as it is now: once seen, it is not shown again)
                 **({"pool_network": "home network" if pool.home_network else "tailnet"} if pool is not None else {}),
-                **({"serve_change": self.serve_change.public()} if self.serve_change is not None else {})}
+                **({"serve_change": change} if self.serve_change is not None else {}),
+                **(self.updating.status() if self.updating is not None else {})}
 
     def _driver(self) -> None:
         if self.settings.front is None:
@@ -173,7 +206,14 @@ class HostActions:
 
         found, age = snapshot.read(self.path.parent / "pool.json", self._clock)
         if self.settings.front is not None:
-            return {**(found or {}), "age_s": age, **self._lent_most(found)}
+            # (what each device did is for the pool's record alone, read with the page's token: ``card``)
+            shown = {k: v for k, v in (found or {}).items() if k not in ("did", "front")}
+            return {**self._with_removals(shown), "age_s": age, **self._lent_most(found), **self._may_ask()}
+        said, _ = snapshot.read(self.path.parent / "status.json", self._clock)
+        if (said or {}).get("taken_out"):  # the copy kept here is of a pool this machine is not in any more
+            from ..joining import TAKEN_OUT
+
+            raise PageError("taken_out", TAKEN_OUT, 409, driver=(found or {}).get("via"))
         if "sees_pool" not in ROLES.get(self._role() or "owner", ()):
             raise PageError("not_allowed", "this machine's role in the pool does not see the pool", 403)
         if not found:
@@ -210,6 +250,8 @@ class HostActions:
         if marker and (now is None or (now.get("error") or {}).get("code") in creating.FOR_THE_OVERVIEW):
             creating.done(folder)  # laid out: made; or what is short is the overview's to say (it says by how much)
             now = None
+        if now:
+            now["step_for_s"] = creating.step_for_s(folder, now, self._clock)
         served = any(m.get("layout") for m in ((pool or {}).get("models") or {}).values())
         stage = "creating" if now else "ready" if served else "driver"
         return {"stage": stage, "machine": {"name": self.settings.machine}, "models": [], "creating": now}
@@ -217,11 +259,14 @@ class HostActions:
     def create_pool(self, body: dict) -> dict:
         """On a machine in a pool already: only trying again a pool its page made that stopped on an error, by starting
         this host again (a download not had, a process given up on). The pool itself is not made again."""
+        from . import creating
+
         found = self.setup()
         if found["stage"] == "creating" and (found["creating"] or {}).get("error"):
             asked = body.get("model")
             if asked is not None and asked != found["creating"]["model"]:
                 raise PageError("pool_exists", "a pool is being made here with another model", 409, stage="creating")
+            creating.again(self.path.parent)
             self._restart("trying again to make the pool")
             return {"stage": "creating"}
         raise PageError("pool_exists", "this machine is in a pool already", 409, stage=found["stage"])
@@ -289,8 +334,63 @@ class HostActions:
     # the pool's record (docs/web-api.md, docs/progression.md)
 
     def record(self) -> dict:
-        from ..members import ROLES
+        found = self._pool_for_record()
+        return self._of_record(lambda: self.record_state.view(found, self.status()))
+
+    def card(self) -> dict:
+        """The pool's card: its name, its machines, and what each did month by month."""
+        found = self._pool_for_record()
+        return {"card": self._of_record(lambda: self.record_state.card(found, self.status(), self._public_models()))}
+
+    def _public_models(self) -> dict[str, int]:
+        return {name: sum(f["size"] for f in (m.get("original") or {}).get("files", {}).values())
+                for name, m in self.catalog()["models"].items()}
+
+    def record_backup(self) -> dict:
+        """The record as a file to take to a new first machine (``record_moved``)."""
+        found = self._pool_for_record()
+        return self._of_record(lambda: self.record_state.backup(found, self.status()))
+
+    def look_at_backup(self, raw: bytes) -> dict:
+        """What a backup holds and what the record would be with it: for its owner to see first. Nothing is changed."""
+        found = self._pool_for_record()
+        return self._of_record(lambda: self.record_state.look(raw, found, self.status(), self._public_models()))
+
+    def put_backup_back(self, raw: bytes) -> dict:
+        found = self._pool_for_record()
+        self._of_record(lambda: self.record_state.put_back(raw, found, self.status()))
+        return self.card()
+
+    def name_pool(self, given: dict) -> dict:
+        """Give the pool a name for its card (empty, or null: take it away); the card after."""
+        from ..members import shown_name
+
+        if not isinstance(given, dict) or set(given) != {"name"}:
+            raise PageError("bad_request", "send {\"name\": \"...\"} (empty or null: no name)")
+        try:
+            shown = shown_name("" if given["name"] is None else given["name"])
+        except ValueError as e:
+            raise PageError("bad_name", str(e)) from None
+        if any(c in UNSEEN for c in shown):
+            raise PageError("bad_name", "the name has a character that cannot be seen")
+        self._pool_for_record()
+        self._of_record(lambda: self.record_state.name(shown or None))
+        return self.card()
+
+    def _of_record(self, does):
+        from ..record_moved import NotABackup
         from .record_state import RecordUnreadable
+
+        try:
+            return does()
+        except NotABackup as e:
+            raise PageError("bad_backup", f"{e}. Nothing was changed.") from None
+        except RecordUnreadable as e:
+            raise PageError("failed", f"the pool's record cannot be read, and is left as it is: {e}", 500) from None
+
+    def _pool_for_record(self) -> dict:
+        """The pool as its front sees it, where this host keeps the pool's record; refused elsewhere."""
+        from ..members import ROLES
 
         if self.settings.front is None:
             if "sees_pool" not in ROLES.get(self._role() or "owner", ()):
@@ -299,10 +399,7 @@ class HostActions:
         if self.record_state is None:
             raise PageError("not_found", "this host keeps no record", 404)
         found, _ = snapshot.read(self.path.parent / "pool.json", self._clock)
-        try:
-            return self.record_state.view(found or {}, self.status())
-        except RecordUnreadable as e:
-            raise PageError("failed", f"the pool's record cannot be read, and is left as it is: {e}", 500) from None
+        return found or {}
 
     def _key_file(self) -> pathlib.Path:
         if not self.settings.key_file:
@@ -318,6 +415,15 @@ class HostActions:
         return self.settings.front.http_port, self._key_file().read_text(encoding="utf-8").strip()
 
     def endpoint(self) -> dict:
+        """Where this machine's programs ask the pool, and the key they bring: the front's own on the driver; on another
+        machine, its own address and key (``entry_here``), or why it has none."""
+        if self.settings.front is None and self.entry_here is not None:
+            from .entry_here import WHY
+
+            if (why := self.entry_here.why) is not None:
+                # (the page has a sentence of its own for a machine that only lends, by its role)
+                raise PageError("api_not_here", WHY[why], 409, why="off" if why == "lends_only" else why)
+            return {"url": self.entry_here.url, "key": self.entry_here.key()}
         self._driver()
         from .plan import entry_url
 
@@ -334,8 +440,8 @@ class HostActions:
 
     def _write(self, text: str) -> None:
         backup = self.path.with_name(self.path.name + ".before-page")
-        backup.write_text(self.path.read_text(encoding="utf-8"), encoding="utf-8")
-        self.path.write_text(text, encoding="utf-8")
+        write_text(backup, self.path.read_text(encoding="utf-8"))
+        write_text(self.path, text)
 
     @staticmethod
     def _checked(given: dict, keys: dict) -> dict:
@@ -350,13 +456,16 @@ class HostActions:
     def set_yield(self, given: dict) -> dict:
         import tomllib
 
-        from .plan import SHORT_OF_MEMORY, watches_input
+        from .plan import SHORT_OF_MEMORY, is_gib, watches_input
 
         cleared = {k for k in ("keep_free_gib", "lend_at_most_gib") if k in given and given[k] is None}  # back to none set
         values = self._checked({k: v for k, v in given.items() if k not in cleared}, YIELD_KEYS)
         for key in ("keep_free_gib", "lend_at_most_gib"):
-            if key in values and values[key] < 0:
+            if key in values and not is_gib(values[key]):
                 raise PageError("bad_request", f"{key} is GiB, 0 or above")
+        reading = getattr(self.memory, "reading", None)  # (None until the first look)
+        if reading is not None and values.get("keep_free_gib", 0) * 2**30 >= reading.total_bytes:
+            raise PageError("bad_request", "keep_free_gib is all of this machine's memory or more")  # as where a pool is made
         if "short_of_memory" in values and values["short_of_memory"] not in SHORT_OF_MEMORY:
             raise PageError("bad_request", f"short_of_memory is one of {', '.join(SHORT_OF_MEMORY)}")
         restart = bool({"full_screen", "on_battery", "input"} & set(values))  # which conditions are watched is set at start
@@ -392,10 +501,13 @@ class HostActions:
                 text = remove_unit(text, name) if name in lent else text
             elif name in lent:
                 text = set_in_section(text, "[[unit]]", values, unit=name)
+                if "memory_gib" in values:  # its owner's from now on, the amount worked out for it too
+                    text = drop_in_unit(text, name, {"memory_gib_worked_out"})
             elif name in self.lendable:  # lent for the first time: as the machine would propose it, with what was asked
                 import dataclasses
 
-                unit = dataclasses.replace(self.lendable[name], **{k: (float(v) if k == "memory_gib" else str(v)) for k, v in values.items()})
+                unit = dataclasses.replace(self.lendable[name], **{k: (float(v) if k == "memory_gib" else str(v)) for k, v in values.items()},
+                                           **({"memory_worked_out": None} if "memory_gib" in values else {}))
                 text = text.rstrip() + "\n\n" + units_text([unit])
             else:
                 raise PageError("not_found", f"this machine has no unit {name} to lend", 404)
@@ -449,58 +561,110 @@ class HostActions:
                                    {"model": models[0][0], "layers": models[0][1], "args": args}))
 
     def add_model(self, name: str) -> dict:
+        """Download a model's files, to this machine and to the pool's others that would run it, and nothing more: what the pool
+        serves stays, and nothing is started again. ``serve`` runs it once it is here."""
         self._driver()
         known = self.catalog()["models"]
         if name not in known:
             raise PageError("unknown_model", f"this version of the app has no model {name}", 404)
-        models = self._models()
-        served = [m for m, _ in models]
-        if name in served:
-            return {"models": served, "restarting": False}
-        self._set_models(models + [(name, int(known[name]["layers"]))])
-        self._restart(f"the pool serves {name} now")
-        return {"models": served + [name], "restarting": True}
+        served = [m for m, _ in self._models()]
+        if name not in served:
+            self._not_retired(name, known)
+            if self.downloads is not None:
+                self.downloads.add(name, self._would_run(snapshot.read(self.path.parent / "pool.json", self._clock)[0]))
+            self.fetch(name)
+        return {"models": served, "restarting": False}
+
+    def _would_run(self, pool: dict | None) -> list[str]:
+        """The machines a model is downloaded to: this one, and each that lends a unit for models and may see their content."""
+        from .. import members
+
+        return list(dict.fromkeys([self.settings.machine or "", *(
+            machine for machine, said in ((pool or {}).get("machines") or {}).items() if members.sees_content(said.get("role"))
+            and any(unit.get("does", "model") == "model" for unit in (said.get("units") or {}).values()))]))
+
+    def _not_busy(self, pool: dict | None) -> None:
+        """Refused while something is answered or batched: starting again would cut it off."""
+        working = sum(1 for m in ((pool or {}).get("models") or {}).values() if m.get("working"))
+        batches = self.batches.open_batches() if self.batches is not None else []
+        if working or batches:
+            raise PageError("busy", "a request is being answered or a batch runs or waits: the model it needs stays until they end",
+                            409, requests=working, batches=batches)
+
+    def _lenders(self, pool: dict | None) -> dict[str, int]:
+        """The units that lend for models, and the bytes each lends: the pool's, and this machine's that are out for its
+        owner's memory, which the front does not see until they are back and which a model asked for now would have."""
+        out = {unit: self.memory.models[unit] for unit in self.memory.out} if self.memory is not None else {}
+        return {**out, **{unit: said.get("memory_bytes") or 0 for machine in ((pool or {}).get("machines") or {}).values()
+                          for unit, said in (machine.get("units") or {}).items() if said.get("does", "model") == "model"}}
+
+    def _would_lack(self, known: dict, pool: dict | None) -> dict[str, float]:
+        """Each of these models of the catalog, and how many GiB more this machine would have to have free to go on serving
+        it, as its host weighs a model once it runs (``Lending.lacks_for``). Empty where another machine or a card lends
+        too: those may hold it."""
+        lenders = self._lenders(pool)
+        if self.memory is None or not lenders or not set(lenders) <= set(self.memory.models):
+            return {}
+        sizes = {name: (model.get("whole") or {}).get("size") for name, model in known.items()}
+        return self.memory.lacks_for({name: size for name, size in sizes.items() if size})
+
+    @staticmethod
+    def _not_retired(name: str, known: dict) -> None:
+        """A model retired is not chosen anew. Asked only where the owner names one: going back to the model before
+        (``go_back``) is no new choice, and a pool is not left with none."""
+        if retired := known[name].get("retired"):
+            from ..models.catalog import retired_words
+
+            raise PageError("retired", retired_words(name, retired["instead"]), 409, instead=retired["instead"])
 
     def serve(self, given: dict) -> dict:
         """Serve ``model`` only, in place of the model or models served now (``PUT /api/serve``): checked first (in this
         version's catalog, nothing being answered or batched, its file here where this machine lends a unit, the pool's
         machines lending enough), written into the settings' ``[front]``, and the host started again for the front to
-        lay it out; ``serve_change`` follows it, and goes back to the model before where it cannot be laid out."""
+        lay it out; ``serve_change`` follows it, and goes back to the model before where it cannot be laid out.
+        ``anyway``: served even where it would be stopped for its owner's memory, by whoever has been told so. Back to the
+        model before while the switch from it still loads is always taken: nothing is answered yet, and that one was held."""
         self._driver()
-        given = self._checked(given, {"model": str})
+        given = self._checked(given, {"model": str, "anyway": bool})
         name = given.get("model")
         if not name:
             raise PageError("bad_request", "model: the name of the model to serve, as the catalog has it")
         known = self.catalog()["models"]
         if name not in known:
-            raise PageError("unknown_model", f"this version of the app has no model {name}", 404, available=sorted(known))
+            raise PageError("unknown_model", f"this version of the app has no model {name}", 404,
+                            available=sorted(n for n, entry in known.items() if not entry.get("retired")))
         models = self._models()
         was = models[0][0]
         if [m for m, _ in models] == [name]:
             return {"model": name, "was": was, "restarting": False}
+        if name not in [m for m, _ in models]:
+            self._not_retired(name, known)
         pool, _ = snapshot.read(self.path.parent / "pool.json", self._clock)
         pool = pool or {}
-        working = sum(1 for m in (pool.get("models") or {}).values() if m.get("working"))
-        batches = self.batches.open_batches() if self.batches is not None else []
-        if working or batches:
-            raise PageError("busy", "a request is being answered or a batch runs or waits: the model it needs stays until they end",
-                            409, requests=working, batches=batches)
+        change = (self.serve_change.read() if self.serve_change is not None else None) or {}
+        undone = change.get("state") == "loading" and change.get("from") == name
+        if not undone:
+            self._not_busy(pool)
         whole = known[name].get("whole") or {}
         if self.settings.units and not self._whole_here(whole):
             raise PageError("not_downloaded", f"{name} is not downloaded to this machine yet", 409,
                             download=f"POST /api/models/{name}/download")
-        lent = sum(unit.get("memory_bytes") or 0 for machine in (pool.get("machines") or {}).values()
-                   for unit in (machine.get("units") or {}).values() if unit.get("does", "model") == "model") / 2**30
+        lent = sum(self._lenders(pool).values()) / 2**30
         # weighed as the page weighs it (``no_pool.HEADROOM``): the weights held in memory over what placement fills of what is lent;
         # the front weighs the real layout once the model is loaded
         needs = (whole.get("in_memory") or whole.get("size") or 0) / 2**30 / HEADROOM
-        if needs > lent:
+        if needs > lent and not undone:
             raise PageError("does_not_fit", f"{name} needs some {needs:.1f} GiB and the pool's machines lend {lent:.1f} GiB", 409,
                             needs_gib=round(needs, 1), lent_gib=round(lent, 1), short_gib=round(needs - lent, 1))
+        short = self._would_lack({name: known[name]}, pool).get(name)
+        if short and not given.get("anyway") and not undone:
+            raise PageError("does_not_fit", f"{name} would be stopped for the memory kept for this machine's owner: {short:.1f} GiB "
+                            "more has to be free; with \"anyway\": true it is served all the same", 409,
+                            needs_gib=round(needs, 1), lent_gib=round(lent, 1), short_gib=short, can_anyway=True)
         front = self._front()
         before = {"model": front.model, "layers": front.layers, "args": list(front.args)}
         if self.serve_change is not None:
-            self.serve_change.begin(name, was, before)
+            self.serve_change.begin(name, was, before, anyway=bool(short))
         self._set_models([(name, int(known[name]["layers"]))])
         self._restart(f"the pool serves {name} in place of {was}")
         return {"model": name, "was": was, "restarting": True}
@@ -562,28 +726,138 @@ class HostActions:
             raise PageError("unknown_model", f"the pool does not serve {name}", 404)
         if tokens not in self.CONTEXT_CHOICES:
             raise PageError("bad_request", f"tokens: one of {list(self.CONTEXT_CHOICES)}")
-        words = list(self._front().args)
-        args = [w for i, w in enumerate(words) if not (w == "--context-of" and i + 1 < len(words) and words[i + 1].rpartition("=")[0] == name)
-                and not (i and words[i - 1] == "--context-of" and w.rpartition("=")[0] == name)]
-        self._write(set_in_section(self.path.read_text(encoding="utf-8"), "[front]", {"args": [*args, "--context-of", f"{name}={tokens}"]}))
+        self._write_of_model("--context-of", name, str(tokens))
         if self._tell_front is not None and self._tell_front(json.dumps({"context": {name: tokens}})):
             return {"model": name, "tokens": tokens, "restarting": False}
         self._restart(f"{name} is served for {tokens} positions a request now")
         return {"model": name, "tokens": tokens, "restarting": True}
 
+    def _write_of_model(self, option: str, name: str, value: str) -> None:
+        """What the front is told of one model it serves, into the settings, in place of what was said of it there."""
+        words = list(self._front().args)
+        of_it = {i for i, w in enumerate(words) if w == option and i + 1 < len(words) and words[i + 1].rpartition("=")[0] == name}
+        args = [w for i, w in enumerate(words) if i not in of_it and i - 1 not in of_it]
+        self._write(set_in_section(self.path.read_text(encoding="utf-8"), "[front]", {"args": [*args, option, f"{name}={value}"]}))
+
+    SEAT_CHOICES = (1, 2, 3, 4)
+
+    def set_seats(self, given: dict) -> dict:
+        """How many requests at once a model takes, as ``set_context`` for its context. ``seats`` null: as many as its
+        devices are measured to gain from, which is measured as they come: the host starts again for it. One that the
+        front has found not to fit here now is refused, and nothing is changed."""
+        self._driver()
+        if not isinstance(given, dict) or set(given) != {"model", "seats"}:
+            raise PageError("bad_request", "model and seats: the model served, and how many requests at once it takes (null: as many as is measured)")
+        name, seats = given["model"], given["seats"]
+        if name not in [m for m, _ in self._models()]:
+            raise PageError("unknown_model", f"the pool does not serve {name}", 404)
+        if seats is not None and (type(seats) is not int or seats not in self.SEAT_CHOICES):  # (2.0 is among them, and the front does not start with it)
+            raise PageError("bad_request", f"seats: one of {list(self.SEAT_CHOICES)}, or null")
+        found, age = snapshot.read(self.path.parent / "pool.json", self._clock)
+        found = found if age is not None and age < 120 else None  # (of a front that has stopped it says nothing of now)
+        choice = (((found or {}).get("models") or {}).get(name) or {}).get("seat_choices", {}).get(str(seats)) or {}
+        if choice.get("fits") is False:
+            raise PageError("does_not_fit", f"{seats} at once does not fit here now: {choice.get('why')}", 409,
+                            **({"missing": choice["missing"]} if choice.get("missing") else {}))
+        self._write_of_model("--seats-of", name, "auto" if seats is None else str(seats))
+        if seats is not None and self._tell_front is not None and self._tell_front(json.dumps({"seats": {name: seats}})):
+            return {"model": name, "seats": seats, "restarting": False}
+        self._restart(f"{name} takes {seats or 'as many as is measured'} at once now")
+        return {"model": name, "seats": seats, "restarting": True}
+
     def remove_model(self, name: str) -> dict:
+        """A model of several served is served no longer; one only downloaded is no longer kept, and a download of it ends (the
+        files that are whole stay on the disk)."""
         self._driver()
         models = self._models()
         kept = [(m, n) for m, n in models if m != name]
+        if len(kept) == len(models) and self.downloads is not None and self.downloads.remove(name):
+            self.drop(name)
+            return {"models": [m for m, _ in models], "restarting": False}
         if len(kept) == len(models):
             raise PageError("unknown_model", f"the pool does not serve {name}", 404)
         if not kept:
             raise PageError("bad_request", "the pool serves at least one model: add another before taking this one away")
+        self._not_busy(snapshot.read(self.path.parent / "pool.json", self._clock)[0])
         self._set_models(kept)
         self._restart(f"the pool no longer serves {name}")
         return {"models": [m for m, _ in kept], "restarting": True}
 
+    def _with_removals(self, pool: dict) -> dict:
+        """The pool with, on each machine asked to delete a model's files that has not said how it went, that it is waited for."""
+        machines = pool.get("machines") or {}
+        awaited = self.removals.awaited(machines) if self.removals is not None else {}
+        if not awaited:
+            return pool
+        put = lambda files, new: {**(files or {}), **{name: {"disk_bytes": 0, **((files or {}).get(name) or {}), "removal": how} for name, how in new.items()}}  # noqa: E731
+        return {**pool, "machines": {name: {**said, "model_files": put(said.get("model_files"), awaited[name])} if awaited.get(name) else said for name, said in machines.items()}}
+
+    def delete_files(self, name: str) -> dict:
+        """Delete the files of a model that is not run, here and on the pool's other machines that are on: each does it for
+        itself, and says how it went (``model_files``). A name of the catalog only."""
+        self._driver()
+        if self.removals is None or name not in self.catalog()["models"]:
+            raise PageError("unknown_model", f"this version of the app has no model {name}", 404)
+        if name in [m for m, _ in self._models()]:
+            raise PageError("served", f"the pool serves {name}: serve another first", 409)
+        change = (self.serve_change.read() if self.serve_change is not None else None) or {}
+        if change.get("state") == "loading" and name in (change.get("to"), change.get("from")):
+            raise PageError("busy", f"the pool is switching between {change.get('from')} and {change.get('to')}: neither goes until that is done", 409,
+                            requests=0, batches=[])
+        if self.downloads is not None:  # (or it would be fetched again at once)
+            self.downloads.remove(name)
+        own, pool = self.settings.machine or "", snapshot.read(self.path.parent / "pool.json", self._clock)[0] or {}
+        others = {machine: said for machine, said in (pool.get("machines") or {}).items() if machine != own}
+        asked = [machine for machine, said in others.items() if "model_files" in said and self._clock() - (said.get("reported_at") or 0) < STALE_S]
+        ask = self.removals.ask(name, own, asked)
+        self.delete_here(ask)
+        return {"asked": [own, *asked], "not_asked": [machine for machine, said in others.items() if machine not in asked
+                                                      and (name in (said.get("model_files") or {}) or name in (said.get("models") or {}))]}
+
+    def files_gone_seen(self) -> dict:
+        if self.removals is not None:
+            self.removals.seen()
+        return {"files_gone": []}
+
+    def let_ask(self, machine: str, given: dict) -> dict:
+        """Whether ``machine``'s own programs may ask the pool's API, as the pool's owner says on the driver. Off ends what
+        that machine has open within a second; it goes on lending what it lends."""
+        from .. import members
+
+        self._driver()
+        if not members.API_ELSEWHERE:
+            raise PageError("not_found", "in this version only the machine that made the pool has its API", 404)
+        if not isinstance(given, dict) or set(given) != {"on"} or not isinstance(given["on"], bool):
+            raise PageError("bad_request", "send {\"on\": true} or {\"on\": false}")
+        if self.settings.pool is None:
+            raise PageError("refused", "the machines of this pool have no credentials of their own: invite them again first", 409)
+        folder = self.path.parent / self.settings.pool.folder
+        known = members.Members(folder)
+        role = known.role_of_machine(machine)
+        if role is None:
+            raise PageError("not_found", f"no machine {machine!r} in this pool", 404)
+        if given["on"] and "asks" not in members.ROLES.get(role, ()):
+            raise PageError("refused", f"{machine} is lent in by someone else: it does not ask this pool's models", 403)
+        members.entry_for(folder, machine, given["on"])
+        return {"machine": machine, "on": given["on"]}
+
+    def _may_ask(self) -> dict:
+        """For the driver's page: the machines whose programs may ask the pool's API (``api_on``); not said
+        where this version has no such thing: the page then has no switch."""
+        from .. import members
+
+        if self.settings.pool is None or not members.API_ELSEWHERE:
+            return {}
+        try:
+            return {"api_on": sorted(members.entry_machines(self.path.parent / self.settings.pool.folder))}
+        except OSError:
+            return {}  # not to be looked up just now: the page says nothing of it
+
     def new_key(self) -> dict:
+        if self.settings.front is None and self.entry_here is not None:
+            self.endpoint()  # (or why there is none)
+            self.entry_here.new_key()  # read for each request: the old one stops working at once
+            return self.endpoint()
         self._driver()
         path = self._key_file()
         path.write_text(secrets.token_urlsafe(32) + "\n", encoding="utf-8")
@@ -614,7 +888,7 @@ class HostActions:
                       "unknown_model": 404, "driver_unreachable": 503}.get(e.code, 400 if e.code == "bad_request" else 500)
             raise PageError(e.code, str(e), status, **({"retry_after": e.retry_after} if e.retry_after is not None else {})) from e
 
-    def start_ask(self, caller: str, ask: dict, client: str | None) -> dict:
+    def start_ask(self, caller: str, ask: dict, client: str | None, member: str | None = None) -> dict:
         asks = self._asks_here()
         if self.settings.front is None:  # handed to the driver, which knows what the pool serves
             return self._asked(lambda: asks.start(caller, ask, client))
@@ -622,7 +896,7 @@ class HostActions:
         if ask.get("model") not in served:
             raise PageError("unknown_model", f"the pool does not serve {ask.get('model')!r}", 404, available=served,
                             next="ask one of the models in available")
-        return self._asked(lambda: asks.start(caller, ask, client))
+        return self._asked(lambda: asks.start(caller, ask, client, member))
 
     def ask_status(self, caller: str, job_id: str, wait: float, from_char: int | None = None,
                    from_thought: int | None = None) -> dict:
@@ -770,6 +1044,20 @@ class HostActions:
             raise PageError(e.code, str(e), {"no_standard_model": 409, "yielded": 409, "timeout": 504}.get(e.code, 500),
                             **({"next": e.next_step} if e.next_step else {})) from e
 
+    def remove_machine(self, machine: str) -> dict:
+        """Take a machine out of the pool, as ``fjotur pool remove`` does: its credential no longer lets it in, and the
+        meeting point drops it within seconds. On the driver only, and never the driver itself."""
+        from .. import members
+
+        self._driver()
+        if machine == self.settings.machine:
+            raise PageError("is_driver", f"{machine} is this machine, which made the pool", 409)
+        folder = self.path.parent / self.settings.pool.folder if self.settings.pool is not None else None
+        if folder is None or machine not in members.Members(folder).machines():
+            raise PageError("not_found", f"no machine {machine} in this pool", 404)
+        members.remove(folder, machine)
+        return {"machine": machine, "removed": True}
+
     def rename(self, machine: str, given: dict) -> dict:
         """Show ``machine`` by another name. On the driver, whose host keeps the pool's members (and has no credential
         of its own to ask with), its owner names any machine of the pool, the driver too; elsewhere it is asked of the
@@ -803,6 +1091,22 @@ class HostActions:
             raise PageError("refused", str(answer["refused"]), 403)
         self._renamed()
         return {"machine": answer.get("machine", machine), "display_name": answer.get("display_name")}
+
+    def update(self, body: dict) -> dict:
+        if self.updating is None:
+            raise PageError("not_built", "this machine is not updated from its page: `fjotur upgrade`", 501)
+        return self.updating.begin(body)
+
+    def jobs_running(self) -> int:
+        """The command jobs an update would end now: those of this machine's job service, wherever they run, or those run
+        here for another machine's. The ones still waiting are not among them: they wait on, and start under the new version."""
+        found, _ = snapshot.read(self.path.parent / "status.json", self._clock)
+        lent = [p.get("jobs_now") for p in ((found or {}).get("processes") or {}).values() if isinstance(p, dict)]  # run here for another machine
+        return sum(j["state"] == "running" for j in self.jobs()["jobs"]) or sum(int(j.get("running") or 0) for j in lent if isinstance(j, dict))
+
+    def at_work(self) -> dict:
+        """What an update of this machine is not begun beside: the command jobs here, running or waiting, and the batches."""
+        return {"jobs": len(self.jobs()["jobs"]) or self.jobs_running(), "batches": self.batches.open_batches() if self.batches is not None else []}
 
     def leave(self, purge: bool) -> dict:
         raise PageError("not_built", "leaving the pool from the page is not built yet: `fjotur leave` in a terminal", 501)

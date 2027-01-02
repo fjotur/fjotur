@@ -10,6 +10,7 @@ every process in it when the parent ends, so ending the task ends the host and i
 
 from __future__ import annotations
 
+import pathlib
 from typing import Callable
 
 AGAIN = 75  # what the host ends with to have its parent start it again
@@ -22,6 +23,20 @@ def again_and_again(start: Callable[[], int]) -> int:
         ended_with = start()
         if ended_with != AGAIN:
             return ended_with
+
+
+def behind_no_window(python: str, exists: Callable[[pathlib.Path], bool] = pathlib.Path.exists, no_window: int = 0x08000000) -> tuple[str, dict]:
+    """Windows: the Python the host is started with, and how. The parent of an installed host is ``pythonw.exe``, which
+    has no console; and a console program (PowerShell, a compiler) that is started from one without a console is given a
+    new one, which on Windows 11 Windows Terminal opens: each waits for it, half a minute where it does not come up (seen
+    while the Store was updating it), and may flash a window. So the host gets one console that nobody sees
+    (``CREATE_NO_WINDOW``, which only a console program takes: ``python.exe``), and what it starts, and what that starts
+    in its turn, shares it. A host run by hand in a terminal keeps that one: Ctrl+C reaches it there."""
+    this = pathlib.Path(python)
+    with_console = this.with_name("python.exe")
+    if this.name.lower() != "pythonw.exe" or not exists(with_console):
+        return python, {}
+    return str(with_console), {"creationflags": no_window}
 
 
 def tie_to_this_process() -> object | None:

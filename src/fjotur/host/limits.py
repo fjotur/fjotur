@@ -26,6 +26,7 @@ class CgroupLimits:
         """``proc``, ``root``: where the kernel's files and the mounted trees are (a test's own, in a test)."""
         self._proc, self._root = proc, root
         self._places: dict[str, tuple[int, list[pathlib.Path]]] | None = None
+        self.unsure = False  # whether, when memory was last asked for, a limit or what is left of it could not be read
 
     # -- where this process's groups are --------------------------------------------------------------------------
 
@@ -75,6 +76,7 @@ class CgroupLimits:
         """None where no group from this one up is limited."""
         version, groups = self._groups("memory")
         limits, left = [], []
+        self.unsure = not groups
         for group in groups:
             for limit, used in (self._memory_v2(group) if version == 2 else self._memory_v1(group)):
                 limits.append(limit)
@@ -87,6 +89,7 @@ class CgroupLimits:
         limit = min((n for n in (_number(group / "memory.max"), _number(group / "memory.high")) if n is not None), default=None)
         used = _number(group / "memory.current")
         if limit is None or used is None:
+            self.unsure = self.unsure or limit is not None
             return
         said = _said(group / "memory.stat")
         given_back = sum(said.get(name, 0) for name in ("active_file", "inactive_file", "slab_reclaimable"))
@@ -98,7 +101,9 @@ class CgroupLimits:
         # memsw is memory and swap together: with something already swapped out, it can be the nearer of the two.
         for kind in ("memory", "memory.memsw"):
             limit, used = _number(group / f"{kind}.limit_in_bytes"), _number(group / f"{kind}.usage_in_bytes")
-            if limit is not None and used is not None and limit < NO_LIMIT:
+            if limit is not None and limit < NO_LIMIT and used is None:
+                self.unsure = True
+            elif limit is not None and used is not None and limit < NO_LIMIT:
                 yield limit, max(0, used - given_back)
 
     def processors(self) -> float | None:

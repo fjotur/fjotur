@@ -2,9 +2,11 @@
 
 Each ask is a job of its own, run in the host (which stays up) against the front's entry, streamed, so that cancelling
 it stops the computing at once. Its record is a file per job under ``<folder>/<caller>/``: what was asked, the text so
-far, and in the end the answer in the one shape ``ask_model`` and ``job_result`` give. A caller sees only its own jobs.
+far, and in the end the answer in the one shape ``ask_model`` and ``job_result`` give. A caller sees only its own jobs; one on
+another machine of the pool is that machine's credential and its name there (``page``), so a machine that is later given the
+name of one taken out finds nothing of it.
 A host that starts again finds the jobs it was running and marks them ``lost``, keeping what they had written. Records
-older than ``KEEP_DAYS`` are deleted when the host starts (they hold the prompts).
+older than ``KEEP_DAYS`` are deleted when the host starts, and every hour while it runs (they hold the prompts).
 
 How the entry is reached is handed in (``stream``): it takes the request's body and a ``stopped`` test, and yields the
 entry's stream chunks as dicts; it raises ``AskFailed`` when the entry refuses.
@@ -22,8 +24,10 @@ import time
 from typing import Callable, Iterator
 
 from ..request_log import CALLER_HEADER
+from ..vouched import MEMBER, headers_for
 
 KEEP_DAYS = 7
+LOOKED_EVERY_S = 3600.0  # how often a host that runs for weeks looks for what is older
 HEARTBEAT_S = 20.0
 DONE = ("done", "failed", "cancelled", "lost")
 ID = re.compile(r"^ask-[0-9a-f]{12}$")
@@ -41,7 +45,7 @@ class AskFailed(Exception):
         self.code, self.retry_after = code, retry_after
 
 
-Stream = Callable[[dict, Callable[[], bool]], Iterator[dict]]
+Stream = Callable[..., Iterator[dict]]  # (the request, ``stopped``, and ``member``: whose it is, where it is a member's)
 
 
 def _write(path: pathlib.Path, data: dict) -> None:
@@ -73,14 +77,21 @@ def messages_of(ask: dict) -> list[dict]:
     return messages
 
 
+def _old(record: dict, now: float) -> bool:
+    return now - record.get("created_at", now) > KEEP_DAYS * 86400
+
+
 class Asks:
     def __init__(self, folder: pathlib.Path, stream: Stream, *, revision_of: Callable[[str], str | None] = lambda model: None,
                  clock: Callable[[], float] = time.time, monotonic: Callable[[], float] = time.monotonic,
                  ids: Callable[[], str] = lambda: "ask-" + secrets.token_hex(6)):
         self.folder, self._stream, self._revision_of = folder, stream, revision_of
+        self._looked_at: float | None = None  # for what is old (``forget_old``)
         self._clock, self._monotonic, self._ids = clock, monotonic, ids
         self._lock = threading.Condition()
         self._stops: dict[str, threading.Event] = {}
+        self._of_members: dict[str, str | None] = {}  # those, by the member each came from; None: asked on this machine
+        self._out: set[str] = set()  # members taken out since this host began
 
     # the records
 
@@ -98,8 +109,12 @@ class Asks:
             raise AskFailed("not_found", f"no ask {job_id} of yours (asks are kept {KEEP_DAYS} days)") from None
 
     def _save(self, record: dict) -> None:
-        _write(self._path(record["caller"], record["job_id"]), record)
+        path = self._path(record["caller"], record["job_id"])
         with self._lock:
+            if record.get("member") in self._out:
+                path.unlink(missing_ok=True)  # it was taken out meanwhile: nothing of what it asked stays (``member_gone``)
+            else:
+                _write(path, record)
             self._lock.notify_all()
 
     def recover(self) -> list[str]:
@@ -110,7 +125,7 @@ class Asks:
                 record = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if now - record.get("created_at", now) > KEEP_DAYS * 86400:
+            if _old(record, now):
                 path.unlink(missing_ok=True)
                 continue
             if record.get("state") not in DONE:
@@ -119,19 +134,40 @@ class Asks:
                 lost.append(record["job_id"])
         return lost
 
+    def forget_old(self) -> int:
+        """While the host runs, called as often as is convenient: what is old is deleted, but for what still runs. How
+        many went."""
+        now = self._clock()
+        if self._looked_at is not None and now - self._looked_at < LOOKED_EVERY_S:
+            return 0
+        self._looked_at, gone = now, 0
+        for path in self.folder.glob("*/ask-*.json"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if record.get("state") in DONE and _old(record, now):
+                path.unlink(missing_ok=True)
+                gone += 1
+        return gone
+
     # the actions
 
-    def start(self, caller: str, ask: dict, client: str | None = None) -> dict:
+    def start(self, caller: str, ask: dict, client: str | None = None, member: str | None = None) -> dict:
+        """``member``: the identity of the member it came from, as the meeting point proved it; None for one asked on
+        this machine, whatever its caller is called."""
         if not CALLER.match(caller or ""):
             raise AskFailed("bad_request", "no caller")
+        if member is not None and not MEMBER.match(member):
+            raise AskFailed("bad_request", "not a member's identity")
         model = ask.get("model")
         if not isinstance(model, str) or not model:
             raise AskFailed("bad_request", "model is the name of a model the pool serves")
         temperature = ask.get("temperature", 0)
-        max_tokens = ask.get("max_tokens", 1024)
+        max_tokens = ask.get("max_tokens")  # None: the entry says how far an answer may run, as it does for one asked of it
         if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature < float("inf"):
             raise AskFailed("bad_request", "temperature is a number, 0 or more")
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        if max_tokens is not None and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1):
             raise AskFailed("bad_request", "max_tokens is a whole number, 1 or more")
         seed = ask.get("seed")
         if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**53):
@@ -147,7 +183,9 @@ class Asks:
         if unknown:
             raise AskFailed("bad_request", f"no parameter called {', '.join(sorted(unknown))}")
         record = {"job_id": self._ids(), "caller": caller, "client": client, "state": "queued", "created_at": self._clock(),
-                  "request": {"model": model, "messages": messages_of(ask), "temperature": temperature, "max_tokens": max_tokens,
+                  **({"member": member} if member else {}),
+                  "request": {"model": model, "messages": messages_of(ask), "temperature": temperature,
+                              **({"max_tokens": max_tokens} if max_tokens is not None else {}),
                               **({"seed": seed} if seed is not None else {}), **({"kind": kind} if kind != "interactive" else {}),
                               **({"thinking": thinking} if thinking is not None else {}), **drawn},
                   "text": "", "thinking": "", "answer": None, "error": None}
@@ -155,6 +193,9 @@ class Asks:
         stop = threading.Event()
         with self._lock:
             self._stops[record["job_id"]] = stop
+            if member in self._out:
+                stop.set()  # taken out while its ask came in
+            self._of_members[record["job_id"]] = member
         threading.Thread(target=self._run, args=(record, stop), name=record["job_id"], daemon=True).start()
         return {"job_id": record["job_id"], "state": "queued"}
 
@@ -187,6 +228,19 @@ class Asks:
             raise AskFailed(error.get("code", "failed"), error.get("message", f"{job_id} ended {record['state']}"),
                             error.get("retry_after"))
         return record["answer"]
+
+    def member_gone(self, member: str) -> int:
+        """Stop what still waits or runs for a member taken out of the pool, and whatever of its still comes in, and delete
+        the records of all it asked: they hold its questions and the answers."""
+        with self._lock:
+            self._out.add(member)
+            stops = [self._stops[job] for job, whose in self._of_members.items() if whose == member and job in self._stops]
+            for path in self.folder.glob(f"{member.partition(':')[2]}.*/ask-*.json"):
+                path.unlink(missing_ok=True)
+            self._lock.notify_all()
+        for stop in stops:
+            stop.set()
+        return len(stops)
 
     def cancel(self, caller: str, job_id: str) -> dict:
         record = self._read(caller, job_id)
@@ -224,11 +278,13 @@ class Asks:
         saved = self._monotonic()
         try:
             body = {"model": request["model"], "messages": request["messages"], "temperature": request["temperature"],
-                    "max_tokens": request["max_tokens"], "stream": True, **({"seed": request["seed"]} if "seed" in request else {}),
+                    "stream": True, **({"max_tokens": request["max_tokens"]} if "max_tokens" in request else {}),
+                    **({"seed": request["seed"]} if "seed" in request else {}),
                     **({"kind": request["kind"]} if "kind" in request else {}),
                     **({"chat_template_kwargs": {"enable_thinking": request["thinking"]}} if "thinking" in request else {}),
                     **{key: request[key] for key in DRAWN if key in request}}
-            for chunk in self._stream(body, stop.is_set):
+            member = record.get("member")
+            for chunk in () if stop.is_set() else self._stream(body, stop.is_set, **({"member": member} if member else {})):
                 if stop.is_set():
                     break
                 if "error" in chunk and chunk.get("interrupted"):  # cut short: what was written is kept, with why
@@ -264,6 +320,7 @@ class Asks:
         finally:
             with self._lock:
                 self._stops.pop(record["job_id"], None)
+                self._of_members.pop(record["job_id"], None)
         total = self._monotonic() - began
         record.update(state="cancelled" if stop.is_set() else "done", ended_at=self._clock(),
                       answer=self._answer(record, last, first_token, total, cancelled=stop.is_set()))
@@ -285,15 +342,17 @@ class Asks:
         if sampling:
             warnings.append(f"temperature {sampling.get('temperature_asked')} was asked; {sampling.get('temperature_used')} was used")
         finish = "cancelled" if cancelled else last.get("finish_reason")
+        most = request.get("max_tokens")  # None: none was asked for, and the context's end is the only one there is
+        at_the_end = most is None or (out is not None and out < most)
         if finish == "length" and record.get("thinking") and not record["text"]:
             warnings.append("the model was still thinking when it stopped: nothing of the answer was written; ask with "
-                            "a larger max_tokens, or with thinking false")
+                            + ("" if at_the_end else "a larger max_tokens, or with ") + "thinking false")
         if finish == "length":
-            if out is not None and out < request["max_tokens"]:  # the entry cut it where the model's context ends
+            if at_the_end:  # the entry cut it where the model's context ends
                 warnings.append(f"the answer stopped where the model's context ends ({usage.get('prompt_tokens')} prompt tokens "
-                                f"and {out} written), before max_tokens ({request['max_tokens']})")
+                                f"and {out} written)" + ("" if most is None else f", before max_tokens ({most})"))
             else:
-                warnings.append(f"the answer stopped at max_tokens ({request['max_tokens']})")
+                warnings.append(f"the answer stopped at max_tokens ({most})")
         interrupted = last.get("interrupted")
         if interrupted:
             warnings.append("the answer was cut short: " + interrupted.get("why", ""))
@@ -319,16 +378,18 @@ class Asks:
         }
 
 
-def entry_stream(port: int, key: Callable[[], str], timeout: float = 900.0) -> Stream:
-    """The front's entry on this machine, streamed: each ``data:`` line as a dict, until ``[DONE]``. A refusal before
+def entry_stream(port: int, key: Callable[[], str], timeout: float = 900.0, vouches: bytes = b"") -> Stream:
+    """The front's entry on this machine, streamed: each ``data:`` line as a dict, until ``[DONE]``. ``vouches``: the
+    secret by which the front knows this host, for naming the member an ask is for (``vouched``). A refusal before
     the stream begins is ``AskFailed`` with the entry's own words; closing the connection stops the job there."""
     import http.client
 
-    def stream(body: dict, stopped: Callable[[], bool]) -> Iterator[dict]:
+    def stream(body: dict, stopped: Callable[[], bool], member: str = "") -> Iterator[dict]:
         link = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         try:
             link.request("POST", "/v1/chat/completions", json.dumps(body).encode(),
-                         {"Authorization": f"Bearer {key()}", CALLER_HEADER: "asks", "Content-Type": "application/json"})
+                         {"Authorization": f"Bearer {key()}", CALLER_HEADER: "asks", "Content-Type": "application/json",
+                          **(headers_for(vouches, member) if member else {})})
             answer = link.getresponse()
             if answer.status != 200:
                 said = json.loads(answer.read() or b"{}")

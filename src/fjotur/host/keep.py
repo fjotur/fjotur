@@ -19,10 +19,11 @@ import os
 import pathlib
 import threading
 import time
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 from ..models import catalog
-from ..models.fetch import FetchError, Mismatch, NoRoom, Stopped, fetch, verified
+from .delete_files import Kept, delete_part
+from ..models.fetch import FetchError, Mismatch, NoRoom, Stopped, fetch, partial_of, verified
 
 FIRST_WAIT_S, LONGEST_WAIT_S = 30.0, 1800.0
 SWITCHED = (catalog.WHOLE, catalog.GUESSING)  # the roles whose files a running unit holds: a new one is put beside it
@@ -47,9 +48,11 @@ class Keeper:
         self._lock = threading.Lock()
         self._woken = threading.Event()
         self._stopped = threading.Event()
+        self._dropped: set[tuple[str, str]] = set()  # no longer wanted, their download not yet ended
 
     def want(self, name: str, role: str) -> None:
         with self._lock:
+            self._dropped.discard((name, role))
             if (name, role) in self._wanted:
                 return
             self._wanted[(name, role)] = None
@@ -67,6 +70,37 @@ class Keeper:
                                              "done_bytes": total if whole or staged else 0, "total_bytes": total, "error": None,
                                              "next_try": 0.0, "tries": 0, "earlier": earlier}
         self._woken.set()
+
+    def forget_unknown(self, but: Sequence[str]) -> None:
+        """Of the names this version has not pinned, only those in ``but`` are still said: a pool that kept saying others
+        would have them all remembered here, and told on the page, for as long as this host runs."""
+        with self._lock:
+            for at in [at for at, state in self._state.items() if state.get("state") == "unknown" and at[0] not in but]:
+                del self._state[at], self._wanted[at]
+
+    def drop(self, name: str) -> None:
+        """This model is no longer wanted here: a download of it ends, and what came of a file not yet whole goes from the
+        disk, where nobody would find it; what is whole stays."""
+        with self._lock:
+            ending = [at for at in self._wanted if at[0] == name]
+            for at in ending:
+                if self._state[at]["state"] == "downloading":
+                    self._dropped.add(at)  # (whoever downloads it takes it out as it ends)
+                else:
+                    del self._state[at], self._wanted[at]
+            ended = [at for at in ending if at not in self._dropped]
+        for at in ended:
+            self._leave_no_part(*at)
+
+    def _leave_no_part(self, name: str, role: str) -> None:
+        if (model := self._models.get(name)) is None:
+            return
+        for w in catalog.needs(model, role, self._shelf, self._sources_of):
+            for part in (partial_of(w.into), partial_of(staged_of(w.into))):
+                try:
+                    delete_part(part)
+                except (Kept, OSError) as error:
+                    self._say(f"NOT REMOVED {part}: {error}")
 
     def ready(self, name: str, role: str) -> bool:
         """Whether a file of this model is here to be read: the pinned one, or an earlier one while that comes."""
@@ -192,10 +226,17 @@ class Keeper:
             for w in wanted:
                 fetch(w.file, w.into, w.sources, free=self._free,
                       progress=lambda done, before=done_before: self._set(key, done_bytes=before + done),
-                      stop=self._stopped.is_set)
+                      stop=lambda: self._stopped.is_set() or key in self._dropped)
                 done_before += w.file.size
         except Stopped:
-            self._set(key, state="waiting")
+            with self._lock:
+                if dropped := key in self._dropped:
+                    self._dropped.discard(key)
+                    del self._state[key], self._wanted[key]
+                else:
+                    self._state[key].update(state="waiting")
+            if dropped:
+                self._leave_no_part(name, role)
             return
         except Mismatch as e:  # every source gave other bytes than the pinned ones: trying again would fetch them again
             self._set(key, state="failed", error=str(e), next_try=float("inf"))

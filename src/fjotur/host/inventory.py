@@ -25,6 +25,8 @@ import subprocess
 import time
 from typing import Callable, Protocol
 
+from ..amd_names import ids_name
+
 Run = Callable[[list[str]], str]  # a command's words -> what it printed; raises OSError or CalledProcessError when it
 # cannot, TimeoutExpired when it does not answer in time (a busy machine: system_profiler under launchd took minutes)
 
@@ -142,6 +144,7 @@ def nvidia_cards(run: Run) -> list[Card]:
 
 
 AMD = "0x1002"  # AMD's PCI vendor number
+NAMELESS = "AMD card "  # and its PCI number: how a card is called that no table here names
 
 
 def amd_cards(run: Run, read: Callable[[str], str], listdir: Callable[[str], list[str]], drm: str = "/sys/class/drm") -> list[Card]:
@@ -170,31 +173,10 @@ def amd_cards(run: Run, read: Callable[[str], str], listdir: Callable[[str], lis
         total, used = _int(field("mem_info_vram_total")), _int(field("mem_info_vram_used"))
         if total is None:  # (not a card amdgpu computes on)
             continue
-        named = _ids_name(read, field("device"), field("revision")) or _pci_name(run, read, device)
-        found.append(Card("cuda", named or f"AMD card {field('device')}", total,
+        named = ids_name(read, field("device"), field("revision")) or _pci_name(run, read, device)
+        found.append(Card("cuda", named or f"{NAMELESS}{field('device')}", total,
                           total - used if used is not None else None, field("driver/module/version"), maker="amd"))
     return found
-
-
-# Where AMD's driver packages keep their table of cards' names (ROCm's first: the system's may be older than the card)
-AMD_IDS = ("/opt/amdgpu/share/libdrm/amdgpu.ids", "/usr/share/libdrm/amdgpu.ids")
-
-
-def _ids_name(read: Callable[[str], str], device: str | None, revision: str | None) -> str | None:
-    """The card's name in AMD's own table (lines ``7590,\tC0,\tAMD Radeon RX 9060 XT``), by PCI number and revision."""
-    if not device or not revision:
-        return None
-    key = (device.lower().removeprefix("0x"), revision.lower().removeprefix("0x"))
-    for path in AMD_IDS:
-        try:
-            table = read(path)
-        except OSError:
-            continue
-        for line in table.splitlines():
-            parts = [part.strip() for part in line.split(",", 2)]
-            if len(parts) == 3 and (parts[0].lower(), parts[1].lower()) == key:
-                return parts[2]
-    return None
 
 
 def _pci_name(run: Run, read: Callable[[str], str], device: str) -> str | None:
@@ -388,8 +370,8 @@ def check_whole_processor(looks: Looks, build: bool) -> EngineCheck:
         return EngineCheck("whole-cpu", False, why)
     said = here.processor(build=build)
     usable = [way["usable"] for way in said["ways"]]
-    if said.get("features_why_not"):
-        return EngineCheck("whole-cpu", False, said["features_why_not"], said)
+    if said.get("features_why_not"):  # its compiler is missing or does not run: asked to build, that is an engine to be put right
+        return EngineCheck("whole-cpu", None if build else False, said["features_why_not"], said)
     if True in usable:
         return EngineCheck("whole-cpu", True, "ways it takes: " + ", ".join(w["name"] for w in said["ways"] if w["usable"]), said)
     if None in usable:
