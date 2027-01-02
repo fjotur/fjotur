@@ -9,13 +9,19 @@ fill the matrix unit's blocks, an odd number of tokens, runs of columns that lea
 Skipped only where torch or numpy is missing; a C side that does not build is a failure.
 """
 
+import collections
+import contextlib
 import ctypes
 import hashlib
+import io
 import json
 import math
+import os
 import pathlib
 import platform
 import sys
+import warnings
+import zipfile
 
 import pytest
 
@@ -502,12 +508,17 @@ def test_sums_of_16_bit_numbers_at_their_limits(either):
 @pytest.mark.parametrize("name", ["runs of 16", "one run, mixed by 32"])
 def test_the_curve_step_past_every_limit(exported, either, name):
     """Between a layer's products: sums far past 16 bits either way, and at the limits exactly, in every pairing;
-    with the shift as the model has it, to the left, and too far either way for a 32-bit lane."""
-    for moved in (0, 3, 40, -40):
+    with the shift as the model has it, to the left, and too far either way for a 32-bit lane: to the left by the
+    32 places a curve's value times an up's (30 bits) has room for in 64. One place more is no model's."""
+    for moved in (0, 3, 32, -40, 33):
         arrays = dict(exported[name])
         arrays["down_in.f"] = arrays["down_in.f"].copy()
         if moved:
             arrays["down_in.f"][0] = int(arrays["curve.f"][0]) + int(arrays["up.f"][0]) + moved
+        if moved == 33:
+            with pytest.raises(ValueError, match="layer 0: its curve's value times its up.*shifted by -33 places"):
+                loaded(arrays, either, None)
+            continue
         curve_past_every_limit(arrays, loaded(arrays, either, None))
 
 
@@ -2400,6 +2411,64 @@ def test_a_cards_core_asks_the_library_for_no_division_by_one_number(exported, n
     assert not divided.seen, divided.seen[:5]
 
 
+@pytest.mark.parametrize("how", ["step by step", "memory where it lies", "memory where it lies, step by step", "runs of steps as kernels, step by step"]
+                         + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
+def test_a_value_that_is_not_16_bits_where_it_enters_a_product_is_refused_by_the_reference_and_on_a_cards_core(exported_several_streams, how):
+    """A value that enters a product is a 16-bit number, whatever the file: a model that keeps several streams to a
+    position multiplies by what a table (``sigmoid``) has just before a product, and with a table that is not a
+    model's the product's values are past 16 bits. The reference sums nothing of them. A card's core, each way it
+    can go, refuses the results of the pass (and of the next one: what it counted is asked of each pass anew),
+    with the job left at nothing read; and a model whose own steps were given such a value once refuses that
+    pass's results and gives the reference's scores to the job after it."""
+    arrays = exported_several_streams
+    text = its_tokens(24, 3)
+    spoiled = {**arrays, "sigmoid": np.full_like(arrays["sigmoid"], 2**20)}
+    with torch.no_grad(), pytest.raises(ValueError, match="not a 16-bit number"):
+        integer_spec.Reference(spoiled).forward(text, at=[len(text) - 1])
+    reference = integer_spec.Reference(arrays)
+    key = "0.q.w"
+    for value, taken in ((32767, True), (-32768, True), (32768, False), (-32769, False)):  # (the ends of 16 bits, and one past each)
+        values = torch.zeros((1, reference.w[key].shape[1]), dtype=torch.int64)
+        values[0, -1] = value
+        with torch.no_grad(), contextlib.nullcontext() if taken else pytest.raises(ValueError, match="not a 16-bit number"):
+            reference.sum_of(values, key)
+    with pytest.raises(ValueError, match="sigmoid: its numbers go from .* to 1048576"):  # (a file with such a table is not opened at all;
+        cards_core(how).open(spoiled)
+    model = cards_core(how).open(arrays)  # so the table a core holds is changed after it, for what the core does should a value come so)
+    model.always["sigmoid"] = model.always["sigmoid"] * 0 + 2**20
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+    job = model.job(64)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="not a 16-bit number"):
+            model.part(job, tokens=text, scores=True)
+        assert job.read == 0 and model.always["past"].item() == 0
+    with pytest.raises(ValueError, match="not a 16-bit number"):
+        model.together([model.job(64), model.job(64)], [text[0], text[1]], scores=True)
+    model = cards_core(how).open(arrays)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+    with torch.no_grad():
+        want = integer_spec.Reference(arrays).forward(text, at=[len(text) - 1]).numpy()
+    t = model.card.t
+    x = np.random.default_rng(5).integers(-32768, 32768, (2, model.width))
+    not_16_bits = x.copy()
+    x[0, 3], x[1, -1], not_16_bits[0, 3], not_16_bits[1, -1] = 0, 0, 40000, -(2**40)
+    as_nothing, given = ([part for part in model._narrowed(t.from_numpy(values).to(model.card.device)) if t.is_tensor(part)] for values in (x, not_16_bits))
+    assert model.always["past"].item() == 2 and len(given) >= 2 and all(t.equal(one, other) for one, other in zip(given, as_nothing, strict=True)), how
+    model.always["past"].zero_()
+    for bad in (32768, -32769, 2**40):
+        model._narrowed(t.full((2, model.width), bad, dtype=t.int64, device=model.card.device))
+        job = model.job(64)
+        with pytest.raises(ValueError, match="not a 16-bit number"):
+            model.part(job, tokens=text, scores=True)
+        assert job.read == 0
+        assert np.array_equal(model.part(model.job(64), tokens=text, scores=True)[1], want), (how, bad)
+    for good in (-32768, 32767):
+        model._narrowed(t.full((2, model.width), good, dtype=t.int64, device=model.card.device))
+        assert np.array_equal(model.part(model.job(64), tokens=text, scores=True)[1], want), (how, good)
+
+
 @pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step"] + (["recorded", "on a card, step by step"] if torch.cuda.is_available() else []))
 def test_several_streams_to_a_position_are_the_references_on_a_cards_core(exported_several_streams, how):
     """A model that keeps four streams to a position, on a card's core: a text read in calls of several sizes, jobs
@@ -2577,7 +2646,7 @@ def test_a_mixture_a_cards_core_does_not_compute_is_refused_in_words(exported_mi
     for said in ([EXPERTS, EXPERTS + 1, 0], [EXPERTS, 0, 0], [EXPERTS, CHOSEN, 0, 2], [EXPERTS, CHOSEN], [EXPERTS, CHOSEN, 0, 1, 0]):
         with pytest.raises(ValueError, match="its mixture of experts is said in a way this program does not know"):
             card.Card("cpu", kept=None).open({**arrays, "moe": np.array(said)})
-    fewer = {**arrays, "0.e1.gate.w": arrays["0.e1.gate.w"][:-8], "0.e1.gate.f": arrays["0.e1.gate.f"][:-8]}
+    fewer = {**arrays, **{f"0.e1.{name}.{what}": arrays[f"0.e1.{name}.{what}"][:-16] for name in ("gate", "up") for what in "wf"}, "0.e1.down.w": arrays["0.e1.down.w"][:, :-16]}
     model = card.Card("cpu", kept=None).open(fewer)
     with pytest.raises(ValueError, match="0.e0.gate and the others of its layer are not of one shape and kept one way"):
         model.hold(0)
@@ -3152,6 +3221,41 @@ def test_a_cards_core_gives_back_positions_where_its_attention_chooses(exported_
     assert job.read == 0 and job.back is None and not job.keeping
 
 
+@pytest.mark.parametrize("how", KEEPING_A_MATRIX)
+def test_the_places_a_cards_core_chooses_are_the_references(exported_choosing, how, without_kernels_too):
+    """Which groups a position looks at is the reference's choice and not merely one of places it has: past what
+    such a model always looks at, a text read in passes of several sizes, a position at a time and by jobs sharing
+    passes gives the reference's scores at every position. In this text the newest whole group is looked at by some
+    of the positions and left out by others, as any other group is, so that a core which never took it would not pass."""
+    arrays = exported_choosing
+    budget, group = int(arrays["chosen"][0]), int(arrays["chosen"][1])
+    texts, wants, taken = [its_text(90, 5, ends=(8, 61)), its_text(61, 9, ends=(3,))], [], set()
+    reference = integer_spec.Reference(arrays)
+    for text in texts:
+        reference.seen = []
+        with torch.no_grad():
+            wants.append(reference.forward(text, at=list(range(len(text)))).numpy())
+        seen = dict(reference.seen)["3 seen"]
+        for at in range(budget + group, len(text)):
+            whole = (at + 1) // group
+            taken.add(bool(seen[at][(whole - 1) * group:whole * group].all()))
+    assert taken == {True, False}
+    model = cards_core(how).open(arrays)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+    text, job, at, said = texts[0], model.job(128), 0, []
+    for size in (1, 7, 12, 3, 1, 1, 30, 1, 20, 14):
+        said.append(model.part(job, tokens=text[at:at + size], wanted=size, scores=True)[1])
+        at += size
+    assert at == len(text) and np.array_equal(np.concatenate(said), wants[0]), how
+    jobs = [model.job(128) for _ in texts]
+    for each, text, start in zip(jobs, texts, (58, 40)):
+        model.part(each, tokens=text[:start], wanted=0)
+    for step in range(20):
+        rows = model.together(jobs, [text[each.read] for each, text in zip(jobs, texts)], scores=True)[1]
+        assert all(np.array_equal(row, want[each.read - 1]) for row, want, each in zip(rows, wants, jobs)), (how, step)
+
+
 def cards_kernels():
     """The card's own kernels, and where their tensors lie: on a card where there is one, else their text compiled
     for this processor (a real thread to a thread of the card)."""
@@ -3266,6 +3370,45 @@ def a_matrix_changes_as_the_reference_does(through):
         assert alike
         most = max(most, int(want[3][0]))
     assert most == 4
+    # the largest number of the matrix goes from one column to another far from it, as earlier ones fade
+    at = torch.arange(12)
+    k = torch.zeros(12, 1, 16, dtype=torch.long)
+    k[at, 0, at * 5 % 16] = 32767
+    v = torch.zeros(12, 1, 128, dtype=torch.long)
+    v[at, 0, at * 53 % 128] = integer_spec.STREAM * (1 - 2 * (at % 2))
+    assert same(k, k.roll(1, 0), v, torch.full((12, 1), 2**16), torch.full((12, 1), 2**30 + 1), 2, (3, None))[0]
+    # as wide as a model's are (more threads to a column than one, where the card's kernel has them), as wide as leaves
+    # it half as many, and no whole number of 32s; the matrix at the room there is, by turns up and down along the key,
+    # against keys and queries at their limit: a sum goes far past what a number of the matrix may be and comes back,
+    # or does not; every column alike, so that what they are compared by is the same in all
+    for wide, key_wide in ((128, 128), (200, 16), (5, 24)):
+        k = torch.full((3, 1, key_wide), 32767)
+        k[1, 0, key_wide // 2:], k[2, 0, 1::2] = -32767, -32767
+        for signs in (torch.ones(key_wide), 1 - 2 * (torch.arange(key_wide) >= key_wide // 2).long(), 1 - 2 * (torch.arange(key_wide) % 2)):
+            began = ((signs.long() * integer_spec.ROOM)[None, :, None].expand(1, key_wide, wide).contiguous(), torch.tensor([2**31]), torch.tensor([3]))
+            huge = torch.full((3, 1, wide), integer_spec.STREAM)
+            assert same(k, k.roll(1, 0), huge, torch.full((3, 1), 2**16), torch.full((3, 1), 2**31 - 1), -4, (None,), began)[0], (wide, key_wide, signs[:2])
+        k, q = (torch.randint(-32767, 32768, (5, 1, key_wide), generator=generator) for _ in range(2))
+        v = torch.randint(-(2**20), 2**20, (5, 1, wide), generator=generator)
+        assert same(k, q, v, torch.randint(0, 2**16 + 1, (5, 1), generator=generator), torch.randint(2**30, 2**31, (5, 1), generator=generator), 2, (2, None))[0], (wide, key_wide)
+    # one number past the room a position needs, every other one small: in the first column, in one in the middle and
+    # in the last (the card's kernel looks for the largest 32 threads at a time, and every thread is to hear of it
+    # wherever it was found), of either sign; and what is written into that one column alone being what the matrix
+    # is halved for. Each time the matrix does stand coarser afterwards
+    for wide, key_wide in ((128, 128), (40, 16)):
+        k, q = (torch.randint(-32767, 32768, (4, 1, key_wide), generator=generator) for _ in range(2))
+        for column in (0, wide // 2 + 3, wide - 1):
+            for sign in (1, -1):
+                began = (torch.randint(-(2**20), 2**20, (1, key_wide, wide), generator=generator), torch.tensor([2**31]), torch.tensor([1]))
+                began[0][0, key_wide - 3, column] = sign * (integer_spec.ROOM + 1)
+                v = torch.randint(-(2**12), 2**12, (4, 1, wide), generator=generator)
+                alike, want = same(k, q, v, torch.full((4, 1), 2**10), torch.full((4, 1), 2**31 - 1), 2, (None,), began)
+                assert alike and int(want[3][0]) == 2, (wide, key_wide, column, sign)
+            v = torch.zeros(2, 1, wide, dtype=torch.long)
+            v[1, 0, column] = integer_spec.STREAM
+            began = (torch.randint(-(2**20), 2**20, (1, key_wide, wide), generator=generator), torch.tensor([2**31]), torch.tensor([0]))
+            alike, want = same(k[:2], q[:2], v, torch.full((2, 1), 2**16), torch.full((2, 1), 2**31 - 1), 2, (None,), began)
+            assert alike and int(want[3][0]) >= 1, (wide, key_wide, column)
 
 
 def test_the_cards_kernel_changes_a_matrix_as_the_reference_does():
@@ -3273,6 +3416,137 @@ def test_the_cards_kernel_changes_a_matrix_as_the_reference_does():
     column, as on a card)."""
     own, device = cards_kernels()
     a_matrix_changes_as_the_reference_does(lambda *given: kernels_matrix(own, device, *given))
+
+
+class _AnyShape:
+    """Every shape, as a maker's ``kept_held``: those it is held to as it is made are two small ones."""
+
+    def __contains__(self, shape) -> bool:
+        return True
+
+    def __iter__(self):
+        return iter(((2, 16, 128), (3, 4, 8)))
+
+    def __bool__(self) -> bool:
+        return True
+
+
+def _own_for_kept(kept_held):
+    """``card_own.OwnKernels`` as it is made on a card, with what stands in for a maker whose cards were timed
+    with the kept matrices of ``kept_held``: its kernels for a layer's kept matrices are their text on this
+    processor."""
+    import kernels_on_a_processor
+    from fjotur.engines.whole import card_own
+
+    return card_own.OwnKernels(torch, "cpu", kernels_on_a_processor.KeptAsAMaker(kept_held))
+
+
+def test_a_matrix_held_by_its_threads_through_a_pass_changes_as_the_reference_does():
+    """The kernel that holds a thread's numbers of a head's matrix from a pass's first position to its last and
+    writes them back once: what every position reads and what the pass leaves are the reference's, on everything
+    the kernel that reads the matrix where it lies is set against (one call and several, several jobs, numbers
+    at their limits, matrices as coarse as they stand, a job that had read nothing)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # (turned away, or other numbers than it is held to: said as a warning)
+        own = _own_for_kept(_AnyShape())
+    a_matrix_changes_as_the_reference_does(lambda *given: kernels_matrix(own, "cpu", *given))
+    assert own.kept_went["held by its threads"] > 100 and own.kept_went["where it lies"] == 0, own.kept_went
+
+
+def test_only_the_matrices_a_makers_cards_were_timed_with_are_held_by_their_threads():
+    """A layer's matrices go by the kernel that holds them only where the maker says its cards were timed with
+    that shape (heads, a value's width, a key's width) and no thread would hold more than the text has room for:
+    a shape beside it in any of the three, and a listed one that asks 17 numbers of a thread, go by the kernel
+    that reads a matrix where it lies, as every matrix does for a maker that lists none. Either way the numbers
+    are the reference's. Only AMD lists a shape: the one its card was timed with."""
+    from fjotur.engines import makers
+    from fjotur.engines.whole import card_own
+
+    assert makers.Maker.kept_held == makers.Nvidia.kept_held == makers.Intel.kept_held == frozenset() and makers.Amd.kept_held == frozenset({(32, 128, 128)})
+    assert card_own.held_for(makers.Amd.kept_held, 32, 128, 128) and card_own.KEPT_HELD_MOST == 16 and card_own.beside(128) == 8
+    assert not any(card_own.held_for(makers.Amd.kept_held, *shape) for shape in ((16, 128, 128), (32, 64, 128), (32, 128, 64), (32, 128, 136), (64, 128, 128), (32, 256, 128)))
+    assert not card_own.held_for(frozenset({(2, 16, 136)}), 2, 16, 136) and card_own.held_for(frozenset({(2, 16, 128)}), 2, 16, 128)  # (17 numbers to a thread, and 16)
+    generator = torch.Generator().manual_seed(1226)
+
+    def through(own, heads, wide, key_wide, to_a_key=1):
+        k, q = (torch.randint(-32767, 32768, (7, heads // to_a_key, key_wide), generator=generator) for _ in range(2))
+        v = torch.randint(-integer_spec.STREAM, integer_spec.STREAM + 1, (7, heads, wide), generator=generator)
+        written, keeps = torch.randint(0, 2**16 + 1, (7, heads), generator=generator), torch.randint(2**29, 2**31, (7, heads), generator=generator)
+        want = integer_spec.a_position_at_a_time(k.repeat_interleave(to_a_key, 1), q.repeat_interleave(to_a_key, 1), v, written, keeps, 2)
+        before = dict(own.kept_went)
+        for got in kernels_matrix(own, "cpu", k, q, v, written, keeps, 2, (3, None), jobs=2):
+            assert all(torch.equal(mine, theirs) for mine, theirs in zip(got, want)), (heads, wide, key_wide)
+        return {way: count - before.get(way, 0) for way, count in own.kept_went.items() if count - before.get(way, 0)}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        own, plain = _own_for_kept(frozenset({(2, 16, 128), (2, 16, 136)})), _own_for_kept(frozenset())
+    assert own._matrix_kept_held is not None and plain._matrix_kept_held is None
+    assert through(own, 2, 16, 128) == {"held by its threads": 2}
+    for shape in ((2, 16, 136), (2, 16, 64), (1, 16, 128), (2, 8, 128), (4, 16, 128), (2, 16, 120)):
+        assert through(own, *shape) == {"where it lies": 2}, shape
+    assert through(plain, 2, 16, 128) == {"where it lies": 2}
+    # Heads of values that share a head of keys: the kernel was held to every such grouping as it was made (each
+    # number that divides the heads), and the matrices of each are held.
+    assert card_own.key_groupings_held(32) == (1, 2, 4, 8, 16, 32) and card_own.key_groupings_held(8) == (1, 2, 4, 8) and card_own.key_groupings_held(3) == (1, 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        grouped = _own_for_kept(frozenset({(8, 16, 128)}))
+    assert [through(grouped, 8, 16, 128, to_a_key) for to_a_key in (1, 2, 4, 8)] == [{"held by its threads": 2}] * 4
+
+
+# Ways the kernel that holds a matrix's numbers could be wrong and still compile: what is right in its text, and
+# what it is turned into.
+KEPT_HELD_WRONG = {
+    "a job that had read nothing begins with what lay there": ("EACH_HELD(j) held[j] = anew ? 0 : column[part + j * beside];", "EACH_HELD(j) held[j] = column[part + j * beside];"),
+    "the numbers are not written back": ("    EACH_HELD(j) column[part + j * beside] = held[j];\n", ""),
+    "the last of a thread's numbers is not written back": ("    EACH_HELD(j) column[part + j * beside] = held[j];\n", "    EACH_HELD(j) if (j + 1 < many) column[part + j * beside] = held[j];\n"),
+    "not halved for what a position writes": ("        if (room) EACH_HELD(j) held[j] = (int)rounds::halved(held[j], room);\n", ""),
+    "not halved before a position": ("            EACH_HELD(j) held[j] = (int)rounds::clamp(rounds::halved(held[j], once), rounds::matrix_room());\n", "            ;\n"),
+    "not faded": ("            EACH_HELD(j) held[j] = (int)rounds::faded(held[j], share);\n", ""),
+    "a key's numbers from the thread beside": ("EACH_HELD(j) sum += (whole)held[j] * (int)key[j * beside];", "EACH_HELD(j) sum += (whole)held[j] * (int)key[j * beside + (part ? -1 : 0)];"),
+    "the query's numbers the key's": ("sum += (whole)now * (int)query[j * beside];", "sum += (whole)now * (int)key[j * beside];"),
+    "a thread holds one number fewer": ("const int many = upto > part ? (upto - part + beside - 1) / beside : 0;", "const int many = upto > part ? (upto - part + beside - 1) / beside - 1 : 0;"),
+    "not a kernel": ("extern \"C\" __global__ void matrix_kept_held(", "extern \"C\" __global__ void matrix_kept_held(not a type "),
+}
+
+
+@pytest.mark.parametrize("wrong", sorted(KEPT_HELD_WRONG))
+def test_a_kernel_that_holds_a_matrix_wrongly_is_told_as_it_is_made(monkeypatch, wrong):
+    """The kernel that holds a matrix's numbers through a pass could leave a matrix as it lay for a job that had
+    read nothing, not write the numbers back or not all of them, leave out a halving or the fading, take a key's
+    numbers from another thread or the key for the query, hold a number too few, or be turned away by the
+    compiler. Held to the kernel that reads the matrix where it lies as it is made, each is told, and the
+    matrices then go by that kernel: the numbers are the reference's."""
+    from fjotur.engines.whole import card_own
+
+    right, turned = KEPT_HELD_WRONG[wrong]
+    assert card_own.KEPT_HELD.count(right) == 1
+    monkeypatch.setattr(card_own, "KEPT_HELD", card_own.KEPT_HELD.replace(right, turned))
+    with pytest.warns(UserWarning, match="matrix_kept_held.* is not used here"):
+        own = _own_for_kept(frozenset({(2, 16, 128), (3, 4, 8)}))
+    assert own._matrix_kept_held is None
+    generator = torch.Generator().manual_seed(7)
+    k, q = (torch.randint(-32767, 32768, (4, 2, 128), generator=generator) for _ in range(2))
+    v = torch.randint(-(2**20), 2**20, (4, 2, 16), generator=generator)
+    written, keeps = torch.full((4, 2), 2**15), torch.full((4, 2), 2**31 - 1)
+    (got,), want = kernels_matrix(own, "cpu", k, q, v, written, keeps, 0), integer_spec.a_position_at_a_time(k, q, v, written, keeps, 0)
+    assert all(torch.equal(mine, theirs) for mine, theirs in zip(got, want)) and dict(own.kept_went) == {"where it lies": 1}
+
+
+def test_a_kernel_that_holds_a_matrix_and_takes_another_heads_key_where_heads_share_one_is_told_as_it_is_made(monkeypatch):
+    """Several heads of values may share a head of keys. A kernel that took a key by the head's number among those
+    that share, and not by which head of keys is theirs, is right wherever every head has a key of its own, and
+    where all share one. Held as it is made to every number of heads that can share one, it is told, and the
+    matrices go by the kernel that reads them where they lie."""
+    from fjotur.engines.whole import card_own
+
+    right = "const whole* key = k + (p * (heads / to_a_key) + hd / to_a_key) * key_wide + part;"
+    assert card_own.KEPT_HELD.count(right) == 1
+    monkeypatch.setattr(card_own, "KEPT_HELD", card_own.KEPT_HELD.replace(right, right.replace("hd / to_a_key)", "hd % (heads / to_a_key))")))
+    with pytest.warns(UserWarning, match="matrix_kept_held.* is not used here"):
+        own = _own_for_kept(frozenset({(4, 16, 128)}))
+    assert own._matrix_kept_held is None
 
 
 def test_the_librarys_operations_change_a_matrix_as_the_reference_does():
@@ -3409,9 +3683,9 @@ def test_matrices_whose_heads_do_not_go_into_one_another_are_refused_by_both_cor
     queries', the keys' and the values': a file that says otherwise is refused when it is loaded, on a processor
     and on a card (whose kernel would pair the heads wrongly with no word)."""
     wrong = {**exported_two_kinds, "kept": np.array([3, int(exported_two_kinds["kept"][1]), 16, 24])}
-    with pytest.raises(ValueError, match="heads of values to 3 of keys"):
+    with pytest.raises(ValueError, match="heads of values to 3 of keys|by what the file says of its model it is of 48 x"):
         loaded(wrong, lib, pool)
-    with pytest.raises(ValueError, match="heads of values to 3 of keys"):
+    with pytest.raises(ValueError, match="heads of values to 3 of keys|by what the file says of its model it is of 48 x"):
         cards_core("memory where it lies").open(wrong)
 
 
@@ -3473,6 +3747,7 @@ def test_layers_that_keep_a_matrix_with_a_mixture_of_experts_as_whole_numbers(ex
 
 import gguf  # noqa: E402
 import runs  # noqa: E402
+from fjotur.engines.whole import runs as engine_runs  # noqa: E402
 from gguf_files import a_gguf_of, a_gguf_of_two_kinds  # noqa: E402
 
 # The kinds of runs the cores sum by: all but the last (2 bits a weight, each what its bits say less 1), which so
@@ -3855,6 +4130,929 @@ def test_rows_too_wide_for_the_references_sums_to_stay_exact_are_refused(exporte
         integer_spec.Reference(exported_in_runs)
 
 
+def past_the_limit_of_a_run(arrays):
+    """Models kept in runs with the numbers of one super-block of one matrix changed (the first of its second row):
+    each has a run whose scale and offset make more of a small number than the limit ("past": with the matrix's
+    name), or just as much as it ("at")."""
+    def with_(name, **parts):
+        """``parts``: by an array's name with ``_`` for the point, what its numbers for that super-block become (one for the super-block, or one for each run)."""
+        given = dict(arrays)
+        for part, value in parts.items():
+            changed = arrays[f"{name}.{part.replace('_', '.')}"].copy()
+            changed[1, :1 if part.startswith("block") else len(value)] = value
+            given[f"{name}.{part.replace('_', '.')}"] = changed
+        return given
+
+    wide, six, four = engine_runs.WIDE, [0] * 16, [0] * 8  # (2^23 - 1 is 47 x 178481)
+    assert wide == 47 * 178481
+    most_of_six, least_of_six = [127] + [0] * 15, [0] * 15 + [-128]
+    return {  # (whole bytes: 128 times the run's scale; six bits: 32 times the run's scale times the super-block's; four bits: 15 times both, and the offset times its scale)
+        "past": {"whole bytes": ("0.o", with_("0.o", block_scale=wide // 128 + 1)), "whole bytes, a scale below nothing": ("0.o", with_("0.o", block_scale=-(wide // 128 + 1))),
+                 "six bits": ("0.v", with_("0.v", block_scale=wide // (32 * 127) + 1, run_scale=most_of_six)),
+                 "six bits, the least scale a run can have": ("0.v", with_("0.v", block_scale=wide // (32 * 128) + 1, run_scale=least_of_six)),
+                 "four bits, by the offsets alone": ("0.q", with_("0.q", block_less=178481, run_less=[47] * 7 + [48], run_scale=four, block_scale=0)),
+                 "four bits, by a run's scale and offset together": ("0.q", with_("0.q", block_less=-3015, run_less=[0, 255] + [0] * 6, run_scale=[0, 127] + [0] * 6, block_scale=-4000)),
+                 "four bits, the largest scale and the largest offset in one run": ("0.q", with_("0.q", block_less=3014, run_less=[255, 0] + [0] * 6, run_scale=[127, 0] + [0] * 6, block_scale=4034))},
+        "at": {"whole bytes": with_("0.o", block_scale=wide // 128), "six bits": with_("0.v", block_scale=wide // (32 * 127), run_scale=most_of_six),
+               "six bits, the least scale": with_("0.v", block_scale=-(wide // (32 * 128)), run_scale=least_of_six),
+               "four bits, by the offsets alone, to the number": with_("0.q", block_less=178481, run_less=[47] * 8, run_scale=four, block_scale=0),
+               "four bits, to the number": with_("0.q", block_less=-(wide - 15 * 127 * 4000), run_less=[0, 1] + [0] * 6, run_scale=[0, 127] + [0] * 6, block_scale=-4000),
+               # the same numbers with the largest scale and the largest offset in two runs: neither run is past the limit
+               "four bits, two runs each within it": with_("0.q", block_less=3014, run_less=[0, 255] + [0] * 6, run_scale=[127, 0] + [0] * 6, block_scale=4034)},
+    }
+
+
+def test_a_run_that_makes_more_of_a_small_number_than_the_sums_have_room_for_is_refused_by_both_cores(exported_in_runs, lib, pool):
+    """What a kernel adds up in 64 bits, and the reference in floating point, is exact because no run's scale and
+    offset make more than 2^23 - 1 of a small number of its kind (``reference/runs.py`` writes none that does).
+    A file with a run past that is refused where the matrix is held, by the processor's core and by a card's; one
+    with a run just at it is held."""
+    from fjotur.engines.whole import card
+
+    assert engine_runs.WIDE == runs.WIDE and engine_runs.EXACT_COLUMNS == runs.EXACT_COLUMNS
+    assert engine_runs.MOST == tuple(kind.most for kind in runs.KINDS) and [kind[:2] for kind in engine_runs.KINDS] == [(kind.run, kind.runs) for kind in runs.KINDS]
+    arrays = exported_in_runs
+    assert arrays["0.q.runs"].tolist() == [0] and arrays["0.v.runs"].tolist() == [2] and arrays["0.o.runs"].tolist() == [3]
+    tried = past_the_limit_of_a_run(arrays)
+    cards = (lambda: card.Card("cpu", kept=None), lambda: card.Card("cpu", kept=None, checks=core.Checked(lib)))  # (as the reference holds it, and by the library)
+    for what, (name, given) in tried["past"].items():
+        with pytest.raises(ValueError, match=f"{name}: a run's scale and offset make more of a small number than"):
+            loaded(given, lib, pool)
+        for a_card in cards:
+            model = a_card().open(given)
+            with pytest.raises(ValueError, match=f"{name}: a run's scale and offset make more of a small number than"):
+                model.hold(0)
+    for what, given in tried["at"].items():
+        loaded(given, lib, pool)
+        for a_card in cards:
+            a_card().open(given).hold(0)
+
+
+def test_a_cards_core_given_the_library_holds_its_pieces_by_it_and_finds_what_the_reference_finds(exported_in_runs, lib, monkeypatch):
+    """A card's core holds a matrix kept in runs, and a product's rows, against the limits the processor's core
+    holds them against, as the reference does it or, given the compiled library's (``Checked``), by that: it
+    then finds of every row what the reference finds, and the reference is asked nothing of a file that is a
+    model's (asked, it would take the seconds the library is there to save)."""
+    from fjotur.engines.whole import card
+
+    asked = collections.Counter()
+    for name in ("refuse_past_limits", "refuse_without_room"):
+        monkeypatch.setattr(engine_runs, name, lambda *given, name=name, really=getattr(engine_runs, name), **more: (asked.update([name]), really(*given, **more))[1])
+
+    def held(checks):
+        model = card.Card("cpu", kept=None, checks=checks).open(exported_in_runs)
+        for piece in [*range(model.layers), "table", "scores"]:
+            model.hold(piece)
+        return model
+
+    as_the_reference = held(None)
+    assert isinstance(as_the_reference.card.checks, card.HeldAsTheReference) and asked["refuse_past_limits"] > 3 and asked["refuse_without_room"] > 3
+    asked.clear()
+    by_the_library = held(core.Checked(lib))
+    assert not asked, asked
+    assert as_the_reference.reaches and list(by_the_library.reaches) == list(as_the_reference.reaches)
+    for names, reach in as_the_reference.reaches.items():
+        assert by_the_library.reaches[names].dtype == reach.dtype == np.int64 and np.array_equal(by_the_library.reaches[names], reach), names
+
+
+@pytest.mark.parametrize("kind", range(len(engine_runs.KINDS)))
+def test_what_a_rows_runs_make_is_judged_as_run_by_run_would(kind):
+    """Whether a matrix has room is whether each of its runs has: its super-block's scale times its own, times the
+    most a small number of its kind is, with its offset's part, at most 2^23 - 1. The check looks at each
+    super-block's largest scale and largest offset, and at each run by itself only where those two together do
+    not show room. Rows made so that each of these decides, with scales at both ends of 8 bits: every lot of them
+    is judged as its runs one by one would be, and what is given for a row is every weight of a super-block as
+    much as its largest scale and offset make of one, or, where runs were looked at, as its largest run does."""
+    a_run, to_a_block, _, scaled, offsets = engine_runs.KINDS[kind]
+    most, wide = engine_runs.MOST[kind], engine_runs.WIDE
+    made = np.random.default_rng(kind)
+    blocks, cols = 3, 3 * a_run * to_a_block
+    decided = collections.Counter()
+    for trial in range(400):
+        rows = int(made.integers(1, 5))
+        run_scale = made.integers(-128, 128, (rows, blocks * to_a_block)).astype(np.int8) if scaled else None
+        run_less = made.integers(0, 256, (rows, blocks * to_a_block)).astype(np.uint8) if offsets else None
+        if scaled and trial % 2:
+            run_scale[made.integers(0, rows), made.integers(0, blocks * to_a_block)] = made.choice([-128, 127])  # (the ends of 8 bits, one of which has no size in 8 bits)
+        near = wide // (most * (int(np.abs(run_scale.astype(np.int64)).max()) if scaled else 1))
+        block_scale = (made.integers(near // 3, near * 4 // 3 + 2, (rows, blocks)) * made.choice([-1, 1], (rows, blocks))).astype(np.int32)
+        block_less = (made.integers(0, 4000 if trial % 3 else 40, (rows, blocks)) * made.choice([-1, 1], (rows, blocks))).astype(np.int32) if offsets else None
+        if trial % 5 == 0:
+            block_scale[:] = block_scale // 4  # (lots that have room at once)
+        if offsets and trial % 4 == 1:  # a super-block's largest scale in one run and its largest offset in another: more together than either run makes
+            run_scale = made.integers(-40, 41, (rows, blocks * to_a_block)).astype(np.int8)
+            alone = np.arange(blocks) * to_a_block + made.integers(0, to_a_block, (rows, blocks))
+            np.put_along_axis(run_scale, alone, made.choice([-128, 127], (rows, blocks)).astype(np.int8), axis=1)
+            np.put_along_axis(run_less, alone, 0, axis=1)
+            block_scale = (np.full((rows, blocks), wide * 9 // 10 // (most * 128)) * made.choice([-1, 1], (rows, blocks))).astype(np.int32)
+            block_less = (np.full((rows, blocks), wide * 3 // 10 // 255) * made.choice([-1, 1], (rows, blocks))).astype(np.int32)
+        of = lambda per_block: np.repeat(np.abs(per_block.astype(np.int64)), to_a_block, axis=1)  # noqa: E731
+        sizes = np.abs(run_scale.astype(np.int64)) if scaled else np.ones((rows, blocks * to_a_block), dtype=np.int64)
+        by_run = of(block_scale) * sizes * most + (of(block_less) * run_less.astype(np.int64) if offsets else 0)
+        in_blocks = lambda per_run: per_run.reshape(rows, blocks, to_a_block).max(axis=2)  # noqa: E731
+        by_block = np.abs(block_scale.astype(np.int64)) * in_blocks(sizes) * most + (np.abs(block_less.astype(np.int64)) * in_blocks(run_less.astype(np.int64)) if offsets else 0)
+        has_room = bool((by_run <= wide).all())
+        shown = "by its super-blocks' largest" if (by_block <= wide).all() else "by its runs only" if has_room else "refused"
+        decided[shown] += 1
+        if not has_room:
+            with pytest.raises(ValueError, match=f"x: a run's scale and offset make more of a small number than .*\\({int(by_run.max() if offsets else by_block.max())}, past {wide}\\)"):
+                engine_runs.refuse_past_limits("x", kind, cols, block_scale, run_scale, run_less, block_less)
+            continue
+        together = engine_runs.refuse_past_limits("x", kind, cols, block_scale, run_scale, run_less, block_less)
+        assert together.dtype == np.int64 and together.tolist() == ((by_block if shown.startswith("by its super") else in_blocks(by_run)).sum(axis=1) * a_run * to_a_block).tolist(), (kind, trial, shown)
+        assert (by_run.sum(axis=1) * a_run <= together).all() and (together <= cols * wide).all()
+    assert decided["refused"] > 20 and decided["by its super-blocks' largest"] > 20, decided
+    assert not offsets or decided["by its runs only"] > 20, decided
+    assert engine_runs.largest_of_each(np.array([[[3, 250, 0], [7, 7, 7]]], dtype=np.uint8)).tolist() == [[250, 7]]
+    with pytest.raises(ValueError, match="x: a matrix kept in runs of .* columns: more than a row's sum is exact for"):
+        engine_runs.refuse_past_limits("x", kind, engine_runs.EXACT_COLUMNS + 1, block_scale, run_scale, run_less, block_less)
+
+
+def said_or_given(check, *given):
+    """What a check gives, or the words it refuses with."""
+    try:
+        made = check(*given)
+    except ValueError as refused:
+        return str(refused)
+    return None if made is None else (str(made.dtype), made.tolist())
+
+
+@pytest.mark.parametrize("kind", range(len(engine_runs.KINDS)))
+def test_the_library_holds_a_matrix_kept_in_runs_against_its_limits_as_the_reference_does(lib, kind, monkeypatch):
+    """The processor's core has its compiled library look through a matrix's scales and offsets where a piece is
+    held. For lots of rows made so that each way of deciding decides (the super-blocks' largest, the runs one by
+    one, refused), gone through a few rows at a time and many, it gives for every row the number the reference
+    gives and refuses what the reference refuses, in its words; the reference is asked only for those words.
+    Arrays that do not lie as the library reads them go to the reference as they come."""
+    a_run, to_a_block, _, scaled, offsets = engine_runs.KINDS[kind]
+    most, wide, really = engine_runs.MOST[kind], engine_runs.WIDE, engine_runs.refuse_past_limits
+    made, checked, decided, asked = np.random.default_rng(100 + kind), core.Checked(lib), collections.Counter(), []
+    monkeypatch.setattr(engine_runs, "refuse_past_limits", lambda *given: asked.append(given[0]) or really(*given))
+    blocks, cols = 3, 3 * a_run * to_a_block
+    for trial in range(600):
+        rows = int(made.integers(1, 9))
+        monkeypatch.setattr(engine_runs, "CHECKED_AT_ONCE", int(made.choice([1, 2 * blocks * to_a_block, 3 * blocks * to_a_block, 1 << 20])))
+        run_scale = made.integers(-128, 128, (rows, blocks * to_a_block)).astype(np.int8) if scaled else None
+        run_less = made.integers(0, 256, (rows, blocks * to_a_block)).astype(np.uint8) if offsets else None
+        if scaled and trial % 2:
+            run_scale[made.integers(0, rows), made.integers(0, blocks * to_a_block)] = made.choice([-128, 127])
+        near = wide // (most * (int(np.abs(run_scale.astype(np.int64)).max()) if scaled else 1))
+        block_scale = (made.integers(near // 3, near * 4 // 3 + 2, (rows, blocks)) * made.choice([-1, 1], (rows, blocks))).astype(np.int32)
+        block_less = (made.integers(0, 4000 if trial % 3 else 40, (rows, blocks)) * made.choice([-1, 1], (rows, blocks))).astype(np.int32) if offsets else None
+        if trial % 5 == 0:
+            block_scale[:] = block_scale // 4
+        if trial % 7 == 0:  # most rows have room at once, and one may not: what is given for the others depends on the lot they are gone through in
+            block_scale[1:] = block_scale[1:] // 8
+        if offsets and trial % 4 == 1:  # a super-block's largest scale in one run and its largest offset in another
+            run_scale = made.integers(-40, 41, (rows, blocks * to_a_block)).astype(np.int8)
+            alone = np.arange(blocks) * to_a_block + made.integers(0, to_a_block, (rows, blocks))
+            np.put_along_axis(run_scale, alone, made.choice([-128, 127], (rows, blocks)).astype(np.int8), axis=1)
+            np.put_along_axis(run_less, alone, 0, axis=1)
+            block_scale = (np.full((rows, blocks), wide * 9 // 10 // (most * 128)) * made.choice([-1, 1], (rows, blocks))).astype(np.int32)
+            block_less = (np.full((rows, blocks), wide * 3 // 10 // 255) * made.choice([-1, 1], (rows, blocks))).astype(np.int32)
+            if trial % 8 == 5:  # (and only the first row so: the others have room at once)
+                block_scale[1:], block_less[1:] = block_scale[1:] // 8, block_less[1:] // 8
+        if trial % 11 == 0:  # the ends of 32 bits, the least of which has no size in 32 bits
+            block_scale[made.integers(0, rows), made.integers(0, blocks)] = made.choice([-(2**31), 2**31 - 1])
+            if offsets:
+                block_less[made.integers(0, rows), made.integers(0, blocks)] = made.choice([-(2**31), 2**31 - 1])
+        given = ("x", kind, cols, block_scale, run_scale, run_less, block_less)
+        want = said_or_given(really, *given)
+        asked.clear()
+        assert said_or_given(checked.past_limits, *given) == want, (kind, trial)
+        assert asked == (["x"] if isinstance(want, str) else []), (kind, trial, asked)  # (asked for its words alone)
+        in_blocks = lambda per_run: per_run.reshape(rows, blocks, to_a_block).max(axis=2)  # noqa: E731
+        sizes = np.abs(run_scale.astype(np.int64)) if scaled else np.ones((rows, blocks * to_a_block), dtype=np.int64)
+        loose = np.abs(block_scale.astype(np.int64)) * in_blocks(sizes) * most + (np.abs(block_less.astype(np.int64)) * in_blocks(run_less.astype(np.int64)) if offsets else 0)
+        decided["refused" if isinstance(want, str) else "by its super-blocks' largest" if want[1] == (loose.sum(axis=1) * a_run * to_a_block).tolist() else
+                "by its runs, of some lot"] += 1
+        if not isinstance(want, str) and (loose <= wide).all(axis=1).any() and not (loose <= wide).all():
+            decided["a row with room at once, in a lot gone through run by run"] += 1
+    assert decided["refused"] > 30 and decided["by its super-blocks' largest"] > 30, decided
+    assert not offsets or (decided["by its runs, of some lot"] > 30 and decided["a row with room at once, in a lot gone through run by run"] > 5), decided
+    # what does not lie as the library reads it: numbers of another kind, numbers not one after another, a shape that is not rows of super-blocks
+    monkeypatch.setattr(engine_runs, "CHECKED_AT_ONCE", 1 << 20)
+    block_scale = np.full((4, blocks), near // 8, dtype=np.int32)
+    run_scale = np.full((4, blocks * to_a_block), 3, dtype=np.int8) if scaled else None
+    run_less = np.full((4, blocks * to_a_block), 2, dtype=np.uint8) if offsets else None
+    block_less = np.full((4, blocks), 5, dtype=np.int32) if offsets else None
+    plain = said_or_given(really, "x", kind, cols, block_scale, run_scale, run_less, block_less)
+    assert not isinstance(plain, str)
+    apart = lambda array: None if array is None else np.repeat(array, 2, axis=0)[::2]  # noqa: E731
+    for what, other in (("of 64 bits", (block_scale.astype(np.int64), run_scale, run_less, block_less)),
+                        ("not one after another", (apart(block_scale), apart(run_scale), apart(run_less), apart(block_less))),
+                        ("a list", (block_scale.tolist(), run_scale, run_less, block_less))):
+        asked.clear()
+        if what == "a list":  # (the reference takes none: so then does this, in the reference's words)
+            with pytest.raises(AttributeError):
+                checked.past_limits("x", kind, cols, *other)
+        else:
+            assert said_or_given(checked.past_limits, "x", kind, cols, *other) == plain, what
+        assert asked == ["x"], what
+    asked.clear()
+    assert "more than a row's sum is exact for" in said_or_given(checked.past_limits, "x", kind, engine_runs.EXACT_COLUMNS + 1, block_scale, run_scale, run_less, block_less)
+    assert asked == ["x"]
+    if scaled:  # runs that are not so many to a super-block (the reference cannot lay them out), or not in rows (it can): neither is handed to the library
+        for refused, other in ((True, np.full((4, blocks * to_a_block + 1), 3, dtype=np.int8)), (False, np.full(4 * blocks * to_a_block, 3, dtype=np.int8))):
+            asked.clear()
+            said = said_or_given(checked.past_limits, "x", kind, cols, block_scale, other, run_less, block_less)
+            assert isinstance(said, str) == refused and said == said_or_given(really, "x", kind, cols, block_scale, other, run_less, block_less) and asked == ["x"], (refused, said)
+    # at the limit and one past it, where the super-blocks' largest decide and where the runs do (the limit set to what these numbers make)
+    block_scale, run_scale = np.full((2, blocks), 1000, dtype=np.int32), np.full((2, blocks * to_a_block), 3, dtype=np.int8) if scaled else None
+    run_less, block_less = (np.zeros((2, blocks * to_a_block), dtype=np.uint8), np.full((2, blocks), 10, dtype=np.int32)) if offsets else (None, None)
+    if scaled:
+        run_scale[1, to_a_block] = 7  # (the second row's second super-block has the largest scale)
+    if offsets:
+        run_less[1, to_a_block + 1] = 9  # (and its largest offset in another run)
+    makes = 1000 * (7 if scaled else 1) * most + (10 * 9 if offsets else 0)  # what that super-block's largest make together
+    alone = max(1000 * 7 * most, 1000 * 3 * most + 10 * 9) if offsets else makes  # and the most a run of it makes by itself
+    for limit, held in ((makes, "at once"), (makes - 1, "by its runs" if offsets else None), (alone, "by its runs" if offsets else "at once"), (alone - 1, None)):
+        monkeypatch.setattr(engine_runs, "WIDE", limit)
+        given = ("x", kind, cols, block_scale, run_scale, run_less, block_less)
+        want = said_or_given(really, *given)
+        assert isinstance(want, str) == (held is None), (kind, limit, held, want)
+        asked.clear()
+        assert said_or_given(checked.past_limits, *given) == want and asked == (["x"] if held is None else []), (kind, limit, held)
+        if held == "by its runs":  # (the first row too is then given by its runs: the two are gone through as one lot)
+            assert want[1][1] == (2 * 1000 * 3 * most + alone) * a_run * to_a_block and want[1][0] == 3 * 1000 * 3 * most * a_run * to_a_block
+
+
+def test_the_library_holds_a_products_rows_against_their_room_as_the_reference_does(lib, monkeypatch):
+    """So with the room a row's sum has to be ended in 64 bits: for reaches, shifts and biases about every limit
+    there is, alone and among rows that have room, with what a sum is multiplied by before and after it is
+    shifted, the compiled library takes what the reference takes and refuses what it refuses, in its words."""
+    limit, really, asked = 2**63 - 1, engine_runs.refuse_without_room, []
+    checked, made, decided = core.Checked(lib), np.random.default_rng(31), collections.Counter()
+    monkeypatch.setattr(engine_runs, "refuse_without_room", lambda *given, **more: asked.append(given[0]) or really(*given, **more))
+    for reach, by, bias, held in ((0, 63, None, True), (0, 64, None, False), (0, -62, None, True), (0, -63, None, False), (limit - 2**62, 63, None, True),
+                                  (limit - 2**62 + 1, 63, None, False), (limit - 1, 1, None, True), (limit, 1, None, False), (limit, 0, None, True), (2**63, 0, None, False),
+                                  (limit >> 9, -9, None, True), ((limit >> 9) + 1, -9, None, False), (1, -62, None, True), (2, -62, None, False),
+                                  (0, 5, limit - 16, True), (0, 5, limit - 15, False), (0, 5, 16 - limit, True), (0, 5, 15 - limit, False),
+                                  (0, 0, -(2**63), False), (0, 0, 1 - 2**63, True), (10**30, 0, None, False), (7, 5, 3 - 2**62, True), (-1, 0, None, False)):
+        for rows in (1, 3):
+            for as_array in (False, True):
+                if as_array and not 0 <= reach < 2**63:
+                    continue
+                most = np.array([0] * (rows - 1) + [reach], dtype=np.int64) if as_array else reach
+                given = ("x", most, np.array(([1] * (rows - 1) if as_array else [by] * (rows - 1)) + [by], dtype=np.int64), None if bias is None else [0] * (rows - 1) + [bias])
+                want = said_or_given(really, *given)
+                assert (want is None) == held, (reach, by, bias, rows, as_array, want)
+                asked.clear()
+                assert said_or_given(checked.without_room, *given) == want and asked == ([] if held else ["x"]), (reach, by, bias, rows, as_array)
+    about = lambda: int(made.choice([0, 1, 2, 3, 2**15, 2**31, 2**40, 2**61, 2**62 - 1, 2**62, limit - 1, limit]) >> int(made.integers(0, 64)))  # noqa: E731
+    for trial in range(30000):
+        rows = int(made.integers(1, 5))
+        by = made.integers(-64, 66, rows) if trial % 3 else made.choice([-63, -62, -61, -1, 0, 1, 2, 62, 63, 64], rows)
+        if trial % 2:
+            by = np.clip(by, -62, 63)
+        reach = np.array([about() for _ in range(rows)], dtype=np.int64) if trial % 4 else about()
+        if trial % 97 == 0:
+            reach = -1 - reach
+        bias = None if trial % 5 == 0 else np.array([about() * int(made.choice([-1, 1])) - int(made.integers(0, 2)) for _ in range(rows)], dtype=np.int64)
+        times = int(made.choice([1, 1, 1, 2, 3, 2**17, 2**40, 0, -1]))
+        shared = int(made.choice([1, 1, 2, 2**16, 2**40, 0]))
+        back = int(made.choice([0, 0, 1, 21, 62, 63, 64, -1, -5, -62, -63]))
+        given = ("x", reach, by.astype(np.int64), bias, times, shared, back)
+        want = said_or_given(really, *given)
+        asked.clear()
+        assert said_or_given(checked.without_room, *given) == want, (trial, given)
+        assert asked == ([] if want is None else ["x"]), (trial, given, asked)
+        decided[("held", "refused")[want is not None], "shared" if shared > 1 else "times" if times > 1 else "plain"] += 1
+    assert all(decided[how, what] > 200 for how in ("held", "refused") for what in ("shared", "times", "plain")), decided
+    # what the library is not handed: one shift for all rows, a reach past 64 bits or without a sign, a bias of another length, numbers past 64 bits
+    for given in (("x", 5, 3), ("x", 5, 64), ("x", np.array([5, 6], dtype=np.uint64), np.array([1, 2])), ("x", 10**30, np.array([1, 2])),
+                  ("x", 5, np.array([1, 2]), None, 2**70), ("x", 5, np.array([1, 2]), None, 1, 2**70, 0), ("x", np.array([5], dtype=np.int64), np.array([1, 2])),
+                  ("x", 5, np.array([1, 2]), [7]), ("x", 5, np.array([1, 2]), [limit])):  # (the last two: one bias for both rows)
+        asked.clear()
+        assert said_or_given(checked.without_room, *given) == said_or_given(really, *given) and asked == ["x"], given
+    asked.clear()
+    assert checked.without_room("x", 5, np.array([], dtype=np.int64)) is None and not asked  # (no rows: nothing to hold)
+
+
+def test_numbers_and_arrays_of_other_kinds_are_held_as_the_reference_holds_them(lib, monkeypatch):
+    """Shifts, biases and reaches that are not 64-bit whole numbers in a row (without a sign, not whole, of fewer
+    bits, of any size, one for all rows, in more rows than one), and scales that are no rows at all: the
+    processor's core takes or refuses each as the reference does, with the same error."""
+    checked, two = core.Checked(lib), np.array([3, 3])
+
+    def said(check, *given):
+        try:
+            made = check(*given)
+        except Exception as error:  # noqa: BLE001 (whatever the reference raises, the core raises)
+            return type(error).__name__, str(error)
+        return None if made is None else made.tolist()
+
+    rows = [("x", 5, np.array([2**64 - 1, 3], dtype=np.uint64)), ("x", 5, np.array([2**63 + 3, 3], dtype=np.uint64)), ("x", 5, np.array([3.5, 3.0])), ("x", 5, np.array([1e30, 3.0])),
+            ("x", 5, np.array([3, 70], dtype=np.int8)), ("x", 5, np.array([True, False])), ("x", 5, np.array([3, 2**70], dtype=object)), ("x", 5, np.array([[3, 4], [5, 64]])),
+            ("x", 5, two, np.array([2**63, 1], dtype=np.uint64)), ("x", 5, two, np.array([1.5, 2.5])), ("x", 5, two, np.array(7)), ("x", 5, two, 7), ("x", 2**63 - 9, two, 7),
+            ("x", np.array([5, 2**63], dtype=np.uint64), two), ("x", np.array([5, 6], dtype=np.int32), two), ("x", np.array(5), two), ("x", np.int64(5), two), ("x", True, two),
+            ("x", 5.5, two), ("x", 2**62, two, None, np.int64(3)), ("x", 5, two, None, 2.5), ("x", 2**40, np.array([-20, -30]), None, 1, np.int64(2), np.int64(-70)),
+            ("x", 2**62, np.array([-1, 0]), None, np.int64(4)), ("x", 2**62, np.array([-1, 0]), None, np.uint8(4)), ("x", 2**61, np.array([0, 0]), None, np.int64(8)), ("x", 5, two, None, True)]
+    # Numbers that do not start where a number of their size may (as a file's bytes may lie), arrays of another
+    # kind than numpy's own (one whose rows multiply as a matrix's, one with some of its numbers left out, one that
+    # says of itself that it is longer than it is), and a bias that is no row of 64-bit numbers beside a shift no core does:
+    def aside(numbers, dtype):
+        """The same numbers of that kind, lying a byte off from where one may start."""
+        numbers = np.asarray(numbers, dtype=dtype)
+        there = np.frombuffer(b"\0" + numbers.tobytes(), dtype=dtype, offset=1).reshape(numbers.shape)
+        assert there.flags.c_contiguous and not there.flags.aligned and np.array_equal(there, numbers)
+        return there
+
+    class Longer(np.ndarray):
+        size = property(lambda self: 2)
+
+    longer = np.array([2**62, -1], dtype=np.int64)[:1].view(Longer)  # (what lies after it is no reach at all)
+    assert longer.size == 2 and isinstance(longer, np.ndarray)
+    left_out = np.ma.masked_array(np.array([2**62, 5], dtype=np.int64), mask=[True, False])
+    none_left = np.ma.masked_array(np.array([5, 5], dtype=np.int64), mask=[True, True])
+    others = [("x", none_left, two), ("x", aside([5, 2**62], np.int64), two), ("x", aside([5, 6], np.int64), two), ("x", 5, aside([3, 64], np.int64)), ("x", 2**62, aside([3, 3], np.int64)),
+             ("x", 5, two, aside([7, -(2**63)], np.int64)), ("x", 5, two, aside([7, -9], np.int64)), ("x", 2**62, two, aside([2**62, 1], np.int64)), ("x", left_out, two), ("x", left_out, np.array([-1, 0])),
+             ("x", longer, two), ("x", longer, np.array([-1, 0])), ("x", np.matrix([[5, 2**62]]), two), ("x", 5, np.matrix([[3, 3]])), ("x", 5, left_out.astype(np.int64) % 60),
+             ("x", 5, two, np.ma.masked_array(np.array([2**63 - 1, 5], dtype=np.int64), mask=[True, False])),
+             ("x", 0, np.array([64]), [2**70]), ("x", -1, np.array([3]), [2**70]), ("x", 0, np.array([3]), [2**70]), ("x", 0, np.array([64]), np.array([2**70], dtype=object)),
+             ("x", 0, np.array([3]), "no bias"), ("x", 0, np.array([3, 3]), [[1, 2], [3]])]
+    for given in rows + others:
+        assert said(checked.without_room, *given) == said(engine_runs.refuse_without_room, *given), given
+    assert sum(isinstance(said(engine_runs.refuse_without_room, *given), tuple) for given in rows + others) >= 16  # (and many of them are refused)
+    # ... and each of those is the reference's to read, not the library's
+    asked, really = [], engine_runs.refuse_without_room
+    monkeypatch.setattr(engine_runs, "refuse_without_room", lambda *given, **more: asked.append(given[0]) or really(*given, **more))
+    for given in others:
+        said(checked.without_room, *given)
+    assert len(asked) == len(others) >= 20
+    monkeypatch.setattr(engine_runs, "refuse_without_room", really)
+    block_scale = np.full((4, 3), 1000, dtype=np.int32)
+    # (a matrix's rows multiplied as a matrix's are past the limits where the same numbers one by one are within them)
+    as_a_matrix = np.matrix([[200_000, 200_000], [0, 0]], dtype=np.int32)
+    some_left_out = np.ma.masked_array(np.array([[1, 2]], dtype=np.int32), mask=[[False, True]])
+    for given in (("x", 2, 512, as_a_matrix, np.ones((2, 32), dtype=np.int8)), ("x", 3, 64, some_left_out), ("x", 3, 96, aside(block_scale, np.int32)),
+                  ("x", 0, 96, block_scale, np.full((4, 48), 3, dtype=np.int8), np.full((4, 48), 3, dtype=np.uint8), aside(block_scale, np.int32)),
+                  ("x", 0, 96, aside(block_scale, np.int32), np.full((4, 48), 3, dtype=np.int8), np.full((4, 48), 3, dtype=np.uint8), block_scale),
+                  ("x", 0, 96, block_scale, np.full((4, 48), 3, dtype=np.int8).view(np.matrix), np.full((4, 48), 3, dtype=np.uint8), block_scale)):
+        assert said(checked.past_limits, *given) == said(engine_runs.refuse_past_limits, *given), given
+        assert checked.held_to_limits(*given)[1] is None if not isinstance(said(checked.past_limits, *given), tuple) else True, given  # (no such array is one the C side is given to read)
+    assert isinstance(said(checked.past_limits, "x", 2, 512, as_a_matrix, np.ones((2, 32), dtype=np.int8)), tuple)  # (refused, as the reference refuses it)
+    assert said(checked.past_limits, "x", 3, 64, some_left_out) == [4096]  # (the number left out is no part of the row's reach, as the reference has it)
+    for given in (("x", 2, 768, block_scale, np.array(3, dtype=np.int8)), ("x", 2, 768, block_scale, np.full((4, 3, 16), 3, dtype=np.int8)), ("x", 2, 768, block_scale, np.zeros((4, 0), dtype=np.int8)),
+                  ("x", 2, 768, block_scale, np.full((4, 3, 8), 3, dtype=np.int8)), ("x", 3, 96, np.zeros((0, 3), dtype=np.int32)), ("x", 3, 96, np.zeros((4, 0), dtype=np.int32)),
+                  ("x", np.int64(3), 96, block_scale), ("x", 3, 96.0, block_scale), ("x", 3, 96, np.full((4, 3, 1), 1000, dtype=np.int32)), ("x", 6, 96, block_scale), ("x", -1, 96, block_scale)):
+        assert said(checked.past_limits, *given) == said(engine_runs.refuse_past_limits, *given), given
+
+
+@pytest.mark.parametrize("which", ["matrices in runs", "8 bits a weight"])
+def test_the_processors_core_holds_its_pieces_by_the_librarys_checks_and_keeps_the_references_numbers(exported_in_runs, exported, lib, pool, which, monkeypatch):
+    """Holding a model, the processor's core asks the reference for nothing where the file is a model's, and what
+    it keeps of each matrix (the most a row's sum can be) is what it keeps where every check is the reference's."""
+    arrays = exported_in_runs if which == "matrices in runs" else exported["runs of 16"]
+    asked = collections.Counter()
+    for name in ("refuse_past_limits", "refuse_without_room"):
+        really = getattr(engine_runs, name)
+        monkeypatch.setattr(engine_runs, name, lambda *given, _name=name, _really=really, **more: asked.update([_name]) or _really(*given, **more))
+    asked.clear()
+    quick = loaded(arrays, lib, pool)
+    for piece in [*range(quick.layers), "table", "scores"]:
+        quick.hold(piece)
+    assert not asked["refuse_past_limits"] and asked["refuse_without_room"] <= 2, asked  # (the scores' one shift for all rows goes to the reference as it comes)
+    monkeypatch.setattr(core.Checked, "held_to_limits", lambda self, *given: (engine_runs.refuse_past_limits(*given), None))
+    monkeypatch.setattr(core.Checked, "without_room", lambda self, *given, **more: engine_runs.refuse_without_room(*given, **more))
+    asked.clear()
+    plain = loaded(arrays, lib, pool)
+    for piece in [*range(plain.layers), "table", "scores"]:
+        plain.hold(piece)
+    assert (asked["refuse_past_limits"] > 0) == (which == "matrices in runs") and asked["refuse_without_room"] > 4 * plain.layers
+    assert quick.reaches.keys() == plain.reaches.keys() and len(plain.reaches) > 4 * plain.layers
+    for name, most in plain.reaches.items():
+        assert np.array_equal(np.asarray(quick.reaches[name]), np.asarray(most)) and np.asarray(quick.reaches[name]).dtype == np.asarray(most).dtype, name
+    # each piece keeps what it kept (the arrays the C side reads are the piece's for as long as it is held) ...
+    kept = [[(type(one).__name__, getattr(one, "nbytes", None)) for one in model.kept[piece]] for model in (quick, plain) for piece in [*range(plain.layers), "table", "scores"]]
+    assert sorted(map(str, sum(kept[:len(kept) // 2], []))) == sorted(map(str, sum(kept[len(kept) // 2:], [])))
+    # ... and what the C side then reads of each matrix is the matrix: the scores of a text are the same, number for number
+    text = its_text(24, 3)
+    read = [list(model.part(model.job(64), tokens=text, wanted=len(text), scores=True)[1]) for model in (quick, plain)]
+    assert len(read[0]) == len(text) and all(np.array_equal(mine, theirs) for mine, theirs in zip(*read, strict=True))
+
+
+def test_what_a_piece_keeps_for_the_library_starts_where_its_numbers_may(exported, lib, pool):
+    """What a piece keeps for the C side to read is numbers one after another, each where a number of its size may
+    start: an array that lies otherwise is copied to where they do, and one that lies so already is kept as it is."""
+    model = loaded(exported["runs of 16"], lib, pool)
+    keep = model._keeper("aside")
+    for dtype in (np.int8, np.int32, np.int64):
+        numbers = np.arange(-3, 4, dtype=dtype)
+        off = np.frombuffer(b"\0" + numbers.tobytes(), dtype=dtype, offset=1)
+        assert off.flags.c_contiguous and (off.flags.aligned == (dtype is np.int8))
+        for given in (off, numbers, numbers.astype(np.int16), numbers[::-1]):
+            at = keep(given, dtype)
+            there = model.kept["aside"][-1]
+            assert at == there.ctypes.data and at % np.dtype(dtype).itemsize == 0 and there.flags.aligned and there.flags.c_contiguous
+            assert there.dtype == dtype and np.array_equal(there, given)
+            assert (there is given) == (given is numbers or (given is off and dtype is np.int8))  # (nothing that lies as it should is copied)
+    del model.kept["aside"]
+
+
+@pytest.mark.parametrize("kept", ["in runs", "8 bits a weight"])
+def test_a_row_whose_bias_and_shift_leave_its_sum_no_room_is_refused_by_both_cores(exported_in_runs, exported, lib, pool, kept):
+    """A row's sum has its bias added and is shifted, in 64 bits: by -62 to 63 places, and with room for the
+    most the sum can be, the bias, and the half that is added before a shift down. A file whose row is shifted by
+    more, or whose bias leaves the sum no room, is refused where the product is held, by the processor's core and
+    by a card's; one whose bias is large and has room is held. What a row's sum can be is reckoned from the
+    scales of its runs: no less than its weights multiplied out come to, and no more than every weight at the
+    most a run can make of one."""
+    from fjotur.engines.whole import card
+
+    arrays = exported_in_runs if kept == "in runs" else exported["runs of 16"]
+    assert ("0.q.runs" in arrays) == (kept == "in runs") and "0.q.b" in arrays
+    limit = 2**63 - 1
+    for reach, by, bias, held in ((0, 63, None, True), (0, 64, None, False), (0, -62, None, True), (0, -63, None, False), (limit - 2**62, 63, None, True),
+                                  (limit - 2**62 + 1, 63, None, False), (limit - 1, 1, None, True), (limit, 1, None, False), (limit, 0, None, True), (2**63, 0, None, False),
+                                  (limit >> 9, -9, None, True), ((limit >> 9) + 1, -9, None, False), (1, -62, None, True), (2, -62, None, False),
+                                  (0, 5, limit - 16, True), (0, 5, limit - 15, False), (0, 5, 16 - limit, True), (0, 5, 15 - limit, False),
+                                  (0, 0, -(2**63), False), (0, 0, 1 - 2**63, True), (10**30, 0, None, False), (7, 5, 3 - 2**62, True)):
+        for rows in (1, 3):  # (alone, and the last of several that have room)
+            given = (np.array([0] * (rows - 1) + [reach], dtype=np.uint64) if reach < 2**64 else reach, [1] * (rows - 1) + [by], None if bias is None else [0] * (rows - 1) + [bias])
+            if reach >= 2**64 and rows > 1:
+                continue
+            with contextlib.nullcontext() if held else pytest.raises(ValueError, match="x: .*the file is not a model's"):
+                engine_runs.refuse_without_room("x", *given)
+    with pytest.raises(ValueError, match="x: a row's sum can be 9223372036854775808, more than 64 bits hold"):  # (not taken for a small one, its bias added around 2^64)
+        engine_runs.refuse_without_room("x", np.array([2**63, 5], dtype=np.uint64), [0, 0], [-(2**63), 0])
+    assert engine_runs.VALUE_MOST == 127 * 259 == int(integer_spec.narrowed(torch.tensor([[-32768]]), 1)[1].item()) * 127 and engine_runs.value_most(0) == engine_runs.VALUE_MOST
+    for mix in (32, 64, 256):  # (values mixed first: so many 16-bit numbers added up, narrowed)
+        narrow, step = integer_spec.narrowed(torch.tensor([[-32768 * mix]]), 1)
+        assert engine_runs.value_most(mix) == 127 * int(step.item()) >= int((narrow * step).abs().item()) >= 32768 * mix
+    if kept == "in runs":
+        for name in ("0.q", "0.v", "0.o"):
+            kind = runs.KINDS[int(arrays[name + ".runs"][0])]
+            parts = {what: arrays.get(f"{name}.{what}") for what in ("block.scale", "run.scale", "run.less", "block.less")}
+            weights = runs.multiplied_out(kind, arrays[name + ".small"], parts["block.scale"], parts["block.less"], parts["run.scale"], parts["run.less"])
+            together = engine_runs.refuse_past_limits(name, runs.KINDS.index(kind), weights.shape[1], parts["block.scale"], parts["run.scale"], parts["run.less"], parts["block.less"])
+            assert together.shape == (len(weights),) and (np.abs(weights).sum(axis=1) <= together).all() and (together <= weights.shape[1] * runs.WIDE).all() and together.max() > 0
+    refused = {"shifted by more places down": ({"0.q.f": arrays["0.q.f"] + 200}, "0.q: a row's sum is shifted by"),
+               "shifted by more places up": ({"0.q.f": arrays["0.q.f"] - 200}, "0.q: a row's sum is shifted by"),
+               "a bias as large as 64 bits hold": ({"0.q.b": np.where(np.arange(len(arrays["0.q.b"])) == 3, limit, arrays["0.q.b"])}, "0.q: row 3's sum, as much as .* has no room to be shifted"),
+               "a bias the least 64 bits hold": ({"0.q.b": np.where(np.arange(len(arrays["0.q.b"])) == 5, -(2**63), arrays["0.q.b"])}, "0.q: row 5's sum, as much as .* has no room to be shifted")}
+    cards = (lambda: card.Card("cpu", kept=None), lambda: card.Card("cpu", kept=None, checks=core.Checked(lib)))  # (as the reference holds it, and by the library)
+    for what, (changed, said) in refused.items():
+        given = {**arrays, **changed}
+        with pytest.raises(ValueError, match=said):
+            loaded(given, lib, pool)
+        for a_card in cards:
+            model = a_card().open(given)
+            with pytest.raises(ValueError, match=said):
+                model.hold(0)
+    given = {**arrays, "0.q.b": np.where(np.arange(len(arrays["0.q.b"])) % 2, 2**61, -(2**61))}  # (large, and with room)
+    loaded(given, lib, pool)
+    for a_card in cards:
+        a_card().open(given).hold(0)
+
+
+def test_a_curves_table_that_is_not_whole_or_past_its_curve_is_refused_by_both_cores(exported_two_kinds, lib, pool):
+    """A core reads a curve from a table by a number it has cut to the table's range, so the table must be there at
+    its full length; and what it reads goes on as the curve's value, so no number may be past what the curve
+    gives. A file without one of the four, with one a number short or long, not of whole numbers, or with a number
+    past its curve at either end, is refused by the processor's core and by a card's as they open it; one whose
+    numbers are at the ends of what the curve gives is opened. The lengths and ends are the spec's."""
+    from fjotur.engines.whole import card, curves
+
+    arrays = exported_two_kinds
+    assert (curves.TOP, curves.SLOWEST, curves.FASTEST) == (integer_spec.TOP, integer_spec.SLOWEST, integer_spec.FASTEST)
+    assert curves.CURVES["sigmoid"][2] == 2**16 and curves.CURVES["keep"][2] == 2**integer_spec.KEEPS - 1 and set(curves.CURVES) == {"sigmoid", "soft", "keep", "exp"}
+    assert int(arrays["exp"][0]) == curves.CURVES["exp"][2] and int(arrays["exp"][-1]) == 0  # (e^0 of 2^16 down to nothing: the table's ends)
+    for name, (length, least, most) in curves.CURVES.items():
+        table = arrays[name]
+        assert table.shape == (length,) and least <= table.min() and table.max() <= most and curves.given(arrays, name) is not None
+        wide = table.astype(np.int64)
+
+        def one(at, value):
+            changed = wide.copy()
+            changed[at] = value
+            return changed
+
+        refused = {"none": (None, f"{name}: the model reads this table and the file has none"),
+                   "a number short": (table[:-1], f"{name}: (a table of {length} whole numbers is read|by what the file says of its model it is of {length})"),
+                   "a number long": (np.concatenate([table, table[-1:]]), f"{name}: (a table of {length} whole numbers is read|by what the file says of its model it is of {length})"),
+                   "two rows of it": (np.stack([table, table]), f"{name}: (a table of {length} whole numbers is read|by what the file says of its model it is of {length})"),
+                   "not whole numbers": (table.astype(np.float32), f"{name}: (a table of {length} whole numbers is read|written as numbers of the kind float32)"),
+                   "one past the most, at its end": (one(-1, most + 1), f"{name}: its numbers go from .* to {most + 1}, and the curve gives"),
+                   "one past the least, at its start": (one(0, least - 1), f"{name}: its numbers go from {least - 1} to .*, and the curve gives"),
+                   "one past the most, in the middle": (one(length // 2, most + 1), f"{name}: its numbers go from .* to {most + 1}, and the curve gives")}
+        for what, (changed, said) in refused.items():
+            given = {key: value for key, value in arrays.items() if key != name} if changed is None else {**arrays, name: changed}
+            with pytest.raises(ValueError, match=said + ".*the file is not a model's"):
+                curves.given(given, name)
+            with pytest.raises(ValueError, match=said):
+                loaded(given, lib, pool)
+            with pytest.raises(ValueError, match=said):
+                card.Card("cpu", kept=None).open(given)
+        first = curves.FIRST_AT_LEAST.get(name, least)
+        given = {**arrays, name: one(0, first)}  # (the ends of what the curve gives, both in one table)
+        given[name][-1] = most
+        loaded(given, lib, pool)
+        card.Card("cpu", kept=None).open(given)
+        if first != least:  # a score at the largest that counts for nothing: the parts of a position's keys would add up to nothing, and they are divided by their sum
+            for opens in (lambda given: curves.given(given, name), lambda given: loaded(given, lib, pool), lambda given: card.Card("cpu", kept=None).open(given)):
+                with pytest.raises(ValueError, match=f"{name}: its first number is {least}, and the curve gives at least {first} there: the file is not a model's"):
+                    opens({**arrays, name: one(0, least)})
+    assert curves.FIRST_AT_LEAST == {"exp": 1}
+
+
+def curve_of_a_layer_refused(arrays, name, lib, pool):  # noqa: F811
+    """See both cores refuse the file as they open it when the table called ``name`` (a feed-forward step's own
+    curve, in whichever layer) is not there, a number short or long, not one row, not of whole numbers, or has a
+    number past a value either way; and open it with the table's numbers at the ends of a value."""
+    from fjotur.engines.whole import card, curves
+
+    length, least, most = curves.OF_A_LAYER
+    table = np.asarray(arrays[name])
+    assert (length, least, most) == (2 * integer_spec.TOP + 1, -integer_spec.TOP, integer_spec.TOP)
+    assert table.shape == (length,) and table.dtype == np.int16 and least <= table.min() and table.max() <= most
+    wide = table.astype(np.int64)
+
+    def one(at, value, kind=np.int64):
+        changed = wide.copy()
+        changed[at] = value
+        return changed.astype(kind)
+
+    refused = {"a number short": (table[:-1], f"{name}: (a table of {length} whole numbers is read|by what the file says of its model it is of {length})"),
+               "none": (None, f"{name}: the model reads this table and the file has none"),
+               "a number long": (np.concatenate([table, table[-1:]]), f"{name}: (a table of {length} whole numbers is read|by what the file says of its model it is of {length})"),
+               "two rows of it": (np.stack([table, table]), f"{name}: (a table of {length} whole numbers is read|by what the file says of its model it is of {length})"),
+               "as many numbers, as a row of a table of rows": (table[None], f"{name}: (a table of {length} whole numbers is read|by what the file says of its model it is of {length})"),
+               "not whole numbers": (table.astype(np.float32), f"{name}: (a table of {length} whole numbers is read|written as numbers of the kind float32)"),
+               "one past the most, at its end": (one(-1, most + 1), f"{name}: its numbers go from .* to {most + 1}, and the curve gives"),
+               "one past the least, in 16 bits still": (one(0, least - 1, np.int16), f"{name}: its numbers go from {least - 1} to .*, and the curve gives"),
+               "one far past the most, in the middle": (one(length // 2, 2**16 + 7), f"{name}: its numbers go from .* to {2**16 + 7}, and the curve gives")}
+    for what, (changed, said) in refused.items():
+        given = {key: value for key, value in arrays.items() if key != name} if changed is None else {**arrays, name: changed}
+        with pytest.raises(ValueError, match=said + ".*the file is not a model's"):
+            loaded(given, lib, pool)
+        with pytest.raises(ValueError, match=said):
+            card.Card("cpu", kept=None).open(given)
+    ends = one(0, least, np.int16)  # (the ends of a value, both in one table)
+    ends[-1] = most
+    loaded({**arrays, name: ends}, lib, pool)
+    card.Card("cpu", kept=None).open({**arrays, name: ends})
+
+
+def test_a_layers_own_curve_that_is_short_or_past_a_value_is_refused_by_both_cores(exported, exported_mixture, lib, pool):
+    """A feed-forward step puts its gate through a curve read from the layer's own table, by the gate cut to a
+    value: so the table has a number for every value, and each of them is a value. The expert every position goes
+    through, where a model has one, has such a table of its own. A file in which one of them, in whichever layer,
+    is not so is refused by the processor's core and by a card's as they open it, with the same words; one whose
+    numbers are at the ends of a value is opened."""
+    arrays = exported["runs of 16"]
+    last = int(arrays["shape"][0]) - 1
+    assert last > 0
+    for layer in (0, last):
+        curve_of_a_layer_refused(arrays, f"{layer}.curve", lib, pool)
+    shared = exported_mixture["a mixture named apart with a shared expert, runs of 16"]
+    last = int(shared["shape"][0]) - 1
+    for name in (f"{last}.shared.curve", "0.shared.curve", f"{last}.curve"):
+        curve_of_a_layer_refused(shared, name, lib, pool)
+    apart = exported_mixture["a mixture, runs of 16"]  # (no expert every position goes through: no table of one is asked for)
+    assert "0.shared.curve" not in apart
+    loaded(apart, lib, pool)
+
+
+def a_member(array):
+    """An array as a member of a file of arrays holds it."""
+    held = io.BytesIO()
+    np.save(held, array)
+    return held.getvalue()
+
+
+def test_a_file_with_a_member_that_is_not_one_array_by_its_name_is_refused_by_both_cores(exported, tmp_path, lib, pool):
+    """What a core checks of a file it reads from each array's header, by the array's name; what it then computes
+    with it reads by the name as well. In a file that has, beside the member an array is written as, another that
+    goes by the same name (the name without ".npy", or the same member twice), the two need not be the same
+    array: so such a file is refused by both cores as they open it, wherever in the file the other lies; and so
+    is one with a member that is no array's, and one in which a member goes by another name where it lies than
+    in the file's list. The same arrays, each written once, are opened."""
+    from fjotur.engines.whole import card
+    from fjotur.engines.whole import stored as engine_stored
+
+    arrays = exported["runs of 16"]
+    name = "0.q.w"
+    wider = a_member(arrays[name].astype(np.int16))  # (not the kind of number a core reads weights as)
+    members = [(key + ".npy", a_member(value)) for key, value in arrays.items()]
+    at = [key for key, _ in members].index(name + ".npy")
+    files = {"as it is written": (members, None),
+             "the name without .npy, before": ([(name, wider), *members], f"{name}: .* this one is not called so"),
+             "the name without .npy, after": ([*members, (name, wider)], f"{name}: .* this one is not called so"),
+             "the name without .npy, right after its array": ([*members[:at + 1], (name, wider), *members[at + 1:]], f"{name}: .* this one is not called so"),
+             "the same member twice, the other first": ([(name + ".npy", wider), *members], f"{name}.npy: .* this one comes twice"),
+             "the same member twice, the other last": ([*members, (name + ".npy", wider)], f"{name}.npy: .* this one comes twice"),
+             "a member that is no array's": ([*members, ("notes.txt", b"nothing")], "notes.txt: .* this one is not called so"),
+             "another name where it lies than in the list": (members, f"{name}.npy: this member of the file cannot be read as the file's list has it")}
+    for what, (inside, said) in files.items():
+        path = tmp_path / f"{list(files).index(what)}.npz"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # (the library that writes the file says a name comes twice)
+            with zipfile.ZipFile(path, "w") as file:
+                for called, bytes_ in inside:
+                    file.writestr(called, bytes_)
+        if what == "another name where it lies than in the list":  # the name before the member itself, as long as the list's and not it
+            whole, there, other = path.read_bytes(), (name + ".npy").encode(), b"0.q.x.npy"
+            assert whole.count(there) == 2 and len(other) == len(there)
+            path.write_bytes(whole.replace(there, other, 1))
+            with zipfile.ZipFile(path) as file:
+                assert name + ".npy" in file.namelist() and "0.q.x.npy" not in file.namelist()
+        for opens in (core.written_of, lambda given: loaded(given, lib, pool), lambda given: card.Card("cpu", kept=None).open(given)):
+            with np.load(path) as given:
+                if said is None:
+                    opens(given)
+                else:
+                    with pytest.raises(ValueError, match=said + ".*: the file is not a model's"):
+                        opens(given)
+        # ... and whoever takes the arrays where they lie, having looked at nothing before, is refused the same file
+        if said is None:
+            lying = engine_stored.where_they_lie(path)
+            assert set(lying.at) == set(arrays) and np.array_equal(lying.get(name), arrays[name])
+        else:
+            there = "where it lies in the file this member goes by another name than in the file's list" if "cannot be read" in said else said.split(": ", 1)[1]
+            with pytest.raises(engine_stored.NotAModels, match=f"{said.split(':')[0]}: .*{there}: the file is not a model's"):
+                engine_stored.where_they_lie(path)
+
+
+def test_a_file_written_in_another_kind_of_number_than_a_models_is_refused_by_both_cores(exported, exported_mixture, lib, pool):
+    """A model's file is whole numbers of 8, 16, 32 or 64 bits with a sign, or of 8 without: what the checks and
+    the cores reckon in holds every one of them as it is. A file with an array of another kind (not whole, of
+    more bits without a sign, the other way round in its bytes, not numbers at all) is refused by both cores as
+    they open it, whichever array it is: brought to the kind that is reckoned in, such a number can come out as
+    another, and a check then passes what the file does not say."""
+    from fjotur.engines.whole import card
+
+    arrays = exported["runs of 16"]
+    assert core.WRITTEN_AS == {np.dtype(kind) for kind in ("int8", "uint8", "int16", "int32", "int64")}
+    for made in (arrays, exported_mixture["a mixture named apart with a shared expert, runs of 16"]):
+        assert {np.asarray(value).dtype for value in made.values()} <= core.WRITTEN_AS  # (what the reference writes)
+    core.refuse_other_numbers({kind.name: kind for kind in core.WRITTEN_AS})
+    others = ("uint64", "uint32", "uint16", "float16", "float32", "float64", "bool", ">i2", ">i4", ">i8", "complex64", "<U4", "S4", "object")
+    for name in ("shape", "q.f", "exp", "0.curve", "embed.f"):
+        assert name in arrays
+        for other in others:
+            said = f"{name}: written as numbers of the kind {np.dtype(other)}, where a model's file has whole numbers"
+            with pytest.raises(ValueError, match=said):
+                core.refuse_other_numbers({**{key: np.asarray(value).dtype for key, value in arrays.items()}, name: np.dtype(other)})
+            if other in ("<U4", "S4", "object", "complex64"):
+                continue
+            with np.errstate(over="ignore"):  # (a kind too narrow for the numbers: the file is refused for the kind, whatever they come to)
+                given = {**arrays, name: np.asarray(arrays[name]).astype(other)}
+            with pytest.raises(ValueError, match=said + ".*: the file is not a model's"):
+                loaded(given, lib, pool)
+            with pytest.raises(ValueError, match=said):
+                card.Card("cpu", kept=None).open(given)
+    # a number that is another once it has a sign: a product's shift of 2^64 - 1 would be taken for -1
+    wrapped = np.asarray(arrays["q.f"]).astype(np.uint64)
+    wrapped[0] = 2**64 - 1
+    for opens in (lambda given: loaded(given, lib, pool), lambda given: card.Card("cpu", kept=None).open(given)):
+        with pytest.raises(ValueError, match="q.f: written as numbers of the kind uint64"):
+            opens({**arrays, "q.f": wrapped})
+    # ... and the kinds a model's file has, where the numbers fit them, are the same model
+    narrower = {**arrays, "q.f": np.asarray(arrays["q.f"]).astype(np.int8), "exp": np.asarray(arrays["exp"]).astype(np.int64), "0.curve": np.asarray(arrays["0.curve"]).astype(np.int32)}
+    loaded(narrower, lib, pool)
+    card.Card("cpu", kept=None).open(narrower)
+    # a matrix's kind of runs that is no whole number, asked of the check itself
+    for bad in (np.array([0.75]), np.array([], dtype=np.int64), np.array(0), np.array(["0"])):
+        with pytest.raises(ValueError, match="x: the kind of runs it is kept in .* is a whole number, and the file's is .*: the file is not a model's"):
+            engine_runs.refuse_unless_computed({"x.runs": bad, "x.small": np.zeros(1, np.uint8)}, engine_runs.VALUES_RUN, 0, len(engine_runs.KINDS))
+
+
+def test_scores_on_a_grid_the_table_of_exp_is_not_read_by_are_refused_by_both_cores(exported, exported_mixture, lib, pool):
+    """What a key counts for is read from the table of exp by how far its score is under the best, brought to
+    128ths by a shift of the scores' grid less 7; what an expert counts for, by its router's scores, the same
+    way. A grid so coarse or so fine that the shift does not leave that number within 64 bits is refused by both
+    cores as they open the file, in whichever layer: what the table would be read by is then not how far under
+    the best the score is. So is one so fine that a query's sum against a key has no room to be shifted onto
+    it. On the grids at the ends of what is let through a text is read as the reference reads it; a file that
+    says the grid every model has had is the same model."""
+    from fjotur.engines.whole import card
+    from fjotur.engines.whole import shifts as engine_shifts
+
+    coarsest, finest = engine_shifts.COARSEST_SCORES, engine_shifts.FINEST_SCORES
+    assert (coarsest, finest) == (-31, 69) and (2**24 << (7 - coarsest)) == 2**62 and coarsest <= engine_shifts.SCORE <= finest
+    engine_shifts.refuse_scores_grid("x", coarsest), engine_shifts.refuse_scores_grid("x", finest)
+    arrays = exported["runs of 16"]
+    layers = int(arrays["shape"][0])
+    assert "score.f" not in arrays and layers > 1
+    opens = (lambda given: loaded(given, lib, pool), lambda given: card.Card("cpu", kept=None).open(given))
+    for layer in (0, layers - 1):
+        for fine in (coarsest - 1, finest + 1, -(10**6), 2**40):
+            said = np.full(layers, engine_shifts.SCORE, dtype=np.int64)
+            said[layer] = fine
+            for open_ in opens:
+                with pytest.raises(ValueError, match=f"layer {layer}: its attention's scores .* are kept {fine} bits fine, and .* from {coarsest} to {finest} bits fine: the file is not a model's"):
+                    open_({**arrays, "score.f": said})
+    for open_ in opens:
+        open_({**arrays, "score.f": np.full(layers, engine_shifts.SCORE, dtype=np.int64)})
+    # A query against a key, summed over a head's columns, is shifted onto the scores' grid, and has room for that in
+    # 64 bits: the finest grid that leaves it room is opened, and the next is refused by both cores.
+    _, width, heads, _ = (int(n) for n in arrays["shape"])
+    assert "layout" not in arrays
+
+    def has_room(fine):
+        return all(((width // heads) * 32767 * 32767) << max(fine - (int(arrays["q.f"][n]) + int(arrays["k.f"][n]) + 3), 0) < 2**63 for n in range(layers))
+
+    last = max(fine for fine in range(engine_shifts.SCORE, finest + 1) if has_room(fine))
+    assert engine_shifts.SCORE + 16 < last < finest
+    for open_ in opens:
+        with pytest.raises(ValueError, match=r"layer \d+: a query against a key \(the file's 'q.f', 'k.f' and 'score.f'\): .* has no room to be shifted by -\d+ places in 64 bits: the file is not a model's"):
+            open_({**arrays, "score.f": np.full(layers, last + 1, dtype=np.int64)})
+    # ... and grids of queries and keys that leave no shift at all (their sum past what 64 bits hold) are refused the same way
+    far = {key: np.full(layers, 2**63 - 1, dtype=np.int64) for key in ("q.f", "k.f")}
+    for open_ in opens:
+        with pytest.raises(ValueError, match=f"layer 0: a query against a key .*: a row's sum is shifted by {2**64 - 2 + 3 - engine_shifts.SCORE} places, and a core shifts by -62 to 63: the file is not a model's"):
+            open_({**arrays, **far})
+    # a text read at the ends of what is let through, and where the shift is of 31 and 32 bits either way: both cores give the reference's scores
+    for fine in (coarsest, 7 - 32, 7 - 31, 7 + 31, 7 + 32, last):
+        given = {**arrays, "score.f": np.full(layers, fine, dtype=np.int64)}
+        with torch.no_grad():
+            want = integer_spec.Reference(given).forward(SHORT, at=list(range(len(SHORT)))).numpy()
+        assert np.array_equal(loaded(given, lib, pool).read(SHORT, wanted=len(SHORT), scores=True)[1], want), fine
+        on_a_card = card.Card("cpu", kept=None).open(given)
+        for piece in [*range(on_a_card.layers), "table", "scores"]:
+            on_a_card.hold(piece)
+        assert np.array_equal(on_a_card.part(on_a_card.job(64), tokens=SHORT, wanted=len(SHORT), scores=True)[1], want), fine
+    mixture = exported_mixture["a mixture named apart with a shared expert, runs of 16"]
+    layers = int(mixture["shape"][0])
+    assert mixture["route.f"].shape == (layers,) and all(coarsest <= int(n) <= finest for n in mixture["route.f"])
+    for layer in (0, layers - 1):
+        for fine in (coarsest - 1, finest + 1):
+            said = np.asarray(mixture["route.f"]).astype(np.int64)
+            said[layer] = fine
+            for open_ in opens:
+                with pytest.raises(ValueError, match=f"layer {layer}: its router's scores .* are kept {fine} bits fine"):
+                    open_({**mixture, "route.f": said})
+
+
+def test_tables_of_turnings_that_are_short_or_past_one_are_refused_by_both_cores(exported, lib, pool):
+    """A layer turns a head's columns by a cosine and a sine read by the position and the pair of columns: so the
+    two tables have a row for every position and a column for every pair, and no number of them is past one
+    (2^14) either way. A file whose tables are not so is refused by both cores as they open it, with the same
+    words; one whose numbers are at one, either way, is opened."""
+    from fjotur.engines.whole import card, curves
+    from fjotur.engines.whole import shifts as engine_shifts
+
+    arrays = exported["runs of 16"]
+    cos, sin = arrays["cos"], arrays["sin"]
+    assert cos.shape == sin.shape and cos.max() == curves.ONE == 2**14 and min(cos.min(), sin.min()) >= -curves.ONE
+
+    def one(table, value):
+        changed = table.astype(np.int32)
+        changed[len(table) // 2, -1] = value
+        return changed
+
+    refused = {"no sines": ({"sin": None}, "cos, sin: the model's layers are turned by these tables and the file has not both"),
+               "sines a pair of columns short": ({"sin": sin[:, :-1]}, "(layer 0 turns .* its table of turnings .* is not of|(cos|sin): by what the file says of its model it is of)"),
+               "cosines a pair of columns short": ({"cos": cos[:, :-1]}, "(layer 0 turns .* its table of turnings .* is not of|(cos|sin): by what the file says of its model it is of)"),
+               "both a pair of columns short": ({"cos": cos[:, :-1], "sin": sin[:, :-1]}, "(layer 0 turns .* its table of turnings .* is not of|(cos|sin): by what the file says of its model it is of)"),
+               "sines a position short": ({"sin": sin[:-1]}, "(layer 0 turns .* its table of turnings .* is not of|(cos|sin): by what the file says of its model it is of)"),
+               "not whole numbers": ({"cos": cos.astype(np.float32)}, "(cos, sin: tables of whole numbers, .* are read|cos: written as numbers of the kind float32)"),
+               "a row of them only": ({"cos": cos[0], "sin": sin[0]}, "(cos, sin: tables of whole numbers, .* are read|cos: by what the file says of its model it is of)"),
+               "a cosine past one": ({"cos": one(cos, curves.ONE + 1)}, f"cos, sin: their numbers go from .* to {curves.ONE + 1}, and a cosine or a sine is within"),
+               "a sine past one the other way": ({"sin": one(sin, -curves.ONE - 1)}, f"cos, sin: their numbers go from {-curves.ONE - 1} to .*, and a cosine or a sine is within")}
+    for what, (changed, said) in refused.items():
+        given = {key: value for key, value in {**arrays, **changed}.items() if value is not None}
+        with pytest.raises(ValueError, match=said):
+            curves.turnings(given, engine_shifts.layouts(given))
+        with pytest.raises(ValueError, match=said):
+            loaded(given, lib, pool)
+        with pytest.raises(ValueError, match=said):
+            card.Card("cpu", kept=None).open(given)
+    given = {**arrays, "cos": one(cos, -curves.ONE), "sin": one(sin, curves.ONE)}  # (at one, either way)
+    loaded(given, lib, pool)
+    card.Card("cpu", kept=None).open(given)
+    fewer = {**arrays, "cos": cos[:-1], "sin": sin[:-1]}  # (both a position short: the same model, for texts a position shorter)
+    loaded(fewer, lib, pool)
+    card.Card("cpu", kept=None).open(fewer)
+
+
+def test_tables_of_turnings_of_which_one_is_empty_are_judged_by_the_other():
+    """A table of cosines or of sines with no numbers in it has no least and no most: the other's are then what
+    is judged, and a layer that turns still finds the empty one short. (One of them empty and the other past one
+    would else go through, or be refused in other words than a model's file is.)"""
+    import types
+
+    from fjotur.engines.whole import curves
+
+    turning, still = [types.SimpleNamespace(table="", turned=8)], [types.SimpleNamespace(table="", turned=0)]
+    whole, empty, past = np.zeros((8, 4), dtype=np.int16), np.empty((8, 0), dtype=np.int16), np.full((8, 1), 10**6, dtype=np.int32)
+    for cos, sin in ((whole, empty), (empty, whole)):
+        with pytest.raises(ValueError, match="layer 0 turns 8 columns of a head by the position, and its table of turnings .* is not of 8 positions by 4 pairs"):
+            curves.turnings({"cos": cos, "sin": sin}, turning)
+    for cos, sin in ((empty, past), (past, empty)):
+        with pytest.raises(ValueError, match="cos, sin: their numbers go from 1000000 to 1000000, and a cosine or a sine is within 16384 either way: the file is not a model's"):
+            curves.turnings({"cos": cos, "sin": sin}, still)
+    assert [table.shape for table in curves.turnings({"cos": empty, "sin": empty}, still)[""]] == [(8, 0), (8, 0)]  # (a model none of whose layers turns)
+
+
+def test_a_mixing_of_values_that_would_go_past_them_is_refused_by_both_cores(exported_wide, lib, pool):
+    """A model whose values are mixed gives each column a sign and then takes sums and differences inside every
+    block of columns, in place: so its block is a power of two, each product's columns are a whole number of
+    blocks, and there is a sign, +1 or -1, for every column of the widest product. A file that says otherwise
+    (a block that is no power of two; signs a column short, not whole numbers, not signs, or none) is refused by
+    both cores as they open it, and a product whose columns are not a whole number of blocks by the processor's
+    core as it holds the product. (A card's core mixes by a product of the library's, which says so itself.)"""
+    from fjotur.engines.whole import card
+    from fjotur.engines.whole import shifts as engine_shifts
+
+    arrays = exported_wide
+    block, signs = int(arrays["values.mix"][0]), arrays["mix.signs"]
+    widest = max(value.shape[-1] for key, value in arrays.items() if key.endswith(".w"))
+    assert block == 32 and len(signs) == widest and WIDE % block == 0 and WIDE % (2 * block) and set(np.unique(signs)) == {-1, 1}
+    assert engine_shifts.mixed_said(arrays) == block and engine_shifts.mixed_said({key: value for key, value in arrays.items() if key != "values.mix"}) == 0
+
+    def one(at, value):
+        changed = signs.astype(np.int64)
+        changed[at] = value
+        return changed
+
+    def without(at, value):
+        changed = np.ones(len(signs), dtype=np.uint64)
+        changed[at] = value
+        return changed
+
+    # asked of the checks themselves, which a core comes to after it has seen the kinds of number the file is written in
+    for bad, said in ((without(0, 2**64 - 1), r"a sign is \+1 or -1, and the file's go from 1 to 18446744073709551615"), (without(widest - 1, 2**63), r"a sign is \+1 or -1"),
+                      (np.full(len(signs), 255, dtype=np.uint8), r"a sign is \+1 or -1, and the file's go from 255 to 255")):
+        with pytest.raises(ValueError, match="mix.signs: " + said + ".*: the file is not a model's"):
+            engine_shifts.signs_said({**arrays, "mix.signs": bad}, block, widest)
+    for good in (np.ones(len(signs), dtype=np.uint8), signs.astype(np.int8), signs.astype(np.int64)):
+        assert engine_shifts.signs_said({**arrays, "mix.signs": good}, block, widest) is good
+    for bad in (np.array([32.75]), np.array(["32"]), np.array([32, 24]), np.array([], dtype=np.int32), np.array(32, dtype=np.int32), np.array([np.inf])):
+        with pytest.raises(ValueError, match="the block its values are mixed in .* is one whole number, and the file's is .*: the file is not a model's"):
+            engine_shifts.mixed_said({**arrays, "values.mix": bad})
+    refused = {"a block that is no power of two": ({"values.mix": np.array([24])}, "mixed in blocks of 24 columns .*a block is a power of two"),
+               "a block of no columns": ({"values.mix": np.array([0])}, "mixed in blocks of 0 columns .*a block is a power of two"),
+               "a block of 16-bit values that adds up past the limit": ({"values.mix": np.array([1024])}, r"a block of 1024 16-bit values can add up past 2\^24"),
+               "signs a column short": ({"mix.signs": signs[:-1]}, f"(mix.signs: a sign for each of the widest product's {widest} columns is read|its values are mixed in blocks of .* columns by {len(signs) - 1} signs)"),
+               "signs that are not whole numbers": ({"mix.signs": signs.astype(np.float32)}, "mix.signs: written as numbers of the kind float32"),
+               "a sign that is none, of 64 bits without one": ({"mix.signs": without(0, 2**64 - 1)}, "mix.signs: written as numbers of the kind uint64"),
+               "a block that is no whole number": ({"values.mix": np.array([32.75])}, "values.mix: written as numbers of the kind float64"),
+               "two signs a column": ({"mix.signs": np.stack([signs, signs], axis=1)}, "mix.signs: a sign for each of the widest product's .* columns is read"),
+               "a sign of nothing": ({"mix.signs": one(3, 0)}, r"mix.signs: a sign is \+1 or -1, and the file's go from -1 to 1"),
+               "a sign of two": ({"mix.signs": one(widest - 1, 2)}, r"mix.signs: a sign is \+1 or -1, and the file's go from -1 to 2"),
+               "a sign of three the other way": ({"mix.signs": one(0, -3)}, r"mix.signs: a sign is \+1 or -1, and the file's go from -3 to 1"),
+               "no signs": ({"mix.signs": None}, "its values are mixed (and the file has no signs for their columns|in blocks of 32 columns by 0 signs)")}
+    for what, (changed, said) in refused.items():
+        given = {key: value for key, value in {**arrays, **changed}.items() if value is not None}
+        with pytest.raises(ValueError, match=said):
+            loaded(given, lib, pool)
+        with pytest.raises(ValueError, match=said):
+            card.Card("cpu", kept=None).open(given)
+    # a block the widest product is not a whole number of: the processor's core, which mixes in place, refuses the product as it holds it
+    with pytest.raises(ValueError, match=f"(down: )?its values are mixed in blocks of {2 * block} columns(, and its {WIDE} columns are not a whole number of them| by {len(signs)} signs, over matrices up to {WIDE} wide)"):
+        loaded({**arrays, "values.mix": np.array([2 * block])}, lib, pool)
+    engine_shifts.refuse_part_of_a_block("x", 4 * block, block), engine_shifts.refuse_part_of_a_block("x", 5, 0)
+    longer = {**arrays, "mix.signs": np.concatenate([signs, signs[:5]])}  # (signs for more columns than any product has: the first ones are read)
+    loaded(longer, lib, pool)
+    card.Card("cpu", kept=None).open(longer)
+
+
+def test_weights_written_as_another_kind_of_number_are_refused_by_both_cores(exported, exported_in_runs, lib, pool):
+    """A core takes a file's weights as they lie in it, or makes them numbers of the kind it reads: so 8-bit
+    weights are written as signed bytes, and each part of a matrix kept in runs as its own kind of number. A file
+    that has one as another kind is refused by both cores as they open it, with the same words: made the kind
+    read, a number past that kind's range would go on as another number. Arrays that are not weights or parts of
+    a matrix kept in runs, though their names end as a part's does, are not held to a part's kind: to the kinds a
+    model's file is written in, as every array is."""
+    from fjotur.engines.whole import card
+
+    plain, in_runs = exported["runs of 16"], exported_in_runs
+    assert plain["0.q.w"].dtype == plain["embed.w"].dtype == engine_runs.WEIGHTS_AS == np.int8 and in_runs["0.q.runs"].tolist() == [0]
+    assert {part: in_runs[f"0.q.{part}"].dtype for part in engine_runs.KEPT_AS} == engine_runs.KEPT_AS  # (kind 0 has every part)
+    tried = [(plain, "0.q.w", np.int16), (plain, "embed.w", np.int64), (plain, "0.o.w", np.uint8), (plain, "0.q.w", np.float32)]
+    tried += [(in_runs, f"0.q.{part}", other) for part, other in (("small", np.int8), ("run.scale", np.int16), ("run.less", np.int8), ("block.scale", np.int64), ("block.less", np.int16))]
+    for arrays, name, other in tried:
+        given = {**arrays, name: arrays[name].astype(other)}
+        said = f"{name}: written as numbers of the kind {np.dtype(other)}, where a core reads {arrays[name].dtype}: the file is not a model's"
+        if np.dtype(other) not in core.WRITTEN_AS:  # (no kind a model's file has: refused for that, before a core asks what the weights are read as)
+            said = f"{name}: written as numbers of the kind {np.dtype(other)}, where a model's file has whole numbers .*: the file is not a model's"
+        with pytest.raises(ValueError, match=said):
+            loaded(given, lib, pool)
+        with pytest.raises(ValueError, match=said):
+            card.Card("cpu", kept=None).open(given)
+    for arrays in (plain, in_runs):  # shifts written narrower, and arrays of no matrix under the names of parts: as ever
+        given = {**arrays, "0.q.f": arrays["0.q.f"].astype(np.int32), "notes.block.scale": np.zeros(3, dtype=np.int16), "notes.small": np.zeros(3, dtype=np.int64)}
+        loaded(given, lib, pool)
+        card.Card("cpu", kept=None).open(given)
+
+
+def test_rows_too_wide_for_a_cores_sums_are_refused_by_both_cores(exported_in_runs, lib, pool, monkeypatch):
+    from fjotur.engines.whole import card
+
+    widest = max(engine_runs.shape({key: value.shape for key, value in exported_in_runs.items()}, int(exported_in_runs[name + ".runs"][0]), name)[1] for name in engine_runs.names(exported_in_runs))
+    monkeypatch.setattr(engine_runs, "EXACT_COLUMNS", widest)
+    loaded(exported_in_runs, lib, pool)
+    card.Card("cpu", kept=None).open(exported_in_runs).hold(0)
+    monkeypatch.setattr(engine_runs, "EXACT_COLUMNS", widest - 1)
+    with pytest.raises(ValueError, match=f"of {widest} columns: more than a row's sum is exact for"):
+        loaded(exported_in_runs, lib, pool)
+    model = card.Card("cpu", kept=None).open(exported_in_runs)
+    with pytest.raises(ValueError, match=f"of {widest} columns: more than a row's sum is exact for"):
+        model.hold(0)
+
+
 def test_layers_of_two_kinds_kept_in_runs_are_the_references(tmp_path, lib, pool):
     """A model with layers of two kinds made from a GGUF file: the products a layer that keeps a matrix and
     attention with a gate have besides (some of them rows of one matrix of the file) are kept in runs too, and
@@ -4181,6 +5379,84 @@ def products_at_their_most(arrays, kind, made):
     return arrays, replaced
 
 
+def test_the_cards_kernels_for_rows_give_what_the_separate_steps_give(exported_two_kinds, without_kernels_too):
+    """Rows brought to length one, and values narrowed in long runs, each by one kernel (on a card where there is
+    one, else its text run on this processor): rows of nothing, of little, of the most there is, and of one number
+    alone at every size; gains one for all, a number a column, and for several rows by turns; with a floor under the
+    root and a least for the largest; rows a block of threads divides and not, longer than it and shorter."""
+    from fjotur.engines.whole import card, shifts
+
+    own, device = cards_kernels()
+    core = cards_core("on a card, step by step" if device == "cuda" else "step by step").open(exported_two_kinds)
+    made = np.random.default_rng(67)
+    plain = card.OnCard
+    one = lambda n: torch.tensor([n], device=device)  # noqa: E731
+    for cols in (5, 32, 48, 128, 300, 1024):
+        for most in (2**31 - 1, 2**23 - 1, 32767, 300, 3):
+            x = made.integers(-most, most + 1, (24 + 32, cols))
+            x[0], x[1], x[2] = 0, most, -most
+            x[24:] = 0
+            x[np.arange(24, 56), made.integers(0, cols, 32)] = np.minimum(2 ** np.arange(32), most) * made.choice([-1, 1], 32)
+            v = torch.from_numpy(x).to(device)
+            gains = [torch.from_numpy(made.integers(-32767, 32768, shape)).to(device) for shape in ((cols,), (1,), (4, cols))]
+            if most <= 2**23 - 1:
+                for bare, after in ((0, 9), (5, -1), (-2, 4)):
+                    for floor in (None, (1, 1), (32761, 181), (2**24, 4096)):
+                        assert torch.equal(own.over_root(v, gains[0], *map(one, floor or (0, 0)), bare, after, False, False), plain._norm(core, v, gains[0], bare, after, floor)), (cols, most)
+                heads = v.reshape(14, 4, cols)
+                for gain in (*gains, 1):
+                    want = plain._length_one(core, heads, gain, 13)
+                    assert torch.equal(own.over_root(heads, gain if torch.is_tensor(gain) else one(gain), one(0), one(0), shifts.UNIT, 13, False, True), want), (cols, most)
+            for floor in ((1, 1), (65536, 256), (2**30, 32768), (2**54 + 2**31, 2**27 + 1)):  # (the last as large as a model's is)
+                assert torch.equal(own.over_root(v, None, *map(one, floor), shifts.UNIT, 0, True, True), plain._read_to_length_one(core, v, floor)), (cols, most)
+    table = core.always["sigmoid"]
+    for rows, cols in ((1, 7), (3, 48), (9, 300)):
+        for most in (2**23 - 1, 32767, 9):
+            x = torch.from_numpy(made.integers(-most, most + 1, (rows, 3 * cols))).to(device)
+            x[0, cols] = -most
+            for to_table, by, limit in ((8, 16, None), (0, 3, 2**23 - 1), (-1, 12, 32767)):
+                part = x[:, cols:2 * cols]
+                assert torch.equal(own.times_looked_up(part, table, one(2**62 if limit is None else limit), to_table, by), plain._times_sigmoid(core, part, to_table, by, limit))
+            a, b = (x[:, start:start + cols].clamp(-32767, 32767) for start in (0, cols))
+            for read_in in (None, table):
+                for gain in (None, *(torch.from_numpy(made.integers(-32767, 32768, shape)).to(device) for shape in ((cols,), (rows, cols)))):
+                    for by in (-1, 9, 22):
+                        assert torch.equal(own.multiplied(a, b, read_in, gain, one(rows * cols), by), plain._multiplied(core, a, b, by, read_in, gain)), (rows, cols, most, by)
+    for cols, run in ((5, 5), (64, 64), (100, 48), (1024, 1024), (2000, 1024), (2048, 1024), (96, 33)):
+        runs_ = -(-cols // run)
+        for positions in (1, 3):
+            for most in (32767, 0, 5, 127, 128, 254, 255, 4000):
+                x = made.integers(-most, most + 1, (positions, cols))
+                x[0, ::7] = most
+                filled = np.zeros((positions, runs_ * run), dtype=np.int64)
+                filled[:, :cols] = x
+                in_runs = filled.reshape(positions, runs_, run).swapaxes(0, 1)
+                largest = np.abs(in_runs).max(axis=-1)
+                step = np.where(largest > 127, (largest + 126) // 127, 1)
+                said = torch.zeros(1, dtype=torch.int64, device=device)
+                values, steps = own.narrowed_long(torch.from_numpy(x).to(device), runs_, run, said)
+                assert np.array_equal(steps.cpu().numpy(), step) and np.array_equal(values.cpu().numpy(), (2 * in_runs + step[..., None]) // (2 * step[..., None])), (cols, run, most)
+                assert said.item() == 0
+    for cols, run, mix in ((32, 32, 32), (64, 64, 64), (2560, 1024, 64), (2048, 1024, 128), (512, 256, 256), (320, 128, 32), (320, 320, 32), (800, 320, 32), (1792, 1024, 256)):  # (mixed first: sums and differences of a block's values)
+        runs_, together = -(-cols // run), np.ones((1, 1), dtype=np.int64)
+        while len(together) < mix:
+            together = np.block([[together, together], [together, -together]])
+        signs = made.choice([-1, 1], cols)
+        for most in (32767, 0, 5, 300):
+            x = made.integers(-most, most + 1, (3, cols))
+            x[1] = most * signs  # (every block's first sum the most there is)
+            x[2] = -x[1]
+            filled = np.zeros((3, runs_ * run), dtype=np.int64)
+            filled[:, :cols] = ((x * signs).reshape(3, -1, mix) @ together).reshape(3, cols)
+            in_runs = filled.reshape(3, runs_, run).swapaxes(0, 1)
+            largest = np.abs(in_runs).max(axis=-1)
+            step = np.where(largest > 127, (largest + 126) // 127, 1)
+            said = torch.zeros(1, dtype=torch.int64, device=device)
+            values, steps = own.mixed_and_narrowed(torch.from_numpy(x).to(device), torch.from_numpy(signs.astype(np.int8)).to(device), mix, runs_, run, said)
+            assert np.array_equal(steps.cpu().numpy(), step) and np.array_equal(values.cpu().numpy(), (2 * in_runs + step[..., None]) // (2 * step[..., None])), (cols, run, mix, most)
+            assert said.item() == 0
+
+
 def given_to_the_kernel(model, x, device):
     """Positions' values as the card's kernel for runs takes them: 8-bit, each run's step, and each run's step times its sum."""
     t, positions = model.card.t, len(x)
@@ -4212,9 +5488,58 @@ def test_the_cards_kernel_narrows_values_as_it_is_written_down():
                 step = np.where(largest > 127, (largest + 126) // 127, 1)
                 narrow = (2 * in_runs + step[..., None]) // (2 * step[..., None])
                 assert np.abs(narrow).max() <= 127
-                values, steps, offs = own.narrowed(torch.from_numpy(x).to(device), runs_, run)
+                said = torch.zeros(1, dtype=torch.int64, device=device)
+                values, steps, offs = own.narrowed(torch.from_numpy(x).to(device), runs_, run, said)
                 assert values.dtype == torch.int8 and np.array_equal(values.cpu().numpy(), narrow.reshape(positions, -1)), (cols, positions, most)
                 assert np.array_equal(steps.cpu().numpy(), step) and np.array_equal(offs.cpu().numpy(), step * narrow.sum(axis=-1)), (cols, positions, most)
+                assert said.item() == 0
+
+
+NOT_16_BITS = (32768, -32769, 2**31 - 1, -(2**31), 2**31, 2**40, 2**63 - 1, -(2**63))  # values that are not 16-bit numbers, the nearest and the furthest
+
+
+def test_the_cards_kernels_take_a_value_that_is_not_16_bits_as_nothing_and_count_it():
+    """The card's own kernels that narrow positions' values for the products (on a card where there is one, else
+    their text run on this processor), given values that are not 16-bit numbers among ones that are: each such
+    value is narrowed as nothing would be, so that the run's step is 259 at most and its values within 127 whatever
+    was given, and each is counted in the number the kernel is handed (to what it held before). The two ends of 16
+    bits themselves are narrowed as the rule gives, and not counted."""
+    own, device = cards_kernels()
+    made = np.random.default_rng(67)
+    ways = [("narrowed", cols, run, None) for cols, run in ((5, 5), (64, 32), (200, 32), (40, 16))]
+    ways += [("narrowed_long", cols, run, None) for cols, run in ((64, 64), (100, 48), (2000, 1024), (96, 33))]
+    ways += [("mixed_and_narrowed", cols, run, mix) for cols, run, mix in ((64, 64, 64), (2560, 1024, 64), (512, 256, 256), (800, 320, 32))]
+    for name, cols, run, mix in ways:
+        runs_ = -(-cols // run)
+        signs = torch.from_numpy(made.choice([-1, 1], cols).astype(np.int8)).to(device)
+
+        def narrowed(x, said, name=name, run=run, mix=mix, runs_=runs_, signs=signs):
+            given = torch.from_numpy(x).to(device)
+            if mix:
+                return own.mixed_and_narrowed(given, signs, mix, runs_, run, said)
+            return getattr(own, name)(given, runs_, run, said)
+
+        for positions in (1, 3):
+            x = made.integers(-32768, 32768, (positions, cols))
+            x[0, 0], x[-1, -1] = -32768, 32767  # (the ends of 16 bits: values as any other)
+            said = torch.zeros(1, dtype=torch.int64, device=device)
+            want = [part.cpu().numpy() for part in narrowed(x, said)]
+            assert said.item() == 0 and np.abs(want[0]).max() <= 127 and want[1].max() <= (259 if not mix else 259 * mix), (name, cols, run)
+            for many in (1, len(NOT_16_BITS), 3 * len(NOT_16_BITS)):
+                spoiled, there = x.copy(), made.choice(positions * cols, min(many, positions * cols), replace=False)
+                for at, bad in zip(there, NOT_16_BITS * 3):
+                    x.reshape(-1)[at], spoiled.reshape(-1)[at] = 0, bad
+                if many > 1:  # (and at a run's end, and the row's)
+                    x[0, min(run, cols) - 1], spoiled[0, min(run, cols) - 1] = 0, NOT_16_BITS[0]
+                    x[-1, -1], spoiled[-1, -1] = 0, NOT_16_BITS[-1]
+                said.zero_()
+                want = [part.cpu().numpy() for part in narrowed(x, said)]
+                assert said.item() == 0
+                said.fill_(5)
+                got = [part.cpu().numpy() for part in narrowed(spoiled, said)]
+                assert said.item() == 5 + int((spoiled != x).sum()), (name, cols, run, positions, many)
+                assert all(np.array_equal(one, other) for one, other in zip(got, want, strict=True)), (name, cols, run, positions, many)
+                assert got[1].max() <= (259 if not mix else 259 * mix)
 
 
 
@@ -4255,21 +5580,70 @@ def test_the_cards_kernel_sums_positions_against_runs_as_the_reference_does(expo
                     assert np.array_equal(got, want), (kind.name, short, positions, limit)
 
 
-def several_at_once(from_, most):
+def test_the_cards_kernel_adds_up_a_stretch_of_three_bit_weights_in_32_bits():
+    """What the kernel holds in 32 bits of weights of three bits is a stretch of 32 numbers times its two scales and its
+    step: at the most each can be. (Stretches are added up in 64 bits, whatever a row's width.)"""
+    kind = runs.KINDS[4]
+    number, scale, step = 4, 128, -(-integer_spec.TOP // 127)
+    assert kind.columns == 256 and kind.runs == 16 and step == 259
+    assert kind.columns // kind.runs * number * 127 * scale * 2 * step < 2**31
+    # and in 64 bits any part of a row's sum, however its threads share it out: a file's grids keep a weight within
+    # WIDE and a row no wider than EXACT_COLUMNS
+    assert runs.WIDE * 127 * step * runs.EXACT_COLUMNS <= 2**53
+
+
+def test_the_cards_kernel_adds_up_a_run_of_four_or_five_bit_weights_in_32_bits():
+    """What the kernel holds in 32 bits of weights of four or five bits is a run's 32 numbers against their values,
+    times the run's scale: at the most each can be. (Its step is multiplied in 64 bits, and runs are added up in
+    64, whatever a row's width.)"""
+    step = -(-integer_spec.TOP // 127)
+    for kind in runs.KINDS[:2]:
+        assert kind.run == 32 and kind.runs == 8 and kind.scaled and kind.offsets
+        assert kind.run * kind.most * 127 * 128 < 2**31 <= kind.run * runs.KINDS[1].most * 127 * 128 * step
+
+
+def test_more_numbers_than_the_cards_kernel_counts_are_refused():
+    """The kernel finds which position's row a thread takes in 32 bits."""
+    from fjotur.engines.whole import card_own
+
+    assert card_own.blocks_for_rows(4, 3, 50) == -(-3 * 50 * card_own.FEW_A_ROW // card_own.BLOCK)
+    assert card_own.blocks_for_rows(0, 3, 50) == card_own.blocks_for_rows(1, 3, 50) == card_own.blocks_for_rows(4, 3, 50)
+    assert card_own.blocks_for_rows(2, 3, 50) == card_own.blocks_for_rows(3, 3, 50) == -(-3 * 50 * 32 // card_own.BLOCK)
+    with pytest.raises(ValueError, match="more numbers than one call makes"):
+        card_own.blocks_for_rows(4, 2**15, 2**15)
+    assert [card_own.beside(wide) for wide in (3, 128, 129, 256, 512, 1024)] == [8, 8, 4, 4, 2, 1] and card_own.threads_to_keep(3) == 32
+    with pytest.raises(ValueError, match="1024 threads"):
+        card_own.beside(1025)
+
+
+def test_a_model_whose_heads_are_not_whole_eights_says_that_it_looks_back_the_slower_way(exported, monkeypatch):
+    """Which way what jobs remember is read is said by the model on the card, not only done."""
+    from fjotur.engines.whole import card
+
+    arrays = exported["runs of 16"]
+    on_a_card = cards_core("memory where it lies")
+    model = on_a_card.open(arrays)
+    assert model.at[0].head % 8 == 0 and card.BY_EIGHTS not in model.goes_without
+    monkeypatch.setattr(card, "by_eights", lambda head: False)
+    assert "numbers wide" in on_a_card.open(arrays).goes_without[card.BY_EIGHTS][0]
+
+
+def several_at_once(from_, most, of_their_own=()):
     """The card's kernels with those for several positions at once before them (``card_several``), and where their
-    tensors lie: on a card where there is one, else their text compiled for this processor."""
+    tensors lie: on a card where there is one, else their text compiled for this processor. ``of_their_own``: the
+    kinds of run that go by the kernel of their own."""
     from fjotur.engines.whole import card_several
 
     if torch.cuda.is_available():
         from fjotur.engines import makers
 
         own, device = cards_kernels()
-        several = card_several.SeveralAtOnce.here(own, torch, torch.device(device), makers.for_device("cuda", torch, untried=True), from_, most)
+        several = card_several.SeveralAtOnce.here(own, torch, torch.device(device), makers.for_device("cuda", torch, untried=True), from_, most, of_their_own)
         assert isinstance(several, card_several.SeveralAtOnce), "the card's compiler turned the kernels away"
         return several, device
     import kernels_on_a_processor
 
-    return kernels_on_a_processor.several_here(torch, from_, most), "cpu"
+    return kernels_on_a_processor.several_here(torch, from_, most, of_their_own=tuple(of_their_own)), "cpu"
 
 
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
@@ -4279,8 +5653,10 @@ def test_the_cards_kernel_for_several_positions_at_once_gives_what_a_position_at
     its text run on this processor), for every count of positions it takes at once: passes of one position fewer
     than that, of just that many, of one more, and of twice that and three (so a last few that are not full, and
     more than one full), each position unlike the others; rows at their most, a product with a bias and one
-    without, with and without a limit. What it gives is the reference's product, and the numbers the kernel for a
-    position at a time gives."""
+    without, with and without a limit; a kind that has a kernel of its own by the kernel for every kind and by
+    its own, and by its own as AMD's compiler takes the text where it runs on this processor. What it gives is the
+    reference's product, and the numbers the kernel for a position at a time gives."""
+    import kernels_on_a_processor
     from fjotur.engines.whole import card_fused, card_several
 
     kind = runs.KINDS[number]
@@ -4290,8 +5666,12 @@ def test_the_cards_kernel_for_several_positions_at_once_gives_what_a_position_at
     own, device = cards_kernels()
     model = cards_core("on a card, step by step" if device == "cuda" else "step by step").open(arrays)
     model.hold(0)
-    for most in card_several.SIZES:
-        several, _ = several_at_once(2, most)
+    has_its_own = number in card_several.OF_THEIR_OWN
+    assert has_its_own == (number in (2, 3))
+    for most, theirs in [(most, theirs) for most in card_several.SIZES for theirs in (((), (number,)) if has_its_own else ((),))]:
+        several, _ = several_at_once(2, most, theirs)
+        assert tuple(several.of_their_own) == theirs
+        as_amd = kernels_on_a_processor.several_here(torch, 2, most, of_their_own=theirs, as_amd=True) if theirs and device == "cpu" else None
         for short, (rows, cols, f_in, f_out) in replaced.items():
             held = its_first_rows(model.kept[0][short], ROWS_TRIED)
             for positions in sorted({max(2, most - 1), most, most + 1, 2 * most + 3}):
@@ -4306,6 +5686,7 @@ def test_the_cards_kernel_for_several_positions_at_once_gives_what_a_position_at
                     got = several.runs_ended(held, values, steps, offs, top)
                     assert got.shape == (positions, ROWS_TRIED) and np.array_equal(got.cpu().numpy(), want), (kind.name, most, short, positions, limit)
                     assert torch.equal(got, own.runs_ended(held, values, steps, offs, top)), (kind.name, most, short, positions, limit)
+                    assert as_amd is None or torch.equal(as_amd.runs_ended(held, values, steps, offs, top), got), ("as AMD's compiler takes it", kind.name, most, short, positions, limit)
 
 
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
@@ -4351,10 +5732,65 @@ def test_the_cards_kernel_for_several_positions_takes_only_the_passes_it_is_for(
         given = given_to_the_kernel(other, made.integers(-32767, 32768, (37, replaced_of["down"][1])), device)
         assert torch.equal(by_kind.runs_ended(held_of, *given, card_fused.FREE), own.runs_ended(held_of, *given, card_fused.FREE)), kind
     assert sizes == [(0, 16), (3, card_several.AT_ONCE[3])] and card_several.AT_ONCE[3] == 8
+    its_own = card_several.SeveralAtOnce(own, started, torch, device, at_once={3: 4})
+    assert its_own.at_once == {**card_several.AT_ONCE, 3: 4}
+    with pytest.raises(ValueError, match="at once"):
+        card_several.SeveralAtOnce(own, started, torch, device, at_once={3: 5})
     assert card_several.blocks_for(9, 20, 4) == (3 * 20 * 32 + 255) // 256
     for from_, most in ((1, 8), (2, 3), (2, 32)):
         with pytest.raises(ValueError, match="at once"):
             card_several.SeveralAtOnce(own, started, torch, device, from_, most)
+
+
+def test_whole_bytes_by_their_own_kernel_give_what_a_position_at_a_time_gives():
+    """The kernel whole bytes have of their own for several positions (``card_several.BYTES``; on a card where there
+    is one, else its text run on this processor), where a thread takes a whole run: rows of one run, of a few (so
+    fewer threads to a row than 32, and several rows to a group of threads, the last group not full), of runs that
+    are not a power of two, and of more runs than threads; weights, values, steps and scales at their most; with a
+    bias and without; every count of positions at once, the last few full and not. The numbers are those the
+    kernel for a position at a time gives; and, where the text runs on this processor, the same when it is taken as
+    AMD's compiler takes it (no product of four pairs of bytes in one word, a mask of 64 bits)."""
+    import kernels_on_a_processor
+    from fjotur.engines.whole import card_fused, card_several
+
+    made = np.random.default_rng(83)
+    own, device = cards_kernels()
+    assert [card_several.lanes_for(runs_) for runs_ in (1, 2, 3, 7, 8, 31, 32, 33, 4096)] == [1, 2, 2, 4, 8, 16, 32, 32, 32]
+    under = card_several.STEP_UNDER
+    assert 32 * 128 * 128 * (under[3] - 1) < 1 << 31 <= 32 * 128 * 128 * under[3]  # (and 259, a step's most today, is well under)
+    assert 2 * 4 * 32 * 127 * 128 * (under[2] - 1) < 1 << 31 <= 2 * 4 * 32 * 127 * 128 * under[2]
+    assert card_several.blocks_for(9, 20, 4, 8) == (3 * 20 * 8 + 255) // 256
+    tried = 0
+    for most in card_several.SIZES:
+        several, _ = several_at_once(2, most, (3,))
+        assert tuple(several.of_their_own) == (3,)
+        for rows, runs_ in ((1, 1), (7, 1), (40, 2), (9, 3), (33, 5), (5, 8), (3, 20), (2, 33), (11, 64)):
+            small = made.integers(-128, 128, (rows, runs_ * 32), dtype=np.int8)
+            small[0], scales = 127 * np.where(np.arange(runs_ * 32) % 2, -1, 1), made.integers(-(1 << 15), 1 << 15, (rows, runs_), dtype=np.int32)
+            scales[0] = (1 << 15) - 1
+            small[-1], scales[-1] = -128, np.where(np.arange(runs_) % 2, -1, 1) * ((1 << 15) - 1)  # the last row: every weight the least there is, runs of either sign
+            for biased in (False, True):
+                held = {"runs": {"kind": 3, "small": torch.from_numpy(small).to(device), "block.scale": torch.from_numpy(scales).to(device)},
+                        "by": torch.from_numpy(made.integers(8, 24, rows)).to(device)}
+                if biased:
+                    held["b"] = torch.from_numpy(made.integers(-(1 << 30), 1 << 30, rows)).to(device)
+                for positions in sorted({max(2, most - 1), most, most + 1, 2 * most + 3}):
+                    values = made.integers(-127, 128, (positions, runs_ * 32), dtype=np.int8)
+                    values[0], steps = 127 * np.where(np.arange(runs_ * 32) % 2, -1, 1), made.integers(1, 260, (positions, runs_))
+                    steps[0] = 259
+                    values[-1], steps[-1] = -127, under[3] - 1  # the last position: against the last row the largest product 32 bits are to hold
+                    given = [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros((positions, runs_), dtype=torch.int64, device=device)]
+                    for limit in (card_fused.FREE, integer_spec.TOP):
+                        got = several.runs_ended(held, *given, limit)
+                        assert torch.equal(got, own.runs_ended(held, *given, limit)), (most, rows, runs_, biased, positions, limit)
+                        tried += 1
+                        if device == "cpu":
+                            as_amd = kernels_on_a_processor.several_here(torch, 2, most, of_their_own=(3,), as_amd=True)
+                            assert torch.equal(as_amd.runs_ended(held, *given, limit), got), ("as AMD's compiler takes it", most, rows, runs_, biased, positions, limit)
+    assert tried == (4 * len(card_several.SIZES) - 1) * 9 * 2 * 2  # (two at once: a position fewer is two again)
+
+
+MAKERS_WITH_MATRICES = ("amd", "nvidia")  # the makers a kernel for a matrix instruction is written for; each has something standing in for its instruction on a processor
 
 
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
