@@ -5793,15 +5793,1147 @@ def test_whole_bytes_by_their_own_kernel_give_what_a_position_at_a_time_gives():
 MAKERS_WITH_MATRICES = ("amd", "nvidia")  # the makers a kernel for a matrix instruction is written for; each has something standing in for its instruction on a processor
 
 
+def _matrices_of(of: str, kind: int = 3):
+    from fjotur.engines import makers
+
+    return {"amd": makers.Amd, "nvidia": makers.Nvidia}[of].by_matrices[kind]
+
+
+def _by_matrices(spec, of: str, kind: int = 3):
+    """``own``, the several-positions kernels with the matrix kernel of the maker ``of`` for runs of ``kind`` before
+    them as ``spec`` says, and the device: on that maker's card by its runtime, else its text on this processor with
+    what stands in for the instruction."""
+    import kernels_on_a_processor
+    from fjotur.engines import makers
+    from fjotur.engines.whole import card_several
+
+    own, device = cards_kernels()
+    if device == "cpu":
+        return own, kernels_on_a_processor.several_here(torch, 2, None, of_their_own=(kind,), as_amd=of == "amd", by_matrices=((kind, spec),)), device
+    maker = makers.for_device("cuda", torch, untried=True)
+    if maker.name != of:
+        pytest.skip(f"the card here is {maker.name}'s: its own kernel is the one tried on it")
+    maker.by_matrices = {kind: spec}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # (turned away, or other sums than a position at a time: said as a warning)
+        return own, card_several.SeveralAtOnce.here(own, torch, torch.device(device), maker, by_matrices=True), device
+
+
+def _bytes_product(made, rows, runs_, positions, biased, device, under):
+    small = made.integers(-128, 128, (rows, runs_ * 32), dtype=np.int8)
+    small[0], scales = 127 * np.where(np.arange(runs_ * 32) % 2, -1, 1), made.integers(-(1 << 15), 1 << 15, (rows, runs_), dtype=np.int32)
+    scales[0] = (1 << 15) - 1
+    small[-1], scales[-1] = -128, np.where(np.arange(runs_) % 2, -1, 1) * ((1 << 15) - 1)  # the last row: every weight the least there is, runs of either sign
+    held = {"runs": {"kind": 3, "small": torch.from_numpy(small).to(device), "block.scale": torch.from_numpy(scales).to(device)},
+            "by": torch.from_numpy(made.integers(8, 24, rows)).to(device)}
+    if biased:
+        held["b"] = torch.from_numpy(made.integers(-(1 << 30), 1 << 30, rows)).to(device)
+    values = made.integers(-127, 128, (positions, runs_ * 32), dtype=np.int8)
+    values[0], steps = 127 * np.where(np.arange(runs_ * 32) % 2, -1, 1), made.integers(1, 260, (positions, runs_))
+    steps[0] = 259
+    values[-1], steps[-1] = -127, under - 1  # the last position: against the last row the largest product 32 bits are to hold
+    return held, [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros((positions, runs_), dtype=torch.int64, device=device)]
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_whole_bytes_by_a_cards_matrix_instruction_give_what_a_position_at_a_time_gives(of):
+    """Sums of whole bytes by a maker's kernel for its cards' matrix instruction (AMD's: 16 rows against 16
+    positions to a group of threads; NVIDIA's: 16 against 8), from products of one row and two positions up: rows and positions that are
+    whole groups, one more, one fewer, and fewer than a group of either; runs of one and several; weights, scales,
+    values and steps at their edges; with a bias and without, with a limit and without. The numbers are those of the
+    kernel for a position at a time, each in its place, and nothing is written past them. It is the way those
+    products went; smaller than the maker says it goes from, a product goes as before."""
+    from fjotur.engines import makers
+    from fjotur.engines.whole import card_fused, card_several
+
+    made = np.random.default_rng(1224)
+    spec = _matrices_of(of)
+    assert (spec.rows, spec.positions) == {"amd": (16, 16), "nvidia": (16, 8)}[of] and spec.from_rows >= 16 and spec.from_positions >= 16
+    assert makers.Maker.by_matrices == {} and makers.Intel.by_matrices == {} and not any(m.kinds_by_matrices for m in (makers.Maker, makers.Nvidia, makers.Amd, makers.Intel))
+    own, several, device = _by_matrices(spec._replace(from_rows=1, from_positions=2), of)
+    assert sorted(several.by_matrices) == [3] and several.differing_by_matrices() is None
+    assert card_several.matrix_blocks(17, 33, 16, 16) == 1 and card_several.matrix_blocks(512, 2048, 16, 16) == 128 * 32 * 32 // 256
+    tried = 0
+    for rows, runs_ in ((1, 1), (15, 1), (16, 2), (17, 3), (33, 2), (48, 1), (64, 5), (9, 33)):
+        for positions in (2, 7, 8, 9, 15, 16, 17, 33, 48):
+            for biased in (False, True):
+                held, given = _bytes_product(made, rows, runs_, positions, biased, device, card_several.STEP_UNDER[3])
+                for limit in (card_fused.FREE, integer_spec.TOP):
+                    assert torch.equal(several.runs_ended(held, *given, limit), own.runs_ended(held, *given, limit)), (rows, runs_, positions, biased, limit)
+                    tried += 1
+    assert tried == 8 * 9 * 2 * 2 and several.went == {"by matrices": tried}
+    # from the rows and positions the maker says, and whole bytes only
+    _, as_said, _ = _by_matrices(spec._replace(from_rows=32, from_positions=16), of)
+    for rows, positions, way in ((31, 16, "several at once"), (32, 15, "several at once"), (32, 16, "by matrices")):
+        held, given = _bytes_product(made, rows, 2, positions, True, device, card_several.STEP_UNDER[3])
+        before = dict(as_said.went)
+        assert torch.equal(as_said.runs_ended(held, *given, card_fused.FREE), own.runs_ended(held, *given, card_fused.FREE))
+        assert {k: v - before.get(k, 0) for k, v in as_said.went.items() if v != before.get(k, 0)} == {way: 1}, (rows, positions)
+
+
+READ_AT_THE_END = r"""
+import ctypes, mmap, sys
+import numpy as np, torch
+import kernels_on_a_processor
+from fjotur.engines import makers
+
+PAGE = mmap.PAGESIZE
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mprotect.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
+kept = []  # (the pages live as long as the tensors made of them)
+
+
+def at_the_end(array):
+    # The array's bytes ending where a page that cannot be read begins.
+    size = array.nbytes
+    pages = -(-size // PAGE) + 1
+    held = mmap.mmap(-1, pages * PAGE)
+    first = ctypes.addressof(ctypes.c_char.from_buffer(held))
+    if libc.mprotect(first + (pages - 1) * PAGE, PAGE, 0):
+        raise OSError(ctypes.get_errno(), "the page after the array could not be closed to reading")
+    there = np.frombuffer(held, dtype=array.dtype, count=array.size, offset=(pages - 1) * PAGE - size).reshape(array.shape)
+    there[...] = array
+    kept.append(held)
+    return torch.from_numpy(there)
+
+
+made = np.random.default_rng(7)
+of = sys.argv[1]
+specs = {kind: spec._replace(from_rows=1, from_positions=2) for kind, spec in {"amd": makers.Amd, "nvidia": makers.Nvidia}[of].by_matrices.items()}
+several = kernels_on_a_processor.several_here(torch, 2, None, of_their_own=(2, 3), as_amd=of == "amd", by_matrices=tuple(sorted(specs.items())))
+for rows, runs, positions in ((17, 2, 17), (1, 1, 2), (33, 3, 47), (9, 1, 9), (24, 2, 7)):
+    for kind in (3, 2):  # whole bytes in runs of 32 columns; six-bit weights in super-blocks of 256
+        if kind == 3:
+            packed = {"small": at_the_end(made.integers(-128, 128, (rows, runs * 32), dtype=np.int8))}
+        else:
+            packed = {"small": at_the_end(made.integers(0, 256, (rows, runs * 192), dtype=np.uint8)), "run.scale": at_the_end(made.integers(-128, 128, (rows, runs * 16), dtype=np.int8))}
+        columns, steps = (32, 1) if kind == 3 else (256, 8)
+        held = {"runs": {"kind": kind, **packed, "block.scale": at_the_end(made.integers(-(1 << 15), 1 << 15, (rows, runs), dtype=np.int32))},
+                "by": at_the_end(made.integers(8, 24, rows)), "b": at_the_end(made.integers(-(1 << 30), 1 << 30, rows))}
+        given = [at_the_end(made.integers(-127, 128, (positions, runs * columns), dtype=np.int8)), at_the_end(made.integers(1, 260, (positions, runs * steps))),
+                 torch.zeros((positions, runs * steps), dtype=torch.int64)]
+        before = several.went["by matrices"]
+        assert torch.equal(several.runs_ended(held, *given, 2**62), several.own.runs_ended(held, *given, 2**62)), (kind, rows, runs, positions)
+        assert several.went["by matrices"] == before + 1
+print("read within")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a page is closed to reading by the system's own call, which Windows names otherwise")
+def _sums_reckoned(small, scales, values, steps, bias, limit):
+    """What sums of whole bytes are, shifted by nothing, reckoned here with 64-bit whole numbers and no kernel: for a
+    position and a row, each run's sum of 32 products of bytes, times the position's step for the run, times the
+    row's scale for it; the runs added, the bias joined, cut off at the limit either way. (Nothing here passes 32
+    bits where the kernels keep 32, or 64 at all: the numbers the callers give are chosen so.)"""
+    rows, positions, runs_ = small.shape[0], values.shape[0], scales.shape[1]
+    w, v = small.astype(np.int64).reshape(rows, runs_, 32), values.astype(np.int64).reshape(positions, runs_, 32)
+    dots = np.einsum("irk,jrk->jir", w, v)
+    assert np.abs(dots * steps[:, None, :]).max() < 1 << 31
+    return np.clip((dots * steps[:, None, :] * scales[None].astype(np.int64)).sum(axis=2) + bias[None], -limit, limit)
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_the_matrix_kernels_sums_are_those_reckoned_without_any_kernel(of):
+    """The matrix kernel held to arithmetic and not to another kernel (which could share a mistake with it): first
+    with one weight in each row and one value in each position, at every byte of two runs in turn, so that a byte of
+    a row meets the wrong byte of a position, or the wrong row or position gets the sum, nowhere unseen (every sum
+    but those where the two bytes are the same one is nothing); then with every byte filled, at sizes that are
+    partial groups of either maker's, with and without a bias and a limit."""
+    spec = _matrices_of(of)
+    own, several, device = _by_matrices(spec._replace(from_rows=1, from_positions=2), of)
+    made = np.random.default_rng(1225)
+
+    def by_the_kernel(small, scales, values, steps, bias, limit):
+        held = {"runs": {"kind": 3, "small": torch.from_numpy(small).to(device), "block.scale": torch.from_numpy(scales).to(device)},
+                "by": torch.zeros(small.shape[0], dtype=torch.int64, device=device)}
+        if bias is not None:
+            held["b"] = torch.from_numpy(bias).to(device)
+        given = [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros(steps.shape, dtype=torch.int64, device=device)]
+        return several.runs_ended(held, *given, limit).cpu().numpy()
+
+    rows, positions, runs_, met = 37, 23, 2, 0
+    for first in range(64):  # a row's one weight at byte (row + first) % 64, a position's one value at byte (2 * position + first) % 64
+        small, values = np.zeros((rows, 64), dtype=np.int8), np.zeros((positions, 64), dtype=np.int8)
+        small[np.arange(rows), (np.arange(rows) + first) % 64] = -128
+        values[np.arange(positions), (2 * np.arange(positions) + first) % 64] = -127
+        scales, steps = made.integers(-(1 << 15), 1 << 15, (rows, runs_), dtype=np.int32), made.integers(1, 260, (positions, runs_))
+        scales[scales == 0] = 1
+        reckoned = _sums_reckoned(small, scales, values, steps, np.zeros(rows, dtype=np.int64), 2**62)
+        meet = np.zeros((positions, rows), dtype=bool)
+        meet[np.arange(positions)[2 * np.arange(positions) < rows], (2 * np.arange(positions))[2 * np.arange(positions) < rows]] = True  # (the same byte: row = 2 * position)
+        assert ((reckoned != 0) == meet).all() and (np.abs(reckoned[meet]) >= 16256).all()
+        assert (by_the_kernel(small, scales, values, steps, None, 2**62) == reckoned).all(), first
+        met += int(meet.sum())
+    assert met == 64 * 19
+    for rows, runs_, positions in ((37, 3, 39), (45, 2, 9), (1, 1, 2), (17, 2, 17), (9, 5, 7), (64, 1, 33)):
+        small, values = made.integers(-128, 128, (rows, runs_ * 32), dtype=np.int8), made.integers(-127, 128, (positions, runs_ * 32), dtype=np.int8)
+        small[-1], values[-1] = -128, -127  # (the largest sum of a run, against the largest step and scale below)
+        scales, steps = made.integers(-(1 << 15), 1 << 15, (rows, runs_), dtype=np.int32), made.integers(1, 260, (positions, runs_))
+        scales[-1], steps[-1] = (1 << 15) - 1, 4095
+        bias = made.integers(-(1 << 30), 1 << 30, rows)
+        for limit in (2**62, 2**31 - 1):
+            assert (by_the_kernel(small, scales, values, steps, None, limit) == _sums_reckoned(small, scales, values, steps, np.zeros(rows, dtype=np.int64), limit)).all(), (rows, runs_, positions, limit)
+            assert (by_the_kernel(small, scales, values, steps, bias, limit) == _sums_reckoned(small, scales, values, steps, bias, limit)).all(), (rows, runs_, positions, limit, "bias")
+    assert set(several.went) == {"by matrices"}
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_a_matrix_kernel_is_made_only_where_asked_and_used_only_where_it_gives_the_sums(of):
+    """``SeveralAtOnce.here`` with a maker that has a kernel for a matrix instruction: it is not compiled unless the
+    maker or the caller asks; made, it is held to the kernel for a position at a time and kept where its sums are
+    those; where they are not, or the compiler turns it away, a word says so and the sums go as they went. And a
+    product in which each position has rows of its own never goes by it."""
+    from fjotur.engines.whole import card_own, card_several
+
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("this is the making of a kernel with a compiler standing in: the card's own is tried by the tests beside this")
+    spec = _matrices_of(of)
+    right, turned = {"amd": ("const int* x = values + at * words + 2 * h;", "const int* x = values + at * words + 2 * (1 - h);"),
+                     "nvidia": ("const int* x = values + at * words + t;", "const int* x = values + at * words + (3 - t);")}[of]
+    own, as_written, _ = _by_matrices(spec, of)
+    _, otherwise, _ = _by_matrices(spec._replace(text=spec.text.replace(right, turned)), of)
+
+    class Compiles:
+        positions_at_once, kinds_of_their_own, by_matrices, kinds_by_matrices = {}, frozenset(), {3: spec}, frozenset()
+        each_by_matrices, kinds_each_by_matrices = {}, frozenset()
+
+        def __init__(self, made):
+            self.made, self.asked = made, []
+
+        def compile_kernel(self, text, name):
+            self.asked.append(name)
+            if name != card_several.BY_MATRICES[3][0]:
+                return lambda **given: None
+            assert text == card_own.BEGINNING + spec.text
+            if self.made is None:
+                raise RuntimeError("no such instruction here")
+            return lambda grid, block, args: self.made(args[:8], args[8:], grid[0])  # (eight tensors, then the numbers)
+
+    not_asked = Compiles(as_written.by_matrices[3][0])
+    assert card_several.SeveralAtOnce.here(own, torch, "cpu", not_asked).by_matrices == {} and card_several.BY_MATRICES[3][0] not in not_asked.asked
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        asked = card_several.SeveralAtOnce.here(own, torch, "cpu", Compiles(as_written.by_matrices[3][0]), by_matrices=True)
+        says_so = Compiles(as_written.by_matrices[3][0])
+        says_so.kinds_by_matrices = frozenset({3})
+        assert sorted(card_several.SeveralAtOnce.here(own, torch, "cpu", says_so).by_matrices) == [3]
+        assert card_several.SeveralAtOnce.here(own, torch, "cpu", says_so, by_matrices=False).by_matrices == {}
+        another_kind = Compiles(as_written.by_matrices[3][0])  # (asked for a kind the maker has no such kernel for: nothing is made)
+        assert card_several.SeveralAtOnce.here(own, torch, "cpu", another_kind, by_matrices=(2,)).by_matrices == {} and card_several.BY_MATRICES[2][0] not in another_kind.asked
+    assert sorted(asked.by_matrices) == [3] and asked.by_matrices[3][1] is spec and asked.differing_by_matrices() is None
+    with pytest.warns(UserWarning, match=r"matrix instruction is not used here \(ValueError: of \d+ sums of the products it is held to, \d+ are not those"):
+        other_sums = card_several.SeveralAtOnce.here(own, torch, "cpu", Compiles(otherwise.by_matrices[3][0]), by_matrices=True)
+    with pytest.warns(UserWarning, match=r"matrix instruction is not used here \(RuntimeError: no such instruction here\)"):
+        turned_away = card_several.SeveralAtOnce.here(own, torch, "cpu", Compiles(None), by_matrices=True)
+    assert other_sums.by_matrices == {} and turned_away.by_matrices == {}
+    assert isinstance(other_sums, card_several.SeveralAtOnce) and other_sums.own is own  # (the other kernels for several positions stay)
+
+    class Told:
+        def runs_ended(self, held, values, steps, offs, limit, which=None):
+            return "a position at a time", which
+
+    def never(*given):
+        raise AssertionError("each position has rows of its own: not a product for the matrix kernel, nor for several positions at once")
+
+    told = card_several.SeveralAtOnce(Told(), never, torch, "cpu", 2, None, by_matrices={3: (never, spec._replace(from_rows=1, from_positions=2))})
+    with pytest.raises(ValueError, match="kinds of run a kernel for a matrix instruction can be for"):
+        card_several.SeveralAtOnce(Told(), never, torch, "cpu", 2, None, by_matrices={0: (never, spec)})
+    which = torch.zeros(64, dtype=torch.int64)
+    bytes_held = {"runs": {"kind": 3, "small": torch.zeros((512, 32), dtype=torch.int8)}}
+    assert told.runs_ended(bytes_held, torch.zeros((64, 32), dtype=torch.int8), None, None, 1, which) == ("a position at a time", which) and not told.went
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_the_matrix_kernel_reads_nothing_past_the_arrays_it_is_given(of):
+    """A group of 16 rows against 16 positions (or 8) has rows and positions past a product's last when those are not
+    whole groups: it is to read the last again, not what lies after the arrays. Here each array the kernel reads
+    ends where a page that cannot be read begins, so a read past it stops the process (run by itself for that)."""
+    import subprocess
+
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("a card's memory has no page to close: this is the kernel's text on a processor")
+    ran = subprocess.run([sys.executable, "-c", READ_AT_THE_END, of], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+    assert ran.returncode == 0 and "read within" in ran.stdout, (ran.returncode, ran.stderr[-600:])
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_a_matrix_kernel_that_takes_the_bytes_in_another_order_is_told_as_it_is_made(of):
+    """A card may lay the two matrices out among a group's threads otherwise than the one the kernel was written
+    on (no page says how): the kernel then gives other sums. Held to the kernel for a position at a time for one
+    product, it is told: here the text reads each position's values from other columns of a run than the row's weights."""
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("on a card the instruction is the card's own: what stands in for it here is what is turned round")
+    spec = _matrices_of(of)
+    right, turned = {"amd": ("const int* x = values + at * words + 2 * h;", "const int* x = values + at * words + 2 * (1 - h);"),
+                     "nvidia": ("const int* x = values + at * words + t;", "const int* x = values + at * words + (3 - t);")}[of]
+    wrong = spec.text.replace(right, turned)
+    assert wrong != spec.text
+    _, several, _ = _by_matrices(spec._replace(text=wrong, from_rows=1, from_positions=2), of)
+    differing = several.differing_by_matrices()
+    assert differing is not None and differing[0] > differing[1] // 2, differing
+
+
+def _sixes_product(made, rows, blocks, positions, biased, device):
+    """A product against six-bit weights with its edges in it: the small numbers themselves, the scales, values and
+    steps (for reckoning), what is kept of it as a card keeps it, and what a kernel is given."""
+    from fjotur.engines.whole import card_several
+
+    q = made.integers(-32, 32, (rows * blocks, 16, 16), dtype=np.int8)
+    q[0], q[-1] = -32, 31  # (either end of what six bits hold, in every place of a word)
+    scale, block_scale = made.integers(-128, 128, (rows, blocks * 16), dtype=np.int8), made.integers(-(1 << 18), 1 << 18, (rows, blocks), dtype=np.int32)
+    scale[0], block_scale[0] = np.where(np.arange(blocks * 16) % 2, 127, -128), (1 << 18) - 1  # (a super-block's scale past 16 bits, as a file's may be)
+    scale[-1], block_scale[-1] = -128, -(1 << 18)
+    values, steps = made.integers(-127, 128, (positions, blocks * 256), dtype=np.int8), made.integers(1, 260, (positions, blocks * 8))
+    values[0], steps[0] = 127, card_several.STEP_UNDER[2] - 1  # (the largest step the kernel for a position at a time holds in 32 bits)
+    values[-1], steps[-1] = -127, card_several.STEP_UNDER[2] - 1
+    held = {"runs": {"kind": 2, "small": torch.from_numpy(runs.six_bits_packed(q).reshape(rows, blocks * 192)).to(device), "run.scale": torch.from_numpy(scale).to(device),
+                     "block.scale": torch.from_numpy(block_scale).to(device)},
+            "by": torch.from_numpy(made.integers(8, 24, rows)).to(device)}
+    if biased:
+        held["b"] = torch.from_numpy(made.integers(-(1 << 30), 1 << 30, rows)).to(device)
+    return (q, scale, block_scale, values, steps), held, [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros((positions, blocks * 8), dtype=torch.int64, device=device)]
+
+
+def _sixes_reckoned(q, scale, block_scale, values, steps, bias, limit):
+    """What sums against six-bit weights are, shifted by nothing, reckoned here in 64 bits from the small numbers
+    themselves and no kernel: a weight times its stretch's scale and its super-block's, a value times its run's
+    step (a run is two stretches), every column's product added; the bias joined, cut off at the limit either way."""
+    rows, blocks = block_scale.shape
+    w = q.reshape(rows, blocks, 16, 16).astype(np.int64) * scale.reshape(rows, blocks, 16, 1).astype(np.int64) * block_scale.reshape(rows, blocks, 1, 1).astype(np.int64)
+    v = values.reshape(-1, blocks, 16, 16).astype(np.int64) * np.repeat(steps.reshape(-1, blocks, 8), 2, axis=2)[..., None]
+    return np.clip(np.einsum("rbsc,pbsc->pr", w, v) + bias[None], -limit, limit)
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_six_bit_weights_by_a_cards_matrix_instruction_give_what_a_position_at_a_time_gives(of):
+    """Sums against six-bit weights by a maker's kernel for its cards' matrix instruction (one instruction to a
+    stretch of 16 columns, where the scale changes), from products of one row and two positions up: rows and positions
+    that are whole groups, one more, one fewer, and fewer than a group of either; one super-block and several;
+    weights, scales, values and steps at their edges; with a bias and without, with a limit and without. The numbers
+    are those of the kernel for a position at a time, each in its place, and nothing is written past them. Smaller
+    than the maker says it goes from, a product goes as before; and whole bytes, for which no such kernel was made
+    here, go as before too."""
+    from fjotur.engines.whole import card_fused, card_several
+
+    made = np.random.default_rng(1225)
+    spec = _matrices_of(of, 2)
+    assert (spec.rows, spec.positions) == {"amd": (16, 16), "nvidia": (16, 32)}[of] and spec.from_rows >= 16 and spec.from_positions >= 16
+    own, several, device = _by_matrices(spec._replace(from_rows=1, from_positions=2), of, 2)
+    assert sorted(several.by_matrices) == [2] and several.differing_by_matrices() is None and several.differing_by_matrices(2) is None
+    tried = 0
+    for rows, blocks in ((1, 1), (15, 1), (16, 2), (17, 3), (33, 1), (48, 2)):
+        for positions in (2, 7, 8, 9, 16, 17, 31, 32, 33, 65):  # (a group of NVIDIA's threads takes 32 positions, in four groups of the instruction's 8)
+            for biased in (False, True):
+                _, held, given = _sixes_product(made, rows, blocks, positions, biased, device)
+                for limit in (card_fused.FREE, integer_spec.TOP):
+                    assert torch.equal(several.runs_ended(held, *given, limit), own.runs_ended(held, *given, limit)), (rows, blocks, positions, biased, limit)
+                    tried += 1
+    assert tried == 6 * 10 * 2 * 2 and several.went == {"by matrices": tried}
+    _, as_said, _ = _by_matrices(spec._replace(from_rows=32, from_positions=16), of, 2)
+    for rows, positions, way in ((31, 16, "several at once"), (32, 15, "several at once"), (32, 16, "by matrices")):
+        _, held, given = _sixes_product(made, rows, 2, positions, True, device)
+        before = dict(as_said.went)
+        assert torch.equal(as_said.runs_ended(held, *given, card_fused.FREE), own.runs_ended(held, *given, card_fused.FREE))
+        assert {k: v - before.get(k, 0) for k, v in as_said.went.items() if v != before.get(k, 0)} == {way: 1}, (rows, positions)
+    held, given = _bytes_product(made, 32, 2, 16, True, device, card_several.STEP_UNDER[3])
+    before = dict(as_said.went)
+    assert torch.equal(as_said.runs_ended(held, *given, card_fused.FREE), own.runs_ended(held, *given, card_fused.FREE))
+    assert {k: v - before.get(k, 0) for k, v in as_said.went.items() if v != before.get(k, 0)} == {"several at once": 1}
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_the_six_bit_matrix_kernels_sums_are_those_reckoned_without_any_kernel(of):
+    """The matrix kernel for six-bit weights held to arithmetic and not to another kernel: first with one weight in
+    each row and one value in each position, at every column of a super-block in turn, so that a column of a row
+    meets the wrong column of a position, or the wrong row, position, stretch's scale or run's step gets the
+    product, nowhere unseen (every sum but those where the two columns are the same one is nothing); then every
+    six-bit number there is, a row of each in every place, against values at their edges; then every column
+    filled, at sizes that are partial groups of either maker's, with and without a bias and a limit."""
+    spec = _matrices_of(of, 2)
+    own, several, device = _by_matrices(spec._replace(from_rows=1, from_positions=2), of, 2)
+    made = np.random.default_rng(1226)
+
+    def by_the_kernel(q, scale, block_scale, values, steps, bias, limit):
+        rows, blocks = block_scale.shape
+        held = {"runs": {"kind": 2, "small": torch.from_numpy(runs.six_bits_packed(q).reshape(rows, blocks * 192)).to(device), "run.scale": torch.from_numpy(scale).to(device),
+                         "block.scale": torch.from_numpy(block_scale).to(device)},
+                "by": torch.zeros(rows, dtype=torch.int64, device=device)}
+        if bias is not None:
+            held["b"] = torch.from_numpy(bias).to(device)
+        given = [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros(steps.shape, dtype=torch.int64, device=device)]
+        return several.runs_ended(held, *given, limit).cpu().numpy()
+
+    def any_scales(rows, blocks, positions):
+        scale, block_scale = made.integers(-128, 128, (rows, blocks * 16), dtype=np.int8), made.integers(-(1 << 18), 1 << 18, (rows, blocks), dtype=np.int32)
+        scale[scale == 0], block_scale[block_scale == 0] = 1, 1
+        return scale, block_scale, made.integers(1, 260, (positions, blocks * 8))
+
+    rows, positions, met = 17, 9, 0
+    for first in range(256):  # a row's one weight at column (row + first) % 256, a position's one value at column (2 * position + first) % 256
+        q, values = np.zeros((rows, 256), dtype=np.int8), np.zeros((positions, 256), dtype=np.int8)
+        q[np.arange(rows), (np.arange(rows) + first) % 256] = -32
+        values[np.arange(positions), (2 * np.arange(positions) + first) % 256] = -127
+        scale, block_scale, steps = any_scales(rows, 1, positions)
+        reckoned = _sixes_reckoned(q, scale, block_scale, values, steps, np.zeros(rows, dtype=np.int64), 2**62)
+        meet = np.zeros((positions, rows), dtype=bool)
+        meet[np.arange(positions), 2 * np.arange(positions)] = True  # (the same column: row = 2 * position)
+        assert ((reckoned != 0) == meet).all() and (np.abs(reckoned[meet]) >= 32 * 127).all()
+        assert (by_the_kernel(q.reshape(rows, 16, 16), scale, block_scale, values, steps, None, 2**62) == reckoned).all(), first
+        met += int(meet.sum())
+    assert met == 256 * 9
+    q = np.repeat(np.arange(-32, 32, dtype=np.int8), 256).reshape(64, 16, 16)  # row i: every weight i - 32
+    values = made.integers(-127, 128, (9, 256), dtype=np.int8)
+    values[:5] = np.array([-127, -1, 0, 1, 127], dtype=np.int8)[:, None]
+    scale, block_scale, steps = any_scales(64, 1, 9)
+    assert (by_the_kernel(q, scale, block_scale, values, steps, None, 2**62) == _sixes_reckoned(q, scale, block_scale, values, steps, np.zeros(64, dtype=np.int64), 2**62)).all()
+    # (eight super-blocks and nine: a model's matrices are of eight and more; a bias past 32 bits)
+    for rows, blocks, positions in ((37, 3, 39), (45, 2, 9), (1, 1, 2), (17, 2, 17), (9, 1, 7), (64, 1, 33), (33, 8, 10), (5, 9, 3), (18, 16, 2)):
+        (q, scale, block_scale, values, steps), _, _ = _sixes_product(made, rows, blocks, positions, False, device)
+        bias = made.integers(-(1 << 40), 1 << 40, rows)
+        for limit in (2**62, 2**31 - 1):
+            assert (by_the_kernel(q, scale, block_scale, values, steps, None, limit) == _sixes_reckoned(q, scale, block_scale, values, steps, np.zeros(rows, dtype=np.int64), limit)).all(), (rows, blocks, positions, limit)
+            assert (by_the_kernel(q, scale, block_scale, values, steps, bias, limit) == _sixes_reckoned(q, scale, block_scale, values, steps, bias, limit)).all(), (rows, blocks, positions, limit, "bias")
+    assert set(several.went) == {"by matrices"}
+
+
+# Ways the kernel for six-bit weights by a matrix instruction could be wrong and still compile, by maker: what its
+# text says, and what it would say.
+SIXES_BY_MATRICES_WRONG = {
+    "a position's values of other columns": {"amd": ("v = {x[word], x[word + 1]}", "v = {x[word + 1], x[word]}"),
+                                             "nvidia": ("b0 = x[n][(long long)b * 64 + r * 8 + q]", "b0 = x[n][(long long)b * 64 + r * 8 + (q ^ 1)]")},
+    "the scale of a run's other stretch": {"amd": ("+ 2 * r + u]", "+ 2 * r + 1 - u]"),
+                                           "nvidia": ("s0 = sc0[2 * r + u], s1 = sc1[2 * r + u]", "s0 = sc0[2 * r + 1 - u], s1 = sc1[2 * r + 1 - u]")},
+    "the top bits of another run": {"amd": (">> (2 * ((r) & 3)))", ">> (2 * (3 - ((r) & 3))))"), "nvidia": (">> (2 * ((r) & 3)))", ">> (2 * (3 - ((r) & 3))))")},
+    "the step of another run": {"amd": ("by_step = step[(long long)b * 8 + r]", "by_step = step[(long long)b * 8 + (r ^ 1)]"),
+                                "nvidia": ("by0 = (int)step0[n][(long long)b * 8 + r], by1 = (int)step1[n][(long long)b * 8 + r]",
+                                           "by0 = (int)step0[n][(long long)b * 8 + (r ^ 1)], by1 = (int)step1[n][(long long)b * 8 + (r ^ 1)]")},
+    # (a group of NVIDIA's threads takes several groups of the instruction's 8 positions: one group's values or steps given to another)
+    "the values of another group of positions": {"nvidia": ("b0 = x[n][(long long)b * 64 + r * 8 + q]", "b0 = x[GROUPS - 1 - n][(long long)b * 64 + r * 8 + q]")},
+    "the steps of another group of positions": {"nvidia": ("by0 = (int)step0[n][(long long)b * 8 + r], by1 = (int)step1[n][(long long)b * 8 + r]",
+                                                           "by0 = (int)step0[GROUPS - 1 - n][(long long)b * 8 + r], by1 = (int)step1[GROUPS - 1 - n][(long long)b * 8 + r]")},
+    "the sums of one group of positions written for another": {"nvidia": ("position = from + 8 * n + 2 * t + (i & 1)", "position = from + 8 * (GROUPS - 1 - n) + 2 * t + (i & 1)")},
+    "a super-block's scale as 16 bits": {"amd": ("block_scale[theirs[i] + b]", "(short)block_scale[theirs[i] + b]"),
+                                         "nvidia": ("t1 = block_scale[lower * blocks + b]", "t1 = (short)block_scale[lower * blocks + b]")},
+    "no more than three super-blocks": {"amd": ("b < (there ? blocks : 0)", "b < (there ? (blocks < 3 ? blocks : 3) : 0)"),
+                                        "nvidia": ("b < (there ? blocks : 0)", "b < (there ? (blocks < 3 ? blocks : 3) : 0)")},
+    "the super-block's scale of the row before": {"amd": ("block_scale[theirs[i] + b]", "block_scale[(theirs[i] >= blocks ? theirs[i] - blocks : theirs[i]) + b]"),
+                                                  "nvidia": ("t0 = block_scale[upper * blocks + b]", "t0 = block_scale[(upper ? upper - 1 : 0) * blocks + b]")},
+}
+
+
+@pytest.mark.parametrize("of, wrong", [(of, wrong) for wrong in sorted(SIXES_BY_MATRICES_WRONG) for of in MAKERS_WITH_MATRICES if of in SIXES_BY_MATRICES_WRONG[wrong]])
+def test_a_matrix_kernel_for_six_bit_weights_that_is_wrong_is_told_as_it_is_made(of, wrong):
+    """The kernel for six-bit weights could take a position's values from other columns than the row's weights, a
+    stretch's scale or a run's step or top bits from its neighbour, a super-block's scale from another row, one group
+    of positions' values, steps or sums for another's: each compiles and gives other sums. Held to the kernel for a position at a time for products of any numbers as it is
+    made, each is told."""
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("on a card the instruction is the card's own: this is the kernel's text, changed, on a processor")
+    spec = _matrices_of(of, 2)
+    right, turned = SIXES_BY_MATRICES_WRONG[wrong][of]
+    assert spec.text.count(right) == 1
+    _, several, _ = _by_matrices(spec._replace(text=spec.text.replace(right, turned), from_rows=1, from_positions=2), of, 2)
+    differing = several.differing_by_matrices()
+    assert differing is not None and differing[0] > differing[1] // 4, differing
+
+
+# Ways a kernel by a matrix instruction, of either kind, could be wrong in a few of a product's sums only and still
+# compile: what its text says, and what it would say.
+BY_MATRICES_WRONG_IN_PLACES = {
+    "nothing cut off at the limit": ("top[0])", "rounds::no_limit())"),
+    "every block of threads taken for the first": ("(long long)blockIdx.x * blockDim.x + threadIdx.x", "(long long)threadIdx.x"),
+    "a group too many across where the rows are whole groups": ("((long long)rows + 15) / 16", "((long long)rows / 16 + 1)"),
+    "a bias cut to 32 bits": ("biased ? bias[row] : 0", "biased ? (int)bias[row] : 0"),
+}
+
+
+@pytest.mark.parametrize("of, kind, wrong", [(of, kind, wrong) for wrong in sorted(BY_MATRICES_WRONG_IN_PLACES) for kind in (3, 2) for of in MAKERS_WITH_MATRICES])
+def test_a_matrix_kernel_wrong_in_a_few_of_a_products_sums_only_is_told_as_it_is_made(of, kind, wrong):
+    """A kernel that cut no sum off at the limit is right wherever no limit is given; one that took every block
+    of threads for the first is right for a product one block holds; one that counted a group too many across
+    where the rows are whole groups is right wherever a row is left over, or the last block has threads to spare;
+    and one that cut the bias to 32 bits is right for a bias that small. As it is made a kernel is held to a limit
+    its sums pass, to a product of more blocks than one, to one of whole groups and whole blocks, and to a bias
+    of more than 32 bits, and each of these is told."""
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("on a card the instruction is the card's own: this is the kernel's text, changed, on a processor")
+    spec = _matrices_of(of, kind)
+    right, turned = BY_MATRICES_WRONG_IN_PLACES[wrong]
+    assert spec.text.count(right) == 1
+    _, several, _ = _by_matrices(spec._replace(text=spec.text.replace(right, turned), from_rows=1, from_positions=2), of, kind)
+    assert several.differing_by_matrices() is not None
+
+
+def _threes_product(made, rows, blocks, positions, device, step):
+    """A product against three-bit weights (``runs.three_bits``: a super-block's 256 in 96 bytes) with its edges in
+    it: the small numbers themselves, the scales, values and steps (for reckoning: they lie as six-bit weights' do,
+    16 stretches of 16 columns with a scale each and a step to two stretches), and what is kept of it as a card
+    keeps it. The first row is the least number there is (-4) under the least scale (-128) throughout, the last the
+    most (3) under scales of either sign; the first position and the last are values at either end with ``step``
+    for every run: against the first row, the largest products there are, one of each sign."""
+    small = made.integers(0, 256, (rows, blocks * 96), dtype=np.uint8)
+    small[0], small[-1] = 0, 255
+    scale, block_scale = made.integers(-128, 128, (rows, blocks * 16), dtype=np.int8), made.integers(-(1 << 18), 1 << 18, (rows, blocks), dtype=np.int32)
+    scale[0], block_scale[0] = -128, (1 << 18) - 1
+    scale[-1], block_scale[-1] = np.where(np.arange(blocks * 16) % 2, 127, -128), -(1 << 18)
+    values, steps = made.integers(-127, 128, (positions, blocks * 256), dtype=np.int8), made.integers(1, 260, (positions, blocks * 8))
+    values[0], steps[0] = -127, step
+    values[-1], steps[-1] = 127, step
+    held = {"runs": {"kind": 4, "small": torch.from_numpy(small).to(device), "run.scale": torch.from_numpy(scale).to(device), "block.scale": torch.from_numpy(block_scale).to(device)},
+            "by": torch.zeros(rows, dtype=torch.int64, device=device)}
+    return (runs.three_bits(small.reshape(-1, 96)), scale, block_scale, values, steps), held
+
+
+def test_three_bit_weights_a_position_at_a_time_are_arithmetics_up_to_the_step_32_bits_hold():
+    """The kernel for a position at a time adds two runs' sums against three-bit weights, each times its scale, and
+    multiplies by their step in 32 bits: 2 x 16 x 4 x 127 x 128 times the step at most, which 32 bits hold for a step
+    under ``STEP_UNDER[4]`` (a step is 259 at most today). Held to arithmetic in 64 bits from the small numbers
+    themselves at the largest such step, with that largest product in it in either sign: one super-block and
+    several, rows and positions that fill no group of threads, with a bias and without, with a limit and without.
+    One step further the product is past 32 bits, and this processor's build of the text, in which such a
+    product wraps, gives another number: the bound is the kernel's and not only reckoned. The kernels for several
+    positions at once have a fourth of that sum in their 32-bit product: they are arithmetic's at the same step,
+    and up to four times it (``THREES_HERE_STEP_UNDER``), and not one further."""
+    from fjotur.engines.whole import card_several
+
+    own, device = cards_kernels()
+    under, most = card_several.STEP_UNDER[4], 2 * 16 * 4 * 127 * 128
+    assert most * (under - 1) < 1 << 31 <= most * under and under > 259
+    made = np.random.default_rng(1227)
+
+    def both(rows, blocks, positions, step, bias, limit):
+        (q, scale, block_scale, values, steps), held = _threes_product(made, rows, blocks, positions, device, step)
+        if bias is not None:
+            held["b"] = torch.from_numpy(bias).to(device)
+        of_two_runs = np.einsum("rbsuc,pbsuc->prbs", q.reshape(rows, blocks, 8, 2, 16).astype(np.int64) * scale.reshape(rows, blocks, 8, 2, 1), values.reshape(positions, blocks, 8, 2, 16).astype(np.int64))
+        product = of_two_runs * steps.reshape(positions, 1, blocks, 8)  # what the kernel has in 32 bits
+        given = [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros(steps.shape, dtype=torch.int64, device=device)]
+        reckoned = _sixes_reckoned(q, scale, block_scale, values, steps, np.zeros(rows, dtype=np.int64) if bias is None else bias, limit)
+        return [kernels.runs_ended(held, *given, limit).cpu().numpy() for kernels in (own, *several)], reckoned, int(product.min()), int(product.max())
+
+    several = [several_at_once(2, size)[0] for size in card_several.SIZES]
+    tried = 0
+    for rows, blocks, positions in ((2, 1, 2), (5, 1, 3), (17, 2, 9), (33, 3, 5), (9, 8, 4), (3, 9, 34)):
+        for bias in (None, made.integers(-(1 << 40), 1 << 40, rows)):
+            for limit in (2**62, 2**31 - 1):
+                got, reckoned, least, largest = both(rows, blocks, positions, under - 1, bias, limit)
+                assert (least, largest) == (-most * (under - 1), most * (under - 1)), (rows, blocks, positions)
+                for number, one in enumerate(got):  # (the kernel for a position at a time, then those for 2, 4, 8 and 16 at once)
+                    assert one.shape == (positions, rows) and (one == reckoned).all(), (number, rows, blocks, positions, bias is not None, limit)
+                tried += 1
+    assert tried == 6 * 2 * 2 and all(set(one.went) == {"several at once"} for one in several)
+    here = card_several.THREES_HERE_STEP_UNDER
+    assert most // 4 * (here - 1) < 1 << 31 <= most // 4 * here and here > under
+    (_, *got), reckoned, _, _ = both(17, 2, 9, here - 1, None, 2**62)
+    assert all((one == reckoned).all() for one in got)
+    if device == "cpu":
+        (got, *others), reckoned, least, largest = both(17, 2, 9, under, None, 2**62)
+        assert largest >= 1 << 31 and least < -(1 << 31) and all((one == reckoned).all() for one in others)
+        assert (got[0, 0], got[-1, 0]) != (reckoned[0, 0], reckoned[-1, 0]) and (got[1:-1, 1:-1] == reckoned[1:-1, 1:-1]).all()
+        (_, *got), reckoned, _, _ = both(17, 2, 9, here, None, 2**62)
+        assert all((one[0, 0], one[-1, 0]) != (reckoned[0, 0], reckoned[-1, 0]) and (one[1:-1, 1:-1] == reckoned[1:-1, 1:-1]).all() for one in got)
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_MATRICES)
+def test_only_the_kinds_asked_have_their_matrix_kernel_made_and_each_kind_goes_by_its_own(of):
+    """A maker with a kernel for the matrix instruction for two kinds of run: none is compiled unless the maker or
+    the caller asks; asked for one kind, only that one is; each is handed the text the maker has for it; and with
+    both made, a product of either kind goes by its own and gives the numbers of a position at a time."""
+    import kernels_on_a_processor
+    from fjotur.engines.whole import card_fused, card_own, card_several
+
+    own, device = cards_kernels()
+    if device != "cpu":
+        pytest.skip("this is the making of the kernels with a compiler standing in: the card's own are tried by the tests beside this")
+    specs = {kind: _matrices_of(of, kind)._replace(from_rows=1, from_positions=2) for kind in (2, 3)}
+    both = kernels_on_a_processor.several_here(torch, 2, None, of_their_own=(2, 3), as_amd=of == "amd", by_matrices=tuple(sorted(specs.items())))
+
+    class Compiles:
+        positions_at_once, kinds_of_their_own, by_matrices, kinds_by_matrices = {}, frozenset(), specs, frozenset()
+        each_by_matrices, kinds_each_by_matrices = {}, frozenset()
+
+        def __init__(self):
+            self.asked = []
+
+        def compile_kernel(self, text, name):
+            self.asked.append(name)
+            for kind, (called, _, _) in card_several.BY_MATRICES.items():
+                if name == called:
+                    assert text == card_own.BEGINNING + specs[kind].text
+                    tensors = {3: 8, 2: 9}[kind]  # (the tensors a kernel takes, then its numbers)
+                    return lambda grid, block, args, kind=kind, tensors=tensors: both.by_matrices[kind][0](args[:tensors], args[tensors:], grid[0])
+            return lambda **given: None
+
+    made = np.random.default_rng(1227)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for asked, kinds in ((None, []), (False, []), (True, [2, 3]), ((2,), [2]), ((3,), [3]), ((0, 2), [2])):
+            maker = Compiles()
+            several = card_several.SeveralAtOnce.here(own, torch, "cpu", maker, by_matrices=asked)
+            assert sorted(several.by_matrices) == kinds and [name for name in maker.asked if name.endswith("_by_matrices")] == [card_several.BY_MATRICES[kind][0] for kind in kinds], asked
+        says_so = Compiles()
+        says_so.kinds_by_matrices = frozenset({2})
+        assert sorted(card_several.SeveralAtOnce.here(own, torch, "cpu", says_so).by_matrices) == [2]
+    # the last made has the matrix kernel for six-bit weights only (its other kernels are the stand-in compiler's, which compute nothing)
+    _, held, given = _sixes_product(made, 17, 2, 9, True, device)
+    assert torch.equal(several.runs_ended(held, *given, card_fused.FREE), own.runs_ended(held, *given, card_fused.FREE)) and several.went == {"by matrices": 1}
+    held, given = _bytes_product(made, 17, 2, 9, True, device, card_several.STEP_UNDER[3])
+    several.runs_ended(held, *given, card_fused.FREE)
+    assert several.went == {"by matrices": 1, "several at once": 1}
+    for product in (_sixes_product(made, 17, 2, 9, True, device)[1:], _bytes_product(made, 17, 2, 9, True, device, card_several.STEP_UNDER[3])):
+        held, given = product
+        before = both.went["by matrices"]
+        assert torch.equal(both.runs_ended(held, *given, card_fused.FREE), own.runs_ended(held, *given, card_fused.FREE)) and both.went["by matrices"] == before + 1
+
+
+MAKERS_WITH_EACH = ("nvidia", "amd")  # the makers with a kernel that sums each position against a matrix of its own by the matrix instruction
+
+
+def _each_by_matrices(spec, of: str, kind: int = 4):
+    """``own``, the several-positions kernels with the maker ``of``'s kernel for each position against a matrix of
+    its own in runs of ``kind`` before them as ``spec`` says (and the kernel that lays the pairs for it), and the
+    device: on that maker's card by its runtime, else their text on this processor."""
+    import kernels_on_a_processor
+    from fjotur.engines import makers
+    from fjotur.engines.whole import card_several
+
+    own, device = cards_kernels()
+    if device == "cpu":
+        return own, kernels_on_a_processor.several_here(torch, 2, None, as_amd=of == "amd", each_by_matrices=((kind, spec),)), device
+    maker = makers.for_device("cuda", torch, untried=True)
+    if maker.name != of:
+        pytest.skip(f"the card here is {maker.name}'s: its own kernel is the one tried on it")
+    maker.each_by_matrices = {kind: spec}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # (turned away, or other numbers than it is held to: said as a warning)
+        return own, card_several.SeveralAtOnce.here(own, torch, torch.device(device), maker, each_by_matrices=True), device
+
+
+def _chosen(made, pairs, matrices, how, places: int = 16):
+    """Each pair's matrix: 'any'; 'one' (all the pairs one matrix's); 'each in turn'; 'few' (the first matrix none,
+    the second one pair, then half a chunk of ``places`` less one, half a chunk, half and one, a chunk less one, a
+    chunk, a chunk and one, two chunks and one, by what is left, as far as the pairs go)."""
+    if how == "any":
+        return made.integers(0, matrices, pairs)
+    if how == "one":
+        return np.full(pairs, matrices - 1)
+    if how == "each in turn":
+        return np.arange(pairs) % matrices
+    half = places // 2
+    counts = [0, 1, half - 1, half, half + 1, places - 1, places, places + 1, 2 * places + 1][:matrices]
+    which = np.repeat(np.arange(len(counts)), counts)[:pairs]
+    which = np.concatenate([which, np.full(pairs - len(which), matrices - 1)])
+    return made.permutation(which)
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_EACH)
+def test_pairs_are_laid_in_chunks_by_matrix_each_once_in_their_order(of):
+    """The kernel that lays a pass's pairs for a kernel that takes them by matrix (``card_several.LAID``), held to
+    what the tables are to be and not to another way of making them: every pair lies in one place; a chunk's pairs
+    are all of the matrix it says, in its first places, and it counts them; a matrix's pairs lie in their order
+    through chunks that are full but for its last; the chunks that hold pairs are the first, and the others say
+    so. One pair and many, one matrix and as many as the kernel has room for, pairs that fill a stretch of every
+    thread and that do not, every way of choosing. And the same tables as the library's steps give, which a
+    kernel is held to as it is made."""
+    from fjotur.engines.whole import card_several
+
+    spec = _matrices_of_each(of)
+    _, several, device = _each_by_matrices(spec, of)
+    places, made, tried = spec.positions, np.random.default_rng(1228), 0
+    for matrices, some in ((1, (1, 2, 16, 17, 100)), (2, (1, 5, 33)), (9, (1, 8, 31, 32, 33, 64, 65, 97, 300)), (256, (7, 255, 256, 2048, 2051)), (card_several.MATRICES_MOST, (3, 4099)),
+                          (33, (31, 32, 33)), (card_several.MATRICES_MOST - 1, (600,)), (3, (card_several.PAIRS_UNDER - 2, card_several.PAIRS_UNDER - 1))):
+        for pairs in some:
+            for how in ("any", "one", "each in turn", "few"):
+                which = _chosen(made, pairs, matrices, how)
+                given = torch.from_numpy(which.astype(np.int64)).to(device)
+                table, their, count = (one.cpu().numpy() for one in several._laid(4, given, matrices))
+                assert table.shape == (card_several.chunks_for(pairs, matrices, places), places) and their.shape == count.shape == table.shape[:1]
+                assert sorted(table[table >= 0].tolist()) == list(range(pairs)), (matrices, pairs, how)
+                holding = int((count > 0).sum())
+                assert (count[:holding] > 0).all() and (count[holding:] == 0).all() and (their[holding:] == -1).all() and (table[holding:] == -1).all()
+                assert ((table >= 0) == (np.arange(places)[None] < count[:, None])).all()
+                assert (np.diff(their[:holding]) >= 0).all() and all((which[table[c, :count[c]]] == their[c]).all() for c in range(holding))
+                in_order = table[:holding][table[:holding] >= 0]  # (matrix after matrix, each one's pairs as they lie)
+                assert (in_order == np.argsort(which, kind="stable")).all(), (matrices, pairs, how)
+                last_of = np.r_[their[1:holding] != their[:holding - 1], True]
+                assert (count[:holding][~last_of] == places).all()
+                for mine, by_steps in zip((table, their, count), card_several.laid_by_steps(torch, given, matrices, places)):
+                    assert (mine == by_steps.cpu().numpy()).all(), (matrices, pairs, how)
+                tried += 1
+    assert tried == (5 + 3 + 9 + 5 + 2 + 3 + 1 + 2) * 4 and several.differing_layings() is None
+    assert several._laid(4, torch.zeros(card_several.PAIRS_UNDER, dtype=torch.int64, device=device), 3) is None  # (a stretch's count of a matrix is 16 bits)
+    assert several._laid(4, torch.zeros(5, dtype=torch.int64, device=device), card_several.MATRICES_MOST + 1) is None
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_EACH)
+def test_a_choice_of_matrices_that_is_not_one_number_of_64_bits_a_position_is_refused(of, monkeypatch):
+    """A kernel reads each position's matrix as a number of 64 bits, one for each position: a choice that is
+    shorter, of two axes or of narrower numbers would be read past its end, so it is refused in words before any
+    kernel is given it (neither the matrix kernel's laying nor the engine's own kernel is reached)."""
+    _, several, device = _each_by_matrices(_matrices_of_each(of)._replace(from_rows=1, from_positions=1), of)
+    reached = []
+    monkeypatch.setattr(several, "_laid", lambda *given: reached.append("laid"))  # (put back after: the kernels under them are shared by the tests)
+    monkeypatch.setattr(several.own, "runs_ended", lambda *given: reached.append("own"))
+    held = {"runs": {"kind": 4, "small": torch.zeros((3 * 32, 96), dtype=torch.uint8, device=device)}, "rows": 32}
+    values, steps = torch.zeros((40, 256), dtype=torch.int8, device=device), torch.ones((40, 8), dtype=torch.int64, device=device)
+    for which in (torch.zeros(39, dtype=torch.int64), torch.zeros(41, dtype=torch.int64), torch.zeros(40, dtype=torch.int32), torch.zeros((40, 1), dtype=torch.int64)):
+        with pytest.raises(ValueError, match="one number of 64 bits for each of the 40"):
+            several.runs_ended(held, values, steps, None, 2**62, which.to(device))
+    assert reached == []
+    several.runs_ended(held, values, steps, None, 2**62, torch.zeros(40, dtype=torch.int64, device=device))
+    assert reached == ["laid", "own"]  # (a laying that gives None: the engine's own kernel takes the product)
+
+
+def _matrices_of_each(of: str, kind: int = 4):
+    from fjotur.engines import makers
+
+    return {"amd": makers.Amd, "nvidia": makers.Nvidia}[of].each_by_matrices[kind]
+
+
+def _threes_of_each(made, matrices, rows, blocks, which, biased, device, step):
+    """Matrices of three-bit weights one under another with pairs against them, as ``_threes_product`` makes one
+    matrix: the first row of all and the last at the edges of weights and scales, the first pair and the last at
+    the edges of values with ``step`` for every run."""
+    (q, scale, block_scale, values, steps), held = _threes_product(made, matrices * rows, blocks, len(which), device, step)
+    held.update({"rows": rows, "by": torch.from_numpy(made.integers(8, 24, matrices * rows)).to(device)})
+    if biased:
+        held["b"] = torch.from_numpy(made.integers(-(1 << 30), 1 << 30, matrices * rows)).to(device)
+    given = [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros(steps.shape, dtype=torch.int64, device=device)]
+    return (q, scale, block_scale, values, steps), held, given, torch.from_numpy(which.astype(np.int64)).to(device)
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_EACH)
+def test_each_position_against_a_matrix_of_its_own_by_a_cards_matrix_instruction_gives_what_a_position_at_a_time_gives(of):
+    """A layer's experts of three-bit weights, each pair against the rows of the expert it chose, by a maker's
+    kernel for its cards' matrix instruction, the pairs laid by matrix first: matrices of rows that are whole
+    groups, one more, one fewer and fewer than a group; one super-block and several; pairs chosen every way, so
+    that a matrix has none, one, a chunk less one, a chunk, a chunk and one, and many chunks; weights, scales,
+    values and steps at their edges (the step the largest the 32-bit product holds); with a bias and without, with
+    a limit and without. The numbers are those of the kernel for a position at a time, each in its place, and
+    nothing is written past them. Fewer rows or pairs than the maker says it goes from, a product goes as before;
+    so do matrices of a kind no such kernel was made for, and a product whose every position takes every row."""
+    from fjotur.engines.whole import card_fused, card_several
+
+    made = np.random.default_rng(1229)
+    spec = _matrices_of_each(of)
+    assert (spec.rows, spec.positions) == {"nvidia": (16, 16), "amd": (16, 32)}[of] and spec.from_rows >= 16 and spec.from_positions >= 16
+    chunks_of = spec.positions // 16  # (the pairs of 'few' are as many times those that fill chunks of 16 as far)
+    own, several, device = _each_by_matrices(spec._replace(from_rows=1, from_positions=1), of)
+    assert sorted(several.each_by_matrices) == [4] and several.differing_each_by_matrices() is None and several.differing_layings() is None
+    tried, went = 0, dict(several.went)  # (what stands in for a card's kernels is built once for a text, and other tests' products are counted in it)
+    for matrices, rows, blocks in ((1, 16, 1), (2, 1, 1), (3, 15, 2), (6, 17, 1), (9, 33, 3), (4, 48, 2)):
+        for pairs, how in ((1, "one"), (2, "any"), (9, "any"), (17, "one"), (33, "each in turn"), (40 * chunks_of, "few"), (97 * chunks_of, "few"), (70, "any")):
+            which = _chosen(made, pairs, matrices, how, spec.positions)
+            for biased in (False, True):
+                _, held, given, chose = _threes_of_each(made, matrices, rows, blocks, which, biased, device, card_several.STEP_UNDER[4] - 1)
+                for limit in (card_fused.FREE, integer_spec.TOP):
+                    got = several.runs_ended(held, *given, limit, chose)
+                    assert got.shape == (pairs, rows) and torch.equal(got, own.runs_ended(held, *given, limit, chose)), (matrices, rows, blocks, pairs, how, biased, limit)
+                    tried += 1
+    assert tried == 6 * 8 * 2 * 2 and {k: v - went.get(k, 0) for k, v in several.went.items()} == {"each by matrices": tried}
+    _, as_said, _ = _each_by_matrices(spec._replace(from_rows=32, from_positions=20), of)
+    for rows, pairs, way in ((31, 20, {}), (32, 19, {}), (32, 20, {"each by matrices": 1})):
+        _, held, given, chose = _threes_of_each(made, 3, rows, 2, _chosen(made, pairs, 3, "any"), True, device, 259)
+        before = dict(as_said.went)
+        assert torch.equal(as_said.runs_ended(held, *given, card_fused.FREE, chose), own.runs_ended(held, *given, card_fused.FREE, chose))
+        assert {k: v - before.get(k, 0) for k, v in as_said.went.items() if v != before.get(k, 0)} == way, (rows, pairs)
+    # (six-bit weights, each position against a matrix of its own: no such kernel; and three bits with every position against every row)
+    (q, scale, block_scale, values, steps), held, given = _sixes_product(made, 3 * 32, 2, 20, True, device)
+    held["rows"], chose, before = 32, torch.from_numpy(_chosen(made, 20, 3, "any").astype(np.int64)).to(device), dict(as_said.went)
+    assert torch.equal(as_said.runs_ended(held, *given, card_fused.FREE, chose), own.runs_ended(held, *given, card_fused.FREE, chose)) and as_said.went == before
+    _, held, given, _ = _threes_of_each(made, 1, 32, 2, np.zeros(20, dtype=np.int64), True, device, 259)
+    assert torch.equal(as_said.runs_ended(held, *given, card_fused.FREE), own.runs_ended(held, *given, card_fused.FREE))
+    assert {k: v - before.get(k, 0) for k, v in as_said.went.items() if v != before.get(k, 0)} == {"several at once": 1}
+
+
+@pytest.mark.parametrize("of", MAKERS_WITH_EACH)
+def test_the_sums_of_each_position_against_its_own_matrix_are_those_reckoned_without_any_kernel(of):
+    """The same kernel held to arithmetic and not to another kernel: each pair's sums against the rows of the
+    matrix it chose, reckoned in 64 bits from the small numbers themselves, with the largest product 32 bits hold
+    in it in either sign; shifted by nothing, with a bias past 32 bits and without, with a limit and without."""
+    from fjotur.engines.whole import card_several
+
+    spec = _matrices_of_each(of)
+    _, several, device = _each_by_matrices(spec._replace(from_rows=1, from_positions=1), of)
+    made, tried, went = np.random.default_rng(1230), 0, dict(several.went)
+    for matrices, rows, blocks, pairs, how in ((1, 5, 1, 3, "one"), (3, 17, 2, 41, "any"), (9, 37, 3, 97 * (spec.positions // 16), "few"), (5, 9, 8, 33, "each in turn"), (4, 33, 9, 18, "any")):
+        which = _chosen(made, pairs, matrices, how, spec.positions)
+        (q, scale, block_scale, values, steps), held, given, chose = _threes_of_each(made, matrices, rows, blocks, which, False, device, card_several.STEP_UNDER[4] - 1)
+        held["by"] = torch.zeros(matrices * rows, dtype=torch.int64, device=device)
+        for bias in (None, made.integers(-(1 << 40), 1 << 40, matrices * rows)):
+            if bias is not None:
+                held["b"] = torch.from_numpy(bias).to(device)
+            for limit in (2**62, 2**31 - 1):
+                got = several.runs_ended(held, *given, limit, chose).cpu().numpy()
+                every = _sixes_reckoned(q, scale, block_scale, values, steps, np.zeros(matrices * rows, dtype=np.int64) if bias is None else bias, limit)  # (pairs x every matrix's rows)
+                reckoned = np.stack([every[pair, which[pair] * rows:(which[pair] + 1) * rows] for pair in range(pairs)])
+                assert got.shape == reckoned.shape and (got == reckoned).all(), (matrices, rows, blocks, pairs, how, bias is not None, limit)
+                tried += 1
+    assert tried == 5 * 2 * 2 and {k: v - went.get(k, 0) for k, v in several.went.items()} == {"each by matrices": tried}
+
+
+# Ways the kernel for each position against a matrix of its own could be wrong and still compile, by maker: what its
+# text says, and what it would say.
+THREES_EACH_WRONG = {
+    "a pair's values of other columns": {"nvidia": ("b0 = x[n][(long long)b * 64 + r * 8 + q]", "b0 = x[n][(long long)b * 64 + r * 8 + (q ^ 1)]"),
+                                         "amd": ("const words_2 v = {x[n][word], x[n][word + 1]};", "const words_2 v = {x[n][word ^ 4], x[n][(word ^ 4) + 1]};")},
+    "the scale of a run's other stretch": {"nvidia": ("s0 = sc0[2 * r + u], s1 = sc1[2 * r + u]", "s0 = sc0[2 * r + 1 - u], s1 = sc1[2 * r + 1 - u]"),
+                                           "amd": ("scale[(theirs[i] * blocks + b) * 16 + 2 * r + u]", "scale[(theirs[i] * blocks + b) * 16 + 2 * r + 1 - u]")},
+    "the top bit of another run": {of: ("(((unsigned)(m)[(q)] >> (r)) & 0x01010101u)", "(((unsigned)(m)[(q)] >> ((r) ^ 1)) & 0x01010101u)") for of in ("nvidia", "amd")},
+    "the step of another run": {"nvidia": ("by0 = (int)step0[n][(long long)b * 8 + r], by1 = (int)step1[n][(long long)b * 8 + r]",
+                                           "by0 = (int)step0[n][(long long)b * 8 + (r ^ 1)], by1 = (int)step1[n][(long long)b * 8 + (r ^ 1)]"),
+                                "amd": ("by_step = (int)step[n][(long long)b * 8 + r];", "by_step = (int)step[n][(long long)b * 8 + (r ^ 1)];")},
+    "the step of the pair beside it": {"nvidia": ("step1[n] = steps + (long long)(odd[n] < 0 ? first : odd[n]) * each;", "step1[n] = step0[n];"),
+                                       "amd": ("step[n] = steps + at * each;", "step[n] = steps + (long long)(places[16 * n + (m ^ 1)] < 0 ? first : places[16 * n + (m ^ 1)]) * each;")},
+    "the rows of the matrix before": {of: ("const long long first_row = (pairs ? (long long)of[chunk] : 0) * rows;", "const long long first_row = (pairs && of[chunk] ? (long long)of[chunk] - 1 : 0) * rows;")
+                                      for of in ("nvidia", "amd")},
+    "the first matrix's bias": {of: ("biased ? bias[first_row + row] : 0", "biased ? bias[row] : 0") for of in ("nvidia", "amd")},
+    "the first matrix's shift": {of: ("by[first_row + row], top[0]", "by[row], top[0]") for of in ("nvidia", "amd")},
+    "all but a chunk's first pairs left out": {"nvidia": ("used = (pairs + 7) / 8;", "used = pairs ? 1 : 0;"), "amd": ("used = (pairs + 15) / 16;", "used = pairs ? 1 : 0;")},
+    "no more than three super-blocks": {of: ("b < (used ? blocks : 0)", "b < (used ? (blocks < 3 ? blocks : 3) : 0)") for of in ("nvidia", "amd")},
+    "a row's sums written to the row eight away": {"amd": ("const long long row = row0 + 8 * h + i, pair = pair_of[n];", "const long long row = row0 + 8 * (1 - h) + i, pair = pair_of[n];")},
+    "the weights of the row eight away": {"amd": ("const long long mine = first_row + (row0 + m < rows ? row0 + m : rows - 1);", "const long long mine = first_row + (row0 + (m ^ 8) < rows ? row0 + (m ^ 8) : rows - 1);")},
+}
+# The same of the kernel that lays the pairs.
+LAID_WRONG = {
+    "the stretches of the pairs counted from the last": ("for (int stretch = 0; stretch < STRETCHES; stretch++)", "for (int stretch = STRETCHES - 1; stretch >= 0; stretch--)"),
+    "a chunk too many to a matrix whose pairs fill its chunks": ("sum += (counts[m] + PLACES - 1) / PLACES; }", "sum += counts[m] / PLACES + 1; }"),
+    "the chunks with no pair left as they were": ("{ of[c] = -1; count[c] = 0; }", "{ }"),
+    "a full chunk's count one short": (": PLACES; }", ": PLACES - 1; }"),
+    "the places with no pair left as they were": ("at += threads) table[at] = -1;", "at += 2 * threads) table[at] = -1;"),
+}
+
+
+# Ways AMD's kernel for experts of four-bit and five-bit weights could be wrong and still compile: what is right in
+# its text, and what it is turned into. ``only``: the kinds it is a mistake for (None: both).
+FEWS_EACH_WRONG = {
+    "a run's sum times its scale and the step in 32 bits": ("inner[8 * n + i] += (whole)(d[n][i] * of_rows[i]) * by_step;", "inner[8 * n + i] += (whole)(d[n][i] * of_rows[i] * (int)by_step);", None),
+    "the high halves read as the low": (">> (4 * (j & 1))) & 0x0f0f0f0fu, second", ">> 0) & 0x0f0f0f0fu, second", None),
+    "the second word of a 16 from the run beside it": ("second = ((unsigned)w[8 * (j / 2) + q + 1] >> (4 * (j & 1)))", "second = ((unsigned)w[8 * (j / 2) + q + 1] >> (4 * (~j & 1)))", None),
+    "a fifth bit from the run beside it": ("first |= (((unsigned)w[q - 8] >> j) & 0x01010101u) << 4;", "first |= (((unsigned)w[q - 8] >> (j ^ 1)) & 0x01010101u) << 4;", (1,)),
+    "the fifth bits of the second word from the first": ("second |= (((unsigned)w[q - 7] >> j)", "second |= (((unsigned)w[q - 8] >> j)", (1,)),
+    "no fifth bit": ("if (FIFTH) {", "if (0) {", (1,)),
+    "the second 16 of a run's columns not summed": ("for (int u = 0; u < 2; u++) {  /* its two 16s of columns, into the same sums */", "for (int u = 0; u < 1; u++) {  /* its two 16s of columns, into the same sums */", None),
+    "a run's scale from the run before": ("of_rows[i] = scale[(theirs[i] * blocks + b) * 8 + j];", "of_rows[i] = scale[(theirs[i] * blocks + b) * 8 + (j ? j - 1 : 0)];", None),
+    "a run's scale from the row whose weights are handed in": ("of_rows[i] = scale[(theirs[i] * blocks + b) * 8 + j];", "of_rows[i] = scale[(mine * blocks + b) * 8 + j];", None),
+    "a step from the pair beside it": ("const whole by_step = step[n][(long long)b * 8 + j];", "const whole by_step = step[n ^ (used > 1)][(long long)b * 8 + j];", None),
+    "the offsets added": ("total[8 * n + i] += inner[8 * n + i] * of_block - less_block * taken;", "total[8 * n + i] += inner[8 * n + i] * of_block + less_block * taken;", None),
+    "no offsets": ("total[8 * n + i] += inner[8 * n + i] * of_block - less_block * taken;", "total[8 * n + i] += inner[8 * n + i] * of_block;", None),
+    "seven of a super-block's eight offsets": ("for (int j = 0; j < 8; j++) taken +=", "for (int j = 0; j < 7; j++) taken +=", None),
+    "a pair's offsets from the first super-block": ("taken += (whole)less[at * 8 + j] * off[n][(long long)b * 8 + j];", "taken += (whole)less[at * 8 + j] * off[n][j];", None),
+    "the offsets of another matrix's rows": ("const whole of_block = block_scale[at], less_block = block_less[at];", "const whole of_block = block_scale[at], less_block = block_less[at - first_row];", None),
+    "the bias of another matrix's rows": ("biased ? bias[first_row + row] : 0", "biased ? bias[row] : 0", None),
+    "the last super-block left out": ("for (int b = 0; b < (used ? blocks : 0); b++) {", "for (int b = 0; b < (used ? blocks - 1 : 0); b++) {", None),
+    "a chunk's second 16 left out": ("const int pairs = there ? count[chunk] : 0, used = (pairs + 15) / 16;", "const int pairs = there ? count[chunk] : 0, used = pairs ? 1 : 0;", None),
+    "the first matrix's pairs left out": ("const int pairs = there ? count[chunk] : 0, used = (pairs + 15) / 16;", "const int pairs = there ? count[chunk] : 0, used = pairs && of[chunk] ? (pairs + 15) / 16 : 0;", None),
+}
+FEWS_KINDS = {0: "four bits", 1: "five bits"}
+
+
+@pytest.mark.parametrize("kind", sorted(FEWS_KINDS), ids=FEWS_KINDS.get)
+def test_experts_of_four_and_five_bits_by_amds_matrix_instruction_give_what_a_pair_at_a_time_gives(kind):
+    """A layer's experts of four-bit weights, or five-bit, each pair against the rows of the expert it chose, by
+    AMD's kernel for its cards' matrix instruction (those went a pair at a time while three-bit ones went by
+    matrix): matrices of rows that are whole groups, one more, one fewer and fewer than a group; one super-block
+    and several; pairs chosen every way; weights, scales, offsets, values and steps at their edges, so that a
+    run's sum times its step is past 32 bits; with a bias and without, with a limit and without. The numbers are
+    those of the kernel for a pair at a time, each in its place, and nothing is written past them; fewer rows or
+    pairs than the maker says it goes from go as before. No maker says that its cards' sums go this way."""
+    import functools
+
+    from fjotur.engines import makers
+    from fjotur.engines.whole import card_fused, card_several
+
+    made, drawn = np.random.default_rng(1226), torch.Generator().manual_seed(1226)
+    spec = _matrices_of_each("amd", kind)
+    assert (spec.rows, spec.positions) == (16, 32) and kind not in makers.Amd.kinds_each_by_matrices and sorted(makers.Nvidia.each_by_matrices) == [4]
+    own, several, device = _each_by_matrices(spec._replace(from_rows=1, from_positions=1), "amd", kind)
+    assert sorted(several.each_by_matrices) == [kind] and several.differing_each_by_matrices() is None and several.differing_layings() is None
+    there = functools.partial(torch.Tensor.to, device=device) if device != "cpu" else (lambda tensor: tensor)
+    any_of = card_several.EACH_BY_MATRICES[kind][1]
+    tried, went, largest = 0, dict(several.went), 0
+
+    def a_product(matrices, rows, blocks, which, biased):
+        packed, values, steps, offs, _ = any_of(torch, drawn, matrices, rows, blocks, len(which))
+        held = {"runs": {name: there(what) if torch.is_tensor(what) else what for name, what in packed.items()}, "rows": rows,
+                "by": there(torch.from_numpy(made.integers(8, 24, matrices * rows)))}
+        if biased:
+            held["b"] = there(torch.from_numpy(made.integers(-(1 << 30), 1 << 30, matrices * rows)))
+        return held, [there(values), there(steps), there(offs)], there(torch.from_numpy(which.astype(np.int64)))
+
+    for matrices, rows, blocks in ((1, 16, 1), (2, 1, 1), (3, 15, 2), (6, 17, 1), (9, 33, 3), (4, 48, 2)):
+        for pairs, how in ((1, "one"), (2, "any"), (9, "any"), (17, "one"), (33, "each in turn"), (80, "few"), (194, "few"), (70, "any")):
+            for biased in (False, True):
+                held, given, chose = a_product(matrices, rows, blocks, _chosen(made, pairs, matrices, how, spec.positions), biased)
+                for limit in (card_fused.FREE, integer_spec.TOP):
+                    got, want = several.runs_ended(held, *given, limit, chose), own.runs_ended(held, *given, limit, chose)
+                    assert got.shape == (pairs, rows) and torch.equal(got, want), (matrices, rows, blocks, pairs, how, biased, limit)
+                    largest, tried = max(largest, int(want.abs().max())), tried + 1
+    assert tried == 6 * 8 * 2 * 2 and {k: v - went.get(k, 0) for k, v in several.went.items()} == {"each by matrices": tried}
+    assert largest > 2**31  # (the sums asked of it are not all small ones)
+    _, as_said, _ = _each_by_matrices(spec._replace(from_rows=32, from_positions=20), "amd", kind)
+    for rows, pairs, way in ((31, 20, {}), (32, 19, {}), (32, 20, {"each by matrices": 1})):
+        held, given, chose = a_product(3, rows, 2, _chosen(made, pairs, 3, "any"), True)
+        before = dict(as_said.went)
+        assert torch.equal(as_said.runs_ended(held, *given, card_fused.FREE, chose), own.runs_ended(held, *given, card_fused.FREE, chose))
+        assert {k: v - before.get(k, 0) for k, v in as_said.went.items() if v - before.get(k, 0)} == way
+
+
+@pytest.mark.parametrize("kind, wrong", [(kind, wrong) for wrong in sorted(FEWS_EACH_WRONG) for kind in sorted(FEWS_KINDS) if FEWS_EACH_WRONG[wrong][2] in (None, (kind,))])
+def test_a_kernel_for_experts_of_four_or_five_bits_that_is_wrong_is_told_as_it_is_made(kind, wrong):
+    """The kernel could multiply a run's sum by its step in 32 bits, take the halves of a byte, a fifth bit, a
+    scale or a step from a neighbour, leave out or add what the weights are less by, read another matrix's rows,
+    or leave out part of a run, of a row or of a chunk: each compiles and gives other sums. Held to the kernel for
+    a pair at a time for matrices and pairs of any numbers as it is made, each is told."""
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("on a card the instruction is the card's own: this is the kernel's text, changed, on a processor")
+    spec = _matrices_of_each("amd", kind)
+    right, turned, _ = FEWS_EACH_WRONG[wrong]
+    assert spec.text.count(right) == 1
+    _, several, _ = _each_by_matrices(spec._replace(text=spec.text.replace(right, turned)), "amd", kind)
+    assert several.differing_each_by_matrices() is not None
+
+
+@pytest.mark.parametrize("of, wrong", [(of, wrong) for wrong in sorted(THREES_EACH_WRONG) for of in MAKERS_WITH_EACH if of in THREES_EACH_WRONG[wrong]])
+def test_a_kernel_for_each_position_against_its_own_matrix_that_is_wrong_is_told_as_it_is_made(of, wrong):
+    """The kernel could take a pair's values from other columns than the row's weights, a stretch's scale or a
+    run's step or top bit from its neighbour, a step from the pair beside it, the rows, bias or shift of another
+    matrix than the pair's, or leave out part of a chunk or of a row: each compiles and gives other sums. Held to
+    the kernel for a position at a time for matrices and pairs of any numbers as it is made, each is told."""
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("on a card the instruction is the card's own: this is the kernel's text, changed, on a processor")
+    spec = _matrices_of_each(of)
+    right, turned = THREES_EACH_WRONG[wrong][of]
+    assert spec.text.count(right) == 1
+    _, several, _ = _each_by_matrices(spec._replace(text=spec.text.replace(right, turned)), of)
+    differing = several.differing_each_by_matrices()
+    assert differing is not None and differing[0] > differing[1] // 100, differing
+    assert several.differing_layings() is None
+
+
+# What such a kernel could have wrong that sums of any numbers do not show: they come nowhere near what a type holds.
+THREES_EACH_WRONG_AT_THE_MOST = {
+    "a super-block's runs added up in 32 bits": {"nvidia": ("whole inner[4 * GROUPS];", "int inner[4 * GROUPS];"), "amd": ("whole inner[8 * GROUPS];", "int inner[8 * GROUPS];")},
+    # (a thread keeps each of its rows and each of a chunk's pairs in a number of its own: one of them alone could be too narrow)
+    "those of a chunk's pairs past its first in 32 bits": {
+        "nvidia": ("total[4 * n] += inner[4 * n] * t0;", "total[4 * n] += (n ? (int)inner[4 * n] : inner[4 * n]) * t0;"),
+        "amd": ("total[8 * n + i] += inner[8 * n + i] * of_block;", "total[8 * n + i] += (n ? (int)inner[8 * n + i] : inner[8 * n + i]) * of_block;")},
+    "those of a group's rows eight down in 32 bits": {
+        "nvidia": ("total[4 * n + 2] += inner[4 * n + 2] * t1;", "total[4 * n + 2] += (int)inner[4 * n + 2] * t1;"),
+        "amd": ("total[8 * n + i] += inner[8 * n + i] * of_block;", "total[8 * n + i] += (h ? (int)inner[8 * n + i] : inner[8 * n + i]) * of_block;")},
+    "those of a pair in an odd place in 32 bits": {"nvidia": ("total[4 * n + 1] += inner[4 * n + 1] * t0;", "total[4 * n + 1] += (int)inner[4 * n + 1] * t0;")},
+    # (a file's steps end at 259, the kernels hold any under 1,033: one that kept ten bits of a step would show at neither's numbers drawn)
+    "a step's bits past its tenth dropped": {
+        "nvidia": ("const int by0 = (int)step0[n][(long long)b * 8 + r],", "const int by0 = (int)step0[n][(long long)b * 8 + r] & 1023,"),
+        "amd": ("const int by_step = (int)step[n][(long long)b * 8 + r];", "const int by_step = (int)step[n][(long long)b * 8 + r] & 1023;")},
+    "a step past a file's largest taken for it": {
+        "nvidia": ("by1 = (int)step1[n][(long long)b * 8 + r];", "by1 = (int)step1[n][(long long)b * 8 + r] > 259 ? 259 : (int)step1[n][(long long)b * 8 + r];"),
+        "amd": ("const int by_step = (int)step[n][(long long)b * 8 + r];", "const int by_step = (int)step[n][(long long)b * 8 + r] > 259 ? 259 : (int)step[n][(long long)b * 8 + r];")},
+    # (and what is done to a sum as it is written, which numbers drawn one way do not show)
+    "no limit kept": {of: ("by[first_row + row], top[0]);", "by[first_row + row], rounds::no_limit());") for of in ("nvidia", "amd")},
+    "a shift below nothing taken for none": {of: ("by[first_row + row], top[0]);", "by[first_row + row] < 0 ? 0 : by[first_row + row], top[0]);") for of in ("nvidia", "amd")},
+}
+
+
+@pytest.mark.parametrize("of, wrong", [(of, wrong) for wrong in sorted(THREES_EACH_WRONG_AT_THE_MOST) for of in MAKERS_WITH_EACH if of in THREES_EACH_WRONG_AT_THE_MOST[wrong]])
+def test_a_kernel_for_each_position_against_its_own_matrix_that_is_wrong_for_the_largest_numbers_only_is_told_as_it_is_made(of, wrong):
+    """The kernel could add up in too narrow a type what fits it for any numbers drawn and not for the largest a
+    file can hold (weights of -4 under the largest scales, against values of 127 with the largest step): it
+    compiles, and gives every sum of numbers drawn right. So could it for some of a thread's rows or of a chunk's
+    pairs only; or keep no limit, or shift no sum the other way. What it is held to as it is made has rows and
+    pairs of the largest for every thread's every number, a limit some sums are past and shifts either way, and
+    it is told."""
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("on a card the instruction is the card's own: this is the kernel's text, changed, on a processor")
+    spec = _matrices_of_each(of)
+    right, turned = THREES_EACH_WRONG_AT_THE_MOST[wrong][of]
+    assert spec.text.count(right) == 1
+    _, several, _ = _each_by_matrices(spec._replace(text=spec.text.replace(right, turned)), of)
+    assert several.differing_each_by_matrices() is not None
+
+
+@pytest.mark.parametrize("wrong", sorted(LAID_WRONG))
+def test_a_laying_of_pairs_that_is_wrong_is_told_as_it_is_made(wrong, monkeypatch):
+    """The kernel that lays the pairs could put a matrix's pairs in another order, give a matrix a chunk too many,
+    or leave what holds no pair as it found it: each compiles and gives other tables. Held to the laying by the
+    library's steps as it is made, each is told."""
+    import kernels_on_a_processor
+    from fjotur.engines.whole import card_several
+
+    if cards_kernels()[1] != "cpu":
+        pytest.skip("this is the kernel's text, changed, on a processor")
+    right, turned = LAID_WRONG[wrong]
+    assert card_several.LAID.count(right) == 1
+    spec = _matrices_of_each("nvidia")
+    monkeypatch.setattr(card_several, "LAID", card_several.LAID.replace(right, turned))
+    several = kernels_on_a_processor.several_here.__wrapped__(torch, 2, None, each_by_matrices=((4, spec),))
+    differing = several.differing_layings()
+    assert differing is not None and differing[0] > 0, differing
+
+
+def test_the_kernel_for_each_position_against_its_own_matrix_is_made_only_where_asked_and_turned_away_where_it_is_wrong():
+    """A maker with such a kernel: it is not compiled unless the maker or the caller asks; asked, it and the kernel
+    that lays its pairs are compiled from the maker's text and the laying's for the maker's places, and held to
+    what they are to give; where either gives other numbers, a warning says so and the sums go a position at a
+    time. No maker says yet that its cards' sums go this way."""
+    import kernels_on_a_processor
+    from fjotur.engines import makers
+    from fjotur.engines.whole import card_fused, card_own, card_several
+
+    assert makers.Maker.each_by_matrices == {} and makers.Intel.each_by_matrices == {} and sorted(makers.Nvidia.each_by_matrices) == [4]
+    # (AMD's cards have another instruction than NVIDIA's: a kernel of their own, not the one their class would take from NVIDIA's)
+    assert sorted(makers.Amd.each_by_matrices) == [0, 1, 4] and "MATRICES_OF_BYTES(a, v, d)" in makers.Amd.each_by_matrices[4].text and "mma.sync" not in makers.Amd.each_by_matrices[4].text
+    assert not any(maker.kinds_each_by_matrices for maker in (makers.Maker, makers.Nvidia, makers.Amd, makers.Intel))
+    own, device = cards_kernels()
+    if device != "cpu":
+        pytest.skip("this is the making of the kernels with a compiler standing in: the card's own are tried by the tests beside this")
+    spec = _matrices_of_each("nvidia")._replace(from_rows=1, from_positions=1)
+    right = kernels_on_a_processor.several_here(torch, 2, None, each_by_matrices=((4, spec),))
+    wrong_sums = kernels_on_a_processor.several_here(torch, 2, None, each_by_matrices=((4, spec._replace(text=spec.text.replace("biased ? bias[first_row + row] : 0", "biased ? bias[row] : 0"))),))
+
+    class Compiles:
+        positions_at_once, kinds_of_their_own, by_matrices, kinds_by_matrices = {}, frozenset(), {}, frozenset()
+        each_by_matrices, kinds_each_by_matrices = {4: spec}, frozenset()
+
+        def __init__(self, sums=right, lays=right):
+            self.sums, self.lays, self.asked = sums, lays, []
+
+        def compile_kernel(self, text, name):
+            self.asked.append(name)
+            if name == "threes_each_by_matrices":
+                assert text == card_own.BEGINNING + spec.text
+                return lambda grid, block, args: self.sums.each_by_matrices[4][0](args[:12], args[12:], grid[0])
+            if name == "pairs_laid":
+                assert text == card_several.laid_text(spec.positions) and spec.positions == 16
+                return lambda grid, block, args: self.lays.each_by_matrices[4][2](args[:4], args[4:]) if (grid, block) == ((1, 1, 1), (card_several.BLOCK, 1, 1)) else None
+            return lambda **given: None
+
+    made = np.random.default_rng(1231)
+    _, held, given, chose = _threes_of_each(made, 3, 17, 2, _chosen(made, 41, 3, "any"), True, device, 259)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for asked, kinds in ((None, []), (False, []), (True, [4]), ((4,), [4]), ((2, 4), [4]), ((3,), [])):
+            maker = Compiles()
+            several = card_several.SeveralAtOnce.here(own, torch, "cpu", maker, each_by_matrices=asked)
+            assert sorted(several.each_by_matrices) == kinds and [name for name in maker.asked if name in ("threes_each_by_matrices", "pairs_laid")] == ["threes_each_by_matrices", "pairs_laid"] * len(kinds), asked
+        says_so = Compiles()
+        says_so.kinds_each_by_matrices = frozenset({4})
+        several = card_several.SeveralAtOnce.here(own, torch, "cpu", says_so)
+        assert sorted(several.each_by_matrices) == [4]
+        assert torch.equal(several.runs_ended(held, *given, card_fused.FREE, chose), own.runs_ended(held, *given, card_fused.FREE, chose)) and several.went == {"each by matrices": 1}
+
+    class LaysNothing:
+        each_by_matrices = {4: (None, spec, lambda tensors, numbers: [tensor.fill_(0) for tensor in tensors[1:]])}
+
+    for maker, told in ((Compiles(sums=wrong_sums), "are not those of the kernel a position at a time"), (Compiles(lays=LaysNothing), "are not those of the laying by the library's steps")):
+        with pytest.warns(UserWarning, match=told):
+            several = card_several.SeveralAtOnce.here(own, torch, "cpu", maker, each_by_matrices=True)
+        assert several.each_by_matrices == {}
+        assert torch.equal(several.runs_ended(held, *given, card_fused.FREE, chose), own.runs_ended(held, *given, card_fused.FREE, chose)) and not several.went
+
+
+def test_six_bit_runs_by_their_own_kernel_give_what_a_position_at_a_time_gives_at_every_edge():
+    """The kernel six-bit runs have of their own for several positions (``card_several.SIXES``), given weights
+    packed by hand so that every edge of making them signed bytes is met in every place of a word: six bits of 0,
+    31, 32 and 63 (the least, either side of nothing, the most), each kind beside each other in one word, rows of
+    any bits; scales of a run at their least and most, a row's scale of either sign; values at their most of either
+    sign, and the largest step the 32-bit product holds; rows of one super-block and of three, with a bias and
+    without, every count of positions at once, the last few full and not. The numbers are those the kernel for a
+    position at a time gives; and the same as AMD's compiler takes the text, where it runs on this processor."""
+    import kernels_on_a_processor
+    from fjotur.engines.whole import card_fused, card_several
+
+    made = np.random.default_rng(89)
+    own, device = cards_kernels()
+    # A super-block as it is packed: 128 bytes of two nibbles (the low four bits of two weights), then 64 of four
+    # pairs of bits (the two bits above them). All of one six-bit number: its low nibble twice in a byte, its top pair four times.
+    all_of = lambda six: np.concatenate([np.full(128, (six & 15) * 17, dtype=np.uint8), np.full(64, (six >> 4) * 85, dtype=np.uint8)])  # noqa: E731
+    edges = [all_of(six) for six in (0, 31, 32, 63)]
+    beside = np.concatenate([np.tile(np.array([0x0f, 0xf0, 0x00, 0xff], dtype=np.uint8), 32), np.tile(np.array([0x1b, 0xe4, 0x4e, 0xb1], dtype=np.uint8), 16)])  # unlike neighbours in every word
+    tried = 0
+    for most in card_several.SIZES:
+        several, _ = several_at_once(2, most, (2,))
+        as_amd = kernels_on_a_processor.several_here(torch, 2, most, of_their_own=(2,), as_amd=True) if device == "cpu" else None
+        for blocks in (1, 3):
+            rows = len(edges) + 1 + 3
+            small = made.integers(0, 256, (rows, blocks, 192), dtype=np.uint8)
+            for row, block in enumerate([*edges, beside]):
+                small[row] = block
+            scale = made.integers(-128, 128, (rows, blocks * 16), dtype=np.int8)
+            scale[0], scale[3], scale[1, ::2], scale[1, 1::2] = -128, 127, -128, 127
+            block_scale = made.integers(-(1 << 15), 1 << 15, (rows, blocks), dtype=np.int32)
+            block_scale[0], block_scale[3] = (1 << 15) - 1, -(1 << 15)
+            for biased in (False, True):
+                held = {"runs": {"kind": 2, "small": torch.from_numpy(small.reshape(rows, -1)).to(device), "run.scale": torch.from_numpy(scale).to(device),
+                                 "block.scale": torch.from_numpy(block_scale).to(device)},
+                        "by": torch.from_numpy(made.integers(8, 24, rows)).to(device)}
+                if biased:
+                    held["b"] = torch.from_numpy(made.integers(-(1 << 30), 1 << 30, rows)).to(device)
+                for positions in sorted({max(2, most - 1), most, most + 1, 2 * most + 3}):
+                    values = made.integers(-127, 128, (positions, blocks * 256), dtype=np.int8)
+                    steps = made.integers(1, 260, (positions, blocks * 8))
+                    values[0], steps[0] = 127, card_several.STEP_UNDER[2] - 1  # against the rows of 0 (-32) and 63 (31) with a scale of -128 and 127: the largest products
+                    values[-1], steps[-1] = -127, card_several.STEP_UNDER[2] - 1
+                    given = [torch.from_numpy(values).to(device), torch.from_numpy(steps).to(device), torch.zeros((positions, blocks * 8), dtype=torch.int64, device=device)]
+                    for limit in (card_fused.FREE, integer_spec.TOP):
+                        got = several.runs_ended(held, *given, limit)
+                        assert torch.equal(got, own.runs_ended(held, *given, limit)), (most, blocks, biased, positions, limit)
+                        assert as_amd is None or torch.equal(as_amd.runs_ended(held, *given, limit), got), ("as AMD's compiler takes it", most, blocks, biased, positions, limit)
+                        tried += 1
+    assert tried == (4 * len(card_several.SIZES) - 1) * 2 * 2 * 2
+
+
+def test_a_compiler_that_turns_a_kinds_own_kernel_away_leaves_the_kernel_for_every_kind():
+    """Where the card's compiler makes the kernel for every kind of run and not the one a kind has of its own, the
+    first is used for that kind too, and a word says so, and another kind keeps its own; where it does not make
+    the one for every kind, the kernels for a position at a time are handed back as they were; a maker whose cards
+    use no kernel of a kind's own has none compiled; a kind that has none is turned away."""
+    from fjotur.engines.whole import card_several
+
+    class Compiles:
+        positions_at_once, kinds_of_their_own = {}, frozenset({2, 3})
+        by_matrices, kinds_by_matrices = {}, frozenset()  # (no kernel for a matrix instruction: what a maker says where it has none)
+        each_by_matrices, kinds_each_by_matrices = {}, frozenset()
+
+        def __init__(self, turned_away=()):
+            self.turned_away, self.asked = turned_away, []
+
+        def compile_kernel(self, text, name):
+            self.asked.append(name)
+            assert f" {name}(" in text
+            if any(f" {unwanted}" in text for unwanted in self.turned_away):  # (by what it is handed, whatever it is asked for out of it)
+                raise RuntimeError(f"no {name} here")
+            return lambda **given: None
+
+    own = object()
+    both = Compiles()
+    assert sorted(card_several.SeveralAtOnce.here(own, torch, "cpu", both).of_their_own) == [2, 3]
+    assert both.asked == [f"{kind}_of_{size}" for kind in ("runs", "sixes", "bytes") for size in card_several.SIZES]
+    one = Compiles(("bytes_of_",))
+    with pytest.warns(UserWarning, match=r"runs of kind 3 \(bytes\) could not be made"):
+        several = card_several.SeveralAtOnce.here(own, torch, "cpu", one)
+    assert isinstance(several, card_several.SeveralAtOnce) and sorted(several.of_their_own) == [2] and several.own is own
+    with pytest.warns(UserWarning, match="kept in runs could not be made"):
+        assert card_several.SeveralAtOnce.here(own, torch, "cpu", Compiles(("runs_of_",))) is own
+    said_not, asked_not = Compiles(), Compiles()
+    said_not.kinds_of_their_own = frozenset()
+    assert not card_several.SeveralAtOnce.here(own, torch, "cpu", said_not).of_their_own and all(name.startswith("runs") for name in said_not.asked)
+    assert not card_several.SeveralAtOnce.here(own, torch, "cpu", asked_not, of_their_own=()).of_their_own
+    assert sorted(card_several.SeveralAtOnce.here(own, torch, "cpu", said_not, of_their_own=(3,)).of_their_own) == [3]
+    with pytest.raises(ValueError, match="kernel of their own"):
+        card_several.SeveralAtOnce(own, lambda *given: None, torch, "cpu", of_their_own={0: lambda *given: None})
+
+
 @pytest.mark.parametrize("exported_in_runs", [False], indirect=True, ids=["scores against the token table"])
 @pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
-def test_the_cards_kernel_sums_each_position_against_runs_of_its_own(exported_in_runs, number):
+def test_the_cards_kernel_sums_each_position_against_runs_of_its_own(exported_in_runs, number, monkeypatch):
     """The same kernel told which of several matrices kept one under another each position is summed against (a
     layer's experts): every kind, one position and several, the last matrix among them, rows of two super-blocks
     that do not fill the last block of threads, with and without a limit. Each position's sums are the
     reference's product of its matrix alone."""
     from fjotur.engines.whole import card_fused
 
+    monkeypatch.setattr("fjotur.engines.whole.card.refuse_unless_sized", lambda *given: None)  # (single matrices of a size of their own: no model's)
     kind = runs.KINDS[number]
     own, device = cards_kernels()
     names = ("0.gate", "1.gate", "0.up", "1.up")
@@ -5825,6 +6957,67 @@ def test_the_cards_kernel_sums_each_position_against_runs_of_its_own(exported_in
                 want = np.concatenate([reference.product(torch.from_numpy(x[at:at + 1]), *names[one].split("."), 3, 0, limit).numpy() for at, one in enumerate(which)])
             got = own.runs_ended(held, values, steps, offs, card_fused.FREE if limit is None else limit, torch.from_numpy(which).to(device)).cpu().numpy()
             assert np.array_equal(got, want), (kind.name, positions, limit)
+
+
+@pytest.mark.parametrize("number", [0, 1], ids=["4 bits", "5 bits"])
+def test_the_cards_kernel_takes_each_weight_of_four_and_five_bits_where_it_lies(number):
+    """The kernel's sums against weights of four and of five bits a weight, set against the weights multiplied out
+    one by one (``runs.multiplied_out``) and nothing else: no bias, no shift and no limit, so that a sum is given
+    as it was added up. Rows of two super-blocks; of five bits, each row with the fifth bit of one weight alone
+    set, every weight of a super-block in turn, in the first super-block and in the second (and a row with all of
+    them set, and one with none); every run with a scale, an offset and a step of its own, the scales and the
+    super-blocks' of either sign and some nothing; values at the ends of 16 bits among them. The first 1, 7, 8,
+    9, 63, 64 and 65 rows (blocks of threads not full, full, and one row more), and positions each against one
+    of four such matrices kept one under another, not in order and some the same."""
+    from fjotur.engines.whole import card_fused
+
+    kind = runs.KINDS[number]
+    own, device = cards_kernels()
+    made = np.random.default_rng(73)
+    rows, cols, blocks = 2 * kind.columns + 8, 2 * kind.columns, 2
+    small = made.integers(0, 256, (rows, blocks, kind.size)).astype(np.uint8)
+    if number == 1:  # the fifth bits lie before the rest: a bit a weight, 32 bytes a super-block
+        small[:, :, :32] = 0
+        for row in range(2 * kind.columns):
+            small[row, row // kind.columns, row % kind.columns // 8] = 1 << row % 8
+        small[-8:-4, :, :32] = 255
+        told = lambda some: kind.small(np.ascontiguousarray(some).reshape(-1, kind.size)).reshape(len(some), -1).astype(np.int64)  # noqa: E731
+        without = small.copy()
+        without[:, :, :32] = 0
+        more = told(small) - told(without)  # (one weight alone is 16 more than without, a different one each row)
+        assert set(np.unique(more).tolist()) == {0, 16} and (np.count_nonzero(more[:2 * kind.columns], axis=1) == 1).all()
+        assert sorted(np.argmax(more[:2 * kind.columns], axis=1).tolist()) == list(range(2 * kind.columns))
+    scale = made.integers(-128, 128, (rows, blocks * kind.runs))
+    scale[:, ::5], scale[1::3, 3] = 0, -128
+    offset = made.integers(0, 256, (rows, blocks * kind.runs))
+    offset[:, 2::7], offset[2::3, 1] = 0, 255
+    D, Dm = (made.integers(-1000, 1001, (rows, blocks)) for _ in range(2))
+    D[4::9], Dm[5::9] = 0, 0
+    assert int((np.abs(D)[:, :, None] * np.abs(scale).reshape(rows, blocks, -1) * kind.most + np.abs(Dm)[:, :, None] * offset.reshape(rows, blocks, -1)).max()) <= runs.WIDE
+    weights = runs.multiplied_out(kind, small.reshape(rows, -1), D, Dm, scale, offset)
+    assert weights.shape == (rows, cols)
+    as_held = lambda value, dtype: torch.from_numpy(np.ascontiguousarray(value).astype(dtype)).to(device)  # noqa: E731
+    held = {"runs": {"kind": number, "small": as_held(small.reshape(rows, -1), np.uint8), "run.scale": as_held(scale, np.int8), "run.less": as_held(offset, np.int16),
+                     "block.scale": as_held(D, np.int32), "block.less": as_held(Dm, np.int32)},
+            "by": torch.zeros(rows, dtype=torch.int64, device=device), "rows": rows}
+    said = torch.zeros(1, dtype=torch.int64, device=device)
+    for positions in (1, 6):
+        most = np.stack([made.permutation(32767 // (1 + 2 * np.arange(cols // 32))) for _ in range(positions)]).repeat(32, axis=1)  # (a step of its own a run)
+        x = made.integers(-most, most + 1)
+        x[:, ::32] = most[:, ::32]
+        x[0, 1::3], x[-1, 5], x[-1, 40] = 0, -32768, 32767
+        narrow, step = integer_spec.narrowed(torch.from_numpy(x), 32)
+        assert len(set(step[0].tolist())) >= cols // 32 - 4
+        want = (narrow * step).numpy() @ weights.T
+        values, steps, offs = own.narrowed(torch.from_numpy(x).to(device), cols // 32, 32, said)
+        for first in (1, 7, 8, 9, 63, 64, 65, rows):
+            got = own.runs_ended(its_first_rows(held, first), values, steps, offs, card_fused.FREE).cpu().numpy()
+            assert np.array_equal(got, want[:, :first]), (kind.name, positions, first, np.argwhere(got != want[:, :first])[:4].tolist())
+        each = rows // 4
+        which = np.array([3, 0, 3, 1, 2, 0][:positions])
+        got = own.runs_ended({**held, "rows": each}, values, steps, offs, card_fused.FREE, torch.from_numpy(which).to(device)).cpu().numpy()
+        assert np.array_equal(got, np.stack([want[at, one * each:(one + 1) * each] for at, one in enumerate(which)])), (kind.name, positions)
+    assert said.item() == 0
 
 
 @pytest.mark.parametrize("name", ["runs of 16", "runs of 24", "one run, mixed by 32"])
@@ -5955,27 +7148,30 @@ int main() {
 
 
 def test_a_cards_kernels_give_the_same_on_a_card_whose_threads_work_together_in_64s(exported_in_runs):
-    """The kernels were written on cards where 32 threads work together, and take a row among 32. Another maker's
-    card may have 64 work together, so that a thread can be handed a number from the next row's threads: the sums
-    against runs are the same there, since a row's threads only use what was handed on among themselves. (Where
-    only 16 work together the sums are others: so this would see a kernel that went by more than its own 32.)"""
+    """The kernels were written on cards where 32 threads work together, and take a row among 32 or among a few.
+    Another maker's card may have 64 work together, so that a thread can be handed a number from the next row's
+    threads: the sums against runs are the same there, since a row's threads only use what was handed on among
+    themselves. (Where only 16 work together the sums of a kind whose row is taken among 32 are others, so this
+    would see a kernel that went by more than its own 32; a kind whose row is taken among a few gives the same
+    there too.)"""
     import kernels_on_a_processor
 
-    from fjotur.engines.whole import card_fused
+    from fjotur.engines.whole import card_fused, card_own
 
     by_32, by_64, by_16 = (kernels_on_a_processor.here(torch, lanes=lanes) for lanes in (32, 64, 16))
     made = np.random.default_rng(67)
-    arrays, replaced = products_at_their_most(exported_in_runs, runs.KINDS[0], made)
-    model = cards_core("step by step").open(arrays)
-    model.hold(0)
-    differs = False
-    for short, (rows, cols, _, _) in replaced.items():
-        held = its_first_rows(model.kept[0][short], 9)
-        given = given_to_the_kernel(model, made.integers(-32767, 32768, (2, cols)), "cpu")
-        one, other, few = (own.runs_ended(held, *given, card_fused.FREE) for own in (by_32, by_64, by_16))
-        assert torch.equal(one, other) and bool(one.any()), short
-        differs = differs or not torch.equal(one, few)
-    assert differs
+    for number in (0, 1, 2):
+        arrays, replaced = products_at_their_most(exported_in_runs, runs.KINDS[number], made)
+        model = cards_core("step by step").open(arrays)
+        model.hold(0)
+        differs = False
+        for short, (rows, cols, _, _) in replaced.items():
+            held = its_first_rows(model.kept[0][short], 9)
+            given = given_to_the_kernel(model, made.integers(-32767, 32768, (2, cols)), "cpu")
+            one, other, few = (own.runs_ended(held, *given, card_fused.FREE) for own in (by_32, by_64, by_16))
+            assert torch.equal(one, other) and bool(one.any()), (number, short)
+            differs = differs or not torch.equal(one, few)
+        assert differs == (number not in card_own.FEW_KINDS), number
 
 
 def test_a_model_with_a_longer_table_of_turnings_is_the_same_model(tmp_path, lib, pool):
@@ -6104,9 +7300,10 @@ def test_a_mixture_of_experts_kept_in_runs_is_the_references_on_a_cards_core(tmp
 
 
 @pytest.mark.parametrize("number", range(len(SUMMED)), ids=[kind.name.split(":")[0] for kind in SUMMED])
-def test_a_card_sums_each_position_against_a_matrix_of_its_own_kept_in_runs(exported_in_runs, number):
+def test_a_card_sums_each_position_against_a_matrix_of_its_own_kept_in_runs(exported_in_runs, number, monkeypatch):
     """The same of matrices kept in runs, every kind: several as one product, their rows still packed, rows whose
     every number is the largest its array can hold among them, against values at their largest."""
+    monkeypatch.setattr("fjotur.engines.whole.card.refuse_unless_sized", lambda *given: None)  # (single matrices of a size of their own: no model's)
     kind = runs.KINDS[number]
     names = ("0.gate", "1.gate", "0.up", "1.up")
     arrays = {key: value for key, value in exported_in_runs.items() if not key.startswith(tuple(name + "." for name in names))}
@@ -6577,7 +7774,8 @@ def test_a_table_is_read_from_the_models_file_where_it_lies(exported_with_a_tabl
         assert core.table_mapped(opened, path) is None and core.table_mapped(opened, None) is None  # (multiplied out: read with the rest)
     # a table kept in steps: its two arrays are mapped from the file, and found there by the model's own names
     generator = np.random.default_rng(12)
-    in_steps = {**without, "1.table.steps": generator.integers(0, 256, size=(40, 2, 16)).astype(np.uint8), "1.table.m": generator.integers(-900, 900, size=(40, 2)).astype(np.int16)}
+    heads = len(arrays["1.table.sizes"])
+    in_steps = {**without, "1.table.sizes": np.full(heads, 10), "1.table.starts": np.arange(heads) * 10 % 40, "1.table.steps": generator.integers(0, 256, size=(40, 2, 16)).astype(np.uint8), "1.table.m": generator.integers(-900, 900, size=(40, 2)).astype(np.int16)}
     np.savez(tmp_path / "in_steps.npz", **in_steps)
     with np.load(tmp_path / "in_steps.npz") as opened:
         given = core.table_mapped(opened, tmp_path / "in_steps.npz")
@@ -6616,7 +7814,7 @@ def test_a_table_is_read_from_the_models_file_where_it_lies(exported_with_a_tabl
     assert even.way == "even" and even.steps is given["1.table.even"] and np.array_equal(by_tokens.numbers(even, [[3, 39], [0, 3]]), by_tokens.numbers(by_tokens.said(evenly), [[3, 39], [0, 3]]))
     assert not np.array_equal(by_tokens.numbers(even, [[3, 39]]), by_tokens.numbers(said, [[3, 39]]))
     # ... or 5 bits a weight, a run's 20 bytes: mapped alike, by that name
-    in_fives = {**without, "1.table.five": generator.integers(0, 256, size=(40, 2, 20)).astype(np.uint8), "1.table.m": in_steps["1.table.m"]}
+    in_fives = {**without, "1.table.sizes": np.full(heads, 10), "1.table.starts": np.arange(heads) * 10 % 40, "1.table.five": generator.integers(0, 256, size=(40, 2, 20)).astype(np.uint8), "1.table.m": in_steps["1.table.m"]}
     np.savez(tmp_path / "in_fives.npz", **in_fives)
     with np.load(tmp_path / "in_fives.npz") as opened:
         given = core.table_mapped(opened, tmp_path / "in_fives.npz")
@@ -6883,8 +8081,12 @@ def test_a_long_run_looks_at_the_machines_memory_and_ends_before_it_runs_out(tmp
     # What the system counts as the process's own, where it is asked: it grows by what the process makes, and what
     # is said of the memory held says it beside the most that was resident.
     if sys.platform in memory_watch.OWN:
+        # (pages asked of the system anew: memory another test has let go is this process's own still, and would be used again)
+        import mmap
+
         before = memory_watch.own_gib()
-        made = bytearray(b"\x01") * (192 << 20)
+        made = mmap.mmap(-1, 192 << 20)
+        made.write(b"\x01" * (192 << 20))
         after = memory_watch.own_gib()
         assert 0 < before < after and 0.15 < after - before < 0.4 and len(made) == 192 << 20
         assert " resident, its own " in memory_watch.held() and "at most when looked at" in memory_watch.held()
@@ -7142,3 +8344,168 @@ def test_a_model_that_chooses_with_its_weights_kept_in_runs_is_the_references_pa
         pieces = [model.part(job, tokens=text[start:stop], wanted=stop - start, scores=True)[1] for start, stop in ((0, 5), (5, 6), (6, 30), (30, 67), (67, 90))]
         assert np.array_equal(np.concatenate(pieces), want), name
         assert model.held(3) == model.room_for(3), name
+
+
+@pytest.mark.parametrize("how", ["memory where it lies", "memory where it lies, step by step", "step by step", "passes kept"])
+def test_no_position_of_a_pass_looks_at_a_place_its_job_has_not(exported_choosing, how, without_kernels_too, monkeypatch):
+    """What tells a pass where its positions look is within what their jobs remember, whatever is read and however
+    the groups are scored. Where a job's memory is read where it lies, the last place a position looks at is no
+    further than its own place, which its job has; one that only fills the pass out looks at the first place and
+    (in a pass of one job) writes to the one place more. The places chosen for a position, as far as the last of
+    them that counts, are places up to its own, with the scores of its groups all alike, turned about or very
+    large, with the groups not yet whole scored above the whole ones, and with the whole ones scored below
+    nothing. Where a job's memory is gathered, a pass said to look over more places than a
+    layer has, at every place or at a list of them, is refused before anything of the layer is gathered; and
+    where it is read where it lies, a pass that would read on past what the job remembers, alone or sharing a
+    pass, is refused before any of the card's kernels is reached. (One job read in passes of several sizes past
+    where it chooses, and jobs that have read very different lengths sharing passes.)"""
+    import collections
+
+    from fjotur.engines.whole import card
+
+    model = cards_core(how).open(exported_choosing)
+    for piece in [*range(model.layers), "table", "scores"]:
+        model.hold(piece)
+    t, (budget, group) = model.card.t, model.chooses[:2]
+    seen, shared, scored = collections.Counter(), [], ["as they are"]
+
+    def after(of, name, look):
+        plain = getattr(of, name)
+
+        def called(self, *given, **named):
+            out = plain(self, *given, **named)
+            look(self, given, out)
+            return out
+
+        monkeypatch.setattr(of, name, called)
+
+    def of_one_where_it_lies(rows, given, _):
+        size, real, kv = int(given[2]), rows.real, rows.model.kv_heads
+        last = rows.last.reshape(kv, rows.n)
+        if not bool(real.any()):
+            return
+        assert int(rows.text[real].max()) < size and bool((rows.place[~real] == size).all()), (how, size)
+        assert bool((last[:, real] <= rows.text[real]).all()) and bool((last[:, ~real] == 0).all()) and 0 <= int(last.min()) and int(last.max()) < rows.looks_over, (how, size)
+        seen["one job, where it lies"] += 1
+
+    def of_several_where_they_lie(rows, given, _):
+        last = rows.last.reshape(rows.n, rows.model.kv_heads)
+        assert bool((last <= given[2][:, None]).all()) and bool((last[~rows.real] == 0).all()) and 0 <= int(last.min()) and int(last.max()) < rows.looks_over, how
+        shared.append([int(start) for start, real in zip(given[2], rows.real) if real])
+        seen["several jobs, where they lie"] += 1
+
+    def chosen(self, given, out):
+        if out is None:
+            return
+        (looks, last), (place, real) = out, given[3].placed(given[4])
+        for position in range(given[5]):
+            at, counts = int(place[position]), int(last[position])
+            assert 0 <= counts < looks.shape[1], (how, at, counts)
+            if not bool(real[position]):
+                assert counts == 0 and int(looks[position, 0]) == 0, how
+                continue
+            looked = looks[position, :counts + 1]
+            assert 0 <= int(looked.min()) and int(looked.max()) <= at, (how, scored[0], at, looked.tolist())
+            seen["chose" if (at + 1) // group * group > budget else "looked at every place"] += 1
+
+    def scores_otherwise(of):
+        plain = of.groups_scored
+
+        def groups_scored(self, *given, **named):
+            order = plain(self, *given, **named)  # (a group not yet whole: -1, which the first three ways of scoring leave so)
+            if scored[0] == "as they are":
+                return order
+            other = {"all alike": order * 0, "turned about": order.max() - order, "very large": order * 0 + (2**62 - 1),
+                     "those not yet whole the best": order * 0, "the whole ones below nothing": order * 0 - 7}[scored[0]]
+            if scored[0] == "those not yet whole the best":  # (what no kernel of ours gives: a group not yet whole scored, and above every whole one)
+                return t.where(order >= 0, other, other + 5).to(order.dtype)
+            return t.where(order >= 0, other.to(order.dtype), order)
+
+        monkeypatch.setattr(of, "groups_scored", groups_scored)
+
+    def refused_past_what_a_layer_has(of, places_at):
+        plain = of.remember
+
+        def remember(self, number, k, v, at):
+            places, was = self.kept[number][0].shape[places_at] - 1, (self.looks_over, self.looked_at)
+            hidden = self.looked_at[at.window][1]
+            try:
+                for listed in (None, t.zeros((1, places + 1), dtype=t.int64)):  # at every place, and at a list of places
+                    self.looks_over, self.looked_at = places + 1, {at.window: (listed, hidden)}
+                    with pytest.raises(ValueError, match=f"a pass looks over {places + 1} places of a layer that has {places}"):
+                        plain(self, number, k, v, at)
+                    seen["refused"] += 1
+            finally:
+                self.looks_over, self.looked_at = was
+            return plain(self, number, k, v, at)
+
+        monkeypatch.setattr(of, "remember", remember)
+
+    after(card._OfOneJobWhereItLies, "__init__", of_one_where_it_lies)
+    after(card._OfSeveralJobsWhereTheyLie, "__init__", of_several_where_they_lie)
+    after(type(model), "_places_chosen", chosen)
+    for of in (card._OfOneJob, card._OfSeveralJobs, card._OfOneJobWhereItLies):
+        scores_otherwise(of)
+    monkeypatch.setattr(card._OfSeveralJobsWhereTheyLie, "groups_scored", card._OfOneJobWhereItLies.groups_scored)
+    refused_past_what_a_layer_has(card._OfOneJob, 1), refused_past_what_a_layer_has(card._OfSeveralJobs, 2)
+    with pytest.raises(ValueError, match="a pass looks over 5 places of a layer that has 4"):
+        card._has_them(5, 4)
+    card._has_them(4, 4)
+
+    for scored[0] in ("as they are", "all alike", "turned about", "very large", "those not yet whole the best", "the whole ones below nothing"):
+        text, job, at = its_text(90, 5, ends=(8, 61)), model.job(128), 0
+        for size in (1, 2, 5, 12, 3, 1, 1, 30, 1, 20, 7):
+            model.part(job, tokens=text[at:at + size], wanted=0)
+            at += size
+        assert job.read == at == 83 <= job.size
+        texts = [its_text(length, 20 + length) for length in (4, 22, 41, 80, 5)]
+        jobs = [model.job(128) for _ in texts]
+        for one, its in zip(jobs, texts):
+            model.part(one, tokens=its[:-3], wanted=0)
+        for back in (3, 2, 1):
+            del shared[:]
+            read = [one.read for one in jobs]
+            model.together(jobs, [its[-back] for its in texts])
+            assert all(now == before + 1 <= one.size for one, now, before in zip(jobs, (one.read for one in jobs), read)), how
+            assert all(told == read for told in shared), (how, shared, read)  # (each position is told its own job's count, and that job has the place)
+    assert seen["chose"] and seen["looked at every place"], (how, seen)
+    if how.startswith("memory where it lies"):
+        assert seen["one job, where it lies"] and seen["several jobs, where they lie"] and not seen["refused"], (how, seen)
+
+        class NoKernel:
+            """The card's own kernels, none of which is to be reached: what refuses comes before them."""
+
+            def __init__(self, real):
+                self.real = real
+
+            def __getattr__(self, name):
+                got = getattr(self.real, name)
+                if not callable(got):
+                    return got
+
+                def reached(*given, **named):
+                    raise AssertionError(f"the kernel {name} was reached")
+
+                return reached
+
+        scored[0] = "as they are"
+        full, others = model.job(128), [model.job(128) for _ in range(2)]
+        model.part(full, tokens=text[:full.size], wanted=0)
+        assert full.read == full.size == card.LOOKS_OVER[0] < full.room
+        for one in others:
+            model.part(one, tokens=text[:3], wanted=0)
+        monkeypatch.setattr(card.Memory, "hold", lambda self, positions: None)  # (a job whose memory was not made larger for the pass)
+        monkeypatch.setattr(model, "lies", NoKernel(model.lies))
+        for more in (1, 5):
+            with pytest.raises(ValueError, match=f"a pass reads on to {full.size + more} positions of a job that remembers {full.size}"):
+                model.part(full, tokens=text[full.size:full.size + more], wanted=0)
+        with pytest.raises(ValueError, match=f"a pass reads on to {full.size + 1} positions of a job that remembers {full.size}"):
+            model.together([others[0], full, others[1]], [9, 9, 9])
+        assert full.read == full.size and [one.read for one in others] == [3, 3], how
+        # ... and a pass that would look over more places than the job has, though the job has the positions it reads on to
+        monkeypatch.setattr(type(model), "_looks_over", lambda self, places: others[0].size + 1)
+        with pytest.raises(ValueError, match=f"a pass looks over {others[0].size + 1} places of a layer that has {others[0].size}"):
+            model.part(others[0], tokens=text[3:5], wanted=0)
+        assert others[0].read == 3, how
+    else:
+        assert seen["refused"] and not seen["one job, where it lies"], (how, seen)
