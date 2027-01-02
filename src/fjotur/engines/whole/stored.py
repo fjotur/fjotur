@@ -15,6 +15,7 @@ moves where its reader stands in it on some systems, and the other reader would 
 
 from __future__ import annotations
 
+import math
 import mmap
 import os
 import pathlib
@@ -23,7 +24,39 @@ import zipfile
 
 import numpy as np
 
+from ...npz_map import header
+
 LOCAL = struct.Struct("<4s22xHH")  # before each array in the file: a mark, then (among the rest) how long its name and what follows it are
+
+
+class NotAModels(ValueError):
+    """The file's members are not a model's file's: each array once, as the member called by its name and ".npy",
+    and called so where it lies."""
+
+
+def members(inside: zipfile.ZipFile) -> dict:
+    """Every array of a file of arrays by its name, as the member the file's list has for it. A model's file has
+    each array once, as the member called by its name and ".npy": in one with a member called otherwise, or two
+    by one name, an array asked for by its name need not be the one that was looked at, and the file is refused
+    (``NotAModels``). Whoever looks at an array or takes it where it lies goes by the member given here, and
+    whoever reads one by its name then reads that member: there is no other by the name."""
+    found = {}
+    for listed in inside.infolist():
+        name = listed.filename
+        called = name.removesuffix(".npy")
+        if called == name or called in found:
+            raise NotAModels(f"{name}: an array of a model's file is one member, called by its name and '.npy', and this one "
+                             f"{'is not called so' if called == name else 'comes twice'}: the file is not a model's")
+        found[called] = listed
+    return found
+
+
+def _called_there(written: bytes, listed: zipfile.ZipInfo) -> bool:
+    """The name before a member where it lies is the one the file's list has for it (as the zip's own reader asks)."""
+    try:
+        return written.decode("utf-8" if listed.flag_bits & 0x800 else "cp437") == listed.orig_filename
+    except UnicodeDecodeError:
+        return False
 
 
 def _seen(file) -> tuple:
@@ -152,7 +185,10 @@ class Together:
 
 def where_they_lie(path) -> Stored | None:
     """``path``: a file of numbers as ``numpy.savez`` writes one. None where it cannot be read as such a file:
-    everything is then read through the file."""
+    everything is then read through the file. A file whose members are not a model's file's (``members``), or
+    in which an array goes by another name where it lies than in the file's list, is refused (``NotAModels``)
+    whoever asks and whatever was looked at before: what is given where it lies is then the array of that name
+    and no other."""
     path, at = pathlib.Path(path), {}
     try:
         with open(path, "rb") as file, zipfile.ZipFile(file) as inside, open(path, "rb") as whole:
@@ -162,8 +198,8 @@ def where_they_lie(path) -> Stored | None:
             # Where each array starts is read from the file as a file (a reader of its own beside the zip's): mapped
             # to be read, a file of a hundred thousand arrays has a page of each touched, and those are the
             # process's own until the mapping goes (2 GiB of a 28 GiB file, for the seconds this takes).
-            for member in inside.infolist():
-                if member.compress_type != zipfile.ZIP_STORED or member.flag_bits & 1 or not member.filename.endswith(".npy"):
+            for called, member in members(inside).items():
+                if member.compress_type != zipfile.ZIP_STORED or member.flag_bits & 1:
                     continue
                 # What stands before the array is read where it stands: the list at the end of the file need
                 # not say the same of it (a large file's list carries more).
@@ -174,16 +210,20 @@ def where_they_lie(path) -> Stored | None:
                 mark, name, more = LOCAL.unpack(before)
                 if mark != b"PK\x03\x04":
                     continue
+                if not _called_there(whole.read(name), member):
+                    raise NotAModels(f"{member.filename}: where it lies in the file this member goes by another name than in the file's list: the file is not a model's")
                 data = member.header_offset + LOCAL.size + name + more
                 whole.seek(data)
-                version = np.lib.format.read_magic(whole)
-                if version not in ((1, 0), (2, 0)):
-                    continue
-                shape, by_columns, dtype = (np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0)(whole)
+                shape, by_columns, dtype = header(whole)
                 start = whole.tell()
-                if dtype.hasobject or start - data + int(np.prod(shape, dtype=np.int64)) * dtype.itemsize != member.file_size:
+                # Counted as the reader of one array counts it (``npz_map.mapped``): in whole numbers without an
+                # end (a product of 64 bits can come round to a small one), and held to the file's own length.
+                taken = start - data + dtype.itemsize * math.prod(shape)
+                if dtype.hasobject or taken != member.file_size or data + taken > seen[0]:
                     continue
-                at[member.filename[:-len(".npy")]] = (start, dtype, shape, by_columns)
+                at[called] = (start, dtype, shape, by_columns)
+    except NotAModels:
+        raise
     except (OSError, ValueError, struct.error, zipfile.BadZipFile):
         return None
     return Stored(path, seen, at)

@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Collection, Iterable, Sequence
 
 COLD, WARMING, WARM = "cold", "warming", "warm"
+AHEAD_AGAIN_S = 60.0  # the least between two loadings no request came of, where the idle time is shorter
 IDLE_AFTER_S = 900.0  # how long a model stays loaded after its last request (an owner may set it; 0: let go at once)
 
 
@@ -75,6 +76,8 @@ class Warmth:
         self.progress: dict[str, dict] = {}  # while warming: each device's bytes in memory of how many (None: it does not say)
         self._began: float | None = None
         self._turning = threading.Lock()
+        self._ahead: float | None = None  # when it was last loaded before anyone asked, with no request since
+        self._ahead_lock = threading.Lock()
         self._telling = threading.Lock()
         self._tell_again = False  # something changed since whoever tells last began
         self._teller: threading.Thread | None = None
@@ -87,7 +90,35 @@ class Warmth:
         for those it is written on (``needed``, by name: the main line and whatever guesses for it; all of them if not
         said). The others (helpers) go on loading after it is warm: a request that waited for a slower helper waited
         for nothing it needed, and a job given to a helper that has not loaded yet is put back on the main line."""
-        self.last_asked = self.clock()
+        self.last_asked, self._ahead = self.clock(), None
+        self._warm(devices, needed)
+
+    def ahead(self, devices: Iterable[Kept], needed: Collection[str] | None = None) -> bool:
+        """Someone is about to ask: a cold model starts loading, on a thread of its own, and this returns at once with
+        whether it does. It is no request: loaded so, the model is let go after ``idle_after`` seconds like any
+        other, however often this is said meanwhile, and until a request has come it is not loaded so again before
+        as long has passed since it was let go (by this clock: nothing a caller says changes it), so that saying it
+        over and over does not have the devices load and let go in turn. One that will not load is said, and the
+        model stays cold: whoever asks is told then."""
+        with self._ahead_lock:
+            now = self.clock()
+            if self.state != COLD or self.idle_after <= 0:
+                return False
+            if self._ahead is not None and now - max(self._ahead, self.since) < max(self.idle_after, AHEAD_AGAIN_S):
+                return False
+            self._ahead = self.last_asked = now
+
+        def load() -> None:
+            try:
+                self._warm(devices, needed)
+            except Exception as error:  # noqa: BLE001 - no one waits for it
+                self.say(f"AHEAD {self.name}: not loaded ({error})")
+
+        self.say(f"AHEAD {self.name}: loading before it is asked")
+        threading.Thread(target=load, name=f"ahead {self.name}", daemon=True).start()
+        return True
+
+    def _warm(self, devices: Iterable[Kept], needed: Collection[str] | None) -> None:
         if self.state == WARM:
             return
         with self._turning:

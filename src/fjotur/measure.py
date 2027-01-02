@@ -76,6 +76,14 @@ READ_PIECES = (4, 8)
 READ_FOR_S = 20.0
 
 TRUSTED_PROBE_LAYERS = 12  # the shallowest probe whose timing was found to hold (``time_layers``)
+# Shallower ones, for a device that would not load even that: a rougher timing, which errs to the slow side, and so to
+# fewer layers for the device than it might hold, is better than turning away one that can hold a few.
+SHALLOWER_PROBES = (8, 6, 4)
+
+
+def shallower_than(layers: int) -> tuple[int, ...]:
+    """How deep to time a device that would not load ``layers`` of a model, one after the other until it loads one."""
+    return tuple(depth for depth in (TRUSTED_PROBE_LAYERS, *SHALLOWER_PROBES) if depth < layers)
 
 
 def time_layers(

@@ -95,7 +95,20 @@ class Table:
         return self.heads * each
 
 
-def said(arrays, numbers=None) -> Table | None:
+def said(arrays, numbers=None, wide: int | None = None) -> Table | None:
+    """The table of a model's file (``_said``), its heads' rows all in it and a position's numbers as many as a core takes
+    (``wide``): the rows are counted from what the tokens are, and what is read is handed to a core as it is."""
+    table = _said(arrays, numbers)
+    if table is None:
+        return None
+    rows = len(table.rows if table.rows is not None else table.steps)
+    if int(table.sizes.min()) < 1 or int(table.starts.min()) < 0 or int((table.starts + table.sizes).max()) > rows or (wide is not None and table.wide != wide):
+        raise ValueError(f"a table of {rows} rows read by heads of {table.sizes.tolist()} rows from {table.starts.tolist()} on, {table.wide} numbers to a position "
+                         f"where {wide} are taken: these do not go together, and the file is not a model's")
+    return table
+
+
+def _said(arrays, numbers) -> Table | None:
     """The table of a model's file opened (name -> numbers), or None where the model reads none. ``numbers``: the
     table's own arrays by the same names, where they are given apart from the rest (mapped from the file, so that
     a table larger than the memory is not read into it); else they are taken from ``arrays``."""
@@ -117,6 +130,8 @@ def said(arrays, numbers=None) -> Table | None:
         raise ValueError(f"its table is kept neither multiplied out nor in a way known here (the file's '….table.rows', or one of {', '.join(f'….table.{each}' for each in AS_IT_LIES)} "
                          "with '….table.m'): it was written by a later program")
     steps, by_run = kept[under + way], kept[under + "m"]
+    if steps.dtype != np.uint8 or by_run.dtype != np.int16:  # (both are taken where they lie in the file)
+        raise ValueError(f"a table kept as '{way}' in numbers of the kind {steps.dtype} with multipliers of the kind {by_run.dtype}, where uint8 and int16 are read: the file is not a model's")
     if steps.ndim != 3 or steps.shape[2] != AS_IT_LIES[way].wide or by_run.shape != steps.shape[:2]:
         raise ValueError(f"a table kept as '{way}' of shape {steps.shape} with multipliers of shape {by_run.shape}: rows x runs x {AS_IT_LIES[way].wide} bytes and rows x runs are what is known")
     return Table(layer, size, per, end, taps, by, sizes, starts, steps=steps, by_run=by_run, way=way)
