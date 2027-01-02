@@ -45,6 +45,7 @@ export function Work() {
       </section>
       {all.length ? (
         <section className="doing">
+          {shown.length ? null : <p className="muted">{t("work.none")}</p>}
           {shown.map((b) => {
             const v = view.batchView(b);
             const shownCount = v.total - v.unusable || 1;

@@ -1,9 +1,9 @@
 // Small pieces more than one screen uses.
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import type { MemoryShort } from "./host";
-import type { MachineView, ModelView, UnitLoad, WarmthView } from "./view";
+import type { MemoryShort, UnusedCard } from "./host";
+import type { MachineView, ModelView, Shortage, Stopped, UnitLoad, WarmthView } from "./view";
 import * as view from "./view";
 import { Check, Copy, Icon, kindIcon } from "./icons";
 import { updateGuide } from "./i18n";
@@ -70,10 +70,122 @@ export function warmthText(t: TFunction, w: WarmthView | null): string | null {
   return t(`warmth.${w.state}`);
 }
 
+// A question over the page, with buttons that say what they do. Escape answers no, and so does Enter, which "no" stands
+// under when it opens. `careful`: what "yes" does may go wrong, so it is not the button that stands out.
+export function Ask({ lines, yes, no, careful = false, onYes, onNo }: { lines: string[]; yes: string; no?: string; careful?: boolean; onYes: () => void; onNo: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <Question label={lines[0]} onNo={onNo}>
+      {lines.map((l) => <p key={l}>{l}</p>)}
+      <div className="row">
+        <button type="button" onClick={onNo}>{no ?? t("cancel")}</button>
+        <button type="button" className={careful ? "" : "primary"} onClick={onYes}>{yes}</button>
+      </div>
+    </Question>
+  );
+}
+
+// The box a question stands in, over the page; its first button has the focus when it opens.
+export function Question({ label, onNo, children }: { label: string; onNo: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = box.current;
+    if (!dialog?.open) dialog?.showModal();
+    return () => dialog?.close(); // while it is still on the page: that gives the focus back to the button that asked
+  }, []);
+  return (
+    <dialog className="question" ref={box} aria-label={label} onCancel={onNo}>{children}</dialog>
+  );
+}
+
+export function memoryShortText(t: TFunction, s: MemoryShort): string {
+  if (s.code === "pressure") return t(`memWhy.pressure.${s.level}`);
+  if (s.code === "commit") return t("memWhy.commit", { gib: s.left_gib.toFixed(1) });
+  const gib = Math.max(0.1, s.short_gib).toFixed(1); // the host says it to a tenth: one below that is still some
+  return s.code === "limit" ? t("memWhy.limit", { gib, limit: s.limit_gib.toFixed(1) }) : t("memWhy.below_keep", { gib });
+}
+
+// What a model stopped for its owner's memory waits for: how much more has to be free, and about when it is tried again.
+export function stoppedWords(t: TFunction, language: string, stopped: Stopped): string[] {
+  const clock = new Intl.DateTimeFormat(language, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return [
+    ...(stopped.lacksGib !== null ? [t("stopped.lacks", { gib: stopped.lacksGib.toFixed(1) })] : []),
+    ...(stopped.againAt !== null ? [t("stopped.again", { time: clock.format(stopped.againAt * 1000) })] : []),
+    ...(stopped.short !== null ? [memoryShortText(t, stopped.short)] : []),
+  ];
+}
+
+// A machine whose models are stopped to leave its owner enough memory: how much more has to be free, and about when it
+// is tried again, where that is known. `label` names the machine where it is not plain which; `adjust` is what the
+// person can do about it, on the machine itself alone, and `keepLess` the same of a model that has not started yet: that
+// one is told as where a pool is made, with the amount that would do.
+export function StoppedForMemory({ stopped, label, adjust, keepLess }: { stopped: Stopped; label?: string; adjust?: ReactNode; keepLess?: (gib: number) => void }) {
+  const { t, i18n } = useTranslation();
+  const { notStarted } = stopped;
+  if (notStarted !== undefined) {
+    const room = notStarted === null && stopped.lacksGib === null && stopped.short === null;
+    const keep = keepLess ? notStarted?.keep : null;
+    return (
+      <div className="stopped small">
+        <span className="words">
+          <span className="name">{t(room ? "stopped.startsSoon" : "stopped.notStarted")}</span>
+          {label ? <span className="muted">{label}</span> : null}
+          {(keepLess && notStarted ? [shortageWords(t, notStarted)] : stoppedWords(t, i18n.language, stopped)).map((words) => <span key={words} className="muted">{words}</span>)}
+        </span>
+        {keep ? <KeepLessButton keep={keep} primary onClick={() => keepLess!(keep.gib)} /> : notStarted || room ? null : adjust}
+      </div>
+    );
+  }
+  return (
+    <div className="stopped small">
+      <span className="words">
+        <span className="name">{t("stopped.now")}</span>
+        {label ? <span className="muted">{label}</span> : null}
+        {stoppedWords(t, i18n.language, stopped).map((words) => <span key={words} className="muted">{words}</span>)}
+      </span>
+      {adjust}
+    </div>
+  );
+}
+
+// How much memory is free and how much is missing, and that programs can be closed where that may do.
+export function shortageWords(t: TFunction, lacking: Shortage, still = false): string {
+  const gib = lacking.lacksGib.toFixed(1);
+  const amounts = lacking.freeGib === null ? t("stopped.lacks", { gib }) : t(still ? "setup.short.still" : "setup.short.now", { free: lacking.freeGib.toFixed(1), gib });
+  return lacking.close ? t("setup.short.close", { amounts }) : amounts;
+}
+
+export function KeepLessButton({ keep, primary = false, onClick }: { keep: NonNullable<Shortage["keep"]>; primary?: boolean; onClick: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <button type="button" className={primary ? "way primary" : "way"} onClick={onClick}>
+      <span>{t("setup.short.keep", { gib: Math.round(keep.gib * 10) / 10 })}</span>
+      {keep.effect ? <span className={primary ? "small" : "muted small"}>{t(`setup.short.${keep.effect}`)}</span> : null}
+    </button>
+  );
+}
+
 // Words that say a version differs, the part marked <update> being a link to how to update.
 export function UpdateLinked({ line, values }: { line: string; values?: Record<string, unknown> }) {
   const { i18n } = useTranslation();
   return <Trans i18nKey={line} values={values} components={{ update: <a href={updateGuide(i18n.language)} target="_blank" rel="noopener" /> }} />;
+}
+
+// The graphics cards of this machine that Fjotur does not use yet, among what it lends.
+export function UnusedCards({ cards }: { cards: UnusedCard[] | undefined }) {
+  const { t } = useTranslation();
+  return <>{(cards ?? []).map((c, i) => (
+    <div className="lend unused" key={`${c.model}-${i}`}>
+      <span>{c.model ?? t(`kind.${c.kind}`, { defaultValue: c.kind })}</span>
+      <span className="muted small">{t("unused")}</span>
+      <span className="small right">{view.gib(c.memory_total_bytes) ?? ""}</span>
+    </div>
+  ))}</>;
+}
+
+// A model's file is on a disk that is not connected, of this machine or of the one named.
+export function diskText(t: TFunction, machine: string | null): string {
+  return machine === null ? t("m.disconnected") : t("m.disconnectedOn", { machine });
 }
 
 // What would make a model fit: one machine lending more, or one more machine.
@@ -141,7 +253,34 @@ export function useDownloadPace(key: string, done: number | undefined, total: nu
     list.push({ at, done });
     while (list.length > 2 && list[0].at < at - 2 * view.PACE_WINDOW_S) list.shift();
   }
-  return done != null && total ? view.downloadPace(list, total) : null;
+  return done != null && total ? view.downloadPace(list, total, Date.now() / 1000) : null;
+}
+
+// Something this page cannot do itself: asked for, it says right there how it is done (`how`, the name of the words).
+export function Told({ ask, how }: { ask: string; how: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="told">
+      <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{ask}</button>
+      <div aria-live="polite">{open ? <p><Trans i18nKey={how} components={{ c: <code /> }} /></p> : null}</div>
+    </div>
+  );
+}
+
+// Said on a machine that the pool took out: it is not merely out of reach, and it does not come back by waiting.
+export function TakenOut() {
+  const { t } = useTranslation();
+  return (
+    <div className="told-how">
+      <p>{t("noPool.taken_out")}</p>
+      <p><Trans i18nKey="setup.joinHow" components={{ c: <code /> }} /></p>
+    </div>
+  );
+}
+
+// For how long something has gone on.
+export function forText(t: TFunction, seconds: number): string {
+  return seconds < 60 ? t("forS", { s: seconds }) : t("forMin", { m: Math.floor(seconds / 60), s: seconds % 60 });
 }
 
 export function paceText(t: TFunction, pace: { perSecond: number; leftS: number }): string {
@@ -149,12 +288,4 @@ export function paceText(t: TFunction, pace: { perSecond: number; leftS: number 
   if (pace.leftS < 60) return t("pace.soon", { rate });
   if (pace.leftS >= 90 * 60) return t("pace.hours", { rate, n: Math.round(pace.leftS / 3600) });
   return t("pace.min", { rate, n: Math.ceil(pace.leftS / 60) });
-}
-
-// Why memory is short now. The host says an amount to a tenth: one below that is still some, and never "0.0 GB".
-export function memoryShortText(t: TFunction, s: MemoryShort): string {
-  if (s.code === "pressure") return t(`memWhy.pressure.${s.level}`);
-  if (s.code === "commit") return t("memWhy.commit", { gib: s.left_gib.toFixed(1) });
-  const gib = Math.max(0.1, s.short_gib).toFixed(1);
-  return s.code === "limit" ? t("memWhy.limit", { gib, limit: s.limit_gib.toFixed(1) }) : t("memWhy.below_keep", { gib });
 }

@@ -1,12 +1,15 @@
 // The pool's own record: its level, the kinds of device it has taken in, its badges and when things first happened.
-// The host keeps it and works out the level and the badges (docs/progression.md); this screen only draws them.
+// The host keeps it and works out the level and the badges (docs/progression.md); this screen only draws them. One that
+// keeps each month's work has the pool's card at the top, which says the level itself.
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ApiError } from "../api";
-import { useRecord } from "../data";
+import { useRecord, useRecordCard } from "../data";
 import type { BadgeId, DeviceKind, RecordEvent } from "../host";
 import { recordView, shortName } from "../view";
+import { howLong, PoolCard } from "./PoolCard";
+import { Backup } from "./Backup";
 
 const KINDS: DeviceKind[] = ["mac", "nvidia", "cpu"];
 
@@ -61,6 +64,8 @@ function eventText(t: TFunction, e: RecordEvent): { main: string; more: string[]
     case "machine_joined":
       // A kind this page does not know yet (a newer host) is still a computer the pool took in.
       return { main: t(`record.event.joined.${KINDS.includes(e.kind) ? e.kind : "cpu"}`), more: [] };
+    case "machine_left":
+      return { main: t(`record.event.left.${KINDS.includes(e.kind) ? e.kind : "cpu"}`), more: e.months ? [t("record.stayed", { long: howLong(t, e.months) })] : [] };
     case "model_first":
       return { main: t("record.event.modelFirst", { model: shortName(e.model) }), more: e.machines > 1 ? [t("record.together", { n: e.machines })] : [] };
     case "badge": {
@@ -76,6 +81,7 @@ function eventText(t: TFunction, e: RecordEvent): { main: string; more: string[]
 export function RecordScreen() {
   const { t, i18n } = useTranslation();
   const { record: answer, error } = useRecord();
+  const { card, loading: cardLoading } = useRecordCard(answer !== null && !("elsewhere" in answer));
   const elsewhere = answer && "elsewhere" in answer ? answer.elsewhere : null;
   const record = answer && !("elsewhere" in answer) ? answer : null;
   if (!record) {
@@ -88,7 +94,10 @@ export function RecordScreen() {
       </main>
     );
   }
+  // Drawn once it is known whether there is a card, so that the level does not stand there first and give way to it.
+  if (cardLoading) return <main className="page" />;
   const v = recordView(record);
+  const toNext = v.toNext === null ? null : t("record.toNext", { count: v.toNext, n: v.level + 1 });
   // The year only for what happened in another year, so the date column stays one line on a phone.
   const thisYear = new Date().getFullYear();
   const withYear = new Intl.DateTimeFormat(i18n.language, { year: "numeric", month: "short", day: "numeric" });
@@ -96,13 +105,16 @@ export function RecordScreen() {
   const day = (at: number) => { const d = new Date(at * 1000); return (d.getFullYear() === thisYear ? withoutYear : withYear).format(d); };
   return (
     <main className="page record">
-      <section className="level">
-        <Ring level={v.level} progress={v.progress} />
-        <div className="stack tight">
-          {v.toNext !== null ? <span>{t("record.toNext", { count: v.toNext, n: v.level + 1 })}</span> : null}
-          <span className="muted small">{t("record.written", { n: record.tokens_written.toLocaleString(i18n.language) })}</span>
-        </div>
-      </section>
+      {card ? <PoolCard record={record} card={card} toNext={toNext} /> : (
+        <section className="level">
+          <h1 className="sr">{t("navRecord")}</h1>
+          <Ring level={v.level} progress={v.progress} />
+          <div className="stack tight">
+            {toNext !== null ? <span>{toNext}</span> : null}
+            <span className="muted small">{t("record.written", { n: record.tokens_written.toLocaleString(i18n.language) })}</span>
+          </div>
+        </section>
+      )}
 
       <section className="stack">
         <h2>{t("record.devices")}</h2>
@@ -152,6 +164,7 @@ export function RecordScreen() {
           })}
         </ol>
       </section>
+      {card ? <Backup kept={card.months.length > 0 || record.level.reached > 1} saved={card.backup_saved ?? null} /> : null}
     </main>
   );
 }
