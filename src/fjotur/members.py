@@ -51,6 +51,12 @@ FORMAT = 1
 # and a helper reads the whole of it; so a machine lent in by someone else is given none of it, whatever is set
 # elsewhere, until there is a way for it to help without seeing what is asked (docs/privacy.md).
 ROLES = {"owner": frozenset({"sees_pool", "asks", "sees_content"}), "supplier": frozenset()}
+# Whether the owner's other machines may ask the pool's API at their own address at all, in this version. This one word
+# is the whole switch: without it no machine is let ask, none opens the address, the driver says to nobody that there is
+# such a thing, and neither its page nor its terminal has a switch. (Whose computer an invite is for is asked either
+# way: it also decides whether that computer is given what is asked.)
+# (What the documents say of it is taken out beside it.)
+API_ELSEWHERE = True
 SUPPLIER_WHY = "lent in by someone else: it is given no work that holds what is asked, so it does not run any yet"
 
 
@@ -87,7 +93,7 @@ def write_private(path: pathlib.Path, data: dict) -> None:
 
 def write_private_text(path: pathlib.Path, text: str) -> None:
     """Written whole, readable by its owner only."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     part = path.with_name(f".{path.name}.{secrets.token_hex(4)}.part")
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -153,10 +159,10 @@ def invite(folder: pathlib.Path, machine: str, address: str, hours: float | None
     # taking the mark away now would let that credential in again. Joining replaces it, then takes the mark away.
     code, key = secrets.token_hex(6), secrets.token_urlsafe(24)
     path = folder / "invites" / f"{code}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"machine": machine, "key": key, "ends": clock() + hours * 3600, "role": role}, f)
+        json.dump({"machine": machine, "key": key, "ends": clock() + hours * 3600, "role": role, "entry": role == "owner" and API_ELSEWHERE}, f)
     return encode_invite({"a": address, "c": code, "k": key, "m": machine, "p": pool, **({"i": ip} if ip else {})})
 
 
@@ -194,9 +200,29 @@ def remove(folder: pathlib.Path, machine: str) -> None:
         raise ValueError(f"no machine {machine!r}")
     (folder / "revoked").mkdir(parents=True, exist_ok=True)
     (folder / "revoked" / machine).touch()
+    (folder / "entry" / machine).unlink(missing_ok=True)
     for path in (folder / "invites").glob("*.json") if (folder / "invites").exists() else ():
         if (_read(path) or {}).get("machine") == machine:
             path.unlink(missing_ok=True)
+
+
+def entry_machines(folder: pathlib.Path) -> set[str]:
+    """The machines whose programs may ask the pool's LLM entry: a mark each, so that the host turns one on or off while
+    the meeting point writes the list of members."""
+    try:
+        return {p.name for p in (folder / "entry").iterdir()}
+    except FileNotFoundError:
+        return set()
+
+
+def entry_for(folder: pathlib.Path, machine: str, on: bool) -> None:
+    if not MACHINE.match(machine):
+        raise ValueError(f"no machine {machine!r}")
+    if on:
+        (folder / "entry").mkdir(parents=True, exist_ok=True)
+        (folder / "entry" / machine).touch()
+    else:
+        (folder / "entry" / machine).unlink(missing_ok=True)
 
 
 class Members:
@@ -219,6 +245,14 @@ class Members:
     def revoked_machines(self) -> set[str]:
         folder = self.folder / "revoked"
         return {p.name for p in folder.iterdir()} if folder.exists() else set()
+
+    def identities(self) -> set[str] | None:
+        """Those of the members that are not taken out; None where the list cannot be read now, or is not there."""
+        try:
+            members, out = self._members(), self.revoked_machines()
+        except (OSError, ValueError):
+            return None
+        return {f"m:{found}" for found, member in members.items() if member["machine"] not in out} if members else None
 
     def machine_of(self, identity: str) -> str | None:
         """The machine a member identity stands for, while it is not taken out."""
@@ -268,6 +302,9 @@ class Members:
             data["members"] = {k: v for k, v in data["members"].items() if v["machine"] != wanted["machine"]}  # joining again replaces
             data["members"][credential.id] = {"machine": credential.machine, "secret": credential.secret, "issued": self.clock(), "role": role}
             write_private(self.folder / "members.json", data)
+            # Whoever made the invite chose this machine as their own, which asks the pool's entry; an invite of a version
+            # before that was so says nothing of it, and then it does not.
+            entry_for(self.folder, credential.machine, role == "owner" and wanted.get("entry") is True)
             (self.folder / "revoked" / credential.machine).unlink(missing_ok=True)  # its old credential is gone now
             return credential
 
@@ -277,13 +314,34 @@ class Members:
             return None
         return self._members().get(identity[2:], {}).get("role", "owner")
 
+    def machines(self) -> list[str]:
+        """The machines that have a credential and are not taken out, by name."""
+        out = self.revoked_machines()
+        return sorted({m["machine"] for m in self._members().values()} - out)
+
+    def role_of_machine(self, machine: str) -> str | None:
+        """The role of a machine by its name, while it is not taken out."""
+        found = [m.get("role", "owner") for m in self._members().values() if m["machine"] == machine]
+        return found[0] if found and machine not in self.revoked_machines() else None
+
     def may(self, identity: str, what: str) -> bool:
         return what in ROLES.get(self.role_of(identity) or "", frozenset())
+
+    def may_use_entry(self, identity: str) -> bool:
+        """Whether this machine may ask the pool's LLM entry from its own programs: its role asks, and the pool's owner
+        turned it on for it (a machine that joined before there was such a thing has it off). Raises ``OSError`` or
+        ``ValueError`` where that cannot be looked up."""
+        machine = self.machine_of(identity)
+        return API_ELSEWHERE and machine is not None and self.may(identity, "asks") and machine in entry_machines(self.folder)
 
     def leave(self, identity: str) -> None:
         machine = self.machine_of(identity)
         if machine:
             remove(self.folder, machine)
+
+    def machines(self) -> set[str]:
+        """The machines that are members now, by their own names (the driver has no credential of its own, and is not one)."""
+        return {member["machine"] for member in self._members().values()} - self.revoked_machines()
 
     def names(self) -> dict[str, str]:
         """The names people gave machines to be shown by (``names.json``), by the machine's own name."""

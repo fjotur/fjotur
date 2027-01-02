@@ -19,6 +19,8 @@ import pathlib
 import threading
 from collections.abc import Callable, Collection
 
+from .only_the_owners import opened
+
 KEEP_DAYS = 92
 
 # The ways in. The four APIs the entry answers, each a caller's own; and three of this program's own callers, which
@@ -52,13 +54,15 @@ class RequestLog:
         self._failing = False
 
     def answered(self, *, via: str, model: str, kind: str, outcome: str, prompt_tokens: int, cached_tokens: int,
-                 written: int, waited_s: float | None, took_s: float) -> None:
+                 written: int, waited_s: float | None, took_s: float, thinking_ended_at: int | None = None) -> None:
         """A request the entry took, as it ended. ``waited_s``: from its arrival to the first text given, ``None`` if
-        none was; ``took_s``: from its arrival to its end."""
+        none was; ``took_s``: from its arrival to its end. ``thinking_ended_at``: after how many tokens its
+        thinking was ended for the model; left out of the line where it was not."""
         self._write(self._clock() - took_s, {
             "via": self._via(via), "model": self._model(model), "kind": kind if kind in ("interactive", "batch") else "",
             "outcome": outcome, "prompt": int(prompt_tokens), "cached": int(cached_tokens), "written": int(written),
-            "waited_s": None if waited_s is None else round(waited_s, 2), "took_s": round(took_s, 2)})
+            "waited_s": None if waited_s is None else round(waited_s, 2), "took_s": round(took_s, 2),
+            **({} if thinking_ended_at is None else {"thinking_ended_at": int(thinking_ended_at)})})
 
     def refused(self, *, via: str, why: str, model: str | None = None) -> None:
         """A request turned away before anything was written for it."""
@@ -81,7 +85,7 @@ class RequestLog:
                 if day != self._day:
                     self._day = day
                     self._prune(day)
-                with open(self._folder / f"{day}.jsonl", "a", encoding="utf-8") as f:
+                with open(self._folder / f"{day}.jsonl", "a", encoding="utf-8", opener=opened) as f:
                     f.write(line)
                 self._failing = False
             except OSError as why:
