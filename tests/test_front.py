@@ -5,6 +5,7 @@ import pytest
 from fake_engine import FakeEngine
 
 from fjotur.agent import DeviceAgent
+from fjotur.assemble import NotAssembled
 from fjotur.contract import ChunkRef, Slot
 from fjotur.coordinate import generate
 from fjotur.dispatch import HelpTheWaiting
@@ -439,7 +440,8 @@ class Devices:
         self.engines = {name: engine() for name in rooms}
         self.agents = {name: DeviceAgent(name, self.engines[name], room) for name, room in rooms.items()}
         self.servers = {name: AgentServer(agent, SECRET, allowed_weights={"m"}, join=self.point.address) for name, agent in self.agents.items()}
-        self.pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, **options)
+        self.pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now",
+                         **{"context_tokens": 8, **options})
         self.pool.on_loss = lambda: self.look(take_new=False)
         self.carried = []
         self.pool.on_carried = lambda *told: self.carried.append(told)
@@ -474,6 +476,7 @@ def test_a_job_whose_device_goes_away_is_carried_on_by_the_next_layout_and_reads
         served = answer.served_by  # who wrote it: the layout it ended on, every layer once, counted from 1
         assert served["carries"] == 1 and [s["device"] for s in served["layers"]] == [there.home()]
         assert (served["layers"][0]["first"], served["layers"][-1]["last"]) == (1, 4)
+        assert {s["computed_as"] for s in served["layers"]} == {FakeEngine().numerics(WHOLE)[1]}
         assert [token for token, _ in there.pool.submit("after", PROMPT, 6)] == expected(6)
     finally:
         there.close()
@@ -690,6 +693,311 @@ def test_closing_a_job_that_waits_for_a_layout_ends_it_and_puts_it_nowhere():
             if len(got) == 3:
                 there.servers["a"].close()
         assert len(got) < 12 and _time.monotonic() - began < 5 and answer.carries == 0
+    finally:
+        there.close()
+
+
+def lay_out_over(there, *names):
+    """Lay the model out over these devices only; the others stay here, and hold nothing of it any more."""
+    there.pool.leaving = frozenset(set(there.agents) - set(names))
+    there.pool.lay_out()
+    for name in there.pool.leaving:
+        there.agents[name].assign(())
+    assert {stage.device for stage in there.pool.made.serving.plan.chosen.stages} == set(names) <= set(there.pool.devices())
+
+
+@pytest.mark.parametrize("sampling", [Sampling(), Sampling(0.9, seed=11)])
+@pytest.mark.parametrize("layouts", [("c", "ab"), ("ab", "c"), ("ab", "de", "ab")])
+def test_jobs_go_on_over_the_layout_that_replaced_theirs_while_every_device_is_still_here(sampling, layouts):
+    """A computer that comes can have the model cut anew: the device that wrote lets go of what it wrote with. The job
+    being written and those that wait for its seat all go on over the new layout, once or twice, and read the same.
+    (One written on a single device is one piece of work there, which goes on to its end on what it began with.)"""
+    there = Devices({"a": 200, "b": 200, "c": 1000, "d": 200, "e": 200}, main_seats=1, peers=True)
+    moves = len(layouts) - 1 if len(layouts[0]) > 1 else 0
+    try:
+        lay_out_over(there, *layouts[0])
+        most = [40, 8, 8]  # the first is being written, long enough to be so at every change; the others wait for its seat
+        answers = [there.pool.submit(f"job{i}", PROMPT, n, sampling) for i, n in enumerate(most)]
+        got = [[] for _ in most]
+        for times, names in enumerate(layouts[1:], 1):
+            got[0].append(next(answers[0])[0])
+            lay_out_over(there, *names)
+            while answers[0].carries < min(times, moves):  # (what was written before the change is given out first)
+                got[0].append(next(answers[0])[0])
+        for tokens, answer in zip(got, answers):
+            tokens += [token for token, _ in answer]
+        assert got == [expected(n, sampling) for n in most]
+        assert answers[0].carries == moves and all(answer.carries >= 1 for answer in answers[1:])
+        until = _time.monotonic() + 10
+        while not there.pool.queue.idle() and _time.monotonic() < until:
+            _time.sleep(0.02)
+        assert there.pool.queue.idle()  # every seat of the line that stands was given back
+    finally:
+        there.close()
+
+
+def test_a_layout_with_fewer_seats_than_are_written_waits_and_what_stands_goes_on_answering():
+    """Three answers are being written where the new layout has one seat: the device would refuse it, and every question
+    asked meanwhile was refused too. The line that stands goes on, for new questions as well, and the new layout is made
+    once there is room for what is written."""
+    there = Devices({"a": 1000}, main_seats=3)
+    try:
+        pool = there.pool
+        stood = pool.made
+        answers = [pool.submit(f"job{i}", PROMPT, 40) for i in range(3)]
+        firsts = [next(answer)[0] for answer in answers]
+        pool.asked_seats = 1
+        assert pool.lay_out() is stood and "3 answers are being written with a, which would have 1 seats" in pool.put_off
+        assert there.look() == []  # still so, and said once
+        after = pool.submit("after", PROMPT, 6)
+        assert [token for token, _ in after] == expected(6)
+        assert [[first, *(token for token, _ in answer)] for first, answer in zip(firsts, answers)] == [expected(40)] * 3
+        assert not there.carried
+        until = _time.monotonic() + 10
+        while pool.put_off and _time.monotonic() < until:
+            happened = there.look()
+        assert not pool.put_off and [line.split()[0] for line in happened] == ["PLACED"] and pool.made.serving.main_seats == 1
+        assert [token for token, _ in pool.submit("last", PROMPT, 6)] == expected(6)
+    finally:
+        there.close()
+
+
+def test_a_line_that_is_never_idle_gets_its_new_layout_and_one_whose_device_goes_gets_it_at_once():
+    from fjotur.front import PUT_OFF_S
+
+    late = [0.0]
+    there = Devices({"a": 1000, "b": 1000}, main_seats=3, clock=lambda: _time.monotonic() + late[0])
+    try:
+        pool, home = there.pool, there.home()
+        lay_out_over(there, home)
+        first = [pool.submit(f"first{i}", PROMPT, 40) for i in range(3)]
+        for answer in first:
+            next(answer)
+        pool.asked_seats = 1
+        pool.lay_out()
+        assert pool.put_off
+        late[0] = PUT_OFF_S + 1
+        there.look()  # put off for long enough: what comes now waits, and is answered over the new layout
+        after = [pool.submit(f"after{i}", PROMPT, 6) for i in range(3)]
+        assert pool.put_off and pool.queue.in_work()[home] == 3 and len(pool.queue.waiting()) == 3
+        for answer in first:
+            list(answer)
+        until = _time.monotonic() + 10
+        while pool.put_off and _time.monotonic() < until:
+            there.look()
+        assert not pool.put_off and pool.made.serving.main_seats == 1
+        assert [[token for token, _ in answer] for answer in after] == [expected(6)] * 3 and [a.carries for a in after] == [1] * 3
+        # Put off again, and then the device that writes goes: over the other at once, whatever is being written.
+        pool.asked_seats = 3
+        pool.lay_out()
+        more = [pool.submit(f"more{i}", PROMPT, 40) for i in range(3)]
+        got = [[next(answer)[0]] for answer in more]
+        pool.asked_seats = 1
+        pool.lay_out()
+        assert pool.put_off
+        pool.leaving = frozenset()
+        there.servers[home].close()
+        there.look()
+        assert not pool.put_off and there.home() != home
+        for tokens, answer in zip(got, more):
+            tokens += [token for token, _ in answer]
+        assert got == [expected(40)] * 3
+    finally:
+        there.close()
+
+
+def test_what_waits_in_a_line_held_for_a_new_layout_does_not_wait_for_good_where_none_can_be_made():
+    from fjotur.assemble import NotAssembled
+    from fjotur.front import PUT_OFF_S
+
+    late = [0.0]
+    there = Devices({"a": 1000, "b": 1000}, main_seats=3, clock=lambda: _time.monotonic() + late[0])
+    try:
+        pool, home = there.pool, there.home()
+        lay_out_over(there, home)
+        first = [pool.submit(f"first{i}", PROMPT, 40) for i in range(3)]
+        for answer in first:
+            next(answer)
+        pool.asked_seats = 1
+        pool.lay_out()
+        late[0] = PUT_OFF_S + 1
+        there.look()
+        after = pool.submit("after", PROMPT, 6)
+        stood, weigh = pool.queue, pool._weigh
+        assert pool.put_off and stood.waiting() == ["after"]
+
+        def cannot(*_, **__):
+            raise NotAssembled("no room now")
+
+        pool._weigh = cannot
+        with pytest.raises(NotAssembled):
+            pool.lay_out()
+        assert pool.queue is None and stood.waiting() == []  # told that its line is lost, not left in one that starts nothing
+        for answer in first:
+            list(answer)
+        pool._weigh = weigh
+        pool.lay_out()
+        assert [token for token, _ in after] == expected(6) and after.carries == 1
+    finally:
+        there.close()
+
+
+class CallFrom:
+    """A form that chooses nothing: a call stands open from its third token to its twelfth."""
+
+    opens = checks = frozenset()
+    pending = narrows = False
+    reserve = 0
+
+    def open_after(self, written):
+        return 3 <= len(written) < 12
+
+    def carried(self, written):
+        pass
+
+    def forced(self, written, left):
+        return None
+
+    instead = forced
+
+
+def test_a_new_layout_waits_for_a_call_to_a_tool_that_is_being_written_and_not_for_ever():
+    """A call cannot go on over another line: the answer failed where a computer came in the middle of one. The line
+    that stands goes on until the call is whole, ten minutes at most; before the call and after it the answer goes on
+    over the new layout, and where a device of its line goes, nothing is waited for."""
+    from fjotur.front import CALLS_PUT_OFF_S
+
+    def begun(pool, name, tokens):
+        answer = pool.submit(name, PROMPT, 40, within=CallFrom())
+        return answer, [next(answer)[0] for _ in range(tokens)]
+
+    def over_c():
+        assert not there.pool.put_off and {stage.device for stage in there.pool.made.serving.plan.chosen.stages} == {"c"}
+        for name in "ab":  # what they held of the model is given up, as where several models share them
+            there.agents[name].assign(())
+
+    late = [0.0]
+    there = Devices({"a": 200, "b": 200, "c": 1000}, main_seats=1, peers=True, clock=lambda: _time.monotonic() + late[0])
+    try:
+        pool = there.pool
+        for tokens in (2, 5, 13):  # before the call, in it, after it
+            lay_out_over(there, "a", "b")
+            answer, got = begun(pool, f"job{tokens}", tokens)
+            pool.leaving = frozenset()
+            if tokens == 5:
+                stood = pool.made
+                assert pool.lay_out() is stood and pool.put_off == "a call to a tool is being written"
+                while len(got) < 12:
+                    got.append(next(answer)[0])
+                pool.lay_out()  # the call is whole
+            else:
+                pool.lay_out()
+            over_c()
+            got += [token for token, _ in answer]
+            assert got == expected(40) and answer.carries == 1
+        lay_out_over(there, "a", "b")
+        answer, _ = begun(pool, "long", 5)
+        pool.leaving = frozenset()
+        pool.lay_out()
+        assert pool.put_off
+        late[0] += CALLS_PUT_OFF_S + 1
+        pool.lay_out()
+        over_c()
+        with pytest.raises(LineLost, match="a call to a tool was being written"):
+            list(answer)
+        lay_out_over(there, "a", "b")
+        answer, _ = begun(pool, "lost", 5)
+        pool.leaving = frozenset()
+        pool.lay_out()
+        assert pool.put_off
+        there.servers["a"].close()
+        there.look()
+        over_c()
+        with pytest.raises(LineLost, match="a call to a tool was being written"):
+            list(answer)
+    finally:
+        there.close()
+
+
+def test_a_long_question_being_read_as_its_layout_is_replaced_is_answered_over_the_new_one():
+    from fjotur.jobs import Reading
+
+    prompt = list(range(5, 45))
+    there = Devices({"a": 200, "b": 200, "c": 1000}, main_seats=1, peers=True, read_in=2)
+    try:
+        lay_out_over(there, "c")
+        answer, got = there.pool.submit("job", prompt, 6), []
+        assert isinstance(next(answer), Reading)
+        lay_out_over(there, "a", "b")
+        got = [item[0] for item in answer if not isinstance(item, Reading)]
+        assert got == expected(6, prompt=prompt) and answer.carries == 1
+    finally:
+        there.close()
+
+
+def test_thinking_streamed_over_http_as_its_layout_is_replaced_reads_as_if_nothing_had_happened():
+    import http.client
+    import json
+
+    from test_entry_http import KEY, USER, thought_and_answer
+
+    from fjotur.entry import Entry, Model
+    from fjotur.entry_http import EntryServer
+
+    written, codec = thought_and_answer()
+    there = Devices({"a": 400, "b": 400, "c": 1000}, main_seats=1, peers=True, context_tokens=20)
+    entry = Entry({"m": Model(there.pool, codec, 20)}, iter(("before", "over")).__next__, _time.monotonic)
+    server = EntryServer(entry, ["m"], KEY, kind="interactive", equivalence="distribution", max_tokens=9, new_seed=lambda: 1,
+                         clock=lambda: 1_700_000_000.0)
+
+    def asked(changes):
+        link = http.client.HTTPConnection(*server.address, timeout=30)
+        link.request("POST", "/v1/chat/completions", json.dumps({"model": "m", "messages": USER, "max_tokens": 9, "temperature": 0,
+                                                                 "stream": True}), {"Authorization": "Bearer " + KEY.decode()})
+        response, said = link.getresponse(), {"reasoning_content": "", "content": ""}
+        assert response.status == 200, response.read()
+        for line in response:
+            if not line.startswith(b"data: {"):
+                continue
+            event = json.loads(line[6:])
+            assert "error" not in event, event
+            for choice in event["choices"]:
+                for what in said:
+                    said[what] += choice["delta"].get(what) or ""
+            if said["reasoning_content"] and changes:
+                lay_out_over(there, *changes.pop())  # in the middle of its thinking
+        link.close()
+        return said
+
+    try:
+        lay_out_over(there, "a", "b")
+        assert len(there.pool.made.serving.plan.chosen.stages) == 2
+        whole = asked([])
+        assert whole["reasoning_content"] and whole["content"] and not there.carried
+        assert asked(["c"]) == whole and len(there.carried) == 1
+    finally:
+        server.close()
+        there.close()
+
+
+def test_a_layout_replaced_meanwhile_does_not_have_an_error_of_the_jobs_own_tried_for_ever():
+    from fjotur.engine import EngineError
+
+    class Breaks(Slow):
+        def run(self, ref, job, **kwargs):
+            if job.startswith("bad") and len(self.history.get((ref, job), ())) > 4:
+                raise EngineError("this engine cannot go on with that job")
+            return super().run(ref, job, **kwargs)
+
+    there = Devices({"a": 200, "b": 200, "c": 1000}, engine=Breaks, main_seats=1, peers=True)
+    try:
+        lay_out_over(there, "c")
+        answer = there.pool.submit("bad", PROMPT, 12)
+        next(answer)
+        lay_out_over(there, "a", "b")
+        with pytest.raises(Exception, match="cannot go on with that job"):
+            list(answer)
+        assert answer.carries == 1  # put in once more where it might have been the layout's fault, and then told
     finally:
         there.close()
 
@@ -1475,6 +1783,8 @@ def test_while_a_model_loads_what_the_pool_says_of_itself_does_not_wait_for_the_
         _time.sleep(0.2)  # its load has begun, and waits
         began = _time.monotonic()
         pool.holding()
+        pool.try_contexts(most=1)  # what is weighed for the page neither waits for it nor holds the pool meanwhile
+        assert pool.left_to_weigh and pool.load_ahead() == "warming"
         assert _time.monotonic() - began < 1.0  # not held up by the load
         gate.set()
         asking.join(10)
@@ -1910,6 +2220,43 @@ def test_an_interactive_job_reckoned_to_wait_too_long_for_a_seat_is_told_to_come
     assert not isinstance(waited.value, Busy)
 
 
+def test_whoever_asks_again_as_an_answer_ends_waits_in_line_and_is_told_to_come_back_only_while_one_is_written():
+    """Through the pool, as a coding tool does it: five minutes an answer, the seat not yet given up as the next comes."""
+    import threading
+
+    from fake_engine import Stepped
+
+    from fjotur.front import Pool
+    from fjotur.jobs import Busy, JobQueue
+
+    engine = Stepped()
+    m = device_of(engine)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=64, busy_after=120.0)
+    line = pool.queue = JobQueue(HelpTheWaiting(), [(m, ChunkRef("m"))], 1)
+    line._held_for.extend([300.0] * 3)
+    pool._start = lambda job, tokens, most, sampling, stop, kind, *more, **said: (line.submit(job, tokens, most, sampling, stop, kind), [], line)
+    pool.made = object()
+    let, idle = threading.Event(), m.idle
+    m.idle = lambda *asked: let.wait(10) and idle(*asked)
+    first = pool.submit("a", PROMPT, 4)
+    with pytest.raises(Busy) as refused:  # it is being written
+        pool.submit("too soon", PROMPT, 4)
+    assert refused.value.retry_after == 150
+    engine.let(4)
+    assert len(list(first)) == 4
+    second = pool.submit("b", PROMPT, 4)  # its seat is not free yet
+    assert line.waiting() == ["b"]
+    engine.let(4)
+    let.set()
+    assert len(list(second)) == 4
+
+
+def device_of(engine):
+    agent = DeviceAgent("m", engine, 1000)
+    agent.assign([Slot("0", 1, None, frozenset({ChunkRef("m")}))])
+    return agent
+
+
 def test_each_model_served_has_its_own_context_where_one_is_given():
     from fjotur.front import contexts_of
 
@@ -2166,7 +2513,6 @@ def test_a_context_no_layout_was_found_for_is_weighed_again_at_the_next_layout_n
     found. Where none was (a device still finishing work, memory not yet given back, something not yet measured),
     the layout is tried again every so often: with "none" remembered for those devices, each try was for the asked
     context again, and failed again."""
-    from fjotur.assemble import NotAssembled
 
     point, servers, pool, look = cut_over_two(131072)
     weigh = pool._fit
@@ -2232,6 +2578,67 @@ def test_a_length_asked_for_again_is_weighed_anew_not_served_as_short_as_the_dev
         point.close()
 
 
+def test_a_length_served_shorter_while_a_device_is_away_is_the_one_asked_for_again_once_it_is_back():
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    servers = {name: AgentServer(DeviceAgent(name, FakeEngine(), memory), SECRET, allowed_weights={"m"}, join=point.address)
+               for name, memory in (("a", 300_000), ("b", 600_000))}  # a alone holds four requests of 8,192 positions, and not of 16,384
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=16384)
+    agent = lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None  # noqa: E731
+    look = lambda *names: pool.look(agent, list(names), point.id_of, point.here)  # noqa: E731
+    try:
+        assert all(point.came(name, ARRIVAL) for name in servers)
+        look("a", "b")
+        assert pool.offered()[0] == 16384
+        servers.pop("b").close()
+        until(lambda: (look("a"), pool.made is not None and pool.offered()[0] == 8192)[1])
+        assert pool.asked_context == 16384
+        servers["b"] = AgentServer(DeviceAgent("b", FakeEngine(), 600_000), SECRET, allowed_weights={"m"}, join=point.address)
+        until(lambda: (look("a", "b"), pool.made is not None and pool.offered()[0] == 16384)[1])
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+@pytest.mark.parametrize("memory, seats, found", [(1000, 1, None), (1000, 3, {"seats": 1, "kept": 1}), (700, 2, None), (4000, 2, None)])
+def test_a_pool_that_keeps_no_conversation_says_with_how_many_at_once_it_would(memory, seats, found):
+    """With one at once (1000) it keeps one already; with three the same memory keeps none, and would with one."""
+    point, server, pool, _ = _keeping(memory, 0, main_seats=seats)
+    try:
+        pool.try_contexts((8,))
+        assert pool.made is not None and (pool.kept == 0) == (memory == 700 or seats == 3), pool.kept_why
+        assert pool.kept_if == found
+    finally:
+        server.close()
+        point.close()
+
+
+@pytest.mark.parametrize("keep, shorter", [(1, True), (None, False)])
+def test_a_context_shorter_for_the_conversations_a_pool_is_told_to_keep_is_said_to_be_for_them(keep, shorter):
+    """The device holds a request of 16,384 positions with nothing kept, and one of 8,192 with a conversation kept."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), 800_000), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=16384, keep=keep)
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        pool.try_contexts((8192,))
+        assert pool.made is not None and pool.offered()[0] == (8192 if shorter else 16384), pool.why_not
+        assert pool.context_for_kept is shorter
+        if shorter:
+            pool.asked_context = 131072  # which they would not hold with none kept either: not for that
+            pool._tried_for = None
+            pool.try_contexts((8192,))
+            assert pool.context_for_kept is False
+    finally:
+        server.close()
+        point.close()
+
+
 def test_a_front_asked_where_its_threads_stand_says_each_with_the_call_it_waits_in_and_asks_its_devices_nothing():
     """A front whose host takes it for stuck is started again, and what it waited on went with it. Asked first, it
     says every thread of it and the calls that thread stands in, and does nothing more for that line: only a change
@@ -2271,6 +2678,109 @@ def test_a_front_asked_where_its_threads_stand_says_each_with_the_call_it_waits_
          lambda: changed.append("changed"))
     assert [line.split(":")[0] for line in said] == ["NOT DONE (not a change this front knows)"] * 2 + ["NOT DONE context m=16"]
     assert changed == ["changed"] * 3  # (a line that is no ask is a change, done or not, as before)
+
+
+def test_how_many_at_once_is_written_to_the_front_kept_with_another_context_and_refused_where_it_cannot_fit():
+    from fjotur.front import Pool, said_to_front
+
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), 4000), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, keep=None, keep_common=0, batch=True)
+
+    class Entry:
+        def set_context(self, model, tokens, back=None):
+            self.told = (model, tokens)
+
+    entry = Entry()
+    tell = lambda line: said_to_front(line, {"m": pool}, entry)  # noqa: E731
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert pool.asked_seats is None
+        said = tell('{"seats": {"m": 2}}')
+        assert said.startswith("SEATS m: 2 at once, laid out again") and pool.made.serving.main_seats == 2 == pool.asked_seats and entry.told == ("m", 8)
+        assert [token for token, _ in pool.submit("job", PROMPT, 8)] == alone()
+        weighed, told = [], []
+        pool.on_searched = lambda: told.append(len(weighed))
+        while len(weighed) < 20 and (not weighed or pool.left_to_weigh):  # one more at each look
+            pool.try_contexts((8, 16), most=1)
+            weighed.append((len(pool._tried), len(pool.seat_choices)))
+        assert weighed == [(1, 0), (2, 0), (2, 1), (2, 2), (2, 3), (2, 4)]
+        assert set(told) == set(range(6)) and len(told) > 6  # told at every search, not once for each weighed
+        found = pool.try_contexts((8, 16))
+        assert found[8]["seats"] == 2  # a context is weighed for as many at once
+        assert set(pool.seat_choices) == {1, 2, 3, 4} and pool.seat_choices[2] == {"fits": True, "kept": pool.kept}
+        assert pool.seat_choices[1]["kept"] >= pool.seat_choices[2]["kept"]
+        assert tell('{"context": {"m": 16}}').startswith("CONTEXT m") and pool.made.serving.main_seats == 2  # it stays with another context
+        before = pool.made
+        said = tell('{"seats": {"m": 400}}')
+        assert said.startswith("NOT DONE seats m=400: ") and pool.asked_seats == 2 and pool.context == 16 and pool.made.serving.main_seats == 2
+        assert before is not None
+        for bad in ('{"seats": {"m": 0}}', '{"seats": {"m": true}}', '{"seats": {"other": 1}}', '{"seats": 3}'):
+            assert tell(bad).startswith("NOT DONE")
+    finally:
+        server.close()
+        point.close()
+
+
+def test_with_less_memory_a_pool_takes_fewer_at_once_before_it_takes_shorter_requests_and_goes_back_by_itself():
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    here = {"a": 700_000, "b": 3_000_000}  # a alone holds one request of 16,384 positions, or two of 8,192
+    servers = {name: AgentServer(DeviceAgent(name, FakeEngine(), memory), SECRET, allowed_weights={"m"}, join=point.address) for name, memory in here.items()}
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=16384, batch=True)
+    agent = lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None  # noqa: E731
+    look = lambda *names: pool.look(agent, list(names), point.id_of, point.here)  # noqa: E731
+    served = lambda: (pool.offered()[0], pool.made.serving.main_seats) if pool.made is not None else None  # noqa: E731
+    try:
+        assert all(point.came(name, ARRIVAL) for name in servers)
+        look("a", "b")
+        pool.set_seats(4)
+        assert served() == (16384, 4) and pool.asked_seats == 4
+        servers.pop("b").close()
+        until(lambda: (look("a"), served() == (16384, 1))[1])
+        assert pool.asked_seats == 4 and [token for token, _ in pool.submit("job", PROMPT, 8)] == alone()
+        with pytest.raises((NotAssembled, NoPlacement)):
+            pool.set_seats(3)  # asked for now, and not to be had: refused, and what was asked before stands
+        assert served() == (16384, 1) and pool.asked_seats == 4
+        assert pool.whole_again_at is None
+        pool.back_at = 1234.0  # (as where b is lent in its hours: ``follow_hours``)
+        assert pool.whole_again_at == 1234.0
+        pool.back_at = None
+        pool.set_context(8192)  # its owner chooses another length meanwhile: four are still what they asked for
+        assert pool.offered()[0] == 8192 and pool.made.serving.main_seats < 4 == pool.asked_seats
+        servers["b"] = AgentServer(DeviceAgent("b", FakeEngine(), here["b"]), SECRET, allowed_weights={"m"}, join=point.address)
+        until(lambda: (look("a", "b"), served() == (8192, 4))[1])
+    finally:
+        for server in servers.values():
+            server.close()
+        point.close()
+
+
+def test_a_pool_started_with_a_number_it_cannot_hold_serves_fewer_at_once():
+    """As one whose settings say four and whose front did not take it, or that starts while a machine is away."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), 700_000), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=16384, main_seats=4, batch=True)
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert pool.made is not None and pool.offered()[0] == 16384 and pool.made.serving.main_seats == 1 and pool.asked_seats == 4
+    finally:
+        server.close()
+        point.close()
+
+
+def test_how_many_at_once_each_model_takes_is_said_model_by_model():
+    from fjotur.front import seats_of
+
+    assert seats_of(["a", "b"], ["b=2"], None) == {"a": None, "b": 2} and seats_of(["a"], ["a=auto"], 4) == {"a": None}
+    for bad in ("c=1", "a=0", "a=x", "a"):
+        with pytest.raises(ValueError):
+            seats_of(["a"], [bad], None)
 
 
 def test_a_context_written_to_the_front_lays_the_model_out_again_and_one_that_cannot_fit_leaves_it_as_it_was():
@@ -2372,6 +2882,34 @@ def test_a_device_that_will_not_load_half_the_model_to_be_timed_is_timed_shallow
     finally:
         server.close()
         point.close()
+
+
+def test_a_device_that_loads_only_a_few_layers_is_timed_with_as_many_as_it_loads_and_one_that_loads_none_says_why():
+    from fjotur.agent import AgentError
+    from fjotur.contract import Part
+    from fjotur.front import Pool
+
+    def first(layers):
+        return ChunkRef("m", Part(0, layers, reads_tokens=True, gives_scores=False))
+
+    def came(most):
+        point = MeetingPoint(SECRET)
+        engine = FakeEngine(sizes={first(depth): 10**9 for depth in (20, 12, 8, 6, 4) if depth > most})
+        server = AgentServer(DeviceAgent("small", engine, 10**6), SECRET, allowed_weights={"m"}, join=point.address)
+        pool = Pool("m", 40, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8)
+        try:
+            pool.add("small", point.agent("small", wait=5))
+        finally:
+            server.close()
+            point.close()
+        return pool.probed["small"], {ref.part.last_layer for ref in engine.loads if ref.part.first_layer == 0 and not ref.part.gives_scores}
+
+    said, timed = came(most=6)
+    assert timed == {1, 6} and "timed 6 layers deep" in said and "rough" in said
+    said, timed = came(most=12)
+    assert timed == {1, 12} and "rough" not in said
+    with pytest.raises(AgentError, match=r"GiB to hold, .* GiB lent \(timed 4 layers deep, after half the model"):
+        came(most=1)
 
 
 def test_whether_the_model_stands_without_some_of_its_devices_is_weighed_and_nothing_is_changed():
@@ -2583,6 +3121,86 @@ def test_a_pool_that_keeps_no_conversation_says_what_follows_and_why_not_one():
         assert pool.made is not None and pool.kept == 0
         assert pool.kept_why.startswith("no conversation is kept at 8 tokens, so every turn of one is read whole again: 1 would not fit")
         assert "4 kept" not in pool.kept_why and "1 kept" in pool.kept_why  # the reckoning is the one for a single conversation
+    finally:
+        server.close()
+        point.close()
+
+
+def _keeping(memory, common, rewinds=False, **told):
+    """A pool of one device with so much memory, told to keep so many beginnings new conversations share, whose
+    model's jobs are taken back to their start only (so that a kept conversation is two jobs' memory, and the
+    beginnings are kept at all) unless ``rewinds``."""
+    from fjotur.front import Pool
+
+    point, engine = MeetingPoint(SECRET), FakeEngine()
+    if not rewinds:
+        engine.gives_back = 1
+    server = AgentServer(DeviceAgent("a", engine, memory), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, keep_common=common,
+                **{"keep": None, **told})
+    assert point.came("a", ARRIVAL)
+    look = lambda: pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)  # noqa: E731
+    look()
+    return point, server, pool, look
+
+
+@pytest.mark.parametrize("memory, common, kept, why", [
+    # room for two jobs' memory besides the model's seat: a conversation, and not the two beginnings with it
+    (1000, 2, (1, 0), "1 kept without the beginnings new conversations share, so a new conversation is read from its start: with them, 1 would not fit"),
+    # for four: one conversation with its beginnings comes before two without
+    (1500, 2, (1, 2), "4 would not fit"),
+    # for three: one beginning is given up before both are
+    (1250, 2, (1, 1), "1 kept with 1 of the beginnings new conversations share: with more, 1 would not fit"),
+    (1500, 4, (1, 2), "1 kept with 2 of the beginnings new conversations share: with more, 1 would not fit"),
+    (1500, 0, (2, 0), "4 would not fit"),  # told to keep none: nothing to go without, and nothing said of it
+    (800, 2, (0, 0), "no conversation is kept at 8 tokens, so every turn of one is read whole again: 1 would not fit"),  # not one, either way
+])
+def test_where_a_conversation_fits_only_without_the_beginnings_new_ones_share_it_is_kept_without_them(memory, common, kept, why):
+    """Kept with the beginnings new conversations share, a conversation took four jobs' memory on a model whose jobs
+    are not taken back partway, and where that did not fit beside the model as it is laid out, nothing was kept:
+    every turn of a conversation was read whole again. Now the conversations that fit without the beginnings are
+    kept: a next turn reads only what is new, a new conversation is read from its start, and the pool says so."""
+    point, server, pool, _ = _keeping(memory, common)
+    try:
+        assert pool.made is not None and (pool.kept, pool.kept_common) == kept, pool.kept_why
+        assert pool.kept_why.startswith(why), pool.kept_why
+        assert ("without the beginnings" in pool.kept_why) == (kept[0] > 0 and kept[1] == 0 and common > 0)
+        assert pool.queue._keep_common == kept[1]  # the line that stands was opened to keep what was weighed
+        assert pool.try_contexts((8,))[8]["kept"] == kept[0]  # ... and a context is weighed with it
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_model_whose_jobs_are_taken_back_any_number_of_tokens_and_a_pool_told_how_many_to_keep_go_without_nothing():
+    """The beginnings are kept only where a job is not taken back partway: on a model where it is, they are no part
+    of what a conversation takes, and nothing is tried without them. And a pool told how many conversations to keep
+    keeps them as it was told, beginnings and all, or is not served."""
+    point, server, pool, _ = _keeping(600, 2, rewinds=True)  # (not one conversation fits: as before)
+    try:
+        assert (pool.kept, pool.kept_common) == (0, 0) and pool.kept_why.startswith("no conversation is kept at 8 tokens")
+    finally:
+        server.close()
+        point.close()
+    point, server, pool, _ = _keeping(1000, 2, keep=1)  # (where one is kept only without them, when it is chosen)
+    try:
+        assert pool.made is None and "4 kept" in pool.why_not and pool.kept == 0
+    finally:
+        server.close()
+        point.close()
+
+
+def test_what_a_pool_says_it_keeps_is_what_the_line_that_stands_was_opened_to_keep():
+    """A line whose devices and seats have not changed goes on with its jobs through a layout made again, and is
+    not opened anew because what would be kept has changed: what the pool says it keeps (conversations, and the
+    beginnings new ones share) is what that line keeps, not what a new one would."""
+    point, server, pool, _ = _keeping(5000, 2)
+    try:
+        assert (pool.kept, pool.kept_common) == (4, 2)
+        stood = pool.queue
+        pool._asked_common = 0  # (as where the same devices would now be weighed to keep the four without them)
+        pool.lay_out()
+        assert pool.queue is stood and (pool.kept, pool.kept_common) == (4, 2) == (stood._keep, stood._keep_common)
     finally:
         server.close()
         point.close()
@@ -2810,3 +3428,307 @@ def test_a_whole_model_that_is_larger_than_what_is_lent_is_said_to_be():
         assert "whole or not at all" in " ".join(look("card")) and pool.queue is None
     finally:
         close()
+
+
+# -- a model laid out for fewer positions than a request was taken for
+
+def shrunk(there, monkeypatch, context):
+    """The next layouts of ``there`` are for ``context`` positions, whatever was asked."""
+    monkeypatch.setattr(there.pool, "_laid_out_for", lambda agents: there.pool._placement.update(context_tokens=context))
+
+
+def test_a_request_too_long_for_the_layout_made_since_it_was_taken_is_refused_before_anything_of_it_is_read(monkeypatch):
+    """A request's length is looked at once, as it comes in. One that came as the model was being laid out for fewer
+    positions was put in all the same, read for as long as there was room (ten minutes, on a real pool), and failed."""
+    from fjotur.jobs import TooLongNow
+
+    there = Devices({"a": 1000})
+    try:
+        shrunk(there, monkeypatch, 5)
+        there.pool.lay_out()
+        assert there.pool.context == 5
+        with pytest.raises(TooLongNow) as told:
+            there.pool.submit("long", [1, 2, 3, 4, 5], 2, taken_for=8)
+        assert (told.value.tokens, told.value.context, told.value.code) == (5, 5, "too_long")
+        assert not any(job == "long" for _, job in there.engines["a"].history)
+        # One that leaves room to answer is answered, up to where the positions end, and says it was cut there.
+        cut = there.pool.submit("cut", PROMPT, 5, taken_for=8)
+        assert [token for token, _ in cut] == expected(2) and cut.most == 2
+        whole = there.pool.submit("whole", PROMPT, 2, taken_for=8)
+        assert [token for token, _ in whole] == expected(2) and whole.most == 2
+    finally:
+        there.close()
+
+
+def test_an_answer_not_carried_on_says_too_how_many_tokens_it_may_write(monkeypatch):
+    there = Devices({"a": 1000}, carry_wait=0)  # its caller is given the line's own answer
+    try:
+        shrunk(there, monkeypatch, 5)
+        there.pool.lay_out()
+        answer = there.pool.submit("cut", PROMPT, 5, taken_for=8)
+        assert [token for token, _ in answer] == expected(2) and answer.most == 2
+    finally:
+        there.close()
+
+
+def test_a_request_being_read_is_told_at_once_where_the_layout_that_takes_it_on_is_too_short_for_it(monkeypatch):
+    """Its line lost before a word of the answer: it is told it is too long, not tried again until the wait is over."""
+    from fjotur.jobs import TooLongNow
+
+    there = Devices({"a": 1000, "b": 1000}, carry_wait=30)
+    try:
+        answer = there.pool.submit("job", PROMPT, 5)
+        shrunk(there, monkeypatch, 3)
+        there.servers[there.home()].close()
+        began = _time.monotonic()
+        with pytest.raises(TooLongNow, match="the prompt is 3 tokens; the model is served for at most 3 now"):
+            list(answer)
+        assert _time.monotonic() - began < 15 and there.pool.served["failed"] == {"TooLongNow": 1}
+    finally:
+        there.close()
+
+
+def test_an_answer_that_fills_the_shorter_layout_that_takes_it_on_ends_there_as_at_its_limit(monkeypatch):
+    there = Devices({"a": 1000, "b": 1000}, carry_wait=30)
+    try:
+        answer, got = there.pool.submit("job", PROMPT, 5), []
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 2:
+                shrunk(there, monkeypatch, 5)
+                there.servers[there.home()].close()
+        assert got == expected(5)[:len(got)] and 2 <= len(got) < 5 and answer.most == len(got)
+        assert there.pool.served["failed"] == {}
+    finally:
+        there.close()
+
+
+def _weighing(pool, monkeypatch, layouts, seats=1):
+    """The pool's layouts by what they keep: {(conversations, beginnings): (layers on a and b, ms a token, s a first
+    reading)}, the rest not fitting. The reading and writing of one request are weighed as placement weighs them."""
+    from types import SimpleNamespace as Of
+
+    import fjotur.front as front
+
+    pool._read_in = 512
+
+    def weigh(measured, agents, small, busy, placement, keep=None, common=None, one_device=False):
+        found = layouts.get((keep, common) if keep else 0)
+        if found is None:
+            raise front.NoPlacement("not enough memory")
+        layers, ms, reading = found[:3]
+        written = pool._request(placement).written
+        chosen = Of(ms_per_token=ms, weighed=None if reading is None else reading * 1000 + written * ms)
+        return Of(serving=Of(plan=Of(chosen=chosen, line=[(name, n) for name, n in layers.items() if n]), main_seats=found[3] if len(found) > 3 else seats))
+
+    monkeypatch.setattr(pool, "_weigh", weigh)
+    monkeypatch.setattr(pool, "_goes_back", lambda keep=None: 0)
+    monkeypatch.setattr(front, "line_of", lambda plan: plan.line)
+    monkeypatch.setattr(front, "said", lambda made: "+".join(str(n) for _, n in made.serving.plan.line))
+    return lambda: pool._keep_for(None, {}, {}, pool._placement)
+
+
+KEEPS_NONE = ({"a": 22, "b": 18}, 27.2, 107.0)
+
+
+@pytest.mark.parametrize("layouts, seats, chosen, why", [
+    # as reckoned for the mini with the card, 65,536 positions: three states read 18% slower, two 13%
+    ({(1, 1): ({"a": 26, "b": 14}, 26.4, 125.9), (1, 0): ({"a": 25, "b": 15}, 26.6, 121.2)}, 1, (1, 0),
+     "1 kept with layers moved for it, 25+15 instead of 22+18: a token written takes 0.98 times as long, a new prompt of 32768 read 1.13 times; without the beginnings"),
+    ({(1, 1): ({"a": 25, "b": 15}, 26.6, 121.2), (1, 0): ({"a": 24, "b": 16}, 26.8, 116.4)}, 1, (1, 1), "1 kept with layers moved for it, 25+15"),
+    ({(1, 0): ({"a": 26, "b": 14}, 26.4, 125.9)}, 1, (0, 2), "no conversation is kept at 65536 tokens, so every turn of one is read whole again: 1 would move layers: 26+14; a token"),
+    ({(1, 0): ({"a": 25, "b": 15}, 30.0, 108.0)}, 1, (0, 2), "no conversation is kept"),  # writing a tenth slower is too much
+    ({(1, 0): ({"a": 25, "b": 15}, 26.6, None)}, 1, (0, 2), "no conversation is kept"),  # what reading it takes is not known
+    ({(1, 0): ({"a": 24, "b": 14, "c": 2}, 26.6, 108.0)}, 1, (0, 2), "no conversation is kept"),  # never another device drawn in
+    ({(1, 0): ({"a": 25, "b": 15}, 26.6, 108.0, 3)}, 4, (0, 2), "no conversation is kept"),
+    ({(1, 0): ({"a": 25, "b": 15}, 26.6, 108.0)}, 4, (0, 2), "no conversation is kept"),  # with several seats nothing is moved
+    ({(1, 2): ({"a": 25, "b": 15}, 26.6, 108.0), (1, 0): KEEPS_NONE}, 1, (1, 0), "1 kept without the beginnings"),  # nothing moved comes first
+    ({(2, 0): KEEPS_NONE, (1, 0): KEEPS_NONE, (1, 2): ({"a": 25, "b": 15}, 26.6, 108.0)}, 1, (2, 0), "2 kept without the beginnings"),
+])
+def test_layers_are_moved_to_keep_a_conversation_only_for_one_seat_and_within_what_it_may_cost(monkeypatch, layouts, seats, chosen, why):
+    point, server, pool, _ = _keeping(1000, 2)
+    try:
+        pool._placement = {**pool._placement, "context_tokens": 65536}
+        keep, common, said_why = _weighing(pool, monkeypatch, {0: KEEPS_NONE, **layouts}, seats)()
+        assert (keep, common) == chosen and said_why.startswith(why), said_why
+    finally:
+        server.close()
+        point.close()
+
+
+class Refuses(DeviceAgent):
+    """A device that will not take its rows so many times, whatever it said it could hold."""
+
+    def __init__(self, *args, times):
+        super().__init__(*args)
+        self.times, self.asked = times, 0
+
+    def assign(self, slots):
+        if any(not slot.name.startswith("measure-") for slot in slots):  # (what is timed first is another matter)
+            self.asked += 1
+            if self.asked <= self.times:
+                from fjotur.agent import AgentError
+
+                raise AgentError("could not load m: out of memory")
+        super().assign(slots)
+
+
+@pytest.mark.parametrize("times, kept", [(1, 3), (2, 2), (3, 0)])
+def test_where_a_device_refuses_what_was_laid_out_to_keep_something_less_is_kept_and_the_model_is_served(times, kept):
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    agent = Refuses("a", FakeEngine(), 10_000, times=times)  # by what it says there is room for four
+    server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, keep=None)
+    look = lambda: pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)  # noqa: E731
+    try:
+        assert point.came("a", ARRIVAL)
+        look()
+        assert pool.made is not None and pool.kept == kept, (pool.why_not, pool.kept_why)
+        assert "refused" in pool.kept_why and pool.context == 8
+        tried = agent.asked
+        pool._lay_out(pool._serving_agents, "now")
+        assert agent.asked == tried and pool.kept == kept  # the same devices are here: not tried again
+    finally:
+        server.close()
+        point.close()
+
+
+def test_a_device_that_refuses_the_model_with_nothing_kept_as_well_says_nothing_of_keeping():
+    from fjotur.front import KEEP_REFUSALS, Pool
+
+    point = MeetingPoint(SECRET)
+    agent = Refuses("a", FakeEngine(), 10_000, times=10**6)
+    server = AgentServer(agent, SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, keep=None)
+    try:
+        assert point.came("a", ARRIVAL)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 0.5) else None, ["a"], point.id_of, point.here)
+        assert pool.made is None and "out of memory" in pool.why_not
+        assert pool._keep_refused == {} and agent.asked % (KEEP_REFUSALS + 1) == 0
+    finally:
+        server.close()
+        point.close()
+
+
+# -- what each device did, for the pool's record: the layers it holds times the tokens that went through them
+
+
+def test_what_each_device_did_is_its_layers_times_the_tokens_read_and_written():
+    there = Devices({"a": 1000})
+    try:
+        written = [token for token, _ in there.pool.submit("one", PROMPT, 6)]
+        assert there.pool.did == {"a": 4 * (len(PROMPT) + 6)}
+        list(there.pool.submit("two", PROMPT, 6, stop={written[1]}))  # the token it ends on is not one it wrote
+        assert there.pool.did == {"a": 4 * (2 * len(PROMPT) + 6 + written.index(written[1]))}
+    finally:
+        there.close()
+
+
+def test_what_the_line_remembered_is_not_counted_as_read_again():
+    from fjotur.front import Pool
+
+    begun = [*PROMPT] * 100  # long enough to be worth going on from
+    point = MeetingPoint(SECRET)
+    server = AgentServer(DeviceAgent("a", FakeEngine(), 10_000_000), SECRET, allowed_weights={"m"}, join=point.address)
+    pool = Pool("m", 4, [begun] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=600, probe=2, keep=2)
+    try:
+        assert point.came("a", 5)
+        pool.look(lambda name: point.agent(name, wait=2) if point.came(name, 1) else None, sorted(point.waiting()), point.id_of)
+        first = [token for token, _ in pool.submit("one", begun, 6)]
+        before, turn = pool.did["a"], [*begun, *first, 9]
+        answer = pool.submit("two", turn, 4)
+        assert len(list(answer)) == 4 and answer.reused > 0
+        assert pool.did["a"] - before == 4 * (len(turn) - answer.reused + 4)
+    finally:
+        server.close()
+        point.close()
+
+
+def test_an_answer_carried_on_or_given_up_counts_for_each_device_what_it_did():
+    there = Devices({"a": 1000, "b": 1000})
+    try:
+        answer, got, first = there.pool.submit("job", PROMPT, 12), [], there.home()
+        for token, _ in answer:
+            got.append(token)
+            if len(got) == 3:
+                there.servers[first].close()
+        second = there.home()
+        assert answer.carries == 1 and set(there.pool.did) == {first, second}
+        on_first = there.pool.did[first] // 4 - len(PROMPT)  # written there before it went
+        assert 3 <= on_first < 12
+        # The other read the prompt and what was written so far, and wrote the rest.
+        assert there.pool.did[second] == 4 * (len(PROMPT) + 12)
+        before = there.pool.did[second]
+        left = there.pool.submit("left", PROMPT, 12)
+        next(left)
+        next(left)
+        left.close()
+        left.close()  # closed twice, counted once
+        assert there.pool.did[second] - before == 4 * (len(PROMPT) + 2)
+    finally:
+        there.close()
+
+
+def test_a_stretch_is_counted_for_whoever_wrote_it():
+    from fjotur.front import Stretch
+
+    line = {"a": 3, "b": 1}
+    main = Stretch(0)
+    main.wrote(False, False)
+    main.wrote(False, True)  # the token it ends on
+    assert main.did(10, 4, None, line) == {"a": 3 * 7, "b": 7}
+    passed_on = Stretch(0)  # the main line began it, and a helper's copy, which holds every layer, was used from there
+    for by_helper in (False, True, True):
+        passed_on.wrote(by_helper, False)
+    assert passed_on.did(10, 0, "h", line) == {"a": 33, "b": 11, "h": 8}
+    helped = Stretch(0)
+    helped.wrote(True, False)
+    assert helped.did(10, 0, "h", line) == {"h": 44}
+    reading = Stretch(0)  # it failed, or was given up, while its prompt was read
+    assert reading.did(10, 4, None, line) == {}
+    reading.read_to = 6
+    assert reading.did(10, 4, None, line) == {"a": 6, "b": 2}
+
+
+def test_an_answer_goes_on_when_what_was_done_for_it_cannot_be_counted(monkeypatch, capsys):
+    there = Devices({"a": 1000})
+    try:
+        monkeypatch.setattr(there.pool, "worked", lambda did: 1 / 0)
+        assert [token for token, _ in there.pool.submit("one", PROMPT, 6)] == expected(6)
+        assert "not counted: ZeroDivisionError" in capsys.readouterr().out
+    finally:
+        there.close()
+
+
+def test_a_model_is_loaded_ahead_only_while_it_is_laid_out_and_nothing_is_moved_for_it():
+    """While its owner uses the machine, has paused it, or memory is short, its host takes the unit away: there is
+    then nothing to load, and saying that someone is about to ask changes nothing."""
+    from fjotur.front import Pool
+
+    point = MeetingPoint(SECRET)
+    engine = FakeEngine()
+    server = AgentServer(DeviceAgent("a", engine, 1000), SECRET, allowed_weights={"m"}, join=point.address)
+    assert point.came("a", ARRIVAL)
+    pool = Pool("m", 4, [PROMPT] * 2, coordinator="front", rule=HelpTheWaiting(), when=lambda: "now", context_tokens=8, idle_after=60.0)
+    here = [True]
+
+    def present(name):
+        return point.agent(name, wait=2) if here[0] and point.came(name, 0.5) else None
+
+    try:
+        assert pool.load_ahead() == "cold" and not engine.loaded  # nothing laid out yet
+        pool.look(present, "a")
+        pool.look(present, "a")
+        assert pool.warmth.state == "cold" and not engine.loaded
+        here[0] = False
+        pool.look(present, "a", here=lambda name: False)  # its host took it away
+        assert pool.load_ahead() == "cold" and not engine.loaded
+        here[0] = True
+        assert until(lambda: pool.look(present, "a") is not None and pool.made is not None and pool.queue is not None)
+        assert pool.load_ahead() == "warming"
+        assert until(lambda: pool.warmth.state == "warm") and engine.loaded and pool.load_ahead() == "warm"
+    finally:
+        server.close()
+        point.close()

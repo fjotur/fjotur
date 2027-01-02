@@ -348,8 +348,9 @@ def test_what_a_model_goes_without_on_a_card_is_said_with_each_reason(gemma, ali
     warnings.filterwarnings("ignore", "the card maker's product of bytes")  # (looked for where steps are made one kernel, and not found here; undone after the test)
     fused = card.Card("cpu", kept=card.computed_again, fused=True)
     # the kernels made of runs of small steps: each form that is not the first of its kind, by the name the file gives it
+    # (after the sizes: these layers are wider than the ones the file says once for its model, which a layer of another kind has)
     forms = fused.open(alike).goes_without[card.RUNS_OF_STEPS]
-    assert list(forms) == card.not_the_first_forms(alike) and any("'back' is 1, not 0" in reason for reason in forms)
+    assert list(forms) == [card.OTHER_THAN_ONCE] + card.not_the_first_forms(alike) and any("'back' is 1, not 0" in reason for reason in forms)
     assert [key for key, first, _ in card.FIRST_FORMS if any(f"'{key}'" in reason for reason in forms)] == [
         key for key, first, _ in card.FIRST_FORMS if key in alike and int(alike[key][0]) != first]
     assert bool(card.not_the_first_forms(alike)) != card.in_the_first_forms(alike)
@@ -357,10 +358,10 @@ def test_what_a_model_goes_without_on_a_card_is_said_with_each_reason(gemma, ali
     sizes = fused.open(gemma).goes_without[card.RUNS_OF_STEPS]
     windows = sum(bool(at.window) for at in shifts.layouts(gemma))
     assert sizes[:2] == ("its layers are not all of one size", f"{windows} of its {len(shifts.layouts(gemma))} layers look at their last positions only") and windows
-    assert fused.open(first_kind_wide).goes_without == {card.RUNS_OF_STEPS: (f"a head is {WIDE} numbers wide, and its scores are summed in one piece of {card.SCORED} at most",)}
+    assert fused.open(first_kind_wide).goes_without == {card.RUNS_OF_STEPS: (card.OTHER_THAN_ONCE, f"a head is {WIDE} numbers wide, and its scores are summed in one piece of {card.SCORED} at most")}
     # the kernels that look back where what jobs remember lies, on a card that has them
     lying = cards_core("memory where it lies")
-    assert lying.open(alike).goes_without == {card.WHERE_IT_LIES: ("it has layers that bring each head's query, key and value to length one",)}
+    assert lying.open(alike).goes_without == {card.WHERE_IT_LIES: (card.OTHER_THAN_ONCE, "it has layers that bring each head's query, key and value to length one")}
     assert lying.open(first_kind_wide).goes_without[card.WHERE_IT_LIES] == fused.open(first_kind_wide).goes_without[card.RUNS_OF_STEPS]
     assert all(cards_core("passes kept").open(arrays).goes_without == {} for arrays in (gemma, alike, first_kind_wide))  # no kernels there to go without
 

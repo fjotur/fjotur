@@ -20,7 +20,7 @@ import integer_spec  # noqa: E402
 from test_gemma4 import a_gemma4  # noqa: E402
 from test_gemma4_on_the_processor import pushed as pushed_without_experts, scores, wanted  # noqa: E402
 from test_gemma4_whole import asking_softly, tokens  # noqa: E402
-from test_integer_forward import THREADS, lib, loaded, pool, ways_for  # noqa: E402, F401
+from test_integer_forward import THREADS, curve_of_a_layer_refused, lib, loaded, pool, ways_for  # noqa: E402, F401
 
 from fjotur.contract import ChunkRef, Part  # noqa: E402
 from fjotur.engines.whole import card, forward, image, shifts  # noqa: E402
@@ -184,6 +184,16 @@ def test_what_the_router_reads_and_its_sums_alone_are_the_specs(gemma, request, 
             expected = (total + (1 << (shift - 1))) >> shift if shift > 0 else total << -shift
             assert int(model.routed_alone(layer, largest)[expert]) == expected, (layer, expert)
     assert (0 < at_the_limit < rows.size * LAYERS // 4) == ("pushed" in request.node.callspec.id), at_the_limit
+
+
+def test_the_experts_own_curve_that_is_short_or_past_a_value_is_refused_by_both_cores(written, lib, pool):  # noqa: F811
+    """The experts beside a dense step put their gates through a curve of their own, read from a table by the gate
+    cut to a value, as the dense step's is from the layer's: a file in which either, in whichever layer, has not a
+    number for every value, or has one that is no value, is refused by both cores as they open it."""
+    last = int(written["shape"][0]) - 1
+    assert last > 0
+    for name in (f"{last}.experts.curve", "0.experts.curve", f"{last}.curve"):
+        curve_of_a_layer_refused(written, name, lib, pool)
 
 
 def test_a_core_that_does_not_compute_it_says_so(gemma):

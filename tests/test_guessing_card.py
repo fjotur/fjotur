@@ -5,6 +5,7 @@ drafting by it on the chunk that gives scores. The card's core runs wherever PyT
 processor: its passes computed step by step, kept at fixed sizes, and kept so that each is played into the memory it
 first gave (as a card's recording plays into its own)."""
 
+import math
 import pathlib
 import sys
 
@@ -89,7 +90,8 @@ def test_what_enters_the_layer_on_a_cards_core_is_what_enters_it_on_the_processo
             assert got.dtype == np.int32 and np.array_equal(got, its.enter(text[some], before[some], own=own))
     # what stands under the root of the layer's own streams is not what stands under the model's: each is read by its own
     floors = np.array(arrays["enter.floor"]).copy()
-    floors[2] = (floors[1][0] + (1 << 30), max(int(floors[1][1]), 1 << 15))
+    under = int(floors[1][0]) + (1 << 30)
+    floors[2] = (under, math.isqrt(under - 1) + 1)  # (a number with its root rounded up: the pair the steps take)
     told = {**arrays, "enter.floor": floors}
     theirs, (_, mine, _) = opened(lib, trunk, told), on_a_card(how, trunk, told)
     faint = before // 4096  # (streams small enough for what stands beside their squares to show)

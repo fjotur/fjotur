@@ -333,6 +333,12 @@ def test_an_amd_card_is_in_the_stock_but_not_yet_a_unit():
     with_amd = {**PC, "cards": [*PC["cards"], {"kind": "cuda", "maker": "amd", "name": "AMD Radeon RX 9060 XT",
                                                "memory_bytes": 16 * GIB, "free_bytes": 15 * GIB}]}
     assert [unit.name for unit in propose(with_amd)] == [unit.name for unit in propose(PC)]
+    from fjotur.host.plan import unused
+
+    assert unused(with_amd) == [{"kind": "amd", "model": "AMD Radeon RX 9060 XT", "memory_total_bytes": 16 * GIB}]  # said to its owner
+    assert unused(PC) == [] == unused({})
+    nameless = {"cards": [{"kind": "cuda", "maker": "amd", "name": "AMD card 0x7590", "memory_bytes": GIB}, {"kind": "metal", "name": "Apple M4"}]}
+    assert unused(nameless) == [{"kind": "amd", "model": None, "memory_total_bytes": GIB}]
 
 
 def test_a_card_unit_is_held_to_its_own_cards_memory_and_to_a_card_that_is_here():
@@ -392,3 +398,4 @@ def test_the_job_service_says_its_jobs_for_the_host_and_not_for_its_log():
     sup._pass_on(worker, worker.process)
     assert sup.snapshot()["jobs"]["jobs_now"] == {"running": 1, "queued": 6, "memory_bytes": 9126805504}
     assert not any("JOBS NOW" in line for line in said) and any("JOB a/b RUNNING" in line for line in said)
+    assert sup.snapshot()["jobs"]["last"] == ["JOB a/b RUNNING"]  # where it ends, why is looked for in its last lines

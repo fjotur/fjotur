@@ -206,9 +206,27 @@ def test_an_answer_cut_where_the_context_ends_is_not_said_to_have_stopped_at_max
         yield {"choices": [{"delta": {}, "finish_reason": "length"}],
                "usage": {"prompt_tokens": 12, "completion_tokens": written, "total_tokens": 12 + written}}
     asks = Asks(tmp_path, stream)
-    job = asks.start("owner", {"model": "o/m", "prompt": "write"})["job_id"]
+    job = asks.start("owner", {"model": "o/m", "prompt": "write", "max_tokens": 1024})["job_id"]
     wait_done(asks, "owner", job)
     assert [w for w in asks.result("owner", job)["warnings"] if said in w]
+
+
+@pytest.mark.parametrize("given", [{}, {"max_tokens": None}])
+def test_an_ask_that_names_no_limit_is_given_none_and_ends_where_the_context_does(tmp_path, given):
+    sent = []
+
+    def stream(body, stopped):
+        sent.append(body)
+        yield {"choices": [{"delta": {"reasoning_content": "x"}, "finish_reason": None}]}
+        yield {"choices": [{"delta": {}, "finish_reason": "length"}],
+               "usage": {"prompt_tokens": 12, "completion_tokens": 8180, "total_tokens": 8192}}
+    asks = Asks(tmp_path, stream)
+    job = asks.start("owner", {"model": "o/m", "prompt": "write", **given})["job_id"]
+    wait_done(asks, "owner", job)
+    assert "max_tokens" not in sent[0]  # how far an answer may run is said in one place, the entry
+    warnings = asks.result("owner", job)["warnings"]
+    assert any("where the model's context ends (12 prompt tokens and 8180 written)" in w for w in warnings)
+    assert any("still thinking" in w and "with thinking false" in w for w in warnings) and not any("max_tokens" in w for w in warnings)
 
 
 def test_how_a_token_is_drawn_beyond_a_temperature_goes_on_to_the_entry_which_checks_it(tmp_path):
@@ -303,3 +321,18 @@ def test_how_many_tokens_are_written_so_far_is_said_while_an_ask_is_written(tmp_
     job = asks.start("owner", {"model": "m", "prompt": "hello", "temperature": 0})["job_id"]
     wait_done(asks, "owner", job)
     assert asks.status("owner", job)["written_tokens"] == 4
+
+
+def test_a_host_that_runs_on_forgets_old_asks_too_and_never_one_that_runs(tmp_path):
+    now = [1000.0]
+    asks = Asks(tmp_path, chunks(""), clock=lambda: now[0])
+    (tmp_path / "owner").mkdir()
+    for name, state in (("aaaaaaaaaaaa", "done"), ("bbbbbbbbbbbb", "running"), ("cccccccccccc", "failed")):
+        (tmp_path / "owner" / f"ask-{name}.json").write_text(json.dumps({"job_id": f"ask-{name}", "caller": "owner", "state": state, "created_at": 1000.0}))
+    assert asks.forget_old() == 0
+    now[0] += 7 * 86400
+    assert asks.forget_old() == 0  # a week, and not past it
+    now[0] += 60
+    assert asks.forget_old() == 0  # looked at within the hour
+    now[0] += 3600
+    assert asks.forget_old() == 2 and [p.name for p in (tmp_path / "owner").iterdir()] == ["ask-bbbbbbbbbbbb.json"]

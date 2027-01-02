@@ -1,6 +1,9 @@
+import dataclasses
 import json
 
-from fjotur.host.memory import BACK_S, GIB, LOW_FOR_S, OUT_S, SETTLE_S, Lending
+import pytest
+
+from fjotur.host.memory import BACK_S, GIB, LOW_FOR_S, WAITED_FOR_S, OUT_MOST_S, OUT_S, SETTLE_S, STAYED_S, TAKE_AGAIN_S, Lending
 from fjotur.host.memory_now import Reading, LinuxMemory
 from fjotur.job.host_memory import HostMemory, victim
 
@@ -185,7 +188,163 @@ def test_linux_pressure_is_read_from_the_kernels_stall_shares(tmp_path):
         (tmp_path / "pressure" / "memory").write_text(f"some avg10={some} avg60=0 avg300=0 total=1\n"
                                                       f"full avg10={full} avg60=0 avg300=0 total=1\n")
         r = LinuxMemory(tmp_path).now()
-        assert r.pressure == said and r.available_bytes == 8000000 * 1024
+        assert r.pressure == said and r.waited == (some, full) and r.available_bytes == 8000000 * 1024
+
+
+class Waits(Reader):
+    """Linux: what the system says is told from how long programs waited for memory."""
+    waited = (0.0, 0.0)
+
+    def now(self):
+        return dataclasses.replace(super().now(), pressure=LinuxMemory._pressure(self.waited), waited=self.waited)
+
+
+def looks(lent, clock, reader, *steps):
+    """(how long after the look before it, the share of the time programs waited) of each look."""
+    for after, share in steps:
+        clock.t += after
+        reader.waited = (share, share)
+        lent.look()
+
+
+@pytest.mark.parametrize("waited", [(29.0, 29.0), (30.0, 2.0)])
+def test_waiting_for_a_while_with_room_to_spare_stops_nothing_and_takes_no_new_job(waited):
+    reader = Waits(available_gib=50)
+    lent, clock, told, said = lending(reader)
+    lent.look()
+    assert told[-1][1]["take_new"] is True
+    reader.waited = waited
+    run(lent, clock, WAITED_FOR_S - 2)
+    assert lent.held() == frozenset() and "stop" not in told[-1][1] and said == []
+    assert told[-1][1]["take_new"] is False and "the system says memory is" in told[-1][1]["why"]
+    reader.waited = (0.0, 0.0)
+    run(lent, clock, TAKE_AGAIN_S + 4)
+    assert told[-1][1]["take_new"] is True and told[-1][1]["why"] is None
+
+
+@pytest.mark.parametrize("steps, held", [
+    ([(1, 0), (1, 11), (1, 0), (19, 0), (1, 11), (1, 0)], False),  # two moments, 20 s apart
+    ([(2, 12)] * 7, False), ([(2, 12)] * 8, True),
+    ([(2, 12), (2, 8)] * 7, False), ([(2, 12), (2, 8)] * 8, True),  # up and down about the mark
+    (([(2, 12)] * 7 + [(2, 0)] * 16) + [(2, 12)], True),  # 14 s, half a minute of nothing, and again
+    (([(2, 12)] * 7 + [(2, 0)] * 60) + [(2, 12)] * 7, False),  # as much, two minutes later
+    ([(40, 12)], False), ([(600, 12)], False), ([(40, 12), (40, 12)], True),  # one look alone is never enough
+    ([(8, 12), (8, 12)], True), ([(2, 29.9)], False), ([(2, 30)], True)])
+def test_what_waiting_adds_up_to_in_the_last_two_minutes_is_what_counts(steps, held):
+    reader = Waits(available_gib=50)
+    lent, clock, _, _ = lending(reader)
+    lent.look()
+    looks(lent, clock, reader, *steps)
+    assert bool(lent.held()) is held
+
+
+def test_nothing_comes_back_while_programs_wait():
+    reader = Waits(available_gib=20)
+    lent, clock, _, _ = lending(reader)
+    looks(lent, clock, reader, (2, 40))
+    assert lent.held()
+    reader.available, reader.waited = 50, (0.0, 0.0)
+    run(lent, clock, OUT_S + 60)  # it would be back a minute from here
+    assert lent.held()
+    looks(lent, clock, reader, (2, 12))
+    reader.waited = (0.0, 0.0)
+    run(lent, clock, BACK_S - 4)
+    assert lent.held()
+    run(lent, clock, 8)
+    assert not lent.held()
+
+
+# What Linux said every 2 s after a program that held nearly all of the memory had ended (percent of the last 10 s that all
+# that ran waited), measured on a machine of 32 GB with 23 to 28 GiB available throughout.
+AFTER_A_LARGE_PROGRAM = (9.27, 7.59, 6.21, 5.08, 4.16, 3.41, 2.79, 2.28, 1.87, 1.53, 1.25, 1.02, 0.84, 0.68, 0.56, 0.46, 0.37, 0.3)
+
+
+@pytest.mark.parametrize("told, held", [(True, False), (False, True)])
+def test_a_large_program_that_has_just_ended_stops_nothing(told, held):
+    # half as much again as was measured, which is over the 10 that count as distress; not told how long programs waited,
+    # the machine is judged by the system's word alone, and stops at once
+    reader = Waits(available_gib=50)
+    if not told:
+        reader.now = lambda: dataclasses.replace(Waits.now(reader), waited=None)
+    lent, clock, _, _ = lending(reader)
+    for share in AFTER_A_LARGE_PROGRAM:
+        reader.waited = (1.5 * share, 1.5 * share)
+        run(lent, clock, 2)
+    assert bool(lent.held()) is held
+
+
+@pytest.mark.parametrize("available, after", [(50, WAITED_FOR_S + 2), (30, 2)])
+def test_a_machine_that_goes_on_being_short_still_steps_aside(available, after):
+    reader = Waits(available_gib=available)
+    lent, clock, _, _ = lending(reader)
+    for share in reversed(AFTER_A_LARGE_PROGRAM):  # as it gets worse, and is under the mark still
+        reader.waited = (share, share)
+        run(lent, clock, 2)
+        assert lent.held() == frozenset()
+    reader.waited = (25.0, 15.0)
+    run(lent, clock, after)
+    assert lent.held() == frozenset({"pc.cpu"})
+
+
+def test_waiting_that_does_not_end_counts_whatever_is_said_to_be_available():
+    # files in use all the time are counted as available: the machine can hardly move, and says 50 GiB are
+    reader = Waits(available_gib=50)
+    reader.waited = (90.0, 20.0)
+    lent, clock, told, said = lending(reader)
+    run(lent, clock, WAITED_FOR_S + 4)
+    assert lent.held() == frozenset({"pc.cpu"}) and told[-1][1]["stop"]["all"] is True
+    assert "50.0 GiB available" in said[-1] and "some programs waited for memory 90% of the time, all at once 20%" in said[-1]
+
+
+@pytest.mark.parametrize("available", [31.9, 27.0, 5.0])
+def test_waiting_where_there_is_no_room_to_spare_gives_everything_at_once_as_before(available):
+    # 31.9: 12.8 are the owner's, 16 the model's, 3.2 the margin: 0.1 is lacking
+    reader = Waits(available_gib=available)
+    reader.waited = (40.0, 12.0)
+    lent, clock, told, _ = lending(reader)
+    lent.look()
+    assert lent.held() == frozenset({"pc.cpu"}) and told[-1][1]["stop"]["all"] is True
+
+
+def test_room_that_goes_while_programs_wait_is_not_waited_for():
+    reader = Waits(available_gib=50)
+    reader.waited = (40.0, 12.0)
+    lent, clock, _, _ = lending(reader)
+    run(lent, clock, 6)
+    assert lent.held() == frozenset()
+    reader.available = 20
+    lent.look()
+    assert lent.held() == frozenset({"pc.cpu"})
+
+
+@pytest.mark.parametrize("left, held", [(30.0, False), (16.5, True)])
+def test_waiting_in_a_limited_group_goes_by_what_its_limit_leaves(left, held):
+    # the machine has plenty in both; 16 are the model's, and a twentieth of 40 is the limit's margin
+    class Limited(Waits):
+        def now(self):
+            return dataclasses.replace(super().now(), limit_bytes=40 * GIB, limit_left_bytes=int(left * GIB))
+    reader = Limited(available_gib=60)
+    reader.waited = (40.0, 12.0)
+    lent, _, _, _ = lending(reader, jobs=())
+    lent.look()
+    assert bool(lent.held()) is held
+
+
+def test_a_limit_that_cannot_be_read_is_not_taken_for_room():
+    class Limited(Waits):
+        left = 30 * GIB
+        known = True
+
+        def now(self):
+            r = dataclasses.replace(super().now(), room_known=self.known)
+            return r if self.left is None else dataclasses.replace(r, limit_bytes=40 * GIB, limit_left_bytes=self.left)
+    for left, known, held in ((30 * GIB, True, False), (30 * GIB, False, True), (None, True, True)):
+        reader = Limited(available_gib=60)
+        lent, clock, _, _ = lending(reader, jobs=())
+        lent.look()
+        reader.left, reader.known = left, known
+        looks(lent, clock, reader, (2, 12))
+        assert bool(lent.held()) is held, (left, known)
 
 
 def test_what_a_running_model_holds_already_is_not_set_aside_twice():
@@ -334,6 +493,94 @@ def test_what_a_model_takes_beyond_what_it_was_looked_to_need_is_seen_in_what_is
     assert lent.held() == {"mac.cpu"}
 
 
+def _small(available_gib, **kw):
+    """An 8 GiB machine that lends its processor for a small model: 0.6 GiB of file, 1.6 set aside."""
+    reader = Reader(total_gib=8, available_gib=available_gib)
+    lent, clock, told, said = lending(reader, models={"mac.cpu": 5 * GIB}, jobs=(), **kw)
+    lent.files["mac.cpu"] = int(0.6 * GIB)
+    return reader, lent, clock, said
+
+
+def test_on_a_small_machine_a_model_comes_back_with_less_than_a_margin_for_jobs_and_never_into_its_owners_share():
+    reader, lent, clock, _ = _small(5.0)
+    run(lent, clock, LOW_FOR_S + 2)
+    assert lent.held() == {"mac.cpu"}  # 5.0 − 1.6 − 4 (its owner's) < 0
+    reader.available = 6.0  # room for both, and not for the half GiB beside them
+    run(lent, clock, OUT_S + BACK_S + 10)
+    assert lent.held() == {"mac.cpu"} and lent.lacks_gib() == 0.1
+    reader.available = 6.2  # two GiB beside them would take 7.6, which such a machine at rest does not have
+    run(lent, clock, BACK_S + 10)
+    assert lent.held() == frozenset() and lent.aside() is None
+
+
+def test_a_model_that_has_to_go_again_soon_after_it_came_back_stays_out_longer_each_time_up_to_the_most():
+    reader, lent, clock, _ = _small(5.0)
+
+    def out_for():
+        reader.available = 5.0
+        run(lent, clock, LOW_FOR_S + 4)
+        assert lent.held()
+        reader.available, since = 7.0, clock.t
+        while lent.held():
+            run(lent, clock, 2)
+        return clock.t - since
+
+    times = [out_for() for _ in range(6)]
+    for took, least in zip(times, (OUT_S, 2 * OUT_S, 4 * OUT_S, 8 * OUT_S, OUT_MOST_S, OUT_MOST_S), strict=True):
+        assert least <= took + 10 and took <= least + BACK_S + 10, times
+    run(lent, clock, STAYED_S + 10)  # it stayed: the next time is a first one again
+    assert out_for() <= OUT_S + BACK_S + 10
+
+
+def test_why_a_model_is_out_is_kept_after_memory_is_no_longer_short_with_when_it_is_looked_at_and_what_is_lacking():
+    reader, lent, clock, _ = _small(5.0)
+    run(lent, clock, LOW_FOR_S + 2)
+    why = lent.why_held()
+    assert "short" in why
+    reader.available = 5.8
+    run(lent, clock, 60)
+    assert lent.short is None and lent.why_held() == why  # as it was when it went
+    out = lent.aside()
+    assert out["units"] == ["mac.cpu"] and out["why"]["code"] == "below_keep" and out["lacks_gib"] == 0.3
+    assert 0 < out["back_after_s"] < OUT_S
+    said = lent.status()["stepped_aside"]["mac.cpu"]
+    assert said["why"] == out["why"] and said["lacks_gib"] == 0.3 and said["back_after_s"] == out["back_after_s"]
+
+
+def test_a_model_held_out_by_the_systems_word_alone_says_so_where_nothing_is_lacking():
+    reader, lent, clock, _ = _small(5.0)
+    run(lent, clock, LOW_FOR_S + 2)
+    reader.available, reader.pressure = 7.0, "warn"
+    run(lent, clock, OUT_S + BACK_S + 10)
+    out = lent.aside()
+    assert out["back_after_s"] == 0 and out["lacks_gib"] == 0 and out["short"] == {"code": "pressure", "level": "warn"}
+
+
+def test_settings_edited_by_hand_change_how_memory_is_lent_while_the_host_runs_and_a_mistake_changes_nothing(tmp_path):
+    from fjotur.host.follow import Followed
+    from fjotur.host.plan import memory_settings
+
+    path, taken, said = tmp_path / "host.toml", [], []
+    before = {"keep_free_gib": None, "lend_at_most_gib": None, "short_of_memory": "by_busy"}
+    path.write_text("[yield]\nactive_seconds = 60\n")
+    followed = Followed(path, memory_settings, taken.append, before, say=said.append)
+    followed.look()
+    assert taken == [] and said == []
+    path.write_text("[yield]\nkeep_free_gib = 3\n")
+    followed.look()
+    followed.look()
+    assert taken == [{**before, "keep_free_gib": 3.0}] and len(said) == 1
+    mistakes = ("[yield]\nkeep_free_gib = -12\n", "[yield\nkeep_free_gib = 2\n", "yield = 3\n", "yield = [1]\n", "[[yield]]\nkeep_free_gib = 2\n",
+                *(f"[yield]\n{key} = {value}\n" for key in ("keep_free_gib", "lend_at_most_gib")
+                  for value in ("nan", "inf", "-inf", "1e308", "1" + "0" * 400, "true", '"3"')))
+    for wrong in mistakes:
+        path.write_text(wrong)
+        followed.look()
+        followed.look()
+    assert len(taken) == 1 and len(said) == 1 + len(mistakes) and all(line.startswith("SETTINGS not taken") for line in said[1:])
+    path.write_text("[yield]\nactive_seconds = 100\n")
+    followed.look()
+    assert taken[-1] == before  # taken away: its default again
 def small_machine(keep_free_gib=None, available=5.0):
     """A machine of 6 GB making a pool of the smallest model: with the usual 4 GiB kept, the model is stopped."""
     reader = Reader(total_gib=5.77, available_gib=available)
@@ -345,7 +592,7 @@ def small_machine(keep_free_gib=None, available=5.0):
 
 def test_a_model_comes_back_at_once_where_its_owner_keeps_less_and_it_fits():
     reader, lent, clock, said = small_machine()
-    lent.change(keep_free_gib=2.5)  # 5.0 - 1.2 - 2.5: fits, and never by the usual margin of 2 GiB
+    lent.change(keep_free_gib=2.5)  # 5.0 - 1.2 - 2.5: it fits
     assert lent.status()["stepped_aside"]["small.cpu"]["back_after_s"] == 0
     run(lent, clock, 10)
     assert lent.held() == frozenset() and said[-1] == "MEMORY: small.cpu came back"
@@ -359,14 +606,32 @@ def test_an_amount_that_is_still_too_much_neither_brings_it_back_nor_starts_and_
     lent.change(keep_free_gib=3.7)  # 5.0 - 1.2 - 3.7: a tenth of a GiB, less than it is to have
     run(lent, clock, 2000)
     assert lent.held() == {"small.cpu"} and len(said) == before
-    assert lent.status()["short"] == {"code": "below_keep", "short_gib": 0.1}  # for the page to say what it waits for
+    assert lent.status()["short"] == {"code": "below_keep", "short_gib": 0.2}  # for the page to say what it waits for
     lent.change(keep_free_gib=3.9)
     lent.change(keep_free_gib=3.8)  # just as much as there is, and nothing to spare
     run(lent, clock, 10)
-    assert lent.status()["short"] == {"code": "below_keep", "short_gib": 0.2} and lent.held()
+    assert lent.status()["short"] == {"code": "below_keep", "short_gib": 0.3} and lent.held()
     lent.change(keep_free_gib=3.7)
     reader.available = 5.3  # its owner closed a program: their word still stands
     run(lent, clock, 10)
+    assert lent.held() == frozenset()
+
+
+@pytest.mark.parametrize("available", [3.51, 3.55, 3.6, 3.66, 3.69])
+def test_keeping_as_much_less_as_is_said_to_be_short_brings_a_stopped_model_back(available):
+    """It was told 0.2 GiB, kept 0.2 less and waited for nothing: what is to be spare besides was not in what was said."""
+    reader, lent, clock, said = small_machine(keep_free_gib=2.5, available=available)
+    lacks = lent.lacks_gib()
+    lent.change(keep_free_gib=round(2.5 - lacks, 1))
+    run(lent, clock, 20)
+    assert lent.held() == frozenset()
+    # and so does what is said after a first step that was too small
+    reader, lent, clock, said = small_machine(keep_free_gib=2.5, available=available)
+    lent.change(keep_free_gib=2.4)
+    run(lent, clock, 20)
+    if lent.held():
+        lent.change(keep_free_gib=round(2.4 - lent.status()["short"]["short_gib"], 1))
+        run(lent, clock, 20)
     assert lent.held() == frozenset()
 
 
@@ -379,7 +644,9 @@ def test_its_owner_s_word_holds_once_and_the_usual_waits_after_that():
     assert lent.held() == {"small.cpu"}
     reader.available = 5.0
     run(lent, clock, OUT_S + BACK_S + 60)
-    assert lent.held() == {"small.cpu"}  # 1.3 GiB to spare, and the margin is 2: as it was before
+    assert lent.held() == {"small.cpu"}  # with 1.3 GiB to spare: it went again soon after it came back, so it stays out twice as long
+    run(lent, clock, OUT_S)
+    assert lent.held() == frozenset()
 
 
 def test_keeping_more_or_as_much_or_lending_otherwise_is_no_word_to_come_back():
@@ -401,7 +668,7 @@ def test_keeping_more_again_takes_the_word_back():
     reader, lent, clock, said = small_machine()
     lent.change(keep_free_gib=3.7)  # not enough yet
     lent.change(keep_free_gib=4.0)
-    reader.available = 6.0  # 0.8 GiB to spare: enough at its owner's word, and not by the usual margin
+    reader.available = 5.6  # 0.4 GiB to spare: enough at its owner's word, and not without it
     run(lent, clock, OUT_S + BACK_S + 60)
     assert lent.held() == {"small.cpu"} and lent.status()["stepped_aside"]["small.cpu"]["back_after_s"] == 0  # its ten minutes are over
 
@@ -431,3 +698,79 @@ def test_keeping_less_gives_a_memory_limit_no_more_room_and_the_page_is_told_so(
     reader.others = 20.0  # what else ran there ended: the limit has its twentieth beside the model
     run(lent, clock, 10)
     assert lent.held() == frozenset()
+
+
+def test_a_machine_of_8_gb_as_measured_after_its_owner_kept_less_and_its_host_was_started_again():
+    """Joined with 2 GiB lent and the 0.5B, five pages open. Keeping 2, a hair was missing for the word of its owner to bring it
+    back; the host was started again, tried once, and had to stop it: from then on what every stopped model waits for."""
+    def started(available):
+        reader = Reader(total_gib=8, available_gib=available, holds_gib=0)
+        lent, clock, _, said = lending(reader, models={"b.cpu": 2 * GIB}, keep_free_gib=3)
+        lent.files["b.cpu"] = 637161984
+        return reader, lent, clock, said
+
+    reader, lent, clock, said = started(3.79)
+    run(lent, clock, 10)
+    assert lent.held() == {"b.cpu"}
+    lent.change(keep_free_gib=2)
+    run(lent, clock, 90)
+    assert lent.held() == {"b.cpu"} and lent.status()["short"] == {"code": "below_keep", "short_gib": 0.1}  # 0.2 over, and 0.25 asked
+
+    reader, lent, clock, said = started(3.48)  # started again, by the settings as they are now
+    lent.keep_free_gib = 2
+    run(lent, clock, 10)
+    assert lent.held() == {"b.cpu"} and "0.2 GiB short" in said[-1]  # (0.11)
+    reader.available = 3.63
+    run(lent, clock, 30)
+    out = lent.status()["stepped_aside"]["b.cpu"]
+    assert lent.status()["short"] is None and out["lacks_gib"] == 0.5 and out["back_after_s"] > 500  # not short, and what it waits for is said
+    lent.change(keep_free_gib=1.5)  # each time its owner keeps less it is tried at once
+    run(lent, clock, LOW_FOR_S + 4)
+    assert lent.held() == frozenset() and "came back" in said[-1]
+
+
+SMALL, SMALL_TAKES = 637161984, int(1.2 * GIB)
+
+
+def test_a_unit_is_given_what_its_model_takes_where_all_it_is_lent_does_not_fit_and_stays_so_while_it_runs():
+    reader = Reader(total_gib=8, available_gib=3.79, holds_gib=0)
+    lent, clock, _, said = lending(reader, models={"b.cpu": 2 * GIB}, keep_free_gib=2)
+    assert lent.given("b.cpu", None) == 2 * GIB  # nothing to run yet
+    assert lent.given("b.cpu", SMALL, SMALL_TAKES) == SMALL_TAKES == lent.needs("b.cpu")  # 3.8 less 2 kept and 0.5 to come back: 1.3, not 1.6
+    reader.available = 3.48  # as measured once it ran, where all that was lent was 0.1 short
+    run(lent, clock, 60)
+    assert lent.held() == frozenset() and not said
+    reader.available = 7.5
+    assert lent.given("b.cpu", SMALL, SMALL_TAKES) == SMALL_TAKES  # not started again for memory that came free
+    assert lent.given("b.cpu", 6 * GIB, 7 * GIB) == 2 * GIB == lent.needs("b.cpu")  # a larger model: no more than its owner said
+    roomy, _, _, _ = lending(Reader(total_gib=8, available_gib=6), models={"b.cpu": 2 * GIB}, keep_free_gib=2)
+    assert roomy.given("b.cpu", SMALL, SMALL_TAKES) == 2 * GIB
+    assert roomy.given("b.cpu", SMALL, None) == 2 * GIB
+
+
+def test_a_unit_that_had_to_go_for_memory_comes_back_with_what_its_model_takes():
+    reader = Reader(total_gib=8, available_gib=6, holds_gib=0)
+    lent, clock, _, _ = lending(reader, models={"b.cpu": 2 * GIB}, keep_free_gib=2)
+    assert lent.given("b.cpu", SMALL, SMALL_TAKES) == 2 * GIB
+    reader.available = 3.4
+    run(lent, clock, 20)
+    assert lent.held() == {"b.cpu"} and lent.given("b.cpu", SMALL, SMALL_TAKES) == SMALL_TAKES
+    reader.available = 3.75  # 0.55 beside 2 and 1.2; with 1.6 it would have waited for more
+    run(lent, clock, OUT_S + BACK_S + 10)
+    assert lent.held() == frozenset()
+
+
+def test_a_unit_is_given_all_it_is_lent_where_memory_cannot_be_read():
+    class Unreadable(Reader):
+        def now(self):
+            raise OSError("no reading")
+    lent, _, _, _ = lending(Unreadable(), models={"b.cpu": 2 * GIB})
+    assert lent.given("b.cpu", SMALL, SMALL_TAKES) == 2 * GIB
+
+
+def test_the_words_a_unit_is_started_with_say_what_it_is_given():
+    from fjotur.host.__main__ import with_memory
+
+    words = ("--name", "b.cpu", "--memory-gib", "2", "--join", "driver.example:47311")
+    assert with_memory(words, 2 * GIB) is words
+    assert with_memory(words, SMALL_TAKES) == ("--name", "b.cpu", "--memory-gib", "1.2", "--join", "driver.example:47311")

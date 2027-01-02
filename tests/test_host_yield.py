@@ -264,7 +264,7 @@ def test_a_full_screen_or_the_battery_holds_the_units_for_as_long_as_it_lasts(tm
     yielding = Yielding(None, pause_file=tmp_path / "pause", conditions=[FullScreen(lambda: screen[0]), OnBattery(lambda: battery[0])])
     assert yielding.look() is False
     screen[0] = "Steam"
-    assert yielding.look() and yielding.why == "Steam fills the screen"
+    assert yielding.look() and yielding.why == "something fills the screen"  # which program is told to nobody
     screen[0] = False
     assert yielding.look() is False and "no longer" in yielding.why
     battery[0] = True
@@ -352,7 +352,7 @@ def test_a_pause_stops_every_unit_this_machine_lends_by_its_workers_names_and_re
         def let_go(self, names, why):
             self.held -= set(names)
 
-    pause, commands = tmp_path / "pause", tmp_path / "held"
+    pause, commands = tmp_path / "pause", tmp_path / "jobs" / "held"  # a folder the job service has not made yet
     supervisor = Supervisor()
     holding = Holding(Yielding(None, pause_file=pause), supervisor, "pc", ("card", "cpu", "programs", "commands"), (),
                       commands, say=lambda line: None)

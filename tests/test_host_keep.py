@@ -116,6 +116,56 @@ def test_a_model_not_pinned_is_never_downloaded_by_name(tmp_path):
     _until(keeper, lambda: False)
     state = keeper.snapshot()["someone/else"]["whole"]
     assert state["state"] == "unknown" and "not pinned" in state["error"] and source.asked == []
+    # and one that is no longer said is forgotten, so that a pool cannot have ever more of them remembered
+    keeper.want("o/m", catalog.WHOLE)
+    for n in range(50):
+        keeper.want_whole(f"someone/{n}")
+        keeper.forget_unknown([f"someone/{n}"])
+        assert set(keeper.snapshot()) <= {"o/m", f"someone/{n}"} and len(keeper._wanted) <= 2
+    keeper.forget_unknown([])
+    assert set(keeper.snapshot()) == {"o/m"} and not keeper.ready("someone/49", catalog.WHOLE)
+
+
+def test_a_model_no_longer_wanted_is_no_longer_downloaded_and_what_is_whole_stays(tmp_path):
+    source = Files({})
+    keeper, _ = _keeper(tmp_path, source)
+    keeper.want("o/m", catalog.WHOLE)
+    keeper.drop("o/m")
+    assert keeper.snapshot() == {} and not keeper._wanted
+    keeper.want("o/m", catalog.WHOLE)
+    key = ("o/m", catalog.WHOLE)
+    keeper._set(key, state="downloading")  # as it is while its files come
+    keeper.drop("o/m")
+    assert key in keeper._wanted and key in keeper._dropped  # until who downloads it has stopped
+    keeper.want("o/m", catalog.WHOLE)  # wanted again meanwhile: it goes on
+    assert key not in keeper._dropped
+    part, whole = keeper.where("o/m", catalog.WHOLE), keeper.where("o/m", catalog.WHOLE).with_name("another.npz")
+    part.parent.mkdir(parents=True, exist_ok=True)
+    whole.write_bytes(b"somebody's")
+    part = part.with_name(part.name + ".partial")
+    part.write_bytes(b"half")
+    keeper.drop("nobody/has"), keeper.drop("o/m")
+    assert part.exists()  # (its writer has not stopped yet)
+
+    def stopped(file, into, sources, *, free, progress, stop):
+        from fjotur.models.fetch import Stopped
+
+        assert stop()
+        raise Stopped("told to")
+
+    import fjotur.host.keep as keep
+
+    before, keep.fetch = keep.fetch, stopped
+    try:
+        keeper._get(*key)
+    finally:
+        keep.fetch = before
+    assert keeper.snapshot() == {} and not keeper._wanted and not keeper._dropped
+    assert not part.exists() and whole.read_bytes() == b"somebody's"  # what nobody would find goes; nothing else does
+    keeper.want("o/m", catalog.WHOLE)
+    part.write_bytes(b"half")
+    keeper.drop("o/m")  # waiting or failed: at once
+    assert not part.exists() and keeper.snapshot() == {}
 
 
 def test_a_device_offers_only_the_models_it_is_given():

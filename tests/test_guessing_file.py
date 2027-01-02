@@ -112,12 +112,13 @@ def test_pinning_writes_the_layer_beside_the_whole_number_file_and_keeps_how_con
     whole, layer, pinned = tmp_path / "m.npz", tmp_path / "layer.guessing.npz", tmp_path / "catalog.json"
     whole.write_bytes(WHOLE)
     layer.write_bytes(GUESSING)
-    pinned.write_text(json.dumps({"models": {"o/m": {"layers": 2, "chat_format": "qwen4", "context": 8192, "original": {}}}}))
+    pinned.write_text(json.dumps({"models": {"o/m": {"layers": 2, "chat_format": "qwen4", "context": 8192, "coding": "recommended", "slow_without_card": True, "original": {}}}}))
     pin.main(["o/m", "--revision", "a" * 40, "--layers", "2", "--whole", str(whole), "--catalog", str(pinned),
               "--guessing", str(layer), "--guessing-path", "o--m.guessing.npz", "--guessing-repo", "o/m-whole",
               "--guessing-revision", "c" * 40])
     model = catalog.parse(pinned.read_text())["o/m"]
-    assert model.chat_format == "qwen4" and model.context == 8192
+    assert model.chat_format == "qwen4" and model.context == 8192 and model.coding == "recommended"
+    assert json.loads(pinned.read_text())["models"]["o/m"]["slow_without_card"] is True
     assert model.guessing == catalog.Pinned("o--m.guessing.npz", len(GUESSING), hashlib.sha256(GUESSING).hexdigest())
     assert model.guessing_from == catalog.Origin("o/m-whole", "c" * 40)
     with pytest.raises(SystemExit, match="give --whole too"):

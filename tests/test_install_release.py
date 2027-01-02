@@ -164,6 +164,37 @@ def test_the_packed_code_checks_on_its_own(tmp_path, owner):
     assert refused.returncode != 0 and "not trusted" in refused.stderr
 
 
+def test_the_packed_code_names_an_amd_card_with_nothing_else_of_the_package_there(tmp_path):
+    """On a Linux machine with such a card and no NVIDIA one, the installer asks for its name before anything is installed."""
+    device = tmp_path / "drm" / "card0" / "device"
+    device.mkdir(parents=True)
+    for leaf, said in (("vendor", "0x1002"), ("device", "0x7590"), ("revision", "0xc0")):
+        (device / leaf).write_text(said + "\n")
+    (tmp_path / "amdgpu.ids").write_text("7590,\tC0,\tAMD Radeon RX 9060 XT\n")
+    (tmp_path / "check.pyz").write_bytes(install_release.pack(PACKAGE))
+    asked = ("import pathlib, sys\nsys.path.insert(0, 'check.pyz')\nfrom fjotur import amd_names, install_release\n"
+             "amd_names.AMD_IDS = ('amdgpu.ids',)\nprint(install_release.graphics_unused('linux', lambda words: '', pathlib.Path('drm')))")
+    done = subprocess.run([sys.executable, "-I", "-c", asked], capture_output=True, text=True, cwd=tmp_path)
+    assert done.stdout.strip() == "['AMD Radeon RX 9060 XT']", done.stderr
+
+
+def test_the_packed_code_asks_for_no_module_that_is_not_packed_with_it():
+    """Wherever in it the import stands: one inside a function is met only on a machine that comes that way."""
+    import ast
+
+    packed, missing = {name.removesuffix(".py") for name in install_release.FILES}, []
+    for name in install_release.FILES:
+        for node in ast.walk(ast.parse((PACKAGE / name).read_text(encoding="utf-8"))):
+            asked = []
+            if isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").split(".")[0] == "fjotur"):
+                within = [part for part in (node.module or "").split(".") if part and (node.level or part != "fjotur")]
+                asked = [".".join(within)] if within else [alias.name for alias in node.names]
+            elif isinstance(node, ast.Import):
+                asked = [alias.name.removeprefix("fjotur.") for alias in node.names if alias.name.startswith("fjotur.")]
+            missing += [f"{name}:{node.lineno} {module}" for module in asked if module not in packed]
+    assert missing == []
+
+
 @signing
 def test_an_expired_signature_installs_nothing_and_says_why(tmp_path, owner):
     release, key = owner
@@ -458,7 +489,7 @@ def test_a_new_version_does_not_start_a_host_its_owner_stopped(tmp_path, mark):
     assert any("not kept running" in line for line in said)
 
 
-def test_graphics_no_engine_uses_yet_are_named_not_called_no_card(tmp_path):
+def test_graphics_no_engine_uses_yet_are_named_not_called_no_card(tmp_path, monkeypatch):
     from fjotur.install_release import graphics_unused
 
     drm = tmp_path / "drm"
@@ -476,6 +507,11 @@ def test_graphics_no_engine_uses_yet_are_named_not_called_no_card(tmp_path):
     named = ["Intel UHD Graphics 770", "AMD Radeon RX 9060 XT", "an AMD graphics card"]
     assert graphics_unused("linux", lambda words: lspci[words[-1]], drm) == named  # (a server's own screen chip is no card to speak of)
     assert graphics_unused("linux", lambda words: "", drm) == ["an Intel graphics card", "an AMD graphics card"]
+    (tmp_path / "pci" / "0000:05:00.0" / "device").write_text("0x7590\n")  # one lspci's table is too old to name, and AMD's names
+    (tmp_path / "pci" / "0000:05:00.0" / "revision").write_text("0xc0\n")
+    (tmp_path / "amdgpu.ids").write_text("7590,\tC0,\tAMD Radeon RX 9060 XT\n")
+    monkeypatch.setattr("fjotur.amd_names.AMD_IDS", (str(tmp_path / "amdgpu.ids"),))
+    assert graphics_unused("linux", lambda words: "", drm) == ["an Intel graphics card", "an AMD graphics card", "AMD Radeon RX 9060 XT"]
     assert graphics_unused("linux", lambda words: "", tmp_path / "none") == [] == graphics_unused("darwin", lambda words: "AMD", drm)
     windows = "NVIDIA GeForce RTX 4070 Ti\r\nAMD Radeon(TM) Graphics\r\nIntel(R) UHD Graphics 770\r\nMicrosoft Basic Display Adapter\r\n"
     assert graphics_unused("win32", lambda words: windows, drm) == ["AMD Radeon(TM) Graphics", "Intel(R) UHD Graphics 770"]

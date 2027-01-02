@@ -244,7 +244,13 @@ def test_whole_processor_goes_by_what_the_engine_says():
 def test_whole_processor_with_the_compiler_failing_says_the_engines_reason():
     here = fake_here(features_why_not="the compiler would not say what this processor has")
     check = inv.check_whole_processor(looks({"numpy"}, {HERE: here}), build=True)
-    assert check.usable is False and check.reason == "the compiler would not say what this processor has"
+    # An engine that belongs here and could not be made, which `fjotur join` stops at: not one this machine has no use for.
+    assert check.usable is None and check.reason == "the compiler would not say what this processor has"
+    assert inv.check_whole_processor(looks({"numpy"}, {HERE: here}), build=False).usable is False
+    from fjotur.host.plan import propose
+
+    stock = {"processor": {"memory_bytes": 8 * 2**30}, "engines": [{"engine": "whole-cpu", "usable": None, "reason": check.reason}]}
+    assert propose(stock) == ()  # and nothing is lent by it meanwhile
 
 
 def test_whole_card_with_and_without_the_byte_library():

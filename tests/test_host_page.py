@@ -1,7 +1,9 @@
 import http.client
 import json
+import os
 import pathlib
 import threading
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -48,6 +50,14 @@ class Fake:
     def add_model(self, name):
         self.done.append(("add", name))
         return {"models": [name]}
+
+    def delete_files(self, name):
+        self.done.append(("delete files", name))
+        return {"asked": ["mini"], "not_asked": []}
+
+    def files_gone_seen(self):
+        self.done.append("seen")
+        return {"files_gone": []}
 
     def remove_model(self, name):
         return {"models": []}
@@ -98,6 +108,44 @@ def test_the_page_carries_no_token_and_nothing_outside_its_folder_is_served(page
     assert ask(server, "GET", "/app.js") == (200, b"ok()")
     assert ask(server, "GET", "/../secret.txt")[0] == 404
     assert ask(server, "GET", "/%2e%2e/secret.txt")[0] == 404
+
+
+def test_the_card_is_read_and_the_pool_named_only_with_the_pages_token(tmp_path):
+    from fjotur import snapshot
+    from fjotur.host.record_state import RecordState
+
+    path = tmp_path / "host.toml"
+    path.write_text(SETTINGS)
+    actions = HostActions(path, read_settings(SETTINGS), catalog_text=lambda: '{"models": {}}', pause_file=tmp_path / "pause", restart=lambda why: None,
+                          record_state=RecordState(tmp_path / "record.json", lambda: 1e9, lambda: 1e9))
+    snapshot.write(tmp_path / "status.json", {"machine": "m", "hardware": {"m.cpu": {"kind": "mac"}}})
+    snapshot.write(tmp_path / "pool.json", {"front": "f", "did": {"x": {"m.cpu": 40}}, "models": {}})
+    server = PageServer(actions, tmp_path, TOKEN, port=0)
+    try:
+        with_token = {"X-Fjotur-Token": TOKEN}
+        assert ask(server, "GET", "/api/record/card")[0] == 403 and ask(server, "PUT", "/api/record/name", {"name": "a"})[0] == 403
+        status, raw = ask(server, "PUT", "/api/record/name", {"name": " 深夜食堂 "}, with_token)
+        assert status == 200 and json.loads(raw)["card"]["name"] == "深夜食堂"
+        shown = json.loads(ask(server, "GET", "/api/record/card", headers=with_token)[1])["card"]
+        assert [list(m["work"].values()) for m in shown["months"]] == [[40]] and shown["computers"][0]["kind"] == "mac"
+        for bad in ("a" * 41, "a\nb", "a\u202eb", "\u3164", 3):
+            status, raw = ask(server, "PUT", "/api/record/name", {"name": bad}, with_token)
+            assert (status, json.loads(raw)["code"]) == (400, "bad_name")
+        assert json.loads(ask(server, "PUT", "/api/record/name", {"name": None}, with_token)[1])["card"]["name"] is None
+        assert ask(server, "GET", "/api/record/backup")[0] == 403 and ask(server, "PUT", "/api/record/backup", {})[0] == 403
+        saved = json.loads(ask(server, "GET", "/api/record/backup", headers=with_token)[1])
+        looked = json.loads(ask(server, "POST", "/api/record/backup/look", saved, with_token)[1])
+        assert looked["adds"] is False and looked["found"]["card"]["months"] == shown["months"]
+        assert json.loads(ask(server, "PUT", "/api/record/backup", saved, with_token)[1])["card"]["months"] == shown["months"]
+        for method, where in (("POST", "/api/record/backup/look"), ("PUT", "/api/record/backup")):
+            status, raw = ask(server, method, where, {**saved, "version": 2}, with_token)
+            assert (status, json.loads(raw)["code"]) == (400, "bad_backup")
+        # What is read without the token says neither the name nor what was done in which month.
+        for open_to_all in ("/api/record", "/api/pool"):
+            said = json.loads(ask(server, "GET", open_to_all)[1])
+            assert not {"did", "front", "months", "name", "card"} & set(said)
+    finally:
+        server.close()
 
 
 def test_reads_answer_in_json_and_a_fixed_code_says_what_went_wrong(page):
@@ -274,7 +322,7 @@ def test_a_change_from_the_page_is_written_into_the_settings_as_the_owner_would(
         actions.set_lend({"units": {"phone": {"memory_gib": 1}}})
     with pytest.raises(PageError):
         actions.set_yield({"colour": "blue"})
-    actions.add_model("Qwen/Qwen2.5-0.5B-Instruct")
+    actions._set_models([("Qwen/Qwen2.5-1.5B-Instruct", 28), ("Qwen/Qwen2.5-0.5B-Instruct", 24)])
     front = read_settings(path.read_text()).front
     assert front.model == "Qwen/Qwen2.5-1.5B-Instruct" and front.args == ("--anyone", "--also", "Qwen/Qwen2.5-0.5B-Instruct:24")
     actions.remove_model("Qwen/Qwen2.5-1.5B-Instruct")
@@ -283,7 +331,7 @@ def test_a_change_from_the_page_is_written_into_the_settings_as_the_owner_would(
     with pytest.raises(PageError, match="at least one"):
         actions.remove_model("Qwen/Qwen2.5-0.5B-Instruct")
     old = actions.endpoint()["key"]
-    assert actions.new_key()["key"] != old and len(restarts) == 5
+    assert actions.new_key()["key"] != old and len(restarts) == 4
     assert (tmp_path / "host.toml.before-page").exists()
 
 
@@ -309,6 +357,11 @@ def test_the_page_lends_a_unit_the_machine_does_not_lend_yet_and_lends_nothing_o
     actions.set_lend({"units": {"gpu": {"memory_gib": 6}}})
     units = {u.name: (u.engine, u.device, u.memory_gib) for u in read_settings(path.read_text()).units}
     assert units["gpu"] == ("whole", "cuda", 6.0)
+    path.write_text(path.read_text() + 'memory_gib_worked_out = 6\n')  # (the last table is the card's just lent)
+    assert not next(u for u in read_settings(path.read_text()).units if u.name == "gpu").owner_set
+    actions.set_lend({"units": {"gpu": {"memory_gib": 6}}})  # the same amount, said by its owner
+    assert next(u for u in read_settings(path.read_text()).units if u.name == "gpu").owner_set
+    restarts.pop()
     actions.set_lend({"units": {"cpu": {"memory_gib": 0}}})
     assert [u.name for u in read_settings(path.read_text()).units] == ["card", "gpu"] and len(restarts) == 2
     with pytest.raises(PageError):
@@ -431,6 +484,33 @@ def test_a_models_context_is_set_from_the_page_told_to_the_running_front_and_kep
                 {"model": model}, {"tokens": 8192, "other": 1}):
         with pytest.raises(PageError):
             actions.set_context(bad)
+
+
+def test_how_many_at_once_a_model_takes_is_set_from_the_page_and_one_that_does_not_fit_is_refused(tmp_path):
+    from fjotur import snapshot
+    from fjotur.host.plan import front_args
+
+    restarts, told = [], []
+    actions, path = actions_on(tmp_path, restarts)
+    model = read_settings(path.read_text()).front.model
+    actions._tell_front = lambda line: told.append(json.loads(line)) or True
+    seats_said = lambda: [w for i, w in enumerate(words) if i and words[i - 1] == "--seats-of"]  # noqa: E731
+    assert actions.set_seats({"model": model, "seats": 2}) == {"model": model, "seats": 2, "restarting": False} and told == [{"seats": {model: 2}}]
+    actions.set_context({"model": model, "tokens": 8192})
+    assert actions.set_seats({"model": model, "seats": 1})["restarting"] is False and restarts == []
+    words = front_args(read_settings(path.read_text()).front)
+    assert seats_said() == [f"{model}=1"] and f"{model}=8192" in words  # in place of the one before, and beside the context
+    assert actions.set_seats({"model": model, "seats": None}) == {"model": model, "seats": None, "restarting": True} and len(restarts) == 1
+    words = front_args(read_settings(path.read_text()).front)
+    assert seats_said() == [f"{model}=auto"]
+    snapshot.write(path.parent / "pool.json", {"models": {model: {"seat_choices": {"3": {"fits": False, "why": "no room", "missing": {"pc.card": 5}}, "4": {"fits": True, "kept": 0}}}}})
+    as_it_was = path.read_text()
+    with pytest.raises(PageError) as refused:
+        actions.set_seats({"model": model, "seats": 3})
+    assert (refused.value.code, refused.value.status, refused.value.more) == ("does_not_fit", 409, {"missing": {"pc.card": 5}}) and path.read_text() == as_it_was
+    for bad in ({"model": model, "seats": 5}, {"model": model, "seats": True}, {"model": model, "seats": 2.0}, {"model": model, "seats": "2"}, {"model": model, "seats": 0}, {"model": "Qwen/Other", "seats": 1}, {"model": model}, {"seats": 1}):
+        with pytest.raises(PageError):
+            actions.set_seats(bad)
 
 
 def test_a_batch_is_handed_in_followed_exported_retried_and_deleted_through_the_page(tmp_path):
@@ -613,6 +693,57 @@ def test_a_page_that_is_not_on_the_driver_passes_the_thinking_switch_on_and_stre
         server.close()
 
 
+class OnTheDriver(Fake):
+    """A machine that is not the driver, before the driver's own asks: what crosses between them is the ask as it stands."""
+
+    def __init__(self, asks):
+        super().__init__()
+        self.asks, self.crossed = asks, []
+
+    def start_ask(self, caller, ask, client):
+        self.crossed.append(json.loads(json.dumps(ask)))
+        return self.asks.start(caller, self.crossed[-1], client)
+
+    def ask_status(self, caller, job_id, wait, from_char=None, from_thought=None):
+        return self.asks.status(caller, job_id, wait, from_char, from_thought)
+
+    def ask_result(self, caller, job_id):
+        return self.asks.result(caller, job_id)
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_long_answer_asked_from_another_machine_is_whole_with_the_thinking_on(tmp_path, streamed):
+    from fjotur.host.asks import Asks
+
+    def entry(body, stopped):  # as the entry does: no limit given, as far as the context goes; here 2,000 thought, 500 answered
+        most = body.get("max_tokens", 8192)
+        for n in range(min(2500, most)):
+            yield {"choices": [{"delta": {"reasoning_content": "h"} if n < 2000 else {"content": "a"}, "finish_reason": None}]}
+        yield {"choices": [{"delta": {}, "finish_reason": "stop" if most >= 2500 else "length"}],
+               "usage": {"prompt_tokens": 7, "completion_tokens": min(2500, most)}}
+    (tmp_path / "web").mkdir()
+    actions = OnTheDriver(Asks(tmp_path / "asks", entry))
+    server = PageServer(actions, tmp_path / "web", TOKEN, port=0)
+
+    def asked(**more):
+        raw = ask(server, "POST", "/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": "a hard one"}], "stream": streamed,
+                                                           "chat_template_kwargs": {"enable_thinking": True}, **more}, {"X-Fjotur-Token": TOKEN})[1]
+        if not streamed:
+            choice = json.loads(raw)["choices"][0]
+            return len(choice["message"].get("reasoning_content", "")), len(choice["message"]["content"]), choice["finish_reason"]
+        choices = [json.loads(line[6:])["choices"][0] for line in raw.decode().split("\n\n") if line.startswith("data: {")]
+        return (sum(len(c["delta"].get("reasoning_content", "")) for c in choices), sum(len(c["delta"].get("content", "")) for c in choices),
+                choices[-1]["finish_reason"])
+    try:
+        assert asked() == (2000, 500, "stop")
+        assert asked(max_tokens=None) == (2000, 500, "stop")
+        assert asked(max_tokens=300) == asked(max_completion_tokens=300) == (300, 0, "length")  # one that is asked for holds
+        # None given: none is said, not a null, which a driver of an earlier version refuses.
+        assert [a.get("max_tokens", "none said") for a in actions.crossed] == ["none said", "none said", 300, 300]
+    finally:
+        server.close()
+
+
 class Writing(Asking):
     """An ask on the driver that goes on writing until it is cancelled."""
 
@@ -701,6 +832,55 @@ def test_the_drivers_owner_renames_any_machine_and_the_driver_itself_from_the_dr
     assert raised.value.code == "refused"
 
 
+def test_a_machine_taken_out_is_told_so_and_not_shown_the_pool_as_it_was(tmp_path):
+    import dataclasses
+
+    from fjotur import snapshot
+    from fjotur.app import status_lines
+    from fjotur.host.page import PageError
+
+    actions, path = actions_on(tmp_path, [])
+    actions.settings = dataclasses.replace(actions.settings, front=None, join="mini:47311")
+    snapshot.write(tmp_path / "pool.json", {"models": {}, "machines": {"mini": {}}, "via": "mini"})
+    status = {"machine": "mbp", "join": "mini:47311", "driver": False, "taken_out": True}
+    snapshot.write(tmp_path / "status.json", status)
+    with pytest.raises(PageError) as raised:
+        actions.pool()
+    assert (raised.value.code, raised.value.status, raised.value.more) == ("taken_out", 409, {"driver": "mini"})
+    assert any("taken out of its pool" in line and "fjotur invite" in line for line in status_lines(status, 1.0, path))
+    snapshot.write(tmp_path / "status.json", {**status, "taken_out": False})  # known again
+    assert actions.pool()["via"] == "mini"
+    assert not any("taken out" in line for line in status_lines({**status, "taken_out": False}, 1.0, path))
+
+
+def test_the_drivers_owner_takes_a_machine_out_from_the_page_and_never_the_driver(tmp_path):
+    import dataclasses
+
+    from fjotur import members
+    from fjotur.host.page import PageError
+    from fjotur.host.plan import Front, PoolSettings
+    from fjotur.members import Members
+
+    members.create(tmp_path / "pool")
+    text = members.invite(tmp_path / "pool", "mbp", "127.0.0.1:1")
+    credential = Members(tmp_path / "pool").join("j:" + members.decode_invite(text)["c"])
+    actions, _ = actions_on(tmp_path, [])
+    actions.settings = dataclasses.replace(actions.settings, machine="mini", pool=PoolSettings(folder="pool"), front=None, join="mini:47311")
+    with pytest.raises(PageError) as raised:  # asked of a machine that does not drive the pool
+        actions.remove_machine("mbp")
+    assert raised.value.code == "not_driver" and Members(tmp_path / "pool").machines() == {"mbp"}
+    actions.settings = dataclasses.replace(actions.settings, front=Front(model="m", layers=2, meet_port=1, http_port=2), join=None)
+    for name, code in (("mini", "is_driver"), ("nobody", "not_found")):
+        with pytest.raises(PageError) as raised:
+            actions.remove_machine(name)
+        assert raised.value.code == code
+    assert actions.remove_machine("mbp") == {"machine": "mbp", "removed": True} and credential
+    assert Members(tmp_path / "pool").machines() == set()
+    with pytest.raises(PageError) as raised:  # twice
+        actions.remove_machine("mbp")
+    assert raised.value.code == "not_found"
+
+
 def test_how_much_memory_the_owner_keeps_and_who_gives_way_first_are_set_from_the_page_at_once(tmp_path):
     from fjotur.host.page import PageError
 
@@ -720,10 +900,17 @@ def test_how_much_memory_the_owner_keeps_and_who_gives_way_first_are_set_from_th
     assert memory.changed == {"keep_free_gib": 8, "lend_at_most_gib": 30, "short_of_memory": "stop_commands"}
     assert actions.set_yield({"lend_at_most_gib": None})["yield"] == {"lend_at_most_gib": None}
     assert read_settings(path.read_text()).lend_at_most_gib is None and memory.changed["lend_at_most_gib"] is None
-    for body in ({"short_of_memory": "sometimes"}, {"keep_free_gib": -1}, {"keep_free_gib": "8"}):
+    for body in ({"short_of_memory": "sometimes"}, {"keep_free_gib": -1}, {"keep_free_gib": "8"}, {"keep_free_gib": float("nan")},
+                 {"lend_at_most_gib": float("inf")}):
         with pytest.raises(PageError) as raised:
             actions.set_yield(body)
         assert raised.value.code == "bad_request"
+    # Not all the machine has or more, which would lend nothing and say no word of it.
+    memory.reading, before = types.SimpleNamespace(total_bytes=16 * 2**30), path.read_text()
+    for keep in (16, 1600):
+        with pytest.raises(PageError, match="all of this machine's memory"):
+            actions.set_yield({"keep_free_gib": keep})
+    assert path.read_text() == before and actions.set_yield({"keep_free_gib": 15.5}) and read_settings(path.read_text()).keep_free_gib == 15.5
 
 
 def test_settings_say_what_the_owner_keeps_or_leave_it_to_the_machine():
@@ -889,6 +1076,140 @@ def serving_actions(tmp_path, restarts, size=1000):
     return actions, path, clock
 
 
+def test_a_pool_on_one_machine_does_not_switch_to_a_model_its_host_would_stop_for_the_owners_memory(tmp_path):
+    from fjotur.host.memory import GIB, Lending
+    from fjotur.host.memory_now import Reading
+
+    class Free:
+        available = 8.2  # a 16 GiB machine at rest: 4 kept, and a model of 4.5 GiB looked to need 5.5
+
+        def now(self):
+            return Reading(16 * GIB, int(self.available * GIB), "normal")
+
+        def holds(self, pid):
+            return int(0.3 * GIB)  # what the model served now has of its own: given back as it goes
+
+    restarts, free = [], Free()
+    actions, path, _ = serving_actions(tmp_path, restarts, size=int(4.5 * GIB))
+    actions.memory = Lending(free, {"mini.cpu": 6 * GIB}, (), lambda *_: True, lambda _: 1, say=lambda line: None)
+    before = path.read_text()
+    _serving_pool(tmp_path, lent_gib=6.0)
+    with open(tmp_path / "whole" / "small.npz", "wb") as f:
+        f.truncate(int(4.5 * GIB))
+    actions.memory.look()
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
+    assert refused.value.code == "does_not_fit" and refused.value.more["short_gib"] == 1.5 and restarts == []  # 5.5 + 4 + 0.5 - 8.5
+    pool = json.loads((tmp_path / "pool.json").read_text())
+    pool["machines"]["pc"] = {"units": {"pc.card": {"does": "model", "memory_bytes": 8 * GIB}}}
+    (tmp_path / "pool.json").write_text(json.dumps(pool))
+    assert actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})["restarting"]  # another machine lends too: it may hold it
+    _serving_pool(tmp_path, lent_gib=6.0)
+    free.available = 9.8
+    actions.memory.look()
+    assert actions.memory.lacks_for({"m": int(4.5 * GIB), "larger": int(5.5 * GIB)}) == {"m": 0.0, "larger": 0.4}  # (no more than is lent: 6)
+    assert actions.status()["would_lack_gib"] == {"Qwen/Qwen2.5-0.5B-Instruct": 0.0}  # as a switch to it would be weighed
+    path.write_text(before)  # the model before is served again
+    actions.memory.out["mini.cpu"] = 0.0  # out for memory, so not in the front's view: it is this machine's all the same
+    (tmp_path / "pool.json").write_text(json.dumps({"machines": {}, "models": {}}))
+    free.available = 8.2
+    actions.memory.look()
+    assert actions.status()["would_lack_gib"] == {"Qwen/Qwen2.5-0.5B-Instruct": 1.8}  # (it holds nothing to give back)
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
+    assert refused.value.more == {"needs_gib": 5.0, "lent_gib": 6.0, "short_gib": 1.8, "can_anyway": True}
+
+
+SMALL, BEFORE = "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct"
+
+
+def switched_anyway(tmp_path):
+    """A pool of one 16 GiB machine whose owner has asked for a model it has too little free memory for, knowing it."""
+    from fjotur.host.memory import GIB, Lending
+    from fjotur.host.memory_now import Reading
+
+    class Free:
+        available = 8.2
+
+        def now(self):
+            return Reading(16 * GIB, int(self.available * GIB), "normal")
+
+        def holds(self, pid):
+            return 0
+
+    restarts, free = [], Free()
+    actions, path, clock = serving_actions(tmp_path, restarts, size=int(4.5 * GIB))
+    actions.memory = Lending(free, {"mini.cpu": 6 * GIB}, (), lambda *_: True, lambda _: 1, clock=lambda: clock[0], say=lambda line: None)
+    actions.memory.files = {"mini.cpu": int(4.5 * GIB)}  # as the host tells it once the files are here
+    _serving_pool(tmp_path, lent_gib=6.0)
+    with open(tmp_path / "whole" / "small.npz", "wb") as f:
+        f.truncate(int(4.5 * GIB))
+    actions.memory.look()
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": SMALL})
+    assert refused.value.code == "does_not_fit" and refused.value.more["can_anyway"] is True and restarts == []
+    assert actions.serve({"model": SMALL, "anyway": True})["restarting"] and len(restarts) == 1
+    actions.settings = read_settings(path.read_text())
+    actions.serve_change.started()
+    return actions, path, clock, free
+
+
+def test_whoever_switched_anyway_sees_what_is_waited_for_and_can_go_back_at_once(tmp_path):
+    actions, path, clock, free = switched_anyway(tmp_path)
+    assert "waiting" not in actions.status()["serve_change"]
+    for _ in range(4):
+        clock[0] += 5
+        actions.memory.look()
+    waiting = actions.status()["serve_change"]["waiting"]
+    assert waiting["units"] == ["mini.cpu"] and waiting["lacks_gib"] == 1.8 and waiting["why"]["code"] == "below_keep" and waiting["back_after_s"] > 0
+    # out, its units are not in the front's view, and a question waits for the new model: back all the same
+    (tmp_path / "pool.json").write_text(json.dumps({"machines": {}, "models": {SMALL: {"working": True}}}))
+    known = json.loads(actions._catalog())
+    known["models"][BEFORE]["whole"] = {"path": "before.npz", "size": 1000}
+    actions._catalog = lambda: json.dumps(known)
+    (tmp_path / "whole" / "before.npz").write_bytes(b"x" * 1000)
+    free.available = 1.0
+    actions.memory.look()
+    assert actions.serve({"model": BEFORE}) == {"model": BEFORE, "was": SMALL, "restarting": True}
+    assert read_settings(path.read_text()).front.model == BEFORE
+
+
+def test_a_switch_made_anyway_is_still_its_owners_after_the_host_has_started_again(tmp_path):
+    from fjotur.host.serving import ServeChange
+
+    actions, _, clock, _ = switched_anyway(tmp_path)
+    actions.serve_change.heard("front", "CANNOT SERVE: no machine lends")
+    for _ in range(200):  # waiting for memory longer than any switch is given
+        clock[0] += 20
+        assert actions.serve_change.overdue(aside=True) is None
+    for _ in range(6):  # more starts than a switch is given, each a night later
+        clock[0] += 40000
+        after = ServeChange(tmp_path / "serve_change.json", lambda: clock[0])
+        assert after.started() is None and after.overdue() is None
+        clock[0] += 200
+        assert after.overdue() is None  # loading, and not yet short of memory
+        assert after.overdue(aside=True) is None and after.loading()
+
+
+def test_a_switch_made_anyway_goes_back_where_it_is_not_memory_that_keeps_it_from_being_served(tmp_path):
+    actions, _, clock, _ = switched_anyway(tmp_path)
+    change = actions.serve_change
+    change.heard("front", "CANNOT SERVE: its file is broken")
+    clock[0] += 299
+    assert change.overdue() is None
+    clock[0] += 2
+    assert "broken" in change.overdue()
+    change._write({**change.read(), "cannot_since": clock[0], "code": None})  # and after a time without memory, once that is there
+    assert change.overdue(aside=True) is None
+    clock[0] += 299
+    assert change.overdue() is None
+    clock[0] += 2
+    assert "broken" in change.overdue()
+    for _ in range(3):
+        change.started()
+    assert "started" in (change.started() or "")  # a host that starts over and over without ever waiting for memory
+
+
 def test_a_pool_switches_to_another_model_only_once_nothing_is_answered_its_file_is_here_and_its_machines_hold_it(tmp_path):
     restarts = []
     actions, path, clock = serving_actions(tmp_path, restarts)
@@ -924,6 +1245,9 @@ def test_a_pool_switches_to_another_model_only_once_nothing_is_answered_its_file
     with pytest.raises(PageError) as refused:
         actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct"})
     assert refused.value.code == "does_not_fit" and refused.value.more == {"needs_gib": 1.0, "lent_gib": 0.5, "short_gib": 0.5}
+    with pytest.raises(PageError) as refused:  # what cannot be held at all is refused however it is asked
+        actions.serve({"model": "Qwen/Qwen2.5-0.5B-Instruct", "anyway": True})
+    assert refused.value.code == "does_not_fit" and restarts == []
     actions._catalog = size_was
     assert restarts == [] and actions.status()["serve_change"] is None  # nothing changed by a refusal
 
@@ -948,10 +1272,10 @@ def test_a_model_newly_served_is_given_the_length_the_catalog_says_and_a_chosen_
                                                       long: {"layers": 32, "context": 8192}, "o/unsaid": {"layers": 2}}})
     lengths = lambda: contexts_of([m for m, _ in actions._models()], [w for w, before in zip(words()[1:], words()) if before == "--context-of"], 1)  # noqa: E731
     words = lambda: front_args(read_settings(path.read_text()).front)  # noqa: E731 - as the front is started
-    actions.add_model(long)  # the one served already keeps what the settings give it
+    actions._set_models([*actions._models(), (long, 32)])  # the one served already keeps what the settings give it
     assert lengths() == {"Qwen/Qwen2.5-1.5B-Instruct": 1, long: 8192}
     actions.set_context({"model": long, "tokens": 32768})
-    actions.add_model("o/unsaid")
+    actions._set_models([*actions._models(), ("o/unsaid", 2)])
     assert lengths() == {"Qwen/Qwen2.5-1.5B-Instruct": 1, long: 32768, "o/unsaid": 1}  # what its owner chose stands
     actions._set_models([(short, 48)])  # in place of them all: the front refuses a length for a model it does not serve
     assert lengths() == {short: 2048} and f"{long}=32768" not in words() and f"{long}=32768" in path.read_text()
@@ -1073,7 +1397,7 @@ def _request(server, first, body=b"", **headers):
 
 @pytest.mark.parametrize("first, headers", [
     ("POST /api/pause", {"Host": "other.example"}), ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Origin": "https://other.example"}),
-    ("POST /api/pause", {}), ("PUT /api/lend", {"X-Fjotur-Token": "wrong"}), ("DELETE /api/batches/b1", {}), ("GET /api/endpoint", {}),
+    ("POST /api/pause", {}), ("PUT /api/lend", {"X-Fjotur-Token": "wrong"}), ("DELETE /api/batches/b1", {}), ("GET /api/endpoint", {}), ("GET /api/record/card", {}), ("GET /api/record/backup", {}),
     ("GET /api/status", {}), ("GET /nothing", {}), ("POST /v1/files", {}), ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Transfer-Encoding": "chunked"}),
     ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Content-Length": "many"}), ("POST /api/pause", {"X-Fjotur-Token": TOKEN, "Content-Length": "-1"})])
 def test_a_request_that_is_not_taken_whole_is_the_last_of_its_connection(page, first, headers):
@@ -1129,3 +1453,193 @@ def test_a_browser_not_let_in_is_told_how_to_open_the_page_in_its_language_and_a
             assert "does not carry" in json.loads(ask(server, "GET", "/api/status")[1])["error"]
         finally:
             server.close()
+
+
+def test_a_retired_model_is_not_chosen_anew_and_the_pool_that_serves_it_goes_on(tmp_path):
+    actions, path = actions_on(tmp_path, [])
+    old, new, other = "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen3.5-4B", "o/gone"
+    actions._catalog = lambda: json.dumps({"models": {old: {"layers": 28, "retired": {"instead": new}}, new: {"layers": 32},
+                                                      other: {"layers": 2, "retired": {"instead": new}}}})
+    assert actions.serve({"model": old})["restarting"] is False and actions.add_model(old)["restarting"] is False  # served already
+    for ask in (lambda: actions.serve({"model": other}), lambda: actions.add_model(other)):
+        with pytest.raises(PageError) as refused:
+            ask()
+        assert (refused.value.code, refused.value.status, refused.value.more) == ("retired", 409, {"instead": new})
+        assert new in str(refused.value)
+    with pytest.raises(PageError) as refused:
+        actions.serve({"model": "o/none"})
+    assert refused.value.more["available"] == [new]
+    assert old in actions.catalog()["models"]  # the page is told of it, and that it is retired
+
+
+def test_a_switch_that_cannot_be_laid_out_goes_back_to_a_retired_model(tmp_path):
+    restarts = []
+    actions, path = actions_on(tmp_path, restarts)
+    old, new = "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen3.5-4B"
+    actions._catalog = lambda: json.dumps({"models": {old: {"layers": 28, "retired": {"instead": new}}, new: {"layers": 32}}})
+    front = actions._front()
+
+    class Change:
+        read = staticmethod(lambda: {"to": new, "code": None})
+        went_back = staticmethod(lambda why, missing: {"model": old, "layers": front.layers, "args": list(front.args)})
+
+    actions.serve_change = Change()
+    actions._set_models([(new, 32)])
+    assert actions.go_back("it does not fit") and actions._front().model == old and restarts
+
+
+def test_a_download_changes_nothing_of_what_is_served_and_starts_nothing_again(tmp_path):
+    """Pressed while an answer was being written it cut the answer off, and had the pool serve two models, whether they fit or not."""
+    from fjotur.host.downloads import Downloads
+    from fjotur.models import catalog
+
+    restarts, asked, dropped = [], [], []
+    actions, path = actions_on(tmp_path, restarts)
+    served, other = "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen2.5-32B-Instruct"
+    actions._catalog = lambda: json.dumps({"models": {served: {"layers": 28}, other: {"layers": 64}}})
+    actions.downloads, actions.fetch, actions.drop = Downloads(tmp_path / "downloads.json", catalog.shipped()), asked.append, dropped.append
+    lends = {"units": {"x.cpu": {"does": "model"}}, "role": "owner"}
+    (tmp_path / "pool.json").write_text(json.dumps({"at": actions._clock(), "models": {served: {"working": 1}}, "machines": {  # an answer is being written
+        "mini": lends, "laptop": lends, "runs commands": {"units": {"y.commands": {"does": "commands"}}, "role": "owner"}, "lent in": {**lends, "role": "supplier"}}}))
+    before = path.read_bytes()
+    assert actions.add_model(other) == {"models": [served], "restarting": False} and asked == [other]
+    assert actions.add_model(served) == {"models": [served], "restarting": False} and asked == [other]  # served: here, or on its way
+    assert path.read_bytes() == before and not restarts and actions.downloads.names() == [other]
+    kept = Downloads(tmp_path / "downloads.json", catalog.shipped())  # what the host goes on with when it starts again
+    own = actions.settings.machine or ""
+    assert kept.names(own) == kept.names("laptop") == [other] and kept.names("runs commands") == kept.names("lent in") == kept.names("came later") == []
+    if os.name == "posix":
+        assert (tmp_path / "downloads.json").stat().st_mode & 0o077 == 0
+    # no longer wanted: the download ends, still nothing of what is served
+    assert actions.remove_model(other) == {"models": [served], "restarting": False} and dropped == [other]
+    assert path.read_bytes() == before and not restarts and actions.downloads.names() == []
+    with pytest.raises(PageError) as refused:
+        actions.remove_model(other)
+    assert refused.value.code == "unknown_model"
+
+
+def test_a_model_is_not_taken_out_of_the_pool_while_something_is_answered_or_batched(tmp_path):
+    restarts = []
+    actions, path = actions_on(tmp_path, restarts)
+    first, second = "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen2.5-0.5B-Instruct"
+    actions._set_models([(first, 28), (second, 24)])
+    before = path.read_bytes()
+    pool = tmp_path / "pool.json"
+    pool.write_text(json.dumps({"at": actions._clock(), "models": {first: {"working": 1}, second: {}}}))
+    with pytest.raises(PageError) as refused:
+        actions.remove_model(second)
+    assert (refused.value.code, refused.value.status) == ("busy", 409) and path.read_bytes() == before and not restarts
+    pool.write_text(json.dumps({"at": actions._clock(), "models": {first: {"working": 0}, second: {}}}))
+    actions.batches = type("Desk", (), {"open_batches": lambda self: ["b1"]})()
+    with pytest.raises(PageError, match="batch"):
+        actions.remove_model(second)
+    actions.batches = None
+    assert actions.remove_model(second) == {"models": [first], "restarting": True} and len(restarts) == 1
+
+
+def test_what_is_downloaded_for_later_is_only_what_this_version_pins_as_it_was(tmp_path):
+    from fjotur.host.downloads import Downloads, known, said_in
+    from fjotur.models import catalog
+
+    pinned, path = catalog.shipped(), tmp_path / "downloads.json"
+    one, two = "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct"
+    kept = Downloads(path, pinned)
+    assert kept.names() == [] and said_in(path) == [] and kept.remove(one) is False
+    kept.add(one, ["a"]), kept.add(two, ["a", "b"]), kept.add(one, ["a", "b"])
+    assert kept.names() == kept.names("b") == [one, two] == known(said_in(path), pinned) and kept.names("c") == []  # one that joins later fetches nothing of it
+    entry = lambda name, print_: {"name": name, "fingerprint": print_, "machines": ["a"]}  # noqa: E731
+    path.write_text(json.dumps([entry(one, "of another version"), entry(two, pinned[two].fingerprint), entry("someone/else", "x"), 7, {"name": one, "fingerprint": pinned[one].fingerprint}]))
+    assert kept.names() == [two]  # another version's files would be another download, which nobody asked for
+    for broken in ("", "{", "{}", "[1, null]"):
+        path.write_text(broken)
+        assert kept.names() == []
+    assert known(None, pinned) == known("x", pinned) == known([None, {"name": 3}], pinned) == []
+
+
+def test_what_is_downloaded_is_off_the_list_so_that_files_deleted_later_are_not_fetched_again(tmp_path):
+    from fjotur.host.downloads import Downloads
+    from fjotur.models import catalog
+
+    one, two = "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct"
+    here, coming = {"whole": {"state": "ready"}, "front": {"state": "ready"}}, {"whole": {"state": "downloading"}, "front": {"state": "ready"}}
+    kept = Downloads(tmp_path / "downloads.json", catalog.shipped())
+    kept.add(one, ["driver", "laptop"]), kept.add(two, ["driver"])
+    kept.settle({"driver": {one: coming}, "laptop": {}, "another": {one: here}})
+    assert kept.names("driver") == [one, two] and kept.names("laptop") == [one]  # half come: gone on with when the host starts again
+    kept.settle({"driver": {one: here, two: coming}})
+    assert kept.names("driver") == [two] and kept.names("laptop") == [one] == [n for n in kept.names() if n != two]
+    kept.settle({"laptop": {one: {"whole": {"state": "ready"}}}})
+    assert kept.names() == [two] and Downloads(tmp_path / "downloads.json", catalog.shipped()).names("laptop") == []
+    kept.settle({"driver": None})
+    assert kept.names() == [two]
+
+
+def test_the_files_of_a_model_that_is_not_run_are_asked_for_on_the_drivers_page(tmp_path):
+    from fjotur.host.delete_files import FILE, Removals, standing
+    from fjotur.host.downloads import Downloads
+    from fjotur.host.serving import ServeChange
+    from fjotur.models import catalog
+
+    restarts, here = [], []
+    actions, path = actions_on(tmp_path, restarts)
+    served, other = "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen2.5-32B-Instruct"
+    actions._catalog = lambda: json.dumps({"models": {served: {"layers": 28}, other: {"layers": 64}}})
+    with pytest.raises(PageError) as refused:
+        actions.delete_files(other)  # (a host that keeps nothing of it: none is done)
+    assert refused.value.code == "unknown_model"
+    now = actions._clock()
+    actions.removals, actions.delete_here = Removals(tmp_path / FILE, catalog.shipped(), tmp_path / "models", actions._clock, lambda line: None), here.append
+    actions.downloads = Downloads(tmp_path / "downloads.json", catalog.shipped())
+    actions.downloads.add(other, ["pc"])
+    has = {other: {"disk_bytes": 5}}
+    pool = {"at": now, "models": {served: {"working": 1}}, "machines": {
+        actions.settings.machine: {"model_files": has, "reported_at": now}, "pc": {"model_files": has, "reported_at": now - 10}, "laptop, asleep": {"model_files": has, "reported_at": now - 500},
+        "of an earlier version": {"models": {other: {"whole": {"state": "ready"}}}, "reported_at": now}, "has none, asleep": {"model_files": {}, "reported_at": now - 500}}}
+    (tmp_path / "pool.json").write_text(json.dumps(pool))
+    before = path.read_bytes()
+    said = actions.delete_files(other)  # while an answer of the other model is being written: that one is not touched
+    assert said == {"asked": [actions.settings.machine, "pc"], "not_asked": ["laptop, asleep", "of an earlier version"]}
+    assert path.read_bytes() == before and not restarts and actions.downloads.names() == []
+    (ask,), (told,) = here, standing(tmp_path / FILE, now)
+    assert ask["model"] == other and told == {**{k: ask[k] for k in ("id", "model", "machines")}, "left_s": ask["until"] - now} and told["machines"] == ["pc"] and "/" not in ask["id"]
+    shown = actions.pool()["machines"]
+    assert shown["pc"]["model_files"][other]["removal"]["state"] == "waiting" and shown["pc"]["model_files"][other]["disk_bytes"] == 5
+    assert "removal" not in shown["laptop, asleep"]["model_files"][other]
+    # what is run, or on its way in or out, is refused; and what is no name of the catalog
+    for name, code in ((served, "served"), ("someone/else", "unknown_model"), ("../../etc", "unknown_model")):
+        with pytest.raises(PageError) as refused:
+            actions.delete_files(name)
+        assert refused.value.code == code
+    actions.serve_change = ServeChange(tmp_path / "serve_change.json", actions._clock)
+    actions.serve_change.begin(served, other, {})
+    with pytest.raises(PageError) as refused:
+        actions.delete_files(other)
+    assert (refused.value.code, refused.value.status) == ("busy", 409) and len(here) == 1
+    assert actions.files_gone_seen() == {"files_gone": []}
+
+
+def test_deleting_files_needs_the_pages_token_and_names_a_model_only(page):
+    server, actions = page
+    where = "/api/models/Qwen%2FQwen2.5-0.5B-Instruct/files"
+    for headers in ({}, {"X-Fjotur-Token": "guessed"}, {"X-Fjotur-Token": TOKEN, "Origin": "https://evil.example"}):
+        assert ask(server, "DELETE", where, None, headers)[0] == 403 and ask(server, "POST", "/api/files-gone/seen", {}, headers)[0] == 403
+    assert actions.done == []
+    assert ask(server, "DELETE", where, None, {"X-Fjotur-Token": TOKEN})[0] == 202 and actions.done == [("delete files", "Qwen/Qwen2.5-0.5B-Instruct")]
+    assert ask(server, "POST", "/api/files-gone/seen", {}, {"X-Fjotur-Token": TOKEN})[0] == 200 and actions.done[-1] == "seen"
+
+
+def test_loading_ahead_goes_to_the_entry_as_it_came_and_on_another_machine_becomes_no_ask(tmp_path):
+    """The machine that is not the driver asks by way of asks, which carry a conversation: a model about to be asked is
+    not one, and says so."""
+    class NoAsk(Asking):
+        def start_ask(self, *_):
+            raise AssertionError("a model about to be asked was asked")
+
+    (tmp_path / "web").mkdir()
+    server = PageServer(NoAsk(), tmp_path / "web", TOKEN, port=0)
+    try:
+        status, raw = ask(server, "POST", "/v1/models/load", {"model": "m"}, {"X-Fjotur-Token": TOKEN})
+        assert status == 404 and json.loads(raw)["code"] == "not_driver"
+        assert ask(server, "POST", "/v1/models/load", {"model": "m"})[0] in (401, 403)
+    finally:
+        server.close()

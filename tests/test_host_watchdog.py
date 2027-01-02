@@ -1,3 +1,6 @@
+import threading
+
+from fjotur.front import Rounds
 from fjotur.host.supervise import Rules, Supervisor
 from fjotur.host.watchdog import FrontWatch
 
@@ -345,3 +348,71 @@ def test_a_restart_that_can_wait_is_at_once_for_a_unit_computing_for_nobody():
     supervisor.restart_when_idle("cpu", "its model is laid out to be mapped")
     supervisor.step()
     assert len(started) == 2 and started[0].ended == 0
+
+
+def watched_front(longest=300.0):
+    """A front whose watch is told of as the front tells it (``front.Rounds``)."""
+    front = Front()
+    rounds = Rounds(lambda: front.now, longest)
+    rounds.went_round()
+    tell = lambda: front.state.update(watched_s=rounds.since())  # noqa: E731
+    return front, rounds, tell
+
+
+def test_a_round_of_many_searches_is_not_taken_for_a_stopped_one():
+    front, rounds, tell = watched_front()
+    watch, reasons = front.watch(), []
+    for _ in range(29):  # ten seconds each: 290 s in one round
+        tell()
+        reasons += front.run(watch, 10)
+        rounds.searched()
+    assert reasons == []
+
+
+def test_searches_count_from_the_first_of_a_round_however_long_ago_the_round_before_ended():
+    front, rounds, _ = watched_front()
+    front.now = 900.0  # (a look of minutes comes before them in the round)
+    rounds.searched()
+    front.now = 1199.0
+    rounds.searched()
+    assert rounds.since() == 0.0
+    front.now = 1201.0
+    rounds.searched()
+    assert rounds.since() == 2.0  # its time is up
+    rounds.went_round()
+    rounds.searched()
+    front.now = 1300.0
+    rounds.searched()
+    assert rounds.since() == 0.0  # the next round has its own
+
+
+def test_a_watch_held_by_anything_else_is_started_again_as_soon_as_before():
+    front, rounds, tell = watched_front()
+    watch, reasons = front.watch(), []
+    rounds.searched()  # at 0 s; then it is held, and no search ends
+    while not reasons:
+        tell()
+        reasons += front.run(watch, 10)
+    assert len(reasons) == 1 and reasons[0].startswith("its watch over the devices has not gone round") and front.now <= 140
+
+
+def test_searches_without_end_do_not_hold_the_watchdog_off_for_ever():
+    front, rounds, tell = watched_front()
+    watch, reasons = front.watch(), []
+    while not reasons and front.now < 7200:
+        tell()
+        reasons += front.run(watch, 10)
+        rounds.searched()  # (every ten seconds, without end)
+    assert len(reasons) == 1 and 300 + 120 <= front.now <= 300 + 150
+
+
+def test_what_another_thread_searches_says_nothing_of_the_watch():
+    front, rounds, _ = watched_front()
+    front.now = 100.0
+    other = threading.Thread(target=rounds.searched)
+    other.start()
+    other.join()
+    assert rounds.since() == 100.0
+    rounds.searched()
+    assert rounds.since() == 0.0
+    assert Rounds(lambda: 5.0).since() is None  # not yet at its first round

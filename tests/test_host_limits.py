@@ -44,6 +44,19 @@ def test_a_container_s_memory_limit_counts_what_the_kernel_would_give_back_as_le
     assert r.room(12.8 * GIB, GIB) == 3 * GIB  # what the owner keeps is of the machine, not taken from the limit too
 
 
+def test_what_a_limit_leaves_not_read_is_said_to_be_so(tmp_path):
+    group = "sys/fs/cgroup"
+    limits = machine(tmp_path, "0::/\n", V2, {f"{group}/memory.max": 6 * GIB, f"{group}/memory.current": 5 * GIB})
+    memory = LinuxMemory(tmp_path / "proc", limits)
+    assert memory.now().room_known is True
+    (tmp_path / group / "memory.current").unlink()
+    r = memory.now()
+    assert r.limit_left_bytes is None and r.room_known is False
+    (tmp_path / group / "memory.max").write_text("max")
+    assert memory.now().room_known is True  # no limit, and that is known
+    assert LinuxMemory(tmp_path / "proc", CgroupLimits(tmp_path / "none", tmp_path)).now().room_known is False
+
+
 def test_the_nearest_limit_of_every_group_above_holds(tmp_path):
     files = {f"{AT}/memory.max": 8 * GIB, f"{AT}/memory.current": 7 * GIB,  # the user's slice: 1 left, others' use in it
              f"{AT}/user@1000.service/memory.max": "max", f"{AT}/user@1000.service/memory.current": 3 * GIB,
@@ -282,7 +295,7 @@ def test_the_machine_s_own_margin_holds_too_where_the_limit_has_room():
     lent, clock, _ = lending(reader, 4)
     run(lent, clock, 20)
     assert lent.held() and lent.short["code"] == "below_keep"
-    reader.available = 18.0  # 1.2 free beyond both: less than the machine's margin of 3.2
+    reader.available = 17.6  # 0.8 free beyond both: less than the one GiB such a machine is to have over
     run(lent, clock, OUT_S + BACK_S + 10)
     assert lent.held()
 
