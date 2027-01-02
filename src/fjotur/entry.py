@@ -28,11 +28,14 @@ from .call_grammar import CallsWithin, Masks
 from .contract import Sampling
 from .jobs import JobQueue, Reading
 from .thinking import ANSWER, CALL, THINKING, Sorting
+from .thinking_limit import CLOSING, ThinkingWithin
+from .tool_answers import Lengths
 from .tool_calls import CallFormat, call_of
 
 KINDS = ("interactive", "batch")
 EQUIVALENCE = ("distribution", "quality")
 ROLES = ("system", "user", "assistant", "tool")
+NO_LIMIT = -1  # as a request's ``thinking_limit``: its thinking is not ended for it, whatever is usual for its model
 KEPT_RECORDS = 10_000  # records of the latest requests kept in memory; ``on_record`` is told of every one
 
 
@@ -69,7 +72,11 @@ class Codec(Protocol):
     it can be asked not to; "always": it cannot) and ``sorting(prompt)``
     (how to tell its thinking from its answer: ``thinking.Sorting``), and
     its ``encode`` takes ``thinking`` (False: leave the thinking out). A
-    codec without them is one of a model that does not think."""
+    codec without them is one of a model that does not think. One that knows
+    how many of a prompt's last tokens open the answer says so with
+    ``opening(tokens, ...)``, asked as ``encode`` was; one that knows how many
+    of its first tokens any conversation with the same instructions and tools
+    begins with, with ``begins(prompt, tokens, ...)``, asked so too."""
 
     end_tokens: Collection[int]  # writing one of these ends the answer
 
@@ -126,6 +133,9 @@ class Record:
     # were not read again, its line having begun from a beginning it kept.
     via: str = ""
     cached_tokens: int = 0
+    # After how many tokens the thinking was ended for the model, having run to the length the request gave it
+    # (``thinking_limit``); None where the model ended it by itself, or never did.
+    thinking_ended_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -165,9 +175,11 @@ class Reply:
     there may be ``Reading``: how far the prompt has been read (``JobQueue``'s ``read_in``)."""
 
     def __init__(self, entry: Entry, answer, codec: Codec, about: dict, sorting: Sorting | None = None,
-                 within: CallsWithin | None = None) -> None:
+                 within: CallsWithin | None = None, limited: ThinkingWithin | None = None) -> None:
         """``sorting``: how to tell the model's thinking from its answer; without it, everything is answer. ``within``:
-        its calls written within their grammar, whose counts go into the record."""
+        its calls written within their grammar, whose counts go into the record. ``limited``: its thinking held to a
+        length."""
+        self._limited = limited
         self._entry, self._answer, self._codec, self._about, self._within = entry, answer, codec, about, within
         self._said, self._thought, self._sorting, self._thinking = _Said(codec), _Said(codec), sorting, False
         self._written, self._ready = 0, deque()
@@ -193,14 +205,22 @@ class Reply:
         return len(self._thought.tokens)
 
     @property
+    def thinking_ended_at(self) -> int | None:
+        """After how many tokens the thinking was ended for the model, having run to the length the request gave it;
+        None where it was not (so far)."""
+        return self._limited.ended_at if self._limited is not None else None
+
+    @property
     def served_by(self) -> dict | None:
         """Who wrote the answer, where the model's answer can say (a pool's): devices and their layers, helpers."""
         return getattr(self._answer, "served_by", None)
 
     @property
     def hit_the_limit(self) -> bool:
-        """Whether the answer was cut at ``max_tokens`` and did not end by itself."""
-        return self._written >= self._about["max_tokens"]
+        """Whether the answer was cut at ``max_tokens`` and did not end by itself, or was cut before it, where the
+        positions of the layout end that it was written on (one made since the request was taken, for fewer: ``most``)."""
+        most = getattr(self._answer, "most", None)
+        return self._written >= (self._about["max_tokens"] if most is None else min(most, self._about["max_tokens"]))
 
     def __iter__(self) -> Reply:
         return self
@@ -214,6 +234,7 @@ class Reply:
             self._about.update(chosen_under=self._within.chosen_under, against=self._within.against,
                                most_against=self._within.most_against)
         self._about["cached_tokens"] = self.cached_tokens
+        self._about["thinking_ended_at"] = self.thinking_ended_at
         self._entry._ended(self._about, self._first_text, self._written, self._by_helper, outcome)
 
     def _give(self, said: _Said, final: bool) -> None:
@@ -395,9 +416,13 @@ class CallsAt:
                 return
             if self._kept:
                 # Written within their grammar, every call that was completed reads back: what follows the last one
-                # (the model's own writing after its calls) is text. A call cut short is not given at all.
-                end = held.rfind(self._format.CLOSE) + len(self._format.CLOSE) if hasattr(self._format, "CLOSE") else -1
-                calls = self._format.read(held[:end], self._tools) if end > 0 else None
+                # (the model's own writing after its calls) is text. A call cut short is not given at all. The end of
+                # the last one is not always the last mark that closes a call: the model may write one more after it.
+                mark = getattr(self._format, "CLOSE", "")
+                at, calls = held.rfind(mark) if mark else -1, None
+                while at >= 0 and not (calls := self._format.read(held[:at + len(mark)], self._tools)):
+                    at = held.rfind(mark, 0, at)
+                end = at + len(mark)
                 if calls:
                     yield Calls(calls)
                     held = held[end:].lstrip("\n")
@@ -459,11 +484,14 @@ class StopAt:
 
 class Entry:
     def __init__(self, models: Mapping[str, Model], new_id: Callable[[], str], clock: Callable[[], float],
-                 calls_within: bool = True, on_record: Callable[[Record], None] | None = None) -> None:
+                 calls_within: bool = True, on_record: Callable[[Record], None] | None = None,
+                 tool_answers: Mapping[str, Lengths] | None = None) -> None:
         """``calls_within``: False writes every call freely and reads it once written ("read after"), where it could
         be kept to its grammar: to set the two against each other, or to stop keeping calls to a grammar that
         misbehaves without taking tools away. ``on_record``: told of each request's record as it ends (``records``
-        holds them too, within this process only)."""
+        holds them too, within this process only). ``tool_answers``: by model, how long the thinking may be in an
+        answer to a request with tools that does not say (none given: as long as the model likes)."""
+        self._tool_answers = dict(tool_answers or {})
         self._models, self._new_id, self._clock = dict(models), new_id, clock
         self._calls_within, self._on_record = calls_within, on_record
         self.records: list[Record] = []  # the latest (``KEPT_RECORDS``): a front that runs for weeks keeps no more
@@ -471,6 +499,14 @@ class Entry:
         self._masks_lock = threading.Lock()
         self._open: dict[str, tuple[str, int]] = {}  # job -> its model, and the positions it may fill, until it ends
         self._open_lock = threading.Lock()
+        self._turned_away: set[str] = set()  # callers that may no longer ask (``turn_away``)
+
+    def turn_away(self, caller: str) -> None:
+        """Take nothing more from this caller for as long as this entry runs: it is no longer a member."""
+        self._turned_away.add(caller)
+
+    def turned_away(self, caller: str) -> bool:
+        return caller in self._turned_away
 
     def submit(
         self,
@@ -483,12 +519,14 @@ class Entry:
         sampling: Sampling = Sampling(),
         thinking: bool | None = None,
         effort: str | None = None,
+        thinking_limit: int | None = None,
         behind: int = 0,
         machines: Collection[str] | None = None,
         tools: Sequence[Mapping] | None = None,
         tool_choice: str | Mapping = "auto",
         unlisted: Collection[str] = (),
         via: str = "",
+        caller: str = "",
     ) -> Reply:
         """Take a request, or raise ``Refused``. ``prompt`` is one user
         message as text, or the conversation so far as messages.
@@ -506,6 +544,16 @@ class Entry:
             does.
         effort: how hard to think, one of the words its codec says it takes
             (``efforts``); any other is refused. ``None``: its own default.
+        thinking_limit: how many tokens the thinking may be. Where the model is
+            still thinking then, a sentence that ends the thinking and the
+            mark that closes it are written for it (given and counted as
+            thinking), and it goes on with its answer
+            (``Reply.thinking_ended_at`` says where). ``None``: with tools,
+            what is usual for the model (``tool_answers``), if anything is.
+            ``NO_LIMIT``, or a length that leaves no room for an answer
+            after it: the model ends its thinking by itself. Nothing for a model that does not think, or
+            whose thinking is not closed by a token of its own. Such an
+            answer is written by the main line alone, with nothing guessed.
         behind: for a batch request, how many more of the same batch the
             caller holds and will send after this one. The rule weighs giving
             batch work to slower devices by how much of the batch is left.
@@ -538,6 +586,8 @@ class Entry:
             raise Refused(f"no model called {model!r} is served here")
         if max_tokens is not None and max_tokens < 1:
             raise Refused("max_tokens must be at least 1")
+        if thinking_limit is not None and thinking_limit < 0 and thinking_limit != NO_LIMIT:
+            raise Refused("the thinking cannot be held to fewer than 0 tokens")
         if behind and kind != "batch":
             raise Refused("behind is said of batch work only: an interactive request is never given to a slower device")
         target = self._models[model]
@@ -570,6 +620,10 @@ class Entry:
             raise Refused(f"{model!r}: {error}") from None
         if not tokens:
             raise Refused("the prompt is empty")
+        opens = getattr(target.codec, "opening", None)
+        opening = opens(tokens, **asked) if opens is not None else 0
+        begun = getattr(target.codec, "begins", None)
+        begins = begun(prompt, tokens, **asked) if begun is not None else 0
         # As vLLM does: a prompt that leaves no room for an answer is refused; an answer that would not fit is cut
         # where the context ends, and says it was cut (it hit its limit), as one cut at max_tokens does. With no
         # max_tokens the answer may run until the context ends.
@@ -593,17 +647,40 @@ class Entry:
             loose = getattr(within.grammar, "loose", ()) if within is not None else ()
             about["calls"] = ("within" + (f" (pattern not held: {', '.join(loose)})" if loose else "")
                               + (f", {named or 'a call'} required" if must else "")) if within is not None else "read after"
+        if thinking_limit is None and shown and model in self._tool_answers:
+            thinking_limit = self._tool_answers[model].thinking(max_tokens, via)
+        limited = self._limited(target, tokens, None if thinking_limit == NO_LIMIT else thinking_limit, max_tokens, within) if thinking is not False else None
+        kept_to = limited if limited is not None else within
         answer = target.line.submit(
             about["job"], tokens, max_tokens, sampling, stop=target.codec.end_tokens, kind=kind,
             **({"behind": behind} if behind else {}),
             **({"machines": machines} if machines is not None else {}),
-            **({"within": within} if within is not None else {}),
+            **({"within": kept_to} if kept_to is not None else {}),
+            # What its length was held to above: a line laid out for fewer positions since then holds it to those.
+            **({"taken_for": target.context} if hasattr(target.line, "context") else {}),
+            **({"caller": caller} if caller else {}),
+            **({"opening": opening} if opening else {}),
+            **({"begins": begins} if begins else {}),
         )
         with self._open_lock:
             self._open[about["job"]] = (model, len(tokens) + max_tokens)
         sorting = getattr(target.codec, "sorting", None)
-        reply = Reply(self, answer, target.codec, about, sorting=sorting(tokens) if sorting is not None else None, within=within)
+        reply = Reply(self, answer, target.codec, about, sorting=sorting(tokens) if sorting is not None else None,
+                      within=within, limited=limited)
         return CallsAt(reply, target.codec.calls, tools, kept=within is not None) if tools else reply
+
+    @staticmethod
+    def _limited(target: Model, prompt: Sequence[int], most: int | None, max_tokens: int,
+                 calls: CallsWithin | None) -> ThinkingWithin | None:
+        """The answer's thinking held to ``most`` tokens, around its ``calls``; None where nothing is to be held."""
+        thinking, plain = getattr(target.codec, "format", None), getattr(target.codec, "plain", None)
+        closes = thinking.answer_after() if thinking is not None else None
+        if most is None or plain is None or not closes or getattr(target.codec, "thinking", None) is None:
+            return None
+        closing = [*plain(CLOSING), min(closes)]
+        if not ThinkingWithin.fits(most, closing, max_tokens):
+            return None
+        return ThinkingWithin(most, closing, max_tokens, thinking.thinks(prompt), lambda: target.codec.sorting(prompt), calls)
 
     def _within(self, model: str, target: Model, prompt: Sequence[int], tools: Sequence[Mapping], must: bool = False,
                 named: str | None = None, max_tokens: int = 0) -> CallsWithin | None:
@@ -664,6 +741,15 @@ class Entry:
             return None
         warmth = getattr(self._models[model].line, "warmth", None)
         return warmth.said() if warmth is not None else None
+
+    def load_ahead(self, model: str) -> str | None:
+        """Someone is about to ask this model: it starts loading where it is let go while no one asks. Returns where it
+        then stands ("cold", "warming", "warm"); None for a line that does not say. Nothing of what is to be asked is
+        taken here, nor written down."""
+        if model not in self._models:
+            raise Refused(f"no model called {model!r} is served here")
+        ahead = getattr(self._models[model].line, "load_ahead", None)
+        return ahead() if ahead is not None else None
 
     def set_context(self, model: str, tokens: int, back: tuple[int, float] | None = None) -> None:
         """Serve ``model`` for ``tokens`` positions from the next request on: its devices were laid out for them (or

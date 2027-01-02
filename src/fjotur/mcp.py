@@ -62,6 +62,7 @@ NEXT = {  # a next step for each code the host may answer with, where it said no
     "busy": "the pool cannot take it right now (no device, or all held by their owners): call again in a while",
     "not_found": "check the job_id with list_jobs",
     "not_finished": "call job_status with wait_seconds, then job_result",
+    "retired": "use the model named in instead",
     "unknown_model": "call list_models and use one of its names",
     "bad_request": "fix the arguments as the error says",
     "failed": "call again; if it keeps failing, `fjotur status` on this machine says what the host is doing",
@@ -161,6 +162,8 @@ def models_view(catalog: dict, pool: dict | None) -> list[dict]:
     for name, entry in sorted((catalog.get("models") or {}).items()):
         whole = entry.get("whole") or {}
         model = served.get(name)
+        if entry.get("retired") and not model:
+            continue  # not one to be asked for: only the pool that serves it goes on
         state = "ready" if model and model.get("layers") else "downloaded" if model else "not_downloaded"
         found.append({"name": name, "revision": (whole.get("sha256") or "")[:12] or None, "bytes": whole.get("size"),
                       "layers": entry.get("layers"), "state": state,
@@ -171,6 +174,7 @@ def models_view(catalog: dict, pool: dict | None) -> list[dict]:
 # -- the tools ------------------------------------------------------------------------------------------------------
 
 
+ASK_WRITES = 1024  # tokens an ask may write where the assistant names no number: it waits for the answer, which is to end
 ASK_PROPERTIES = {
     "model": {"type": "string", "description": "a name from list_models"},
     "prompt": {"type": "string", "description": "one question (or give messages)"},
@@ -178,7 +182,7 @@ ASK_PROPERTIES = {
     "system": {"type": "string"},
     "temperature": {"type": "number", "description": "0 (the default) takes the best-scoring token; above 0 tokens are drawn by a seed, the same on every machine"},
     "seed": {"type": "integer", "description": "the seed tokens are drawn by (temperature above 0); left out, one is made and given back"},
-    "max_tokens": {"type": "integer", "description": "default 1024; a model that thinks first spends part of it thinking"},
+    "max_tokens": {"type": "integer", "description": f"default {ASK_WRITES}; a model that thinks first spends part of it thinking"},
     "thinking": {"type": "boolean", "description": "for a model that may think before it answers: whether it does (left out: "
                                                    "the model's own way); its thinking comes back apart, as thinking"},
     "top_k": {"type": "integer", "description": "draw only among the best so many tokens (with a temperature above 0)"},
@@ -279,7 +283,8 @@ class Tools:
         return {"models": models_view(catalog, pool)}
 
     def _ask(self, arguments: dict) -> dict:
-        return {k: v for k, v in arguments.items() if k in ASK_PROPERTIES}
+        asked = {k: v for k, v in arguments.items() if k in ASK_PROPERTIES}
+        return asked if asked.get("max_tokens") is not None else {**asked, "max_tokens": ASK_WRITES}
 
     def ask_model(self, arguments: dict) -> dict:
         timeout = arguments.get("timeout_seconds", 300)

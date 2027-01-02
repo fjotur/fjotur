@@ -948,6 +948,8 @@ class CallsWithin:
     ``ends_text`` is written before the opening (a model whose text is a message that a mark ends). Without ``must`` a call opened inside
     the thinking is the model's own writing and stays there."""
 
+    narrows = True
+
     def __init__(self, grammar: Grammar, masks: Masks, opens: int, sorting=None, must: bool = False,
                  thinks: bool = False, closes: frozenset[int] = frozenset(), reserve: int = 0, ends_text: Sequence[int] = ()):
         self.grammar, self.masks, self.opens, self._sorting = grammar, masks, frozenset({opens}), sorting

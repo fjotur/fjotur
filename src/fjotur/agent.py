@@ -217,8 +217,9 @@ class DeviceAgent:
             if slot.memory_bytes is not None and self._engine.bytes_together(slot.chunks) > slot.memory_bytes:
                 raise AgentError(f"not enough memory in slot {slot.name}")
         budgets = sum(slot.memory_bytes for slot in slots if slot.memory_bytes is not None)
-        if max(budgets, self._engine.bytes_together(refs)) > self._memory:
-            raise AgentError("not enough memory on the device")
+        needed = max(budgets, self._engine.bytes_together(refs))
+        if needed > self._memory:
+            raise AgentError(f"not enough memory on the device: {needed / (1 << 30):.2f} GiB to hold, {self._memory / (1 << 30):.2f} GiB lent")
 
     def _wanted(self) -> list[ChunkRef]:
         """Chunks the table lists, in table order."""

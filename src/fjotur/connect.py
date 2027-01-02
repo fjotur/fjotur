@@ -5,7 +5,7 @@
     fjotur connect codex       [--model M] [--write] [--check]
 
 It asks the entry on this machine how many positions the model is served
-for (``/v1/fjotur/count``), works out from that how long an answer a tool
+for (``/api/show``), works out from that how long an answer a tool
 may ask for and how much of the window its prompt may fill, and prints the
 settings. With ``--write`` it puts them into the tool's own settings file:
 the file as it was is copied beside it first, the settings are merged into
@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .request_log import CALLER_HEADER
+from .tool_answers import MEASURED
 
 LEAST_OUTPUT = 4096  # the longest answer a tool is let ask for, at least: a compaction summary is asked for at this length
 # At or below this, a tool's full prompt leaves too little room: before the conversation itself, about 12,000 positions
@@ -341,16 +342,29 @@ class OpenCode:
     # and the skill tool, which also lists in the prompt every skill OpenCode finds, Claude Code's under ~/.claude among
     # them. Left: bash, edit, glob, grep, read, write. The agent's prompt is then about 3,400 positions.
     DROPPED_TOOLS = ("task", "todowrite", "webfetch", "skill")
+    KEEPS_BACK = 20_000  # the most it takes off ``limit.input`` by itself (1.19.6, session/overflow.ts)
 
     @staticmethod
     def small(target: Target) -> bool:
         return target.context <= SMALL_WINDOW
 
     def output(self, target: Target) -> int:
-        """Its longest answer: the tool's usual one; on a small window, an eighth of the window and at least 1,024."""
+        """Its longest answer: what was measured for this model (``tool_answers``), else the tool's usual one; on a small
+        window, an eighth of the window and at least 1,024."""
         if not self.small(target):
-            return target.output
+            lengths = MEASURED.get(target.model)
+            return target.output if lengths is None else max(target.output, lengths.answer(target.context))
         return min(target.output, max(SHORT_OUTPUT, target.context // 8))
+
+    def input(self, target: Target) -> int:
+        """Its ``limit.input``. It compacts the conversation once an answer has brought it to this less the longest answer
+        (less ``KEEPS_BACK``, where that is smaller), so on a wide window it is what makes that the window less one
+        longest answer: the answer's room taken off here as well would compact at three quarters of the window, and the
+        pool reads a compacted conversation whole again. What a tool gives back is added after that look, unseen; on a
+        small window one file is a good part of it, so there the answer's room is taken off twice."""
+        output = self.output(target)
+        room = target.context - output
+        return room if self.small(target) else room + min(output, self.KEEPS_BACK)
 
     def settings(self, target: Target) -> dict:
         output = self.output(target)
@@ -359,7 +373,7 @@ class OpenCode:
                     "options": {"baseURL": f"{target.url}/v1", "apiKey": target.key},
                     "models": {target.model: {"name": f"{target.model} (Fjotur pool)", "tool_call": True,
                                               # without input it never compacts the conversation
-                                              "limit": {"context": target.context, "input": target.context - output,
+                                              "limit": {"context": target.context, "input": self.input(target),
                                                         "output": output}}}}},
                 "model": f"{self.PROVIDER}/{target.model}"}
         if self.small(target):
@@ -535,17 +549,18 @@ TOOLS: dict[str, Tool] = {tool.name: tool for tool in (ClaudeCode(), OpenCode(),
 
 
 def context_of(model: str, key: str, post: Post) -> int:
-    """How many positions the entry serves ``model`` for, as it says itself."""
-    status, raw = post("/v1/fjotur/count", {"requests": [{"model": model, "messages": [{"role": "user", "content": "x"}]}]},
+    """How many positions the entry serves ``model`` for, as it says itself: asked in the way that is answered on every
+    machine that has the pool's API, the driver or not."""
+    status, raw = post("/api/show", {"model": model},
                        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     if status == 0:  # nothing answered (``post_to``)
-        raise RuntimeError("the pool's API does not answer on this machine: `fjotur status` says whether its front runs, and why not")
+        raise RuntimeError("the pool's API does not answer on this machine: `fjotur status` says how this machine and its pool stand")
     if status != 200:
         raise RuntimeError(f"the entry did not say how long {model} may be ({status}): {raw[:300].decode(errors='replace')}")
-    [counted] = json.loads(raw)["counts"]
-    if "error" in counted:
-        raise RuntimeError(f"the entry does not serve {model}: {counted['error']}")
-    return int(counted["context"])
+    try:
+        return int(json.loads(raw)["model_info"]["fjotur.context_length"])
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError(f"what answered did not say how long {model} may be: is this the pool's API? {raw[:300].decode(errors='replace')}") from None
 
 
 def read_whole_each_turn(model: Mapping | None) -> str | None:

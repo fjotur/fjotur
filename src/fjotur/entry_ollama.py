@@ -188,7 +188,7 @@ class OllamaApi:
 
         def submit(sampling):
             return _Started(self._entry.submit(model, messages, kind=self._kind, equivalence=self._equivalence,
-                                               max_tokens=limit, sampling=sampling, thinking=thinking, via=http.via,
+                                               max_tokens=limit, sampling=sampling, thinking=thinking, via=http.via, caller=http.caller,
                                                **({"tools": tools} if tools else {})), http)
 
         reply = submit(Sampling(float(temperature), seed, **drawn) if temperature > 0 else Sampling(**drawn))

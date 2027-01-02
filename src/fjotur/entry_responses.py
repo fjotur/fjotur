@@ -11,7 +11,9 @@ format leaves open, or what this one does otherwise than OpenAI's own service, i
   ``background``, which need a response kept here, are refused: a client sends the whole conversation in ``input``
   (Codex does, with ``store`` false).
 - ``model``: a model served here, or any name where one model alone is served.
-- ``instructions`` and messages of the ``system`` or ``developer`` role are system text, in the order they come.
+- ``instructions`` and the messages of the ``system`` or ``developer`` role that open ``input`` are one system text, in
+  the order they come: some models' templates write one system message, at the start, and refuse any other (Codex
+  sends both). One given later is read where it stands as the user's, as in the Anthropic format.
 - ``input``: a text (the user's), or items: messages (``input_text`` and ``output_text`` parts; an image or a file is
   said to have been there, in text, as the models served here do not read them), ``function_call`` (with its
   ``namespace``, where it has one), ``function_call_output``, and ``reasoning`` (its text given back as the next
@@ -49,7 +51,7 @@ from http.server import BaseHTTPRequestHandler
 from .contract import Sampling
 from .engine import NotOffered
 from .entry import Calls, Entry, Thought, TooLong
-from .entry_http import _Bad, _Started, _drawn, _interrupted, _send, begin_stream, chunked, gone, logged_failure, read_body, submitted
+from .entry_http import _Bad, _Started, _drawn, _interrupted, _send, begin_stream, chunked, ended_at, gone, logged_failure, read_body, submitted, thinking_budget
 from .jobs import LineLost, NoRoomHere, Reading
 
 RESPONSES, COUNT = "/v1/responses", "/v1/responses/input_tokens"
@@ -62,7 +64,8 @@ _NOT_KEPT = {"previous_response_id": "a response is not kept here; send the whol
              "conversation": "a conversation is not kept here; send the whole of it in input",
              "prompt": "a stored prompt is not kept here; send its text"}
 _KNOWN = {"model", "input", "instructions", "stream", "max_output_tokens", "temperature", "top_p", "tools",
-          "tool_choice", "parallel_tool_calls", "max_tool_calls", "reasoning", "text", "background", "top_logprobs"} \
+          "tool_choice", "parallel_tool_calls", "max_tool_calls", "reasoning", "text", "background", "top_logprobs",
+          "thinking_token_budget"} \
     | _HARMLESS | set(_NOT_KEPT)
 _COUNTED = _KNOWN - {"stream"}
 # Tools of OpenAI's own kinds: left out, as nothing here gives the model them.
@@ -185,14 +188,15 @@ class ResponsesApi:
         if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2:
             raise _Bad(400, "temperature must be a number from 0 to 2")
         drawn = _drawn({k: request[k] for k in ("top_p",) if request.get(k) is not None}, temperature)
-        seed = self._new_seed() if temperature > 0 else None
+        seed, budget = self._new_seed() if temperature > 0 else None, thinking_budget(request)
 
         def submit(sampling):
             def put():
                 return self._entry.submit(
                     model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
-                    thinking=thinking, via=http.via, **({"tools": tools} if tools else {}),
+                    thinking=thinking, via=http.via, caller=http.caller, **({"tools": tools} if tools else {}),
                     **({"tool_choice": choice} if tools and choice != "auto" else {}),
+                    **({"thinking_limit": budget} if budget is not None else {}),
                 )
             return _Started(submitted(put, http, lambda: self._entry.warmth(model)) if stream else put(), http)
 
@@ -253,7 +257,7 @@ def _listed(call: Mapping) -> str:
 
 
 def _conversation(instructions, given, named: Mapping[str, tuple[str | None, str]]) -> list[dict]:
-    """The items as the entry takes them (chat completions' messages): system text where it stands, each call made
+    """The items as the entry takes them (chat completions' messages): one system text at the start, each call made
     an assistant's tool call (calls one after another in one message, with any text and thinking before them), each
     output a tool's message."""
     said: list[dict] = []
@@ -283,7 +287,13 @@ def _conversation(instructions, given, named: Mapping[str, tuple[str | None, str
         if kind == "message":
             role, content = item.get("role"), item.get("content")
             if role in ("system", "developer"):
-                said.append({"role": "system", "content": _text_of(content, "a system message's content")})
+                text = _text_of(content, "a system message's content")
+                if not said and not thought:
+                    said.append({"role": "system", "content": text})
+                elif len(said) == 1 and said[0]["role"] == "system" and not thought:
+                    said[0]["content"] += f"\n\n{text}"
+                else:  # put into the text at the start, it would change how every earlier turn begins
+                    said.append({"role": "user", "content": text})
             elif role == "user":
                 said.append({"role": "user", "content": _text_of(content, "a user's message's content")})
             elif role == "assistant":
@@ -380,7 +390,7 @@ def _usage(reply) -> dict:
     prompt = reply.prompt_tokens
     cached = max(0, min(getattr(reply, "cached_tokens", 0), prompt))
     return {"input_tokens": prompt, "input_tokens_details": {"cached_tokens": cached}, "output_tokens": reply.tokens,
-            "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": prompt + reply.tokens}
+            "output_tokens_details": {"reasoning_tokens": 0, **ended_at(reply)}, "total_tokens": prompt + reply.tokens}
 
 
 def _call_item(call: Mapping, named: Mapping[str, tuple[str | None, str]], status: str = "completed") -> dict:

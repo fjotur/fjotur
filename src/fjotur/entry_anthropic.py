@@ -31,7 +31,11 @@ what this one does otherwise than Anthropic's own service, is settled here:
 - ``tool_choice``: auto; any (a call is required); tool (that one); none (the model is not told of the tools);
   ``disable_parallel_tool_use``: only the first call is given.
 - ``thinking``: "enabled" or "adaptive" asks a model that may think to; left out or "disabled", it does not (where
-  it can be asked not to): side requests are answered without thinking.
+  it can be asked not to): side requests are answered without thinking. ``budget_tokens`` is the most the thinking may
+  be: at that length it is ended for the model, which goes on with its answer. One that leaves next to nothing of
+  ``max_tokens`` for the answer (``NO_ROOM``), or is more, is a tool's way of saying none, and is taken as not given
+  (Claude Code's documents say it sends one less than ``max_tokens`` where the length is fixed; for the models served
+  here 2.1.355 sends "adaptive", whatever is set). Anthropic's least of 1,024 is not asked for.
 - ``temperature`` left out is Anthropic's 1 (the server's setting); a seed is made for every sampled request, as
   for OpenAI's. Where the model's engine does not sample, the best token is taken, as for OpenAI's.
 - ``stop_sequences``: as OpenAI's ``stop`` (at most 4); ``stop_reason`` says which one.
@@ -69,6 +73,7 @@ BILLING = re.compile(r"^x-anthropic-billing-header:[^\n]*\n?", re.MULTILINE)
 # Anthropic's own limit: a coding tool's conversation carries every file read and every image shown since it began,
 # and one screenshot is more than the 4 MB a chat completions request may be.
 MOST_BODY = 32 * 2**20
+NO_ROOM = 1024  # a budget that leaves less than this of the answer's limit, and less than an eighth of it, is no budget
 # Fields that change nothing here. Claude Code sends context_management (to clear old thinking, which nothing here
 # keeps) and output_config's effort with every request; output_config's format would change the answer and is refused.
 _HARMLESS = {"metadata", "service_tier", "anthropic_version", "cache_control", "context_management", "output_config"}
@@ -150,6 +155,14 @@ class AnthropicMessages:
         said = True if asks and thinks is not None else False if not asks and thinks == "optional" else None
         return model, messages, tools, choice, one_call, said, dropped, unlisted
 
+    @staticmethod
+    def _budget(request: dict, limit: int) -> int | None:
+        thinking = request.get("thinking") or {}
+        budget = thinking.get("budget_tokens") if thinking.get("type") == "enabled" else None
+        if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget < 0):
+            raise _Bad(400, "thinking.budget_tokens: a whole number, 0 or more")
+        return None if budget is None or limit - budget < min(NO_ROOM, limit / 8) else budget
+
     def _count(self, http: BaseHTTPRequestHandler, request: dict) -> None:
         model, messages, tools, _, _, thinking, _, unlisted = self._asked(request, _COUNTED)
         shown = [t for t in tools or () if t["function"]["name"] not in unlisted]
@@ -171,15 +184,16 @@ class AnthropicMessages:
         if stops is not None and (not isinstance(stops, list) or len(stops) > MOST_STOPS
                                   or not all(isinstance(s, str) and s for s in stops)):
             raise _Bad(400, f"stop_sequences is a list of at most {MOST_STOPS} strings, none empty")
-        seed = self._new_seed() if temperature > 0 else None
+        seed, budget = self._new_seed() if temperature > 0 else None, self._budget(request, limit)
 
         def submit(sampling):
             def put():
                 return self._entry.submit(
                     model, messages, kind=self._kind, equivalence=self._equivalence, max_tokens=limit, sampling=sampling,
-                    thinking=thinking, via=http.via, **({"tools": tools} if tools else {}),
+                    thinking=thinking, via=http.via, caller=http.caller, **({"tools": tools} if tools else {}),
                     **({"tool_choice": choice} if tools and choice != "auto" else {}),
                     **({"unlisted": unlisted} if tools and unlisted else {}),
+                    **({"thinking_limit": budget} if budget is not None else {}),
                 )
             return _Started(submitted(put, http, lambda: self._entry.warmth(model)) if stream else put(), http)
 

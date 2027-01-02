@@ -51,7 +51,9 @@ What the format leaves open is settled here, visibly:
   ``enable_thinking`` and nothing else; asking a model for what it cannot
   do (not to think, of one that always thinks) is refused. So is a
   ``reasoning_effort`` (OpenAI's field: how hard to think) its template does
-  not take.
+  not take. ``thinking_token_budget`` (vLLM's field) is the most the thinking
+  may be: at that length it is ended for the model, which goes on with its
+  answer; the usage then says where (``thinking_ended_at``).
 
 A caller proves itself with ``Authorization: Bearer <key>``. The server
 listens on the loopback address unless told otherwise, and speaks plain
@@ -64,6 +66,10 @@ piece is awaited the connection is looked at every ``WATCH_EVERY`` seconds
 (``gone``). A stream that has said nothing for ``KEEP_ALIVE`` seconds is sent
 a comment, which clients pass by, so that nothing between them and the entry
 takes the connection for idle.
+
+A stream whose turn has not come, behind other requests, is begun once it has waited ``KEEP_ALIVE`` seconds, and sent a
+comment (``: waiting``): a client that is told nothing gives up (OpenCode after 300 seconds) and asks again, behind the
+same line. What is refused before that is refused with its own status; after it, in the stream, as an error event.
 
 A request to a model that was let go waits while it is loaded on its devices,
 tens of seconds for a large one. A stream is begun once it has waited
@@ -81,6 +87,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import math
 import queue
 import select
 import socket
@@ -95,15 +102,18 @@ from typing import Protocol
 from .contract import MOST_SEED, MOST_TOP_K, Sampling, penalty_of, top_p_of
 from .engine import NotOffered
 from .entry import Calls, Entry, Refused, StopAt, Thought, TooLong
-from .jobs import Busy, LineLost, NoRoomHere, NotServed, Outside, Reading
+from .jobs import NOT_STARTED, Busy, LineLost, NoRoomHere, NotServed, Outside, Reading
 from .own_port import OwnPortServer
 from .request_log import CALLER_HEADER, RequestLog, via_of
+from .vouched import NotVouched, caller_in
 
 MAX_BODY = 4 * 2**20
 WATCH_EVERY = 1.0  # seconds between looks at whether the caller is still there, while its answer is awaited
 KEEP_ALIVE = 10.0  # seconds a stream may say nothing before it is sent a comment
 COUNT_PATH = "/v1/fjotur/count"  # Fjotur's own, beside the format's: how long prompts are, before they are sent
 MOST_COUNTED = 1000
+LOAD_PATH = "/v1/models/load"  # a model about to be asked: its name, and nothing of what is to be asked
+LOADS_A_MINUTE = 6  # for each caller, whatever the models
 BATCH_PATHS = ("/v1/files", "/v1/batches")  # the OpenAI batch API: kept by the host, beside the format's requests
 MOST_FILE_BODY = 210 * 2**20  # a batch's file of requests (OpenAI's limit is 200 MB), with its form around it
 # Fields that are accepted and change nothing about the answer.
@@ -116,7 +126,7 @@ _DRAWN = ("top_k", "top_p", "presence_penalty", "frequency_penalty")
 MOST_PENALTY = 2
 _KNOWN = {"model", "messages", "max_tokens", "max_completion_tokens", "temperature", "seed", "stream", "kind",
           "equivalence", "chat_template_kwargs", "behind", "machines", "stop", "stream_options", "tools", "tool_choice",
-          "parallel_tool_calls", "reasoning_effort"} | _HARMLESS | set(_ONLY) | set(_DRAWN)
+          "parallel_tool_calls", "reasoning_effort", "thinking_token_budget"} | _HARMLESS | set(_ONLY) | set(_DRAWN)
 MOST_STOPS = 4  # as OpenAI takes
 
 
@@ -124,12 +134,28 @@ def _usage(reply) -> dict:
     """What an answer used, as OpenAI says it: of the prompt's tokens, how many were not read again, the line having
     begun from a beginning it kept (``prompt_tokens_details.cached_tokens``); the tokens written count the thinking
     too, and of them how many were the thinking is said apart (``completion_tokens_details.reasoning_tokens``).
-    Each only where it is not 0."""
+    Each only where it is not 0; and, where the thinking was ended for the model at the length the request gave it,
+    after how many of its tokens (``thinking_ended_at``)."""
     thought, cached = getattr(reply, "thought_tokens", 0), getattr(reply, "cached_tokens", 0)
+    thinking = {**({"reasoning_tokens": thought} if thought else {}), **ended_at(reply)}
     return {"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.tokens,
             "total_tokens": reply.prompt_tokens + reply.tokens,
             **({"prompt_tokens_details": {"cached_tokens": cached}} if cached else {}),
-            **({"completion_tokens_details": {"reasoning_tokens": thought}} if thought else {})}
+            **({"completion_tokens_details": thinking} if thinking else {})}
+
+
+def ended_at(reply) -> dict:
+    at = getattr(reply, "thinking_ended_at", None)
+    return {} if at is None else {"thinking_ended_at": at}
+
+
+def thinking_budget(request: dict) -> int | None:
+    """``thinking_token_budget`` as vLLM takes it: a length, 0 ending the thinking at once; -1 (``NO_LIMIT``), none,
+    whatever is usual for the model; None where the request does not say, which leaves it to what is usual."""
+    budget = request.get("thinking_token_budget")
+    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget < -1):
+        raise _Bad(400, "thinking_token_budget: a whole number, 0 or more, or -1 for no limit")
+    return budget
 
 
 def _drawn(request: dict, temperature: float) -> dict:
@@ -237,6 +263,8 @@ class _OpenAIErrors:
         raise _Bad(404, f"nothing at {path}")
 
     def error(self, status: int, message: str, kind: str, code: str | None = None, why=None) -> tuple[int, dict]:
+        if code is None and isinstance(why, TooLong):  # what a client goes by to shorten its conversation and go on
+            code = "context_length_exceeded"
         return status, {"error": {"message": message, "type": kind, **({"code": code} if code else {})}}
 
     def refused_in_stream(self, status: int, body: dict) -> bytes:
@@ -321,8 +349,12 @@ class EntryServer:
         batches: Callable[[str, str, str, bytes], tuple[int, str, bytes]] | None = None,
         formats: Sequence[ApiFormat] = (),
         requests: RequestLog | None = None,
+        vouches: bytes | None = None,
     ) -> None:
-        """``kind``, ``equivalence`` and ``max_tokens`` apply to requests that
+        """``vouches``: the secret by which this machine's host names the member a request is for (``vouched``); without
+        it no member's name is taken.
+
+        ``kind``, ``equivalence`` and ``max_tokens`` apply to requests that
         do not say. ``new_seed`` gives the seed for a sampling request that
         brought none; ``clock`` gives the time written into answers.
 
@@ -348,10 +380,12 @@ class EntryServer:
             if tls is None:
                 raise ValueError(f"refusing to listen on {bind} unencrypted: the key and every text would cross the network "
                                  "in the clear; give a certificate")
-        self._entry, self._models, self._key = entry, list(models), key
+        self._entry, self._models, self._key, self._vouches = entry, list(models), key, vouches
         self._defaults = {"kind": kind, "equivalence": equivalence, "max_tokens": max_tokens}
         self._new_seed, self._clock, self._batches = new_seed, clock, batches
         self._formats, self._openai, self._requests = list(formats), _OpenAIErrors(), requests
+        self._loads: dict[str, list[float]] = {}  # who asked for a model to be loaded ahead -> when, within a minute (this clock's seconds)
+        self._loads_lock = threading.Lock()
         self._unserved: list[float] = []  # when requests were turned away for want of a layout (monotonic seconds)
         outer = self
 
@@ -419,6 +453,12 @@ class EntryServer:
             given, key = http.headers.get("Authorization", ""), http.headers.get("x-api-key", "")
             if not (hmac.compare_digest(given.encode(), b"Bearer " + self._key) or hmac.compare_digest(key.encode(), self._key)):
                 raise _Bad(401, "missing or wrong key", "authentication_error")
+            try:  # who was proved, and never a name a program sends of itself (``CALLER_HEADER``)
+                http.caller = caller_in(http.headers, self._vouches)
+            except NotVouched as error:
+                raise _Bad(403, str(error), "authentication_error") from None
+            if self._entry.turned_away(http.caller):
+                raise _Bad(403, "this machine was taken out of the pool", "authentication_error")
             if api is not self._openai:
                 return api.handle(http, path)  # each format says which methods its paths take
             if path.startswith(BATCH_PATHS):
@@ -431,6 +471,8 @@ class EntryServer:
                 return _send(http, 200, {"object": "list", "data": [{"id": m, "object": "model"} for m in self._models]})
             if path == COUNT_PATH:
                 return self._count(http, self._read(http))
+            if path == LOAD_PATH:
+                return self._load_ahead(http)
             if path != "/v1/chat/completions":
                 raise _Bad(404, f"nothing at {http.path}")
             self._complete(http, self._read(http))
@@ -455,7 +497,7 @@ class EntryServer:
             # the job, by its code and with the kind of cause and how much (memory short, no device, a context past
             # the model's file): whoever asks is most often the one who can change it. Not the pool's own words:
             # they name its machines and what each holds, and a key may have been handed to anyone.
-            said, code = (("this model is not served right now" + (f" ({error.brief})" if error.brief else ""), error.code) if isinstance(error, NotServed)
+            said, code = ((NOT_STARTED if error.brief == NOT_STARTED else "this model is not served right now" + (f" ({error.brief})" if error.brief else ""), error.code) if isinstance(error, NotServed)
                           else ("this model cannot take work right now", None))
             _refuse(http, api, *api.error(503, said, "server_error", code, why=error))
         except OSError:  # the caller went away before anything was sent: its job, if any, was stopped
@@ -463,7 +505,7 @@ class EntryServer:
         except Exception:  # noqa: BLE001 - a fault of ours: said as one, not a connection that ends with nothing said
             logged_failure(f"{http.command} {path}")
             http.close_connection = True
-            if not http.answering:  # else what was sent cannot be taken back
+            if not http.answering or getattr(http, "stream_begun", False):  # (else what was sent cannot be taken back: a stream goes on to say it)
                 _refuse(http, api, *api.error(500, "this request failed here; the front's log says why", "server_error"))
         finally:
             http.keep_alive = None  # a connection may carry another request: nothing of this one's stream is kept
@@ -496,6 +538,23 @@ class EntryServer:
         http.send_header("Content-Length", str(len(data)))
         http.end_headers()
         http.wfile.write(data)
+
+    def _load_ahead(self, http: BaseHTTPRequestHandler) -> None:
+        """The model named is about to be asked: it may load meanwhile (``Entry.load_ahead``). Each caller may say so a
+        few times a minute, whatever the models, counted before anything is answered."""
+        with self._loads_lock:
+            now = time.monotonic()
+            self._loads = {who: at for who, times in self._loads.items() if (at := [t for t in times if now - t < 60])}
+            times = self._loads.setdefault(http.caller or "", [])
+            if len(times) >= LOADS_A_MINUTE:
+                after = max(1, math.ceil(60 - (now - times[0])))
+                return _refuse(http, self._openai, *self._openai.error(429, f"a model may be loaded ahead {LOADS_A_MINUTE} times a minute", "rate_limit_error"),
+                               headers={"Retry-After": str(after)})
+            times.append(now)
+        asked = self._read(http)
+        if set(asked) != {"model"} or not isinstance(asked["model"], str):
+            raise _Bad(400, "loading a model ahead takes its name, as model, and nothing else")
+        _send(http, 202, {"model": asked["model"], "state": self._entry.load_ahead(asked["model"])})
 
     def _count(self, http: BaseHTTPRequestHandler, asked: dict) -> None:
         """How long each of several requests' prompts is, as its model reads it, and how many positions the model is
@@ -563,6 +622,7 @@ class EntryServer:
         effort = request.get("reasoning_effort")
         if effort is not None and not isinstance(effort, str):
             raise _Bad(400, "reasoning_effort must be a word")
+        budget = thinking_budget(request)
         stops = request.get("stop")
         stops = [stops] if isinstance(stops, str) else stops
         if stops is not None and (not isinstance(stops, list) or not 0 < len(stops) <= MOST_STOPS
@@ -587,13 +647,16 @@ class EntryServer:
                 return self._entry.submit(
                     model, messages, kind=request.get("kind", self._defaults["kind"]),
                     equivalence=request.get("equivalence", self._defaults["equivalence"]), max_tokens=limit, sampling=sampling,
-                    thinking=thinking, behind=behind, via=http.via, **({"machines": machines} if machines is not None else {}),
+                    thinking=thinking, behind=behind, via=http.via, caller=http.caller, **({"machines": machines} if machines is not None else {}),
                     **({"effort": effort} if effort is not None else {}),
+                    **({"thinking_limit": budget} if budget is not None else {}),
                     **({"tools": tools} if tools is not None else {}),
                     **({"tool_choice": choice} if choice != "auto" else {}),
                 )
             return _Started(submitted(put, http, lambda: self._entry.warmth(model)) if stream else put(), http)
 
+        if stream:
+            http.keep_alive = begun_after(http, KEEP_ALIVE)
         reply, used = submit(Sampling(float(temperature), seed, **drawn) if temperature > 0 else Sampling(**drawn)), None
         # A device that does not sample (an old phone app): its best tokens, said so. Not where more was asked for
         # than a temperature: what a model's makers say it is to be drawn with is not dropped, even said so.
@@ -886,6 +949,19 @@ def begin_stream(http: BaseHTTPRequestHandler) -> None:
             chunked(http, b": keep-alive\n\n")
 
     http.keep_alive = keep_alive
+
+
+def begun_after(http: BaseHTTPRequestHandler, seconds: float) -> Callable[[object], None]:
+    """What is called while a stream's first piece is awaited (``_Started``): once ``seconds`` have gone by from now the
+    stream is begun and says that it waits; from then on ``begin_stream``'s own keeps it."""
+    asked = time.monotonic()
+
+    def keep_alive(_reply) -> None:
+        if time.monotonic() - asked >= seconds:
+            begin_stream(http)
+            chunked(http, b": waiting\n\n")
+
+    return keep_alive
 
 
 def read_body(http: BaseHTTPRequestHandler, most: int = MAX_BODY) -> dict:
