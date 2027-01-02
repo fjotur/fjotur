@@ -192,6 +192,29 @@ def test_every_pinned_model_says_how_long_a_request_may_be_and_none_is_short_but
     assert {name: context for name, context in said.items() if context < 8192} == SHORT_FILES
 
 
+def test_what_is_said_of_writing_code_with_a_model_is_no_part_of_which_model_it_is():
+    entry = {"layers": 2, "original": {"repo": "o/m", "revision": "a" * 40, "files": {}}}
+    of = lambda *said: catalog.parse(json.dumps({"models": {f"o/m{i}": {**entry, **more} for i, more in enumerate(said)}}))  # noqa: E731
+    models = of({}, {"coding": "no"}, {"coding": "recommended"})
+    assert [m.coding for m in models.values()] == [None, "no", "recommended"]
+    assert len({m.fingerprint for m in models.values()}) == 1  # a pool with machines on versions that say otherwise goes on
+    with pytest.raises(ValueError, match="coding is one of no, recommended"):
+        of({"coding": "yes"})
+    with pytest.raises(ValueError, match="one model at most is recommended"):
+        of({"coding": "recommended"}, {"coding": "recommended"})
+
+
+def test_that_a_model_is_slow_without_a_card_is_no_part_of_which_model_it_is():
+    entry = {"layers": 2, "original": {"repo": "o/m", "revision": "a" * 40, "files": {}}}
+    of = lambda more: catalog.parse(json.dumps({"models": {"o/m": {**entry, **more}}}))["o/m"]  # noqa: E731
+    assert of({"slow_without_card": True}).fingerprint == of({}).fingerprint
+
+
+def test_the_models_that_say_something_of_writing_code_are_those_tried():
+    said = {name: model.coding for name, model in catalog.shipped().items() if model.coding is not None}
+    assert said == {"Qwen/Qwen2.5-0.5B-Instruct": "no", "Qwen/Qwen2.5-1.5B-Instruct": "no", "Qwen/Qwen4-35B-A3B": "recommended"}
+
+
 def test_every_pinned_model_names_its_weights_and_the_two_ways_cannot_be_taken_for_each_other():
     from fjotur.models import catalog
 
@@ -241,3 +264,33 @@ def test_how_much_of_a_file_is_held_is_read_from_the_file_as_it_is_pinned(tmp_pa
     assert in_memory_of(tmp_path / "plain.npz") is None
     whole = (tmp_path / "tabled.npz").stat().st_size
     assert whole - 10_300 < in_memory_of(tmp_path / "tabled.npz") < whole - 10_000
+
+
+def test_a_retired_model_keeps_its_fingerprint_and_its_files_and_names_one_still_offered():
+    entry = {"layers": 2, "original": {"repo": "o/m", "revision": "a" * 40, "files": {"config.json": {"size": 1, "sha256": "b" * 64}}}}
+    of = lambda **models: catalog.parse(json.dumps({"models": {f"o/{name}": {**entry, **more} for name, more in models.items()}}))  # noqa: E731
+    before, after = of(old={}, new={}), of(old={"retired": {"instead": "o/new"}}, new={})
+    assert after["o/old"].instead == "o/new" and after["o/old"].files == before["o/old"].files
+    assert after["o/old"].fingerprint == before["o/old"].fingerprint  # machines on versions before and after go on together
+    assert catalog.offered(after) == ["o/new"] and catalog.offered(before) == ["o/new", "o/old"]
+    for wrong in ({"instead": "o/none"}, {"instead": "o/old"}, {"instead": "o/older"}):
+        with pytest.raises(ValueError, match="retired"):
+            of(old={"retired": wrong}, older={"retired": {"instead": "o/new"}}, new={})
+    with pytest.raises(KeyError):
+        of(old={"retired": {}}, new={})
+
+
+def test_no_model_a_new_pool_is_given_unless_told_is_retired():
+    from fjotur.setup import DEFAULT_MODEL, DEFAULTS_BY_LENDABLE
+
+    assert {DEFAULT_MODEL, *(name for _, name in DEFAULTS_BY_LENDABLE)} <= set(catalog.offered(catalog.shipped()))
+
+
+def test_what_is_set_by_hand_in_an_entry_is_kept_when_it_is_pinned_again():
+    from importlib import resources
+
+    from fjotur.models import pin
+
+    shipped = json.loads(resources.files("fjotur.models").joinpath("catalog.json").read_text(encoding="utf-8"))["models"]
+    made_by_pinning = {"layers", "original", "whole", "guessing"}
+    assert {field for entry in shipped.values() for field in entry} - made_by_pinning <= set(pin.KEPT)

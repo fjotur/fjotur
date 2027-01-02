@@ -12,6 +12,7 @@ from fjotur.coordinate import generate, helper_job
 from fjotur.dispatch import HelpTheWaiting
 from fjotur.engine import CannotTakeBack, EngineError, NoRoom
 from fjotur.jobs import JobQueue
+from fjotur.starts import TALKING_S
 
 WHOLE = ChunkRef("m")
 FRONT, BACK = ChunkRef("m", Part(0, 2, True, False)), ChunkRef("m", Part(2, None, False, True))
@@ -679,6 +680,73 @@ def test_where_jobs_cannot_be_taken_back_a_new_conversation_is_kept_where_it_par
     assert turn(queue, "f", new_conversation(9))[1] == len(OPENING)
 
 
+def test_a_conversation_summed_up_by_another_goes_on_from_its_instructions_though_nothing_else_of_it_is_kept():
+    """As OpenCode 1.19.6 does on a line that keeps one conversation: the summary is asked for as a conversation with other
+    instructions and no tools, and takes the one's place; then the first goes on, summed up, under its own again."""
+    engine = KeepsAMatrix()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=1, keep_least=1, goes_back=0, keep_common=1)
+
+    def asked(name, tokens, begins=len(OPENING)):
+        reply = queue.submit(name, tokens, 5, begins=begins)
+        return [item[0] for item in reply if isinstance(item, tuple)], reply.reused
+
+    first, reused = asked("one", new_conversation(1))
+    assert first == fresh(new_conversation(1), 5) and reused == 0 and engine.history[(WHOLE, "one@common")] == OPENING
+    longer = new_conversation(1) + first + [41, 42]
+    assert asked("two", longer) == (fresh(longer, 5), len(new_conversation(1) + first) - 1)
+    summary = [600, 601] + [700 + n for n in range(60)]
+    assert asked("summary", summary, begins=0) == (fresh(summary, 5), 0)
+    assert "two@read" not in kept_on(engine) and "one@common" in kept_on(engine)  # it took the conversation's place, not that
+    summed_up = OPENING + [90, 91, 92, 93]
+    assert asked("three", summed_up) == (fresh(summed_up, 5), len(OPENING))
+    assert queue.kept_in_common == 1  # the same instructions are not kept twice
+
+
+def test_with_one_place_in_common_a_short_beginning_does_not_take_a_long_ones_while_that_is_in_use():
+    engine, now = KeepsAMatrix(), [0.0]
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=1, keep_least=4, goes_back=0, keep_common=1)
+    queue._starts._clock = lambda: now[0]
+    title = list(range(700, 712))  # another request's own instructions, less than half as long
+
+    def asked(name, tokens, begins):
+        reply = queue.submit(name, tokens, 5, begins=begins)
+        return [item[0] for item in reply if isinstance(item, tuple)], reply.reused
+
+    asked("one", new_conversation(1), len(OPENING))
+    for n in range(3):
+        assert asked(f"title-{n}", [*title, 800 + n, 900 + n], len(title)) == (fresh([*title, 800 + n, 900 + n], 5), 0)
+        assert asked(f"new-{n}", new_conversation(2 + n), len(OPENING))[1] == len(OPENING)
+    assert queue.kept_in_common == 1  # copied once
+    now[0] += TALKING_S + 1
+    asked("title-3", [*title, 1, 2], len(title))
+    assert asked("title-4", [*title, 3, 4], len(title))[1] == len(title)  # nobody has used the long one lately: it gives way
+
+
+def test_a_batch_takes_no_place_of_a_conversation_someone_may_go_on_with_and_has_all_of_it_once_they_have_left():
+    engine, now = KeepsAMatrix(), [0.0]
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=1, keep_least=1, goes_back=0, keep_common=1)
+    queue._starts._clock = lambda: now[0]
+
+    def asked(name, tokens, kind="interactive", caller=""):
+        reply = queue.submit(name, tokens, 5, kind=kind, caller=caller)
+        return [item[0] for item in reply if isinstance(item, tuple)], reply.reused
+
+    first, _ = asked("one", FIRST)
+    pieces = [[500 + n, 600 + n, 700 + n, 800 + n] for n in range(3)]
+    for n, piece in enumerate(pieces):  # a batch's jobs in between: answered as ever, and none of them kept
+        assert asked(f"piece-{n}", piece, "batch", "somebody") == (fresh(piece, 5), 0)
+        assert kept_on(engine) == ["one", "one@read"]
+    longer = FIRST + first + [41, 42]
+    written, reused = asked("two", longer)
+    assert written == fresh(longer, 5) and reused >= len(FIRST) - 1  # the next turn reads only what is new
+    now[0] += TALKING_S + 1  # they have gone: the batch's own are kept, for its jobs that begin alike
+    asked("piece-3", OPENING + [1, 2, 3], "batch", "somebody")
+    assert "piece-3" in kept_on(engine) and "two" not in kept_on(engine)
+    asked("piece-4", OPENING + [4, 5, 6], "batch", "somebody")
+    assert asked("piece-5", OPENING + [7, 8, 9], "batch", "somebody")[1] == len(OPENING)
+    assert asked("three", FIRST)[0] == first and {"three", "three@read"} <= set(kept_on(engine))  # and someone's again takes their place
+
+
 def test_where_jobs_go_back_a_few_tokens_a_new_conversation_is_kept_where_it_parts_too():
     engine, queue = ring_queue(2)
     a, b, c = (OPENING + [n] * 6 for n in (1, 2, 3))  # they part further back than a job goes
@@ -805,3 +873,169 @@ def test_a_prompt_that_another_kept_prompt_begins_with_all_of_is_kept_as_read_on
     shorter = OPENING + [1, 2]  # parts from a's nowhere before its own last token: what is kept of it as read is that
     assert turn(queue, "b", shorter) == (fresh(shorter, 5), 0)
     assert kept_on(engine) == ["a", "a@read", "b", "b@read"] and queue.kept_in_common == 0
+
+
+def asked(queue, name, tokens, caller, n=5):
+    answer = queue.submit(name, tokens, n, caller=caller)
+    return [item[0] for item in answer if isinstance(item, tuple)], answer.reused
+
+
+@pytest.mark.parametrize("goes_back", [None, 0])
+def test_what_is_kept_of_one_caller_is_no_beginning_for_another(goes_back):
+    """Neither the conversation nor what several of one caller's have in common: how soon an answer comes would tell what
+    another had asked, a guess at a time."""
+    engine = FakeEngine() if goes_back is None else KeepsAMatrix()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=goes_back, keep_common=1)
+    asked(queue, "a1", new_conversation(1), "m:ada")
+    asked(queue, "a2", new_conversation(2), "m:ada")
+    assert queue.kept_in_common == (0 if goes_back is None else 1)
+    for name, tokens, caller in (("b", new_conversation(1), "m:bo"), ("c", new_conversation(3), "m:cy")):
+        assert asked(queue, name, tokens, caller) == (fresh(tokens, 5), 0)
+    assert asked(queue, "a3", new_conversation(4), "m:ada")[1] > 0  # and the caller's own still is
+
+
+@pytest.mark.parametrize("goes_back", [None, 0])
+def test_a_caller_taken_out_leaves_nothing_kept_and_the_others_do(goes_back):
+    engine = FakeEngine() if goes_back is None else KeepsAMatrix()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1, goes_back=goes_back)
+    asked(queue, "a", FIRST, "m:ada")
+    wrote, _ = asked(queue, "b", FIRST + [77], "m:bo")
+    assert queue.forget_caller("m:ada") == (1 if goes_back is None else 2)
+    assert [job for job in kept_on(engine) if job.startswith("a")] == [] and [job for job in kept_on(engine) if job.startswith("b")]
+    assert asked(queue, "b2", FIRST + [77] + wrote + [40], "m:bo")[1] > 0
+    assert queue.forget_caller("m:nobody") == 0
+    assert asked(queue, "a2", FIRST, "m:ada")[1] == 0  # what of its still comes begins from nothing, and is not kept
+    assert not [job for job in kept_on(engine) if job.startswith("a2")]
+
+
+def test_a_job_that_still_writes_as_its_caller_is_taken_out_is_not_kept():
+    engine = Stepped()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=4, keep_least=1)
+    answer = queue.submit("a", FIRST, 5, caller="m:ada")
+    engine.let(1)
+    next(answer)
+    queue.forget_caller("m:ada")
+    engine.let(20)
+    assert len(list(answer)) == 4
+    until = time.monotonic() + 5
+    while kept_on(engine) and time.monotonic() < until:
+        time.sleep(0.01)
+    assert kept_on(engine) == []
+
+
+class Holds(KeepsAMatrix):
+    """A device with room for so many jobs' states and no more, that counts how many it held at the most."""
+
+    def __init__(self, most):
+        super().__init__()
+        self.most_states, self.at_most = most, 0
+
+    def _another(self, ref, job):
+        held = {j for (r, j) in self.history if r == ref} | {job}
+        if len(held) > self.most_states:
+            raise NoRoom(f"no room for {job}")
+        self.at_most = max(self.at_most, len(held))
+
+    def run(self, ref, job, **kwargs):
+        self._another(ref, job)
+        return super().run(ref, job, **kwargs)
+
+    def fork(self, ref, job, as_job, upto=None):
+        self._another(ref, as_job)
+        return super().fork(ref, job, as_job, upto)
+
+
+@pytest.mark.parametrize("written_back", [True, False])
+def test_one_conversation_kept_never_takes_more_at_once_than_a_seat_and_its_two_states(written_back):
+    """The copy of a turn's read prompt was made before the turn before was let go: a state more than the line was laid
+    out for, from the second turn on. A device with no room for it kept none, and said nothing: where a program sends
+    the answers back changed, each turn went on from the first one's prompt and read more and more again."""
+    engine = Holds(3)
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=1, keep_least=1, goes_back=0)
+    prompt, before = list(range(100, 130)), 0
+    for n in range(6):
+        wrote, reused = turn(queue, f"t{n}", prompt)
+        assert wrote == fresh(prompt, 5) and reused >= before  # all of the turn before's prompt but its last token at the least
+        before = len(prompt) - 1
+        prompt = prompt + (wrote if written_back else wrote[2:]) + [40 + n] * 10
+    assert engine.at_most == 3 and queue.not_kept == 0
+
+
+def test_where_the_copy_cannot_be_made_the_next_turn_still_goes_on_from_the_state_this_one_began_from():
+    class Refuses(KeepsAMatrix):
+        refusing = False
+
+        def fork(self, ref, job, as_job, upto=None):
+            if self.refusing and as_job.endswith("@read"):
+                raise NoRoom(f"no room for {as_job}")
+            super().fork(ref, job, as_job, upto)
+
+    engine = Refuses()
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=engine), WHOLE)], 1, keep=1, keep_least=1, goes_back=0)
+    first = list(range(100, 130))
+    wrote, _ = turn(queue, "a", first)
+    second = first + wrote[2:] + [40] * 10  # (sent back changed: only the prompt as read is of use)
+    engine.refusing = True
+    wrote, reused = turn(queue, "b", second)
+    assert wrote == fresh(second, 5) and reused == len(first) - 1
+    assert queue.not_kept == 1 and "no room for b@read" in queue.not_kept_why
+    engine.refusing = False
+    third = second + wrote[2:] + [41] * 10
+    wrote, reused = turn(queue, "c", third)
+    assert wrote == fresh(third, 5) and reused == len(first) - 1  # not the whole of it again
+    assert set(kept_on(engine)) == {"c", "c@read"}  # and nothing is left behind that nobody accounts for
+
+
+MARKS = [901, 902]  # what gives the model its turn: the last tokens of every prompt here
+
+
+def opened(queue, name, tokens, n=5, caller=""):
+    """Asks with ``tokens`` and the marks that open an answer after them; what was written, and what was not read again."""
+    given = queue.submit(name, [*tokens, *MARKS], n, opening=len(MARKS), caller=caller)
+    return [item[0] for item in given if isinstance(item, tuple)], given.reused
+
+
+def test_a_prompt_is_kept_as_it_stood_before_the_marks_that_open_its_answer():
+    """So a request with another message in the answer's place (a tool that asks for a summary) begins with all of it."""
+    engine, queue = matrix_queue(goes_back=0)
+    one, _ = opened(queue, "one", FIRST)
+    assert one == fresh(FIRST + MARKS, 5)
+    assert engine.history[(WHOLE, "one@read")] == FIRST
+    summary = FIRST + [700, 701]
+    said, reused = opened(queue, "two", summary)
+    assert reused == len(FIRST) and said == fresh(summary + MARKS, 5)
+
+
+def test_what_two_ways_on_begin_with_stays_for_the_next_and_takes_no_copy():
+    engine, queue = matrix_queue(goes_back=0)
+    opened(queue, "one", FIRST)
+    opened(queue, "two", FIRST + [700, 701])  # goes on otherwise than with one's answer
+    assert "one@read" in kept_on(engine) and "one" not in kept_on(engine)  # its answer has no one to go on from it
+    assert not [job for job in kept_on(engine) if job.endswith("@common")] and queue.kept_in_common == 0
+    other = FIRST + [800, 801, 802]
+    said, reused = opened(queue, "three", other)
+    assert reused == len(FIRST) and said == fresh(other + MARKS, 5)
+
+
+def test_a_turn_that_goes_on_with_the_answer_as_written_begins_from_the_answer_and_nothing_is_kept_in_common():
+    engine, queue = matrix_queue(goes_back=0)
+    one, _ = opened(queue, "one", FIRST)
+    onward = FIRST + MARKS + one + [40, 41]
+    said, reused = opened(queue, "two", onward)
+    assert reused == len(FIRST + MARKS + one) - 1 and said == fresh(onward + MARKS, 5)  # (its last token was written, not read)
+    assert kept_on(engine) == ["two", "two@read"]
+
+
+def test_a_job_carried_to_another_line_is_kept_before_its_prompt_s_marks_and_not_before_what_it_wrote():
+    engine, queue = matrix_queue(goes_back=0)
+    given = queue.submit("one", [*FIRST, *MARKS, 31, 32], 3, prompt_ends=len(FIRST + MARKS), opening=len(MARKS))
+    list(given)
+    assert engine.history[(WHOLE, "one@read")] == FIRST
+
+
+@pytest.mark.parametrize("opening", [0, 2])
+def test_where_a_job_can_be_taken_back_the_marks_change_nothing(opening):
+    queue = JobQueue(HelpTheWaiting(), [(device(engine=FakeEngine()), WHOLE)], 1, keep=4, keep_least=1, goes_back=None)
+    list(queue.submit("one", FIRST + MARKS, 5, opening=opening))
+    given = queue.submit("two", FIRST + [700], 5, opening=opening)
+    assert [item[0] for item in given if isinstance(item, tuple)] == fresh(FIRST + [700], 5) and given.reused == len(FIRST)

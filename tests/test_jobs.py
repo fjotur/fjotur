@@ -1,7 +1,9 @@
 """The line of waiting jobs: dispatch decisions carried out on devices that
 need no model, in this process and behind connections."""
 
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from fake_engine import FakeEngine, Stepped
@@ -12,7 +14,7 @@ from fjotur.contract import ChunkRef, Part, Slot
 from fjotur.coordinate import generate, helper_job
 from fjotur.dispatch import HelpTheWaiting
 from fjotur.engine import EngineError
-from fjotur.jobs import JobQueue, LineLost
+from fjotur.jobs import ENDING_S, JobQueue, LineLost
 
 WHOLE = ChunkRef("m")
 FRONT = ChunkRef("m", Part(0, 2, True, False))
@@ -589,6 +591,90 @@ def test_the_wait_for_a_seat_is_reckoned_from_how_long_the_last_jobs_held_theirs
     for answer in (second, third, batch):
         list(answer)
     assert until(lambda: jobs.idle())
+
+
+def ends_when_let(agent):
+    """The device says a job has ended only once it is let: the moment between an answer's last token and that."""
+    let, idle = threading.Event(), agent.idle
+
+    def slowly(*asked):
+        assert let.wait(10)
+        return idle(*asked)
+
+    agent.idle = slowly
+    return let
+
+
+@pytest.mark.parametrize("ending", ["answered whole", "its reader left"])
+def test_a_seat_whose_job_writes_no_more_is_no_wait_for_whoever_asks_next(device, ending):
+    """One person's tool asks again the moment it has the answer. The seat is given up a little later, and by the last
+    answers, five minutes each, the next was told to come back in two and a half minutes."""
+    m, engine = device("m", WHOLE, engine=Stepped())
+    now = [0.0]
+    jobs = JobQueue(HelpTheWaiting(), [(m, WHOLE)], main_seats=1, clock=lambda: now[0])
+    jobs._held_for.extend([300.0] * 3)
+    first = jobs.submit("a", PROMPT, N)
+    assert until(lambda: jobs.free_seats() == 0) and jobs.expected_wait() == pytest.approx(150.0)  # still being written
+    let = ends_when_let(m)
+    if ending == "answered whole":
+        engine.let(N)
+        assert len(list(first)) == N
+    else:
+        engine.let(1)
+        next(iter(first))
+        first.close()
+    assert jobs.free_seats() == 0 and jobs.expected_wait() == 0.0
+    now[0] = ENDING_S - 1
+    assert jobs.expected_wait() == 0.0
+    now[0] = ENDING_S  # its device does not say that it ended: when the seat will be free is not known any more than before
+    assert jobs.expected_wait() == pytest.approx(150.0)
+    now[0] = 0.0
+    second = jobs.submit("b", [9, 9], N)
+    assert jobs.waiting() == ["b"] and jobs.expected_wait() == pytest.approx(150.0)  # a third would wait for b
+    engine.let(2 * N)
+    let.set()
+    assert len(list(second)) == N
+
+
+@pytest.mark.parametrize("ending", ["the main line wrote it", "the helper wrote it", "its reader left", "its reader left in the middle"])
+def test_nor_is_the_seat_of_a_job_that_a_helper_computes_as_well(device, ending):
+    """A job that waited has a copy on a helper, and one on the main line once a seat is free. Whichever's answer is
+    used, the seat is about to be free from then on, though the job itself is done with before the other copy has stopped."""
+    m, main = device("m", WHOLE, engine=Stepped())
+    h, helper = device("h", WHOLE, engine=Stepped())
+    jobs = JobQueue(HelpTheWaiting(), [(m, WHOLE)], 1, {"h": ([(h, WHOLE)], 1)})
+    jobs._held_for.extend([300.0] * 3)
+    first, both = jobs.submit("a", PROMPT, N), jobs.submit("b", [9, 9], N)
+    assert until(lambda: jobs.copies["started"] == 1)
+    main.let(N)
+    assert len(list(first)) == N and until(lambda: "b" in jobs._on_main)
+    let = ends_when_let(m)
+    if ending == "its reader left":
+        both.close()  # with nothing of either copy read yet
+    elif ending == "its reader left in the middle":
+        main.let(1)
+        next(iter(both))
+        both.close()
+    else:
+        (main if ending == "the main line wrote it" else helper).let(N)
+        assert len(list(both)) == N
+    assert jobs.expected_wait() == 0.0
+    let.set()
+    main.let(5 * N)
+    helper.let(5 * N)
+    assert until(lambda: jobs.free_seats() == 1) and not jobs._ending
+
+
+def test_a_seat_that_was_lost_is_taken_off_once():
+    jobs = JobQueue(HelpTheWaiting(), [(device_named("pc.card"), WHOLE)], main_seats=2)
+    jobs._held_for.extend([300.0] * 3)
+    with jobs._lock:  # as a job whose device could not be asked whether it ended leaves it
+        jobs._on_main.add("gone")
+        jobs._ending["gone"] = jobs._clock()  # it wrote no more just before: nor is its seat about to be free
+        jobs._seat_lost(SimpleNamespace(name="gone"))
+    assert jobs.free_seats() == 1 and jobs.expected_wait() == 0.0
+    jobs._on_main.add("busy")  # the other is held as well: one ahead, over the one seat there is, and never fewer than none
+    assert jobs.free_seats() == 0 and jobs.expected_wait() == pytest.approx(150.0)
 
 
 def test_no_room_is_said_in_one_sentence_with_the_numbers_the_device_gave():

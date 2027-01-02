@@ -124,6 +124,81 @@ def test_cancel_reaches_the_unit_and_stops_its_command(pool):
     assert not subprocess.run(["pgrep", "-f", mark], capture_output=True, text=True).stdout.strip()
 
 
+def test_a_unit_says_to_its_host_how_many_jobs_run_on_it_and_none_once_they_have_ended(pool):
+    """What the page's "update this machine" goes by on a machine that runs jobs for another one's job service: read the
+    way its host reads it, from the lines the unit itself says."""
+    from fjotur.host.supervise import Supervisor
+
+    folder, desk, runner, program, units, tmp, lines = pool
+    told = lambda: [json.loads(line[len("JOBS NOW "):]) for line in lines if line.startswith("JOBS NOW ") and "queued" not in line]  # noqa: E731 - not the job service's own
+    assert told() == [{"running": 0}]
+    seconds = [f"30.{secrets.randbelow(10**6)}" for _ in range(2)]  # this run's own: another run of these tests may be on the machine too
+    for n, s in enumerate(seconds):
+        desk.submit("owner", job(f"told{n}", ["/bin/sleep", s], requires={"platform": "linux-x86_64"}))
+    end = time.monotonic() + 60
+    while len(program.attempts) < 2 and time.monotonic() < end:
+        runner.step()
+        time.sleep(0.05)
+    assert told()[-1] == {"running": 2}, lines
+    host = Supervisor({"pc.programs": ["unit"]}, lambda c: type("P", (), {"stdout": [], "pid": 1, "poll": lambda self: None})(), lambda s: None)
+    host.step()
+    host._pass_on(host.workers["pc.programs"], type("P", (), {"stdout": [line + "\n" for line in lines if '"queued"' not in line]})())
+    assert host.snapshot()["pc.programs"]["jobs_now"] == {"running": 2}
+    for n in range(2):
+        desk.cancel("owner", f"told{n}")
+        drive(runner, folder, "owner", f"told{n}")
+    end = time.monotonic() + 10
+    while program.attempts and time.monotonic() < end:
+        time.sleep(0.05)
+    time.sleep(0.2)  # it is said just after
+    assert told()[-1] == {"running": 0}, lines
+
+
+def test_a_unit_being_updated_takes_no_new_job_lets_the_one_it_has_go_on_and_takes_them_again_after(pool):
+    folder, desk, runner, program, units, tmp, lines = pool
+    [unit] = units.connected()
+    marks = [f"30.{secrets.randbelow(10**6)}" for _ in range(2)]  # this run's own: another run of these tests may be on the machine too
+    desk.submit("owner", job("before", ["/bin/sleep", marks[0]], requires={"platform": "linux-x86_64"}))
+    drive(runner, folder, "owner", "before", until=("running",))
+    end = time.monotonic() + 30
+    while not program.attempts and time.monotonic() < end:
+        time.sleep(0.05)
+    program.memory.take(json.dumps({"no_new_jobs": "this machine is being updated"}))
+    desk.submit("owner", job("after", ["/bin/sleep", marks[1]], requires={"platform": "linux-x86_64"}))
+    said = "pc.programs takes no new job for now: this machine is being updated"
+    end = time.monotonic() + 30  # at first it may be sent there, and comes back uncounted; then the job service knows
+    while not ((state := folder.state("owner", "after")) and state["state"] == "queued" and said in state["waiting"]) and time.monotonic() < end:
+        runner.step()
+        time.sleep(0.05)
+    assert said in state["waiting"], (state, lines)
+    assert {a["end"] for a in state["attempts"]} <= {"yielded"} and len(program.attempts) == 1
+    assert folder.state("owner", "before")["state"] == "running" and unit.not_now
+    program.memory.take(json.dumps({"no_new_jobs": None}))  # it failed, say
+    drive(runner, folder, "owner", "after", until=("running",))
+    for key in ("before", "after"):
+        desk.cancel("owner", key)
+        drive(runner, folder, "owner", key)
+
+
+def test_where_the_job_service_s_own_machine_is_updated_no_job_starts_anywhere(pool):
+    """It ends with the update, and with it every job it has given out."""
+    from fjotur.job.host_memory import HostMemory
+
+    folder, desk, runner, program, units, tmp, lines = pool
+    runner.memory = HostMemory()
+    runner.memory.take(json.dumps({"no_new_jobs": "this machine is being updated"}))
+    desk.submit("owner", job("here", ["/usr/bin/true"]))
+    desk.submit("owner", job("far", ["/usr/bin/true"], requires={"platform": "linux-x86_64"}))
+    for _ in range(5):
+        runner.step()
+        time.sleep(0.05)
+    for key in ("here", "far"):
+        state = folder.state("owner", key)
+        assert state["state"] == "queued" and "this machine is being updated" in state["waiting"], state
+    runner.memory.take(json.dumps({"no_new_jobs": None}))
+    assert drive(runner, folder, "owner", "here")["state"] == drive(runner, folder, "owner", "far")["state"] == "done"
+
+
 def test_a_unit_that_yields_puts_the_job_back_without_counting_it(pool):
     folder, desk, runner, program, units, tmp, lines = pool
     seconds = f"30.{secrets.randbelow(10**6)}"  # this run's own: another run of these tests may be on the machine too
@@ -445,6 +520,23 @@ def test_a_job_naming_several_platforms_runs_here_and_on_units_wherever_there_is
         desk.cancel("owner", f"spread{n}")
     for n in range(4):
         assert drive(runner, folder, "owner", f"spread{n}")["state"] == "cancelled"
+
+
+def test_a_cancel_that_comes_as_an_attempt_ends_is_not_lost(pool):
+    """The attempt has put its job back in the line and is not let go of yet: it no longer looks whether it is cancelled."""
+    folder, desk, runner, program, units, tmp, lines = pool
+    desk.submit("owner", job("between", ["/bin/sleep", f"30.{secrets.randbelow(10**6)}"], requires={"platform": "linux-x86_64"}))
+    drive(runner, folder, "owner", "between", until=("running",))
+    attempt = next(iter(runner.remote.values()))
+    let_go, go = attempt.unit.let_go, threading.Event()
+    attempt.unit.let_go = lambda name: (go.wait(30), let_go(name))
+    attempt.memory_stop = 1  # stopped, and not counted: back in the line
+    drive(runner, folder, "owner", "between", until=("queued",))
+    desk.cancel("owner", "between")
+    runner.step()
+    assert attempt.cancel.is_set() and folder.state("owner", "between")["state"] == "queued"
+    go.set()
+    assert drive(runner, folder, "owner", "between", seconds=10)["state"] == "cancelled"
 
 
 def test_a_unit_stops_its_newest_job_when_its_host_asks_for_memory_back_and_the_job_goes_back_uncounted(pool):

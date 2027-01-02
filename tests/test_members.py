@@ -194,7 +194,16 @@ def test_a_member_asks_which_models_the_pool_serves_and_only_a_coordinator_says_
         credential, at = members.take_invite(members.invite(folder, "mbp", address(point)))
         assert members.pool_models(at, credential) is None  # the front has not said yet
         MeetingPointClient(point.address, b"front-secret", "c:front").say_serving([{"name": "o/m", "fingerprint": "abc"}])
-        assert members.pool_models(at, credential) == [{"name": "o/m", "fingerprint": "abc"}]
+        assert members.pool_models(at, credential) == [{"name": "o/m", "fingerprint": "abc"}] and members.ask_pool(at, credential)["coming"] == []
+        later = [{"name": "o/later", "fingerprint": "def"}]  # what the pool's owner has downloaded without serving it
+        MeetingPointClient(point.address, b"front-secret", "c:front").say_serving([{"name": "o/m", "fingerprint": "abc"}], later)
+        asks = [{"id": "a" * 32, "model": "o/m", "left_s": 30.0, "machines": ["mbp"]}, {"id": "b" * 32, "model": "o/m", "left_s": 30.0, "machines": ["pc"]}]
+        MeetingPointClient(point.address, b"front-secret", "c:front").say_serving([{"name": "o/m", "fingerprint": "abc"}], later, asks)
+        told = members.ask_pool(at, credential)["delete"]  # only what is asked of this machine, and how long it stands
+        assert [(one["id"], one["model"]) for one in told] == [("a" * 32, "o/m")] and 20 < told[0]["left_s"] <= 30 and set(told[0]) == {"id", "model", "left_s"}
+        with pytest.raises(Exception):  # a member asks no other to delete anything
+            members.ask(point.address, credential.identity(), credential.secret, {"ask": "serving", "models": [], "delete": asks})["serving"]
+        assert members.ask_pool(at, credential)["coming"] == later and members.pool_models(at, credential) == [{"name": "o/m", "fingerprint": "abc"}]
         invite = members.decode_invite(members.invite(folder, "pc", address(point)))
         assert "refused" in members.ask(point.address, f"j:{invite['c']}", invite["k"], {"models": True})  # an invite only joins
         with pytest.raises(Exception):  # a member does not say what the pool serves
@@ -207,6 +216,65 @@ def test_a_member_asks_which_models_the_pool_serves_and_only_a_coordinator_says_
         assert list(reports) == ["mbp"] and reports["mbp"]["disk_free_bytes"] == 5 and reports["mbp"]["reported_at"] > 0
     finally:
         point.close()
+
+
+def test_a_machine_that_left_or_was_taken_out_is_no_longer_listed_and_one_that_is_only_silent_is(tmp_path):
+    from fjotur.transport import MeetingPointClient
+
+    folder = tmp_path / "pool"
+    members.create(folder)
+    point = MeetingPoint(None, members=Members(folder), coordinators={"c:front": b"front-secret"})
+    try:
+        front = MeetingPointClient(point.address, b"front-secret", "c:front")
+        of = {}
+        for machine in ("mbp", "pc", "silent"):
+            of[machine], at = members.take_invite(members.invite(folder, machine, address(point)))
+            members.pool_models(at, of[machine], report={"units": {}})
+        assert set(front.machine_reports()) == Members(folder).machines() == {"mbp", "pc", "silent"}
+        members.leave_pool(at, of["mbp"])
+        assert set(front.machine_reports()) == {"pc", "silent"}  # at once: it said so itself
+        members.remove(folder, "pc")
+        point.drop_revoked()  # as the meeting point's program does every little while
+        assert set(front.machine_reports()) == Members(folder).machines() == {"silent"}
+        again, _ = members.take_invite(members.invite(folder, "mbp", address(point)))  # it may come back
+        members.pool_models(at, again, report={"units": {}})
+        point.drop_revoked()
+        assert set(front.machine_reports()) == {"mbp", "silent"}
+    finally:
+        point.close()
+
+
+def test_a_host_tells_a_machine_taken_out_from_a_driver_that_is_off_or_just_starting(tmp_path):
+    from fjotur.joining import Known
+
+    folder, known = tmp_path / "pool", Known()
+    members.create(folder)
+    point = MeetingPoint(None, members=Members(folder))
+    credential, at = members.take_invite(members.invite(folder, "mbp", address(point)))
+
+    def ask():  # as the host does every little while
+        try:
+            members.ask_pool(at, credential, report={"units": {}})
+            known.answered()
+        except (OSError, ValueError) as e:
+            known.failed(e)
+        return known.taken_out
+
+    try:
+        assert not ask()
+        (folder / "revoked" / "mbp").touch()  # once is no more than a network that failed just then
+        assert not ask()
+        (folder / "revoked" / "mbp").unlink()
+        assert not ask()
+        members.remove(folder, "mbp")
+        assert not ask() and ask()
+    finally:
+        point.close()
+    assert ask()  # the driver is off now, and it is no more a member than before
+    known.answered()
+    assert not known.taken_out
+    for _ in range(5):
+        assert not ask()  # a member whose driver is off
 
 
 def test_only_a_member_whose_role_may_see_it_is_told_how_the_pool_stands(tmp_path):
@@ -236,9 +304,10 @@ def test_only_a_member_whose_role_may_see_it_is_told_how_the_pool_stands(tmp_pat
 def test_a_members_ask_reaches_the_drivers_host_as_its_own_and_only_for_a_role_that_asks(tmp_path):
     folder = tmp_path / "pool"
     members.create(folder)
-    handed = []
+    handed, whose = [], []
 
-    def relay(caller, method, path, body):
+    def relay(caller, method, path, body, member):
+        whose.append(member)
         handed.append((caller, method, path, body))
         return 200, {"job_id": "ask-aaaaaaaaaaaa", "state": "queued"}
 
@@ -249,6 +318,7 @@ def test_a_members_ask_reaches_the_drivers_host_as_its_own_and_only_for_a_role_t
         status, answer = members.relay_asks(at, owner, "owner", "POST", "/api/asks", {"model": "o/m", "prompt": "hi"})
         assert (status, answer["job_id"]) == (200, "ask-aaaaaaaaaaaa")
         assert handed == [("mbp.owner", "POST", "/api/asks", {"model": "o/m", "prompt": "hi"})]  # under its machine's name
+        assert whose == [owner.identity()]  # ... and as who its credential proved it to be
         status, answer = members.relay_asks(at, supplier, "owner", "POST", "/api/asks", {})
         assert (status, answer["code"]) == (403, "not_allowed")
         status, answer = members.relay_asks(at, owner, "owner", "POST", "/api/invite", {"name": "x"})  # only asks go through
@@ -587,3 +657,28 @@ def test_only_a_home_network_s_name_needs_the_address_behind_it():
 
     assert behind_name("mini.local:47311", lambda: "192.0.2.7") == "192.0.2.7"
     assert behind_name("192.0.2.7:47311", lambda: "192.0.2.7") is None and behind_name("mini.tail1234.ts.net:47311", lambda: "x") is None
+
+
+def test_a_machine_that_left_or_was_taken_out_is_shown_no_more_and_a_late_report_does_not_bring_it_back(tmp_path):
+    from fjotur.transport import MeetingPointClient
+
+    folder = tmp_path / "pool"
+    members.create(folder)
+    point = MeetingPoint(None, members=Members(folder), coordinators={"c:front": b"front-secret"})
+    try:
+        at = f"127.0.0.1:{point.address[1]}"
+        joined = {name: members.take_invite(members.invite(folder, name, at))[0] for name in ("stays", "leaves", "taken")}
+        for credential in joined.values():
+            members.ask_pool(at, credential, report={"units": {}})
+        seen = lambda: set(MeetingPointClient(point.address, b"front-secret", "c:front").machine_reports())  # noqa: E731
+        assert seen() == {"stays", "leaves", "taken"}
+        members.leave_pool(at, joined["leaves"])
+        members.remove(folder, "taken")
+        assert seen() == {"stays"}
+        point.reports["taken"] = {"units": {}}  # as one that was on its way when it was taken out
+        assert seen() == {"stays"}
+        again = members.take_invite(members.invite(folder, "taken", at))[0]
+        members.ask_pool(at, again, report={"units": {}})
+        assert seen() == {"stays", "taken"}  # invited again, it is there again
+    finally:
+        point.close()

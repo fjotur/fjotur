@@ -29,8 +29,14 @@ def test_amds_pytorch_names_its_cards_cuda_too_and_is_not_taken_for_nvidias():
         with pytest.raises(NotImplementedError, match=f"not yet been checked on amd's cards on {system}"):
             makers.for_device("cuda", t, system=system)
     amd = makers.for_device("cuda", t, untried=True)
-    assert type(amd) is makers.Amd and amd.built_for() == "7.2" and amd.byte_products() is None
+    assert type(amd) is makers.Amd and amd.built_for() == "7.2"
     assert amd.records and amd.fuses
+    assert amd.positions_at_once == {3: 4} and makers.Nvidia(t).positions_at_once == {}
+    assert amd.kinds_of_their_own == {3} and not makers.Nvidia(t).kinds_of_their_own  # (whole bytes, as timed on an AMD card; nothing timed on NVIDIA's yet)
+    done = []
+    t.cuda = types.SimpleNamespace(synchronize=lambda *device: done.append(1))
+    amd.wait()
+    assert done == [1]
 
 
 def test_a_maker_checked_on_one_system_is_not_taken_on_another(monkeypatch):
@@ -39,6 +45,63 @@ def test_a_maker_checked_on_one_system_is_not_taken_on_another(monkeypatch):
     assert type(makers.for_device("cuda", t, system="Linux")) is makers.Amd
     with pytest.raises(NotImplementedError, match="on Windows"):
         makers.for_device("cuda", t, system="Windows")
+
+
+def test_what_amds_runtime_goes_on_counting_as_used_is_free_and_what_the_kernel_counts_late_is_waited_for():
+    """HIP counts some MiB more for every pass recorded and was not seen to take them off; the kernel's count follows
+    what is given back a little late."""
+    mib, hip, kernel, waited = 1 << 20, [1000], [1000], []
+    t = a_pytorch(cuda=None, hip="7.2")
+    t.cuda = types.SimpleNamespace(mem_get_info=lambda device: ((16000 - hip[0]) * mib, 16000 * mib), get_device_properties=lambda device: None)
+    follows = {}  # after so many waits, what the kernel counts
+
+    def pause(seconds):
+        waited.append(seconds)
+        kernel[0] = follows.get(len(waited), kernel[0])
+
+    amd = makers.Amd(t, counted=lambda card: None if kernel[0] is None else kernel[0] * mib, pause=pause)
+    free = lambda: amd.memory("cuda")[0] // mib  # noqa: E731
+    assert free() == 15000
+    hip[0] = 5000  # 4000 more by HIP's count alone
+    assert free() == 15000
+    hip[0], kernel[0] = 8000, 4000  # and 3000 taken in truth
+    assert free() == 12000 and not waited
+    hip[0], follows[2] = 5000, 1000  # given back; the kernel's count follows after a while
+    assert free() == 15000 and len(waited) == 2
+    waited.clear(), follows.clear()
+    hip[0], kernel[0] = 13000, 13000  # HIP's count put right, and as much taken in truth: nothing is left over from before
+    assert free() == 3000 and len(waited) == 3
+    assert free() == 3000 and len(waited) == 3  # (and that is not waited for again)
+    hip[0], kernel[0] = 13000, 13500  # the kernel's the greater: HIP's word
+    assert free() == 3000
+    hip[0], kernel[0] = 9000, None  # nothing told: HIP's word, and nothing learnt before
+    assert free() == 7000
+
+
+def test_a_count_that_does_not_stand_still_corrects_nothing():
+    used, waited = iter(range(1000, 9000)), []
+    t = a_pytorch(cuda=None, hip="7.2")
+    t.cuda = types.SimpleNamespace(mem_get_info=lambda device: (16000 - next(used), 16000), get_device_properties=lambda device: None)
+    free, _ = makers.Amd(t, counted=lambda card: 0, pause=waited.append).memory("cuda")
+    assert free == 16000 - 1007 and len(waited) == 3  # the last of the eight readings, which left the least
+
+
+def test_memory_hip_was_told_to_keep_back_is_not_given_out(monkeypatch):
+    t = a_pytorch(cuda=None, hip="7.2")
+    t.cuda = types.SimpleNamespace(mem_get_info=lambda device: (4000, 16000), get_device_properties=lambda device: None)
+    assert makers.Amd(t, counted=lambda card: 2000).memory("cuda") == (14000, 16000)
+    assert makers.Amd(t, counted=lambda card: 2000, kept_back=True).memory("cuda") == (4000, 16000)
+    for told, kept_back in (("0", False), ("8000", True)):
+        monkeypatch.setenv("HIP_HIDDEN_FREE_MEM", told)
+        assert makers.for_device("cuda", t, untried=True).kept_back is kept_back
+
+
+def test_the_kernels_count_of_a_cards_memory_is_read_by_its_place_on_the_bus(tmp_path):
+    (tmp_path / "0000:03:00.0").mkdir()
+    (tmp_path / "0000:03:00.0" / "mem_info_vram_used").write_text("239075328\n")
+    at = lambda bus: types.SimpleNamespace(pci_domain_id=0, pci_bus_id=bus, pci_device_id=0)  # noqa: E731
+    assert makers.memory_the_kernel_counts(at(3), str(tmp_path)) == 239075328
+    assert makers.memory_the_kernel_counts(at(4), str(tmp_path)) is None and makers.memory_the_kernel_counts(None, str(tmp_path)) is None
 
 
 def test_amds_library_set_to_round_its_products_is_refused(monkeypatch):
@@ -51,8 +114,17 @@ def test_amds_library_set_to_round_its_products_is_refused(monkeypatch):
         makers.Amd(a_pytorch(cuda=None, hip="7.2", tf32=True)).exact()
 
 
-def test_a_card_set_to_round_its_products_is_refused():
+def test_a_card_set_to_round_its_products_is_refused(monkeypatch):
     makers.Nvidia(a_pytorch()).exact()
+    for told, refused in (("0", False), ("", False), ("1", True)):
+        monkeypatch.setenv("CUBLAS_EMULATE_SINGLE_PRECISION", told)
+        makers.Amd(a_pytorch(cuda=None, hip="7.2")).exact()  # (which does not read it)
+        if refused:
+            with pytest.raises(ValueError, match="CUBLAS_EMULATE_SINGLE_PRECISION"):
+                makers.Nvidia(a_pytorch()).exact()
+        else:
+            makers.Nvidia(a_pytorch()).exact()
+    monkeypatch.delenv("CUBLAS_EMULATE_SINGLE_PRECISION")
     with pytest.raises(ValueError, match="allow_tf32"):
         makers.Nvidia(a_pytorch(tf32=True)).exact()
 
@@ -63,7 +135,7 @@ def test_pytorchs_device_as_it_is_has_no_card_memory_and_nothing_recorded_or_com
     plain.give_back()
     plain.wait()
     assert plain.memory("cpu") is None and not plain.records and not plain.fuses
-    assert plain.byte_products() is None and plain.own_kernels("cpu") is None
+    assert plain.byte_products("cpu")[0] is None and plain.own_kernels("cpu") is None
     assert plain.kernels_from_text()[0] is False
 
 
@@ -73,7 +145,7 @@ def test_a_card_named_xpu_is_intels_and_is_not_computed_on_before_it_has_been_ch
         makers.for_device("xpu", t)
     intel = makers.for_device("xpu:0", t, untried=True)
     assert type(intel) is makers.Intel and intel.records and not intel.fuses
-    assert intel.byte_products() is None and intel.own_kernels("xpu") is None and intel.built_for() == "20250201"
+    assert intel.byte_products("xpu")[0] is None and intel.own_kernels("xpu") is None and intel.built_for() == "20250201"
 
 
 @pytest.mark.parametrize("set_to", [{"highest": "high"}, {"onednn": "tf32"}, {"onednn": "bf16"}, {"onednn_tf32": True}])
@@ -136,7 +208,14 @@ def test_amds_maker_says_before_a_kernels_text_what_its_compiler_has_no_word_for
     assert nvidia.compile_kernel("the text", "one") == "one" and amd.compile_kernel("the text", "one") == "one"
     assert seen == ["the text", amd.kernel_prelude() + "the text"]
     told = amd.kernel_prelude()
-    assert "#define __dp4a(" in told and "#define TOGETHER 0xffffffffull" in told and all(line.startswith("#define ") for line in told.splitlines())
+    assert "#define __dp4a(" in told and "#define TOGETHER 0xffffffffull" in told
+    # (what can stand where a function's body begins as well as before a text: lines for the preprocessor, and the two
+    # names the matrix instruction's words of 2 and 8 numbers are given)
+    assert [line for line in told.splitlines() if not line.startswith("#")] == ["typedef int words_2 __attribute__((ext_vector_type(2)));",
+                                                                               "typedef int words_8 __attribute__((ext_vector_type(8)));"]
+    # On the kind of card the kernels were compared on, the card's own instruction: both words signed, the sum not cut off.
+    one = told[told.index("#ifdef __gfx1200__"):told.index("#endif")]
+    assert "#undef __dp4a" in one and "__builtin_amdgcn_sudot4(true, (int)(a), true, (int)(b), (int)(sum), false)" in one
 
 
 def test_amds_library_of_products_is_asked_for_before_a_pass_is_recorded_and_nvidias_is_not():

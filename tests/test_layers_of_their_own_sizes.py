@@ -251,6 +251,39 @@ def test_layers_alike_that_look_at_their_last_positions_only_are_the_references_
     read_on_a_card_as_the_reference_reads(model, reference, how)
 
 
+# What a file may say once for its model where each of its layers is LAYOUT[0]: heads, a head's width, heads
+# remembered, columns turned. The first four differ from the layers' in one of them only.
+SAID_ONCE = [(4, 16, 4, 16), (8, 32, 4, 16), (8, 16, 2, 16), (8, 16, 4, 8), (8, 8, 4, 16), (8, 32, 2, 16), (8, 24, 4, 16), (8, 8, 8, 16), (8, 16, 8, 16)]
+
+
+@pytest.mark.parametrize("once", SAID_ONCE)
+def test_layers_of_other_sizes_than_the_file_says_once_go_by_the_librarys_steps(one_window, once):
+    """The card's own kernels are told one size for every layer: the one the file says once for its model. A file
+    whose layers, all alike, say another (in any one of a layer's heads, a head's width, the heads it remembers
+    and the columns turned) goes by the library's steps, says so, and gives what a card without such kernels gives
+    of the same file; one whose layers say the model's sizes is read where its jobs' memory lies."""
+    import warnings
+
+    warnings.filterwarnings("ignore", "the card maker's product of bytes")  # (looked for where steps are made one kernel, and not found here; undone after the test)
+    heads, head, kv_heads, turned = LAYOUT[0][:4]
+    layers, width = (int(n) for n in one_window["shape"][:2])
+    assert [sum(one != other for one, other in zip(sizes, (heads, head, kv_heads, turned))) for sizes in SAID_ONCE[:4]] == [1, 1, 1, 1]
+    assert [next(at for at in range(4) if sizes[at] != (heads, head, kv_heads, turned)[at]) for sizes in SAID_ONCE[:4]] == [0, 1, 2, 3]
+    said = lambda heads, head, kv_heads, turned: {**one_window, "layout": np.array([LAYOUT[0]] * LAYERS),  # noqa: E731
+                                                  "shape": np.array([layers, width, heads, kv_heads]), "head": np.array([head, turned])}
+    as_its_layers, other = said(heads, head, kv_heads, turned), said(*once)
+    assert shifts.said_once(as_its_layers) == shifts.layouts(as_its_layers)[0] and shifts.said_once(other) != shifts.layouts(other)[0]
+    lying = cards_core("memory where it lies")
+    model = lying.open(other)
+    assert model.lies is None and model.goes_without[card.WHERE_IT_LIES] == (card.OTHER_THAN_ONCE,)  # (before any pass: nothing is read or written by them)
+    assert card.OTHER_THAN_ONCE in card.Card("cpu", kept=card.computed_again, fused=True).open(other).goes_without[card.RUNS_OF_STEPS]
+    whole = lying.open(as_its_layers)
+    assert whole.lies is not None and card.WHERE_IT_LIES not in whole.goes_without
+    plain = cards_core("passes kept").open(other)
+    text = tokens(12, 3)
+    assert np.array_equal(read_on(holding_every_piece(model), model.job(64), text, (5, 1, 6)), read_on(holding_every_piece(plain), plain.job(64), text, (5, 1, 6)))
+
+
 def test_a_pass_has_before_a_layer_that_looks_at_its_last_positions_only_the_stretch_they_can_see():
     """A pass on a card gives a layer that looks at its last so many positions the stretch of remembered places
     its positions can see between them, not every place the job remembers: what such a pass gathers then stops
@@ -666,13 +699,13 @@ def test_a_core_that_does_not_compute_such_layers_refuses_the_file(own):
         shifts.of(own, dataclasses.replace(card.COMPUTES, own_sizes=False))
     layout = np.array(own["layout"])
     layout[1, 1] = 512  # sizes a layer's matrices are not of, in one layer only: looked for in every layer, and said
-    with pytest.raises(ValueError, match="layer 1 is said to have 3 heads of 512 columns, 1 of them remembered .* and its matrices are not of those sizes"):
+    with pytest.raises(ValueError, match="1.q.w: by what the file says of its model it is of 1536 x .*: the file is not a model's"):
         card.Card("cpu", kept=None).open({**own, "layout": layout})
-    with pytest.raises(ValueError, match="layer 1 is said to have 3 heads of 32 columns, 1 of them remembered .* and its matrices are not of those sizes"):
+    with pytest.raises(ValueError, match="1.o.w: by what the file says of its model it is of .* x 96, and it is of .* x 95: the file is not a model's"):
         card.Card("cpu", kept=None).open({**own, "1.o.w": own["1.o.w"][:, :-1]})  # (the last product's columns, which are the heads' too)
     everywhere = {**own, "layout": np.array(LAYOUT)}  # (every layer looking at every position: what a card's core computes)
     for short in ({"cos.1": own["cos.1"][:-1]}, {"sin.1": own["sin.1"][:, :-1]}):  # a layer's own table with a position or a column too few
-        with pytest.raises(ValueError, match="layer 1 turns 8 columns .* its table of turnings"):
+        with pytest.raises(ValueError, match="(cos|sin).*: by what the file says of its model it is of .*: the file is not a model's"):
             card.Card("cpu", kept=None).open({**everywhere, **short})
     layout = np.array(own["layout"])
     layout[1, 6] = 1  # values that are the key's sums: of a layer of normalised attention only, on a core that computes that

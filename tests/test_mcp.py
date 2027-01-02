@@ -53,7 +53,7 @@ def test_ask_model_starts_an_ask_on_the_host_waits_for_it_and_gives_its_answer()
                      ("GET", "/api/asks/ask-aaaaaaaaaaaa"): lambda path, body: {"state": next(states)}})
     tools = Tools(host, FakeDesk(), "research-project")
     assert tools.call("ask_model", {"model": "o/m", "prompt": "Capital of Japan?", "timeout_seconds": 10}) == ANSWER
-    assert host.calls[0] == ("POST", "/api/asks", {"model": "o/m", "prompt": "Capital of Japan?"})  # timeout stays here
+    assert host.calls[0] == ("POST", "/api/asks", {"model": "o/m", "prompt": "Capital of Japan?", "max_tokens": 1024})  # timeout stays here; the limit is this tool's own
 
 
 def test_an_ask_that_runs_past_its_timeout_goes_on_and_says_how_to_get_it():
@@ -207,3 +207,9 @@ def test_started_by_brunna_where_no_host_is_named_it_still_answers_and_says_what
     assert [r["id"] for r in replies] == [1, 2, 3] and replies[1]["result"]["tools"]
     said = json.loads(replies[2]["result"]["content"][0]["text"])
     assert replies[2]["result"]["isError"] and "mcp.local.toml" in said["error"] and said["code"] == "failed"
+
+
+def test_a_retired_model_is_listed_only_where_the_pool_serves_it():
+    listed = {"models": {"o/old": {"layers": 2, "retired": {"instead": "o/new"}}, "o/new": {"layers": 2}}}
+    assert [m["name"] for m in models_view(listed, None)] == ["o/new"]
+    assert [m["name"] for m in models_view(listed, {"models": {"o/old": {"layers": 2}}})] == ["o/new", "o/old"]

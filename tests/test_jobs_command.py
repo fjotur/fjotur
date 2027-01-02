@@ -129,6 +129,35 @@ def test_the_same_key_is_the_same_job_and_other_content_under_it_is_refused(plac
         desk.submit("owner", {**j, "command": ["/usr/bin/false"]})
 
 
+def test_jobs_that_ended_long_ago_are_let_go_of_once_their_owner_says_so_and_what_is_still_needed_stays(place):
+    folder, desk, runner, tools, tmp = place
+    for caller, key in (("owner", "old"), ("owner", "read-from"), ("owner", "new"), ("research-project", "theirs")):
+        desk.submit(caller, job(key, ["/bin/sh", "-c", "echo x > {out:made}"], outputs={"made": {"max_bytes": 100}}))
+        assert drive(runner, folder, caller, key)["state"] == "done"
+        if key != "new":
+            path = folder.job(caller, key) / "state.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "ended": (now_utc() - datetime.timedelta(days=40)).isoformat()}))
+    desk.submit("owner", job("reads", ["/usr/bin/wc", "{in:it}"], inputs={"it": {"from": "read-from", "output": "made"}}))  # not taken in yet
+
+    said = desk.clear("owner", 30)
+    assert said["jobs"] == 1 and set(said["callers"]) == {"owner"} and said["callers"]["owner"]["bytes"] > 0 and "--yes" in said["clear"]
+    runner.step()
+    assert folder.state("owner", "old")  # only said
+    with pytest.raises(Refused, match="only this machine's owner"):
+        desk.clear("research-project", 30, everyones=True)
+    assert desk.clear("owner", 30, everyones=True)["jobs"] == 2
+    out = io.StringIO()
+    assert main(["clear", "--older-than", "30", "--yes", "--folder", str(folder.root)], environ={}, out=out) == 0 and '"asked"' in out.getvalue()
+    lines, runner.say = [], lambda line: lines.append(line)
+    assert drive(runner, folder, "owner", "reads")["state"] == "done"
+    left = {(who.name, path.name) for who in folder.jobs.iterdir() for path in who.iterdir()}
+    assert left == {("owner", "read-from"), ("owner", "new"), ("owner", "reads"), ("research-project", "theirs")}
+    assert any(line.startswith("JOBS let go: 1 that ended before ") for line in lines)
+    assert desk.clear("owner", 30, sure=True)["jobs"] == 1  # what was read from is needed no more
+    out = io.StringIO()
+    assert main(["clear", "--folder", str(folder.root)], environ={}, out=out) == 2 and "--older-than" in out.getvalue()
+
+
 def test_a_hash_that_does_not_match_fails_the_job(place):
     folder, desk, runner, tools, tmp = place
     (tmp / "f").write_bytes(b"changed")
@@ -728,7 +757,7 @@ def _pack(folder, text, age_s):
     return path, sha(data)
 
 
-def test_a_pack_is_let_go_a_day_after_no_open_job_names_it_and_nothing_outside_the_blobs_folder_is(place):
+def test_a_pack_is_let_go_a_week_after_no_open_job_names_it_and_nothing_outside_the_blobs_folder_is(place):
     folder, desk, runner, tools, tmp = place
     ended, ended_sha = _pack(folder, "ended", 0)
     own = tmp / "own.txt"
@@ -737,25 +766,25 @@ def test_a_pack_is_let_go_a_day_after_no_open_job_names_it_and_nothing_outside_t
                                                                  "b": {"path": str(own), "sha256": sha(b"the caller's own")}}))
     assert drive(runner, folder, "owner", "ended")["state"] == "done"
     for path in (ended, own):
-        os.utime(path, (time.time() - 2 * DAY,) * 2)
-    queued, queued_sha = _pack(folder, "queued", 2 * DAY)
+        os.utime(path, (time.time() - 8 * DAY,) * 2)
+    queued, queued_sha = _pack(folder, "queued", 8 * DAY)
     tools.free = 0.5
     desk.submit("owner", job("queued", ["/usr/bin/true"], inputs={"a": {"path": str(queued), "sha256": queued_sha}}))
     runner.step()
     assert folder.state("owner", "queued")["state"] == "queued"
-    waiting, waiting_sha = _pack(folder, "not taken in yet", 2 * DAY)
+    waiting, waiting_sha = _pack(folder, "not taken in yet", 8 * DAY)
     desk.submit("owner", job("waiting", ["/usr/bin/true"], inputs={"a": {"path": str(waiting), "sha256": waiting_sha}}))
-    fresh, _ = _pack(folder, "packed a minute ago, perhaps about to be handed in", 60)
+    fresh, _ = _pack(folder, "handed in this week", 6 * DAY)
     stale = folder.blobs / ".packing-0000.tgz"  # left by a hand-in that was stopped while it packed
     stale.write_bytes(b"half")
-    os.utime(stale, (time.time() - 2 * DAY,) * 2)
+    os.utime(stale, (time.time() - 8 * DAY,) * 2)
     lines = []
     runner.say = lines.append
     runner.let_go_of_packs()
     assert not ended.exists() and not stale.exists()
     assert queued.exists() and waiting.exists() and fresh.exists() and own.exists()
     assert sorted(p.name for p in folder.blobs.iterdir()) == sorted(p.name for p in (queued, waiting, fresh))
-    assert lines == ["PACKS let go: 2 no open job names (0 MiB)"]
+    assert lines == ["PACKS let go: 2 no open job names (0 MiB); handed in by nobody: 1 (0 MiB), owner: 1 (0 MiB)"]  # whose and how much, not what
     tools.free = 8
     assert drive(runner, folder, "owner", "queued")["state"] == "done"  # what an open job names is still there
 
