@@ -1,0 +1,43 @@
+# How the page is drawn on Windows, which no maintainer's computer shows: Edge without a window goes through every screen
+# of the page as it was built at the commit run, with made-up data (frontend/look/), and the pictures are kept three days
+# to be compared by eye with those of a Mac or Linux. Run by hand only; no release waits for it.
+#
+# Nothing is installed: Edge and Python are the machine's own. The job has no secret, and its token only reads this repository.
+name: page-look
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  windows:
+    if: github.repository == 'fjotur/fjotur'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read  # the checkout
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Each action by the commit it is, not by a tag its owner can move.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4, 2026-12-09
+        with:
+          persist-credentials: false
+      - name: The letters for Chinese and Japanese this machine has
+        run: Get-ChildItem C:\Windows\Fonts -Include msjh*, msyh*, YuGoth*, meiryo*, NotoSans* -Recurse | Select-Object -ExpandProperty Name
+      - name: Every screen, in Edge
+        run: |
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          (Get-Item $edge -ErrorAction Stop).VersionInfo.ProductVersion
+          python frontend\look\look.py $edge "$env:RUNNER_TEMP\seen"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: The pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2, 2026-10-07
+        with:
+          name: page-on-windows
+          path: ${{ runner.temp }}/seen
+          retention-days: 3
+          if-no-files-found: error

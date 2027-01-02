@@ -1,6 +1,7 @@
 {
  "at": 0,
  "http_port": 47312,
+ "api_on": ["macbook"],
  "driver": "mini",
  "version": "1.6.0",
  "wire_versions": [1, 1],
@@ -70,14 +71,6 @@
      }
     }
    }
-  },
-  "Qwen/Qwen3.5-122B-A10B": {
-   "devices": [],
-   "why_not": "needs 21.4 GiB more than the pool can lend",
-   "missing": {
-    "lend_more": {},
-    "another_machine": 22978075034
-   }
   }
  },
  "machines": {
@@ -97,15 +90,16 @@
      "whole": {
       "state": "downloading",
       "done_bytes": 400000000,
-      "total_bytes": 639072040,
+      "total_bytes": 639858472,
       "error": null,
       "no_room": false
      }
     }
    },
    "disk_free_bytes": 665000000000,
+   "model_files": {"Qwen/Qwen2.5-1.5B-Instruct": {"disk_bytes": 1810000000}},
    "paused": false,
-   "held": "Steam fills the screen",
+   "held": null,
    "units": {
     "pc.card": {
      "state": "running",
@@ -133,6 +127,7 @@
    "version": "1.5.0",
    "models": {},
    "disk_free_bytes": 120000000000,
+   "model_files": {"Qwen/Qwen2.5-1.5B-Instruct": {"disk_bytes": 1810000000}},
    "paused": false,
    "held": null,
    "units": {

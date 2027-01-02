@@ -1,46 +1,15 @@
 {
- "models": {
-  "Qwen/Qwen2.5-0.5B-Instruct": {
-   "layers": 24,
-   "whole": {
-    "size": 639072040
-   }
-  },
-  "Qwen/Qwen2.5-1.5B-Instruct": {
-   "layers": 28,
-   "whole": {
-    "size": 1790043158
-   }
-  },
-  "Qwen/Qwen2.5-14B-Instruct": {
-   "layers": 48,
-   "whole": {
-    "size": 14802728892
-   }
-  },
-  "Qwen/Qwen4-35B-A3B": {
-   "layers": 40,
-   "whole": {
-    "size": 30397631037, "in_memory": 18900000000
-   }
-  },
-  "Qwen/Qwen3.5-122B-A10B": {
-   "layers": 48,
-   "whole": {
-    "size": 81000000000
-   }
-  },
-  "Qwen/Qwen3.8-27B": {
-   "layers": 64,
-   "whole": {
-    "size": 20562064350
-   }
-  },
-  "ornith-ai/Ornith-1.5-35B-A3B": {
-   "layers": 40,
-   "whole": {
-    "size": 42500000000
-   }
+  "models": {
+   "Qwen/Qwen2.5-0.5B-Instruct": {"layers": 24, "whole": {"size": 639072040}, "coding": "no"},
+   "Qwen/Qwen2.5-1.5B-Instruct": {"layers": 28, "whole": {"size": 1790043158}, "coding": "no"},
+   "Qwen/Qwen2.5-14B-Instruct": {"layers": 48, "whole": {"size": 14802728892}},
+   "Qwen/Qwen2.5-32B-Instruct": {"layers": 64, "whole": {"size": 32820631608}},
+   "Qwen/Qwen3.5-4B": {"layers": 32, "whole": {"size": 4879455034}},
+   "Qwen/Qwen3.6-35B-A3B": {"layers": 40, "whole": {"size": 21963854318}},
+   "Qwen/Qwen3.8-27B": {"layers": 64, "whole": {"size": 20562064350}, "slow_without_card": true},
+   "Qwen/Qwen4-35B-A3B": {"layers": 40, "whole": {"size": 30397631037, "in_memory": 18900000000}, "coding": "recommended"},
+   "Qwen/Qwen4-35B-A3B-4bit": {"layers": 40, "whole": {"size": 38162705234, "in_memory": 24082389586}},
+   "ornith-ai/Ornith-1.5-35B-A3B": {"layers": 40, "whole": {"size": 42500000000}},
+   "Qwen/Qwen3.5-122B-A10B": {"layers": 48, "whole": {"size": 81000000000}}
   }
- }
 }

@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>look</title>
+<style>body { margin: 0; background: #c33; } iframe { border: 0; display: block; background: #fff; }</style>
+<iframe id="f"></iframe>
+<script src="./audit.js"></script>
+<script>
+// Every screen of the built page (/web), with its made-up data, in a frame of a phone's or a desktop's width.
+// look.html : goes through all of them, sends what it found to look.py, which opened it.   look.html?at=3 : the fourth of them, for a picture.
+const PAGES = [["overview", "", "overview"], ["models", "", "models"], ["chat", "", "chat"], ["work", "", "work"], ["batch-new", "", "batch-new"], ["record", "", "record"], ["api", "", "api"], ["device", "", "device"], ["add", "", "add"], ["usage", "", "usage"], ["share", "", "share"], ["stopped", "&stopped=mini,pc", "overview"], ["hours", "&length=hours", "models"], ["setup", "&setup=no_pool", ""], ["measuring", "&setup=measuring", ""]];
+const SETS = [["zh-Hant", 1280, "light"], ["en", 390, "dark"], ["ja", 390, "light"], ["en", 1280, "light"], ["zh-Hans", 390, "light"], ["ja", 1280, "dark"]];
+const ALL = SETS.flatMap(([lang, width, theme]) => PAGES.map(([name, query, hash]) => ({ lang, width, theme, query, hash, name: `${name}-${lang}-${width}-${theme}` })));
+const f = document.getElementById("f"), sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+async function open(p) {
+  localStorage.setItem("fjotur.lang", p.lang); localStorage.setItem("fjotur.theme", p.theme);
+  f.width = p.width; f.height = 900;
+  for (const src of ["about:blank", `/web/index.html?mock&usage=no${p.query}#/${p.hash}`]) { // (blank between: another # alone loads nothing)
+    const loaded = new Promise((done) => f.addEventListener("load", done, { once: true })); f.src = src; await loaded;
+  }
+  const w = f.contentWindow, d = w.document;
+  for (let was = "", same = 0, i = 0; i < 60 && same < 4; i++) { // still: its letters are here and nothing moves
+    await sleep(200);
+    const now = `${d.documentElement.scrollHeight} ${d.querySelectorAll("body *").length} ${d.body.innerText.length}`;
+    same = d.querySelector("#root > *") && d.fonts.status === "loaded" && now === was ? same + 1 : 0; was = now;
+  }
+  return [w, d];
+}
+(async () => {
+  const at = new URLSearchParams(location.search).get("at");
+  if (at !== null) return void await open(ALL[Number(at)]);
+  const seen = [];
+  for (const p of ALL) {
+    try {
+      const [w, d] = await open(p), faces = [...d.fonts].filter((x) => x.status === "loaded").length;
+      seen.push({ name: p.name, words: d.body.innerText.length, faces, tall: d.documentElement.scrollHeight, wrong: audit(d, w) });
+    } catch (e) { seen.push({ name: p.name, words: 0, faces: 0, tall: 0, wrong: [`not seen: ${e}`] }); }
+  }
+  await fetch("/seen", { method: "POST", body: JSON.stringify({ browser: navigator.userAgent, seen }) });
+})();
+</script></html>
