@@ -568,6 +568,7 @@ class MeetingPoint:
         members=None,
         coordinators: Mapping[str, bytes] | None = None,
         relay_asks=None,
+        entry=None,
         only_from: Callable[[str], bool] | None = None,
         greeting_within: float = GREETING_WITHIN,
     ) -> None:
@@ -586,7 +587,9 @@ class MeetingPoint:
         if not ipaddress.ip_address(bind).is_loopback and not allow_non_loopback:
             raise ValueError(f"refusing to listen on {bind}: only loopback addresses unless explicitly allowed")
         self._members, self._only_from = members, only_from
-        self._relay_asks = relay_asks  # (caller, method, path, body) -> (status, answer): the driver host's asks, for members
+        self._relay_asks = relay_asks  # (caller, method, path, body, identity) -> (status, answer): the driver host's asks, for members
+        self._entry = entry  # (link, machine, asked, identity): one request to the pool's LLM entry carried (``member_entry.DriverSide.serve``)
+        self._asking: weakref.WeakKeyDictionary[_Link, str] = weakref.WeakKeyDictionary()  # who has such a request open
         self._coordinators = dict(coordinators or {})
         self._context = _context(secret, server=True) if secret else None
         self._keys = _EitherKeys(self._coordinators, members, secret) if (members or self._coordinators) else None
@@ -599,6 +602,8 @@ class MeetingPoint:
         self._said: dict[str, dict] = {}  # name -> what its holder said it speaks: {"wire": [oldest, newest], "ops": [...] or None}
         self.put_through = 0  # hand-offs between devices carried through here
         self.serving: list | None = None  # the models the pool serves, as its front said them (None: not said yet)
+        self.coming: list = []  # the models its owner has downloaded for later, as its front said them: the machines fetch these too
+        self.deletes: list = []  # the models whose files its owner asked machines to delete, until when, as its front said them
         self.reports: dict[str, dict] = {}  # machine -> what its host last said of itself (models, disk, units), with when
         self.pool_summary: dict | None = None  # the pool as its front last said it, for the members whose role may see it
         self.driver: str | None = None  # the driver's machine name, as its front said it
@@ -675,6 +680,8 @@ class MeetingPoint:
                 return self._joining(link, identity, hello)
             if self._members and identity.startswith("m:") and "asks" in hello:
                 return self._asks(link, identity, hello)
+            if self._members and identity.startswith("m:") and "entry" in hello:
+                return self._ask_entry(link, identity, hello)
             if "ask" in hello:
                 if identity in self._coordinators:
                     if self._agreed(link, hello, "the pool's coordinator"):
@@ -817,7 +824,11 @@ class MeetingPoint:
                                              **({"display_name": shown} if shown else {})}
                 sees = self._members.may(identity, "sees_pool")
                 carries = self._members.may(identity, "sees_content")  # one that runs none of it keeps no model
-                link.send({"models": self.serving if carries else [], "role": role, "driver": self.driver,
+                # (how long an ask to delete stands yet, not until when: that machine's clock may be another)
+                deletes = [{"id": ask["id"], "model": ask["model"], "left_s": round(ask["until"] - time.time(), 1)} for ask in self.deletes
+                           if machine in ask["machines"]] if carries else []
+                link.send({"models": self.serving if carries else [], "coming": self.coming if carries else [], "delete": deletes, "role": role, "driver": self.driver,
+                           **({"entry": self._members.may_use_entry(identity)} if self._entry is not None else {}),
                            **({"pool": self._named(self.pool_summary)} if sees and self.pool_summary is not None else {})})
             elif identity.startswith("m:") and "display_name" in hello:  # a name to show a machine by
                 machine = hello.get("machine")
@@ -859,7 +870,7 @@ class MeetingPoint:
                 link.send({"status": 400, "answer": {"error": "not an ask", "code": "bad_request"}})
             else:
                 machine = self._members.machine_of(identity)
-                status, answer = self._relay_asks(f"{machine}.{asked['caller']}", asked["method"], asked["path"], asked.get("body"))
+                status, answer = self._relay_asks(f"{machine}.{asked['caller']}", asked["method"], asked["path"], asked.get("body"), identity)
                 link.send({"status": status, "answer": answer})
         except (wire.NoCommonVersion, wire.WireError) as error:
             self._turn_away(str(error))
@@ -869,6 +880,33 @@ class MeetingPoint:
                 pass
         except (OSError, ssl.SSLError, TransportError, ValueError) as error:
             self._turn_away(str(error))
+        finally:
+            link.close()
+
+    def _ask_entry(self, link: _Link, identity: str, hello: dict) -> None:
+        """A request of a member's own programs to the pool's LLM entry, for a machine its owner lets ask it."""
+        try:
+            wire.agree(wire.speaks(hello), who=f"this machine ({identity})", us="the pool's driver")
+            with self._came:
+                self._asking[link] = identity  # before it is looked up: a right taken back from here on ends it
+            try:
+                may = self._members.may_use_entry(identity)
+            except (OSError, ValueError, KeyError):
+                may = False  # what cannot be looked up is not allowed
+            if self._entry is None:
+                link.send({"refused": "this pool's driver does not take API requests from other machines", "status": 409, "code": "not_driver"})
+            elif not may:
+                link.send({"refused": "the API is off for this machine: turn it on for it on the API access page of the machine that made the pool, or there with `fjotur pool api <this machine's name> on`", "status": 403, "code": "not_allowed"})
+            else:
+                self._entry(link, self._members.machine_of(identity), hello["entry"], identity)
+        except (wire.NoCommonVersion, wire.WireError) as error:
+            self._turn_away(str(error))
+            try:
+                link.send({"refused": str(error), "status": 400, "code": "bad_request"})
+            except (OSError, ssl.SSLError, TransportError):
+                pass
+        except (OSError, ssl.SSLError, TransportError) as error:
+            self._turn_away(type(error).__name__)  # the machine left, or was taken out
         finally:
             link.close()
 
@@ -890,12 +928,13 @@ class MeetingPoint:
             elif ask == "here":
                 link.send({"here": self.here(str(hello["name"]), float(hello.get("wait", 1.0)))})
             elif ask == "reports":  # what each machine's host last said of itself
-                link.send({"reports": self._named({"machines": self.reports})["machines"]})
+                link.send({"reports": self._named({"machines": self.machine_reports()})["machines"]})
             elif ask == "pool":  # the front says how the pool stands, for the members that may see it
                 self.say_pool(dict(hello["pool"]), hello.get("driver"), hello.get("report"))
                 link.send({"pool": True})
             elif ask == "serving":  # the front says which models the pool serves
-                self.serving = [dict(model) for model in hello["models"]]
+                self.serving, self.coming = [dict(model) for model in hello["models"]], [dict(model) for model in hello.get("coming", ())]
+                self.to_delete(hello.get("delete", ()))
                 link.send({"serving": True})
             else:
                 link.send({"error": "WireError", "message": f"nothing to ask called {ask!r}"})
@@ -903,6 +942,22 @@ class MeetingPoint:
             pass
         finally:
             link.close()
+
+    def machine_reports(self) -> dict:
+        """What each machine's host last said, without those that left or were taken out. Looked at each time it is asked for,
+        by the same list that keeps such a machine out, so a report still on its way as it left does not bring it back."""
+        if self._members is not None:
+            try:
+                for machine in self._members.revoked_machines():
+                    self.reports.pop(machine, None)
+            except OSError:  # not to be read just now: shown as they were
+                pass
+        return dict(self.reports)
+
+    def to_delete(self, asks) -> None:
+        """The models whose files the driver asks machines to delete, each for ``left_s`` more: kept by this one's own clock."""
+        now = time.time()
+        self.deletes = [{**ask, "until": now + float(ask["left_s"])} for ask in asks]
 
     def _named(self, summary: dict) -> dict:
         """``summary`` with each machine shown by the name it has now. The front says the pool every few seconds and a
@@ -942,6 +997,14 @@ class MeetingPoint:
             gone = {identity for identity in here if self._members.secret_for(identity) is None}
         except (OSError, ValueError, KeyError):
             return []
+        with self._came:
+            asking = list(self._asking.items())
+        for link, identity in asking:
+            try:
+                if not self._members.may_use_entry(identity):
+                    link.abort()  # whoever carries it wakes and closes it, and the entry stops the job
+            except (OSError, ValueError, KeyError):
+                pass  # not to be looked up just now: what runs goes on, what is new is refused
         dropped = []
         with self._came:
             for name, identity in list(self._identities.items()):
@@ -1636,9 +1699,10 @@ class MeetingPointClient:
         """What each machine's host last said of itself (its models, disk, units), with when (``reported_at``)."""
         return self._ask({"ask": "reports"})["reports"]
 
-    def say_serving(self, models: list) -> None:
-        """Tell the meeting point which models the pool serves, for the machines' hosts to ask."""
-        self._ask({"ask": "serving", "models": list(models)})
+    def say_serving(self, models: list, coming: list = (), delete: list = ()) -> None:
+        """Tell the meeting point which models the pool serves, which its owner has downloaded for later and whose files
+        are to be deleted, for the machines' hosts to ask."""
+        self._ask({"ask": "serving", "models": list(models), "coming": list(coming), "delete": list(delete)})
 
     def _look(self) -> dict:
         now = self._clock()

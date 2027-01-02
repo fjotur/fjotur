@@ -282,11 +282,11 @@ def encode(message) -> bytes:
     return _HEAD.pack(len(description), len(payload)) + description + payload
 
 
-def read_frame(read_exactly: Callable[[int], bytes], max_payload: int):
+def read_frame(read_exactly: Callable[[int], bytes], max_payload: int, max_description: int = MAX_DESCRIPTION):
     """Read one frame through ``read_exactly(n)``, which returns exactly n
     bytes or raises. Sizes are checked before anything is read into memory."""
     described, carried = _HEAD.unpack(read_exactly(_HEAD.size))
-    if described > MAX_DESCRIPTION:
+    if described > max_description:
         raise WireError(f"message description of {described} bytes is over the limit")
     if carried > max_payload:
         raise WireError(f"message of {carried} bytes is over the limit of {max_payload}")

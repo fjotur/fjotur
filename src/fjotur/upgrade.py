@@ -107,7 +107,7 @@ def upgrade(say, *, version: str, settings_folder: pathlib.Path, prefix: pathlib
                     fetch(opener, f"{repository}/releases/download/v{release.version}/{name}", files / name)
             here = True  # all of it: what goes wrong from now on is this machine's, not what it was given
             places = install_release.Places(envs, bin_dir(uv), settings_folder, windows=windows)
-            install_release.put_in_place(release, files, places, uv=uv, run=run, said_by_card=said_by_card(),
+            env = install_release.put_in_place(release, files, places, uv=uv, run=run, said_by_card=said_by_card(),
                                          listed=listed, which=which, seen=seen, say=say)
         except signed.Bad as e:
             # Not the owner's, or not as the owner signed it. The installer would come from the same place, and nothing
@@ -129,4 +129,9 @@ def upgrade(say, *, version: str, settings_folder: pathlib.Path, prefix: pathlib
                 say(f"To upgrade another way, paste the install command; settings and models stay:\n  {install_release.INSTALL[windows].format(repository)}")
             return 2
     say(f"upgraded to {release.version}; the one before is kept beside it")
+    if install_release.runs_here(places):  # its page, as the installer opens it: by the new version, which knows how
+        try:
+            run([str(places.in_env(env)), "open", "--wait"])
+        except (OSError, subprocess.CalledProcessError, KeyboardInterrupt):  # the upgrade is done, however this went
+            say("its page: `fjotur open`")
     return 0
